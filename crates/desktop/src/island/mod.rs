@@ -118,7 +118,7 @@ mod generic {
             Err(e) => tracing::warn!(error = %e, "island probe: available_monitors"),
         }
         tracing::info!(cursor = ?app.cursor_position(), "island probe");
-        match island_place(app.clone(), HashMap::new()) {
+        match island_place_sync(app, HashMap::new()) {
             Ok((x, y, key)) => tracing::info!(x, y, key, "island probe: placed"),
             Err(e) => tracing::warn!(error = %e, "island probe: island_place"),
         }
@@ -175,15 +175,24 @@ mod generic {
     /// else top-centre of the work area of the remembered monitor for this topology, else of the
     /// monitor under the cursor (remembered from then on), else the primary.
     #[tauri::command]
-    pub fn island_place(
+    pub async fn island_place(
         app: AppHandle,
+        positions: HashMap<String, (f64, f64)>,
+    ) -> Result<(f64, f64, String), String> {
+        tauri::async_runtime::spawn_blocking(move || island_place_sync(&app, positions))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    fn island_place_sync(
+        app: &AppHandle,
         positions: HashMap<String, (f64, f64)>,
     ) -> Result<(f64, f64, String), String> {
         let monitors = app.available_monitors().map_err(|e| e.to_string())?;
         let mut key: Vec<String> = monitors.iter().map(monitor_key).collect();
         key.sort();
         let key = key.join(";");
-        let win = island(&app)?;
+        let win = island(app)?;
         let (x, y) = match positions.get(&key) {
             Some(&p) => {
                 win.set_position(LogicalPosition::new(p.0, p.1))
@@ -191,18 +200,18 @@ mod generic {
                 p
             }
             None => {
-                let mut remembered = load_monitors(&app);
+                let mut remembered = load_monitors(app);
                 let monitor = remembered
                     .get(&key)
                     .and_then(|name| monitors.iter().find(|m| m.name() == Some(name)))
                     .cloned()
-                    .or_else(|| monitor_under_cursor(&app))
+                    .or_else(|| monitor_under_cursor(app))
                     .or_else(|| app.primary_monitor().ok().flatten())
                     .or_else(|| monitors.first().cloned())
                     .ok_or("no monitors")?;
                 if let Some(name) = monitor.name() {
                     if remembered.insert(key.clone(), name.clone()) != Some(name.clone()) {
-                        save_monitors(&app, &remembered);
+                        save_monitors(app, &remembered);
                     }
                 }
                 let scale = monitor.scale_factor();

@@ -17,6 +17,7 @@
 use std::io::{ErrorKind, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(200);
 /// 222: the wait's tick — port, child, `startup.json`, `startup-progress` event.
 const TICK: Duration = Duration::from_millis(250);
+/// Maximum cadence for re-emitting an unchanged `startup-progress` payload (for the elapsed timer).
+const PROGRESS_HEARTBEAT: Duration = Duration::from_secs(1);
 /// 222: this long without a `seq` change marks the start `stalled` (the wait goes on).
 const SOFT_STALL: Duration = Duration::from_secs(90);
 /// 222: this long without a heartbeat (or progress) fails the start.
@@ -52,6 +55,9 @@ pub const EXIT_GRACE: Duration = Duration::from_secs(12);
 /// How often [`Daemon::stop`] looks for the daemon's exit.
 const EXIT_POLL: Duration = Duration::from_millis(100);
 const LOG_CAP: usize = 64 * 1024;
+/// Batching thresholds for `launch-log` IPC events (flush at most every 100 ms or 16 KiB).
+const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+const LOG_FLUSH_BYTES: usize = 16 * 1024;
 
 pub use crate::commands::Connection;
 
@@ -111,12 +117,61 @@ pub struct Launch {
     progress: Mutex<Shown>,
 }
 
+/// Meaningful fields of [`StartupProgress`] used to deduplicate `startup-progress` IPC events
+/// (excluding `waited_ms` and `hb_ms` churn).
+#[derive(Clone, Debug, PartialEq)]
+struct ProgressDigest {
+    seq: Option<u64>,
+    state: Option<String>,
+    phase: Option<String>,
+    label: Option<String>,
+    step: Option<Step>,
+    error: Option<String>,
+    alive: bool,
+    stalled: bool,
+}
+
+impl ProgressDigest {
+    fn from_status(status: Option<&StartupStatus>, alive: bool, stalled: bool) -> Self {
+        Self {
+            seq: status.map(|s| s.seq),
+            state: status.map(|s| s.state.clone()),
+            phase: status.map(|s| s.phase.clone()),
+            label: status.map(|s| s.label.clone()),
+            step: status.and_then(|s| s.step.clone()),
+            error: status.and_then(|s| s.error.clone()),
+            alive,
+            stalled,
+        }
+    }
+}
+
+/// Emit `startup-progress` immediately on any state change (or forced final tick), otherwise at
+/// most once per [`PROGRESS_HEARTBEAT`] so the UI's elapsed timer ticks without 4 Hz IPC churn.
+fn should_emit_progress(
+    last: Option<&(ProgressDigest, Instant)>,
+    next: &ProgressDigest,
+    now: Instant,
+    force: bool,
+) -> bool {
+    if force {
+        return true;
+    }
+    match last {
+        None => true,
+        Some((prev, at)) => {
+            prev != next || now.saturating_duration_since(*at) >= PROGRESS_HEARTBEAT
+        }
+    }
+}
+
 /// The last published progress, plus what a non-forced relaunch refuses on.
 #[derive(Default)]
 struct Shown {
     payload: StartupProgress,
     /// `Some(label)` while the engine is alive, not ready and moved within [`SOFT_STALL`].
     busy: Option<String>,
+    last_emitted: Option<(ProgressDigest, Instant)>,
 }
 
 /// 222: payload of the `startup-progress` event and of the `startup_status` command.
@@ -389,8 +444,18 @@ impl Launch {
         loop {
             let tick = Instant::now();
             if TcpStream::connect_timeout(&addr, POLL).is_ok() {
-                tracker.observe(read_status(data_dir, pid), Instant::now());
-                self.publish(generation, app, tracker.payload(started, true, false), None);
+                let now = Instant::now();
+                tracker.observe(read_status(data_dir, pid), now);
+                let digest = ProgressDigest::from_status(tracker.status(), true, false);
+                self.publish(
+                    generation,
+                    app,
+                    tracker.payload(started, true, false),
+                    None,
+                    digest,
+                    now,
+                    true,
+                );
                 return Ok(true);
             }
             let exit = {
@@ -411,11 +476,16 @@ impl Launch {
                 }
                 _ => None,
             };
+            let force = !matches!(verdict, Verdict::Wait { .. });
+            let digest = ProgressDigest::from_status(tracker.status(), exit.is_none(), stalled);
             self.publish(
                 generation,
                 app,
                 tracker.payload(started, exit.is_none(), stalled),
                 busy,
+                digest,
+                now,
+                force,
             );
             let label = tracker
                 .status()
@@ -453,26 +523,35 @@ impl Launch {
         msg
     }
 
-    /// Emit `startup-progress` and keep it for `startup_status`, unless a relaunch superseded
+    /// Keep `payload` for `startup_status` and emit `startup-progress` to `"main"` when the
+    /// meaningful state changed or [`PROGRESS_HEARTBEAT`] elapsed, unless a relaunch superseded
     /// `generation` (its reset must not be overwritten by the old start).
+    #[allow(clippy::too_many_arguments)]
     fn publish(
         &self,
         generation: u64,
         app: &AppHandle,
         payload: StartupProgress,
         busy: Option<String>,
+        digest: ProgressDigest,
+        now: Instant,
+        force: bool,
     ) {
-        {
+        let emit = {
             let inner = lock(&self.inner);
             if inner.generation != generation {
                 return;
             }
-            *lock(&self.progress) = Shown {
-                payload: payload.clone(),
-                busy,
-            };
-        }
-        if let Err(e) = app.emit(PROGRESS_EVENT, &payload) {
+            let mut shown = lock(&self.progress);
+            shown.payload = payload.clone();
+            shown.busy = busy;
+            let emit = should_emit_progress(shown.last_emitted.as_ref(), &digest, now, force);
+            if emit {
+                shown.last_emitted = Some((digest, now));
+            }
+            emit
+        };
+        if emit && let Err(e) = app.emit_to("main", PROGRESS_EVENT, &payload) {
             tracing::warn!(error = %e, "startup-progress emit");
         }
     }
@@ -844,22 +923,87 @@ fn cli_bin() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(t))
 }
 
-/// Master → ring + `launch-log` events until EOF/EIO (the daemon exited).
+/// Flush accumulated `launch-log` bytes to the `"main"` window only.
+fn flush_log_batch(pending: &Mutex<Vec<u8>>, app: &AppHandle) {
+    let chunk = std::mem::take(&mut *lock(pending));
+    if chunk.is_empty() {
+        return;
+    }
+    if let Err(e) = app.emit_to("main", "launch-log", String::from_utf8_lossy(&chunk)) {
+        tracing::warn!(error = %e, "launch-log emit");
+    }
+}
+
+/// Master → ring + batched `launch-log` events (at most every [`LOG_FLUSH_INTERVAL`] or
+/// [`LOG_FLUSH_BYTES`], targeted to `"main"`) until EOF/EIO (the daemon exited).
 fn drain(mut reader: Box<dyn Read + Send>, log: &Mutex<Vec<u8>>, app: &AppHandle) {
+    let pending = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let closed = Arc::new(AtomicBool::new(false));
+    tauri::async_runtime::spawn({
+        let pending = Arc::clone(&pending);
+        let notify = Arc::clone(&notify);
+        let closed = Arc::clone(&closed);
+        let app = app.clone();
+        async move {
+            let mut deadline: Option<tokio::time::Instant> = None;
+            loop {
+                let notified = notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+
+                let (len, is_closed) = {
+                    let buf = lock(&pending);
+                    (buf.len(), closed.load(Ordering::Acquire))
+                };
+                if len >= LOG_FLUSH_BYTES || (is_closed && len > 0) {
+                    flush_log_batch(&pending, &app);
+                    deadline = None;
+                    continue;
+                }
+                if is_closed {
+                    return;
+                }
+                if len == 0 {
+                    deadline = None;
+                    notified.await;
+                } else {
+                    let d = *deadline
+                        .get_or_insert_with(|| tokio::time::Instant::now() + LOG_FLUSH_INTERVAL);
+                    tokio::select! {
+                        _ = notified => {}
+                        _ = tokio::time::sleep_until(d) => {
+                            flush_log_batch(&pending, &app);
+                            deadline = None;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
     let mut buf = [0u8; 4096];
     loop {
         match reader.read(&mut buf) {
-            Ok(0) => return,
+            Ok(0) => break,
             Ok(n) => {
                 append(log, &buf[..n]);
-                if let Err(e) = app.emit("launch-log", String::from_utf8_lossy(&buf[..n])) {
-                    tracing::warn!(error = %e, "launch-log emit");
+                let wake = {
+                    let mut p = lock(&pending);
+                    let was_empty = p.is_empty();
+                    p.extend_from_slice(&buf[..n]);
+                    was_empty || p.len() >= LOG_FLUSH_BYTES
+                };
+                if wake {
+                    notify.notify_one();
                 }
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(_) => return,
+            Err(_) => break,
         }
     }
+    closed.store(true, Ordering::Release);
+    notify.notify_one();
 }
 
 fn append(log: &Mutex<Vec<u8>>, chunk: &[u8]) {
@@ -1284,5 +1428,55 @@ mod tests {
             t0.elapsed()
         );
         drainer.join().expect("drain thread");
+    }
+
+    #[test]
+    fn startup_progress_deduplicates_unchanged_ticks_until_change_or_heartbeat() {
+        let t0 = Instant::now();
+        let s1 = running();
+        let d1 = ProgressDigest::from_status(Some(&s1), true, false);
+        assert!(should_emit_progress(None, &d1, t0, false));
+
+        // Same seq/phase/state within 1 s: suppressed (even if hb_ms/waited_ms changed).
+        let last = Some((d1.clone(), t0));
+        assert!(!should_emit_progress(
+            last.as_ref(),
+            &d1,
+            t0 + Duration::from_millis(250),
+            false
+        ));
+        assert!(!should_emit_progress(
+            last.as_ref(),
+            &d1,
+            t0 + Duration::from_millis(999),
+            false
+        ));
+
+        // After 1 s heartbeat: allowed so elapsed timer ticks.
+        assert!(should_emit_progress(
+            last.as_ref(),
+            &d1,
+            t0 + PROGRESS_HEARTBEAT,
+            false
+        ));
+
+        // Meaningful change (seq / phase / stalled / force): emits immediately.
+        let s2 = StartupStatus {
+            seq: s1.seq + 1,
+            ..s1.clone()
+        };
+        let d2 = ProgressDigest::from_status(Some(&s2), true, false);
+        assert!(should_emit_progress(
+            last.as_ref(),
+            &d2,
+            t0 + Duration::from_millis(50),
+            false
+        ));
+        assert!(should_emit_progress(
+            last.as_ref(),
+            &d1,
+            t0 + Duration::from_millis(50),
+            true
+        ));
     }
 }
