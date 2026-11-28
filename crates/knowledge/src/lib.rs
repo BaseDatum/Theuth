@@ -638,7 +638,7 @@ impl runtime::Plugin for KnowledgePlugin {
             tracing::info!("knowledge disabled by config");
             return Ok(());
         }
-        let k = match Knowledge::open(&rt.data_dir, rt.clone()).await {
+        let k = match Knowledge::open_fast(&rt.data_dir, rt.clone()).await {
             Ok(k) => k,
             Err(e) => {
                 tracing::warn!("knowledge bundle unavailable: {e:#}");
@@ -661,6 +661,15 @@ impl runtime::Plugin for KnowledgePlugin {
         rt.subscribe::<KnowledgeActor, document::Exported>(&actor)
             .await;
         sync::start(k.clone(), cfg.sync_secs);
+
+        // Unified background startup (stat-diff sync + unborn HEAD reconcile)
+        // and periodic SQLite + git maintenance.
+        {
+            let k = k.clone();
+            tokio::spawn(async move {
+                k.run_background_startup_and_maintenance().await;
+            });
+        }
 
         // First use of the registry (00 §4, 12 §2).
         let rt = rt.clone();

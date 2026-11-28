@@ -14,10 +14,12 @@ use anyhow::{Context, anyhow, bail, ensure};
 use okf::{ConceptId, Document, RESERVED_FILENAMES, Value};
 use runtime::{Runtime, SessionId};
 use sqlx::FromRow;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 
 use crate::harvest;
-use crate::repo::{DREAMING_SIGNATURE, Repo, SIGNATURE};
+use crate::repo::{DEFAULT_GC_LOOSE_BUCKET_THRESHOLD, DREAMING_SIGNATURE, Repo, SIGNATURE};
 use crate::types::{
     AgentScope, Change, Concept, History, Hit, KnowledgeOp, Meta, Put, Receipt, Revision, Scoper,
     Source, Status, Sync, USER_OWNER, Uses, VerifyOutcome, Visibility,
@@ -50,6 +52,16 @@ const CREATE_CONCEPTS: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS concepts USING
     valid_until UNINDEXED, superseded_by UNINDEXED, merged_into UNINDEXED, consolidated_at UNINDEXED, \
     path UNINDEXED, mtime UNINDEXED, size UNINDEXED, \
     tokenize = 'porter unicode61 remove_diacritics 2')";
+/// Compact non-FTS stat table for fast `sync()` without scanning the FTS5 content table.
+const CREATE_CONCEPT_FILES: &str = "CREATE TABLE IF NOT EXISTS concept_files (\
+    path TEXT PRIMARY KEY, id TEXT NOT NULL, mtime INTEGER NOT NULL, size INTEGER NOT NULL)";
+const CREATE_CONCEPT_FILES_ID: &str =
+    "CREATE INDEX IF NOT EXISTS concept_files_id ON concept_files(id)";
+/// Compact non-FTS directory/title metadata table for fast `index.md` generation.
+const CREATE_CONCEPT_INDEX: &str = "CREATE TABLE IF NOT EXISTS concept_index (\
+    path TEXT PRIMARY KEY, dir TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL)";
+const CREATE_CONCEPT_INDEX_DIR: &str =
+    "CREATE INDEX IF NOT EXISTS concept_index_dir ON concept_index(dir)";
 /// Columns of [`MetaRow`], in `SELECT` order.
 pub(crate) const META_COLS: &str = "id, type, title, description, tags, scope, source, timestamp, owner, visibility, \
     status, hint, evidence, verified, valid_until, superseded_by, merged_into, consolidated_at";
@@ -155,6 +167,8 @@ struct HitRow {
 /// One concept as it goes into the index.
 struct Indexed {
     meta: Meta,
+    /// Title written into `index.md` (frontmatter title, or file stem if absent).
+    index_title: String,
     body: String,
     /// Root-relative path.
     path: String,
@@ -169,6 +183,11 @@ impl Indexed {
         let cid = ConceptId::from_path(root, abs)?;
         let id = cid.to_string();
         let fm = &doc.frontmatter;
+        let stem = abs
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let index_title = fm.title().map_or(stem, Cow::into_owned);
         let meta = Meta {
             type_: fm.type_().unwrap_or_default().into_owned(),
             title: fm
@@ -221,6 +240,7 @@ impl Indexed {
             .collect();
         Ok(Self {
             meta,
+            index_title,
             body: doc.body.clone(),
             path: abs.strip_prefix(root)?.to_string_lossy().into_owned(),
             mtime,
@@ -394,10 +414,42 @@ fn notify_document(id: String, path: PathBuf, isolated_root: Option<PathBuf>) {
     });
 }
 
-/// `okf::index::regenerate_indexes` minus dot-directories: the crate's walk
-/// lists `.git` under `# Subdirectories`. Same output otherwise (deepest-first
-/// so a parent reuses its children's descriptions); files whose text is
-/// unchanged are not rewritten. Returns the absolute paths written.
+/// Parent directory of a root-relative path (`"facts/a.md"` -> `"facts"`, `"a.md"` -> `""`).
+fn dir_of_rel(rel: &str) -> String {
+    let normalized = rel.replace('\\', "/");
+    match normalized.rsplit_once('/') {
+        Some((dir, _)) => dir.to_owned(),
+        None => String::new(),
+    }
+}
+
+/// File stem of a root-relative path (`"facts/a.md"` -> `"a"`).
+fn stem_of_rel(rel: &str) -> String {
+    Path::new(rel)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Collect the directory of every path in `paths` plus all ancestor directories up to `""` (root).
+fn affected_dirs_for(paths: &[PathBuf]) -> HashSet<String> {
+    let mut dirs = HashSet::new();
+    for path in paths {
+        let rel = path.to_string_lossy().replace('\\', "/");
+        let mut dir = dir_of_rel(&rel);
+        loop {
+            dirs.insert(dir.clone());
+            if dir.is_empty() {
+                break;
+            }
+            dir = dir_of_rel(&dir);
+        }
+    }
+    dirs
+}
+
+/// Full-disk index regeneration reference implementation (kept for tests).
+#[cfg(test)]
 fn regenerate_indexes(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     use okf::index::{IndexEntry, build_index_text, default_synthesize};
     use std::fs;
@@ -514,10 +566,158 @@ fn regenerate_indexes(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(written)
 }
 
-/// Steps 4–5 of a write (10 §2.3): regenerate every `index.md`, append `entry`
-/// under today's date in `log.md`. Returns the root-relative paths touched.
-fn finish_files(root: &Path, entry: &str) -> anyhow::Result<Vec<PathBuf>> {
-    let mut touched: Vec<PathBuf> = regenerate_indexes(root)
+/// Regenerate `index.md` files for `affected_dirs` (plus any directory missing
+/// an `index.md`) using metadata rows from SQLite `concept_index`, avoiding
+/// full-disk `.md` reads and YAML parsing. Produces identical markdown output
+/// to [`regenerate_indexes`]. Returns the absolute paths written.
+fn regenerate_indexes_from_rows(
+    root: &Path,
+    rows: &[(String, String, String, String)],
+    affected_dirs: &HashSet<String>,
+) -> std::io::Result<Vec<PathBuf>> {
+    use okf::index::{IndexEntry, build_index_text, default_synthesize};
+    use std::fs;
+
+    let mut dir_files: HashMap<String, Vec<(String, IndexEntry)>> = HashMap::new();
+    let mut dir_children: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut all_dirs: HashSet<String> = HashSet::new();
+
+    for (rel_path, type_, title, description) in rows {
+        let normalized = rel_path.replace('\\', "/");
+        if normalized
+            .split('/')
+            .any(|seg| seg.starts_with('.'))
+        {
+            continue;
+        }
+        let (dir, name) = match normalized.rsplit_once('/') {
+            Some((d, f)) => (d.to_owned(), f.to_owned()),
+            None => (String::new(), normalized),
+        };
+        if name == INDEX_MD || !name.ends_with(".md") {
+            continue;
+        }
+        dir_files.entry(dir.clone()).or_default().push((
+            name.clone(),
+            IndexEntry {
+                type_: type_.clone(),
+                title: title.clone(),
+                link: name,
+                description: description.clone(),
+            },
+        ));
+        let mut cur = dir;
+        loop {
+            all_dirs.insert(cur.clone());
+            if cur.is_empty() {
+                break;
+            }
+            let (parent, child_name) = match cur.rsplit_once('/') {
+                Some((p, c)) => (p.to_owned(), c.to_owned()),
+                None => (String::new(), cur.clone()),
+            };
+            dir_children
+                .entry(parent.clone())
+                .or_default()
+                .insert(child_name);
+            cur = parent;
+        }
+    }
+
+    if root.join(LOG_FILE).exists() {
+        dir_files.entry(String::new()).or_default().push((
+            LOG_FILE.to_owned(),
+            IndexEntry {
+                type_: String::new(),
+                title: stem_of_rel(LOG_FILE),
+                link: LOG_FILE.to_owned(),
+                description: String::new(),
+            },
+        ));
+        all_dirs.insert(String::new());
+    }
+
+    let mut dirs: Vec<String> = all_dirs.into_iter().collect();
+    dirs.sort_by(|a, b| {
+        let depth = |s: &str| if s.is_empty() { 0 } else { s.split('/').count() };
+        depth(b).cmp(&depth(a)).then_with(|| a.cmp(b))
+    });
+
+    let mut descriptions: HashMap<String, String> = HashMap::new();
+    let mut written = Vec::new();
+    for dir in &dirs {
+        let mut keyed: Vec<(String, IndexEntry)> = Vec::new();
+        if let Some(files) = dir_files.get(dir) {
+            keyed.extend(files.iter().cloned());
+        }
+        if let Some(subs) = dir_children.get(dir) {
+            for sub in subs {
+                let child_rel = if dir.is_empty() {
+                    sub.clone()
+                } else {
+                    format!("{dir}/{sub}")
+                };
+                keyed.push((
+                    sub.clone(),
+                    IndexEntry {
+                        type_: "Subdirectories".into(),
+                        title: sub.clone(),
+                        link: format!("{sub}/{INDEX_MD}"),
+                        description: descriptions.get(&child_rel).cloned().unwrap_or_default(),
+                    },
+                ));
+            }
+        }
+        if keyed.is_empty() {
+            continue;
+        }
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        let entries: Vec<IndexEntry> = keyed.into_iter().map(|(_, e)| e).collect();
+
+        let dir_path = if dir.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(dir)
+        };
+        let index_path = dir_path.join(INDEX_MD);
+        if affected_dirs.contains(dir) || !index_path.exists() {
+            let text = build_index_text(&entries);
+            if fs::read_to_string(&index_path).ok().as_deref() != Some(text.as_str()) {
+                if !dir_path.exists() {
+                    fs::create_dir_all(&dir_path)?;
+                }
+                fs::write(&index_path, &text)?;
+                written.push(index_path);
+            }
+        }
+        if dir.is_empty() {
+            continue;
+        }
+        let desc = match entries.as_slice() {
+            [only] if !only.description.is_empty() => only.description.clone(),
+            _ => {
+                let pairs: Vec<(String, String)> = entries
+                    .iter()
+                    .map(|e| (e.title.clone(), e.description.clone()))
+                    .collect();
+                default_synthesize(dir, &pairs)
+            }
+        };
+        descriptions.insert(dir.clone(), desc);
+    }
+    Ok(written)
+}
+
+/// Steps 4–5 of a write (10 §2.3): update affected `index.md` files from SQLite
+/// metadata rows and append `entry` under today's date in `log.md`. Returns the
+/// root-relative paths touched.
+fn finish_files_from_rows(
+    root: &Path,
+    rows: &[(String, String, String, String)],
+    affected_dirs: &HashSet<String>,
+    entry: &str,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let mut touched: Vec<PathBuf> = regenerate_indexes_from_rows(root, rows, affected_dirs)
         .context("regenerate index.md")?
         .into_iter()
         .filter_map(|p| p.strip_prefix(root).ok().map(Path::to_path_buf))
@@ -579,10 +779,18 @@ async fn open_db(path: &Path) -> anyhow::Result<SqlitePool> {
         .filename(path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(Duration::from_secs(5));
+        .synchronous(SqliteSynchronous::Normal)
+        .busy_timeout(Duration::from_secs(5))
+        .pragma("cache_size", "-32000")
+        .pragma("mmap_size", "67108864")
+        .pragma("temp_store", "MEMORY")
+        .pragma("journal_size_limit", "33554432");
     let pool = SqlitePoolOptions::new()
         .max_connections(4)
         .connect_with(opts)
+        .await?;
+    sqlx::query("PRAGMA auto_vacuum = INCREMENTAL")
+        .execute(&pool)
         .await?;
     // 67 §9 added `owner`/`visibility`, 136 §2.1 the status columns: an index
     // from before lacks them. `concepts` is derived, so drop it and let `sync`
@@ -592,12 +800,74 @@ async fn open_db(path: &Path) -> anyhow::Result<SqlitePool> {
         .await
         .is_err()
     {
-        sqlx::query("DROP TABLE IF EXISTS concepts")
-            .execute(&pool)
-            .await?;
+        for drop_sql in [
+            "DROP TABLE IF EXISTS concepts",
+            "DROP TABLE IF EXISTS concept_files",
+            "DROP TABLE IF EXISTS concept_index",
+        ] {
+            sqlx::query(drop_sql).execute(&pool).await?;
+        }
     }
-    for sql in [CREATE_CONCEPTS, CREATE_LINKS, CREATE_LINKS_DST, CREATE_USES] {
+    for sql in [
+        CREATE_CONCEPTS,
+        CREATE_CONCEPT_FILES,
+        CREATE_CONCEPT_FILES_ID,
+        CREATE_CONCEPT_INDEX,
+        CREATE_CONCEPT_INDEX_DIR,
+        CREATE_LINKS,
+        CREATE_LINKS_DST,
+        CREATE_USES,
+    ] {
         sqlx::query(sql).execute(&pool).await?;
+    }
+    // One-time backfill for existing `knowledge.sqlite` databases created before
+    // `concept_files` and `concept_index` existed.
+    let needs_files_backfill: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM concept_files LIMIT 1) \
+         AND EXISTS(SELECT 1 FROM concepts LIMIT 1)",
+    )
+    .fetch_one(&pool)
+    .await?;
+    if needs_files_backfill {
+        sqlx::query(
+            "INSERT OR REPLACE INTO concept_files (path, id, mtime, size) \
+             SELECT path, id, mtime, size FROM concepts",
+        )
+        .execute(&pool)
+        .await?;
+    }
+    let needs_index_backfill: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM concept_index LIMIT 1) \
+         AND EXISTS(SELECT 1 FROM concepts LIMIT 1)",
+    )
+    .fetch_one(&pool)
+    .await?;
+    if needs_index_backfill {
+        let rows: Vec<(String, String, String, String, String)> =
+            sqlx::query_as("SELECT path, id, type, title, description FROM concepts")
+                .fetch_all(&pool)
+                .await?;
+        let mut tx = pool.begin().await?;
+        for (rel_path, id, type_, title, description) in rows {
+            let dir = dir_of_rel(&rel_path);
+            let index_title = if title == id {
+                stem_of_rel(&rel_path)
+            } else {
+                title
+            };
+            sqlx::query(
+                "INSERT OR REPLACE INTO concept_index (path, dir, type, title, description) \
+                 VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(&rel_path)
+            .bind(&dir)
+            .bind(&type_)
+            .bind(&index_title)
+            .bind(&description)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
     }
     Ok(pool)
 }
@@ -611,17 +881,26 @@ struct Written {
 }
 
 impl Knowledge {
-    /// Create/open the bundle dir, open the repo (`gix::open | init`, then
-    /// reconcile), open the index (`CREATE VIRTUAL TABLE IF NOT EXISTS`, no
-    /// migrations: it is derived), run `sync` (10 §2.1, §2.4, §3.2).
+    /// Create/open the bundle dir, open the repo (`gix::open | init`), open the
+    /// index (`CREATE VIRTUAL TABLE IF NOT EXISTS`, no migrations: it is
+    /// derived), and synchronously run `sync` (10 §2.1, §2.4, §3.2).
     pub async fn open(data_dir: &Path, rt: Runtime) -> anyhow::Result<Arc<Self>> {
-        Self::open_bundle(data_dir, rt, None).await
+        Self::open_bundle(data_dir, rt, None, false).await
+    }
+
+    /// Fast startup open for [`crate::KnowledgePlugin`]: opens the repo and
+    /// SQLite pool in <20 ms without running `reconcile()` or `sync()`. Callers
+    /// should spawn [`Self::run_background_startup_and_maintenance`] immediately
+    /// after registering the actor.
+    pub async fn open_fast(data_dir: &Path, rt: Runtime) -> anyhow::Result<Arc<Self>> {
+        Self::open_bundle(data_dir, rt, None, true).await
     }
 
     async fn open_bundle(
         data_dir: &Path,
         rt: Runtime,
         isolated: Option<String>,
+        defer_sync: bool,
     ) -> anyhow::Result<Arc<Self>> {
         let root = data_dir.join(DIR);
         std::fs::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
@@ -676,16 +955,117 @@ impl Knowledge {
             consolidating: std::sync::RwLock::new(None),
             lifetimes,
         });
-        let s = k.sync().await?;
-        if !s.is_empty() {
-            tracing::info!(
-                added = s.added,
-                updated = s.updated,
-                removed = s.removed,
-                "knowledge sync"
-            );
+        if !defer_sync {
+            let s = k.sync().await?;
+            if !s.is_empty() {
+                tracing::info!(
+                    added = s.added,
+                    updated = s.updated,
+                    removed = s.removed,
+                    "knowledge sync"
+                );
+            }
+            k.reconcile_if_unborn().await;
         }
         Ok(k)
+    }
+
+    /// Reconcile the git repository only if HEAD is unborn (brand-new repo with no commits yet).
+    async fn reconcile_if_unborn(&self) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        match tokio::task::spawn_blocking(move || -> anyhow::Result<Option<String>> {
+            if repo.head_id()?.is_none() {
+                repo.reconcile()
+            } else {
+                Ok(None)
+            }
+        })
+        .await
+        {
+            Ok(Ok(Some(sha))) => {
+                tracing::info!(commit = %sha, "knowledge repo initial reconcile");
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    error = format!("{e:#}"),
+                    "knowledge initial reconcile failed"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "knowledge initial reconcile task failed");
+            }
+        }
+    }
+
+    /// Unified background startup and periodic maintenance loop launched by
+    /// [`crate::KnowledgePlugin::start`]:
+    /// 1. Runs `sync()` (single stat-diff walk via `concept_files`).
+    /// 2. On unborn HEAD, runs initial `repo.reconcile()`.
+    /// 3. After a 60 s boot delay and every 6 hours thereafter, runs SQLite
+    ///    maintenance (`wal_checkpoint`, `incremental_vacuum`, `optimize`) and
+    ///    automated git compaction (`Repo::maybe_gc`).
+    pub async fn run_background_startup_and_maintenance(&self) {
+        match self.sync().await {
+            Ok(s) if !s.is_empty() => {
+                tracing::info!(
+                    added = s.added,
+                    updated = s.updated,
+                    removed = s.removed,
+                    "knowledge background sync"
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(
+                    error = format!("{e:#}"),
+                    "knowledge background sync failed"
+                );
+            }
+        }
+        self.reconcile_if_unborn().await;
+
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        self.run_maintenance().await;
+
+        let mut interval = tokio::time::interval(Duration::from_secs(6 * 3600));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            self.run_maintenance().await;
+        }
+    }
+
+    /// Run one pass of SQLite and git maintenance.
+    pub async fn run_maintenance(&self) {
+        for pragma in [
+            "PRAGMA wal_checkpoint(PASSIVE)",
+            "PRAGMA incremental_vacuum(500)",
+            "PRAGMA optimize",
+        ] {
+            if let Err(e) = sqlx::query(pragma).execute(&self.db).await {
+                tracing::debug!(pragma, error = %e, "knowledge sqlite maintenance pragma failed");
+            }
+        }
+        if let Some(repo) = self.repo.clone() {
+            match tokio::task::spawn_blocking(move || {
+                repo.maybe_gc(DEFAULT_GC_LOOSE_BUCKET_THRESHOLD)
+            })
+            .await
+            {
+                Ok(Ok(true)) => tracing::info!("knowledge repo compacted"),
+                Ok(Ok(false)) => {}
+                Ok(Err(e)) => {
+                    tracing::debug!(error = format!("{e:#}"), "knowledge repo gc skipped");
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "knowledge repo gc task failed");
+                }
+            }
+        }
     }
 
     /// Bundle root.
@@ -764,7 +1144,7 @@ impl Knowledge {
             return Ok(k.clone());
         }
         let root = self.rt.data_dir.join("agent-memory").join(name);
-        let k = Self::open_bundle(&root, self.rt.clone(), Some(name.to_owned())).await?;
+        let k = Self::open_bundle(&root, self.rt.clone(), Some(name.to_owned()), false).await?;
         if let Some(s) = self
             .scoper
             .read()
@@ -834,7 +1214,7 @@ impl Knowledge {
     pub async fn sync(&self) -> anyhow::Result<Sync> {
         let _g = self.write.lock().await;
         let rows: Vec<(String, String, i64, i64)> =
-            sqlx::query_as("SELECT id, path, mtime, size FROM concepts")
+            sqlx::query_as("SELECT id, path, mtime, size FROM concept_files")
                 .fetch_all(&self.db)
                 .await?;
         let known: HashMap<String, (String, i64, i64)> = rows
@@ -1258,7 +1638,7 @@ impl Knowledge {
         let root = self.root.clone();
         let path = cid.to_path(&root);
         let rel = path.strip_prefix(&root)?.to_path_buf();
-        let row: Option<(String,)> = sqlx::query_as("SELECT id FROM concepts WHERE id = ?")
+        let row: Option<(String,)> = sqlx::query_as("SELECT id FROM concept_files WHERE id = ?")
             .bind(&id)
             .fetch_optional(&self.db)
             .await?;
@@ -1266,8 +1646,8 @@ impl Knowledge {
             bail!("no such concept: {id}");
         }
         let entry = format!("delete {id}");
-        let log_entry = entry.clone();
-        let (written, mut removed) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let affected_rel = rel.clone();
+        let mut removed = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<PathBuf>> {
             match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}
@@ -1287,10 +1667,13 @@ impl Knowledge {
                 }
                 let _ = std::fs::remove_dir(dir);
             }
-            Ok((finish_files(&root, &log_entry)?, removed))
+            Ok(removed)
         })
         .await??;
         self.remove_rows(&id).await?;
+        let written = self
+            .finish_files(std::slice::from_ref(&affected_rel), &entry)
+            .await?;
         removed.sort();
         let commit = self.commit(written, removed, entry).await;
         let docs = if self.isolated.is_some() {
@@ -1605,8 +1988,8 @@ impl Knowledge {
     }
 
     /// [`Self::write_concept`] for several files at once: every file written
-    /// and indexed, `index.md`/`log.md` regenerated once, ONE commit as
-    /// `author`. Metas in the order given.
+    /// and indexed, `index.md`/`log.md` regenerated once from SQLite, ONE
+    /// commit as `author`. Metas in the order given.
     async fn write_concepts(
         &self,
         files: Vec<(ConceptId, String)>,
@@ -1628,21 +2011,20 @@ impl Knowledge {
             docs.push((cid, text, doc));
         }
         let root = self.root.clone();
-        let entry = log_entry.to_owned();
-        let (ixs, mut touched) =
-            tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<Indexed>, Vec<PathBuf>)> {
-                let mut ixs = Vec::with_capacity(docs.len());
-                for (cid, text, doc) in &docs {
-                    let path = cid.to_path(&root);
-                    write_atomic(&path, text.as_bytes())
-                        .with_context(|| format!("write {}", path.display()))?;
-                    let (mtime, size) = stat(&path)?;
-                    ixs.push(Indexed::new(&root, &path, doc, mtime, size)?);
-                }
-                Ok((ixs, finish_files(&root, &entry)?))
-            })
-            .await??;
+        let ixs = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Indexed>> {
+            let mut ixs = Vec::with_capacity(docs.len());
+            for (cid, text, doc) in &docs {
+                let path = cid.to_path(&root);
+                write_atomic(&path, text.as_bytes())
+                    .with_context(|| format!("write {}", path.display()))?;
+                let (mtime, size) = stat(&path)?;
+                ixs.push(Indexed::new(&root, &path, doc, mtime, size)?);
+            }
+            Ok(ixs)
+        })
+        .await??;
         let mut metas = Vec::with_capacity(ixs.len());
+        let mut concept_paths = Vec::with_capacity(ixs.len());
         for ix in ixs {
             self.upsert(&ix).await?;
             notify_document(
@@ -1652,13 +2034,36 @@ impl Knowledge {
                     .as_ref()
                     .map(|_| self.root.parent().unwrap().to_path_buf()),
             );
-            touched.push(PathBuf::from(&ix.path));
+            concept_paths.push(PathBuf::from(&ix.path));
             metas.push(ix.meta);
         }
+        let mut touched = self.finish_files(&concept_paths, log_entry).await?;
+        touched.extend(concept_paths);
         let commit = self
             .commit_as(touched, Vec::new(), message.to_owned(), author)
             .await;
         Ok((metas, commit))
+    }
+
+    /// Update affected `index.md` files from SQLite `concept_index` and append
+    /// `entry` to `log.md`. Returns root-relative paths touched.
+    async fn finish_files(
+        &self,
+        affected_paths: &[PathBuf],
+        entry: &str,
+    ) -> anyhow::Result<Vec<PathBuf>> {
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT path, type, title, description FROM concept_index ORDER BY path",
+        )
+        .fetch_all(&self.db)
+        .await?;
+        let affected_dirs = affected_dirs_for(affected_paths);
+        let root = self.root.clone();
+        let entry = entry.to_owned();
+        tokio::task::spawn_blocking(move || {
+            finish_files_from_rows(&root, &rows, &affected_dirs, &entry)
+        })
+        .await?
     }
 
     /// Commit through the repo when present. A failure is logged, never
@@ -1698,9 +2103,10 @@ impl Knowledge {
         }
     }
 
-    /// Replace the concept's row and links. FTS5 has no UPSERT: delete, then insert.
+    /// Replace the concept's row, compact metadata tables, and links. FTS5 has no UPSERT: delete, then insert.
     async fn upsert(&self, ix: &Indexed) -> anyhow::Result<()> {
         let m = &ix.meta;
+        let dir = dir_of_rel(&ix.path);
         let mut tx = self.db.begin().await?;
         sqlx::query("DELETE FROM concepts WHERE id = ?")
             .bind(&m.id)
@@ -1735,6 +2141,26 @@ impl Knowledge {
         .bind(ix.size)
         .execute(&mut *tx)
         .await?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO concept_files (path, id, mtime, size) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&ix.path)
+        .bind(&m.id)
+        .bind(ix.mtime)
+        .bind(ix.size)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO concept_index (path, dir, type, title, description) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&ix.path)
+        .bind(&dir)
+        .bind(&m.type_)
+        .bind(&ix.index_title)
+        .bind(&m.description)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("DELETE FROM links WHERE src = ?")
             .bind(&m.id)
             .execute(&mut *tx)
@@ -1757,10 +2183,25 @@ impl Knowledge {
 
     async fn remove_rows(&self, id: &str) -> anyhow::Result<()> {
         let mut tx = self.db.begin().await?;
+        let paths: Vec<(String,)> =
+            sqlx::query_as("SELECT path FROM concept_files WHERE id = ?")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?;
         sqlx::query("DELETE FROM concepts WHERE id = ?")
             .bind(id)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM concept_files WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        for (path,) in paths {
+            sqlx::query("DELETE FROM concept_index WHERE path = ?")
+                .bind(path)
+                .execute(&mut *tx)
+                .await?;
+        }
         sqlx::query("DELETE FROM links WHERE src = ?")
             .bind(id)
             .execute(&mut *tx)
@@ -4337,5 +4778,116 @@ mod tests {
         // Inspection wrote and committed nothing.
         assert_eq!(k.history(None, 10).await.unwrap().changes, h);
         assert!(k.get("facts/a").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn open_fast_defers_sync_and_backfills_compact_tables() {
+        let dir = crate::test_dir("knowledge-fast");
+        let root = dir.path().join(DIR);
+        std::fs::create_dir_all(root.join("facts")).unwrap();
+        std::fs::write(
+            root.join("facts/pre.md"),
+            "---\ntype: fact\ntitle: Preexisting\ndescription: Already on disk\n---\nbody\n",
+        )
+        .unwrap();
+
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let k = Knowledge::open_fast(dir.path(), rt.clone()).await.unwrap();
+        // open_fast does not eagerly sync or reconcile on startup.
+        assert!(k.list(None, None, None, 10).await.unwrap().is_empty());
+        assert!(k.repo.as_ref().unwrap().head_id().unwrap().is_none());
+
+        // Background sync indexes and commits the preexisting file.
+        let s = k.sync().await.unwrap();
+        assert_eq!((s.added, s.updated, s.removed), (1, 0, 0));
+        assert_eq!(k.list(None, None, None, 10).await.unwrap().len(), 1);
+        assert!(k.repo.as_ref().unwrap().head_id().unwrap().is_some());
+
+        // Simulate upgrading an older knowledge.sqlite that has `concepts` rows
+        // but empty `concept_files` and `concept_index`.
+        sqlx::query("DELETE FROM concept_files")
+            .execute(&k.db)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM concept_index")
+            .execute(&k.db)
+            .await
+            .unwrap();
+        drop(k);
+
+        let k2 = Knowledge::open_fast(dir.path(), rt).await.unwrap();
+        let files_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM concept_files")
+            .fetch_one(&k2.db)
+            .await
+            .unwrap();
+        let index_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM concept_index")
+            .fetch_one(&k2.db)
+            .await
+            .unwrap();
+        assert_eq!(files_count, 1);
+        assert_eq!(index_count, 1);
+        // Clean sync sees zero changes and performs zero commits.
+        let head_before = k2.repo.as_ref().unwrap().head_id().unwrap();
+        assert!(k2.sync().await.unwrap().is_empty());
+        assert_eq!(k2.repo.as_ref().unwrap().head_id().unwrap(), head_before);
+
+        // Maintenance pragmas + GC check succeed cleanly.
+        k2.run_maintenance().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_index_generation_matches_full_disk_walk_without_reparsing_others() {
+        let (_dir, k) = open().await;
+        k.put(
+            Put {
+                description: Some("Rust compiler notes".into()),
+                ..put("facts/rust", "Rust", "body 1")
+            },
+            Source::Model,
+        )
+        .await
+        .unwrap();
+        k.put(
+            Put {
+                description: Some("Deep nested concept".into()),
+                ..put("notes/sub/deep", "Deep", "body 2")
+            },
+            Source::Model,
+        )
+        .await
+        .unwrap();
+        k.put(
+            Put {
+                description: Some("Second fact".into()),
+                ..put("facts/cargo", "Cargo", "body 3")
+            },
+            Source::Model,
+        )
+        .await
+        .unwrap();
+
+        let root_idx = std::fs::read_to_string(k.root().join(INDEX_MD)).unwrap();
+        let facts_idx = std::fs::read_to_string(k.root().join("facts").join(INDEX_MD)).unwrap();
+        let notes_idx = std::fs::read_to_string(k.root().join("notes").join(INDEX_MD)).unwrap();
+        let sub_idx = std::fs::read_to_string(k.root().join("notes/sub").join(INDEX_MD)).unwrap();
+
+        // Full-disk reference walk must agree byte-for-byte (rewrites 0 files).
+        let rewritten = regenerate_indexes(k.root()).unwrap();
+        assert!(
+            rewritten.is_empty(),
+            "SQLite-generated index.md must match disk-walk format byte-for-byte; rewritten={rewritten:?}\nroot:\n{root_idx}\nfacts:\n{facts_idx}\nnotes:\n{notes_idx}\nsub:\n{sub_idx}"
+        );
+
+        // Corrupt an unrelated directory's file on disk without syncing: writing
+        // to `facts/` must NOT re-read `notes/sub/deep.md` from disk.
+        std::fs::write(k.root().join("notes/sub/deep.md"), "not valid yaml ---").unwrap();
+        k.put(put("facts/third", "Third", "body 4"), Source::Model)
+            .await
+            .unwrap();
+        let updated_facts =
+            std::fs::read_to_string(k.root().join("facts").join(INDEX_MD)).unwrap();
+        assert!(updated_facts.contains("third.md"), "{updated_facts}");
+        let updated_root = std::fs::read_to_string(k.root().join(INDEX_MD)).unwrap();
+        assert!(updated_root.contains("[notes](notes/index.md)"), "{updated_root}");
     }
 }

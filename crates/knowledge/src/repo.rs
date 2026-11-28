@@ -4,6 +4,7 @@
 //! `spawn_blocking`. Every call opens a thread-local view of the shared
 //! repository, so a `Repo` may be used from any thread.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
@@ -51,15 +52,20 @@ pub struct CommitChanges {
 pub const SIGNATURE: (&str, &str) = ("theuth", "theuth@localhost");
 /// Author of dreaming's consolidation commits (136 §3.1 item 4).
 pub const DREAMING_SIGNATURE: (&str, &str) = ("dreaming", "dreaming@localhost");
+/// Default `.git/objects/00` file count threshold for [`Repo::maybe_gc`] (~2,000 loose objects).
+pub const DEFAULT_GC_LOOSE_BUCKET_THRESHOLD: usize = 8;
 
-/// A normal `.git` at the bundle root, loose objects only.
+/// A normal `.git` at the bundle root; `gix` writes loose objects and
+/// [`Repo::maybe_gc`] periodically repacks them via the `git` CLI when present.
 pub struct Repo {
     root: PathBuf,
     inner: gix::ThreadSafeRepository,
 }
 
 impl Repo {
-    /// `gix::open(root)` or `gix::init(root)`, then [`Self::reconcile`].
+    /// `gix::open(root)` or `gix::init(root)` without walking the working tree.
+    /// Call [`Self::reconcile`] or [`Self::reconcile_paths`] separately when
+    /// syncing HEAD with on-disk changes.
     pub fn open(root: &Path) -> anyhow::Result<Self> {
         // Isolated: no global/system config, no environment — the bundle's
         // history must not depend on the user's git setup.
@@ -74,22 +80,33 @@ impl Repo {
             )
             .with_context(|| format!("init knowledge repo at {}", root.display()))?,
         };
-        let repo = Self {
+        Ok(Self {
             root: root.to_path_buf(),
             inner,
-        };
-        repo.reconcile()?;
-        Ok(repo)
+        })
     }
 
-    /// Hash every file under the root (skipping `.git/`), build the full tree;
-    /// when it differs from HEAD's tree commit `reconcile` and return its
-    /// abbreviated id.
+    /// Bundle root directory containing `.git`.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Compare every file under the root (skipping `.git/`) against HEAD's
+    /// tree, writing blobs only for added/modified files and removing deleted
+    /// entries. When the resulting tree differs from HEAD's tree, commit
+    /// `reconcile` and return its abbreviated id.
     pub fn reconcile(&self) -> anyhow::Result<Option<String>> {
         let repo = self.inner.to_thread_local();
         let head = head_commit(&repo)?;
-        let empty = ObjectId::empty_tree(repo.object_hash());
-        let mut editor = repo.edit_tree(empty)?;
+        let base = base_tree(&repo, head.as_ref())?;
+        let mut existing = HashMap::new();
+        if head.is_some() {
+            collect_tree_blobs(&repo, base, "", &mut existing)?;
+        }
+        let mut editor = repo.edit_tree(base)?;
+        let mut seen = HashSet::with_capacity(existing.len());
+        let mut dirty = false;
+        let hash_kind = repo.object_hash();
         let mut dirs = vec![self.root.clone()];
         while let Some(dir) = dirs.pop() {
             for entry in std::fs::read_dir(&dir)? {
@@ -99,16 +116,128 @@ impl Repo {
                         dirs.push(path);
                     }
                 } else if path.is_file() {
-                    let blob = repo.write_blob(std::fs::read(&path)?)?;
-                    editor.upsert(rel(path.strip_prefix(&self.root)?)?, EntryKind::Blob, blob)?;
+                    let rel_path = rel(path.strip_prefix(&self.root)?)?;
+                    seen.insert(rel_path.clone());
+                    let bytes = std::fs::read(&path)?;
+                    let oid = gix::objs::compute_hash(hash_kind, gix::objs::Kind::Blob, &bytes)?;
+                    if existing.get(&rel_path) == Some(&oid) {
+                        continue;
+                    }
+                    let blob = repo.write_blob(&bytes)?;
+                    editor.upsert(rel_path, EntryKind::Blob, blob)?;
+                    dirty = true;
                 }
             }
         }
+        for old_path in existing.keys() {
+            if !seen.contains(old_path) {
+                editor.remove(old_path)?;
+                dirty = true;
+            }
+        }
+        if !dirty {
+            return Ok(None);
+        }
         let tree = editor.write()?.detach();
-        if tree == base_tree(&repo, head.as_ref())? {
+        if tree == base {
             return Ok(None);
         }
         commit(&repo, tree, head.map(|c| c.id), "reconcile", SIGNATURE).map(Some)
+    }
+
+    /// Incrementally reconcile only the specified `written` and `removed`
+    /// root-relative paths on top of HEAD's tree. Returns `Ok(None)` without
+    /// creating a commit when nothing changed.
+    pub fn reconcile_paths(
+        &self,
+        written: &[PathBuf],
+        removed: &[PathBuf],
+    ) -> anyhow::Result<Option<String>> {
+        if written.is_empty() && removed.is_empty() {
+            return Ok(None);
+        }
+        let repo = self.inner.to_thread_local();
+        let head = head_commit(&repo)?;
+        let base = base_tree(&repo, head.as_ref())?;
+        let mut editor = repo.edit_tree(base)?;
+        for path in written {
+            let blob = repo.write_blob(std::fs::read(self.root.join(path))?)?;
+            editor.upsert(rel(path)?, EntryKind::Blob, blob)?;
+        }
+        for path in removed {
+            editor.remove(rel(path)?)?;
+        }
+        let tree = editor.write()?.detach();
+        if tree == base {
+            return Ok(None);
+        }
+        commit(&repo, tree, head.map(|c| c.id), "reconcile", SIGNATURE).map(Some)
+    }
+
+    /// Count loose object files in `.git/objects/00` (1/256th of total loose objects).
+    pub fn loose_bucket_count(&self) -> std::io::Result<usize> {
+        let bucket = self.root.join(".git").join("objects").join("00");
+        match std::fs::read_dir(&bucket) {
+            Ok(rd) => Ok(rd
+                .filter_map(Result::ok)
+                .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+                .count()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Repack loose objects via the `git` CLI when `.git/objects/00` reaches
+    /// `loose_bucket_threshold` (e.g. `8` ≈ 2,000 loose objects). Returns
+    /// `Ok(true)` if compaction ran and succeeded, `Ok(false)` if below
+    /// threshold or if the `git` binary is unavailable.
+    pub fn maybe_gc(&self, loose_bucket_threshold: usize) -> anyhow::Result<bool> {
+        let count = self.loose_bucket_count()?;
+        if count < loose_bucket_threshold {
+            return Ok(false);
+        }
+        let repack = match std::process::Command::new("git")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .arg("-C")
+            .arg(&self.root)
+            .args(["repack", "-adq", "--window=50", "--depth=50"])
+            .output()
+        {
+            Ok(out) => out,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tracing::debug!("git binary unavailable; skipping knowledge repo compaction");
+                return Ok(false);
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, "git repack failed to start; skipping compaction");
+                return Ok(false);
+            }
+        };
+        if !repack.status.success() {
+            tracing::debug!(
+                status = %repack.status,
+                stderr = %String::from_utf8_lossy(&repack.stderr).trim(),
+                "git repack exited non-zero"
+            );
+            return Ok(false);
+        }
+        if let Ok(prune) = std::process::Command::new("git")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .arg("-C")
+            .arg(&self.root)
+            .args(["prune-packed", "-q"])
+            .output()
+            && !prune.status.success()
+        {
+            tracing::debug!(
+                status = %prune.status,
+                stderr = %String::from_utf8_lossy(&prune.stderr).trim(),
+                "git prune-packed exited non-zero"
+            );
+        }
+        Ok(true)
     }
 
     /// Commit `written` (read from disk) and `removed` (root-relative paths)
@@ -450,6 +579,31 @@ fn base_tree(repo: &Repository, head: Option<&Commit<'_>>) -> anyhow::Result<Obj
     })
 }
 
+/// Collect every blob entry in `tree_id` as `rel_path -> blob ObjectId`.
+fn collect_tree_blobs(
+    repo: &Repository,
+    tree_id: ObjectId,
+    prefix: &str,
+    out: &mut HashMap<String, ObjectId>,
+) -> anyhow::Result<()> {
+    let tree = repo.find_object(tree_id)?.into_tree();
+    for entry in tree.iter() {
+        let entry = entry?;
+        let name = entry.filename().to_str()?;
+        let path = if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if entry.mode().is_tree() {
+            collect_tree_blobs(repo, entry.oid().to_owned(), &path, out)?;
+        } else if entry.mode().is_blob() {
+            out.insert(path, entry.oid().to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// Write a commit as `author` and advance HEAD; returns the abbreviated id.
 fn commit(
     repo: &Repository,
@@ -577,11 +731,14 @@ mod tests {
     }
 
     #[test]
-    fn open_with_files_reconciles_once() {
+    fn open_does_not_reconcile_eagerly_and_reconcile_commits_diffs_only() {
         let (_g, root) = tmp();
         put(&root, "a.md", "a\n");
         put(&root, "sub/b.md", "b\n");
         let repo = Repo::open(&root).unwrap();
+        // Repo::open is fast and skips walking the worktree.
+        assert!(repo.history(None, 10).unwrap().is_empty());
+        assert!(repo.reconcile().unwrap().is_some());
         let history = repo.history(None, 10).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].message, "reconcile");
@@ -591,14 +748,102 @@ mod tests {
                 .unwrap(),
             Some(b"b\n".to_vec())
         );
-        // Nothing changed on disk: reopening does not add a commit.
+        // Nothing changed on disk: reopening and reconciling add no commit.
         let repo = Repo::open(&root).unwrap();
+        assert_eq!(repo.reconcile().unwrap(), None);
         assert_eq!(repo.history(None, 10).unwrap().len(), 1);
         // Edited on disk while "down": exactly one reconcile commit.
         put(&root, "a.md", "a2\n");
         assert!(repo.reconcile().unwrap().is_some());
         assert_eq!(repo.history(None, 10).unwrap().len(), 2);
         assert_eq!(repo.reconcile().unwrap(), None);
+        // Deleted on disk while "down": reconcile removes it from HEAD.
+        std::fs::remove_file(root.join("sub/b.md")).unwrap();
+        let sha = repo.reconcile().unwrap().unwrap();
+        assert_eq!(repo.show(Path::new("sub/b.md"), &sha).unwrap(), None);
+        assert_eq!(repo.history(None, 10).unwrap().len(), 3);
+        assert_eq!(repo.reconcile().unwrap(), None);
+    }
+
+    #[test]
+    fn reconcile_paths_updates_only_changed_and_removed_paths() {
+        let (_g, root) = tmp();
+        let repo = Repo::open(&root).unwrap();
+        assert_eq!(repo.reconcile_paths(&[], &[]).unwrap(), None);
+
+        let a = put(&root, "a.md", "v1\n");
+        let b = put(&root, "sub/b.md", "b1\n");
+        let c1 = repo
+            .reconcile_paths(&[a.clone(), b.clone()], &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(repo.show(&a, &c1).unwrap(), Some(b"v1\n".to_vec()));
+        assert_eq!(repo.show(&b, &c1).unwrap(), Some(b"b1\n".to_vec()));
+
+        // Reconciling an unchanged path produces no commit.
+        assert_eq!(repo.reconcile_paths(std::slice::from_ref(&a), &[]).unwrap(), None);
+
+        // Updating a and removing b keeps everything consistent.
+        put(&root, "a.md", "v2\n");
+        std::fs::remove_file(root.join(&b)).unwrap();
+        let c2 = repo
+            .reconcile_paths(std::slice::from_ref(&a), std::slice::from_ref(&b))
+            .unwrap()
+            .unwrap();
+        assert_eq!(repo.show(&a, &c2).unwrap(), Some(b"v2\n".to_vec()));
+        assert_eq!(repo.show(&b, &c2).unwrap(), None);
+        assert_eq!(repo.history(None, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn maybe_gc_triggers_above_threshold_and_skips_below() {
+        let (_g, root) = tmp();
+        let repo = Repo::open(&root).unwrap();
+        // Find two payloads whose git blob SHA-1 starts with `00` so they land
+        // as real valid loose objects in `.git/objects/00/`.
+        let mut payloads = Vec::new();
+        let mut n = 0u64;
+        while payloads.len() < 2 {
+            let candidate = format!("gc-probe-payload-{n}\n");
+            let oid = gix::objs::compute_hash(
+                gix::hash::Kind::Sha1,
+                gix::objs::Kind::Blob,
+                candidate.as_bytes(),
+            )
+            .unwrap();
+            if oid.as_bytes()[0] == 0x00 {
+                payloads.push(candidate);
+            }
+            n += 1;
+        }
+        let a = put(&root, "a.md", &payloads[0]);
+        let b = put(&root, "b.md", &payloads[1]);
+        let sha = repo.commit(&[a.clone(), b.clone()], &[], "seed").unwrap();
+
+        let count = repo.loose_bucket_count().unwrap();
+        assert!(count >= 2, "expected at least 2 loose objects in 00, got {count}");
+        // Below threshold: skipped without running git.
+        assert!(!repo.maybe_gc(count + 1).unwrap());
+        assert_eq!(repo.loose_bucket_count().unwrap(), count);
+
+        // At/above threshold: triggers compaction (when `git` CLI is present).
+        let git_available = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let compacted = repo.maybe_gc(count).unwrap();
+        if git_available {
+            assert!(compacted, "expected maybe_gc to compact when at threshold");
+            assert_eq!(
+                repo.loose_bucket_count().unwrap(),
+                0,
+                "loose objects should be packed and pruned"
+            );
+            // Existing Repo handle must still read commits/blobs after repack.
+            assert_eq!(repo.show(&a, &sha).unwrap(), Some(payloads[0].as_bytes().to_vec()));
+            assert_eq!(repo.show(&b, &sha).unwrap(), Some(payloads[1].as_bytes().to_vec()));
+            assert_eq!(repo.history(None, 10).unwrap().len(), 1);
+        }
     }
 
     #[test]
@@ -689,6 +934,7 @@ mod tests {
         let (_g, root) = tmp();
         let a = put(&root, "a.md", "only\n");
         let repo = Repo::open(&root).unwrap();
+        repo.reconcile().unwrap();
         assert_eq!(repo.last_diff(&a).unwrap(), None);
         assert_eq!(repo.previous(&a).unwrap(), None);
         assert_eq!(repo.history(Some(&a), 10).unwrap().len(), 1);

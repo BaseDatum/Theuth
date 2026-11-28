@@ -26,9 +26,9 @@
 //! each way per exchange; the dialer speaks first at each step so neither
 //! side writes while the other is not reading.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -382,12 +382,42 @@ fn save_base(path: &Path, base: &Base) -> anyhow::Result<()> {
     write_atomic(path, &serde_json::to_vec(base)?)
 }
 
+/// Per-repo cache of the most recently computed manifest keyed by HEAD OID,
+/// so periodic peer sync ticks avoid walking the full commit history when HEAD
+/// has not moved.
+static MANIFEST_CACHE: OnceLock<Mutex<HashMap<PathBuf, (String, Manifest)>>> = OnceLock::new();
+
+#[cfg(test)]
+static MANIFEST_REBUILDS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+
 /// HEAD's paths with the time of the commit that last touched each, and
 /// tombstones for paths whose last touch was a deletion.
 pub fn manifest(repo: &Repo) -> anyhow::Result<Manifest> {
     let Some(head) = repo.head_id()? else {
         return Ok(Manifest::default());
     };
+    let head_str = head.to_string();
+    let cache = MANIFEST_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = repo.root().to_path_buf();
+    if let Some((_, cached_manifest)) = cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&key)
+        .filter(|(h, _)| h == &head_str)
+    {
+        return Ok(cached_manifest.clone());
+    }
+
+    #[cfg(test)]
+    {
+        let counts = MANIFEST_REBUILDS.get_or_init(|| Mutex::new(HashMap::new()));
+        *counts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(key.clone())
+            .or_default() += 1;
+    }
+
     let mut files = BTreeMap::new();
     // Newest first: the first commit naming a path is its last touch.
     for c in repo.changes_from(head)? {
@@ -398,11 +428,19 @@ pub fn manifest(repo: &Repo) -> anyhow::Result<Manifest> {
             });
         }
     }
-    Ok(Manifest {
-        head: Some(head.to_string()),
+    let out = Manifest {
+        head: Some(head_str.clone()),
         files,
         hub: false,
-    })
+    };
+    {
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(key, (head_str, out.clone()));
+    }
+    Ok(out)
 }
 
 /// `theirs` beats `mine` for one path: newer commit, tie by blob id.
@@ -866,5 +904,42 @@ mod tests {
         let before = heads();
         sync_with(&hub, true, &node, false).await;
         assert_eq!(heads(), before, "settled");
+    }
+
+    #[tokio::test]
+    async fn manifest_is_cached_by_head_oid_and_invalidates_on_commit() {
+        let (_dir, k) = bundle().await;
+        let repo = k.repo.as_ref().unwrap();
+        let key = repo.root().to_path_buf();
+        let rebuilds = || {
+            MANIFEST_REBUILDS
+                .get()
+                .and_then(|m| m.lock().unwrap().get(&key).copied())
+                .unwrap_or(0)
+        };
+
+        // Unborn HEAD returns empty manifest without caching.
+        assert!(manifest(repo).unwrap().head.is_none());
+        assert_eq!(rebuilds(), 0);
+
+        k.put(put("facts/one", "first"), Source::User).await.unwrap();
+        let m1 = manifest(repo).unwrap();
+        assert_eq!(rebuilds(), 1);
+        assert!(m1.files.contains_key("facts/one.md"));
+
+        // Repeated calls with unchanged HEAD hit the cache.
+        let m2 = manifest(repo).unwrap();
+        assert_eq!(rebuilds(), 1, "unchanged HEAD must hit manifest cache");
+        assert_eq!(m1.head, m2.head);
+        assert_eq!(m1.files, m2.files);
+
+        // Moving HEAD recomputes the manifest once and updates the cache.
+        k.put(put("facts/two", "second"), Source::User).await.unwrap();
+        let m3 = manifest(repo).unwrap();
+        assert_eq!(rebuilds(), 2, "new HEAD must recompute manifest");
+        assert_ne!(m3.head, m1.head);
+        assert!(m3.files.contains_key("facts/two.md"));
+        let _ = manifest(repo).unwrap();
+        assert_eq!(rebuilds(), 2, "recomputed HEAD must be cached");
     }
 }
