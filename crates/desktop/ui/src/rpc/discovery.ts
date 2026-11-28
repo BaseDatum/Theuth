@@ -93,7 +93,17 @@ export function supportsTopic(d: Discovery, key: TopicKey): boolean {
 }
 
 export function supports(d: Discovery, required: Requirements): boolean {
-  if (!ready(d) || !d.document) return false
+  if (d.phase === 'legacy') {
+    if (required.fields?.length) return false
+    if (required.methods) {
+      for (let i = 0; i < required.methods.length; i++) {
+        if (d.unavailable.has(required.methods[i]!)) return false
+      }
+    }
+    return true
+  }
+  const usable = d.phase === 'ready' || ((d.phase === 'connecting' || d.phase === 'discovering') && d.document !== null)
+  if (!usable || !d.document) return false
   const doc = d.document
   const index = getDiscoveryIndex(d, doc)
   if (required.methods) {

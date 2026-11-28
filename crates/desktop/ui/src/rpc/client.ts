@@ -95,7 +95,7 @@ export class RpcClient {
       if (this.#closed || s === this.#state) return
       const was = this.#state
       if (s === 'reconnecting' && !this.#drop && (was === 'open' || this.#resetting)) this.#drop = { at: Date.now(), why: this.#resetting ?? why ?? 'onclose' }
-      const generation = this.#invalidate('connection changed')
+      const generation = this.#invalidate('connection changed', false)
       if (this.#closed || generation !== this.#generation) return
       if (s === 'open') this.#setDiscovery({ ...this.#discovery, phase: 'discovering' })
       if (this.#closed || generation !== this.#generation) return
@@ -251,7 +251,7 @@ export class RpcClient {
       window.removeEventListener('pageshow', this.#foreground)
     }
     this.#t.close()
-    this.#invalidate('closed')
+    this.#invalidate('closed', true)
     this.#setState('closed')
   }
 
@@ -265,7 +265,7 @@ export class RpcClient {
     return promise
   }
 
-  #invalidate(why: string): number {
+  #invalidate(why: string, resetDiscovery = false): number {
     const generation = ++this.#generation
     this.#failPending(why)
     this.#bySubId.clear()
@@ -274,7 +274,18 @@ export class RpcClient {
     this.#barrier = Promise.withResolvers<void>()
     void this.#barrier.promise.catch(() => undefined)
     this.#diagnostics = 0
-    this.#setDiscovery(disconnected())
+    if (resetDiscovery) {
+      this.#setDiscovery(disconnected())
+    } else {
+      // Preserve last-known verified discovery document across transient reconnects on the same engine;
+      // `#negotiate` overwrites it once complete (or `#failDiscovery` clears it on failure).
+      this.#setDiscovery({
+        phase: 'connecting',
+        capabilities: this.#discovery.capabilities,
+        document: this.#discovery.document,
+        unavailable: this.#discovery.unavailable,
+      })
+    }
     return generation
   }
 
