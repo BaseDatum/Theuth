@@ -9,6 +9,7 @@ use anyhow::Context as _;
 use sqlx::Row as _;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteRow,
+    SqliteSynchronous,
 };
 
 use crate::config::EdgeChoice;
@@ -43,14 +44,16 @@ impl Store {
             .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .pragma("auto_vacuum", "INCREMENTAL")
+            .pragma("temp_store", "MEMORY")
             .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(opts)
             .await
             .with_context(|| format!("open {}", path.display()))?;
-        sqlx::migrate!("./migrations")
-            .run(&pool)
+        platform::startup::migrate::run("share", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run share migrations")?;
         Ok(Self { pool })

@@ -9,7 +9,9 @@ use std::time::Duration;
 use anyhow::Context as _;
 use chrono::{DateTime, Local};
 use runtime::SessionId;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 
 use crate::RunInfo;
 
@@ -73,14 +75,16 @@ impl Store {
             .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .pragma("auto_vacuum", "INCREMENTAL")
+            .pragma("temp_store", "MEMORY")
             .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(opts)
             .await
             .with_context(|| format!("open {}", path.display()))?;
-        sqlx::migrate!("./migrations")
-            .run(&pool)
+        platform::startup::migrate::run("schedule", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
         let orphans: Vec<(i64, String, Option<String>, String)> = sqlx::query_as(

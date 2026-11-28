@@ -1528,7 +1528,26 @@ impl runtime::Plugin for MeshPlugin {
 
         let (events, _) = broadcast::channel(256);
         let started_ms = now_ms();
-        let self_stats = {
+        let machine = platform::process::machine();
+        let initial_class = cfg.class.unwrap_or(EngineClass::Desktop);
+        let initial_stats = EngineStats {
+            id: net.id.clone(),
+            uptime_since_ms: started_ms,
+            class: initial_class,
+            availability_30d: 1.0,
+            harnesses: vec!["native".into()],
+            repos: vec![],
+            display: false,
+            gpu: false,
+            accelerator: None,
+            os: machine.os.into(),
+            os_name: machine.os_name.clone(),
+            arch: machine.arch.into(),
+            host: machine.host.clone(),
+        };
+        // Spawn `stats::probe` (`pmset` + git walk) asynchronously so it never blocks
+        // `MeshPlugin::start`; the background attach task joins it and writes the full row.
+        let probe_task = {
             let (id, data_dir, workspaces, class) = (
                 net.id.clone(),
                 rt.data_dir.clone(),
@@ -1537,22 +1556,6 @@ impl runtime::Plugin for MeshPlugin {
             );
             tokio::task::spawn_blocking(move || {
                 stats::probe(id, started_ms, &data_dir, &workspaces, class)
-            })
-            .await
-            .unwrap_or_else(|_| EngineStats {
-                id: net.id.clone(),
-                uptime_since_ms: started_ms,
-                class: EngineClass::Desktop,
-                availability_30d: 1.0,
-                harnesses: vec!["native".into()],
-                repos: vec![],
-                display: false,
-                gpu: false,
-                accelerator: None,
-                os: platform::process::machine().os.into(),
-                os_name: platform::process::machine().os_name.clone(),
-                arch: platform::process::machine().arch.into(),
-                host: platform::process::machine().host.clone(),
             })
         };
         // Written after the attach (below): a row that lands before the replica
@@ -1575,7 +1578,7 @@ impl runtime::Plugin for MeshPlugin {
                     reason: "start".into(),
                 },
                 seen: HashMap::new(),
-                self_stats: self_stats.clone(),
+                self_stats: initial_stats.clone(),
                 stats_hlc,
                 touches: store::Touches::new(cfg.availability_flush_secs * 1000),
             }),
@@ -1596,15 +1599,18 @@ impl runtime::Plugin for MeshPlugin {
             }
         });
 
-        // The replica plugin starts after this one: attach when it is up (bounded — a slimmer
-        // plugin set may never start it), then write the start-up rows.
-        let (c, name, stats) = (ctx.clone(), net.name(), self_stats);
+        // The replica plugin starts concurrently: attach when it is up (bounded — a slimmer
+        // plugin set may never start it), join `stats::probe`, then write the start-up rows.
+        let (c, name, fallback_stats) = (ctx.clone(), net.name(), initial_stats);
         tokio::spawn(async move {
-            let replica = tokio::time::timeout(
-                ATTACH_WAIT,
-                c.rt.lookup_when::<replica::Replica>(replica::REPLICA_ACTOR),
-            )
-            .await;
+            let (replica, probed) = tokio::join!(
+                tokio::time::timeout(
+                    ATTACH_WAIT,
+                    c.rt.lookup_when::<replica::Replica>(replica::REPLICA_ACTOR),
+                ),
+                probe_task,
+            );
+            let stats = probed.unwrap_or(fallback_stats);
             let mut handle = None;
             if matches!(replica, Ok(Some(_))) {
                 match replica::attach(
@@ -1625,7 +1631,11 @@ impl runtime::Plugin for MeshPlugin {
             if alone && let Err(e) = c.store.meta_default("name", &name, c.first_seen_ms).await {
                 tracing::warn!("mesh: mesh_meta name: {e:#}");
             }
+            let class_changed = stats.class != initial_class;
             c.write_stats(stats).await;
+            if class_changed {
+                c.recompute("stats").await;
+            }
             // Our own stats row, whole, to peers that dropped columns of it as
             // unknown on an older build and recorded the batch anyway (sync
             // never re-sends it; an unchanged rewrite logs nothing): once at

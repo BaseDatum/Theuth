@@ -10,6 +10,7 @@ mod mcp;
 mod plugin_cli;
 mod secret_cli;
 mod service;
+mod startup_dag;
 mod subsystems;
 mod vault_cli;
 #[cfg(test)]
@@ -2176,7 +2177,17 @@ async fn sigterm() {
     std::future::pending().await
 }
 
+#[derive(Clone, Default)]
+struct CachedRpcMethods(std::sync::Arc<std::sync::OnceLock<jsonrpsee::Methods>>);
+
 fn rpc_module(server: rpc_core::Server) -> jsonrpsee::RpcModule<rpc_core::Server> {
+    if let Some(methods) = server.rt.extension(CachedRpcMethods::default).0.get() {
+        let mut module = jsonrpsee::RpcModule::new(server);
+        module
+            .merge(methods.clone())
+            .expect("cached production RPC methods");
+        return module;
+    }
     rpc_composition(server).0
 }
 
@@ -2247,7 +2258,7 @@ struct DeclaredPlugins(std::sync::Arc<std::sync::OnceLock<Vec<String>>>);
 async fn declare_plugins(
     rt: &Runtime,
     plugins: &mut [Box<dyn Plugin>],
-) -> anyhow::Result<jsonrpsee::RpcModule<rpc_core::Server>> {
+) -> anyhow::Result<jsonrpsee::Methods> {
     use wire::RuntimeWire as _;
     let names = plugins
         .iter()
@@ -2267,7 +2278,12 @@ async fn declare_plugins(
     rt.freeze_wire().await?;
     let (module, discovery) = rpc_composition(rpc_core::Server::new(rt.clone()));
     rpc_core::freeze_discovery(rt, &discovery, env!("CARGO_PKG_VERSION"))?;
-    Ok(module)
+    let methods: jsonrpsee::Methods = module.into();
+    let _ = rt
+        .extension(CachedRpcMethods::default)
+        .0
+        .set(methods.clone());
+    Ok(methods)
 }
 
 /// Export uses precisely the production plugin/owner lists, without start hooks.
@@ -2545,23 +2561,11 @@ async fn start_plugins(
             }
         })
         .collect();
-    let count = plugins.len() as u64;
-    for (i, plugin) in plugins.into_iter().enumerate() {
-        let name = plugin.name();
-        platform::startup::phase(
-            &format!("plugin:{name}"),
-            &format!("Starting {name}"),
-            Some((i as u64 + 1, count)),
-        );
-        plugin
-            .start(rt)
-            .await
-            .map_err(|e| anyhow::anyhow!("plugin {name} failed to start: {e:#}"))?;
-        tracing::info!(plugin = name, "started");
-    }
+    startup_dag::start(rt, plugins).await?;
     // 182: a table still unattached now has no plugin here — its parked changes no
     // longer hold the first sync. Here, so the TUI takeover's `start_engine` gets it too.
     replica::plugins_started();
+    rt.mark_plugins_started();
     tokio::spawn(subsystems::follow_hub(
         rt.clone(),
         hub_only,

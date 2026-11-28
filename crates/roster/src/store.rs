@@ -5,7 +5,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 
 use crate::types::{AgentFile, Episode};
 
@@ -22,6 +24,9 @@ impl Store {
             .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .pragma("auto_vacuum", "INCREMENTAL")
+            .pragma("temp_store", "MEMORY")
             .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
@@ -74,6 +79,22 @@ impl Store {
             .fetch_all(&self.pool)
             .await?;
         Ok(rows.into_iter().map(|(n,)| n).collect())
+    }
+
+    /// Every mirrored agent row as stored in `agents`; rows that no longer parse are skipped.
+    pub async fn list_agents(&self) -> anyhow::Result<Vec<AgentFile>> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT front_matter_json, body FROM agents ORDER BY name")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(fm, body)| {
+                let mut v: serde_json::Value = serde_json::from_str(&fm).ok()?;
+                v.as_object_mut()?.insert("body".into(), body.into());
+                serde_json::from_value(v).ok()
+            })
+            .collect())
     }
 
     /// 182 D8: `engine`'s roster is `files`: rows written where they changed
@@ -285,3 +306,23 @@ impl Store {
         Ok(r.is_some())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn list_agents_round_trips_parsed_agent_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(&tmp.path().join("roster.sqlite")).await.unwrap();
+        let alice = crate::file::parse(
+            "alice",
+            "---\ntitle: Engineer\nmodel: claude-sonnet\ntools: mutating\n---\nShip reliable software.\n",
+        )
+        .unwrap();
+        store.upsert_agent(&alice, 1_700_000_000_000).await.unwrap();
+        let listed = store.list_agents().await.unwrap();
+        assert_eq!(listed, vec![alice]);
+    }
+}
+

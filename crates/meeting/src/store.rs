@@ -8,7 +8,9 @@ use std::time::Duration;
 use anyhow::Context as _;
 use runtime::SessionId;
 use serde::{Deserialize, Serialize};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 
 use crate::calendar::EventRef;
 use crate::transcript::{self, Transcript};
@@ -307,14 +309,16 @@ impl Store {
             .filename(&db)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .pragma("auto_vacuum", "INCREMENTAL")
+            .pragma("temp_store", "MEMORY")
             .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new()
             .max_connections(2)
             .connect_with(opts)
             .await
             .with_context(|| format!("open {}", db.display()))?;
-        sqlx::migrate!("./migrations")
-            .run(&pool)
+        platform::startup::migrate::run("meeting", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
         let store = Self { dir, pool };

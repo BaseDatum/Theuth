@@ -540,6 +540,17 @@ impl Roster {
             }
             Err(e) => tracing::warn!("open episodes not read: {e:#}"),
         }
+        // Seed `before` from the SQLite mirror so unchanged `agents/*.md` files
+        // do not trigger replicated UPSERTs on every boot.
+        if let Ok(existing) = me.store.list_agents().await
+            && !existing.is_empty()
+        {
+            let seeded: BTreeMap<String, desk::Parsed> = existing
+                .into_iter()
+                .map(|f| (f.name.as_str().to_owned(), Ok(f)))
+                .collect();
+            me.shared.set_files(seeded, me.theuth_file());
+        }
         me.reconcile().await;
         me
     }

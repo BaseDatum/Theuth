@@ -100,11 +100,12 @@ impl runtime::Plugin for RpcPlugin {
             cfg.listen = EPHEMERAL.to_owned();
         }
         platform::startup::phase("rpc-listen", "Opening the RPC listener", None);
-        let addr = match serve(rt, cfg.clone(), module).await {
+        let rpc_methods = methods(rt.clone(), module).await;
+        let addr = match serve_with_methods(rt, cfg.clone(), rpc_methods.clone()).await {
             Err(e) if self.implicit && cfg.listen != EPHEMERAL => {
                 tracing::warn!(listen = %cfg.listen, error = %e, "rpc.listen busy; binding an ephemeral port");
                 cfg.listen = EPHEMERAL.to_owned();
-                serve(rt, cfg, module).await?
+                serve_with_methods(rt, cfg, rpc_methods.clone()).await?
             }
             r => r?,
         };
@@ -117,12 +118,16 @@ impl runtime::Plugin for RpcPlugin {
         let link_rt = rt.clone();
         tokio::spawn(async move {
             let rt = link_rt;
-            let methods = methods(rt.clone(), module).await;
             if let Some(link) = rt.lookup_when::<link::LinkActor>(link::LINK_ACTOR).await {
                 let acp: link::AcpServe = Arc::new(move |rt, ch: link::RecordChannel| {
                     Box::pin(acp::serve_records(rt, ch.inbound, ch.outbound, module))
                 });
-                let _ = link.tell(link::SetDispatch { methods, acp }).await;
+                let _ = link
+                    .tell(link::SetDispatch {
+                        methods: rpc_methods,
+                        acp,
+                    })
+                    .await;
             }
         });
         // 67 §4.2: the same ACP over the mesh's `theuth/acp/1` streams, and
@@ -146,9 +151,17 @@ pub async fn methods(rt: Runtime, module: ModuleFactory) -> jsonrpsee::Methods {
 /// Start the server; returns the bound address. The server
 /// stops when `rt.shutdown` is cancelled.
 pub async fn serve(rt: &Runtime, cfg: RpcConfig, module: ModuleFactory) -> anyhow::Result<SocketAddr> {
+    let methods = methods(rt.clone(), module).await;
+    serve_with_methods(rt, cfg, methods).await
+}
+
+async fn serve_with_methods(
+    rt: &Runtime,
+    cfg: RpcConfig,
+    methods: jsonrpsee::Methods,
+) -> anyhow::Result<SocketAddr> {
     let token_path = rt.data_dir.join("token");
     let token = load_token(&token_path)?;
-    let methods = methods(rt.clone(), module).await;
     let listener = TcpListener::bind(cfg.listen.as_str()).await?;
     let addr = listener.local_addr()?;
     // 210 §5.6: a public share may never proxy to the engine's own RPC listener.
