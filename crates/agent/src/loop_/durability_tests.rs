@@ -1409,8 +1409,8 @@ async fn resume_slot_is_released_after_the_first_round(
         a1.ask(IsRunning).await.unwrap(),
         "the first is still running"
     );
-    a1.tell(CancelTurn { keep: None }).await.unwrap();
-    a2.tell(CancelTurn { keep: None }).await.unwrap();
+    a1.tell(CancelTurn { keep: None, drain_queue: false }).await.unwrap();
+    a2.tell(CancelTurn { keep: None, drain_queue: false }).await.unwrap();
     holds.0.store(false, Ordering::SeqCst);
     wait_idle(&a1).await;
     wait_idle(&a2).await;
@@ -1429,7 +1429,7 @@ async fn queued_resume_turn_cancel_lands_cancelled(
     let actor = h.actor("openai/textonly").await;
     resume_on(&actor, plan, Some(slots)).await;
     assert!(actor.ask(IsRunning).await.unwrap(), "waits for its slot");
-    actor.tell(CancelTurn { keep: None }).await.unwrap();
+    actor.tell(CancelTurn { keep: None, drain_queue: false }).await.unwrap();
     let events = h.drain().await;
     assert!(
         events.iter().any(|e| matches!(
@@ -2088,7 +2088,7 @@ async fn relaunched_turn_is_marked_while_it_runs(
     assert!(actor.ask(IsRunning).await.unwrap());
     assert_eq!(actor.ask(ResumedTurn).await.unwrap(), None);
     // The user stops it: the row closes, nothing is open.
-    actor.tell(CancelTurn { keep: None }).await.unwrap();
+    actor.tell(CancelTurn { keep: None, drain_queue: false }).await.unwrap();
     let events = h.drain().await;
     assert!(events.iter().any(|e| matches!(
         e,
@@ -2134,7 +2134,7 @@ async fn relaunched_turn_is_marked_while_it_runs(
     assert_eq!(actor.ask(ResumedTurn).await.unwrap(), Some(tid));
     // A held call never returns; the user's cancel ends the relaunched
     // turn, which closes its row and drops the marker.
-    actor.tell(CancelTurn { keep: None }).await.unwrap();
+    actor.tell(CancelTurn { keep: None, drain_queue: false }).await.unwrap();
     holds.0.store(false, Ordering::SeqCst);
     let events = h.drain().await;
     assert!(

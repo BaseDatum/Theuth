@@ -122,17 +122,20 @@ impl Agents {
         Word { word, since_secs }
     }
 
-    /// `to` as one of `caller`'s children: `(child, name)` (§5.2).
-    async fn resolve_child(
+    /// `to` as one of `caller`'s direct children: `(child, name)` (§5.2).
+    /// Resolves through `store_for(caller)` so private-tree children are found
+    /// too, and fails closed with an opaque error for anything that is not a
+    /// direct child of `caller`.
+    pub(crate) async fn resolve_child(
         &self,
         caller: SessionId,
         to: &str,
     ) -> Result<(SessionId, String), String> {
-        let not_child = || format!("wait_peer: {to} is not one of your children");
+        let not_child = || format!("{to} is not one of your children");
+        let store = self.store_for(caller);
         if let Some(id) = to.strip_prefix("session:") {
             let child: SessionId = id.parse().map_err(|_| not_child())?;
-            let row = self
-                .store
+            let row = store
                 .session(child)
                 .await
                 .ok()
@@ -141,9 +144,28 @@ impl Agents {
                 .ok_or_else(not_child)?;
             return Ok((child, row.name.unwrap_or_else(|| child.to_string())));
         }
-        match self.store.child_by_name(caller, to).await {
+        match store.child_by_name(caller, to).await {
             Ok(Some(child)) => Ok((child, to.to_owned())),
             _ => Err(not_child()),
+        }
+    }
+
+    /// Drop every `wait_peer` registered by or targeting any session in
+    /// `targets` (clearing its durable `waits` row without waking the caller).
+    pub(crate) async fn clear_peer_waits_for(&mut self, targets: &[SessionId]) {
+        let keys: Vec<(SessionId, SessionId)> = self
+            .activity
+            .waits
+            .keys()
+            .filter(|(caller, child)| targets.contains(caller) || targets.contains(child))
+            .copied()
+            .collect();
+        for key in keys {
+            if let Some(w) = self.activity.waits.remove(&key)
+                && let Err(e) = self.store.wait_clear(w.caller, &w.call_id).await
+            {
+                tracing::warn!(session = %w.caller, "wait_clear(peer_state): {e:#}");
+            }
         }
     }
 
@@ -154,7 +176,10 @@ impl Agents {
         m: WaitPeer,
         me: Option<ActorRef<Agents>>,
     ) -> Result<PeerWaitRegistered, String> {
-        let (child, name) = self.resolve_child(m.session, &m.to).await?;
+        let (child, name) = self
+            .resolve_child(m.session, &m.to)
+            .await
+            .map_err(|e| format!("wait_peer: {e}"))?;
         if m.until.is_empty() || m.until.iter().any(|w| !w.waitable()) {
             return Err(
                 "wait_peer: `until` must be a non-empty subset of blocked|idle|done|stalled".into(),

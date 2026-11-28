@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use agent::cost::{Coverage, NANOS_PER_UNIT, SessionCost};
 use agent::todo::{Status, Todo};
 use agent::{
-    AgentEvent, CreateSessionOptions, HistoryEntry, PeerDelivered, PeerUplink, RegisterNode,
-    UnregisterNode,
+    AgentEvent, CancelScope, CreateSessionOptions, HistoryEntry, PeerDelivered, PeerUplink,
+    RegisterNode, UnregisterNode,
 };
 use agent_client_protocol::schema::v1::{
     AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, Cost,
@@ -426,7 +426,7 @@ async fn serve(
             async move |n: CancelNotification, _cx| {
                 let session = parse_session(&n.session_id)?;
                 api_cancel
-                    .cancel(session, None, None)
+                    .cancel(session, Some(CancelScope::Tree), None)
                     .await
                     .map_err(rpc_error)
             },
@@ -1322,5 +1322,89 @@ mod tests {
         child.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir_p);
         let _ = std::fs::remove_dir_all(&dir_c);
+    }
+
+    /// Incoming ACP `session/cancel` forwards `CancelScope::Tree` so cancelling
+    /// a remote mesh subagent cascades to grandchildren spawned on that node.
+    #[tokio::test]
+    async fn cancel_notification_forwards_tree_scope() {
+        use std::sync::OnceLock;
+        use std::time::Duration;
+
+        static SEEN: OnceLock<parking_lot::Mutex<Vec<(SessionId, Option<CancelScope>)>>> =
+            OnceLock::new();
+        let seen = SEEN.get_or_init(|| parking_lot::Mutex::new(Vec::new()));
+        seen.lock().clear();
+
+        fn cancel_module(server: rpc_core::Server) -> jsonrpsee::RpcModule<rpc_core::Server> {
+            let mut m = jsonrpsee::RpcModule::new(server);
+            m.register_async_method("cancel", |params, _, _| async move {
+                let (session, scope, _reason): (
+                    SessionId,
+                    Option<CancelScope>,
+                    Option<agent::CancelReason>,
+                ) = params.parse()?;
+                if let Some(slot) = SEEN.get() {
+                    slot.lock().push((session, scope));
+                }
+                Ok::<(), jsonrpsee::types::ErrorObjectOwned>(())
+            })
+            .unwrap();
+            m
+        }
+
+        let dir = std::env::temp_dir().join(format!("theuth-acp-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = Runtime::new(Default::default(), dir.clone());
+        let api = Arc::new(Engine::Local(Local::new(rt.clone(), cancel_module)));
+        let relay = Relay::spawn_with_mailbox(
+            Relay {
+                api: api.clone(),
+                connections: HashMap::new(),
+                owners: HashMap::new(),
+                waiters: HashMap::new(),
+            },
+            runtime::subscriber_mailbox(),
+        );
+
+        let (server_io, client_io) = tokio::io::duplex(16 * 1024);
+        let s_dup = acp::line_duplex(Box::new(server_io));
+        let c_dup = acp::line_duplex(Box::new(client_io));
+
+        let server = tokio::spawn(serve(
+            Lines::new(s_dup.outgoing, s_dup.incoming),
+            relay,
+            api,
+            dir.clone(),
+        ));
+
+        let target = SessionId::new();
+        Client
+            .builder()
+            .connect_with(
+                Lines::new(c_dup.outgoing, c_dup.incoming),
+                async move |cx: ConnectionTo<Agent>| {
+                    cx.send_notification(CancelNotification::new(AcpSessionId::new(
+                        target.to_string(),
+                    )))?;
+                    for _ in 0..100 {
+                        if SEEN.get().is_some_and(|s| !s.lock().is_empty()) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+
+        assert_eq!(
+            *seen.lock(),
+            vec![(target, Some(CancelScope::Tree))],
+            "ACP CancelNotification must forward CancelScope::Tree"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

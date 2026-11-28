@@ -249,6 +249,7 @@ pub const CATEGORIES: &[CategoryDef] = &[
         description: "Spawn subagents and talk to other agents and peers",
         exact: &[
             "spawn_subagent",
+            "stop_subagent",
             "send_message",
             "discover_peers",
             "peer_message",
@@ -513,6 +514,7 @@ mod tests {
                 "agents",
                 &[
                     "spawn_subagent",
+                    "stop_subagent",
                     "send_message",
                     "discover_peers",
                     "peer_message",

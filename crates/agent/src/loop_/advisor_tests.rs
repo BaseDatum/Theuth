@@ -375,7 +375,13 @@ fn stop_preserves_queued_steers_as_cards() {
             })
             .await
             .unwrap();
-        actor.tell(CancelTurn { keep: None }).await.unwrap();
+        actor
+            .tell(CancelTurn {
+                keep: None,
+                drain_queue: false,
+            })
+            .await
+            .unwrap();
         let events = h
             .drain_until(|e| matches!(e, AgentEvent::AdvisoryAdded { .. }))
             .await;

@@ -76,7 +76,7 @@ use crate::loop_::{
 };
 use crate::peers::{
     DiscoverPeersTool, ListModelsTool, Nodes, PeerMessageTool, SendMessageTool, SpawnSubagentTool,
-    WaitPeerTool, node_lines,
+    StopSubagentTool, WaitPeerTool, node_lines,
 };
 use crate::private::Scratch;
 #[cfg(not(target_os = "ios"))]
@@ -305,6 +305,10 @@ pub struct Agents {
     undelivered: HashMap<SessionId, Vec<Undelivered>>,
     /// Children whose current turn was cancelled by the runtime cap.
     timed_out: HashSet<SessionId>,
+    /// Children whose active turn was stopped via `stop_subagent`: when their
+    /// `TurnFinished` lands as `"cancelled"`, `hand_off` suppresses the
+    /// redundant `<subagent_result>` wake to the parent.
+    stopped_by_parent: HashSet<SessionId>,
     /// 178 F2: arms handed out so far ([`ChildTurn::arm`]).
     arms: u64,
     /// 178 W6: the last `AgentEvent::Error` of a child turn, for the
@@ -461,13 +465,21 @@ impl LiveActor {
     }
 
     async fn tell_cancel(&self, keep: Option<String>) {
+        self.tell_cancel_with(keep, false).await;
+    }
+
+    async fn tell_cancel_drain(&self, keep: Option<String>) {
+        self.tell_cancel_with(keep, true).await;
+    }
+
+    async fn tell_cancel_with(&self, keep: Option<String>, drain_queue: bool) {
         match self {
             Self::Native(a) => {
-                let _ = a.tell(CancelTurn { keep }).await;
+                let _ = a.tell(CancelTurn { keep, drain_queue }).await;
             }
             #[cfg(not(target_os = "ios"))]
             Self::Acp(a) => {
-                let _ = a.tell(CancelTurn { keep }).await;
+                let _ = a.tell(CancelTurn { keep, drain_queue }).await;
             }
         }
     }
@@ -2714,8 +2726,13 @@ impl Agents {
         let request = self.bound.remove(&(child, turn));
         let answered = self.delivered.remove(&(child, turn));
         let timed_out = self.timed_out.remove(&child);
+        let stopped_by_parent = self.stopped_by_parent.remove(&child);
         let error = self.child_errors.remove(&(child, turn));
-        let Some(mut text) = self.turn_text.remove(&(child, turn)) else {
+        let text = self.turn_text.remove(&(child, turn));
+        if stopped_by_parent && stop_reason == "cancelled" {
+            return;
+        }
+        let Some(mut text) = text else {
             tracing::error!(session = %child, %turn, "child turn finished without its PeerTurnFinished result");
             self.error(
                 parent,
@@ -4481,6 +4498,229 @@ impl Agents {
         // expire explicitly (50 §5.3), never left for a late reply.
         self.expire_waits("cancelled", |w| ids.contains(&w.session));
         self.bound.retain(|(s, _), _| !ids.contains(s));
+    }
+}
+
+/// `ask` → `Result<StopChildReceipt, String>`: stop one of `caller`'s direct
+/// subagents (and its descendants / queued spawns), cancel in-flight turns,
+/// drain queued follow-ups, optionally kill background jobs/PTYs and reminders,
+/// and suppress the redundant `<subagent_result stop="cancelled">` echo.
+#[derive(Clone, Debug)]
+pub struct StopChild {
+    /// Session invoking `stop_subagent`.
+    pub caller: SessionId,
+    /// Direct child name or canonical `session:<uuid>`.
+    pub to: String,
+    /// When `true`, immediately terminate local ACP harness subprocesses via
+    /// `AcpChild::Shutdown` instead of waiting for the 5 s cancel grace (also
+    /// shuts down an idle warm ACP harness).
+    pub force: bool,
+    /// When `true`, also kill background jobs/PTYs (`Jobs::KillSession`) and
+    /// cancel pending reminders (`CancelReminders`) for every stopped session.
+    pub kill_jobs: bool,
+}
+
+/// Outcome status of [`StopChild`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopChildStatus {
+    /// Active child (and any descendants) were cancelled or shut down.
+    Stopped,
+    /// Queued child spawn was dropped before starting.
+    QueuedDropped,
+    /// Child was already idle (no active turn or queued spawn).
+    AlreadyIdle,
+    /// Cancel was forwarded to a remote mesh node (asynchronous).
+    StopRequestedRemote,
+    /// Child is an observed (watch-only) session that cannot be cancelled.
+    ObservedUnsupported,
+}
+
+/// Structured receipt returned by [`StopChild`] and `stop_subagent`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StopChildReceipt {
+    /// Canonical `session:<uuid>` of the targeted child.
+    pub child: String,
+    /// Child's name (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Terminal or dispatch status.
+    pub status: StopChildStatus,
+    /// Whether `force` was requested.
+    pub force: bool,
+    /// Number of descendants (excluding the child itself) that were stopped or dropped.
+    pub descendants_stopped: usize,
+    /// Whether background jobs/PTYs and reminders were killed for the stopped subtree.
+    pub jobs_killed: bool,
+}
+
+impl Message<StopChild> for Agents {
+    type Reply = Result<StopChildReceipt, String>;
+
+    async fn handle(
+        &mut self,
+        m: StopChild,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<StopChildReceipt, String> {
+        self.stop_child(m).await
+    }
+}
+
+impl Agents {
+    /// [`StopChild`].
+    pub(crate) async fn stop_child(&mut self, m: StopChild) -> Result<StopChildReceipt, String> {
+        let (child, _resolved_name) = self.resolve_child(m.caller, &m.to).await?;
+        let store = self.store_for(m.caller);
+        let child_row = store
+            .session(child)
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| format!("{} is not one of your children", m.to))?;
+        let child_addr = format!("session:{child}");
+
+        // Watch-only observed child whose harness does not support per-child cancel.
+        if let Some(obs) = &child_row.observed
+            && !obs.can_cancel
+        {
+            return Ok(StopChildReceipt {
+                child: child_addr,
+                name: child_row.name,
+                status: StopChildStatus::ObservedUnsupported,
+                force: m.force,
+                descendants_stopped: 0,
+                jobs_killed: false,
+            });
+        }
+
+        let tree = store.descendants(child).await.unwrap_or_default();
+        let observed_descendants: Vec<SessionSummary> = tree
+            .iter()
+            .filter(|(_, s)| s.observed.as_ref().is_some_and(|o| o.can_cancel))
+            .map(|(_, s)| s.clone())
+            .collect();
+        let targets: Vec<SessionId> = std::iter::once(child)
+            .chain(tree.into_iter().map(|(_, s)| s.id))
+            .collect();
+
+        let child_was_queued = self.queued.contains_key(&child);
+        #[cfg(not(target_os = "ios"))]
+        let child_is_remote_acp = match self.live(child) {
+            Some(LiveActor::Acp(a)) => a.ask(crate::acp_child::IsRemote).await.unwrap_or(false),
+            _ => false,
+        };
+        #[cfg(target_os = "ios")]
+        let child_is_remote_acp = false;
+
+        let mut quiet = targets.clone();
+        quiet.push(m.caller);
+
+        let mut child_stopped = false;
+        let mut descendants_stopped = 0usize;
+
+        for &id in &targets {
+            self.ledger.bump(id);
+            if self.queued.contains_key(&id) {
+                self.drop_queued_quiet(id, &quiet).await;
+                if id != child {
+                    descendants_stopped += 1;
+                }
+                continue;
+            }
+            if let Some(actor) = self.live(id).cloned() {
+                let active = self.running.contains(&id)
+                    || self.child_turns.contains_key(&id)
+                    || actor.is_running().await;
+
+                #[cfg(not(target_os = "ios"))]
+                let local_acp = match &actor {
+                    LiveActor::Acp(a) => {
+                        let remote = if id == child {
+                            child_is_remote_acp
+                        } else {
+                            a.ask(crate::acp_child::IsRemote).await.unwrap_or(false)
+                        };
+                        (!remote).then_some(a.clone())
+                    }
+                    LiveActor::Native(_) => None,
+                };
+
+                #[cfg(not(target_os = "ios"))]
+                if m.force
+                    && let Some(a) = local_acp
+                {
+                    if active {
+                        self.stopped_by_parent.insert(id);
+                    }
+                    let _ = a.tell(crate::acp_child::ClearQueue).await;
+                    let _ = a.tell(crate::acp_child::Shutdown).await;
+                    if id == child {
+                        child_stopped = true;
+                    } else {
+                        descendants_stopped += 1;
+                    }
+                    continue;
+                }
+
+                if active {
+                    self.stopped_by_parent.insert(id);
+                    if id == child {
+                        child_stopped = true;
+                    } else {
+                        descendants_stopped += 1;
+                    }
+                }
+                actor.tell_cancel_drain(None).await;
+            }
+        }
+
+        if child_row.observed.as_ref().is_some_and(|o| o.can_cancel) && self.live(child).is_none()
+        {
+            self.cancel_observed(child_row.clone()).await;
+            child_stopped = true;
+        }
+        for row in observed_descendants {
+            self.cancel_observed(row).await;
+            descendants_stopped += 1;
+        }
+
+        let target_addrs: Vec<String> = targets.iter().map(|id| format!("session:{id}")).collect();
+        self.expire_waits("cancelled", |w| {
+            targets.contains(&w.session) || target_addrs.iter().any(|a| a == &w.to)
+        });
+        self.bound.retain(|(s, _), _| !targets.contains(s));
+        child_waits::child_gone(self, &targets, "was stopped", &quiet).await;
+        self.clear_peer_waits_for(&targets).await;
+
+        if m.kill_jobs
+            && let Ok(Some(jobs)) = ActorRef::<tools::jobs::Jobs>::lookup(tools::jobs::JOBS_ACTOR)
+        {
+            for &id in &targets {
+                if let Err(e) = jobs.ask(tools::jobs::KillSession { session: id }).await {
+                    tracing::warn!(session = %id, "stop_subagent: KillSession: {e}");
+                }
+                let _ = jobs.tell(tools::CancelReminders { session: id }).await;
+            }
+        }
+
+        let status = if child_was_queued {
+            StopChildStatus::QueuedDropped
+        } else if child_is_remote_acp && child_stopped {
+            StopChildStatus::StopRequestedRemote
+        } else if child_stopped || descendants_stopped > 0 {
+            StopChildStatus::Stopped
+        } else {
+            StopChildStatus::AlreadyIdle
+        };
+
+        Ok(StopChildReceipt {
+            child: child_addr,
+            name: child_row.name,
+            status,
+            force: m.force,
+            descendants_stopped,
+            jobs_killed: m.kill_jobs,
+        })
     }
 }
 
@@ -6410,6 +6650,10 @@ impl Agents {
     /// settled as [`Self::claim_child_turn`] does, and every held input
     /// dropped. The child hears why as an `AgentEvent::Error`.
     async fn drop_queued(&mut self, child: SessionId) {
+        self.drop_queued_quiet(child, &[]).await;
+    }
+
+    async fn drop_queued_quiet(&mut self, child: SessionId, quiet: &[SessionId]) {
         let Some(q) = self.queued.remove(&child) else {
             return;
         };
@@ -6426,7 +6670,7 @@ impl Agents {
             self,
             &[child],
             "was dropped: its spawn was cancelled before it started",
-            &[],
+            quiet,
         )
         .await;
         for h in q.held {
@@ -13773,6 +14017,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             queued: HashMap::new(),
             undelivered: HashMap::new(),
             timed_out: HashSet::new(),
+            stopped_by_parent: HashSet::new(),
             arms: 0,
             child_errors: HashMap::new(),
             caps: HashMap::new(),
@@ -13991,6 +14236,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         let _ = reg.ask(RegisterTool(Arc::new(PeerMessageTool))).await;
         // 155 §5.2: the state wait, beside the directory and the record.
         let _ = reg.ask(RegisterTool(Arc::new(WaitPeerTool))).await;
+        let _ = reg.ask(RegisterTool(Arc::new(StopSubagentTool))).await;
         let _ = reg.ask(RegisterTool(Arc::new(MessageUserTool))).await;
         let _ = reg.ask(RegisterTool(Arc::new(ListModelsTool))).await;
         let _ = reg
@@ -14963,6 +15209,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         queued: HashMap::new(),
         undelivered: HashMap::new(),
         timed_out: HashSet::new(),
+        stopped_by_parent: HashSet::new(),
         arms: 0,
         child_errors: HashMap::new(),
         caps: HashMap::new(),
@@ -25836,5 +26083,475 @@ done
         r.added.clear();
         r.removed.clear();
         assert_eq!(r.line(), "rwx: 14 models, no change");
+    }
+
+    /// Ownership and private-tree resolution for `stop_subagent`:
+    /// rejects unknown IDs, siblings, parents, and unrelated roots with an
+    /// opaque error; accepts direct children by name or `session:<uuid>`,
+    /// including children inside a private tree (`store_for`).
+    #[tokio::test]
+    async fn stop_subagent_ownership_and_private_tree() {
+        let (_scratch, a) = agents_with(true).await;
+        let agents = Agents::spawn(a);
+        let root_a = new_root(&agents).await;
+        let root_b = new_root(&agents).await;
+
+        let (_, c1, _) = agents.ask(spawn(root_a, "worker1", "t1")).await.unwrap();
+        let (_, c2, _) = agents.ask(spawn(root_a, "worker2", "t2")).await.unwrap();
+        let (_, other, _) = agents.ask(spawn(root_b, "other", "t3")).await.unwrap();
+
+        let stop = |caller, to: String| {
+            agents.ask(StopChild {
+                caller,
+                to,
+                force: false,
+                kill_jobs: false,
+            })
+        };
+
+        // Fail closed on unknown, sibling, parent, and unrelated root/child.
+        assert_eq!(
+            refused(stop(root_a, "nobody".into()).await),
+            "nobody is not one of your children"
+        );
+        assert_eq!(
+            refused(stop(c1, "worker2".into()).await),
+            "worker2 is not one of your children"
+        );
+        assert_eq!(
+            refused(stop(c1, format!("session:{root_a}")).await),
+            format!("session:{root_a} is not one of your children")
+        );
+        assert_eq!(
+            refused(stop(root_a, format!("session:{other}")).await),
+            format!("session:{other} is not one of your children")
+        );
+        assert_eq!(
+            refused(stop(root_a, format!("session:{root_b}")).await),
+            format!("session:{root_b} is not one of your children")
+        );
+
+        // Direct child resolves by name and by canonical session:<uuid>.
+        let r1 = stop(root_a, "worker1".into()).await.unwrap();
+        assert_eq!(r1.child, format!("session:{c1}"));
+        assert_eq!(r1.name.as_deref(), Some("worker1"));
+        let r2 = stop(root_a, format!("session:{c2}")).await.unwrap();
+        assert_eq!(r2.child, format!("session:{c2}"));
+        assert_eq!(r2.name.as_deref(), Some("worker2"));
+
+        // Private tree: resolved through `store_for(caller)`, not durable store.
+        let priv_open = open_private(&agents, 42, CancellationToken::new()).await;
+        let priv_child = SessionId::new();
+        let priv_store = agents
+            .ask(With(move |a: &mut Agents| a.store_for(priv_open.root).clone()))
+            .await
+            .unwrap();
+        priv_store
+            .create_session(
+                priv_child,
+                "m",
+                Some(priv_open.root),
+                Some("priv-kid".into()),
+                None,
+            )
+            .await
+            .unwrap();
+        let rp = stop(priv_open.root, "priv-kid".into()).await.unwrap();
+        assert_eq!(rp.child, format!("session:{priv_child}"));
+        assert_eq!(rp.name.as_deref(), Some("priv-kid"));
+        assert_eq!(rp.status, StopChildStatus::AlreadyIdle);
+        let rp_id = stop(priv_open.root, format!("session:{priv_child}"))
+            .await
+            .unwrap();
+        assert_eq!(rp_id.child, format!("session:{priv_child}"));
+    }
+
+    /// Stopping a queued spawn drops it cleanly (`queued_dropped`) without
+    /// injecting a redundant wake into the parent; stopping an already-idle
+    /// child is idempotent (`already_idle`) and never leaks `stopped_by_parent`.
+    #[tokio::test]
+    async fn stop_subagent_queued_dropped_and_already_idle() {
+        let (_scratch, a) = agents_with(true).await;
+        let mut rx = tap(&a.rt).await;
+        let (agents, p) = rooted(a).await;
+
+        let (_, x, _) = agents.ask(spawn(p, "x", "first")).await.unwrap();
+        assert_eq!(next_turn(&mut rx, x).await, "first");
+        let (_, y, queued) = agents.ask(spawn(p, "y", "second")).await.unwrap();
+        assert!(queued.is_some(), "y should wait behind x's single permit");
+
+        let r_queued = agents
+            .ask(StopChild {
+                caller: p,
+                to: "y".into(),
+                force: false,
+                kill_jobs: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_queued.status, StopChildStatus::QueuedDropped);
+        assert_eq!(r_queued.child, format!("session:{y}"));
+        assert_eq!(r_queued.name.as_deref(), Some("y"));
+        assert_eq!(r_queued.descendants_stopped, 0);
+        assert!(r_queued.jobs_killed);
+
+        let (still_queued, leaked) = agents
+            .ask(With(move |a: &mut Agents| {
+                (
+                    a.queued.contains_key(&y),
+                    a.stopped_by_parent.contains(&y),
+                )
+            }))
+            .await
+            .unwrap();
+        assert!(!still_queued);
+        assert!(!leaked, "dropped queued spawn must not linger in stopped_by_parent");
+
+        // Let x finish normally so it becomes idle, then stop it.
+        agents.tell(finished(x)).await.unwrap();
+        let r_idle = agents
+            .ask(StopChild {
+                caller: p,
+                to: "x".into(),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_idle.status, StopChildStatus::AlreadyIdle);
+        assert!(!r_idle.jobs_killed);
+
+        let leaked_x = agents
+            .ask(With(move |a: &mut Agents| a.stopped_by_parent.contains(&x)))
+            .await
+            .unwrap();
+        assert!(
+            !leaked_x,
+            "already-idle child must not be left in stopped_by_parent"
+        );
+    }
+
+    /// Stopping a running native child cancels it, cascades to its grandchild,
+    /// drains queued follow-up input, suppresses the redundant
+    /// `<subagent_result stop="cancelled">` echo back to the parent, and clears
+    /// any registered `wait_peer`.
+    #[tokio::test]
+    async fn stop_subagent_running_native_suppresses_echo_drains_queue_and_cascades() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 2;
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let (agents, p) = rooted(a).await;
+        let mut rx = tap(&rt).await;
+
+        let (_, x, _) = agents.ask(spawn(p, "x", "work")).await.unwrap();
+        assert_eq!(next_turn(&mut rx, x).await, "work");
+
+        // Spawn a queued grandchild under x and queue a follow-up input onto x.
+        let (_, g, g_queued) = agents.ask(spawn(x, "g", "grandwork")).await.unwrap();
+        assert!(g_queued.is_some(), "grandchild waits on tree's single permit");
+
+        agents
+            .ask(Deliver {
+                from: p,
+                to: "x".into(),
+                text: "follow-up that must be drained".into(),
+                await_reply: false,
+                reply_to: None,
+                request_id: None,
+                admitted: CancellationToken::new(),
+            })
+            .await
+            .unwrap();
+
+        // Register a wait_peer from p on x (while x is running).
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.running.insert(x);
+            }))
+            .await
+            .unwrap();
+        agents
+            .ask(crate::activity::WaitPeer {
+                session: p,
+                call_id: "wp-1".into(),
+                to: "x".into(),
+                until: vec![crate::activity::PeerStateWord::Idle],
+                timeout_secs: None,
+            })
+            .await
+            .unwrap();
+
+        let receipt = agents
+            .ask(StopChild {
+                caller: p,
+                to: "x".into(),
+                force: false,
+                kill_jobs: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(receipt.status, StopChildStatus::Stopped);
+        assert_eq!(receipt.descendants_stopped, 1);
+        assert!(receipt.jobs_killed);
+
+        // Grandchild queued spawn dropped, wait_peer cleared, x tracked in stopped_by_parent.
+        let (g_queued_now, has_wait, x_marked) = agents
+            .ask(With(move |a: &mut Agents| {
+                (
+                    a.queued.contains_key(&g),
+                    a.activity.waits.contains_key(&(p, x)),
+                    a.stopped_by_parent.contains(&x),
+                )
+            }))
+            .await
+            .unwrap();
+        assert!(!g_queued_now, "grandchild should have been dropped");
+        assert!(!has_wait, "parent's wait_peer on stopped child should be cleared");
+        assert!(x_marked, "active child must be marked in stopped_by_parent");
+
+        // Queued follow-up on x is drained (0 queued inputs on x's actor).
+        let x_queued = agents.ask(ListQueued { session: x }).await.unwrap();
+        assert!(
+            x_queued.is_empty(),
+            "queued follow-up input on x must be drained: {x_queued:?}"
+        );
+
+        // Simulate x's cancelled TurnFinished reaching hand_off: no result
+        // exchange is created for the parent, and stopped_by_parent is cleared.
+        let turn_id = TurnId::new();
+        let before_pending = store.pending_exchanges(p, 10).await.unwrap().len();
+        let before_consumed = store.consumed_exchanges(p).await.unwrap().len();
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.turn_text
+                    .insert((x, turn_id), "partial cancelled output".into());
+            }))
+            .await
+            .unwrap();
+        agents
+            .tell(AgentEvent::TurnFinished {
+                session: x,
+                turn: turn_id,
+                stop_reason: "cancelled".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+        // Sync mailbox: wait until Agents processes TurnFinished.
+        let still_marked = agents
+            .ask(With(move |a: &mut Agents| a.stopped_by_parent.contains(&x)))
+            .await
+            .unwrap();
+        assert!(
+            !still_marked,
+            "stopped_by_parent entry must be removed when TurnFinished arrives"
+        );
+        assert_eq!(
+            store.pending_exchanges(p, 10).await.unwrap().len(),
+            before_pending,
+            "cancelled child stopped by parent must not queue <subagent_result>"
+        );
+        assert_eq!(
+            store.consumed_exchanges(p).await.unwrap().len(),
+            before_consumed,
+            "cancelled child stopped by parent must not deliver <subagent_result>"
+        );
+    }
+
+    /// `kill_jobs: false` preserves a child's reminders/jobs; `kill_jobs: true`
+    /// cancels reminders and kills jobs for the stopped subtree.
+    #[test]
+    fn stop_subagent_kill_jobs_flag() {
+        crate::with_test_registry(async {
+            let (_scratch, mut a) = agents_with(true).await;
+            let jobs = jobs_on(&a.rt);
+            let parent = a.new_root(None, PeerScope::Owner, None, None).await.unwrap();
+            let child = SessionId::new();
+            a.store
+                .create_session(child, "m", Some(parent), Some("worker".into()), None)
+                .await
+                .unwrap();
+            let far = Utc::now().timestamp() + 600;
+            a.store
+                .insert_reminder(&crate::store::ReminderRow {
+                    id: "rem-stop".into(),
+                    session: child,
+                    message: "ping".into(),
+                    set_at: far - 600,
+                    fires_at: far,
+                    seconds: 600,
+                })
+                .await
+                .unwrap();
+            a.rearm_reminders_for(Some(child)).await;
+            for _ in 0..50 {
+                if !armed_of(&jobs, child).await.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(armed_of(&jobs, child).await.len(), 1);
+
+            let agents = Agents::spawn(a);
+            let r_keep = agents
+                .ask(StopChild {
+                    caller: parent,
+                    to: "worker".into(),
+                    force: false,
+                    kill_jobs: false,
+                })
+                .await
+                .unwrap();
+            assert!(!r_keep.jobs_killed);
+            assert_eq!(
+                armed_of(&jobs, child).await.len(),
+                1,
+                "kill_jobs: false must preserve child reminders"
+            );
+
+            let r_kill = agents
+                .ask(StopChild {
+                    caller: parent,
+                    to: "worker".into(),
+                    force: false,
+                    kill_jobs: true,
+                })
+                .await
+                .unwrap();
+            assert!(r_kill.jobs_killed);
+            for _ in 0..50 {
+                if armed_of(&jobs, child).await.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                armed_of(&jobs, child).await.is_empty(),
+                "kill_jobs: true must cancel child reminders"
+            );
+        });
+    }
+
+    /// `force: true` immediately shuts down a local `AcpChild` (even when idle/warm);
+    /// a running remote `AcpChild` returns `stop_requested_remote`; a watch-only
+    /// observed child with `can_cancel == false` returns `observed_unsupported`.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn stop_subagent_force_acp_remote_and_observed_unsupported() {
+        let (_scratch, a) = agents_with(true).await;
+        let mut fake = node(&a, "box");
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let dir = a.rt.data_dir.clone();
+        let (agents, p) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        let mut rx = tap(&rt).await;
+
+        // 1. Local AcpChild (warm/idle): `force: true` sends Shutdown immediately.
+        let local_id = SessionId::new();
+        store
+            .create_session(local_id, "omp", Some(p), Some("local-acp".into()), None)
+            .await
+            .unwrap();
+        let entries: std::collections::BTreeMap<String, acp::Entry> =
+            serde_yaml::from_str("omp:\n  command: /nonexistent/theuth-test-harness\n").unwrap();
+        let local_actor = AcpChild::spawn(AcpChild::new(
+            local_id,
+            "omp".into(),
+            acp::Transport::Process(entries["omp"].config()),
+            dir.clone(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Duration::from_secs(60),
+            store.clone(),
+            rt.clone(),
+            Default::default(),
+            Vec::new(),
+        ));
+        let local_ref = local_actor.clone();
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.sessions.insert(
+                    local_id,
+                    Live {
+                        actor: LiveActor::Acp(local_ref),
+                        parent: Some((p, "local-acp".into())),
+                    },
+                );
+            }))
+            .await
+            .unwrap();
+        let r_force = agents
+            .ask(StopChild {
+                caller: p,
+                to: "local-acp".into(),
+                force: true,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_force.status, StopChildStatus::Stopped);
+        assert!(r_force.force);
+        tokio::time::timeout(Duration::from_secs(5), local_actor.wait_for_shutdown())
+            .await
+            .expect("force: true should shut down local AcpChild immediately");
+
+        // 2. Remote AcpChild (running): returns `stop_requested_remote` and sends session/cancel.
+        let (_, remote_id, _) = agents.ask(spawn_on(p, "box", "rem", "go")).await.unwrap();
+        fake.handshake(Vec::new(), None).await;
+        let (_prompt_id, _) = fake.prompt().await;
+        let r_remote = agents
+            .ask(StopChild {
+                caller: p,
+                to: "rem".into(),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_remote.status, StopChildStatus::StopRequestedRemote);
+        let cancel_msg = fake.next().await;
+        assert_eq!(cancel_msg["method"], "session/cancel", "{cancel_msg}");
+
+        // 3. Watch-only observed child with `can_cancel == false`: `observed_unsupported`.
+        let remote_actor = agents
+            .ask(With(move |a: &mut Agents| match &a.sessions[&remote_id].actor {
+                LiveActor::Acp(a) => a.clone(),
+                LiveActor::Native(_) => unreachable!(),
+            }))
+            .await
+            .unwrap();
+        let mut ann = acp::ChildAnnounce::new(acp::ChildSource::Rfd, "sess_obs_nocancel");
+        ann.title = Some("Watcher".into());
+        ann.can_cancel = Some(false);
+        ann.state = Some(acp::ChildState::Running);
+        remote_actor
+            .tell(acp::Update::Subagent(ann))
+            .await
+            .unwrap();
+        let ev = next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::ObservedChildChanged { parent, .. } if *parent == remote_id),
+        )
+        .await;
+        let AgentEvent::ObservedChildChanged { child: obs_id, .. } = ev else {
+            unreachable!()
+        };
+        let r_obs = agents
+            .ask(StopChild {
+                caller: remote_id,
+                to: format!("session:{obs_id}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_obs.status, StopChildStatus::ObservedUnsupported);
+        assert!(!r_obs.jobs_killed);
     }
 }

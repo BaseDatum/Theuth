@@ -493,6 +493,16 @@ pub struct HarnessOptions;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Shutdown;
 
+/// `ask` → `bool`: whether this ACP child runs on a remote mesh node rather
+/// than as a local subprocess.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IsRemote;
+
+/// `tell`: discard every queued follow-up input without opening synthetic
+/// error turns (used before [`Shutdown`] by `stop_subagent`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClearQueue;
+
 /// `tell`: a runtime note for the harness — sent inside the first
 /// `session/prompt` after it, before the user's text. Used after a resume
 /// (75 §10): [`CANCELLED_NOTE`] when the replayed turn ended `cancelled`, and
@@ -2431,7 +2441,10 @@ impl Message<CancelTurn> for AcpChild {
 
     // `keep` (76 §7) is ignored: the harness owns the stream and its history;
     // theuth cannot persist a prefix into a transcript it does not write.
-    async fn handle(&mut self, _: CancelTurn, ctx: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, m: CancelTurn, ctx: &mut Context<Self, Self::Reply>) {
+        if m.drain_queue {
+            self.drop_queued(|_| true, "stopped by parent", true).await;
+        }
         if self.harness.is_none() {
             return;
         }
@@ -2464,6 +2477,22 @@ impl Message<CancelTurn> for AcpChild {
         if let Some(turn) = &mut self.turn {
             turn.kill = Some(Self::timer(&me, self.grace, KillTimer(turn.id)));
         }
+    }
+}
+
+impl Message<IsRemote> for AcpChild {
+    type Reply = bool;
+
+    async fn handle(&mut self, _: IsRemote, _: &mut Context<Self, Self::Reply>) -> bool {
+        self.remote
+    }
+}
+
+impl Message<ClearQueue> for AcpChild {
+    type Reply = ();
+
+    async fn handle(&mut self, _: ClearQueue, _: &mut Context<Self, Self::Reply>) {
+        self.drop_queued(|_| true, "stopped by parent", true).await;
     }
 }
 
@@ -3903,7 +3932,7 @@ pub(crate) mod tests {
         let mut rig = Rig::new(Duration::from_secs(60)).await;
         rig.input("task").await;
         let (id, _) = rig.fake.prompt().await;
-        rig.actor.tell(CancelTurn { keep: None }).await.unwrap();
+        rig.actor.tell(CancelTurn { keep: None, drain_queue: false }).await.unwrap();
         let m = rig.fake.next().await;
         assert_eq!(m["method"], "session/cancel", "{m}");
         rig.fake
@@ -5004,7 +5033,7 @@ pub(crate) mod tests {
         rig.input("second").await;
         let (_, text) = rig.fake.prompt().await;
         assert_eq!(text, "first");
-        rig.actor.tell(CancelTurn { keep: None }).await.unwrap();
+        rig.actor.tell(CancelTurn { keep: None, drain_queue: false }).await.unwrap();
         let m = rig.fake.next().await;
         assert_eq!(m["method"], "session/cancel", "{m}");
         // No PromptResponse ever comes.

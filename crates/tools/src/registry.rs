@@ -987,10 +987,12 @@ fn mcp_remote<'a>(name: &'a str, server: &str) -> &'a str {
 }
 
 /// Tools a capped subagent keeps whatever its ceiling: reporting to its
-/// parent is what a subagent is for, and `send_message` is `Mutating` for
-/// the approval policy (a peer's inbox changes), not because it touches
-/// anything the cap protects. The policy still runs for these.
-const CAP_EXEMPT: &[&str] = &["send_message"];
+/// parent is what a subagent is for, and `send_message` / `stop_subagent` are
+/// `Mutating` for the approval policy (a peer's inbox or child lifecycle
+/// changes), not because they touch anything the cap protects. A `read_only`
+/// capped parent must still be able to stop its own children. The policy still
+/// runs for these.
+const CAP_EXEMPT: &[&str] = &["send_message", "stop_subagent"];
 
 /// `tell` (183 §7.6, Z3-R2): contact sessions are default-deny — no tool exists for `session`
 /// (and its subagents) but the reply; everything else is hidden. `turn` scopes it to
@@ -5784,6 +5786,63 @@ pub(crate) mod tests {
                 .unwrap()
                 .is_error
         );
+    }
+
+    /// `stop_subagent` is `Mutating` for the approval policy, yet exempt from
+    /// risk caps so a `read_only`-capped parent can still stop its children.
+    #[tokio::test]
+    async fn stop_subagent_is_cap_exempt() {
+        struct FakeStopSubagent;
+        #[async_trait::async_trait]
+        impl Tool for FakeStopSubagent {
+            const NAME: &'static str = "stop_subagent";
+            const RISK: Risk = Risk::Mutating;
+            type Args = serde_json::Value;
+
+            fn description(&self) -> String {
+                "fake stop_subagent".into()
+            }
+
+            async fn call(&self, _: Self::Args, _: ToolCx) -> anyhow::Result<ToolOutput> {
+                Ok(ToolOutput::ok("stopped"))
+            }
+        }
+
+        let allow = Policy {
+            read_only: PolicyAction::Allow,
+            mutating: PolicyAction::Allow,
+            destructive: PolicyAction::Allow,
+        };
+        let reg = registry_with(
+            vec![Arc::new(Touch), Arc::new(FakeStopSubagent)],
+            None,
+            allow,
+            None,
+        );
+        let session = SessionId::new();
+        reg.tell(SetCap {
+            session,
+            cap: Some(Risk::ReadOnly),
+        })
+        .await
+        .unwrap();
+
+        let listed: Vec<String> = reg
+            .ask(ListTools(Some(session)))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(listed, ["stop_subagent"]);
+        let out = reg
+            .ask(Invoke(call("stop_subagent", session)))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{out:?}");
+        assert_eq!(out.content, "stopped");
+        let denied = reg.ask(Invoke(call("touch", session))).await.unwrap();
+        assert!(denied.is_error, "{denied:?}");
     }
 
     /// A `ReadOnly` tool whose call is credentialed when its args say
