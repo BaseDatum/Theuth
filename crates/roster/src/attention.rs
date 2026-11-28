@@ -1714,6 +1714,545 @@ struct ClearBoot(u64);
 /// 146 D4: how long a clean boot notice stays after the last respawn settled.
 const BOOT_CLEAR: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// `tell` (internal): debounce timer expired — start a background gather if needed.
+#[derive(Clone, Copy, Debug)]
+struct GatherTick;
+
+/// `ask` → `Result<Vec<AttentionItem>, String>`: force a fresh gather and return the list.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ForceRecheck;
+
+/// Burst debounce window for high-frequency events (`ActivityAppended`, `WebViewsChanged`).
+const GATHER_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// Snapshot of actor-local state passed into a background `gather_snapshot` task.
+struct GatherSnapshot {
+    pool: SqlitePool,
+    rt: Runtime,
+    pending: HashMap<ApprovalId, (ApprovalRequested, u64)>,
+    reports: HashMap<String, ResumeNeed>,
+    ask_since: HashMap<tools::AskId, (runtime::SessionId, u64)>,
+    deadlines: HashMap<String, u64>,
+    boot: Option<agent::durability::BootPass>,
+    sources: Vec<std::sync::Arc<dyn Source>>,
+    resume_ask: bool,
+}
+
+/// Result produced by a background `gather_snapshot` task and merged on the actor.
+struct GatherOutput {
+    inputs: Inputs,
+    states: HashMap<String, State>,
+    asks_seen: Vec<(tools::AskId, runtime::SessionId, u64)>,
+    ask_ids: HashSet<tools::AskId>,
+    deadlines: HashMap<String, u64>,
+    started_ms: u64,
+}
+
+/// `tell` (internal): background gather finished; apply to actor cache and publish diff.
+struct ApplyGather(Result<GatherOutput, String>);
+
+/// Collect all attention inputs and persisted states off `Attention`'s mailbox,
+/// parallelizing independent actor `ask`s and DB queries.
+async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
+    let started_ms = now_ms();
+    let tasks_actor = tasks::actor();
+    let roster_actor = crate::actor();
+    let mesh_actor = mesh::actor();
+    let secrets_actor = secrets::actor();
+    let ask_actor = ActorRef::<tools::AskUser>::lookup(tools::ASK_ACTOR)
+        .ok()
+        .flatten();
+    let ag_actor = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+        .ok()
+        .flatten();
+
+    // Wave 1: all independent cross-actor asks and SQLite reads run concurrently.
+    let tasks_fut = async {
+        match &tasks_actor {
+            Some(t) => t
+                .ask(tasks::ListTasks(tasks::TaskFilter {
+                    state: Some(vec![
+                        tasks::TaskState::Todo,
+                        tasks::TaskState::Doing,
+                        tasks::TaskState::Review,
+                        tasks::TaskState::Blocked,
+                    ]),
+                    ..Default::default()
+                }))
+                .await
+                .ok()
+                .unwrap_or_default(),
+            None => vec![],
+        }
+    };
+    let agents_fut = async {
+        match &roster_actor {
+            Some(r) => r.ask(crate::ListAgents).await.ok().unwrap_or_default(),
+            None => vec![],
+        }
+    };
+    let mesh_fut = async {
+        match &mesh_actor {
+            Some(m) => match m.ask(mesh::Status).await {
+                Ok(s) => {
+                    let mut engines: HashMap<String, String> = s
+                        .peers
+                        .iter()
+                        .map(|p| (p.id.0.clone(), p.name.clone()))
+                        .collect();
+                    engines.insert(s.self_id.0, s.self_name);
+                    (s.peers, engines)
+                }
+                Err(_) => (vec![], HashMap::new()),
+            },
+            None => (vec![], HashMap::new()),
+        }
+    };
+    let handoffs_fut = async {
+        crate::handoff::list(&snap.pool, true)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("attention: handoffs: {e:#}");
+                vec![]
+            })
+    };
+    let secrets_fut = async {
+        match &secrets_actor {
+            Some(s) => s
+                .ask(secrets::ListRequests {
+                    unanswered_only: true,
+                })
+                .await
+                .ok()
+                .unwrap_or_default(),
+            None => vec![],
+        }
+    };
+    let asks_fut = async {
+        match &ask_actor {
+            Some(a) => a.ask(tools::PendingAsks).await.ok().unwrap_or_default(),
+            None => vec![],
+        }
+    };
+    let finished_fut = async {
+        finished(&snap.pool).await.unwrap_or_else(|e| {
+            tracing::warn!("attention: finished: {e:#}");
+            vec![]
+        })
+    };
+    let shows_fut = async {
+        shows(&snap.pool).await.unwrap_or_else(|e| {
+            tracing::warn!("attention: shows: {e:#}");
+            vec![]
+        })
+    };
+    let states_fut = states(&snap.pool);
+    let sessions_fut = async {
+        match &ag_actor {
+            Some(ag) => ag.ask(agent::ListSessions).await.ok().unwrap_or_default(),
+            None => vec![],
+        }
+    };
+    let activity_fut = async {
+        match &ag_actor {
+            Some(ag) => ag.ask(agent::ListActivity).await.ok().unwrap_or_default(),
+            None => vec![],
+        }
+    };
+    let store_fut = async {
+        match &ag_actor {
+            Some(ag) => ag.ask(agent::DurableStore).await.ok(),
+            None => None,
+        }
+    };
+    let homes_offline_fut = async {
+        match &tasks_actor {
+            Some(t) if mesh::is_hub() => t.ask(tasks::HomesOffline).await.unwrap_or_default(),
+            _ => vec![],
+        }
+    };
+    let external_fut = async {
+        if snap.sources.is_empty() {
+            return Vec::new();
+        }
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, s) in snap.sources.iter().cloned().enumerate() {
+            set.spawn(async move { (idx, s.items().await) });
+        }
+        let mut slots: Vec<Option<Vec<AttentionItem>>> = vec![None; snap.sources.len()];
+        while let Some(res) = set.join_next().await {
+            if let Ok((idx, items)) = res {
+                slots[idx] = Some(items);
+            }
+        }
+        slots.into_iter().flatten().flatten().collect()
+    };
+
+    let (
+        tasks,
+        agents,
+        (peers, engines),
+        handoffs,
+        secrets,
+        asks,
+        finished,
+        shows,
+        states_res,
+        sessions,
+        activity,
+        store,
+        homes_offline,
+        external,
+    ) = tokio::join!(
+        tasks_fut,
+        agents_fut,
+        mesh_fut,
+        handoffs_fut,
+        secrets_fut,
+        asks_fut,
+        finished_fut,
+        shows_fut,
+        states_fut,
+        sessions_fut,
+        activity_fut,
+        store_fut,
+        homes_offline_fut,
+        external_fut,
+    );
+    let states = states_res.map_err(|e| e.to_string())?;
+
+    // 130 E2: a pending ask is "waiting since" the first time this actor saw it.
+    let now = now_ms();
+    let ask_ids: HashSet<tools::AskId> = asks.iter().map(|a| a.id).collect();
+    let mut ask_since = snap.ask_since;
+    ask_since.retain(|id, _| ask_ids.contains(id));
+    let mut asks_seen = Vec::new();
+    for a in &asks {
+        let entry = ask_since.entry(a.id).or_insert((a.session, now));
+        asks_seen.push((a.id, entry.0, entry.1));
+    }
+
+    // 207 §3.5: deadline candidates.
+    let tools_cfg = snap
+        .rt
+        .section::<tools::ToolsConfig>("tools")
+        .unwrap_or_default();
+    let secret_ms = snap
+        .rt
+        .section::<secrets::SecretsConfig>("secrets")
+        .unwrap_or_default()
+        .request_timeout_secs
+        .saturating_mul(1000);
+    let handoff_ms = crate::handoff::timeout(&snap.rt).as_millis() as u64;
+    let mut wanted_deadlines: Vec<(String, Option<String>, u64)> = Vec::new();
+    for (a, at) in snap.pending.values() {
+        wanted_deadlines.push((
+            format!("approval:{}", a.id.0),
+            Some(a.id.0.to_string()),
+            at.saturating_add(tools_cfg.approval_timeout_secs.saturating_mul(1000)),
+        ));
+    }
+    for a in &asks {
+        let at = ask_since.get(&a.id).map_or(now, |(_, at)| *at);
+        wanted_deadlines.push((
+            format!("ask:{}", a.id.0),
+            Some(a.id.0.to_string()),
+            at.saturating_add(tools_cfg.ask_timeout_secs.saturating_mul(1000)),
+        ));
+    }
+    for h in &handoffs {
+        wanted_deadlines.push((
+            format!("handoff:{}", h.id),
+            Some(h.id.clone()),
+            h.created_ms.saturating_add(handoff_ms),
+        ));
+    }
+    for r in &secrets {
+        wanted_deadlines.push((
+            format!("secret:{}", r.id.0),
+            None,
+            r.created_ms.saturating_add(secret_ms),
+        ));
+    }
+    let mut deadlines = snap.deadlines;
+    deadlines.retain(|id, _| wanted_deadlines.iter().any(|(w, _, _)| w == id));
+    let missing_deadlines: Vec<(String, Option<String>, u64)> = wanted_deadlines
+        .into_iter()
+        .filter(|(id, _, _)| !deadlines.contains_key(id))
+        .collect();
+
+    // Wave 2: dependent queries (packets, task_sessions, misplaced, open_turns, deadlines) in parallel.
+    let packets_fut = async {
+        match &tasks_actor {
+            Some(t) if !tasks.is_empty() => t
+                .ask(tasks::ListPackets(
+                    tasks.iter().map(|t| t.id.clone()).collect(),
+                ))
+                .await
+                .ok()
+                .unwrap_or_default(),
+            _ => vec![],
+        }
+    };
+
+    let task_sessions_fut = async {
+        let mut task_sessions = HashMap::new();
+        let Some(t) = tasks_actor.clone() else {
+            return task_sessions;
+        };
+        let mut set = tokio::task::JoinSet::new();
+        for task in tasks.iter().filter(|t| {
+            t.checkout.is_none()
+                && match t.state {
+                    tasks::TaskState::Blocked => !t.blockers.is_empty(),
+                    tasks::TaskState::Review => t.reviewer == Some(tasks::Owner::User),
+                    _ => false,
+                }
+        }) {
+            let t = t.clone();
+            let id = task.id.clone();
+            set.spawn(async move {
+                let sess = t
+                    .ask(tasks::TaskEvents(id.clone()))
+                    .await
+                    .ok()
+                    .and_then(|events| events.iter().rev().find_map(|e| e.session.clone()));
+                (id.0, sess)
+            });
+        }
+        while let Some(res) = set.join_next().await {
+            if let Ok((id, Some(s))) = res {
+                task_sessions.insert(id, s);
+            }
+        }
+        task_sessions
+    };
+
+    let misplaced_fut = async {
+        let mut misplaced = Vec::new();
+        let Some(me) = mesh::self_id() else {
+            return misplaced;
+        };
+        let mut candidates: Vec<(usize, tasks::Task, String)> = Vec::new();
+        for t in tasks
+            .iter()
+            .filter(|t| t.home.as_deref() == Some(me.as_str()))
+        {
+            let tasks::Owner::Agent(a) = &t.owner else {
+                continue;
+            };
+            if a == crate::AgentName::DEFAULT || agents.iter().any(|s| s.file.name.as_str() == a) {
+                continue;
+            }
+            candidates.push((candidates.len(), t.clone(), a.clone()));
+        }
+        if candidates.is_empty() {
+            return misplaced;
+        }
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, task, agent_name) in candidates {
+            let pool = snap.pool.clone();
+            set.spawn(async move {
+                let rows: Vec<(String,)> = sqlx::query_as(
+                    "SELECT engine FROM engine_agents WHERE name = ? ORDER BY engine",
+                )
+                .bind(&agent_name)
+                .fetch_all(&pool)
+                .await
+                .unwrap_or_default();
+                (idx, task, agent_name, rows)
+            });
+        }
+        let mut results: Vec<(usize, Misplaced)> = Vec::new();
+        let name = |e: &str| {
+            engines
+                .get(e)
+                .cloned()
+                .unwrap_or_else(|| e.get(..8).unwrap_or(e).to_owned())
+        };
+        while let Some(res) = set.join_next().await {
+            if let Ok((idx, task, agent_name, rows)) = res {
+                results.push((
+                    idx,
+                    Misplaced {
+                        task,
+                        agent: agent_name,
+                        here: name(&me),
+                        there: rows
+                            .iter()
+                            .filter(|(e,)| *e != me && crate::known_engine(e))
+                            .map(|(e,)| name(e))
+                            .collect(),
+                    },
+                ));
+            }
+        }
+        results.sort_by_key(|(idx, _)| *idx);
+        misplaced.extend(results.into_iter().map(|(_, m)| m));
+        misplaced
+    };
+
+    // Only ask `OpenTurns` when `durability.resume: ask` is enabled AND `ListSessions`
+    // reported at least one non-running local session that could have an interrupted turn.
+    let open_turns_fut = async {
+        if !snap.resume_ask || !sessions.iter().any(|s| s.here && !s.running) {
+            return Vec::new();
+        }
+        match &ag_actor {
+            Some(ag) => ag
+                .ask(agent::supervisor::OpenTurns(agent::store::Scope::Here))
+                .await
+                .ok()
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
+    };
+
+    let deadlines_fut = async {
+        let mut resolved = Vec::with_capacity(missing_deadlines.len());
+        let mut set = tokio::task::JoinSet::new();
+        for (id, row, fallback) in missing_deadlines {
+            let store = store.clone();
+            set.spawn(async move {
+                let mut deadline = fallback;
+                if let (Some(row), Some(store)) = (row, store.as_ref())
+                    && let Ok(Some(q)) = store.question_get(&row).await
+                {
+                    deadline = q.deadline.timestamp_millis().max(0) as u64;
+                }
+                (id, deadline)
+            });
+        }
+        while let Some(res) = set.join_next().await {
+            if let Ok(pair) = res {
+                resolved.push(pair);
+            }
+        }
+        resolved
+    };
+
+    let (packets, task_sessions, misplaced, open_turns, resolved_deadlines) = tokio::join!(
+        packets_fut,
+        task_sessions_fut,
+        misplaced_fut,
+        open_turns_fut,
+        deadlines_fut,
+    );
+    for (id, d) in resolved_deadlines {
+        deadlines.insert(id, d);
+    }
+
+    let mut resumes: Vec<ResumeNeed> = snap.reports.values().cloned().collect();
+    resumes.extend(open_turns.into_iter().map(|(s, t, at)| ResumeNeed {
+        session: s.to_string(),
+        turn: t.to_string(),
+        at_ms: at.timestamp_millis().max(0) as u64,
+        detail: None,
+        taken_from: None,
+    }));
+
+    // Wave 3: fetch last_exchange for all session-born items concurrently.
+    let mut session_context = HashMap::new();
+    if let Some(store) = store.as_ref() {
+        let mut wanted: HashSet<String> = HashSet::new();
+        wanted.extend(asks.iter().map(|a| a.session.to_string()));
+        wanted.extend(snap.pending.values().map(|(a, _)| a.session.to_string()));
+        wanted.extend(finished.iter().map(|f| f.session.clone()));
+        wanted.extend(resumes.iter().map(|r| r.session.clone()));
+        wanted.extend(
+            tasks
+                .iter()
+                .filter(|t| matches!(t.state, tasks::TaskState::Blocked))
+                .filter_map(|t| {
+                    t.checkout
+                        .as_ref()
+                        .map(|c| c.session.clone())
+                        .or_else(|| task_sessions.get(&t.id.0).cloned())
+                }),
+        );
+        if !wanted.is_empty() {
+            let mut set = tokio::task::JoinSet::new();
+            for s in wanted {
+                let Ok(id) = s.parse::<runtime::SessionId>() else {
+                    continue;
+                };
+                let store = store.clone();
+                set.spawn(async move { (s, store.last_exchange(id).await) });
+            }
+            while let Some(res) = set.join_next().await {
+                if let Ok((s, exchange)) = res {
+                    match exchange {
+                        Ok((request, reply)) => {
+                            session_context.insert(
+                                s,
+                                ItemContext {
+                                    request: request.as_deref().and_then(clip_context),
+                                    last_reply: clip_context(&reply),
+                                },
+                            );
+                        }
+                        Err(e) => tracing::warn!("attention: last_exchange {s}: {e:#}"),
+                    }
+                }
+            }
+        }
+    }
+
+    // 104 A3: session → desk agent, for desks and every session under one.
+    let mut desks: HashMap<String, String> = agents
+        .iter()
+        .filter_map(|a| Some((a.desk.clone()?, a.file.name.as_str().to_owned())))
+        .collect();
+    desks.extend(desk_map(&sessions));
+    let config = snap
+        .rt
+        .section::<crate::config::RosterConfig>("roster")
+        .unwrap_or_default()
+        .attention;
+    let lineage = lineage_map(&sessions, &desks);
+    let inputs = Inputs {
+        tasks,
+        packets,
+        agents,
+        approvals: snap.pending.values().cloned().collect(),
+        peers,
+        handoffs,
+        secrets,
+        engines,
+        asks,
+        shows,
+        web_views: artifact::webview::open_tiles(),
+        desks,
+        task_sessions,
+        resumes,
+        boot: snap.boot,
+        external,
+        ask_since: ask_since.iter().map(|(id, (_, at))| (*id, *at)).collect(),
+        finished,
+        project_order: snap
+            .rt
+            .section::<tasks::TasksConfig>("tasks")
+            .map(|c| c.project_order)
+            .unwrap_or_default(),
+        session_context,
+        homes_offline,
+        misplaced,
+        lineage,
+        live: live_set(&activity, &sessions),
+        blocks: blocks_map(&activity),
+        deadlines: deadlines.clone(),
+        config,
+    };
+    Ok(GatherOutput {
+        inputs,
+        states,
+        asks_seen,
+        ask_ids,
+        deadlines,
+        started_ms,
+    })
+}
+
 /// The [`ATTENTION_ACTOR`] actor.
 #[derive(kameo::Actor)]
 pub struct Attention {
@@ -1724,12 +2263,22 @@ pub struct Attention {
     reports: HashMap<String, ResumeNeed>,
     /// `durability.resume: ask`: every open turn is an item with a Resume button.
     resume_ask: bool,
-    /// 126: other plugins' item sources, pulled on every list.
+    /// 126: other plugins' item sources, pulled on every gather.
     sources: Vec<std::sync::Arc<dyn Source>>,
     /// 130 E1: the bus, for `AttentionChanged`.
     rt: Runtime,
     /// 207 §5.5: the list as last published (alerts included); the next derive diffs against it.
     last: Vec<AttentionItem>,
+    /// Latest cached snapshot served immediately by `ListAttention` without triggering `gather()`.
+    cached: Vec<AttentionItem>,
+    /// Whether at least one background gather has completed.
+    warmed: bool,
+    /// At most one background `gather_snapshot` task runs at a time; bursts collapse.
+    gather_in_flight: bool,
+    gather_pending: bool,
+    gather_debounce_armed: bool,
+    /// Explicit `ForceRecheck` waiters resolved when the next gather finishes.
+    recheck_waiters: Vec<tokio::sync::oneshot::Sender<Result<Vec<AttentionItem>, String>>>,
     /// 207 §5.5: events published by this run; the next one carries `seq + 1`.
     seq: u64,
     /// 207 §5.5: ms since epoch this actor started (the run's identity on the wire).
@@ -1772,6 +2321,12 @@ impl Attention {
                 sources: Vec::new(),
                 rt: rt.clone(),
                 last: Vec::new(),
+                cached: Vec::new(),
+                warmed: false,
+                gather_in_flight: false,
+                gather_pending: false,
+                gather_debounce_armed: false,
+                recheck_waiters: Vec::new(),
                 seq: 0,
                 epoch_ms: now_ms(),
                 errors: HashMap::new(),
@@ -1802,6 +2357,8 @@ impl Attention {
         {
             let _ = actor.tell(pass).await;
         }
+        // Warm the cached snapshot immediately in the background.
+        let _ = actor.tell(GatherTick).await;
         // 207 §4/§5.5: the coarse tick — expire stopped rows, re-score, publish only on change.
         let every = rt
             .section::<crate::config::RosterConfig>("roster")
@@ -1842,342 +2399,54 @@ impl Attention {
         Ok(actor)
     }
 
-    async fn gather(&mut self) -> Inputs {
-        let tasks = match tasks::actor() {
-            Some(t) => t
-                .ask(tasks::ListTasks(tasks::TaskFilter {
-                    state: Some(vec![
-                        tasks::TaskState::Todo,
-                        tasks::TaskState::Doing,
-                        tasks::TaskState::Review,
-                        tasks::TaskState::Blocked,
-                    ]),
-                    ..Default::default()
-                }))
-                .await
-                .ok()
-                .unwrap_or_default(),
-            None => vec![],
-        };
-        let agents = match crate::actor() {
-            Some(r) => r.ask(crate::ListAgents).await.ok().unwrap_or_default(),
-            None => vec![],
-        };
-        let (peers, engines) = match mesh::actor() {
-            Some(m) => match m.ask(mesh::Status).await {
-                Ok(s) => {
-                    let mut engines: HashMap<String, String> = s
-                        .peers
-                        .iter()
-                        .map(|p| (p.id.0.clone(), p.name.clone()))
-                        .collect();
-                    engines.insert(s.self_id.0, s.self_name);
-                    (s.peers, engines)
-                }
-                Err(_) => (vec![], HashMap::new()),
-            },
-            None => (vec![], HashMap::new()),
-        };
-        // 182 S1: open tasks homed here whose agent this engine lacks.
-        let mut misplaced = Vec::new();
-        if let Some(me) = mesh::self_id() {
-            let name = |e: &str| {
-                engines
-                    .get(e)
-                    .cloned()
-                    .unwrap_or_else(|| e.get(..8).unwrap_or(e).to_owned())
-            };
-            for t in tasks
-                .iter()
-                .filter(|t| t.home.as_deref() == Some(me.as_str()))
-            {
-                let tasks::Owner::Agent(a) = &t.owner else {
-                    continue;
-                };
-                if a == crate::AgentName::DEFAULT
-                    || agents.iter().any(|s| s.file.name.as_str() == a)
-                {
-                    continue;
-                }
-                let rows: Vec<(String,)> = sqlx::query_as(
-                    "SELECT engine FROM engine_agents WHERE name = ? ORDER BY engine",
-                )
-                .bind(a)
-                .fetch_all(&self.pool)
-                .await
-                .unwrap_or_default();
-                misplaced.push(Misplaced {
-                    task: t.clone(),
-                    agent: a.clone(),
-                    here: name(&me),
-                    there: rows
-                        .iter()
-                        .filter(|(e,)| *e != me && crate::known_engine(e))
-                        .map(|(e,)| name(e))
-                        .collect(),
-                });
-            }
-        }
-        let handoffs = crate::handoff::list(&self.pool, true)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("attention: handoffs: {e:#}");
-                vec![]
-            });
-        let secrets = match secrets::actor() {
-            Some(s) => s
-                .ask(secrets::ListRequests {
-                    unanswered_only: true,
-                })
-                .await
-                .ok()
-                .unwrap_or_default(),
-            None => vec![],
-        };
-        let packets = match tasks::actor() {
-            Some(t) if !tasks.is_empty() => t
-                .ask(tasks::ListPackets(
-                    tasks.iter().map(|t| t.id.clone()).collect(),
-                ))
-                .await
-                .ok()
-                .unwrap_or_default(),
-            _ => vec![],
-        };
-        // 104 A3: a session for task-born items without a checkout: the newest event that named one.
-        let mut task_sessions = HashMap::new();
-        if let Some(t) = tasks::actor() {
-            for task in tasks.iter().filter(|t| {
-                t.checkout.is_none()
-                    && match t.state {
-                        tasks::TaskState::Blocked => !t.blockers.is_empty(),
-                        tasks::TaskState::Review => t.reviewer == Some(tasks::Owner::User),
-                        _ => false,
-                    }
-            }) {
-                if let Ok(events) = t.ask(tasks::TaskEvents(task.id.clone())).await
-                    && let Some(s) = events.iter().rev().find_map(|e| e.session.clone())
-                {
-                    task_sessions.insert(task.id.0.clone(), s);
-                }
-            }
-        }
-        let asks = match ActorRef::<tools::AskUser>::lookup(tools::ASK_ACTOR) {
-            Ok(Some(a)) => a.ask(tools::PendingAsks).await.ok().unwrap_or_default(),
-            _ => vec![],
-        };
-        // 130 E2: a pending ask is "waiting since" the first time this actor saw it.
-        let now = now_ms();
-        self.ask_since
-            .retain(|id, _| asks.iter().any(|a| a.id == *id));
-        for a in &asks {
-            self.ask_since.entry(a.id).or_insert((a.session, now));
-        }
-        let finished = finished(&self.pool).await.unwrap_or_else(|e| {
-            tracing::warn!("attention: finished: {e:#}");
-            vec![]
-        });
-        let shows = shows(&self.pool).await.unwrap_or_else(|e| {
-            tracing::warn!("attention: shows: {e:#}");
-            vec![]
-        });
-        // 104 A3: session → desk agent, for desks and every session under one.
-        let mut desks: HashMap<String, String> = agents
-            .iter()
-            .filter_map(|a| Some((a.desk.clone()?, a.file.name.as_str().to_owned())))
-            .collect();
-        let mut resumes: Vec<ResumeNeed> = self.reports.values().cloned().collect();
-        let mut session_context = HashMap::new();
-        let mut sessions: Vec<agent::SessionSummary> = Vec::new();
-        let mut activity: Vec<agent::AgentInfo> = Vec::new();
-        let mut store: Option<agent::store::Store> = None;
-        if let Ok(Some(ag)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) {
-            if let Ok(list) = ag.ask(agent::ListSessions).await {
-                desks.extend(desk_map(&list));
-                sessions = list;
-            }
-            // 207 R3 / D5: the live set and the awaiting edges.
-            if let Ok(rows) = ag.ask(agent::ListActivity).await {
-                activity = rows;
-            }
-            store = ag.ask(agent::DurableStore).await.ok();
-            // 109 §4.6: under `ask` every open turn waits for the button;
-            // 139 §5.1 item 13: only the turns this engine owns (its button
-            // is `resume_turn`, which must run on the owner).
-            if self.resume_ask
-                && let Ok(open) = ag
-                    .ask(agent::supervisor::OpenTurns(agent::store::Scope::Here))
-                    .await
-            {
-                resumes.extend(open.into_iter().map(|(s, t, at)| ResumeNeed {
-                    session: s.to_string(),
-                    turn: t.to_string(),
-                    at_ms: at.timestamp_millis().max(0) as u64,
-                    detail: None,
-                    taken_from: None,
-                }));
-            }
-            // 149 E6: the exchange behind every session-born item (ask, approval,
-            // finished, resume, blocked-with-session), one store read per session.
-            let mut wanted: HashSet<String> = HashSet::new();
-            wanted.extend(asks.iter().map(|a| a.session.to_string()));
-            wanted.extend(self.pending.values().map(|(a, _)| a.session.to_string()));
-            wanted.extend(finished.iter().map(|f| f.session.clone()));
-            wanted.extend(resumes.iter().map(|r| r.session.clone()));
-            wanted.extend(
-                tasks
-                    .iter()
-                    .filter(|t| matches!(t.state, tasks::TaskState::Blocked))
-                    .filter_map(|t| {
-                        t.checkout
-                            .as_ref()
-                            .map(|c| c.session.clone())
-                            .or_else(|| task_sessions.get(&t.id.0).cloned())
-                    }),
-            );
-            if !wanted.is_empty()
-                && let Some(store) = store.as_ref()
-            {
-                for s in wanted {
-                    let Ok(id) = s.parse::<runtime::SessionId>() else {
-                        continue;
-                    };
-                    match store.last_exchange(id).await {
-                        Ok((request, reply)) => {
-                            session_context.insert(
-                                s,
-                                ItemContext {
-                                    request: request.as_deref().and_then(clip_context),
-                                    last_reply: clip_context(&reply),
-                                },
-                            );
-                        }
-                        Err(e) => tracing::warn!("attention: last_exchange {s}: {e:#}"),
-                    }
-                }
-            }
-        }
-        // 207 §3.5: each request's deadline — the journal row's, else arrival + the
-        // configured timeout; cached per item id, retained to the pending ids.
-        let tools_cfg = self
-            .rt
-            .section::<tools::ToolsConfig>("tools")
-            .unwrap_or_default();
-        let secret_ms = self
-            .rt
-            .section::<secrets::SecretsConfig>("secrets")
-            .unwrap_or_default()
-            .request_timeout_secs
-            .saturating_mul(1000);
-        let handoff_ms = crate::handoff::timeout(&self.rt).as_millis() as u64;
-        // (item id, journal row id, fallback deadline ms)
-        let mut wanted_deadlines: Vec<(String, Option<String>, u64)> = Vec::new();
-        for (a, at) in self.pending.values() {
-            wanted_deadlines.push((
-                format!("approval:{}", a.id.0),
-                Some(a.id.0.to_string()),
-                at.saturating_add(tools_cfg.approval_timeout_secs.saturating_mul(1000)),
-            ));
-        }
-        for a in &asks {
-            let at = self.ask_since.get(&a.id).map_or(now, |(_, at)| *at);
-            wanted_deadlines.push((
-                format!("ask:{}", a.id.0),
-                Some(a.id.0.to_string()),
-                at.saturating_add(tools_cfg.ask_timeout_secs.saturating_mul(1000)),
-            ));
-        }
-        for h in &handoffs {
-            wanted_deadlines.push((
-                format!("handoff:{}", h.id),
-                Some(h.id.clone()),
-                h.created_ms.saturating_add(handoff_ms),
-            ));
-        }
-        for r in &secrets {
-            wanted_deadlines.push((
-                format!("secret:{}", r.id.0),
-                None,
-                r.created_ms.saturating_add(secret_ms),
-            ));
-        }
-        self.deadlines
-            .retain(|id, _| wanted_deadlines.iter().any(|(w, _, _)| w == id));
-        for (id, row, fallback) in wanted_deadlines {
-            if self.deadlines.contains_key(&id) {
-                continue;
-            }
-            let mut deadline = fallback;
-            if let (Some(row), Some(store)) = (row, store.as_ref())
-                && let Ok(Some(q)) = store.question_get(&row).await
-            {
-                deadline = q.deadline.timestamp_millis().max(0) as u64;
-            }
-            self.deadlines.insert(id, deadline);
-        }
-        let config = self
-            .rt
-            .section::<crate::config::RosterConfig>("roster")
-            .unwrap_or_default()
-            .attention;
-        let lineage = lineage_map(&sessions, &desks);
-        Inputs {
-            tasks,
-            packets,
-            agents,
-            approvals: self.pending.values().cloned().collect(),
-            peers,
-            handoffs,
-            secrets,
-            engines,
-            asks,
-            shows,
-            web_views: artifact::webview::open_tiles(),
-            desks,
-            task_sessions,
-            resumes,
-            boot: self.boot.clone(),
-            external: {
-                let mut v = Vec::new();
-                for s in &self.sources {
-                    v.extend(s.items().await);
-                }
-                v
-            },
-            ask_since: self
-                .ask_since
-                .iter()
-                .map(|(id, (_, at))| (*id, *at))
-                .collect(),
-            finished,
-            project_order: self
-                .rt
-                .section::<tasks::TasksConfig>("tasks")
-                .map(|c| c.project_order)
-                .unwrap_or_default(),
-            session_context,
-            // 182 D9: one item mesh-wide — the lease holder raises it.
-            homes_offline: match tasks::actor() {
-                Some(t) if mesh::is_hub() => t.ask(tasks::HomesOffline).await.unwrap_or_default(),
-                _ => vec![],
-            },
-            misplaced,
-            lineage,
-            live: live_set(&activity, &sessions),
-            blocks: blocks_map(&activity),
+    fn snapshot(&self) -> GatherSnapshot {
+        GatherSnapshot {
+            pool: self.pool.clone(),
+            rt: self.rt.clone(),
+            pending: self.pending.clone(),
+            reports: self.reports.clone(),
+            ask_since: self.ask_since.clone(),
             deadlines: self.deadlines.clone(),
-            config,
+            boot: self.boot.clone(),
+            sources: self.sources.clone(),
+            resume_ask: self.resume_ask,
         }
     }
 
-    /// 207 §5.5: derive now and publish what changed since the last published list.
-    /// 155 §7.4: then decorate every item's `alert` through the episode map
-    /// and arm one [`AlertDue`] at the earliest delay still open.
-    async fn recheck(&mut self) -> Result<Vec<AttentionItem>, String> {
-        let inputs = self.gather().await;
-        let states = states(&self.pool).await.map_err(|e| e.to_string())?;
-        let now = now_ms();
-        let mut items = derive(&inputs, &states, now);
+    /// Spawn a background `gather_snapshot` task (at most 1 in-flight).
+    fn spawn_gather(&mut self, me: ActorRef<Self>) {
+        self.gather_in_flight = true;
+        self.gather_pending = false;
+        self.gather_debounce_armed = false;
+        let snap = self.snapshot();
+        tokio::spawn(async move {
+            let res = gather_snapshot(snap).await;
+            let _ = me.tell(ApplyGather(res)).await;
+        });
+    }
+
+    /// Schedule a coalesced background gather, optionally debounced to collapse event bursts.
+    fn schedule_gather(&mut self, me: ActorRef<Self>, debounce: Option<std::time::Duration>) {
+        if self.gather_in_flight {
+            self.gather_pending = true;
+            return;
+        }
+        match debounce {
+            Some(delay) => {
+                if !self.gather_debounce_armed {
+                    self.gather_debounce_armed = true;
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        let _ = me.tell(GatherTick).await;
+                    });
+                }
+            }
+            None => self.spawn_gather(me),
+        }
+    }
+
+    /// Decorate alerts, update `cached`, and publish `AttentionChanged` iff the list changed.
+    async fn apply_items(&mut self, mut items: Vec<AttentionItem>, now: u64) -> Vec<AttentionItem> {
         let delay = self
             .rt
             .section::<crate::config::RosterConfig>("roster")
@@ -2198,19 +2467,13 @@ impl Attention {
                 });
             }
         }
+        self.cached = items.clone();
         if let Some(ev) = changed(&self.last, &items, now, self.seq + 1, self.epoch_ms) {
             self.seq += 1;
             self.last = items.clone();
             self.rt.publish(ev).await;
         }
-        Ok(items)
-    }
-
-    /// `recheck` for the event handlers: the list is nobody's, an error is a log line.
-    async fn recheck_quietly(&mut self) {
-        if let Err(e) = self.recheck().await {
-            tracing::warn!("attention: recheck: {e}");
-        }
+        items
     }
 
     /// 130 E3 / 207 §4: a root / desk turn stopped with nothing pending → one
@@ -2220,6 +2483,7 @@ impl Attention {
         session: runtime::SessionId,
         turn: runtime::TurnId,
         stop_reason: String,
+        me: ActorRef<Self>,
     ) {
         let text = self.texts.remove(&session).unwrap_or_default();
         let error = self
@@ -2250,10 +2514,11 @@ impl Attention {
             _ => chain[0].title.as_deref(),
         };
         let (summary, next_steps) = parse_finished(&text, fallback);
+        let at_ms = now_ms();
         let row = Finished {
             session: session.to_string(),
             turn: turn.to_string(),
-            at_ms: now_ms(),
+            at_ms,
             summary,
             next_steps,
             outcome,
@@ -2263,7 +2528,122 @@ impl Attention {
         if let Err(e) = record_finished(&self.pool, &row).await {
             tracing::warn!("attention: record finished {session}: {e:#}");
         }
-        self.recheck_quietly().await;
+        // Eagerly reflect the receipt in the cached snapshot so immediate `ListAttention`
+        // callers see it without waiting for a 10-actor `gather()`.
+        let ttl_ms = self
+            .rt
+            .section::<crate::config::RosterConfig>("roster")
+            .unwrap_or_default()
+            .attention
+            .stopped_ttl_mins
+            .saturating_mul(60_000);
+        let session_str = row.session.clone();
+        let name: String = chain[0]
+            .title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| session_str.chars().take(8).collect());
+        let title = match row.outcome {
+            StopOutcome::Finished => format!("{name} finished"),
+            StopOutcome::Failed => format!("{name} failed"),
+            StopOutcome::Cancelled => format!("{name} was cancelled"),
+            StopOutcome::TimedOut => format!("{name} timed out"),
+        };
+        let detail = row.summary.clone().or_else(|| {
+            (row.outcome == StopOutcome::Failed)
+                .then(|| row.error.clone())
+                .flatten()
+        });
+        let prefix = format!("finished:{session_str}:");
+        self.cached.retain(|i| !i.id.starts_with(&prefix));
+        self.cached.push(AttentionItem {
+            session: Some(session_str),
+            waiting_since_ms: None,
+            summary: row.summary,
+            next_steps: row.next_steps,
+            expires_ms: Some(row.at_ms.saturating_add(ttl_ms)),
+            stop: Some(AttentionStop {
+                outcome: row.outcome,
+                reason: row.stop_reason,
+                error: row.error,
+            }),
+            ..AttentionItem::new(
+                format!("finished:{}:{}", row.session, row.turn),
+                AttentionKind::Finished,
+                title,
+                detail,
+                row.at_ms,
+            )
+        });
+        self.schedule_gather(me, None);
+    }
+}
+
+impl Message<GatherTick> for Attention {
+    type Reply = ();
+
+    async fn handle(&mut self, _: GatherTick, ctx: &mut Context<Self, Self::Reply>) {
+        self.gather_debounce_armed = false;
+        if self.gather_in_flight {
+            self.gather_pending = true;
+            return;
+        }
+        self.spawn_gather(ctx.actor_ref().clone());
+    }
+}
+
+impl Message<ApplyGather> for Attention {
+    type Reply = ();
+
+    async fn handle(&mut self, ApplyGather(res): ApplyGather, ctx: &mut Context<Self, Self::Reply>) {
+        self.gather_in_flight = false;
+        let outcome = match res {
+            Ok(out) => {
+                // Keep asks that are still pending OR arrived after this gather started.
+                self.ask_since
+                    .retain(|id, (_, at)| out.ask_ids.contains(id) || *at >= out.started_ms);
+                for (id, session, at) in out.asks_seen {
+                    self.ask_since.entry(id).or_insert((session, at));
+                }
+                self.deadlines = out.deadlines;
+                let now = now_ms();
+                let items = derive(&out.inputs, &out.states, now);
+                self.warmed = true;
+                Ok(self.apply_items(items, now).await)
+            }
+            Err(e) => {
+                tracing::warn!("attention: recheck: {e}");
+                Err(e)
+            }
+        };
+        if !self.gather_pending {
+            for tx in self.recheck_waiters.drain(..) {
+                let _ = tx.send(outcome.clone());
+            }
+        } else {
+            self.gather_pending = false;
+            self.spawn_gather(ctx.actor_ref().clone());
+        }
+    }
+}
+
+impl Message<ForceRecheck> for Attention {
+    type Reply = kameo::reply::DelegatedReply<Result<Vec<AttentionItem>, String>>;
+
+    async fn handle(&mut self, _: ForceRecheck, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let (wait_tx, wait_rx) = tokio::sync::oneshot::channel();
+        self.recheck_waiters.push(wait_tx);
+        self.schedule_gather(ctx.actor_ref().clone(), None);
+        tokio::spawn(async move {
+            let res = wait_rx
+                .await
+                .unwrap_or_else(|_| Err("attention actor stopped".to_owned()));
+            if let Some(tx) = tx {
+                tx.send(res);
+            }
+        });
+        reply
     }
 }
 
@@ -2603,10 +2983,10 @@ impl Message<ApprovalRequested> for Attention {
     async fn handle(
         &mut self,
         m: ApprovalRequested,
-        _: &mut Context<Self, Self::Reply>,
+        ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.pending.insert(m.id, (m, now_ms()));
-        self.recheck_quietly().await;
+        self.schedule_gather(ctx.actor_ref().clone(), None);
     }
 }
 
@@ -2690,9 +3070,9 @@ fn resume_transition(
 impl Message<agent::AgentEvent> for Attention {
     type Reply = ();
 
-    async fn handle(&mut self, m: agent::AgentEvent, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, m: agent::AgentEvent, ctx: &mut Context<Self, Self::Reply>) {
         if resume_transition(&mut self.reports, &m, now_ms()) {
-            self.recheck_quietly().await;
+            self.schedule_gather(ctx.actor_ref().clone(), None);
             if !matches!(m, agent::AgentEvent::TurnFinished { .. }) {
                 return;
             }
@@ -2703,8 +3083,13 @@ impl Message<agent::AgentEvent> for Attention {
                 self.texts.insert(session, String::new());
                 self.errors.remove(&session);
                 // 207 §4: the session is live again — its stopped card goes.
-                match clear_finished(&self.pool, &session.to_string()).await {
-                    Ok(true) => self.recheck_quietly().await,
+                let session_str = session.to_string();
+                match clear_finished(&self.pool, &session_str).await {
+                    Ok(true) => {
+                        let prefix = format!("finished:{session_str}:");
+                        self.cached.retain(|i| !i.id.starts_with(&prefix));
+                        self.schedule_gather(ctx.actor_ref().clone(), None);
+                    }
                     Ok(false) => {}
                     Err(e) => tracing::warn!("attention: clear finished {session}: {e:#}"),
                 }
@@ -2728,7 +3113,8 @@ impl Message<agent::AgentEvent> for Attention {
                 ..
             } => {
                 // 207 §4: every stop but the resume path's own gets a card.
-                self.finish_turn(session, turn, stop_reason).await;
+                self.finish_turn(session, turn, stop_reason, ctx.actor_ref().clone())
+                    .await;
             }
             _ => {}
         }
@@ -2741,10 +3127,10 @@ impl Message<ApprovalResolved> for Attention {
     async fn handle(
         &mut self,
         m: ApprovalResolved,
-        _: &mut Context<Self, Self::Reply>,
+        ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.pending.remove(&m.id);
-        self.recheck_quietly().await;
+        self.schedule_gather(ctx.actor_ref().clone(), None);
     }
 }
 
@@ -2764,7 +3150,7 @@ impl Message<agent::durability::BootPass> for Attention {
         let clean = b.lost.is_empty();
         let at_ms = b.at_ms;
         self.boot = Some(b);
-        self.recheck_quietly().await;
+        self.schedule_gather(ctx.actor_ref().clone(), None);
         if settled && clean {
             let me = ctx.actor_ref().clone();
             tokio::spawn(async move {
@@ -2778,10 +3164,10 @@ impl Message<agent::durability::BootPass> for Attention {
 impl Message<ClearBoot> for Attention {
     type Reply = ();
 
-    async fn handle(&mut self, ClearBoot(at_ms): ClearBoot, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, ClearBoot(at_ms): ClearBoot, ctx: &mut Context<Self, Self::Reply>) {
         if self.boot.as_ref().is_some_and(|b| b.at_ms == at_ms) {
             self.boot = None;
-            self.recheck_quietly().await;
+            self.schedule_gather(ctx.actor_ref().clone(), None);
         }
     }
 }
@@ -2789,29 +3175,29 @@ impl Message<ClearBoot> for Attention {
 impl Message<ArtifactShown> for Attention {
     type Reply = ();
 
-    async fn handle(&mut self, m: ArtifactShown, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, m: ArtifactShown, ctx: &mut Context<Self, Self::Reply>) {
         if let Err(e) = record_show(&self.pool, &m, now_ms()).await {
             tracing::warn!("attention: record show {}: {e:#}", m.call_id);
         }
-        self.recheck_quietly().await;
+        self.schedule_gather(ctx.actor_ref().clone(), None);
     }
 }
 
 impl Message<AskRequested> for Attention {
     type Reply = ();
 
-    async fn handle(&mut self, m: AskRequested, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, m: AskRequested, ctx: &mut Context<Self, Self::Reply>) {
         self.ask_since.insert(m.id, (m.session, now_ms()));
-        self.recheck_quietly().await;
+        self.schedule_gather(ctx.actor_ref().clone(), None);
     }
 }
 
 impl Message<tools::AskResolved> for Attention {
     type Reply = ();
 
-    async fn handle(&mut self, m: tools::AskResolved, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, m: tools::AskResolved, ctx: &mut Context<Self, Self::Reply>) {
         self.ask_since.remove(&m.id);
-        self.recheck_quietly().await;
+        self.schedule_gather(ctx.actor_ref().clone(), None);
     }
 }
 
@@ -2821,10 +3207,11 @@ impl Message<tasks::activity::ActivityAppended> for Attention {
     async fn handle(
         &mut self,
         _: tasks::activity::ActivityAppended,
-        _: &mut Context<Self, Self::Reply>,
+        ctx: &mut Context<Self, Self::Reply>,
     ) {
         // Task and agent changes reach the inbox through the feed (130 §5.3 E1).
-        self.recheck_quietly().await;
+        // Debounce bursts so rapid activity streams collapse into one background gather.
+        self.schedule_gather(ctx.actor_ref().clone(), Some(GATHER_DEBOUNCE));
     }
 }
 
@@ -2834,9 +3221,13 @@ impl Message<ListAttention> for Attention {
     async fn handle(
         &mut self,
         _: ListAttention,
-        _: &mut Context<Self, Self::Reply>,
+        ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.recheck().await
+        // Serve directly from the cached snapshot instead of blocking on a 10-actor gather.
+        if !self.warmed {
+            self.schedule_gather(ctx.actor_ref().clone(), None);
+        }
+        Ok(self.cached.clone())
     }
 }
 
@@ -2845,9 +3236,9 @@ impl Message<AlertDue> for Attention {
 
     /// 155 §7.4: a delay window closed; derive again so the alert shows — the
     /// new `alert` sets `alerts_changed` on the published event (207 §5.5).
-    async fn handle(&mut self, _: AlertDue, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, _: AlertDue, ctx: &mut Context<Self, Self::Reply>) {
         self.alert_due = None;
-        self.recheck_quietly().await;
+        self.schedule_gather(ctx.actor_ref().clone(), None);
     }
 }
 
@@ -2881,8 +3272,8 @@ pub struct WebViewsChanged;
 impl Message<WebViewsChanged> for Attention {
     type Reply = ();
 
-    async fn handle(&mut self, _: WebViewsChanged, _: &mut Context<Self, Self::Reply>) {
-        self.recheck_quietly().await;
+    async fn handle(&mut self, _: WebViewsChanged, ctx: &mut Context<Self, Self::Reply>) {
+        self.schedule_gather(ctx.actor_ref().clone(), Some(GATHER_DEBOUNCE));
     }
 }
 
@@ -2892,9 +3283,12 @@ impl Attention {
         &mut self,
         target: &AttentionTarget,
     ) -> Result<(HashMap<String, AttentionItem>, Vec<String>), String> {
-        let inputs = self.gather().await;
-        let states = states(&self.pool).await.map_err(|e| e.to_string())?;
-        let items = derive(&inputs, &states, now_ms());
+        let items = if self.warmed {
+            self.cached.clone()
+        } else {
+            let out = gather_snapshot(self.snapshot()).await?;
+            derive(&out.inputs, &out.states, now_ms())
+        };
         let ids = target.resolve(&items)?;
         Ok((items.into_iter().map(|i| (i.id.clone(), i)).collect(), ids))
     }
@@ -3010,16 +3404,36 @@ impl Attention {
 impl Message<DismissMany> for Attention {
     type Reply = Result<Vec<AttentionOutcome>, String>;
 
-    async fn handle(&mut self, m: DismissMany, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        m: DismissMany,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         let (items, ids) = self.targets(&m.target).await?;
         let mut out = Vec::with_capacity(ids.len());
+        let mut removed: HashSet<String> = HashSet::new();
+        let mut had_decision = false;
         for id in &ids {
-            out.push(match items.get(id) {
-                Some(item) => self.dismiss_one(item, &m.actor).await,
+            let outcome = match items.get(id) {
+                Some(item) => {
+                    if item.kind == AttentionKind::Decision {
+                        had_decision = true;
+                    }
+                    self.dismiss_one(item, &m.actor).await
+                }
                 None => AttentionOutcome::of(id, AttentionResolution::Gone),
-            });
+            };
+            if outcome.error.is_none() {
+                removed.insert(id.clone());
+            }
+            out.push(outcome);
         }
-        self.recheck_quietly().await;
+        let mut next = self.cached.clone();
+        next.retain(|i| !removed.contains(&i.id));
+        self.apply_items(next, now_ms()).await;
+        if had_decision {
+            self.schedule_gather(ctx.actor_ref().clone(), Some(GATHER_DEBOUNCE));
+        }
         Ok(out)
     }
 }
@@ -3027,21 +3441,34 @@ impl Message<DismissMany> for Attention {
 impl Message<SnoozeMany> for Attention {
     type Reply = Result<Vec<AttentionOutcome>, String>;
 
-    async fn handle(&mut self, m: SnoozeMany, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        m: SnoozeMany,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         let (items, ids) = self.targets(&m.target).await?;
         let now = now_ms();
         let mut out = Vec::with_capacity(ids.len());
+        let mut snoozed: HashSet<String> = HashSet::new();
         for id in &ids {
-            out.push(if items.contains_key(id) {
+            let outcome = if items.contains_key(id) {
                 match set_state(&self.pool, id, Some(m.until_ms), now).await {
-                    Ok(()) => AttentionOutcome::of(id, AttentionResolution::Snoozed),
+                    Ok(()) => {
+                        if m.until_ms > now {
+                            snoozed.insert(id.clone());
+                        }
+                        AttentionOutcome::of(id, AttentionResolution::Snoozed)
+                    }
                     Err(e) => AttentionOutcome::failed(id, format!("{e:#}")),
                 }
             } else {
                 AttentionOutcome::of(id, AttentionResolution::Gone)
-            });
+            };
+            out.push(outcome);
         }
-        self.recheck_quietly().await;
+        let mut next = self.cached.clone();
+        next.retain(|i| !snoozed.contains(&i.id));
+        self.apply_items(next, now).await;
         Ok(out)
     }
 }
@@ -3049,7 +3476,7 @@ impl Message<SnoozeMany> for Attention {
 impl Message<RescoreTick> for Attention {
     type Reply = ();
 
-    async fn handle(&mut self, _: RescoreTick, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, _: RescoreTick, ctx: &mut Context<Self, Self::Reply>) {
         let ttl_ms = self
             .rt
             .section::<crate::config::RosterConfig>("roster")
@@ -3057,18 +3484,31 @@ impl Message<RescoreTick> for Attention {
             .attention
             .stopped_ttl_mins
             .saturating_mul(60_000);
-        if let Err(e) = prune_finished(&self.pool, now_ms(), ttl_ms).await {
-            tracing::warn!("attention: prune finished: {e:#}");
+        match prune_finished(&self.pool, now_ms(), ttl_ms).await {
+            Ok(true) => {
+                if let Ok(live) = finished(&self.pool).await {
+                    let live_ids: HashSet<String> = live
+                        .into_iter()
+                        .map(|f| format!("finished:{}:{}", f.session, f.turn))
+                        .collect();
+                    self.cached.retain(|i| {
+                        i.kind != AttentionKind::Finished || live_ids.contains(&i.id)
+                    });
+                }
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!("attention: prune finished: {e:#}"),
         }
-        self.recheck_quietly().await;
+        self.schedule_gather(ctx.actor_ref().clone(), None);
     }
 }
 
 impl Message<RegisterSource> for Attention {
     type Reply = ();
 
-    async fn handle(&mut self, m: RegisterSource, _: &mut Context<Self, ()>) {
+    async fn handle(&mut self, m: RegisterSource, ctx: &mut Context<Self, ()>) {
         self.sources.push(m.0);
+        self.schedule_gather(ctx.actor_ref().clone(), None);
     }
 }
 

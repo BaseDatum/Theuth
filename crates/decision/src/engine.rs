@@ -507,9 +507,7 @@ impl Engine {
     }
 
     fn append(&self, row: LogRow) {
-        if let Err(e) = self.log.append(&row) {
-            tracing::warn!("decision log: {e}");
-        }
+        self.log.append_async(row);
     }
 
     /// A decision that never ran: no probabilities, `choice = none`.
@@ -784,24 +782,330 @@ struct Item {
     q: Question,
 }
 
+/// Prepared inference work handed off `Engine`'s mailbox so slow/timed-out batches
+/// never block the actor's bounded(64) mailbox.
+struct BatchRun {
+    items: Vec<Item>,
+    out: Vec<Option<Decision>>,
+    shared: Shared,
+    budget: Duration,
+    started: Instant,
+    batch_forward: bool,
+    log: Log,
+    log_text: bool,
+    load_ms: Option<u64>,
+    model_sha: String,
+}
+
+enum PreparedBatch {
+    Ready(Vec<Decision>),
+    Run(BatchRun),
+}
+
+fn log_escalated(
+    log: &Log,
+    ask: &Ask,
+    gate: &FamilyGate,
+    reason: Reason,
+    latency: Duration,
+    sha: &str,
+    log_text: bool,
+) -> Decision {
+    let d = escalated(ask.family.clone(), gate, reason, latency, sha);
+    let text = log_text.then(|| ask.question.clone());
+    log.append_async(LogRow::Ask(Box::new(AskRow::new(
+        &d,
+        gate.mode,
+        sha,
+        &[],
+        Vec::new(),
+        0.0,
+        text,
+    ))));
+    d
+}
+
+/// Execute a prepared batch off `Engine`'s mailbox with bounded lock wait (`try_lock_for`)
+/// and mid-batch cancellation so a timed-out `AskMany` releases `shared.lock()` immediately
+/// instead of creating a 6–9 s mutex convoy.
+async fn execute_batch(batch: BatchRun) -> Vec<Decision> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let BatchRun {
+        items,
+        out,
+        shared,
+        budget,
+        started: t,
+        batch_forward,
+        log,
+        log_text,
+        load_ms,
+        model_sha,
+    } = batch;
+
+    let qs: Vec<Question> = items.iter().map(|i| i.q.clone()).collect();
+    // 126 §7.2: one `to_vec2` of the pooled state when any family in the batch asks.
+    let embed = items.iter().any(|i| i.gate.embed);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancel_bg = cancelled.clone();
+    let deadline = t + budget;
+
+    let mut run = tokio::task::spawn_blocking(move || -> Result<Scored, Reason> {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let mut o = match shared.try_lock_for(wait) {
+            Some(guard) => guard,
+            None => return Err(Reason::Timeout),
+        };
+        if cancel_bg.load(Ordering::Relaxed) {
+            return Err(Reason::Timeout);
+        }
+        // A question the oracle cannot render is that question's hard error, not the
+        // batch's (92 §1.1: per-row errors); the rest run.
+        let mut seqs: Vec<Box<dyn Row>> = Vec::with_capacity(qs.len());
+        let mut slots: Vec<Result<usize, String>> = Vec::with_capacity(qs.len());
+        for q in &qs {
+            if cancel_bg.load(Ordering::Relaxed) {
+                return Err(Reason::Timeout);
+            }
+            match o.build(q) {
+                Ok(seq) => {
+                    seqs.push(seq);
+                    slots.push(Ok(seqs.len() - 1));
+                }
+                Err(e) => slots.push(Err(e)),
+            }
+        }
+        // One padded batch, or one forward per row (each padded to its own length;
+        // `examples/bench.rs` (b2)/(b3) measures which wins on this device).
+        let outs: Vec<Scores> = if seqs.is_empty() {
+            Vec::new()
+        } else if batch_forward || seqs.len() == 1 {
+            o.run_embed(&seqs, embed)
+                .map_err(|e| Reason::HardError(format!("{e:#}")))?
+        } else {
+            let mut acc = Vec::with_capacity(seqs.len());
+            for s in &seqs {
+                // Exit a multi-row batch immediately once the caller has timed out
+                // so we release `shared.lock()` instead of stalling subsequent calls.
+                if cancel_bg.load(Ordering::Relaxed) {
+                    return Err(Reason::Timeout);
+                }
+                let row = o
+                    .run_embed(std::slice::from_ref(s), embed)
+                    .map_err(|e| Reason::HardError(format!("{e:#}")))?;
+                acc.extend(row);
+            }
+            acc
+        };
+        if outs.len() != seqs.len() {
+            return Err(Reason::HardError(format!(
+                "{} rows for {} questions",
+                outs.len(),
+                seqs.len()
+            )));
+        }
+        let mut scored: Vec<Option<(Box<dyn Row>, Scores)>> =
+            seqs.into_iter().zip(outs).map(Some).collect();
+        Ok((
+            slots
+                .into_iter()
+                .map(|slot| slot.map(|i| scored[i].take().expect("each row once")))
+                .collect(),
+            o.model_sha().lock().clone(),
+        ))
+    });
+
+    let texts: Vec<Option<Question>> = items
+        .iter()
+        .map(|i| log_text.then(|| i.ask.question.clone()))
+        .collect();
+    let elapsed = budget.saturating_sub(t.elapsed());
+    let ds: Vec<Decision> = match tokio::time::timeout(elapsed, &mut run).await {
+        Ok(Ok(Ok((rows, sha)))) => items
+            .iter()
+            .zip(rows)
+            .zip(texts)
+            .map(|((i, scored), text)| {
+                let (seq, row) = match scored {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return log_escalated(
+                            &log,
+                            &i.ask,
+                            &i.gate,
+                            Reason::HardError(e),
+                            t.elapsed(),
+                            &sha,
+                            log_text,
+                        );
+                    }
+                };
+                let (d, temperature) =
+                    decide(&i.gate, &i.ask.family, &i.q, &*seq, &row, t.elapsed(), &sha);
+                let mut r = AskRow::new(
+                    &d,
+                    i.gate.mode,
+                    &sha,
+                    seq.ids(),
+                    row.logits.clone(),
+                    temperature,
+                    text,
+                );
+                r.load_ms = load_ms;
+                log.append_async(LogRow::Ask(Box::new(r)));
+                d
+            })
+            .collect(),
+        Ok(Ok(Err(reason))) => items
+            .iter()
+            .map(|i| {
+                log_escalated(
+                    &log,
+                    &i.ask,
+                    &i.gate,
+                    reason.clone(),
+                    t.elapsed(),
+                    &model_sha,
+                    log_text,
+                )
+            })
+            .collect(),
+        Ok(Err(e)) => {
+            let reason = Reason::HardError(format!("run panicked: {e}"));
+            items
+                .iter()
+                .map(|i| {
+                    log_escalated(
+                        &log,
+                        &i.ask,
+                        &i.gate,
+                        reason.clone(),
+                        t.elapsed(),
+                        &model_sha,
+                        log_text,
+                    )
+                })
+                .collect()
+        }
+        Err(_) => {
+            // Signal cancellation immediately so any queued or multi-row worker exits
+            // cleanly and drops `shared.lock()` instead of holding it for the whole batch.
+            cancelled.store(true, Ordering::Relaxed);
+            // Over budget: answer now, log the late rows when they land (57 §2). The late
+            // rows keep the real probabilities under `timeout`, so fitting sees them.
+            let sha = model_sha;
+            let now: Vec<Decision> = items
+                .iter()
+                .map(|i| {
+                    escalated(
+                        i.ask.family.clone(),
+                        &i.gate,
+                        Reason::Timeout,
+                        t.elapsed(),
+                        &sha,
+                    )
+                })
+                .collect();
+            tokio::spawn(async move {
+                let rows: Vec<LogRow> = match run.await {
+                    Ok(Ok((rows, sha))) => items
+                        .iter()
+                        .zip(rows)
+                        .zip(texts)
+                        .map(|((i, scored), text)| {
+                            let (seq, row) = match scored {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    let d = escalated(
+                                        i.ask.family.clone(),
+                                        &i.gate,
+                                        Reason::HardError(e),
+                                        t.elapsed(),
+                                        &sha,
+                                    );
+                                    return LogRow::Ask(Box::new(AskRow::new(
+                                        &d,
+                                        i.gate.mode,
+                                        &sha,
+                                        &[],
+                                        Vec::new(),
+                                        0.0,
+                                        text,
+                                    )));
+                                }
+                            };
+                            let (mut d, temperature) = decide(
+                                &i.gate,
+                                &i.ask.family,
+                                &i.q,
+                                &*seq,
+                                &row,
+                                t.elapsed(),
+                                &sha,
+                            );
+                            d.disposition = Disposition::Escalate(Reason::Timeout);
+                            LogRow::Ask(Box::new(AskRow::new(
+                                &d,
+                                i.gate.mode,
+                                &sha,
+                                seq.ids(),
+                                row.logits,
+                                temperature,
+                                text,
+                            )))
+                        })
+                        .collect(),
+                    Ok(Err(reason)) => items
+                        .iter()
+                        .zip(texts)
+                        .map(|(i, text)| {
+                            let d = escalated(
+                                i.ask.family.clone(),
+                                &i.gate,
+                                reason.clone(),
+                                t.elapsed(),
+                                &sha,
+                            );
+                            LogRow::Ask(Box::new(AskRow::new(
+                                &d,
+                                i.gate.mode,
+                                &sha,
+                                &[],
+                                Vec::new(),
+                                0.0,
+                                text,
+                            )))
+                        })
+                        .collect(),
+                    Err(_) => return,
+                };
+                for row in rows {
+                    log.append_async(row);
+                }
+            });
+            now
+        }
+    };
+    merge(out, ds)
+}
+
 impl Engine {
-    /// The batch core behind [`Ask`] and [`AskMany`]: gate lookup per question, one session,
-    /// one `build` per question, **one** forward, one decision + log row per question. The
-    /// budget is the largest asked; over it every question answers `Escalate(Timeout)` now
-    /// and the late rows are still logged (57 §2). `pinned`: the caller chose this engine
-    /// explicitly (`AskMany::checkpoint`), so a family gate naming another checkpoint is fine.
-    async fn run_batch(
+    /// Prepare gate checks and session lookup on the actor, then hand off the blocking
+    /// inference + mutex wait to [`execute_batch`] off `Engine`'s mailbox.
+    async fn prepare_batch(
         &mut self,
         asks: Vec<Ask>,
         me: ActorRef<Self>,
         pinned: bool,
-    ) -> Vec<Decision> {
+    ) -> PreparedBatch {
         let t = Instant::now();
         if !self.cfg.enabled {
-            return asks
-                .iter()
-                .map(|a| self.escalate(a, None, Reason::Disabled, t))
-                .collect();
+            return PreparedBatch::Ready(
+                asks.iter()
+                    .map(|a| self.escalate(a, None, Reason::Disabled, t))
+                    .collect(),
+            );
         }
         // Unknown families fail closed: only configured gates run (57 §0.5). A family on
         // another checkpoint is a routing mistake upstream, named as such.
@@ -831,7 +1135,7 @@ impl Engine {
             }
         }
         if items.is_empty() {
-            return out.into_iter().flatten().collect();
+            return PreparedBatch::Ready(out.into_iter().flatten().collect());
         }
         let budget = items.iter().map(|i| i.ask.budget).max().unwrap_or_default();
         let shared = match self.session(budget).await {
@@ -841,214 +1145,26 @@ impl Engine {
                     .iter()
                     .map(|i| self.escalate(&i.ask, Some(&i.gate), reason.clone(), t))
                     .collect();
-                return merge(out, ds);
+                return PreparedBatch::Ready(merge(out, ds));
             }
         };
         self.touch(me);
-
-        let qs: Vec<Question> = items.iter().map(|i| i.q.clone()).collect();
         // laya (f16, Metal) runs fastest one row at a time (`examples/bench.rs` b2/b3); the
         // GLiNER DeBERTa f32 forward is memory-bound and gains ~25 % from one padded batch
         // (`examples/decide_bench.rs`: 99 vs 131 ms/row at batch 8, 500 × 165-token rows).
         let batch_forward = self.cfg.batch_forward || self.kind == Kind::Gliner;
-        // 126 §7.2: one `to_vec2` of the pooled state when any family in the batch asks.
-        let embed = items.iter().any(|i| i.gate.embed);
-        let mut run = tokio::task::spawn_blocking(move || -> Result<Scored, Reason> {
-            let mut o = shared.lock();
-            // A question the oracle cannot render is that question's hard error, not the
-            // batch's (92 §1.1: per-row errors); the rest run.
-            let mut seqs: Vec<Box<dyn Row>> = Vec::with_capacity(qs.len());
-            let slots: Vec<Result<usize, String>> = qs
-                .iter()
-                .map(|q| {
-                    o.build(q).map(|seq| {
-                        seqs.push(seq);
-                        seqs.len() - 1
-                    })
-                })
-                .collect();
-            // One padded batch, or one forward per row (each padded to its own length;
-            // `examples/bench.rs` (b2)/(b3) measures which wins on this device).
-            let outs: Vec<Scores> = if seqs.is_empty() {
-                Vec::new()
-            } else if batch_forward || seqs.len() == 1 {
-                o.run_embed(&seqs, embed)
-                    .map_err(|e| Reason::HardError(format!("{e:#}")))?
-            } else {
-                seqs.iter()
-                    .map(|s| o.run_embed(std::slice::from_ref(s), embed))
-                    .collect::<anyhow::Result<Vec<_>>>()
-                    .map(|v| v.into_iter().flatten().collect())
-                    .map_err(|e| Reason::HardError(format!("{e:#}")))?
-            };
-            if outs.len() != seqs.len() {
-                return Err(Reason::HardError(format!(
-                    "{} rows for {} questions",
-                    outs.len(),
-                    seqs.len()
-                )));
-            }
-            let mut scored: Vec<Option<(Box<dyn Row>, Scores)>> =
-                seqs.into_iter().zip(outs).map(Some).collect();
-            Ok((
-                slots
-                    .into_iter()
-                    .map(|slot| slot.map(|i| scored[i].take().expect("each row once")))
-                    .collect(),
-                o.model_sha().lock().clone(),
-            ))
-        });
-        let texts: Vec<Option<Question>> = items
-            .iter()
-            .map(|i| self.cfg.log_text.then(|| i.ask.question.clone()))
-            .collect();
-        let elapsed = budget.saturating_sub(t.elapsed());
-        let ds: Vec<Decision> = match tokio::time::timeout(elapsed, &mut run).await {
-            Ok(Ok(Ok((rows, sha)))) => {
-                let load_ms = self.pending_load_ms.take();
-                items
-                    .iter()
-                    .zip(rows)
-                    .zip(texts)
-                    .map(|((i, scored), text)| {
-                        let (seq, row) = match scored {
-                            Ok(s) => s,
-                            Err(e) => {
-                                return self.escalate(
-                                    &i.ask,
-                                    Some(&i.gate),
-                                    Reason::HardError(e),
-                                    t,
-                                );
-                            }
-                        };
-                        let (d, temperature) =
-                            decide(&i.gate, &i.ask.family, &i.q, &*seq, &row, t.elapsed(), &sha);
-                        let mut r = AskRow::new(
-                            &d,
-                            i.gate.mode,
-                            &sha,
-                            seq.ids(),
-                            row.logits.clone(),
-                            temperature,
-                            text,
-                        );
-                        r.load_ms = load_ms;
-                        self.append(LogRow::Ask(Box::new(r)));
-                        d
-                    })
-                    .collect()
-            }
-            Ok(Ok(Err(reason))) => items
-                .iter()
-                .map(|i| self.escalate(&i.ask, Some(&i.gate), reason.clone(), t))
-                .collect(),
-            Ok(Err(e)) => {
-                let reason = Reason::HardError(format!("run panicked: {e}"));
-                items
-                    .iter()
-                    .map(|i| self.escalate(&i.ask, Some(&i.gate), reason.clone(), t))
-                    .collect()
-            }
-            Err(_) => {
-                // Over budget: answer now, log the late rows when they land (57 §2). The late
-                // rows keep the real probabilities under `timeout`, so fitting sees them.
-                let (log, sha) = (self.log.clone(), self.model_sha());
-                let now: Vec<Decision> = items
-                    .iter()
-                    .map(|i| {
-                        escalated(
-                            i.ask.family.clone(),
-                            &i.gate,
-                            Reason::Timeout,
-                            t.elapsed(),
-                            &sha,
-                        )
-                    })
-                    .collect();
-                tokio::spawn(async move {
-                    let rows: Vec<LogRow> = match run.await {
-                        Ok(Ok((rows, sha))) => items
-                            .iter()
-                            .zip(rows)
-                            .zip(texts)
-                            .map(|((i, scored), text)| {
-                                let (seq, row) = match scored {
-                                    Ok(s) => s,
-                                    Err(e) => {
-                                        let d = escalated(
-                                            i.ask.family.clone(),
-                                            &i.gate,
-                                            Reason::HardError(e),
-                                            t.elapsed(),
-                                            &sha,
-                                        );
-                                        return LogRow::Ask(Box::new(AskRow::new(
-                                            &d,
-                                            i.gate.mode,
-                                            &sha,
-                                            &[],
-                                            Vec::new(),
-                                            0.0,
-                                            text,
-                                        )));
-                                    }
-                                };
-                                let (mut d, temperature) = decide(
-                                    &i.gate,
-                                    &i.ask.family,
-                                    &i.q,
-                                    &*seq,
-                                    &row,
-                                    t.elapsed(),
-                                    &sha,
-                                );
-                                d.disposition = Disposition::Escalate(Reason::Timeout);
-                                LogRow::Ask(Box::new(AskRow::new(
-                                    &d,
-                                    i.gate.mode,
-                                    &sha,
-                                    seq.ids(),
-                                    row.logits,
-                                    temperature,
-                                    text,
-                                )))
-                            })
-                            .collect(),
-                        Ok(Err(reason)) => items
-                            .iter()
-                            .zip(texts)
-                            .map(|(i, text)| {
-                                let d = escalated(
-                                    i.ask.family.clone(),
-                                    &i.gate,
-                                    reason.clone(),
-                                    t.elapsed(),
-                                    &sha,
-                                );
-                                LogRow::Ask(Box::new(AskRow::new(
-                                    &d,
-                                    i.gate.mode,
-                                    &sha,
-                                    &[],
-                                    Vec::new(),
-                                    0.0,
-                                    text,
-                                )))
-                            })
-                            .collect(),
-                        Err(_) => return,
-                    };
-                    for row in rows {
-                        if let Err(e) = log.append(&row) {
-                            tracing::warn!("decision log: {e}");
-                        }
-                    }
-                });
-                now
-            }
-        };
-        merge(out, ds)
+        PreparedBatch::Run(BatchRun {
+            items,
+            out,
+            shared,
+            budget,
+            started: t,
+            batch_forward,
+            log: self.log.clone(),
+            log_text: self.cfg.log_text,
+            load_ms: self.pending_load_ms.take(),
+            model_sha: self.model_sha(),
+        })
     }
 
     /// What forwarded asks answer when the sibling engine `to` is not running: `HardError`
@@ -1089,8 +1205,19 @@ impl Message<Ask> for Engine {
     async fn handle(&mut self, ask: Ask, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let Some(to) = self.route(&ask.family) else {
             let me = ctx.actor_ref().clone();
-            let d = self.run_batch(vec![ask], me, false).await.remove(0);
-            return ctx.reply(d);
+            return match self.prepare_batch(vec![ask], me, false).await {
+                PreparedBatch::Ready(mut ds) => ctx.reply(ds.remove(0)),
+                PreparedBatch::Run(batch) => {
+                    let (reply, tx) = ctx.reply_sender();
+                    tokio::spawn(async move {
+                        let mut ds = execute_batch(batch).await;
+                        if let Some(tx) = tx {
+                            tx.send(ds.remove(0));
+                        }
+                    });
+                    reply
+                }
+            };
         };
         // Another checkpoint's family: forward off this mailbox (57 §4.1 item 6).
         let (reply, tx) = ctx.reply_sender();
@@ -1121,8 +1248,19 @@ impl Message<AskMany> for Engine {
         let Some(to) = to else {
             let me = ctx.actor_ref().clone();
             let pinned = m.checkpoint.is_some();
-            let ds = self.run_batch(m.asks, me, pinned).await;
-            return ctx.reply(ds);
+            return match self.prepare_batch(m.asks, me, pinned).await {
+                PreparedBatch::Ready(ds) => ctx.reply(ds),
+                PreparedBatch::Run(batch) => {
+                    let (reply, tx) = ctx.reply_sender();
+                    tokio::spawn(async move {
+                        let ds = execute_batch(batch).await;
+                        if let Some(tx) = tx {
+                            tx.send(ds);
+                        }
+                    });
+                    reply
+                }
+            };
         };
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
@@ -1240,6 +1378,7 @@ impl Message<Stats> for Engine {
     type Reply = FamilyStats;
 
     async fn handle(&mut self, s: Stats, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.log.flush().await;
         self.family_stats(&s.family)
     }
 }
@@ -1248,6 +1387,7 @@ impl Message<AllStats> for Engine {
     type Reply = Vec<FamilyStats>;
 
     async fn handle(&mut self, _: AllStats, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.log.flush().await;
         self.cfg
             .families
             .keys()

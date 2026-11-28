@@ -549,13 +549,14 @@ async fn subscribe(
                 }
             }
         };
+        let frame_cache = server.rt.extension(FrameJsonCache::new);
         let write = async move {
             loop {
                 let now = Instant::now();
                 let next = state.lock().backlog.next(now);
                 match next {
                     Next::Frame(ev) => {
-                        if let Ok(message) = mode.frame(&ev)
+                        if let Ok(message) = frame_cache.frame(&mode, &ev)
                             && sink.send(message).await.is_err()
                         {
                             return;
@@ -606,6 +607,103 @@ async fn subscribe(
         Ok(())
     }
 
+const FRAME_JSON_CACHE_CAP: usize = 512;
+
+struct CachedFrameJson {
+    weak: std::sync::Weak<WireFrame>,
+    legacy: Option<Box<serde_json::value::RawValue>>,
+    topics: Option<Box<serde_json::value::RawValue>>,
+}
+
+struct FrameJsonCacheInner {
+    entries: std::collections::HashMap<usize, CachedFrameJson>,
+    order: std::collections::VecDeque<usize>,
+}
+
+/// Shared bounded serialization cache attached to `Runtime` so each broadcast
+/// `Arc<WireFrame>` is serialized into JSON once across all connected WS clients
+/// instead of re-serializing per client.
+struct FrameJsonCache {
+    inner: parking_lot::Mutex<FrameJsonCacheInner>,
+}
+
+impl FrameJsonCache {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: parking_lot::Mutex::new(FrameJsonCacheInner {
+                entries: std::collections::HashMap::with_capacity(64),
+                order: std::collections::VecDeque::with_capacity(64),
+            }),
+        })
+    }
+
+    fn frame(
+        &self,
+        mode: &EventSink,
+        ev: &Arc<WireFrame>,
+    ) -> serde_json::Result<SubscriptionMessage> {
+        // Uniquely-owned (e.g. per-client coalesced) frames cannot be shared across clients.
+        if Arc::strong_count(ev) <= 1 {
+            return mode.frame(ev);
+        }
+        let ptr = Arc::as_ptr(ev);
+        let key = ptr as usize;
+        let is_legacy = matches!(mode, EventSink::Legacy);
+        {
+            let guard = self.inner.lock();
+            if let Some(entry) = guard.entries.get(&key)
+                && entry.weak.strong_count() > 0
+                && std::ptr::eq(entry.weak.as_ptr(), ptr)
+            {
+                let cached = if is_legacy {
+                    entry.legacy.as_ref()
+                } else {
+                    entry.topics.as_ref()
+                };
+                if let Some(raw) = cached {
+                    return Ok(SubscriptionMessage::from(raw.clone()));
+                }
+            }
+        }
+        let raw = mode.raw_frame(ev)?;
+        {
+            let mut guard = self.inner.lock();
+            let valid_existing = guard.entries.get(&key).is_some_and(|e| {
+                e.weak.strong_count() > 0 && std::ptr::eq(e.weak.as_ptr(), ptr)
+            });
+            if valid_existing {
+                if let Some(entry) = guard.entries.get_mut(&key) {
+                    if is_legacy {
+                        entry.legacy = Some(raw.clone());
+                    } else {
+                        entry.topics = Some(raw.clone());
+                    }
+                }
+            } else {
+                while guard.entries.len() >= FRAME_JSON_CACHE_CAP {
+                    let Some(oldest) = guard.order.pop_front() else {
+                        break;
+                    };
+                    guard.entries.remove(&oldest);
+                }
+                let mut entry = CachedFrameJson {
+                    weak: Arc::downgrade(ev),
+                    legacy: None,
+                    topics: None,
+                };
+                if is_legacy {
+                    entry.legacy = Some(raw.clone());
+                } else {
+                    entry.topics = Some(raw.clone());
+                }
+                guard.entries.insert(key, entry);
+                guard.order.push_back(key);
+            }
+        }
+        Ok(SubscriptionMessage::from(raw))
+    }
+}
+
 #[derive(Clone)]
 enum EventSink {
     Legacy,
@@ -632,19 +730,28 @@ impl EventSink {
             || frame.descriptor.as_ref().is_some_and(|d| self.topic(d.topic))
     }
 
+    fn raw<T: Serialize>(&self, topic: &str, version: u32, event: &T)
+        -> serde_json::Result<Box<serde_json::value::RawValue>>
+    {
+        match self {
+            Self::Legacy => serde_json::value::to_raw_value(event),
+            Self::Topics(_) => serde_json::value::to_raw_value(&TopicEnvelope { topic, version, event }),
+        }
+    }
+
     fn message<T: Serialize>(&self, topic: &str, version: u32, event: &T)
         -> serde_json::Result<SubscriptionMessage>
     {
-        let raw = match self {
-            Self::Legacy => serde_json::value::to_raw_value(event)?,
-            Self::Topics(_) => serde_json::value::to_raw_value(&TopicEnvelope { topic, version, event })?,
-        };
-        Ok(SubscriptionMessage::from(raw))
+        Ok(SubscriptionMessage::from(self.raw(topic, version, event)?))
+    }
+
+    fn raw_frame(&self, frame: &WireFrame) -> serde_json::Result<Box<serde_json::value::RawValue>> {
+        let (topic, version) = frame.descriptor.as_ref().map_or(("", 0), |d| (d.topic, d.version));
+        self.raw(topic, version, &frame.event)
     }
 
     fn frame(&self, frame: &WireFrame) -> serde_json::Result<SubscriptionMessage> {
-        let (topic, version) = frame.descriptor.as_ref().map_or(("", 0), |d| (d.topic, d.version));
-        self.message(topic, version, &frame.event)
+        Ok(SubscriptionMessage::from(self.raw_frame(frame)?))
     }
 
     fn control(&self, control: &serde_json::Value) -> serde_json::Result<SubscriptionMessage> {

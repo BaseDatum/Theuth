@@ -110,8 +110,10 @@ impl ::runtime::Plugin for DecksPlugin {
             tracing::warn!("decks: failed to register actor: {e:#}");
             return Ok(());
         }
-        let watcher =
-            DeckApprovalWatcher::spawn(DeckApprovalWatcher::with_supervisor(shared, actor.clone()));
+        let watcher = DeckApprovalWatcher::spawn_with_mailbox(
+            DeckApprovalWatcher::with_supervisor(shared, actor.clone()),
+            ::runtime::subscriber_mailbox(),
+        );
         rt.subscribe::<DeckApprovalWatcher, ApprovalRequested>(&watcher)
             .await;
         rt.subscribe::<DeckApprovalWatcher, ApprovalResolved>(&watcher)

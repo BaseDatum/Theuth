@@ -189,6 +189,20 @@ pub fn probe_power() -> (Option<bool>, Option<u8>) {
     }
 }
 
+/// Ordered background disk write job for [`Signals`].
+enum WriteJob {
+    File {
+        path: PathBuf,
+        bytes: Vec<u8>,
+        label: &'static str,
+    },
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
+
+/// `tell` (internal): asynchronous `pmset` probe finished.
+#[derive(Clone, Copy, Debug)]
+struct PowerProbed(Option<bool>, Option<u8>);
+
 /// The actor.
 #[derive(kameo::Actor)]
 pub struct Signals {
@@ -202,6 +216,10 @@ pub struct Signals {
     last_assistant: HashMap<SessionId, String>,
     /// When `pmset` last ran.
     power_at: Option<Instant>,
+    /// Whether an asynchronous `pmset` probe is currently in flight.
+    power_in_flight: bool,
+    /// Ordered background writer for `signals.json` and rewind snapshots so event handlers never block on disk I/O.
+    writer: Option<tokio::sync::mpsc::UnboundedSender<WriteJob>>,
     /// Test seam: skip the roster, `pmset`, the mesh and the store recounts.
     probes: bool,
     /// 185 A4: this engine's own harvest/model puts since the last dream.
@@ -238,11 +256,40 @@ impl Signals {
             store,
             last_assistant: HashMap::new(),
             power_at: None,
+            power_in_flight: false,
+            writer: None,
             probes: true,
             mesh_sessions: 0,
             mesh_concepts: 0,
             knowledge: None,
         }
+    }
+
+    fn writer(&mut self) -> &tokio::sync::mpsc::UnboundedSender<WriteJob> {
+        self.writer.get_or_insert_with(|| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<WriteJob>();
+            tokio::spawn(async move {
+                while let Some(job) = rx.recv().await {
+                    match job {
+                        WriteJob::File { path, bytes, label } => {
+                            let res = tokio::task::spawn_blocking(move || {
+                                write_atomic(&path, &bytes)
+                            })
+                            .await;
+                            match res {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => tracing::warn!("dreaming: {label} not written: {e}"),
+                                Err(e) => tracing::warn!("dreaming: {label} writer failed: {e}"),
+                            }
+                        }
+                        WriteJob::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            });
+            tx
+        })
     }
 
     /// The counters the gate reads: the larger of this engine's events and
@@ -313,22 +360,48 @@ impl Signals {
         }
     }
 
-    /// Stamp the clock, refresh power (≤ once a minute) and write the file.
+    /// Stamp the clock and write the file synchronously (used before actor spawn / in tests).
     fn flush(&mut self) {
         let now = Utc::now();
         self.snap.written_at = Some(now.format("%Y-%m-%dT%H:%M:%SZ").to_string());
         self.snap.tz_offset_minutes = Local::now().offset().local_minus_utc() / 60;
-        if self.probes && self.power_at.is_none_or(|t| t.elapsed() >= POWER_EVERY) {
-            let (ac, pct) = probe_power();
-            self.snap.on_ac = ac;
-            self.snap.battery_pct = pct;
-            self.power_at = Some(Instant::now());
-        }
         match serde_json::to_vec_pretty(&self.snap) {
             Ok(bytes) => {
                 if let Err(e) = write_atomic(&path(&self.data_dir), &bytes) {
                     tracing::warn!("dreaming: signals.json not written: {e}");
                 }
+            }
+            Err(e) => tracing::warn!("dreaming: signals.json not serialised: {e}"),
+        }
+    }
+
+    /// Stamp the clock, kick off an async `pmset` probe if due (≤ once a minute),
+    /// and enqueue the atomic write off the actor mailbox.
+    fn flush_async(&mut self, me: &ActorRef<Self>) {
+        let now = Utc::now();
+        self.snap.written_at = Some(now.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        self.snap.tz_offset_minutes = Local::now().offset().local_minus_utc() / 60;
+        if self.probes
+            && !self.power_in_flight
+            && self.power_at.is_none_or(|t| t.elapsed() >= POWER_EVERY)
+        {
+            self.power_in_flight = true;
+            let me = me.clone();
+            tokio::spawn(async move {
+                let (ac, pct) = tokio::task::spawn_blocking(probe_power)
+                    .await
+                    .unwrap_or((None, None));
+                let _ = me.tell(PowerProbed(ac, pct)).await;
+            });
+        }
+        match serde_json::to_vec_pretty(&self.snap) {
+            Ok(bytes) => {
+                let p = path(&self.data_dir);
+                let _ = self.writer().send(WriteJob::File {
+                    path: p,
+                    bytes,
+                    label: "signals.json",
+                });
             }
             Err(e) => tracing::warn!("dreaming: signals.json not serialised: {e}"),
         }
@@ -377,7 +450,7 @@ impl Signals {
     }
 
     /// `ContextChanged{reason: "rewind"}`: the dropped tail's last assistant
-    /// text goes to `ledger/pending/<id>.json`.
+    /// text goes to `ledger/pending/<id>.json` off the actor mailbox.
     fn snapshot_rewind(&mut self, s: SessionId) {
         let Some(text) = self.last_assistant.remove(&s) else {
             return;
@@ -391,11 +464,38 @@ impl Signals {
             .join(format!("{}.json", crate::cases::new_id()));
         match serde_json::to_vec_pretty(&rewind) {
             Ok(bytes) => {
-                if let Err(e) = write_atomic(&p, &bytes) {
-                    tracing::warn!("dreaming: rewind snapshot not written: {e}");
-                }
+                let _ = self.writer().send(WriteJob::File {
+                    path: p,
+                    bytes,
+                    label: "rewind snapshot",
+                });
             }
             Err(e) => tracing::warn!("dreaming: rewind snapshot not serialised: {e}"),
+        }
+    }
+}
+
+impl Message<PowerProbed> for Signals {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        PowerProbed(ac, pct): PowerProbed,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        self.power_in_flight = false;
+        self.power_at = Some(Instant::now());
+        if self.snap.on_ac != ac || self.snap.battery_pct != pct {
+            self.snap.on_ac = ac;
+            self.snap.battery_pct = pct;
+            if let Ok(bytes) = serde_json::to_vec_pretty(&self.snap) {
+                let p = path(&self.data_dir);
+                let _ = self.writer().send(WriteJob::File {
+                    path: p,
+                    bytes,
+                    label: "signals.json",
+                });
+            }
         }
     }
 }
@@ -403,14 +503,14 @@ impl Signals {
 impl Message<agent::AgentEvent> for Signals {
     type Reply = ();
 
-    async fn handle(&mut self, e: agent::AgentEvent, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, e: agent::AgentEvent, ctx: &mut Context<Self, Self::Reply>) {
         match e {
             // R-17: a root turn in flight is activity — stamp at the start too.
             agent::AgentEvent::TurnStarted { session, .. } => {
                 if self.attended_root(session).await {
                     self.snap.last_root_turn_at =
                         Some(Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
-                    self.flush();
+                    self.flush_async(ctx.actor_ref());
                 }
             }
             agent::AgentEvent::TurnFinished { session, .. } => {
@@ -426,7 +526,7 @@ impl Message<agent::AgentEvent> for Signals {
                 if let Some(n) = self.desks_doing().await {
                     self.snap.desks_doing = n;
                 }
-                self.flush();
+                self.flush_async(ctx.actor_ref());
             }
             agent::AgentEvent::ContextChanged {
                 session, reason, ..
@@ -439,7 +539,11 @@ impl Message<agent::AgentEvent> for Signals {
 impl Message<knowledge::KnowledgeChanged> for Signals {
     type Reply = ();
 
-    async fn handle(&mut self, e: knowledge::KnowledgeChanged, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(
+        &mut self,
+        e: knowledge::KnowledgeChanged,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
         // Harvest and model puts are the day's new entries; dreaming's own
         // writes and syncs are not.
         if e.op == knowledge::KnowledgeOp::Put
@@ -450,7 +554,7 @@ impl Message<knowledge::KnowledgeChanged> for Signals {
         {
             self.local_concepts += 1;
             self.counts();
-            self.flush();
+            self.flush_async(ctx.actor_ref());
         }
     }
 }
@@ -459,6 +563,12 @@ impl Message<Snapshot> for Signals {
     type Reply = SignalsSnapshot;
 
     async fn handle(&mut self, _: Snapshot, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if let Some(tx) = &self.writer {
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            if tx.send(WriteJob::Flush(done_tx)).is_ok() {
+                let _ = done_rx.await;
+            }
+        }
         self.snap.clone()
     }
 }
@@ -471,7 +581,7 @@ pub struct Dreamt(pub String);
 impl Message<Dreamt> for Signals {
     type Reply = ();
 
-    async fn handle(&mut self, Dreamt(at): Dreamt, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, Dreamt(at): Dreamt, ctx: &mut Context<Self, Self::Reply>) {
         self.counted_from = Some(at.clone());
         self.snap.last_dream_at = Some(at);
         self.local_concepts = 0;
@@ -479,7 +589,7 @@ impl Message<Dreamt> for Signals {
         self.mesh_concepts = 0;
         self.seen.clear();
         self.counts();
-        self.flush();
+        self.flush_async(ctx.actor_ref());
     }
 }
 
@@ -492,9 +602,9 @@ pub struct DreamStarted(pub String);
 impl Message<DreamStarted> for Signals {
     type Reply = ();
 
-    async fn handle(&mut self, DreamStarted(at): DreamStarted, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, DreamStarted(at): DreamStarted, ctx: &mut Context<Self, Self::Reply>) {
         self.snap.last_dream_at = Some(at);
-        self.flush();
+        self.flush_async(ctx.actor_ref());
     }
 }
 
@@ -506,9 +616,9 @@ pub struct Heartbeat;
 impl Message<Heartbeat> for Signals {
     type Reply = ();
 
-    async fn handle(&mut self, _: Heartbeat, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, _: Heartbeat, ctx: &mut Context<Self, Self::Reply>) {
         self.refresh().await;
-        self.flush();
+        self.flush_async(ctx.actor_ref());
     }
 }
 
@@ -545,6 +655,14 @@ pub async fn start(rt: &Runtime, engine: &str) -> anyhow::Result<()> {
     rt.subscribe::<Signals, agent::AgentEvent>(&actor).await;
     rt.subscribe::<Signals, knowledge::KnowledgeChanged>(&actor)
         .await;
+    // Kick off the initial power probe off-thread so startup never blocks on `pmset`.
+    let probe_actor = actor.clone();
+    tokio::spawn(async move {
+        let (ac, pct) = tokio::task::spawn_blocking(probe_power)
+            .await
+            .unwrap_or((None, None));
+        let _ = probe_actor.tell(PowerProbed(ac, pct)).await;
+    });
     // R-19: the heartbeat; the loop ends with the actor.
     tokio::spawn(async move {
         loop {
