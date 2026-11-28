@@ -129,10 +129,6 @@ impl Engine {
         book.commit().await?;
         self.count_applied(&batch.changes);
         let _ = self.feed.send(batch.clone());
-        // A receive-only engine prunes too (69 audit: relayed origins grew forever).
-        if let Err(e) = self.prune_outbox().await {
-            tracing::warn!("replica: prune outbox: {e:#}");
-        }
         // What this batch wrote may be what an earlier parked change of the
         // same table waited for.
         let touched: Vec<&str> = by_table
@@ -277,6 +273,7 @@ impl Engine {
         tables: &[&str],
     ) -> anyhow::Result<Vec<(Attached, String, String)>> {
         let mut reannounce = Vec::new();
+        let mut book: Option<sqlx::Transaction<'_, sqlx::Sqlite>> = None;
         for &table in tables {
             let attached = self.tables.lock().get(table).cloned();
             let Some(attached) = attached else { continue };
@@ -286,12 +283,18 @@ impl Engine {
             .bind(table)
             .fetch_all(self.store.pool())
             .await?;
+            if parked.is_empty() {
+                continue;
+            }
+            if book.is_none() {
+                book = Some(self.store.pool().begin_with("BEGIN IMMEDIATE").await?);
+            }
+            let tx = book.as_mut().expect("opened above");
             let mut blocked: Option<String> = None;
             for (origin, seq, bytes) in parked {
                 if blocked.as_deref() == Some(origin.as_str()) {
                     continue;
                 }
-                let mut book = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
                 let done = match postcard::from_bytes::<Vec<Change>>(&bytes) {
                     Err(e) => {
                         tracing::warn!(
@@ -306,7 +309,7 @@ impl Engine {
                         }
                         let peer = crate::PeerId(origin.clone());
                         match self
-                            .apply_table_saved(&mut book, &attached, &peer, table, &rows)
+                            .apply_table_saved(tx, &attached, &peer, table, &rows)
                             .await?
                         {
                             Ok(lost) => {
@@ -332,11 +335,13 @@ impl Engine {
                         .bind(&origin)
                         .bind(seq)
                         .bind(table)
-                        .execute(&mut *book)
+                        .execute(&mut **tx)
                         .await?;
                 }
-                book.commit().await?;
             }
+        }
+        if let Some(book) = book {
+            book.commit().await?;
         }
         Ok(reannounce)
     }

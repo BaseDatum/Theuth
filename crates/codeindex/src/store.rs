@@ -2,17 +2,31 @@
 //! migrations: a schema change bumps [`SCHEMA_VERSION`] and the file is
 //! removed and rebuilt (10 §3, §11). Nothing here is truth; `rm` at will.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteQueryResult,
+    SqliteSynchronous,
 };
 use sqlx::{FromRow, QueryBuilder};
 
 use crate::parse::ParsedFile;
+
+/// DB file paths opened by this process (checked by background stale-index cleanup
+/// so an active root's database is never removed).
+static OPEN_PATHS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
+/// Whether `path` has been opened as an active codeindex store in this process.
+pub(crate) fn is_open(path: &Path) -> bool {
+    OPEN_PATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(path)
+}
 
 /// Bump on any DDL change; a mismatch deletes the file (60 §4).
 /// 2: `imports.id`, `refs.qualifier` (step 2). 3: receiver-call confidence
@@ -103,6 +117,10 @@ const DDL: &[&str] = &[
 pub async fn open(path: &Path, root: &Path) -> anyhow::Result<SqlitePool> {
     match open_db(path).await {
         Ok(pool) if schema_version(&pool).await.as_deref() == Some(SCHEMA_VERSION) => {
+            OPEN_PATHS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(path.to_path_buf());
             return Ok(pool);
         }
         Ok(pool) => {
@@ -131,6 +149,10 @@ pub async fn open(path: &Path, root: &Path) -> anyhow::Result<SqlitePool> {
     ] {
         set_meta(&pool, k, &v).await?;
     }
+    OPEN_PATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path.to_path_buf());
     Ok(pool)
 }
 
@@ -139,6 +161,9 @@ async fn open_db(path: &Path) -> anyhow::Result<SqlitePool> {
         .filename(path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .pragma("auto_vacuum", "INCREMENTAL")
+        .pragma("temp_store", "MEMORY")
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
     let pool = SqlitePoolOptions::new()

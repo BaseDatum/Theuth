@@ -39,6 +39,13 @@ const ECHO_WINDOW: Duration = Duration::from_millis(500);
 const RECENT_CAP: usize = 1024;
 /// Echo warnings are logged at most this often.
 const WARN_EVERY: Duration = Duration::from_secs(60);
+/// Peers unseen longer than this do not pin outbox pruning; they recover via
+/// [`Engine::snapshot_batch`] when they return.
+pub(crate) const PEER_RETENTION: Duration = Duration::from_secs(7 * 86_400);
+/// Hard row cap kept per origin in `outbox` regardless of peer state.
+pub(crate) const OUTBOX_MAX_ROWS_PER_ORIGIN: u64 = 10_000;
+/// Hard serialized `batch` byte cap kept per origin in `outbox` regardless of peer state.
+pub(crate) const OUTBOX_MAX_BYTES_PER_ORIGIN: u64 = 32 * 1024 * 1024;
 
 /// Replication counters (69 audit): every path that could echo or storm has a
 /// number that would show it; `mesh_status.replica` reports them. All but
@@ -163,6 +170,13 @@ pub(crate) struct Attached {
     pub(crate) info: TableInfo,
 }
 
+/// A remote peer's last known version vector and when we last heard from it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RemotePeer {
+    pub(crate) vv: HashMap<PeerId, u64>,
+    pub(crate) last_seen_ms: u64,
+}
+
 /// One replica. See the module docs.
 pub struct Engine {
     pub(crate) store: Store,
@@ -180,8 +194,8 @@ pub struct Engine {
     /// clocks and `seq` at a time.
     pub(crate) write_lock: tokio::sync::Mutex<()>,
     /// Per remote origin, the highest `seq` per origin it is known to hold
-    /// (from its `Hello`, advanced as batches go each way).
-    pub(crate) remote_vv: Mutex<HashMap<PeerId, HashMap<PeerId, u64>>>,
+    /// (persisted in `peer_vv`, refreshed from its `Hello` and advanced as batches go each way).
+    pub(crate) remote_vv: Mutex<HashMap<PeerId, RemotePeer>>,
     /// The mesh transport once registered, for other ALPN users (knowledge sync).
     pub(crate) transport: Mutex<Option<Arc<dyn crate::Transport>>>,
     pub(crate) counters: Counters,
@@ -209,6 +223,12 @@ impl Engine {
             .copied()
             .unwrap_or(0)
             + 1;
+        let persisted_vv: HashMap<PeerId, RemotePeer> = store
+            .load_peer_vv()
+            .await?
+            .into_iter()
+            .map(|(peer, (vv, last_seen_ms))| (peer, RemotePeer { vv, last_seen_ms }))
+            .collect();
         let (feed, _) = broadcast::channel(FEED_CAPACITY);
         Ok(Arc::new(Self {
             store,
@@ -218,7 +238,7 @@ impl Engine {
             tables: Mutex::new(HashMap::new()),
             feed,
             write_lock: tokio::sync::Mutex::new(()),
-            remote_vv: Mutex::new(HashMap::new()),
+            remote_vv: Mutex::new(persisted_vv),
             transport: Mutex::new(None),
             counters: Counters::default(),
             recent: Mutex::new(VecDeque::new()),
@@ -549,61 +569,163 @@ impl Engine {
         let (wall, counter) = self.clock.snapshot();
         store::save_clock(&mut *tx, wall, counter).await?;
         tx.commit().await?;
-        if let Err(e) = self.prune_outbox().await {
-            tracing::warn!("replica: prune outbox: {e:#}");
-        }
 
         let _ = self.feed.send(batch.clone());
         Ok(batch)
     }
 
-    /// Drop batches every known peer already holds (67 loose ends 2.4, 68 §6,
-    /// 69 audit): per origin, `seq < min` over what each peer holds of that
-    /// origin, never the newest — `MAX(seq)` seeds `next_seq` at open and is
-    /// what a `Hello` compares against. Known peers are the other origins in
-    /// the outbox (every engine writes its own presence rows); one of them
-    /// unseen since start means nothing is pruned, so an offline peer's
-    /// catch-up survives restarts. A solo engine keeps its outbox: stage 1
-    /// has no snapshot path. Returns the rows deleted.
+    /// Periodic background maintenance: prune outbox, checkpoint WAL,
+    /// incrementally vacuum freed pages, and refresh query planner stats.
+    pub async fn maintain(&self) -> anyhow::Result<()> {
+        let pruned = self.prune_outbox().await?;
+        if pruned > 0 {
+            tracing::debug!("replica: pruned {pruned} outbox row(s)");
+        }
+        self.store.maintain_pragmas().await
+    }
+
+    /// Drop batches every active peer already holds, plus enforce hard
+    /// per-origin row and byte caps so an offline/retired peer or lone node
+    /// can never wedge outbox pruning forever. Always keeps the newest batch
+    /// (`MAX(seq)`) of each origin so `next_seq` and `Hello` stay accurate.
+    /// Peers that fall behind `oldest_seq` recover automatically via
+    /// [`Engine::snapshot_batch`]. Returns the rows deleted.
     pub async fn prune_outbox(&self) -> anyhow::Result<u64> {
+        self.prune_outbox_with_limits(
+            now_ms(),
+            PEER_RETENTION.as_millis() as u64,
+            OUTBOX_MAX_ROWS_PER_ORIGIN,
+            OUTBOX_MAX_BYTES_PER_ORIGIN,
+        )
+        .await
+    }
+
+    pub(crate) async fn prune_outbox_with_limits(
+        &self,
+        now_ms: u64,
+        retention_ms: u64,
+        max_rows: u64,
+        max_bytes: u64,
+    ) -> anyhow::Result<u64> {
         let known = self.store.version_vector().await?;
-        let floors: Vec<(PeerId, u64)> = {
+        if known.is_empty() {
+            return Ok(0);
+        }
+
+        // 1. Peer-acked floor across active (non-stale) peers.
+        let peer_floors: Vec<(PeerId, u64)> = {
             let vv = self.remote_vv.lock();
-            let mut held = Vec::with_capacity(known.len());
-            for peer in known.keys().filter(|p| **p != self.origin) {
-                let Some(theirs) = vv.get(peer) else {
-                    return Ok(0);
-                };
-                held.push(theirs);
+            let mut active = Vec::with_capacity(vv.len());
+            let mut unseen = false;
+            let mut had_stale = false;
+            let mut peers: HashSet<&PeerId> =
+                known.keys().filter(|p| **p != self.origin).collect();
+            peers.extend(vv.keys().filter(|p| **p != self.origin));
+            for peer in peers {
+                match vv.get(peer) {
+                    None => {
+                        unseen = true;
+                        break;
+                    }
+                    Some(rp) if now_ms.saturating_sub(rp.last_seen_ms) > retention_ms => {
+                        had_stale = true;
+                    }
+                    Some(rp) => active.push(&rp.vv),
+                }
             }
-            if held.is_empty() {
-                return Ok(0);
+            if unseen {
+                Vec::new()
+            } else if !active.is_empty() {
+                known
+                    .keys()
+                    .map(|origin| {
+                        let min = active
+                            .iter()
+                            .map(|m| m.get(origin).copied().unwrap_or(0))
+                            .min()
+                            .unwrap_or(0);
+                        (origin.clone(), min)
+                    })
+                    .collect()
+            } else if had_stale {
+                // Every known peer has exceeded the retention window; keep only
+                // the newest batch per origin (returning peers recover via snapshot).
+                known
+                    .iter()
+                    .map(|(origin, max_seq)| (origin.clone(), *max_seq))
+                    .collect()
+            } else {
+                Vec::new()
             }
-            known
-                .keys()
-                .map(|origin| {
-                    let min = held
-                        .iter()
-                        .map(|m| m.get(origin).copied().unwrap_or(0))
-                        .min()
-                        .unwrap_or(0);
-                    (origin.clone(), min)
-                })
-                .collect()
         };
-        let mut n = 0;
-        for (origin, floor) in floors {
-            n += sqlx::query(
-                "DELETE FROM outbox WHERE origin = ?1 AND seq < ?2 \
-                 AND seq < (SELECT MAX(seq) FROM outbox WHERE origin = ?1)",
+
+        let mut deleted = 0u64;
+        for (origin, floor) in peer_floors {
+            let Some(&max_seq) = known.get(&origin) else {
+                continue;
+            };
+            deleted += sqlx::query(
+                "DELETE FROM outbox WHERE origin = ?1 AND seq < ?2 AND seq < ?3",
             )
             .bind(&origin.0)
             .bind(floor as i64)
+            .bind(max_seq as i64)
             .execute(self.store.pool())
             .await?
             .rows_affected();
         }
-        Ok(n)
+
+        // 2. Hard per-origin row & byte caps (always enforced, including lone
+        //    nodes or when an unseen peer exists). Never deletes `max_seq`.
+        let keep_rows = max_rows.max(1);
+        for (origin, &max_seq) in &known {
+            deleted += sqlx::query(
+                "DELETE FROM outbox WHERE origin = ?1 AND seq < ?2 \
+                 AND seq NOT IN (SELECT seq FROM outbox WHERE origin = ?1 ORDER BY seq DESC LIMIT ?3)",
+            )
+            .bind(&origin.0)
+            .bind(max_seq as i64)
+            .bind(keep_rows as i64)
+            .execute(self.store.pool())
+            .await?
+            .rows_affected();
+
+            let total_bytes: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(length(batch)), 0) FROM outbox WHERE origin = ?",
+            )
+            .bind(&origin.0)
+            .fetch_one(self.store.pool())
+            .await?;
+            if (total_bytes.max(0) as u64) > max_bytes {
+                let sizes: Vec<(i64, i64)> = sqlx::query_as(
+                    "SELECT seq, length(batch) FROM outbox WHERE origin = ? ORDER BY seq DESC",
+                )
+                .bind(&origin.0)
+                .fetch_all(self.store.pool())
+                .await?;
+                let mut acc = 0u64;
+                let mut cutoff_le: Option<i64> = None;
+                for (seq, len) in sizes {
+                    acc = acc.saturating_add(len.max(0) as u64);
+                    if acc > max_bytes && (seq as u64) < max_seq {
+                        cutoff_le = Some(seq);
+                        break;
+                    }
+                }
+                if let Some(le_seq) = cutoff_le {
+                    deleted += sqlx::query(
+                        "DELETE FROM outbox WHERE origin = ?1 AND seq <= ?2 AND seq < ?3",
+                    )
+                    .bind(&origin.0)
+                    .bind(le_seq)
+                    .bind(max_seq as i64)
+                    .execute(self.store.pool())
+                    .await?
+                    .rows_affected();
+                }
+            }
+        }
+        Ok(deleted)
     }
 }
 
@@ -909,3 +1031,125 @@ impl ReplicaHandle {
 /// The one table whose rows each have a single writer, the engine they name:
 /// the only one [`ReplicaHandle::restamp`] touches.
 const RESTAMPABLE: &str = "engine_stats";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn outbox_seqs(engine: &Engine, origin: &PeerId) -> Vec<i64> {
+        sqlx::query_scalar("SELECT seq FROM outbox WHERE origin = ? ORDER BY seq ASC")
+            .bind(&origin.0)
+            .fetch_all(engine.store.pool())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn prune_outbox_ignores_expired_peer_and_persists_peer_vv() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("replica.sqlite");
+        let engine = Engine::open(&db_path).await.unwrap();
+        let me = engine.origin().clone();
+
+        for _ in 0..5 {
+            engine.emit_locked(Vec::new()).await.unwrap();
+        }
+        assert_eq!(outbox_seqs(&engine, &me).await, vec![1, 2, 3, 4, 5]);
+
+        let stale = PeerId("stale-peer".into());
+        let active = PeerId("active-peer".into());
+        let stale_vv: HashMap<PeerId, u64> = [(me.clone(), 1)].into_iter().collect();
+        let active_vv: HashMap<PeerId, u64> = [(me.clone(), 5)].into_iter().collect();
+
+        engine.learn_at(&stale, &stale_vv, 1_000);
+        engine
+            .store
+            .save_peer_vv(&stale, &stale_vv, 1_000)
+            .await
+            .unwrap();
+        engine.learn_at(&active, &active_vv, 9_000);
+        engine
+            .store
+            .save_peer_vv(&active, &active_vv, 9_000)
+            .await
+            .unwrap();
+
+        // Both peers are fresh at t=9_500 with retention=10_000: stale peer pins at seq 1.
+        assert_eq!(
+            engine
+                .prune_outbox_with_limits(9_500, 10_000, 10_000, 32 * 1024 * 1024)
+                .await
+                .unwrap(),
+            0
+        );
+
+        // With retention=1_000 at t=9_500, `stale` (8_500 ms old) is expired and ignored;
+        // `active` acked seq 5 so seqs 1..=4 are pruned while seq 5 stays.
+        let deleted = engine
+            .prune_outbox_with_limits(9_500, 1_000, 10_000, 32 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(deleted, 4);
+        assert_eq!(outbox_seqs(&engine, &me).await, vec![5]);
+
+        // Reopen engine: `peer_vv` reloads persisted remote_vv + last_seen_ms.
+        drop(engine);
+        let reopened = Engine::open(&db_path).await.unwrap();
+        {
+            let rv = reopened.remote_vv.lock();
+            assert_eq!(rv.get(&stale).map(|p| p.last_seen_ms), Some(1_000));
+            assert_eq!(rv.get(&active).map(|p| p.last_seen_ms), Some(9_000));
+        }
+        // Emit 3 more batches (seqs 6..=8). At t=20_000 both peers are expired, so
+        // prune_outbox drops seqs 5..=7 and keeps only MAX(seq) = 8.
+        for _ in 0..3 {
+            reopened.emit_locked(Vec::new()).await.unwrap();
+        }
+        assert_eq!(outbox_seqs(&reopened, &me).await, vec![5, 6, 7, 8]);
+        let deleted = reopened
+            .prune_outbox_with_limits(20_000, 1_000, 10_000, 32 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(deleted, 3);
+        assert_eq!(outbox_seqs(&reopened, &me).await, vec![8]);
+    }
+
+    #[tokio::test]
+    async fn prune_outbox_enforces_row_and_byte_caps_for_lone_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("replica.sqlite"))
+            .await
+            .unwrap();
+        let me = engine.origin().clone();
+
+        for i in 0..6 {
+            let payload = Change {
+                table: "items".into(),
+                pk: format!("k{i}"),
+                column: Some("val".into()),
+                value: crate::value::Val::Text("x".repeat(1024)).encode(),
+                hlc: engine.stamp(1_000 + i),
+                deleted: false,
+            };
+            engine.emit_locked(vec![payload]).await.unwrap();
+        }
+        assert_eq!(outbox_seqs(&engine, &me).await, vec![1, 2, 3, 4, 5, 6]);
+
+        // Lone node (no peers): row cap = 3 prunes seqs 1..=3.
+        let deleted = engine
+            .prune_outbox_with_limits(10_000, 1_000, 3, 32 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(deleted, 3);
+        assert_eq!(outbox_seqs(&engine, &me).await, vec![4, 5, 6]);
+
+        // Byte cap = 1_500 (each batch is ~1 KB): keeps only MAX(seq) = 6 (plus at most 1 if under cap).
+        let deleted = engine
+            .prune_outbox_with_limits(10_000, 1_000, 100, 500)
+            .await
+            .unwrap();
+        assert_eq!(deleted, 2);
+        assert_eq!(outbox_seqs(&engine, &me).await, vec![6]);
+    }
+}
+

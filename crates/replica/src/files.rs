@@ -119,7 +119,13 @@ pub async fn mirror_at(
         .filename(&db)
         .create_if_missing(true)
         .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        .busy_timeout(Duration::from_secs(5));
+        .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
+        .busy_timeout(Duration::from_secs(5))
+        .pragma("temp_store", "MEMORY")
+        .pragma("cache_size", "-32000")
+        .pragma("mmap_size", "67108864")
+        .pragma("journal_size_limit", "33554432")
+        .pragma("auto_vacuum", "INCREMENTAL");
     let pool = match sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(4)
         .connect_with(opts)
@@ -227,9 +233,10 @@ impl Engine {
     ) -> anyhow::Result<ReplicaHandle> {
         let m = Mirror::new(self, pool, dir, table, policy).await?;
         let handle = m.handle.clone();
-        m.scan().await?;
 
-        // Hand edits → rows (the `schedule` watcher idiom).
+        // Hand edits → rows (the `schedule` watcher idiom). Run the initial
+        // scan in the background watcher task so `Replica`'s actor mailbox
+        // never blocks on directory I/O during boot.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if res.is_ok() {
@@ -245,6 +252,12 @@ impl Engine {
                 let m = m.clone();
                 tokio::spawn(async move {
                     let _watcher = watcher;
+                    if let Err(e) = m.scan().await {
+                        tracing::warn!(
+                            "replica: mirror {}: initial scan: {e:#}",
+                            m.dir.display()
+                        );
+                    }
                     while rx.recv().await.is_some() {
                         tokio::time::sleep(DEBOUNCE).await;
                         while rx.try_recv().is_ok() {}
@@ -254,10 +267,21 @@ impl Engine {
                     }
                 });
             }
-            Err(e) => tracing::warn!(
-                "replica: {} not watched: {e}; hand edits need a restart",
-                dir.display()
-            ),
+            Err(e) => {
+                tracing::warn!(
+                    "replica: {} not watched: {e}; hand edits need a restart",
+                    dir.display()
+                );
+                let m = m.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = m.scan().await {
+                        tracing::warn!(
+                            "replica: mirror {}: initial scan: {e:#}",
+                            m.dir.display()
+                        );
+                    }
+                });
+            }
         }
 
         // Rows from peers → files.
@@ -364,14 +388,29 @@ impl Mirror {
         )))
         .fetch_all(self.pool())
         .await?;
-        for (path, hlc) in rows {
-            if hlc
-                .as_deref()
-                .and_then(crate::Hlc::parse)
-                .is_some_and(|h| h.origin != *self.handle.origin())
-            {
-                self.mark_shared(&path).await?;
+        let me = self.handle.origin();
+        let to_mark: Vec<String> = rows
+            .into_iter()
+            .filter_map(|(path, hlc)| {
+                hlc.as_deref()
+                    .and_then(crate::Hlc::parse)
+                    .is_some_and(|h| h.origin != *me)
+                    .then_some(path)
+            })
+            .collect();
+        if !to_mark.is_empty() {
+            let mut tx = self.pool().begin().await?;
+            let sql = format!(
+                "INSERT OR IGNORE INTO {} (path) VALUES (?)",
+                self.shared_table()
+            );
+            for path in &to_mark {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(path)
+                    .execute(&mut *tx)
+                    .await?;
             }
+            tx.commit().await?;
         }
         Ok(())
     }
@@ -455,82 +494,115 @@ impl Mirror {
     /// clock; files gone since last seen flag their row deleted; live rows
     /// never seen on disk are projected.
     async fn scan(&self) -> anyhow::Result<()> {
+        struct RowMeta {
+            mtime_ms: Option<i64>,
+            byte_len: Option<i64>,
+            deleted: i64,
+            hlc: Option<String>,
+        }
+
         let _io = self.io.lock().await;
-        let mut seen = HashSet::new();
-        for entry in
-            std::fs::read_dir(&self.dir).with_context(|| format!("read {}", self.dir.display()))?
-        {
-            let entry = entry?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if name.starts_with('.') || !entry.file_type()?.is_file() || self.local(&name) {
-                continue;
-            }
-            let meta = entry.metadata()?;
-            let mtime_ms = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or_else(now_ms, |d| d.as_millis() as u64);
-            let bytes = std::fs::read(entry.path())?;
-            seen.insert(name.clone());
-            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT bytes, deleted, hlc FROM {} WHERE path = ?",
+        // Fetch metadata for every row in one query (no BLOB reads).
+        let rows: Vec<(String, Option<i64>, Option<i64>, i64, Option<String>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT path, mtime_ms, length(bytes), deleted, hlc FROM {}",
                 quote(&self.table)
             )))
-            .bind(&name)
-            .fetch_optional(self.pool())
+            .fetch_all(self.pool())
             .await?;
-            let same = row.as_ref().is_some_and(|r| {
-                r.get::<i64, _>("deleted") == 0
-                    && r.get::<Option<Vec<u8>>, _>("bytes").as_deref() == Some(&bytes[..])
-            });
-            if same {
-                continue;
+        let existing: HashMap<String, RowMeta> = rows
+            .into_iter()
+            .map(|(path, mtime_ms, byte_len, deleted, hlc)| {
+                (
+                    path,
+                    RowMeta {
+                        mtime_ms,
+                        byte_len,
+                        deleted,
+                        hlc,
+                    },
+                )
+            })
+            .collect();
+
+        // Compact metadata snapshot for blocking directory walk: skip `std::fs::read`
+        // when `(mtime_ms, file_len)` matches the live DB row.
+        let meta_map: HashMap<String, (Option<i64>, Option<i64>, i64)> = existing
+            .iter()
+            .map(|(k, v)| (k.clone(), (v.mtime_ms, v.byte_len, v.deleted)))
+            .collect();
+        let dir = self.dir.clone();
+        let policy = self.policy.clone();
+        let (seen, candidates) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let mut seen = HashSet::new();
+            let mut candidates: Vec<(String, u64, Vec<u8>)> = Vec::new();
+            for entry in
+                std::fs::read_dir(&dir).with_context(|| format!("read {}", dir.display()))?
+            {
+                let entry = entry?;
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if name.starts_with('.')
+                    || !entry.file_type()?.is_file()
+                    || policy.as_ref().is_some_and(|p| p.local(&name))
+                {
+                    continue;
+                }
+                let meta = entry.metadata()?;
+                let mtime_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or_else(now_ms, |d| d.as_millis() as u64);
+                let file_len = meta.len() as i64;
+                seen.insert(name.clone());
+                if let Some(&(db_mtime, db_len, db_deleted)) = meta_map.get(&name)
+                    && db_deleted == 0
+                    && db_mtime == Some(mtime_ms as i64)
+                    && db_len == Some(file_len)
+                {
+                    continue;
+                }
+                let bytes = std::fs::read(entry.path())?;
+                candidates.push((name, mtime_ms, bytes));
             }
-            if self.projection_pending(row.as_ref(), &name, mtime_ms) {
+            Ok((seen, candidates))
+        })
+        .await
+        .context("mirror scan task panicked")??;
+
+        let mut to_upsert: Vec<(String, u64, Vec<u8>)> = Vec::new();
+        for (name, mtime_ms, bytes) in candidates {
+            let row = existing.get(&name);
+            // If size matches a live row (e.g. mtime shifted after projection), compare bytes
+            // before upserting so identical bytes never ping-pong.
+            if row.is_some_and(|r| r.deleted == 0 && r.byte_len == Some(bytes.len() as i64)) {
+                let db_bytes: Option<Option<Vec<u8>>> = sqlx::query_scalar(sqlx::AssertSqlSafe(
+                    format!("SELECT bytes FROM {} WHERE path = ?", quote(&self.table)),
+                ))
+                .bind(&name)
+                .fetch_optional(self.pool())
+                .await?;
+                if db_bytes.flatten().as_deref() == Some(bytes.as_slice()) {
+                    continue;
+                }
+            }
+            if self.projection_pending(row.and_then(|r| r.hlc.as_deref()), &name, mtime_ms) {
                 tracing::debug!(
                     "replica: mirror {}: {name} awaits projection; not rescanned",
                     self.dir.display()
                 );
                 continue;
             }
-            let hlc = self.handle.stamp(mtime_ms).to_text();
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "INSERT INTO {t} (path, bytes, mtime_ms, deleted, hlc) VALUES (?, ?, ?, 0, ?)
-                 ON CONFLICT (path) DO UPDATE SET bytes = excluded.bytes, mtime_ms = excluded.mtime_ms,
-                 deleted = 0, hlc = excluded.hlc",
-                t = quote(&self.table)
-            )))
-            .bind(&name)
-            .bind(&bytes)
-            .bind(mtime_ms as i64)
-            .bind(&hlc)
-            .execute(self.pool())
-            .await?;
-            // R1/R2 rule 2: written while EVERY paired peer is connected, the
-            // path reaches them all now — later differences are edits. With
-            // one offline, its own same-named file still meets this one first.
-            if self
-                .policy
-                .as_ref()
-                .is_some_and(|p| p.all_peers_connected())
-            {
-                self.mark_shared(&name).await?;
-            }
+            to_upsert.push((name, mtime_ms, bytes));
         }
 
-        let live: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT path FROM {} WHERE deleted = 0",
-            quote(&self.table)
-        )))
-        .fetch_all(self.pool())
-        .await?
-        .into_iter()
-        .map(|r| r.get::<String, _>(0))
-        .filter(|p| !self.local(p))
-        .collect();
+        let live: Vec<String> = existing
+            .iter()
+            .filter(|(p, r)| r.deleted == 0 && !self.local(p))
+            .map(|(p, _)| p.clone())
+            .collect();
         let gone: Vec<String> = {
             let mut on_disk = self.on_disk.lock();
             let gone = live
@@ -541,17 +613,64 @@ impl Mirror {
             *on_disk = seen;
             gone
         };
-        for p in &gone {
-            let hlc = self.handle.stamp(now_ms()).to_text();
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "UPDATE {} SET deleted = 1, hlc = ? WHERE path = ?",
-                quote(&self.table)
-            )))
-            .bind(&hlc)
-            .bind(p)
-            .execute(self.pool())
-            .await?;
+
+        // Wrap all dirty upserts, shared marks, and deletes in a single transaction.
+        if !to_upsert.is_empty() || !gone.is_empty() {
+            let all_connected = self
+                .policy
+                .as_ref()
+                .is_some_and(|p| p.all_peers_connected());
+            let mut tx = self.pool().begin().await?;
+            if !to_upsert.is_empty() {
+                let upsert_sql = format!(
+                    "INSERT INTO {t} (path, bytes, mtime_ms, deleted, hlc) VALUES (?, ?, ?, 0, ?)
+                     ON CONFLICT (path) DO UPDATE SET bytes = excluded.bytes, mtime_ms = excluded.mtime_ms,
+                     deleted = 0, hlc = excluded.hlc",
+                    t = quote(&self.table)
+                );
+                let shared_sql = all_connected.then(|| {
+                    format!(
+                        "INSERT OR IGNORE INTO {} (path) VALUES (?)",
+                        self.shared_table()
+                    )
+                });
+                for (name, mtime_ms, bytes) in &to_upsert {
+                    let hlc = self.handle.stamp(*mtime_ms).to_text();
+                    sqlx::query(sqlx::AssertSqlSafe(upsert_sql.as_str()))
+                        .bind(name)
+                        .bind(bytes)
+                        .bind(*mtime_ms as i64)
+                        .bind(&hlc)
+                        .execute(&mut *tx)
+                        .await?;
+                    // R1/R2 rule 2: written while EVERY paired peer is connected, the
+                    // path reaches them all now — later differences are edits. With
+                    // one offline, its own same-named file still meets this one first.
+                    if let Some(ref ssql) = shared_sql {
+                        sqlx::query(sqlx::AssertSqlSafe(ssql.as_str()))
+                            .bind(name)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                }
+            }
+            if !gone.is_empty() {
+                let del_sql = format!(
+                    "UPDATE {} SET deleted = 1, hlc = ? WHERE path = ?",
+                    quote(&self.table)
+                );
+                for p in &gone {
+                    let hlc = self.handle.stamp(now_ms()).to_text();
+                    sqlx::query(sqlx::AssertSqlSafe(del_sql.as_str()))
+                        .bind(&hlc)
+                        .bind(p)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            tx.commit().await?;
         }
+
         for p in live
             .iter()
             .filter(|p| !gone.contains(p) && !self.on_disk.lock().contains(*p))
@@ -668,25 +787,20 @@ impl Mirror {
         self.write_file(path, &bytes)
     }
 
-    /// Is the row behind `row` (of `path`) a peer's write that scan must not
+    /// Is the row behind `hlc` (of `path`) a peer's write that scan must not
     /// override: from another origin, stamped above the file's `mtime_ms`,
     /// and not the row the file was last projected from? Once the pending
     /// projection lands, `projected` names it and a later hand edit scans.
-    fn projection_pending(
-        &self,
-        row: Option<&sqlx::sqlite::SqliteRow>,
-        path: &str,
-        mtime_ms: u64,
-    ) -> bool {
-        let Some(text) = row.and_then(|r| r.get::<Option<String>, _>("hlc")) else {
+    fn projection_pending(&self, hlc: Option<&str>, path: &str, mtime_ms: u64) -> bool {
+        let Some(text) = hlc else {
             return false;
         };
-        let Some(hlc) = crate::Hlc::parse(&text) else {
+        let Some(parsed) = crate::Hlc::parse(text) else {
             return false;
         };
-        hlc.origin != *self.handle.origin()
-            && hlc.wall_ms > mtime_ms
-            && self.projected.lock().get(path) != Some(&text)
+        parsed.origin != *self.handle.origin()
+            && parsed.wall_ms > mtime_ms
+            && self.projected.lock().get(path).map(String::as_str) != Some(text)
     }
 }
 
@@ -1264,4 +1378,66 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn scan_skips_unchanged_files_without_rewriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("replica.sqlite"))
+            .await
+            .unwrap();
+        let pool = open_pool(&dir.path().join("data.sqlite")).await;
+        let files = dir.path().join("agents");
+        let mirror = super::Mirror::new(&engine, &pool, &files, "agents", None)
+            .await
+            .unwrap();
+
+        let content = b"unchanged content";
+        std::fs::write(files.join("keep.md"), content).unwrap();
+        mirror.scan().await.unwrap();
+        assert!(mirror.handle.flush().await.unwrap().is_some());
+
+        // Overwrite DB `bytes` with a same-length sentinel while keeping `mtime_ms`
+        // and `length(bytes)` identical to the on-disk file. If `scan()` truly
+        // skips files whose `(mtime_ms, file_len)` match, it will neither read
+        // the file nor overwrite the sentinel row.
+        let sentinel = b"SENTINEL!SENTINEL";
+        assert_eq!(sentinel.len(), content.len());
+        sqlx::query("UPDATE agents SET bytes = ? WHERE path = 'keep.md'")
+            .bind(&sentinel[..])
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Drain the direct SQL update from the replica log so we can assert
+        // the subsequent scan emits no new changes.
+        let _ = mirror.handle.flush().await.unwrap();
+
+        mirror.scan().await.unwrap();
+        let db_bytes: Vec<u8> =
+            sqlx::query_scalar("SELECT bytes FROM agents WHERE path = 'keep.md'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            db_bytes.as_slice(),
+            &sentinel[..],
+            "scan must skip unchanged files without reading or rewriting"
+        );
+        assert!(
+            mirror.handle.flush().await.unwrap().is_none(),
+            "unchanged scan must not emit a replica batch"
+        );
+
+        // Once the file actually changes (mtime advances), scan updates the row.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        std::fs::write(files.join("keep.md"), b"updated content!").unwrap();
+        mirror.scan().await.unwrap();
+        let db_bytes: Vec<u8> =
+            sqlx::query_scalar("SELECT bytes FROM agents WHERE path = 'keep.md'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(db_bytes.as_slice(), b"updated content!");
+        assert!(mirror.handle.flush().await.unwrap().is_some());
+    }
 }
+

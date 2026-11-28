@@ -167,12 +167,11 @@ impl Engine {
 
     /// `true` once per (remote, batch): records that `remote` holds it.
     pub(crate) fn mark_sent(&self, remote: &PeerId, batch: &ChangeBatch) -> bool {
+        let now = crate::engine::now_ms();
         let mut vv = self.remote_vv.lock();
-        let held = vv
-            .entry(remote.clone())
-            .or_default()
-            .entry(batch.origin.clone())
-            .or_insert(0);
+        let peer = vv.entry(remote.clone()).or_default();
+        peer.last_seen_ms = peer.last_seen_ms.max(now);
+        let held = peer.vv.entry(batch.origin.clone()).or_insert(0);
         if batch.seq > *held {
             *held = batch.seq;
             true
@@ -183,8 +182,36 @@ impl Engine {
 
     /// A `Hello` is authoritative about what `remote` holds: replace, never
     /// merge, so an over-estimate from a failed send cannot starve the peer.
+    #[cfg(test)]
     pub(crate) fn learn(&self, remote: &PeerId, theirs: &HashMap<PeerId, u64>) {
-        self.remote_vv.lock().insert(remote.clone(), theirs.clone());
+        self.learn_at(remote, theirs, crate::engine::now_ms());
+    }
+
+    /// [`Self::learn`] with an explicit `last_seen_ms` (for boot reload and tests).
+    pub(crate) fn learn_at(
+        &self,
+        remote: &PeerId,
+        theirs: &HashMap<PeerId, u64>,
+        last_seen_ms: u64,
+    ) {
+        self.remote_vv.lock().insert(
+            remote.clone(),
+            crate::engine::RemotePeer {
+                vv: theirs.clone(),
+                last_seen_ms,
+            },
+        );
+    }
+
+    /// [`Self::learn`] and persist to `peer_vv` so restarts retain peer progress.
+    pub(crate) async fn learn_and_persist(
+        &self,
+        remote: &PeerId,
+        theirs: &HashMap<PeerId, u64>,
+    ) -> anyhow::Result<()> {
+        let now = crate::engine::now_ms();
+        self.learn_at(remote, theirs, now);
+        self.store.save_peer_vv(remote, theirs, now).await
     }
 }
 
@@ -240,7 +267,12 @@ async fn run_stream(
     anyhow::ensure!(first.first() == Some(&TAG_HELLO), "expected hello");
     let theirs: Hello = postcard::from_bytes(&first[1..])?;
     let remote = theirs.origin.clone();
-    engine.learn(&remote, &theirs.version_vector);
+    if let Err(e) = engine
+        .learn_and_persist(&remote, &theirs.version_vector)
+        .await
+    {
+        tracing::warn!("replica: persist peer_vv for {remote}: {e:#}");
+    }
     let mut caught = note_caught_up(engine, link, &theirs.version_vector).await?;
 
     // Catch-up: everything we hold above what they hold, in seq order per origin. A peer whose
@@ -260,6 +292,7 @@ async fn run_stream(
             behind = true;
         }
     }
+    let mut catchup_sent = false;
     if behind && let Some(batch) = engine.snapshot_batch().await? {
         tracing::info!(
             "replica: {remote} is behind the pruned outbox; sent a snapshot of {} change(s) as seq {}",
@@ -270,6 +303,7 @@ async fn run_stream(
             framed
                 .send(frame(TAG_BATCH, &postcard::to_allocvec(&batch)?))
                 .await?;
+            catchup_sent = true;
         }
     }
     for (origin, seq) in &hello.version_vector {
@@ -284,7 +318,19 @@ async fn run_stream(
                     engine.count_relayed(&batch.changes);
                 }
                 framed.send(frame(TAG_BATCH, &bytes)).await?;
+                catchup_sent = true;
             }
+        }
+    }
+    if catchup_sent {
+        let snapshot = engine.remote_vv.lock().get(&remote).cloned();
+        if let Some(rp) = snapshot
+            && let Err(e) = engine
+                .store
+                .save_peer_vv(&remote, &rp.vv, rp.last_seen_ms)
+                .await
+        {
+            tracing::warn!("replica: persist peer_vv after catch-up for {remote}: {e:#}");
         }
     }
 
@@ -296,8 +342,21 @@ async fn run_stream(
                 match bytes.first() {
                     Some(&TAG_BATCH) => {
                         let batch: ChangeBatch = postcard::from_bytes(&bytes[1..])?;
-                        engine.mark_sent(&remote, &batch);
+                        let advanced = engine.mark_sent(&remote, &batch);
                         engine.apply(&batch).await?;
+                        if advanced
+                            && let Err(e) = engine
+                                .store
+                                .upsert_peer_vv_entry(
+                                    &remote,
+                                    &batch.origin,
+                                    batch.seq,
+                                    crate::engine::now_ms(),
+                                )
+                                .await
+                        {
+                            tracing::warn!("replica: persist peer_vv entry for {remote}: {e:#}");
+                        }
                         if !caught {
                             caught = note_caught_up(engine, link, &theirs.version_vector).await?;
                         }
@@ -314,6 +373,18 @@ async fn run_stream(
                                 engine.count_relayed(&batch.changes);
                             }
                             framed.send(frame(TAG_BATCH, &postcard::to_allocvec(&batch)?)).await?;
+                            if let Err(e) = engine
+                                .store
+                                .upsert_peer_vv_entry(
+                                    &remote,
+                                    &batch.origin,
+                                    batch.seq,
+                                    crate::engine::now_ms(),
+                                )
+                                .await
+                            {
+                                tracing::warn!("replica: persist peer_vv entry for {remote}: {e:#}");
+                            }
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => anyhow::bail!("feed lagged by {n}; resyncing"),

@@ -192,7 +192,7 @@ impl Message<Changed> for DocumentActor {
             let r = if ev.deleted {
                 ix.remove(&ev.doc).await
             } else {
-                ix.index_doc(&ev.doc).await
+                ix.index_doc_changed(&ev.doc).await
             };
             if let Err(e) = r {
                 tracing::warn!("index: {}: {e:#}", ev.doc);
@@ -431,6 +431,16 @@ impl Indexer {
 
     /// Index `doc` if its text or the model changed since the last run.
     pub async fn index_doc(&self, doc: &DocId) -> anyhow::Result<()> {
+        self.index_doc_inner(doc, true).await
+    }
+
+    /// Re-index `doc` after a live [`DocumentChanged`] event (where in-memory Yjs edits
+    /// may precede the debounced `meta.json` flush, so content SHA must be verified).
+    pub(crate) async fn index_doc_changed(&self, doc: &DocId) -> anyhow::Result<()> {
+        self.index_doc_inner(doc, false).await
+    }
+
+    async fn index_doc_inner(&self, doc: &DocId, trust_mtime: bool) -> anyhow::Result<()> {
         let _g = WRITE.lock().await;
         let Ok(meta) = self.store.read_meta(doc) else {
             return self.remove_unlocked(doc).await;
@@ -445,16 +455,35 @@ impl Indexer {
         #[cfg(target_os = "ios")]
         let dims = DEFAULT_DIMS;
         let ix = Index::open(self.store.root(), dims).await?;
-        let blocks = self.blocks(doc, meta.kind).await?;
-        let texts: Vec<String> = blocks.iter().map(|b| b.text.clone()).collect();
-        let shas: Vec<String> = texts.iter().map(|t| sha256(t.as_bytes())).collect();
-        let content_sha = sha256(format!("{}\n{}", meta.title, shas.join("\n")).as_bytes());
         #[cfg(not(target_os = "ios"))]
         let model_name = model.as_ref().map(|m| m.model.clone());
         #[cfg(target_os = "ios")]
         let model_name: Option<String> = None;
+        #[cfg(not(target_os = "ios"))]
+        let model_dims = model.as_ref().map(|m| m.dims as i64);
+        #[cfg(target_os = "ios")]
+        let model_dims: Option<i64> = None;
+
+        // Read `nb_index_state` BEFORE loading Yjs state / calling the BlockNote helper:
+        // on clean startup / reindex, an unchanged doc whose `updated_ms <= indexed_ms`
+        // and whose model/dims match short-circuits immediately.
         let state = ix.state(doc.as_str()).await?;
-        let same_model = state.as_ref().is_some_and(|s| s.model == model_name);
+        let same_model = state
+            .as_ref()
+            .is_some_and(|s| s.model == model_name && s.dims == model_dims);
+        if trust_mtime
+            && same_model
+            && state.as_ref().is_some_and(|s| {
+                s.content_sha.is_some() && s.indexed_ms.is_some_and(|t| meta.updated_ms <= t)
+            })
+        {
+            return Ok(());
+        }
+
+        let blocks = self.blocks(doc, meta.kind).await?;
+        let texts: Vec<String> = blocks.iter().map(|b| b.text.clone()).collect();
+        let shas: Vec<String> = texts.iter().map(|t| sha256(t.as_bytes())).collect();
+        let content_sha = sha256(format!("{}\n{}", meta.title, shas.join("\n")).as_bytes());
         if same_model
             && state.as_ref().and_then(|s| s.content_sha.as_deref()) == Some(content_sha.as_str())
         {
@@ -996,4 +1025,119 @@ mod tests {
             ]
         );
     }
+
+    #[tokio::test]
+    async fn index_doc_short_circuits_unchanged_without_loading_blocks() {
+        use kameo::actor::Spawn as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let doc_id = DocId::new();
+        let mut meta: crate::meta::DocMeta = serde_json::from_value(serde_json::json!({
+            "id": doc_id.as_str(),
+            "kind": "note",
+            "title": "Unchanged Note",
+            "binding": "note",
+            "derived": format!("documents/{doc_id}/note.md"),
+            "fragment": "document-store",
+            "agent": { "color": "#7c3aed" },
+            "created_ms": 1_000,
+            "updated_ms": 1_000,
+        }))
+        .unwrap();
+        store.create(&meta).await.unwrap();
+
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let helper = crate::helper::Helper::new(tx, rt.shutdown.clone());
+        let actor = DocumentActor::spawn(DocumentActor::new(
+            store.clone(),
+            helper,
+            crate::DocumentsConfig::default(),
+            rt,
+        ));
+        // Stop the actor so any attempt by `index_doc` to call `self.blocks()`
+        // (which asks the actor for Outline/Markdown) fails immediately.
+        actor.kill();
+        while actor.is_alive() {
+            tokio::task::yield_now().await;
+        }
+
+        let indexer = Indexer {
+            actor,
+            store: store.clone(),
+            #[cfg(not(target_os = "ios"))]
+            cfg: IndexConfig::default(),
+        };
+
+        #[cfg(not(target_os = "ios"))]
+        let model = indexer.model().await;
+        #[cfg(not(target_os = "ios"))]
+        let (dims, model_name, model_dims) = (
+            model.as_ref().map_or(DEFAULT_DIMS, |m| m.dims),
+            model.as_ref().map(|m| m.model.clone()),
+            model.as_ref().map(|m| m.dims as i64),
+        );
+        #[cfg(target_os = "ios")]
+        let (dims, model_name, model_dims) = (DEFAULT_DIMS, None, None);
+
+        let ix = Index::open(store.root(), dims).await.unwrap();
+        let seeded = State {
+            doc: doc_id.as_str().to_owned(),
+            content_sha: Some("deadbeef".into()),
+            model: model_name.clone(),
+            dims: model_dims,
+            indexed_ms: Some(2_000),
+        };
+        ix.replace(
+            doc_id.as_str(),
+            &[],
+            #[cfg(not(target_os = "ios"))]
+            &[],
+            &seeded,
+        )
+        .await
+        .unwrap();
+
+        // 1. Unchanged doc (`updated_ms == 1_000 <= indexed_ms == 2_000`, same model/dims):
+        //    short-circuits BEFORE `self.blocks()`, returning Ok(()) even with a dead actor.
+        indexer
+            .index_doc(&doc_id)
+            .await
+            .expect("unchanged doc must short-circuit before calling blocks()");
+
+        // 2. Modified doc (`updated_ms == 3_000 > indexed_ms == 2_000`):
+        //    must NOT short-circuit and tries to call `self.blocks()` (which errors on the dead actor).
+        meta.updated_ms = 3_000;
+        store.write_meta(&meta).await.unwrap();
+        assert!(
+            indexer.index_doc(&doc_id).await.is_err(),
+            "modified doc must proceed to load blocks"
+        );
+
+        // 3. Revert mtime, but change stored model: must NOT short-circuit.
+        meta.updated_ms = 1_000;
+        store.write_meta(&meta).await.unwrap();
+        let other_model = State {
+            doc: doc_id.as_str().to_owned(),
+            content_sha: Some("deadbeef".into()),
+            model: Some("different-model".into()),
+            dims: Some(999),
+            indexed_ms: Some(2_000),
+        };
+        ix.replace(
+            doc_id.as_str(),
+            &[],
+            #[cfg(not(target_os = "ios"))]
+            &[],
+            &other_model,
+        )
+        .await
+        .unwrap();
+        assert!(
+            indexer.index_doc(&doc_id).await.is_err(),
+            "model mismatch must proceed to re-index"
+        );
+    }
 }
+

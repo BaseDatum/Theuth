@@ -8,7 +8,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 use sqlx::{Row as _, SqliteConnection, SqliteExecutor};
 
 use crate::types::{Hlc, PeerId};
@@ -26,7 +28,13 @@ impl Store {
             .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(Duration::from_secs(5));
+            .synchronous(SqliteSynchronous::Normal)
+            .busy_timeout(Duration::from_secs(5))
+            .pragma("temp_store", "MEMORY")
+            .pragma("cache_size", "-32000")
+            .pragma("mmap_size", "67108864")
+            .pragma("journal_size_limit", "33554432")
+            .pragma("auto_vacuum", "INCREMENTAL");
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(opts)
@@ -114,6 +122,97 @@ impl Store {
                 .await?
                 .is_some(),
         )
+    }
+
+    /// Load every persisted remote peer version vector and its last-seen timestamp.
+    pub async fn load_peer_vv(&self) -> anyhow::Result<HashMap<PeerId, (HashMap<PeerId, u64>, u64)>> {
+        let rows: Vec<(String, String, i64, i64)> =
+            sqlx::query_as("SELECT peer, origin, seq, last_seen_ms FROM peer_vv")
+                .fetch_all(&self.pool)
+                .await?;
+        let mut out: HashMap<PeerId, (HashMap<PeerId, u64>, u64)> = HashMap::new();
+        for (peer, origin, seq, last_seen_ms) in rows {
+            let entry = out
+                .entry(PeerId(peer))
+                .or_insert_with(|| (HashMap::new(), 0));
+            if !origin.is_empty() {
+                entry.0.insert(PeerId(origin), seq.max(0) as u64);
+            }
+            entry.1 = entry.1.max(last_seen_ms.max(0) as u64);
+        }
+        Ok(out)
+    }
+
+    /// Replace the persisted version vector of `peer` with `vv` (authoritative on `Hello`).
+    pub async fn save_peer_vv(
+        &self,
+        peer: &PeerId,
+        vv: &HashMap<PeerId, u64>,
+        last_seen_ms: u64,
+    ) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM peer_vv WHERE peer = ?")
+            .bind(&peer.0)
+            .execute(&mut *tx)
+            .await?;
+        if vv.is_empty() {
+            sqlx::query(
+                "INSERT INTO peer_vv (peer, origin, seq, last_seen_ms) VALUES (?, '', 0, ?)",
+            )
+            .bind(&peer.0)
+            .bind(last_seen_ms as i64)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            for (origin, seq) in vv {
+                sqlx::query(
+                    "INSERT INTO peer_vv (peer, origin, seq, last_seen_ms) VALUES (?, ?, ?, ?)",
+                )
+                .bind(&peer.0)
+                .bind(&origin.0)
+                .bind(*seq as i64)
+                .bind(last_seen_ms as i64)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Advance one `(peer, origin)` seq and `last_seen_ms` in `peer_vv`.
+    pub async fn upsert_peer_vv_entry(
+        &self,
+        peer: &PeerId,
+        origin: &PeerId,
+        seq: u64,
+        last_seen_ms: u64,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO peer_vv (peer, origin, seq, last_seen_ms) VALUES (?, ?, ?, ?)
+             ON CONFLICT (peer, origin) DO UPDATE SET
+                 seq = max(peer_vv.seq, excluded.seq),
+                 last_seen_ms = max(peer_vv.last_seen_ms, excluded.last_seen_ms)",
+        )
+        .bind(&peer.0)
+        .bind(&origin.0)
+        .bind(seq as i64)
+        .bind(last_seen_ms as i64)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Run periodic WAL checkpoint, incremental vacuum, and query planner optimization.
+    pub async fn maintain_pragmas(&self) -> anyhow::Result<()> {
+        sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("PRAGMA incremental_vacuum(500)")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("PRAGMA optimize").execute(&self.pool).await?;
+        Ok(())
     }
 }
 

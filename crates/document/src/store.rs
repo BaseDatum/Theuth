@@ -14,7 +14,9 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
 
@@ -232,6 +234,10 @@ impl Store {
             .filename(root.join(INDEX))
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .pragma("temp_store", "MEMORY")
+            .pragma("auto_vacuum", "INCREMENTAL")
+            .pragma("journal_size_limit", "33554432")
             .busy_timeout(Duration::from_secs(5));
         let db = SqlitePoolOptions::new()
             .max_connections(2)
@@ -353,11 +359,20 @@ impl Store {
     /// it as updates and trashes them; a lone row under a v7 id is moved. Notes are untouched, and so
     /// are task threads: `tasks.thread` holds their id, so it must not move under them.
     async fn migrate_ids(&self) -> anyhow::Result<()> {
+        let ver: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&self.db)
+            .await?;
+        if ver >= 1 {
+            return Ok(());
+        }
         let rows: Vec<(String, String, i64)> = sqlx::query_as(
             "SELECT id, binding, updated_ms FROM docs WHERE deleted_ms IS NULL ORDER BY binding, updated_ms DESC, id",
         )
         .fetch_all(&self.db)
         .await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
         let mut groups: Vec<(Binding, Vec<DocId>)> = Vec::new();
         for (id, binding, _) in rows {
             let Ok(binding) = serde_json::from_str::<Binding>(&binding) else {
@@ -408,6 +423,9 @@ impl Store {
                 self.rename(keep, &target, &binding).await?;
             }
         }
+        sqlx::query("PRAGMA user_version = 1")
+            .execute(&self.db)
+            .await?;
         Ok(())
     }
 

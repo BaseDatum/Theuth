@@ -326,6 +326,18 @@ impl runtime::Plugin for CodeindexPlugin {
         let actor = CodeindexActor::spawn(CodeindexActor { ix: ix.clone() });
         actor.register(CODEINDEX_ACTOR)?;
         outline_hook::register(ix.clone());
+        let cleanup_dir = ix.dir().to_path_buf();
+        let shutdown = rt.shutdown.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(STALE_CLEANUP_DELAY) => {}
+            }
+            if shutdown.is_cancelled() {
+                return;
+            }
+            cleanup_stale_indexes(&cleanup_dir, STALE_MAX_AGE).await;
+        });
         let rt = rt.clone();
         tokio::spawn(async move {
             if let Some(reg) = rt.lookup_when::<ToolRegistry>(REGISTRY_ACTOR).await {
@@ -333,6 +345,105 @@ impl runtime::Plugin for CodeindexPlugin {
             }
         });
         Ok(())
+    }
+}
+
+/// Wait before running stale-repo DB cleanup so startup I/O is untouched.
+const STALE_CLEANUP_DELAY: std::time::Duration = std::time::Duration::from_secs(120);
+/// Delete codeindex DB files untouched for longer than 30 days.
+const STALE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Scan `dir` for `*.sqlite` codeindex databases and remove any whose stored
+/// workspace root directory no longer exists on disk or that haven't been
+/// modified in longer than `max_age` (skipping any currently open root).
+/// Also removes `-wal`/`-shm` and companion `-map.sqlite` files.
+pub(crate) async fn cleanup_stale_indexes(dir: &std::path::Path, max_age: std::time::Duration) -> usize {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return 0,
+    };
+    let cwd_db = root::discover(None)
+        .ok()
+        .map(|r| dir.join(root::db_file_name(&r)));
+    let now = std::time::SystemTime::now();
+    let mut removed = 0usize;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".sqlite") || name.ends_with("-map.sqlite") {
+            continue;
+        }
+        if store::is_open(&path) || cwd_db.as_deref() == Some(path.as_path()) {
+            continue;
+        }
+        let stem = &name[..name.len() - ".sqlite".len()];
+        let map_path = dir.join(format!("{stem}-map.sqlite"));
+
+        let root_missing = match read_stored_root(&path).await {
+            Some(root_str) => !std::path::Path::new(&root_str).is_dir(),
+            None => false,
+        };
+        let too_old = !root_missing
+            && latest_mtime(&path, &map_path)
+                .and_then(|m| now.duration_since(m).ok())
+                .is_some_and(|age| age > max_age);
+
+        if root_missing || too_old {
+            remove_db_family(&path);
+            remove_db_family(&map_path);
+            removed += 1;
+            tracing::debug!(
+                path = %path.display(),
+                root_missing,
+                too_old,
+                "codeindex: removed stale index"
+            );
+        }
+    }
+    if removed > 0 {
+        tracing::info!("codeindex: cleaned up {removed} stale index database(s)");
+    }
+    removed
+}
+
+async fn read_stored_root(path: &std::path::Path) -> Option<String> {
+    use sqlx::Connection as _;
+    let opts = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .busy_timeout(std::time::Duration::from_secs(1));
+    let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.ok()?;
+    let root: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'root'")
+        .fetch_optional(&mut conn)
+        .await
+        .ok()
+        .flatten();
+    let _ = conn.close().await;
+    root
+}
+
+fn latest_mtime(db: &std::path::Path, map: &std::path::Path) -> Option<std::time::SystemTime> {
+    let mut latest: Option<std::time::SystemTime> = None;
+    for base in [db, map] {
+        for suffix in ["", "-wal", "-shm"] {
+            let p = PathBuf::from(format!("{}{suffix}", base.display()));
+            if let Ok(m) = std::fs::metadata(&p).and_then(|md| md.modified()) {
+                latest = Some(match latest {
+                    Some(prev) if prev >= m => prev,
+                    _ => m,
+                });
+            }
+        }
+    }
+    latest
+}
+
+fn remove_db_family(base: &std::path::Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", base.display()));
     }
 }
 
@@ -389,4 +500,77 @@ mod tests {
         assert!(Arc::ptr_eq(&got, &ix));
         let _ = std::fs::remove_dir_all(&data);
     }
+
+    #[tokio::test]
+    async fn cleanup_removes_deleted_root_and_keeps_live_and_open_roots() {
+        let tmp = test_dir("cleanup");
+        let ix_dir = tmp.path().join("codeindex");
+        std::fs::create_dir_all(&ix_dir).unwrap();
+
+        // 1. A DB whose workspace root does NOT exist (created via direct sqlx
+        //    so it is NOT in OPEN_PATHS) + companion `-map.sqlite` & `-wal`.
+        let gone_root = tmp.path().join("deleted-repo");
+        let gone_db = ix_dir.join("deleted-repo-11111111.sqlite");
+        let gone_map = ix_dir.join("deleted-repo-11111111-map.sqlite");
+        {
+            use sqlx::Connection as _;
+            let opts = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&gone_db)
+                .create_if_missing(true);
+            let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.unwrap();
+            sqlx::query("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO meta (key, value) VALUES ('root', ?)")
+                .bind(gone_root.to_string_lossy().as_ref())
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            conn.close().await.unwrap();
+            std::fs::write(&gone_map, b"map").unwrap();
+            std::fs::write(format!("{}-wal", gone_db.display()), b"wal").unwrap();
+        }
+
+        // 2. A DB whose workspace root still exists and is fresh.
+        let live_root = tmp.path().join("live-repo");
+        std::fs::create_dir_all(&live_root).unwrap();
+        let live_db = ix_dir.join("live-repo-22222222.sqlite");
+        {
+            use sqlx::Connection as _;
+            let opts = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&live_db)
+                .create_if_missing(true);
+            let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.unwrap();
+            sqlx::query("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO meta (key, value) VALUES ('root', ?)")
+                .bind(live_root.to_string_lossy().as_ref())
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            conn.close().await.unwrap();
+        }
+
+        // 3. An open DB whose root was deleted while open — must be skipped.
+        let open_root = tmp.path().join("open-repo");
+        std::fs::create_dir_all(&open_root).unwrap();
+        let open_db = ix_dir.join("open-repo-33333333.sqlite");
+        let _open_pool = store::open(&open_db, &open_root).await.unwrap();
+        std::fs::remove_dir_all(&open_root).unwrap();
+
+        let removed = cleanup_stale_indexes(&ix_dir, STALE_MAX_AGE).await;
+        assert_eq!(removed, 1);
+        assert!(!gone_db.exists(), "deleted-root DB must be removed");
+        assert!(!gone_map.exists(), "companion -map.sqlite must be removed");
+        assert!(
+            !std::path::Path::new(&format!("{}-wal", gone_db.display())).exists(),
+            "-wal must be removed"
+        );
+        assert!(live_db.exists(), "fresh live-root DB must be kept");
+        assert!(open_db.exists(), "currently open DB must be kept");
+    }
 }
+
