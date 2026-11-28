@@ -4,10 +4,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, createElement, type ComponentProps, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { usePanes } from '@/lib/panes'
 import { openPopout } from '@/lib/popout'
 import { receiveComponent } from '@/rpc/bindings/receive'
-import type { JobView } from '@/rpc/bindings/method.agent.output'
+import type { JobView, ObservedMeta, SessionSummary } from '@/rpc/bindings/method.agent.output'
 import { useSessions } from '@/store/sessions'
 import type { UiEvent } from '@/store/ui-events'
 import type { KernelState } from '@/rpc/bindings/method.cells.output'
@@ -32,8 +33,15 @@ const jobs: JobView[] = [
   { session: 's1', id: 'j2', command: 'python3 -q', state: 'running', secs: 62, log: '/log', tail: '', name: null, pty: true },
 ]
 let kernels: KernelState[] = []
+let sessionSummaries: SessionSummary[] = []
 const kernel = (spec: KernelState['id']['spec'], label: string, phase: KernelState['phase'], cwd: string | null = null): KernelState => ({ id: { scope: { type: 'session', id: 's1' }, spec, instance: 0 }, phase, label, cwd, env_warning: null })
+const summary = (id: string, title: string, parent: string | null = null, observed: ObservedMeta | null = null): SessionSummary => receiveComponent('method.agent.output.SessionSummary', {
+  id, created_at: '2026-11-24T10:00:00Z', updated_at: '2026-11-24T10:00:00Z', title, tags: [], model: 'm',
+  parent, name: null, effort: null, agent: null, cwd: null, pinned: false, archived: false, project: null, notebook: null,
+  retention: 'durable', running: false, owner: '', epoch: 1, memory: 'epochs', here: true, observed,
+})
 const api = {
+  list_sessions: vi.fn(async () => sessionSummaries),
   list_jobs: vi.fn(async () => jobs),
   cancel_job: vi.fn(async (_session: string, _id: string) => {}),
   cancel_reminder: vi.fn(async (_session: string, _id: string) => {}),
@@ -70,7 +78,7 @@ async function mount(element: ReactNode = createElement(BackgroundArea, { sessio
   document.body.append(host)
   const root = createRoot(host)
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
-  await run(() => root.render(createElement(QueryClientProvider, { client, children: element })))
+  await run(() => root.render(createElement(QueryClientProvider, { client, children: createElement(TooltipProvider, null, element) })))
   unmount = () => run(() => root.unmount())
 }
 beforeEach(() => {
@@ -78,6 +86,7 @@ beforeEach(() => {
   useSessions.setState({ sessions: {} })
   usePanes.setState({ focused: 's1', drag: null })
   api.list_jobs.mockResolvedValue(jobs)
+  sessionSummaries = []
 })
 afterEach(async () => {
   await unmount()
@@ -85,6 +94,7 @@ afterEach(async () => {
   document.body.innerHTML = ''
   vi.useRealTimers()
   kernels = []
+  sessionSummaries = []
   cells.setState({ scopes: {} })
 })
 
@@ -574,3 +584,86 @@ test('links dash pulses once when a new link lands, not for a re-render without 
   expect(svg().classList.contains('link-dash-pulse')).toBe(true)
   expect(document.querySelector('[data-links-dash]')!.getAttribute('title')).toBe('3 links')
 })
+
+const observedMeta: ObservedMeta = {
+  can_cancel: false,
+  cost_rule: 'inside_parent',
+  description: null,
+  detail: null,
+  external: 'ext-1',
+  source: 'opencode_task',
+  state: 'running',
+  stop: null,
+  tool_call: null,
+}
+
+test('subagent with no background activity renders Open parent link in Col 0 without a grabber button', async () => {
+  sessionSummaries = [summary('p1', 'Parent chat'), summary('s1', 'Subagent chat', 'p1')]
+  // Even before load_session populates `parent` on the store, the list_sessions fallback avoids a flash.
+  await mount()
+  const row = document.querySelector('[data-dash-row]')!
+  expect(row).not.toBeNull()
+  const link = row.children[0]?.querySelector<HTMLAnchorElement>('a[aria-label="Open parent: Parent chat"]')
+  expect(link).not.toBeNull()
+  expect(link?.getAttribute('href')).toBe('/c/p1')
+  expect(link?.className).toContain('rounded-full')
+  expect(link?.querySelector('.lucide-corner-left-up')).not.toBeNull()
+  // Col 1 is an inert spacer, never a grabber button that could open an empty drawer.
+  expect(row.children[1]?.tagName).toBe('DIV')
+  expect(row.children[1]?.getAttribute('aria-hidden')).toBe('true')
+  expect(document.querySelector('button')).toBeNull()
+})
+
+test('subagent with its own child subagents and jobs/terminals renders both Open parent circle and SubagentDashes alongside the grabber', async () => {
+  sessionSummaries = [summary('p1', 'Parent chat'), summary('s1', 'Subagent chat', 'p1')]
+  populate()
+  useSessions.setState((s) => ({ sessions: { ...s.sessions, s1: { ...s.sessions.s1!, parent: 'p1' } } }))
+  await mount()
+  const row = document.querySelector('[data-dash-row]')!
+  const col0 = row.children[0]!
+  const parentLink = col0.querySelector<HTMLAnchorElement>('a[aria-label="Open parent: Parent chat"]')!
+  const leftSide = col0.querySelector('.tray-dash-left')!
+  const subagentGroup = leftSide.querySelector('div[aria-label="2 subagents running"]')!
+  expect(parentLink).not.toBeNull()
+  expect(parentLink.getAttribute('href')).toBe('/c/p1')
+  expect(subagentGroup).not.toBeNull()
+  // Parent circle sits to the outer-left of `.tray-dash-left` (not dimmed/shifted when the drawer opens).
+  expect(leftSide.contains(parentLink)).toBe(false)
+  expect(parentLink.compareDocumentPosition(leftSide) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  // Grabber in Col 1, jobs/terminals dashes in Col 2.
+  const grabber = button('Show background activity')
+  expect(row.children[1]).toBe(grabber)
+  expect(row.children[2]?.querySelector('div[aria-label="1 jobs"]')).not.toBeNull()
+  expect(row.children[2]?.querySelector('div[aria-label="1 terminals"]')).not.toBeNull()
+  // No overflow clipping anywhere in the dash row.
+  const cls = (el: Element) => (el.getAttribute('class') ?? '').split(/\s+/)
+  for (const el of [row, ...row.querySelectorAll('*')]) {
+    expect(cls(el).filter((c) => /^overflow-(x-)?(auto|scroll|hidden)$/.test(c))).toEqual([])
+  }
+})
+
+test('subagent with trailing AdvisorPill and no activity renders both without a grabber button', async () => {
+  sessionSummaries = [summary('p1', 'Parent chat'), summary('s1', 'Subagent chat', 'p1')]
+  useSessions.getState().ensure('s1')
+  useSessions.setState((s) => ({ sessions: { ...s.sessions, s1: { ...s.sessions.s1!, parent: 'p1' } } }))
+  await mount(createElement(BackgroundArea, { session: 's1', trailing: createElement('span', null, 'Advisor idle') }))
+  const row = document.querySelector('[data-dash-row]')!
+  expect(row.children[0]?.querySelector('a[aria-label="Open parent: Parent chat"]')?.getAttribute('href')).toBe('/c/p1')
+  expect(row.children[1]?.getAttribute('aria-hidden')).toBe('true')
+  expect(row.children[2]?.textContent).toBe('Advisor idle')
+  expect(document.querySelector('button')).toBeNull()
+})
+
+test('watch-only (observed) subagent does not duplicate Open parent in BackgroundArea', async () => {
+  sessionSummaries = [summary('p1', 'Parent chat'), summary('s1', 'Observed child', 'p1', observedMeta)]
+  useSessions.getState().ensure('s1')
+  useSessions.setState((s) => ({ sessions: { ...s.sessions, s1: { ...s.sessions.s1!, parent: 'p1', observed: observedMeta } } }))
+  await mount()
+  expect(document.querySelector('[data-dash-row]')).toBeNull()
+  expect(document.querySelector('a[aria-label^="Open parent:"]')).toBeNull()
+  // Even with activity, observed subagents keep parent navigation in Header only.
+  await run(() => populate())
+  expect(button('Show background activity')).toBeDefined()
+  expect(document.querySelector('a[aria-label^="Open parent:"]')).toBeNull()
+})
+

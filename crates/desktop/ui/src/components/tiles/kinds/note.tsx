@@ -1,11 +1,14 @@
-import { type RefObject, useEffect, useRef } from 'react'
+import { type RefObject, useCallback, useEffect, useRef } from 'react'
 import { NoteView } from '@/components/notes/NotePage'
 import { panelRequirements } from '@/components/notes/requirements'
 import type { NoteProps } from '@/components/tiles/open'
 import { TileFrame } from '@/components/tiles/TileFrame'
 import type { TileKind, TileRender } from '@/components/tiles/types'
 import { openPopout } from '@/lib/popout'
+import { setTileProps } from '@/lib/tiles'
 import { Capability } from '@/rpc/capabilities'
+
+type NoteTileProps = NoteProps & { isNew?: boolean }
 
 /** `block` of the editor inside `root` into view once its blocks have arrived (the editor mounts before them). */
 function useScrollToBlock(root: RefObject<HTMLElement | null>, block: string | undefined): void {
@@ -29,14 +32,52 @@ function useScrollToBlock(root: RefObject<HTMLElement | null>, block: string | u
  * arrive through `useDocument`.
  */
 function Note({ tile, first, close }: TileRender) {
-  const { doc, block } = tile.props as NoteProps
+  const props = tile.props as NoteTileProps
+  const { doc, block, isNew } = props
+  const propsRef = useRef(props)
+  propsRef.current = props
   const body = useRef<HTMLDivElement>(null)
   useScrollToBlock(body, block)
+
+  const handleNewConsumed = useCallback(() => {
+    const cur = propsRef.current
+    if (!cur.isNew) return
+    const next: NoteTileProps = { ...cur, isNew: undefined }
+    delete next.isNew
+    setTileProps(tile.id, next)
+  }, [tile.id])
+
+  const handleTitle = useCallback(
+    (nextTitle: string) => {
+      const trimmed = nextTitle.trim()
+      if (!trimmed) return
+      const cur = propsRef.current
+      if (cur.title === trimmed) return
+      setTileProps(tile.id, { ...cur, title: trimmed })
+    },
+    [tile.id],
+  )
+
   return (
-    <TileFrame title="Note" tab={noteTile.title(tile)} first={first} onClose={close} popOut={() => openPopout({ kind: 'note', doc })}>
+    <TileFrame
+      title="Note"
+      tab={noteTile.title(tile)}
+      first={first}
+      onClose={close}
+      onTitle={handleTitle}
+      popOut={() => openPopout({ kind: 'note', doc })}
+    >
       <div ref={body} className="flex min-h-0 min-w-0 flex-1 flex-col">
         <Capability required={panelRequirements}>
-          <NoteView key={doc} id={doc} embedded hidePopout />
+          <NoteView
+            key={doc}
+            id={doc}
+            isNew={isNew}
+            embedded
+            hidePopout
+            onNewConsumed={handleNewConsumed}
+            onDeleted={close}
+          />
         </Capability>
       </div>
     </TileFrame>

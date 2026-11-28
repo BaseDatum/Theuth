@@ -13,13 +13,18 @@ import {
   attachWorkspace,
   CHAT,
   chatLeaves,
+  clearPendingDrop,
   DRAFT_TYPE,
   type DragPayload,
+  type DropPlacement,
   hasPendingDrop,
+  INSET_TARGET,
   isDraft,
   isFrame,
   newDraft,
+  openStandalonePayload,
   picked,
+  placeOrQueuePayload,
   prepareStored,
   reopenClosed,
   shown,
@@ -46,6 +51,26 @@ import { PhoneWebView } from '@/components/chat/PhoneWebView'
 import { talkPaneToKeep } from '@/components/tiles/open'
 import * as talk from '@/lib/talk'
 
+/** Minimal router navigate signature needed to re-enter the chat workspace when `ws === null`. */
+export type PaneNavigate = (opts: { to: '/c/$session'; params: { session: string } }) => unknown
+
+/** Best chat session id to route to when re-entering the workspace from a full-screen page (`ws === null`). */
+export function workspaceChatTarget(): string | null {
+  const { leaves, focused } = usePanes.getState()
+  const sessions = active().qc.getQueryData<SessionSummary[]>(queryKeys.sessions) ?? []
+  const listed = new Set(sessions.map((s) => s.id))
+  const ok = (s: string): boolean => !isDraft(s) && (listed.size === 0 || listed.has(s))
+  const laid = chatLeaves(leaves).filter(ok)
+  return (
+    (focused !== null && laid.includes(focused) ? focused : null) ??
+    laid[0] ??
+    storedChatLeaves().find(ok) ??
+    sessions.find((s) => s.parent === null && s.desk == null && !s.archived)?.id ??
+    sessions[0]?.id ??
+    null
+  )
+}
+
 /**
  * Drag a sidebar row onto the panes (`usePressDrag` owns the gesture and its DOM glue): a drop on a pane's edge band
  * splits it there; on its middle or its panel's tab bar the chat joins that panel as its active tab (`targetAt`). A
@@ -58,18 +83,7 @@ function openWorkspaceForDrop(
   navigate: ReturnType<typeof useNavigate>,
   fallbackPath?: string,
 ): void {
-  const { leaves, focused } = usePanes.getState()
-  const sessions = active().qc.getQueryData<SessionSummary[]>(queryKeys.sessions) ?? []
-  const listed = new Set(sessions.map((s) => s.id))
-  const ok = (s: string): boolean => !isDraft(s) && (listed.size === 0 || listed.has(s))
-  const laid = chatLeaves(leaves).filter(ok)
-  const target =
-    (focused !== null && laid.includes(focused) ? focused : null) ??
-    laid[0] ??
-    storedChatLeaves().find(ok) ??
-    sessions.find((s) => s.parent === null && s.desk == null && !s.archived)?.id ??
-    sessions[0]?.id ??
-    null
+  const target = workspaceChatTarget()
   if (target) void navigate({ to: '/c/$session', params: { session: target } })
   else if (fallbackPath) void navigate({ href: fallbackPath })
   else void navigate({ to: '/new' })
@@ -122,6 +136,77 @@ export function useTileDrag(tileKind: string, props: unknown, title: string, key
       if (dropped && hasPendingDrop()) openWorkspaceForDrop(navigate)
     },
   }).props
+}
+
+/**
+ * Drag a sidebar creator control (New terminal, New note, New task, …) onto a pane without creating the resource
+ * until the user drops on a valid target. Desktop mouse uses 6px slop; iPad touch uses 400ms hold; phone finger disabled.
+ */
+export function useCreateDrag(
+  title: string,
+  onDrop: (placement: DropPlacement) => void | Promise<void>,
+  opts?: { disabled?: boolean },
+): PressDragProps {
+  const isMobile = useIsMobile()
+  return usePressDrag({
+    disabledForFinger: isMobile,
+    onStart: (x, y) => {
+      if (opts?.disabled) return
+      usePanes.getState().startDeferredDrag(title, x, y)
+    },
+    onMove: (x, y) => usePanes.getState().moveDrag(x, y),
+    onEnd(drop) {
+      const placement = usePanes.getState().endDeferredDrag(drop)
+      if (placement) void onDrop(placement)
+    },
+  }).props
+}
+
+/**
+ * Open a freshly created payload (terminal view, new note tile, new task tile, …) in the workspace.
+ * - With `opts.placement` (drag-drop): places immediately on concrete targets when `ws !== null`; otherwise queues
+ *   `pendingDrop` and enters the workspace if a chat target exists, or clears pending drop and runs `opts.fallback()`.
+ * - Without `opts.placement` (click): runs `opts.fallback()` on mobile; opens in the mounted workspace via
+ *   `openStandalonePayload` (grouping into existing tabs of the same kind) when `ws !== null`; or enters the
+ *   workspace with `pendingDrop` (`edge: 'right', select: true`) when a chat target exists, else runs `opts.fallback()`.
+ */
+export function openCreatedInPane(
+  payload: DragPayload,
+  navigate: PaneNavigate | undefined,
+  opts: { placement?: DropPlacement; isMobile: boolean; fallback(): void },
+): string | null {
+  const { ws } = usePanes.getState()
+  if (opts.placement) {
+    if (ws !== null && opts.placement.target !== INSET_TARGET) {
+      const { placed, leaf } = placeOrQueuePayload(payload, opts.placement, { select: true })
+      return placed ? leaf : null
+    }
+    const chat = workspaceChatTarget()
+    if (chat && navigate) {
+      const { leaf } = placeOrQueuePayload(payload, { target: INSET_TARGET, edge: opts.placement.edge }, { select: true })
+      void navigate({ to: '/c/$session', params: { session: chat } })
+      return leaf
+    }
+    clearPendingDrop()
+    opts.fallback()
+    return null
+  }
+  if (opts.isMobile) {
+    opts.fallback()
+    return null
+  }
+  if (ws !== null) {
+    return openStandalonePayload(payload, { select: true })
+  }
+  const chat = workspaceChatTarget()
+  if (chat && navigate) {
+    const { leaf } = placeOrQueuePayload(payload, { target: INSET_TARGET, edge: 'right' }, { select: true })
+    void navigate({ to: '/c/$session', params: { session: chat } })
+    return leaf
+  }
+  clearPendingDrop()
+  opts.fallback()
+  return null
 }
 
 /**

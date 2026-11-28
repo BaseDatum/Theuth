@@ -1,11 +1,14 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { tiling, TYPES, untile } from './panes.testing'
 import {
+  clearPendingDrop,
   draftProject,
   hasPendingDrop,
   INSET_TARGET,
   isDraft,
   newDraft,
+  openStandalonePayload,
+  placeOrQueuePayload,
   placePayload,
   prepareStored,
   shown,
@@ -288,4 +291,120 @@ test('prepareStored preserves standalone tile:view panes across reloads while pr
   tiling([], { persisted: true })
   expect(leaves()).toEqual(['a', viewLeaf])
   expect(usePanes.getState().views[viewLeaf]?.params).toMatchObject({ session: '', props: { path: '/tasks', title: 'Tasks' } })
+})
+
+test('startDeferredDrag + endDeferredDrag returns split, tab, null on cancel, and INSET_TARGET without touching layout', () => {
+  tiling(['a'])
+  const paneEl = document.createElement('div')
+  paneEl.dataset.pane = 'a'
+  paneEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 400, right: 400, bottom: 400, x: 0, y: 0, toJSON() {} })
+  document.body.appendChild(paneEl)
+  const inset = document.createElement('main')
+  inset.setAttribute('data-slot', 'sidebar-inset')
+  inset.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0, toJSON() {} })
+  document.body.appendChild(inset)
+  const prevFromPoint = document.elementFromPoint
+  try {
+    document.elementFromPoint = () => paneEl
+    // Split edge drop
+    usePanes.getState().startDeferredDrag('New terminal', 0, 0)
+    expect(document.body.classList.contains('select-none')).toBe(true)
+    usePanes.getState().moveDrag(380, 200)
+    expect(usePanes.getState().endDeferredDrag(true)).toEqual({ target: 'a', edge: 'right' })
+    expect(usePanes.getState().drag).toBeNull()
+    expect(document.body.classList.contains('select-none')).toBe(false)
+    expect(leaves()).toEqual(['a'])
+
+    // Center tab drop
+    usePanes.getState().startDeferredDrag('New note', 0, 0)
+    usePanes.getState().moveDrag(200, 200)
+    expect(usePanes.getState().endDeferredDrag(true)).toEqual({ target: 'a', edge: 'tab' })
+
+    // Cancel clears drag and returns null
+    usePanes.getState().startDeferredDrag('New task', 0, 0)
+    usePanes.getState().moveDrag(380, 200)
+    expect(usePanes.getState().endDeferredDrag(false)).toBeNull()
+    expect(usePanes.getState().drag).toBeNull()
+    expect(document.body.classList.contains('select-none')).toBe(false)
+
+    // Inset target when ws === null
+    untile()
+    document.elementFromPoint = () => inset
+    usePanes.getState().startDeferredDrag('New terminal', 0, 0)
+    usePanes.getState().moveDrag(40, 300)
+    expect(usePanes.getState().endDeferredDrag(true)).toEqual({ target: INSET_TARGET, edge: 'left' })
+  } finally {
+    document.elementFromPoint = prevFromPoint
+    paneEl.remove()
+    inset.remove()
+  }
+})
+
+test('openStandalonePayload groups tiles of the same kind as sibling tabs, tabs onto selected frame, and selects leaf', () => {
+  const ws = tiling(['a'])
+  const t1 = openStandalonePayload({ kind: 'view', path: '/terminal/e1/term-1', title: 'mac terminal' })!
+  expect(leaves()).toEqual(['a', t1])
+  expect(usePanes.getState().selected).toBe(t1)
+  expect(ws.view(t1)!.panelId).not.toBe(ws.view('a')!.panelId)
+
+  // Even when the chat is re-selected, a second terminal groups into the existing view panel as a sibling tab.
+  usePanes.getState().select('a')
+  const t2 = openStandalonePayload({ kind: 'view', path: '/terminal/e1/term-2', title: 'mac terminal' })!
+  expect(ws.view(t2)!.panelId).toBe(ws.view(t1)!.panelId)
+  expect(usePanes.getState().selected).toBe(t2)
+
+  // With a frame selected, a standalone tile of a different kind joins that frame's panel as a tab.
+  const n1 = openStandalonePayload({ kind: 'tile', tileKind: 'note', key: 'doc-1', props: { doc: 'doc-1', isNew: true }, title: 'Note 1' })!
+  expect(ws.view(n1)!.panelId).toBe(ws.view(t2)!.panelId)
+  expect(usePanes.getState().selected).toBe(n1)
+
+  // With chat selected, another note still groups with the existing note panel (via groupView).
+  usePanes.getState().select('a')
+  const n2 = openStandalonePayload({ kind: 'tile', tileKind: 'note', key: 'doc-2', props: { doc: 'doc-2', isNew: true }, title: 'Note 2' })!
+  expect(ws.view(n2)!.panelId).toBe(ws.view(n1)!.panelId)
+  expect(usePanes.getState().selected).toBe(n2)
+
+  // Re-opening an already-open payload reveals and selects it without duplicating.
+  expect(openStandalonePayload({ kind: 'view', path: '/terminal/e1/term-1', title: 'mac terminal' })).toBe(t1)
+  expect(usePanes.getState().selected).toBe(t1)
+})
+
+test('placeOrQueuePayload places immediately when ws is mounted, queues with select: true on ws === null, and flushes on attachWorkspace', () => {
+  const ws1 = tiling(['a'])
+  const r1 = placeOrQueuePayload(
+    { kind: 'tile', tileKind: 'new-task', key: 'k1', props: { project: 'alpha' }, title: 'New task' },
+    { target: 'a', edge: 'bottom' },
+    { select: true },
+  )
+  expect(r1.placed).toBe(true)
+  expect(leaves()).toEqual(['a', r1.leaf])
+  expect(ws1.view(r1.leaf)!.panelId).not.toBe(ws1.view('a')!.panelId)
+  expect(usePanes.getState().selected).toBe(r1.leaf)
+
+  // When ws === null, queues pendingDrop with select: true and flushes + selects on attachWorkspace.
+  untile()
+  const r2 = placeOrQueuePayload(
+    { kind: 'view', path: '/terminal/e1/term-9', title: 'Term 9' },
+    { target: INSET_TARGET, edge: 'right' },
+    { select: true },
+  )
+  expect(r2.placed).toBe(false)
+  expect(hasPendingDrop()).toBe(true)
+
+  const ws2 = tiling(['a'])
+  expect(hasPendingDrop()).toBe(false)
+  expect(leaves()).toEqual(['a', r2.leaf])
+  expect(ws2.view(r2.leaf)!.panelId).not.toBe(ws2.view('a')!.panelId)
+  expect(usePanes.getState().selected).toBe(r2.leaf)
+
+  // clearPendingDrop cancels a queued drop before attachWorkspace.
+  untile()
+  placeOrQueuePayload(
+    { kind: 'view', path: '/terminal/e1/term-10', title: 'Term 10' },
+    { target: INSET_TARGET, edge: 'left' },
+    { select: true },
+  )
+  expect(hasPendingDrop()).toBe(true)
+  clearPendingDrop()
+  expect(hasPendingDrop()).toBe(false)
 })

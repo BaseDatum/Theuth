@@ -105,5 +105,5 @@ export default defineConfig({
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
   build: { target: 'safari17' },
   // The apps package's OpenUI deps go through Vite (not node's resolver) so `dedupe` gives them our React in tests too.
-  test: { include: ['src/**/*.test.ts'], server: { deps: { inline: [/packages\/apps\/node_modules/] } } },
+  test: { include: ['src/**/*.test.{ts,tsx}'], server: { deps: { inline: [/packages\/apps\/node_modules/] } } },
 })

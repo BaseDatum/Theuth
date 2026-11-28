@@ -62,7 +62,8 @@ export type HeaderItem = {
  * (open in a new window) stays inline at every tier: it is how a narrow pane gets room — absent entirely where no
  * second window exists (`canPopout()` false, or this is already the popped window). `chat` (the talk view only) sits
  * top-left after the sidebar toggle and stays inline at every tier: it is the way back. `watching` (a watch-only
- * child, 141) keeps the `parent` item — the `Watching` chip — inline at every tier.
+ * child, 141) keeps the `parent` item — the `Watching` chip — inline at every tier; normal subagent parent navigation
+ * moved to `BackgroundArea` above the composer.
  */
 export function headerOrder(popout: boolean, chat = false, watching = false): HeaderItem[] {
   return [
@@ -72,7 +73,8 @@ export function headerOrder(popout: boolean, chat = false, watching = false): He
     { id: 'title', slot: 'bar' },
     { id: 'memory', slot: 'menu' },
     // 141 R3 T11: a watch-only child keeps its `Watching` chip inline at every tier; the crumb joins it in the full bar.
-    { id: 'parent', slot: watching ? 'both' : 'menu' },
+    // Normal subagent parent navigation moved to `BackgroundArea` above the composer.
+    ...(watching ? [{ id: 'parent', slot: 'both' } as const] : []),
     { id: 'owner', slot: 'menu' },
     { id: 'shared', slot: 'menu' },
     { id: 'pending', slot: 'menu' },

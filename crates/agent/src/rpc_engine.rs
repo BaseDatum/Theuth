@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
-use tools::shell_registry::{self, DEFAULT_SHELL_ID, login_shell, shell_cwd};
+use tools::shell_registry::{self, DEFAULT_SHELL_ID, login_shell, login_shell_argv, shell_cwd};
 use tools::{JobExit, JobId, Key, PtyAttached, PtyChunk, PtyOut};
 
 /// `engine_logs` lines when `tail` is unset.
@@ -211,7 +211,7 @@ fn open_local_shell(
         .unwrap_or(DEFAULT_SHELL_ID);
     let program = login_shell(std::env::var_os("SHELL").map(PathBuf::from), Path::exists);
     let cwd = shell_cwd(data_dir);
-    let argv = [String::from("-l")];
+    let argv = login_shell_argv(&program);
     registry
         .open_or_reuse(id, (&program, &argv), &cwd, cols, rows)
         .map_err(failed)
@@ -226,7 +226,7 @@ pub(crate) async fn list_shells_in(
     peer: Option<&PeerId>,
 ) -> RpcResult<Vec<String>> {
     if let Some(peer) = peer {
-        return match forward::to_peer_via(
+        return match forward::to_peer_via_translated(
             &Extensions::new(),
             transport,
             peer,
@@ -255,7 +255,7 @@ pub(crate) async fn send_shell_input_in(
     keys: Option<&[Key]>,
 ) -> RpcResult<()> {
     if let Some(peer) = peer {
-        return match forward::to_peer_via(
+        return match forward::to_peer_via_translated(
             &Extensions::new(),
             transport,
             peer,
@@ -900,7 +900,13 @@ pub(crate) async fn open(peer: &PeerId, open: PtyOpen) -> RpcResult<Opened<Box<d
     };
     match handshake(stream, &open).await {
         Ok(halves) => Ok(halves),
-        Err(Ok(e)) => Err(e),
+        Err(Ok(e)) => {
+            let method = match open {
+                PtyOpen::Shell { .. } => "subscribe_shell",
+                PtyOpen::Job { .. } => "subscribe_pty",
+            };
+            Err(forward::translate_peer_error_for(e, peer, method).await)
+        }
         Err(Err(why)) => Err(forward::unreachable(peer.0.clone(), &why).await),
     }
 }
@@ -1182,6 +1188,7 @@ mod tests {
         assert_eq!(t(Some("node"), false, "me"), Some(PeerId("node".into())));
     }
 
+    #[cfg(unix)]
     #[test]
     fn login_shell_prefers_an_existing_absolute_shell() {
         let all = |_: &Path| true;

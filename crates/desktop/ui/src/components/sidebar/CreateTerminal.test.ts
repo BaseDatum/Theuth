@@ -1,29 +1,24 @@
-import { createElement } from 'react'
+import '@/lib/panes.testing'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
-const { openViewTileMock, selectMock, openPopoutMock, canPopoutMock, notifyMock } = vi.hoisted(() => ({
-  openViewTileMock: vi.fn<(props: { path: string; title?: string }) => string | null>(),
-  selectMock: vi.fn<(leaf: string) => void>(),
+const { openPopoutMock, canPopoutMock, notifyMock, meshRef, apiRef, navigateMock } = vi.hoisted(() => ({
   openPopoutMock: vi.fn(),
   canPopoutMock: vi.fn(() => false),
   notifyMock: vi.fn(),
-}))
-
-vi.mock('@/components/tiles/open', () => ({
-  openViewTile: openViewTileMock,
-}))
-
-vi.mock('@/lib/panes', () => ({
-  tileLeaf: (id: string) => `tile:${id}`,
-  usePanes: {
-    getState: () => ({ select: selectMock }),
-  },
+  meshRef: { data: undefined as unknown },
+  apiRef: { current: { engine_shell: vi.fn() } as { engine_shell: ReturnType<typeof vi.fn> } },
+  navigateMock: vi.fn(),
 }))
 
 vi.mock('@/lib/popout', () => ({
+  POPOUT: false,
   canPopout: canPopoutMock,
+  isPopout: () => false,
   openPopout: openPopoutMock,
+  routeWindow: (href: string) => ({ kind: 'page', path: href }),
 }))
 
 vi.mock('@/lib/notify', () => ({
@@ -31,19 +26,34 @@ vi.mock('@/lib/notify', () => ({
 }))
 
 vi.mock('@/components/tasks/queries', () => ({
-  useMesh: () => ({ data: undefined }),
+  useMesh: () => ({ data: meshRef.data }),
 }))
 
-vi.mock('@/lib/rpc', () => ({
-  useApi: () => ({}),
-}))
+vi.mock('@/lib/rpc', async (original) => {
+  const actual = await original<typeof import('@/lib/rpc')>()
+  return { ...actual, useApi: () => apiRef.current }
+})
 
 vi.mock('@tanstack/react-router', () => ({
-  useNavigate: () => vi.fn(),
+  useNavigate: () => navigateMock,
 }))
 
-import { useUserTerminals } from '@/store/terminals'
-import { CreateTerminalMenu, createUserTerminal, openTerminalPane, terminalNodes } from './CreateTerminal'
+import { openViewTile } from '@/components/tiles/open'
+import { hasPendingDrop, tileLeaf, usePanes } from '@/lib/panes'
+import { tiling, untile } from '@/lib/panes.testing'
+import { queryKeys } from '@/lib/rpc'
+import { tileId } from '@/lib/tiles'
+import { RpcError } from '@/rpc/client'
+import { active } from '@/store/engine-scope'
+import { terminalPath, useUserTerminals } from '@/store/terminals'
+import {
+  CreateTerminalButton,
+  CreateTerminalMenu,
+  createUserTerminal,
+  formatTerminalError,
+  openTerminalPane,
+  terminalNodes,
+} from './CreateTerminal'
 
 describe('terminalNodes', () => {
   test('always includes this machine enabled even when mesh_status has not loaded', () => {
@@ -136,18 +146,49 @@ describe('CreateTerminalMenu rendering', () => {
   })
 })
 
-describe('createUserTerminal and openTerminalPane', () => {
+describe('openViewTile terminal tab grouping', () => {
+  afterEach(() => untile())
+
+  test('openViewTile called twice for two terminals tabs them in the same panel; explicit target+edge still splits', () => {
+    const ws = tiling(['a'])
+    const id1 = openViewTile({ path: '/terminal/e1/term-1', title: 'mac terminal' })!
+    const leaf1 = tileLeaf(id1)
+    expect(ws.view(leaf1)!.panelId).not.toBe(ws.view('a')!.panelId)
+
+    // Even when chat is focused/selected, opening a second terminal joins the first terminal panel as a tab.
+    usePanes.getState().select('a')
+    const id2 = openViewTile({ path: '/terminal/e1/term-2', title: 'mac terminal' })!
+    const leaf2 = tileLeaf(id2)
+    expect(ws.view(leaf2)!.panelId).toBe(ws.view(leaf1)!.panelId)
+
+    // Explicit target + edge (drag-drop) bypasses groupView and splits at the chosen edge.
+    const id3 = openViewTile({ path: '/terminal/e1/term-3', title: 'mac terminal' }, { target: 'a', edge: 'bottom' })!
+    const leaf3 = tileLeaf(id3)
+    expect(ws.view(leaf3)!.panelId).not.toBe(ws.view(leaf1)!.panelId)
+    expect(ws.view(leaf3)!.panelId).not.toBe(ws.view('a')!.panelId)
+  })
+})
+
+describe('createUserTerminal, openTerminalPane, and older-node errors', () => {
   beforeEach(() => {
+    untile()
+    localStorage.clear()
+    active().qc.clear()
     useUserTerminals.getState().clear()
-    openViewTileMock.mockReset()
-    selectMock.mockReset()
     openPopoutMock.mockReset()
     canPopoutMock.mockReturnValue(false)
     notifyMock.mockReset()
+    navigateMock.mockReset()
+    meshRef.data = undefined
   })
 
-  test('calls api.engine_shell(engine, freshShell), stores terminal, opens workspace pane even when canPopout() is false, and never calls engine_terminal or navigates to /sessions or /new', async () => {
-    openViewTileMock.mockReturnValue('view::/terminal/peer-1/term-1111?name=build-box%20terminal')
+  afterEach(() => {
+    untile()
+    active().qc.clear()
+  })
+
+  test('calls api.engine_shell(engine, freshShell), stores terminal, opens workspace pane even when canPopout() is false, and tabs second terminal', async () => {
+    const ws = tiling(['a'])
     const engine_shell = vi.fn(async (engine?: string | null, shell?: string | null) => ({
       engine: engine ?? 'self-1',
       shell: shell ?? 'term-1111',
@@ -167,46 +208,52 @@ describe('createUserTerminal and openTerminalPane', () => {
       name: 'build-box terminal',
       node: 'build-box',
     })
-
-    // Stored in session store for sidebar & composer attach picker.
     expect(useUserTerminals.getState().terminals).toEqual([created])
 
-    // Opens a workspace pane on /terminal/$engine/$shell (never an OS popout, even when canPopout() is false).
-    expect(openViewTileMock).toHaveBeenCalledWith({
-      path: `/terminal/peer-1/${created.shell}?name=build-box%20terminal`,
-      title: 'build-box terminal',
-    })
-    expect(selectMock).toHaveBeenCalledWith('tile:view::/terminal/peer-1/term-1111?name=build-box%20terminal')
+    const leaf1 = tileLeaf(tileId('view', '', terminalPath(created)))
+    expect(usePanes.getState().leaves).toEqual(['a', leaf1])
+    expect(usePanes.getState().selected).toBe(leaf1)
     expect(openPopoutMock).not.toHaveBeenCalled()
     expect(engine_terminal).not.toHaveBeenCalled()
     expect(navigate).not.toHaveBeenCalled()
-  })
 
-  test('two terminals created on the same node get distinct non-"main" shell ids', async () => {
-    openViewTileMock.mockImplementation(({ path }) => `view::${path}`)
-    const engine_shell = vi.fn(async (engine?: string | null, shell?: string | null) => ({
-      engine: engine ?? 'self-1',
-      shell: shell ?? 'fallback',
-    }))
-    const node = { id: 'self-1', name: 'mac-studio', self: true, reachable: true, status: 'this machine' }
-
-    const first = await createUserTerminal({ engine_shell }, node)
-    const second = await createUserTerminal({ engine_shell }, node)
-
-    expect(first.shell).not.toBe('main')
+    // Second terminal on the same node gets a distinct shell id and tabs with the first terminal.
+    usePanes.getState().select('a')
+    const second = await createUserTerminal({ engine_shell }, node, navigate)
     expect(second.shell).not.toBe('main')
-    expect(first.shell).not.toBe(second.shell)
+    expect(second.shell).not.toBe(created.shell)
+    const leaf2 = tileLeaf(tileId('view', '', terminalPath(second)))
+    expect(ws.view(leaf2)!.panelId).toBe(ws.view(leaf1)!.panelId)
+    expect(usePanes.getState().selected).toBe(leaf2)
     expect(useUserTerminals.getState().terminals).toHaveLength(2)
   })
 
-  test('falls back to in-app navigation to /terminal/$engine/$shell when no workspace is mounted', () => {
-    openViewTileMock.mockReturnValue(null)
+  test('openTerminalPane when ws === null on desktop/iPad enters workspace via pendingDrop; on mobile falls back to /terminal/$engine/$shell', () => {
+    active().qc.setQueryData(queryKeys.sessions, [
+      { id: 'chat-1', parent: null, desk: null, archived: false },
+    ])
     const navigate = vi.fn()
-    const leaf = openTerminalPane(
-      { engine: 'self-1', shell: 'term-xyz', name: 'mac-studio terminal', node: 'mac-studio' },
-      navigate,
-    )
-    expect(leaf).toBeNull()
+    const term = { engine: 'self-1', shell: 'term-xyz', name: 'mac-studio terminal', node: 'mac-studio' }
+
+    // Desktop / iPad (`isMobile: false`): queues pendingDrop and enters workspace at `/c/chat-1`.
+    const queued = openTerminalPane(term, navigate, { isMobile: false })
+    const expectedLeaf = tileLeaf(tileId('view', '', terminalPath(term)))
+    expect(queued).toBe(expectedLeaf)
+    expect(hasPendingDrop()).toBe(true)
+    expect(navigate).toHaveBeenCalledWith({ to: '/c/$session', params: { session: 'chat-1' } })
+
+    // Mounting the workspace flushes pendingDrop and selects the terminal pane.
+    tiling(['chat-1'])
+    expect(hasPendingDrop()).toBe(false)
+    expect(usePanes.getState().leaves).toEqual(['chat-1', expectedLeaf])
+    expect(usePanes.getState().selected).toBe(expectedLeaf)
+
+    // Mobile (`isMobile: true`): falls back directly to `/terminal/$engine/$shell`.
+    untile()
+    navigate.mockReset()
+    const mobileLeaf = openTerminalPane(term, navigate, { isMobile: true })
+    expect(mobileLeaf).toBeNull()
+    expect(hasPendingDrop()).toBe(false)
     expect(navigate).toHaveBeenCalledWith({
       to: '/terminal/$engine/$shell',
       params: { engine: 'self-1', shell: 'term-xyz' },
@@ -215,17 +262,171 @@ describe('createUserTerminal and openTerminalPane', () => {
     expect(openPopoutMock).not.toHaveBeenCalled()
   })
 
-  test('does not store terminal, open pane, or toast when engine_shell rejects', async () => {
+  test('formats older-node RPC errors (-32015 / -32601 / Method not found) clearly and does not store terminal', async () => {
+    const node = { id: 'peer-old', name: 'old-box', self: false, reachable: true, status: 'LAN' }
+    expect(formatTerminalError(new RpcError(-32015, 'peer running older version of Theuth'), node)).toBe(
+      'old-box is running an older version of Theuth without terminal support — update Theuth on old-box.',
+    )
+    expect(formatTerminalError(new RpcError(-32601, 'Method not found'), node)).toBe(
+      'old-box is running an older version of Theuth without terminal support — update Theuth on old-box.',
+    )
+    expect(formatTerminalError(new Error('Method not found'), node)).toBe(
+      'old-box is running an older version of Theuth without terminal support — update Theuth on old-box.',
+    )
+
     const engine_shell = vi.fn(async () => {
-      throw new Error('shell spawn failed')
+      throw new RpcError(-32015, 'Method not found on remote peer')
     })
     const navigate = vi.fn()
-    const node = { id: 'peer-1', name: 'build-box', self: false, reachable: true, status: 'LAN' }
-
-    await expect(createUserTerminal({ engine_shell }, node, navigate)).rejects.toThrow('shell spawn failed')
+    await expect(createUserTerminal({ engine_shell }, node, navigate)).rejects.toThrow(
+      'old-box is running an older version of Theuth without terminal support — update Theuth on old-box.',
+    )
     expect(useUserTerminals.getState().terminals).toEqual([])
-    expect(openViewTileMock).not.toHaveBeenCalled()
     expect(navigate).not.toHaveBeenCalled()
     expect(notifyMock).not.toHaveBeenCalled()
+  })
+
+  test('failed peer attempt clears pending state in UI and does not block subsequent creation on another node', async () => {
+    tiling(['a'])
+    meshRef.data = {
+      self_id: 'self-1',
+      self_name: 'mac-studio',
+      peers: [
+        { id: 'peer-old', name: 'old-box', reachable: true, path: 'lan', last_seen_ms: Date.now() },
+      ],
+    }
+    const engine_shell = vi
+      .fn()
+      .mockRejectedValueOnce(new RpcError(-32015, 'Method not found'))
+      .mockResolvedValueOnce({ engine: 'self-1', shell: 'term-ok' })
+    apiRef.current = { engine_shell }
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(createElement(CreateTerminalButton))
+      })
+      const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Create terminal"]')!
+      await act(async () => {
+        trigger.click()
+      })
+      const oldPeerBtn = document.querySelector<HTMLButtonElement>('[data-terminal-node="peer-old"]')!
+      await act(async () => {
+        oldPeerBtn.click()
+      })
+      // Inline error alert shown, and pending cleared so local button is enabled again.
+      const alert = document.querySelector('[role="alert"]')
+      expect(alert?.textContent).toContain('old-box is running an older version of Theuth without terminal support')
+      const localBtn = document.querySelector<HTMLButtonElement>('[data-terminal-node="self-1"]')!
+      expect(localBtn.disabled).toBe(false)
+
+      // Subsequent click on local node succeeds.
+      await act(async () => {
+        localBtn.click()
+      })
+      expect(engine_shell).toHaveBeenCalledTimes(2)
+      expect(useUserTerminals.getState().terminals).toHaveLength(1)
+      expect(useUserTerminals.getState().terminals[0]?.engine).toBe('self-1')
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
+  test('dragging CreateTerminalButton does not call engine_shell on start/cancel; calls engine_shell on valid drop and places at dropped (target, edge)', async () => {
+    const ws = tiling(['a'])
+    meshRef.data = { self_id: 'self-1', self_name: 'mac-studio', peers: [] }
+    const engine_shell = vi.fn(async (engine?: string | null, shell?: string | null) => ({
+      engine: engine ?? 'self-1',
+      shell: shell ?? 'term-drop',
+    }))
+    apiRef.current = { engine_shell }
+
+    const paneEl = document.createElement('div')
+    paneEl.dataset.pane = 'a'
+    paneEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 400, right: 400, bottom: 400, x: 0, y: 0, toJSON() {} })
+    document.body.appendChild(paneEl)
+    const prevFromPoint = document.elementFromPoint
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const ptr = (type: string, x: number, y: number) =>
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })
+
+    try {
+      await act(async () => {
+        root.render(createElement(CreateTerminalButton))
+      })
+      const btn = host.querySelector<HTMLButtonElement>('button[aria-label="Create terminal"]')!
+      btn.setPointerCapture = vi.fn()
+      btn.hasPointerCapture = vi.fn(() => false)
+      btn.releasePointerCapture = vi.fn()
+
+      // 1) Start drag and cancel -> engine_shell must NOT be called.
+      document.elementFromPoint = () => paneEl
+      await act(async () => {
+        const down = ptr('pointerdown', 10, 10)
+        Object.defineProperty(down, 'pointerType', { value: 'mouse' })
+        Object.defineProperty(down, 'pointerId', { value: 1 })
+        btn.dispatchEvent(down)
+
+        const move = ptr('pointermove', 30, 10)
+        Object.defineProperty(move, 'pointerType', { value: 'mouse' })
+        Object.defineProperty(move, 'pointerId', { value: 1 })
+        btn.dispatchEvent(move)
+      })
+      expect(usePanes.getState().drag?.title).toBe('New terminal')
+      expect(engine_shell).not.toHaveBeenCalled()
+
+      await act(async () => {
+        const cancel = ptr('pointercancel', 30, 10)
+        Object.defineProperty(cancel, 'pointerType', { value: 'mouse' })
+        Object.defineProperty(cancel, 'pointerId', { value: 1 })
+        btn.dispatchEvent(cancel)
+      })
+      expect(usePanes.getState().drag).toBeNull()
+      expect(engine_shell).not.toHaveBeenCalled()
+
+      // 2) Drag onto left edge of pane 'a' (x=20 -> fx=0.05 -> 'left') and drop -> calls engine_shell & places left of 'a'.
+      await act(async () => {
+        const down = ptr('pointerdown', 10, 10)
+        Object.defineProperty(down, 'pointerType', { value: 'mouse' })
+        Object.defineProperty(down, 'pointerId', { value: 2 })
+        btn.dispatchEvent(down)
+
+        const startMove = ptr('pointermove', 20, 200)
+        Object.defineProperty(startMove, 'pointerType', { value: 'mouse' })
+        Object.defineProperty(startMove, 'pointerId', { value: 2 })
+        btn.dispatchEvent(startMove)
+
+        const targetMove = ptr('pointermove', 20, 200)
+        Object.defineProperty(targetMove, 'pointerType', { value: 'mouse' })
+        Object.defineProperty(targetMove, 'pointerId', { value: 2 })
+        btn.dispatchEvent(targetMove)
+      })
+      expect(usePanes.getState().drag?.target).toMatchObject({ session: 'a', edge: 'left' })
+      expect(engine_shell).not.toHaveBeenCalled()
+
+      await act(async () => {
+        const up = ptr('pointerup', 20, 200)
+        Object.defineProperty(up, 'pointerType', { value: 'mouse' })
+        Object.defineProperty(up, 'pointerId', { value: 2 })
+        btn.dispatchEvent(up)
+      })
+
+      expect(engine_shell).toHaveBeenCalledTimes(1)
+      const created = useUserTerminals.getState().terminals[0]!
+      const termLeaf = tileLeaf(tileId('view', '', terminalPath(created)))
+      // Placed on the LEFT of 'a', so layout order is [termLeaf, 'a'].
+      expect(usePanes.getState().leaves).toEqual([termLeaf, 'a'])
+      expect(ws.view(termLeaf)!.panelId).not.toBe(ws.view('a')!.panelId)
+      expect(usePanes.getState().selected).toBe(termLeaf)
+    } finally {
+      document.elementFromPoint = prevFromPoint
+      paneEl.remove()
+      await act(async () => root.unmount())
+      host.remove()
+    }
   })
 })

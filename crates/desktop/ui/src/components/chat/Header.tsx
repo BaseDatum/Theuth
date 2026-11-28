@@ -8,14 +8,13 @@ import { searchRequirements } from '@/components/sidebar/requirements'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { AppWindow, Contact, CornerLeftUp, Eye, MessageSquare, Network, Search, X } from 'lucide-react'
+import { AppWindow, Contact, Eye, MessageSquare, Network, Search, X } from 'lucide-react'
 import { Fragment, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { SearchTrigger } from '@/components/sidebar/SearchTrigger'
 import { EngineChip } from '@/components/sidebar/SessionItem'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useSidebar } from '@/components/ui/sidebar'
 import { cornerPad, headerToggle } from '@/lib/sidebar-corner'
 import { SidebarToggle } from './SidebarToggle'
@@ -59,66 +58,47 @@ const HEADER_REQUIREMENTS: Partial<Record<HeaderId, Requirements>> = {
   pending: approvalsRequirements, menu: sessionMenuRequirements,
 }
 
-/** A subagent's way to its parent: an up-arrow icon button ("Open parent: <title>"), so the subagent's own title keeps
- * the room (a phone squeezed it to "Fea…" beside `↳ <parent title>`); `row`: the compact menu's "Parent" line. A
- * watch-only child (141 §9.2d) shows the `Watching` chip and `inside <parent> · <source>` instead. */
+/** A watch-only child's (141 §9.2d) header crumb: the `Watching` chip and `inside <parent> · <source>` (or the compact
+ * menu's `Watching inside` row). Normal subagent parent navigation lives in `BackgroundArea` above the composer. */
 export function Parent({ id, mode, observed }: { id: string; mode: Mode; observed?: ObservedMeta | null }) {
   const canQuery1 = useQuerySupport(["list_sessions"])
   const row = mode === 'row'
   const api = useApi()
   const navigate = useNavigate()
-  const { data: sessions } = useQuery({ enabled: canQuery1,
+  const { data: sessions } = useQuery({ enabled: canQuery1 && !!observed,
     queryKey: queryKeys.sessions,
     queryFn: () => api.list_sessions(),
   })
+  if (!observed) return null
   const r = sessions?.find((s) => s.id === id)
   const name = r ? (r.name ?? chatName(r)) : 'Untitled chat'
   if (row) {
     return (
       <MenuRow
-        icon={observed ? Eye : CornerLeftUp}
-        label={observed ? 'Watching inside' : 'Parent'}
-        detail={observed ? `${name} · ${sourceTag(observed)}` : name}
+        icon={Eye}
+        label="Watching inside"
+        detail={`${name} · ${sourceTag(observed)}`}
         onSelect={() => void navigate({ to: '/c/$session', params: { session: id } })}
       />
     )
   }
-  if (observed) {
-    return (
-      <>
-        <Badge variant="outline" className="shrink-0 gap-1 border-fg-accent/45 text-fg-accent" title={`watching · inside ${name} · ${sourceTag(observed)}`}>
-          <Eye aria-hidden /> Watching
-        </Badge>
-        {mode === 'full' && (
-          <Link to="/c/$session" params={{ session: id }} className="truncate text-xs text-fg-secondary hover:text-foreground">
-            inside {name} · {sourceTag(observed)}
-          </Link>
-        )}
-      </>
-    )
-  }
-  const label = `Open parent: ${name}`
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="shrink-0 rounded-lg text-fg-secondary"
-          aria-label={label}
-          onClick={() => void navigate({ to: '/c/$session', params: { session: id } })}
-        >
-          <CornerLeftUp className="size-5" />
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
+    <>
+      <Badge variant="outline" className="shrink-0 gap-1 border-fg-accent/45 text-fg-accent" title={`watching · inside ${name} · ${sourceTag(observed)}`}>
+        <Eye aria-hidden /> Watching
+      </Badge>
+      {mode === 'full' && (
+        <Link to="/c/$session" params={{ session: id }} className="truncate text-xs text-fg-secondary hover:text-foreground">
+          inside {name} · {sourceTag(observed)}
+        </Link>
+      )}
+    </>
   )
 }
 
-/** The header's `parent` item: a subagent's way up (`Parent`); nothing for a top-level chat. */
+/** The header's `parent` item: only a watch-only child's `Watching` chip/crumb; nothing for normal subagents or top-level chats. */
 export function ParentItem({ parent, mode, observed }: { parent: string | null | undefined; mode: Mode; observed?: ObservedMeta | null }) {
-  return parent ? <Parent id={parent} mode={mode} observed={observed} /> : null
+  return parent && observed ? <Parent id={parent} mode={mode} observed={observed} /> : null
 }
 
 /** `name · epoch N` for the compact menu's Owner line; 183 §12.1 (the phone): `name · live · epoch N`. */

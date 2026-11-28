@@ -98,7 +98,7 @@ test('the talk view keeps Back to chat inline top-left at every tier; the chat v
   expect(ids(headerOrder(true))).not.toContain('chat')
 })
 
-test('141 R3 T11: a watch-only child keeps its Watching chip (the parent item) inline at every tier, ahead of shed items', () => {
+test('141 R3 T11: a watch-only child keeps its Watching chip (the parent item) inline at every tier; normal subagents exclude parent from the header', () => {
   const order = headerOrder(true, false, true)
   for (let t = 0; t < TIERS; t++) {
     const bar = ids(layout(order, t).bar)
@@ -107,8 +107,13 @@ test('141 R3 T11: a watch-only child keeps its Watching chip (the parent item) i
   }
   // Tier 2 still lists it in the menu as the "Watching inside" row too.
   expect(ids(layout(order, 2).menu)).toContain('parent')
-  // A native child's parent crumb stays behind the chevron as before.
-  expect(ids(layout(headerOrder(true), 1).bar)).not.toContain('parent')
+  // Non-watching chats exclude 'parent' at every tier (normal subagent parent navigation moved to BackgroundArea).
+  const normal = headerOrder(true)
+  for (let t = 0; t < TIERS; t++) {
+    const l = layout(normal, t)
+    expect(ids(l.bar)).not.toContain('parent')
+    expect(ids(l.menu)).not.toContain('parent')
+  }
 })
 
 test('the panel is centred on a wide pane and never wider than PANEL_MAX', () => {
@@ -144,8 +149,8 @@ test('183 §4.5: the approvals pill follows the session\'s effective value on it
   expect(approvalsOff(undefined, null)).toBe(false)
 })
 
-test('the context, cost and approvals-off chips and the panel buttons are gone from the header at every tier (composer bar and the bar above it); the rest stays', () => {
+test('the context, cost and approvals-off chips, the panel buttons, and non-watching parent are gone from the header at every tier (composer bar and the bar above it); the rest stays', () => {
   const order = ids(headerOrder(true))
-  for (const gone of ['context', 'cost', 'approvalsOff', 'terminals', 'browser', 'artifacts', 'codemap', 'desktop']) expect(order).not.toContain(gone)
-  for (const kept of ['title', 'memory', 'parent', 'owner', 'shared', 'pending', 'popout', 'more', 'menu', 'close']) expect(order).toContain(kept)
+  for (const gone of ['context', 'cost', 'approvalsOff', 'terminals', 'browser', 'artifacts', 'codemap', 'desktop', 'parent']) expect(order).not.toContain(gone)
+  for (const kept of ['title', 'memory', 'owner', 'shared', 'pending', 'popout', 'more', 'menu', 'close']) expect(order).toContain(kept)
 })

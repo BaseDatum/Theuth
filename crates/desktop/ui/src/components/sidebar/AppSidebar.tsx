@@ -33,7 +33,7 @@ import { NewChatOnMenu, machineRows, openNewChat } from '@/components/chat/NewCh
 import { useMesh } from '@/components/tasks/queries'
 import { openNewTaskModal } from '@/components/tasks/TaskModal'
 import { createNote } from '@/components/notes/create'
-import { useSessionDrag, useViewDrag } from '@/components/chat/Panes'
+import { openCreatedInPane, useCreateDrag, useSessionDrag, useViewDrag } from '@/components/chat/Panes'
 import { AttentionBadge } from '@/components/hud/AttentionBadge'
 import { useCanRecord } from '@/components/meeting/MeetingList'
 import { settings } from '@/components/chat/slash'
@@ -43,7 +43,8 @@ import { SidebarSlot } from '@/components/plugins/SidebarSlot'
 import { StatusStrip } from '@/components/plugins/StatusStrip'
 import { isMacDesktop } from '@/lib/hotkeys'
 import { sectionOf } from '@/lib/nav'
-import { canPopout, noteOpenMode, openPopout } from '@/lib/popout'
+import { type DropPlacement, safeRandomId } from '@/lib/panes'
+import { canPopout, openPopout } from '@/lib/popout'
 import { label } from '@/lib/chord'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useShortcuts } from '@/lib/shortcuts'
@@ -68,6 +69,25 @@ declare const __APP_VERSION__: string
 export const NOTE_PLUS = 'text-success'
 /** The plus on the Task row — lapis (`--primary`), paired with `NOTE_PLUS`. */
 export const TASK_PLUS = 'text-primary'
+
+/** Infer active project from `/projects/$name` or `/tasks` / `/tasks/graph` `?project=…` (matches `TaskModal`). */
+function inferProjectFromLocation(pathname: string, search?: Record<string, unknown>): string | null {
+  const projMatch = /^\/projects\/([^/?#]+)/.exec(pathname)
+  if (projMatch?.[1]) {
+    try {
+      const decoded = decodeURIComponent(projMatch[1]).trim()
+      return decoded || null
+    } catch {
+      return projMatch[1].trim() || null
+    }
+  }
+  if (pathname === '/tasks' || pathname === '/tasks/' || pathname === '/tasks/graph' || pathname === '/tasks/graph/') {
+    const raw = search?.project
+    if (typeof raw === 'string') return raw.trim() || null
+    if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw)
+  }
+  return null
+}
 
 /** A rail icon's name, to its right on hover (the rail shows no labels). */
 function RailTip({ label, children }: { label: string; children: ReactNode }) {
@@ -102,7 +122,9 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   // Phones: the sidebar is a sheet over the chat, so every tap that navigates (a chat, New chat,
   // Knowledge, Settings) also dismisses it. Selecting rows for deletion does not navigate.
   const href = useRouterState({ select: (s) => s.location.href })
-  const section = sectionOf(useRouterState({ select: (s) => s.location.pathname }))
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const search = useRouterState({ select: (s) => (s.location as { search?: Record<string, unknown> }).search })
+  const section = sectionOf(pathname)
   // 97: the Meeting row starts a recording, which only this Mac's own daemon can do; elsewhere the row is noise.
   const canRecord = useCanRecord()
   useEffect(() => {
@@ -148,16 +170,62 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   // Every destination row's "Open in new window" (`SidebarPopoutButton`): the row's own click, in its own window. The
   // padding is reserved whenever the button can exist, so hovering never shifts the row.
   const pad = canPopout() && 'pointer-fine:pr-8'
-  // 143 D3: Note creates then opens — its own window on a desktop (the shell stays put), the note page on a phone/iOS
-  // (the sheet closes on the href change above). Reads the notes cache rather than `useNotes()`: no permanent subscription.
-  // `popout` (the row's popout button): the same create, then always its own window.
+  // Note creates then opens in a workspace pane (tabbing with existing notes, or at a dropped edge); on mobile or
+  // without any workspace chat it navigates to `/notes/$id`. `popout` (the row's popout button) still pops its own window.
   const createNoteAndOpen = useMutation({
-    mutationFn: (_popout: boolean) => createNote(api, queryClient, queryClient.getQueryData<DocSummary[]>(queryKeys.notes) ?? []),
-    onSuccess: (n, popout) => {
-      if (popout || noteOpenMode(isMobile, canPopout()) === 'popout') void openPopout({ kind: 'note', doc: n.id, fresh: true })
-      else void navigate({ to: '/notes/$id', params: { id: n.id }, search: { new: true } })
+    mutationFn: (_opts: { popout?: boolean; placement?: DropPlacement }) =>
+      createNote(api, queryClient, queryClient.getQueryData<DocSummary[]>(queryKeys.notes) ?? []),
+    onSuccess: (n, opts) => {
+      if (opts.popout) {
+        void openPopout({ kind: 'note', doc: n.id, fresh: true })
+        return
+      }
+      openCreatedInPane(
+        {
+          kind: 'tile',
+          tileKind: 'note',
+          key: n.id,
+          props: { doc: n.id, title: n.title, isNew: true },
+          title: n.title || 'Untitled',
+        },
+        navigate,
+        {
+          placement: opts.placement,
+          isMobile,
+          fallback: () => {
+            if (isMobile) setOpenMobile(false)
+            void navigate({ to: '/notes/$id', params: { id: n.id }, search: { new: true } })
+          },
+        },
+      )
     },
     onError: (e) => toast.error(errorText(e)),
+  })
+  const openNewTaskInPane = (placement?: DropPlacement) => {
+    const project = inferProjectFromLocation(pathname, search)
+    const key = safeRandomId().slice(0, 8)
+    openCreatedInPane(
+      { kind: 'tile', tileKind: 'new-task', key, props: { project }, title: 'New task' },
+      navigate,
+      {
+        placement,
+        isMobile,
+        fallback: () => {
+          if (isMobile) setOpenMobile(false)
+          openNewTaskModal({ project })
+        },
+      },
+    )
+  }
+  const dragNewNote = useCreateDrag(
+    'New note',
+    (placement) => {
+      createNoteAndOpen.mutate({ placement })
+    },
+    { disabled: createNoteAndOpen.isPending },
+  )
+  const dragNewTask = useCreateDrag('New task', (placement) => {
+    openNewTaskInPane(placement)
   })
   // The Talk row's click (and its popout button while idle): talk where the row says, then `show` the talk's session.
   const openTalk = (show: (session: string) => unknown) =>
@@ -239,7 +307,17 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </Capability>
             <Capability required={noteRequirements} hide>
               <RailTip label="New note">
-                <button type="button" aria-label="New note" className={RAIL_ITEM} disabled={createNoteAndOpen.isPending} onClick={() => createNoteAndOpen.mutate(false)}>
+                <button
+                  type="button"
+                  aria-label="New note"
+                  className={RAIL_ITEM}
+                  disabled={createNoteAndOpen.isPending}
+                  {...dragNewNote}
+                  onClick={() => {
+                    if (isMobile) setOpenMobile(false)
+                    createNoteAndOpen.mutate({})
+                  }}
+                >
                   <span className="relative inline-flex">
                     <StickyNote className="size-[18px]" />
                     <Plus className={cn(ICON_PLUS, NOTE_PLUS)} strokeWidth={3.5} aria-hidden />
@@ -249,7 +327,13 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </Capability>
             <Capability required={{ methods: ['task_create'] }} hide>
               <RailTip label="New task">
-                <button type="button" aria-label="New task" className={RAIL_ITEM} onClick={() => openNewTaskModal()}>
+                <button
+                  type="button"
+                  aria-label="New task"
+                  className={RAIL_ITEM}
+                  {...dragNewTask}
+                  onClick={() => openNewTaskInPane()}
+                >
                   <span className="relative inline-flex">
                     <ListTodo className="size-[18px]" />
                     <Plus className={cn(ICON_PLUS, TASK_PLUS)} strokeWidth={3.5} aria-hidden />
@@ -379,7 +463,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               {/* New chat creates nothing until its first send (`/new`), so its window is that page; every press a new
                * window (`key`), since the last one may already be the chat its first send made. */}
               <SidebarPopoutButton
-                target={() => void openPopout({ kind: 'page', path: '/new', key: crypto.randomUUID().slice(0, 8) })}
+                target={() => void openPopout({ kind: 'page', path: '/new', key: safeRandomId().slice(0, 8) })}
                 className={cn('top-2', peers ? 'right-8' : 'right-2')}
               />
               <NewChatOnMenu />
@@ -416,7 +500,16 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           </SidebarMenuItem></Capability>
           <Capability required={noteRequirements} hide><SidebarMenuItem className="group/popout-row">
             <SidebarMenuButton asChild className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <button type="button" aria-label="New note" disabled={createNoteAndOpen.isPending} onClick={() => createNoteAndOpen.mutate(false)}>
+              <button
+                type="button"
+                aria-label="New note"
+                disabled={createNoteAndOpen.isPending}
+                {...dragNewNote}
+                onClick={() => {
+                  if (isMobile) setOpenMobile(false)
+                  createNoteAndOpen.mutate({})
+                }}
+              >
                 {/* Label in a span (see the Meeting row); the plus sits on the icon wrapper, same corner as the Meeting dot. */}
                 <span className="relative inline-flex">
                   <StickyNote className="size-4" />
@@ -425,17 +518,15 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 <span>Note</span>
               </button>
             </SidebarMenuButton>
-            <SidebarPopoutButton target={() => { if (!createNoteAndOpen.isPending) createNoteAndOpen.mutate(true) }} className="top-2 right-2" />
+            <SidebarPopoutButton target={() => { if (!createNoteAndOpen.isPending) createNoteAndOpen.mutate({ popout: true }) }} className="top-2 right-2" />
           </SidebarMenuItem></Capability>
           <Capability required={{ methods: ['task_create'] }} hide><SidebarMenuItem>
             <SidebarMenuButton asChild className="h-9 rounded-[10px] px-2.5">
               <button
                 type="button"
                 aria-label="New task"
-                onClick={() => {
-                  if (isMobile) setOpenMobile(false)
-                  openNewTaskModal()
-                }}
+                {...dragNewTask}
+                onClick={() => openNewTaskInPane()}
               >
                 <span className="relative inline-flex">
                   <ListTodo className="size-4" />

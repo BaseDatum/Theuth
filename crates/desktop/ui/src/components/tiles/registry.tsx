@@ -5,6 +5,7 @@ import {
   FileText,
   Image,
   ListChecks,
+  ListTodo,
   Logs,
   type LucideIcon,
   Map as MapIcon,
@@ -35,6 +36,7 @@ import { fileTile } from './kinds/file'
 import { jobLogTile, jobsTile } from './kinds/jobs'
 import { mediaTile } from './kinds/media'
 import { memoryTile } from './kinds/memory'
+import { newTaskTile } from './kinds/newTask'
 import { noteTile } from './kinds/note'
 import { pluginTile } from './kinds/plugin'
 import { promptTile } from './kinds/prompt'
@@ -58,6 +60,7 @@ export const TILE_KINDS: Record<string, TileKind> = {
   'job-terminal': jobTerminalTile,
   media: mediaTile,
   memory: memoryTile,
+  'new-task': newTaskTile,
   note: noteTile,
   plugin: pluginTile,
   prompt: promptTile,
@@ -82,6 +85,7 @@ export const TILE_ICONS: Record<string, LucideIcon> = {
   'job-terminal': Terminal,
   media: Image,
   memory: Brain,
+  'new-task': ListTodo,
   note: NotebookText,
   plugin: Puzzle,
   prompt: ScrollText,

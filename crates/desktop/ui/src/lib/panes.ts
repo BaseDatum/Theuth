@@ -25,17 +25,28 @@ export type DragPayload =
   | { kind: 'view'; path: string; title: string }
   /** `session`: the chat the tile belongs to (an artifact, a terminal, …: `openTile`'s owner); none for a sidebar tile. */
   | { kind: 'tile'; tileKind: string; props: unknown; key?: string; title: string; session?: string }
+/** A pane drop target and edge returned by a deferred-creation drag (`startDeferredDrag`/`endDeferredDrag`). */
+export type DropPlacement = { target: string; edge: Edge }
 /** The pane under the pointer and which of its edges (or its panel's tabs) the drop snaps to. */
 export type Target = { session: string; edge: Edge; rect: DOMRect }
 /** A sidebar row (a session, a draft for New chat, an app view or a tile) dragged onto the panes. */
 export type Drag = { session: string; payload?: DragPayload; title: string; x: number; y: number; target: Target | null }
+
+let randomIdSeq = 0
+/** UUID/random-id generator that works over plain LAN HTTP (e.g. iPad) where `crypto.randomUUID` may be absent. */
+export function safeRandomId(): string {
+  if (typeof globalThis !== 'undefined' && typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+  return `${Date.now().toString(36)}-${(++randomIdSeq).toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
 
 const DRAFT = 'draft:'
 /** A pane id for a not-yet-created chat; `leaves` lists it beside real sessions, so check before an RPC. */
 export const isDraft = (id: string | null | undefined): id is string => id?.startsWith(DRAFT) ?? false
 /** A fresh draft id; `project` (the project header's "New chat in <project>") rides along for `draftProject`. */
 export const newDraft = (project?: string | null): string =>
-  `${DRAFT}${crypto.randomUUID()}${project ? `?project=${encodeURIComponent(project)}` : ''}`
+  `${DRAFT}${safeRandomId()}${project ? `?project=${encodeURIComponent(project)}` : ''}`
 /** The picker preset a draft id carries, if any. */
 export function draftProject(id: string): string | undefined {
   const q = id.indexOf('?')
@@ -128,9 +139,12 @@ type PanesStore = {
   close(session: string): string | null
   startDrag(session: string, title: string, x: number, y: number): void
   startPayloadDrag(payload: DragPayload, title: string, x: number, y: number): void
+  startDeferredDrag(title: string, x: number, y: number): void
   moveDrag(x: number, y: number): void
   /** Drop (or cancel with `drop = false`); returns the dropped leaf id when a pane (or pending inset drop) took it. */
   endDrag(drop: boolean): string | null
+  /** End a deferred-creation drag; returns the drop placement when dropped over a pane or inset, else `null`. */
+  endDeferredDrag(drop: boolean): DropPlacement | null
 }
 
 /** Nested calls into the workspace made by this facade: Trellis's own focus events are not user picks then. */
@@ -149,8 +163,11 @@ let wanted: string | null = null
 /** Moves the URL to a chat the user picked or closed into (`Panes` wires the router). */
 let go: ((session: string) => void) | null = null
 /** A drag dropped onto the main inset while `ws === null`: flushed as soon as `attachWorkspace` mounts. */
-let pendingDrop: { payload: DragPayload; edge: Edge } | null = null
+let pendingDrop: { payload: DragPayload; edge: Edge; select?: boolean } | null = null
 export const hasPendingDrop = (): boolean => pendingDrop !== null
+export function clearPendingDrop(): void {
+  pendingDrop = null
+}
 
 /** Resolve a `DragPayload` into its Trellis leaf id and `ViewSpec`. */
 export function payloadLeafAndSpec(payload: DragPayload): { leaf: string; spec: ViewSpec } {
@@ -178,6 +195,45 @@ export function placePayload(target: string, payload: DragPayload, edge: Edge): 
     ws.setParams(leaf, { props: spec.params.props })
   }
   return placeView(target, leaf, edge, spec)
+}
+
+/** Place `payload` at `placement` immediately when a workspace is mounted on a concrete target, or queue `pendingDrop`
+ * for the next `attachWorkspace` when `ws === null` or `placement.target === INSET_TARGET`. */
+export function placeOrQueuePayload(
+  payload: DragPayload,
+  placement: DropPlacement,
+  opts?: { select?: boolean },
+): { placed: boolean; leaf: string } {
+  const { leaf } = payloadLeafAndSpec(payload)
+  const { ws } = usePanes.getState()
+  if (!ws || placement.target === INSET_TARGET) {
+    pendingDrop = { payload, edge: placement.edge, select: opts?.select }
+    return { placed: false, leaf }
+  }
+  const placed = placePayload(placement.target, payload, placement.edge)
+  if (placed && opts?.select) usePanes.getState().select(leaf)
+  return { placed, leaf }
+}
+
+/** Open a standalone payload (view or tile) in the mounted workspace: reveal if already open, else group as a sibling
+ * tab with an existing panel of the same type (`groupView`), else tab onto the selected frame, else split right of
+ * the focused/first pane. Selects the leaf unless `opts?.select === false`. Returns `null` when `ws === null`. */
+export function openStandalonePayload(payload: DragPayload, opts?: { select?: boolean }): string | null {
+  const { ws, leaves, focused, selected } = usePanes.getState()
+  if (!ws) return null
+  const { leaf, spec } = payloadLeafAndSpec(payload)
+  if (leaves.includes(leaf)) {
+    if (isTile(leaf)) ws.setParams(leaf, { props: spec.params.props })
+    revealView(leaf)
+  } else if (!groupView(leaf, spec)) {
+    if (selected && isFrame(selected) && leaves.includes(selected)) {
+      placeView(selected, leaf, 'tab', spec)
+    } else {
+      placeView(focused ?? leaves[0] ?? '', leaf, 'right', spec)
+    }
+  }
+  if (opts?.select !== false) usePanes.getState().select(leaf)
+  return leaf
 }
 
 function panelOf(root: LayoutNode | null | undefined, leaf: string): PanelNode | null {
@@ -468,6 +524,10 @@ export const usePanes = create<PanesStore>()((set, get) => ({
     const { leaf } = payloadLeafAndSpec(payload)
     set({ drag: { session: leaf, payload, title, x, y, target: null } })
   },
+  startDeferredDrag(title, x, y) {
+    document.body.classList.add('select-none')
+    set({ drag: { session: '', title, x, y, target: null } })
+  },
   moveDrag(x, y) {
     const { drag } = get()
     if (drag) set({ drag: { ...drag, x, y, target: targetAt(x, y) } })
@@ -484,6 +544,13 @@ export const usePanes = create<PanesStore>()((set, get) => ({
     }
     placePayload(drag.target.session, payload, drag.target.edge)
     return drag.session
+  },
+  endDeferredDrag(drop) {
+    document.body.classList.remove('select-none')
+    const { drag } = get()
+    set({ drag: null })
+    if (!drop || !drag?.target) return null
+    return { target: drag.target.session, edge: drag.target.edge }
   },
 }))
 
@@ -715,11 +782,14 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
   sync()
   if (wanted) usePanes.getState().show(wanted)
   if (pendingDrop) {
-    const { payload, edge } = pendingDrop
+    const { payload, edge, select } = pendingDrop
     pendingDrop = null
     const { focused, leaves } = usePanes.getState()
     const anchor = focused ?? leaves[0] ?? ''
-    placePayload(anchor, payload, edge)
+    if (placePayload(anchor, payload, edge) && select) {
+      const { leaf } = payloadLeafAndSpec(payload)
+      usePanes.getState().select(leaf)
+    }
   }
   return () => {
     for (const off of offs) off()

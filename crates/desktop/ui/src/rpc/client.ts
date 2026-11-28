@@ -444,7 +444,7 @@ export class RpcClient {
     if (f.error !== undefined && Object.hasOwn(f, 'result')) { p.reject(new Error('Ambiguous JSON-RPC result/error')); return }
     if (f.error !== undefined) {
       if (!object(f.error) || !Number.isInteger(f.error.code) || typeof f.error.code !== 'number' || typeof f.error.message !== 'string') { p.reject(new Error('Malformed JSON-RPC error')); return }
-      if (f.error.code === -32601 && this.#discovery.phase === 'ready') this.#setDiscovery({ ...this.#discovery, unavailable: new Set([...this.#discovery.unavailable, p.method]) })
+      if (f.error.code === -32601 && this.#discovery.phase === 'ready' && !this.#discovery.document?.methods.some(m => m.name === p.method)) this.#setDiscovery({ ...this.#discovery, unavailable: new Set([...this.#discovery.unavailable, p.method]) })
       p.reject(new RpcError(f.error.code, f.error.message, f.error.data))
     } else if (!Object.hasOwn(f, 'result')) p.reject(new Error('Missing JSON-RPC result'))
     else if (p.raw) {

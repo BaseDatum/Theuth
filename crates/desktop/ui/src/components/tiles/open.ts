@@ -5,7 +5,7 @@ import type { Item } from '@/components/chat/Attachments'
 import { isMobileLayout } from '@/hooks/use-mobile'
 import { notify } from '@/lib/notify'
 import { isPopout, openPopout, routeWindow } from '@/lib/popout'
-import { applyLayoutOp, type Edge, isFrame, type PanePlacement, placeView, revealView, tileLeaf, tileSpec, usePanes } from '@/lib/panes'
+import { applyLayoutOp, type Edge, groupView, isFrame, type PanePlacement, placeView, revealView, tileLeaf, tileSpec, usePanes } from '@/lib/panes'
 import { openTile, setTileProps, type Tile, tileable, tileId } from '@/lib/tiles'
 import { validateViewPath } from '@/lib/view-catalog'
 import { normalizeViewPath } from '@/lib/view-title'
@@ -101,9 +101,12 @@ export const openJobLogTile = (host: string, job: JobRef, label: string): string
 
 /** A `note` tile (211 §3): document `doc` (a note, board, knowledge page or meeting note) live in its editor; `block`
  * is scrolled into view, `title` (the `show_note` title) names the tile where its body is not drawn. */
-export type NoteProps = { doc: string; block?: string; title?: string }
+export type NoteProps = { doc: string; block?: string; title?: string; isNew?: boolean }
 /** Document `doc` beside the chat in leaf `host`; one tile per document, so the same one again retargets it. */
 export const openNoteTile = (host: string, note: NoteProps): string | null => openTile({ kind: 'note', host, key: note.doc, props: note })
+
+/** A standalone `new-task` tile: inline task creation form inside a pane. */
+export type NewTaskProps = { project?: string | null }
 
 /** A `whiteboard` tile (218 §8.8): document `doc` live on its canvas, bound to the tile's session; `title` names the tile. */
 export type WhiteboardProps = { doc: string; title?: string }
@@ -160,7 +163,15 @@ export function openViewTile(
     return id
   }
   const spec = tileSpec('view', '', clean)
-  const anchor = opts?.target ?? opts?.host ?? focused ?? selected ?? leaves[0] ?? ''
+  if (!opts?.target && !opts?.edge && groupView(leaf, spec)) return id
+  const anchor =
+    opts?.target ??
+    opts?.host ??
+    (selected && isFrame(selected) && leaves.includes(selected) ? selected : null) ??
+    focused ??
+    selected ??
+    leaves[0] ??
+    ''
   const edge: Edge = opts?.edge ?? (opts?.target ? 'right' : isFrame(anchor) ? 'tab' : 'right')
   placeView(anchor, leaf, edge, spec)
   return id

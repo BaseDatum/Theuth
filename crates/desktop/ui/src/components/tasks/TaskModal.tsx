@@ -293,10 +293,20 @@ export function NewTaskHost(): JSX.Element {
 // Create mode
 // ---------------------------------------------------------------------------
 
+export interface CreateTaskFormProps {
+  variant?: 'modal' | 'pane'
+  project?: string | null
+  initialParent?: string | null
+  initialBlockedBy?: Task[]
+  initialState?: 'backlog' | 'todo'
+  onClose: () => void
+  onCreated?: (task: Task) => void
+}
+
 function CreateTaskModal({
   open,
   onOpenChange,
-  project: propProject,
+  project,
   initialParent,
   initialBlockedBy,
   initialState,
@@ -310,6 +320,38 @@ function CreateTaskModal({
   initialState?: 'backlog' | 'todo'
   onCreated?: (task: Task) => void
 }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        showCloseButton={false}
+        className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[660px]"
+      >
+        <DialogTitle className="sr-only">New task</DialogTitle>
+        <DialogDescription className="sr-only">Create a new task with optional parent, dependencies, and attachments.</DialogDescription>
+        <CreateTaskForm
+          variant="modal"
+          project={project}
+          initialParent={initialParent}
+          initialBlockedBy={initialBlockedBy}
+          initialState={initialState}
+          onClose={() => onOpenChange(false)}
+          onCreated={onCreated}
+        />
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** Shared New Task form used inside both `CreateTaskModal` (`variant="modal"`) and the `new-task` tile (`variant="pane"`). */
+export function CreateTaskForm({
+  variant = 'modal',
+  project: propProject = null,
+  initialParent = null,
+  initialBlockedBy,
+  initialState,
+  onClose,
+  onCreated,
+}: CreateTaskFormProps): JSX.Element {
   const api = useApi()
   const agents = useAgents()
   const mesh = useMesh()
@@ -339,14 +381,13 @@ function CreateTaskModal({
   const [pickingParent, setPickingParent] = useState(false)
   const [pickingChild, setPickingChild] = useState(false)
 
-  // Sync caller-provided defaults whenever the modal opens or project/parent/initial props change.
+  // Sync caller-provided defaults whenever project/parent/initial props change.
   useEffect(() => {
-    if (!open) return
     setProject(propProject)
     setParentId(initialParent)
     setBlockedBy(initialBlockedBy ?? [])
     setState(initialState ?? 'backlog')
-  }, [open, propProject, initialParent, initialBlockedBy, initialState])
+  }, [propProject, initialParent, initialBlockedBy, initialState])
 
   const effectiveReviewer = reviewer ?? ownerText(defaultReviewer(parseOwner(owner), agents.data ?? []))
   const parentTask = parentId ? (allTasks.data ?? []).find((t) => t.id === parentId) : undefined
@@ -409,7 +450,7 @@ function CreateTaskModal({
         requestAnimationFrame(() => titleRef.current?.focus())
       } else {
         resetForm(false)
-        onOpenChange(false)
+        onClose()
       }
     },
     onError: (e) => toast.error(errorText(e)),
@@ -435,54 +476,49 @@ function CreateTaskModal({
   const accentBg = accent ? accentColor(accent) : null
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        showCloseButton={false}
-        className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[660px]"
-        onKeyDown={onFormKeyDown}
-      >
-        <DialogTitle className="sr-only">New task</DialogTitle>
-        <DialogDescription className="sr-only">Create a new task with optional parent, dependencies, and attachments.</DialogDescription>
-        {accentBg && <div className="h-1 w-full shrink-0" style={{ background: accentBg }} aria-hidden />}
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" onKeyDown={onFormKeyDown}>
+      {accentBg && <div className="h-1 w-full shrink-0" style={{ background: accentBg }} aria-hidden />}
 
-        {/* Header */}
-        <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            <ProjectCombobox
-              id="tm-project"
-              value={project}
-              onChange={setProject}
-              className="h-7 w-auto max-w-[190px] min-w-[124px] px-2 text-xs"
-            />
-            {parentId && (
-              <Badge variant="secondary" className="h-7 max-w-[200px] gap-1 pr-1 text-xs font-normal">
-                <CornerLeftUp className="size-3 shrink-0 text-fg-tertiary" aria-hidden />
-                <span className="truncate">{parentTask?.title ?? `task ${shortId(parentId)}`}</span>
-                <button
-                  type="button"
-                  aria-label="Clear parent"
-                  className="rounded-full p-0.5 hover:bg-layer-2"
-                  onClick={() => setParentId(null)}
-                >
-                  <X className="size-3" />
-                </button>
-              </Badge>
-            )}
-          </div>
-          <div className="ml-auto flex items-center gap-2">
-            <AccentSwatches value={accent} onChange={setAccent} disabled={create.isPending} />
+      {/* Header */}
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          <ProjectCombobox
+            id="tm-project"
+            value={project}
+            onChange={setProject}
+            className="h-7 w-auto max-w-[190px] min-w-[124px] px-2 text-xs"
+          />
+          {parentId && (
+            <Badge variant="secondary" className="h-7 max-w-[200px] gap-1 pr-1 text-xs font-normal">
+              <CornerLeftUp className="size-3 shrink-0 text-fg-tertiary" aria-hidden />
+              <span className="truncate">{parentTask?.title ?? `task ${shortId(parentId)}`}</span>
+              <button
+                type="button"
+                aria-label="Clear parent"
+                className="rounded-full p-0.5 hover:bg-layer-2"
+                onClick={() => setParentId(null)}
+              >
+                <X className="size-3" />
+              </button>
+            </Badge>
+          )}
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          <AccentSwatches value={accent} onChange={setAccent} disabled={create.isPending} />
+          {variant !== 'pane' && (
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
               aria-label="Close"
               className="text-fg-secondary"
-              onClick={() => onOpenChange(false)}
+              onClick={onClose}
             >
               <X className="size-4" />
             </Button>
-          </div>
-        </header>
+          )}
+        </div>
+      </header>
 
         {/* Scrollable body */}
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
@@ -753,7 +789,7 @@ function CreateTaskModal({
             Create another
           </label>
           <div className="ml-auto flex flex-wrap items-center gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="ghost" size="sm" onClick={onClose}>
               Cancel
             </Button>
             <Button
@@ -777,8 +813,7 @@ function CreateTaskModal({
             </Button>
           </div>
         </footer>
-      </DialogContent>
-    </Dialog>
+      </div>
   )
 }
 

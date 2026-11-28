@@ -15,11 +15,108 @@ pub const DEFAULT_SHELL_ID: &str = "main";
 const MAX_ID_LEN: usize = 64;
 
 /// `$SHELL` when it names an existing absolute path, else `/bin/bash`, else `/bin/sh`.
+#[cfg(unix)]
 pub fn login_shell(shell: Option<PathBuf>, exists: impl Fn(&Path) -> bool) -> PathBuf {
     shell
         .filter(|s| s.is_absolute() && exists(s))
         .or_else(|| Some(PathBuf::from("/bin/bash")).filter(|b| exists(b)))
         .unwrap_or_else(|| PathBuf::from("/bin/sh"))
+}
+
+/// Preferred interactive shell on Windows: explicit existing absolute `shell`,
+/// else `pwsh.exe` / `powershell.exe` on `PATH` (or under
+/// `%SystemRoot%\System32\WindowsPowerShell\v1.0\`), else `%COMSPEC%`, else
+/// `cmd.exe`.
+#[cfg(windows)]
+pub fn login_shell(shell: Option<PathBuf>, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    login_shell_windows(
+        shell,
+        platform::shell::which,
+        std::env::var_os("COMSPEC").map(PathBuf::from),
+        std::env::var_os("SystemRoot").map(PathBuf::from),
+        exists,
+    )
+}
+
+/// Default argv for an interactive login shell spawned for `program`.
+///
+/// On Unix this passes `-l` to launch a login shell. On Windows it passes
+/// `-NoLogo` for PowerShell (`pwsh` / `powershell`) and no flags for `cmd.exe`
+/// or other executables.
+#[cfg(unix)]
+pub fn login_shell_argv(_program: impl AsRef<Path>) -> Vec<String> {
+    vec!["-l".into()]
+}
+
+/// Default argv for an interactive login shell spawned for `program`.
+///
+/// On Unix this passes `-l` to launch a login shell. On Windows it passes
+/// `-NoLogo` for PowerShell (`pwsh` / `powershell`) and no flags for `cmd.exe`
+/// or other executables.
+#[cfg(windows)]
+pub fn login_shell_argv(program: impl AsRef<Path>) -> Vec<String> {
+    login_shell_argv_windows(program.as_ref())
+}
+
+#[cfg(any(windows, all(test, not(target_os = "ios"))))]
+fn is_windows_absolute(p: &Path) -> bool {
+    if cfg!(windows) {
+        p.is_absolute()
+    } else {
+        let s = p.to_string_lossy();
+        let b = s.as_bytes();
+        (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/'))
+            || s.starts_with(r"\\")
+    }
+}
+
+#[cfg(any(windows, all(test, not(target_os = "ios"))))]
+fn login_shell_windows(
+    shell: Option<PathBuf>,
+    which: impl Fn(&str) -> Option<PathBuf>,
+    comspec: Option<PathBuf>,
+    system_root: Option<PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    if let Some(s) = shell.filter(|s| is_windows_absolute(s) && exists(s)) {
+        return s;
+    }
+    for name in ["pwsh", "powershell"] {
+        if let Some(found) = which(name).filter(|p| exists(p)) {
+            return found;
+        }
+    }
+    if let Some(root) = system_root.filter(|r| !r.as_os_str().is_empty()) {
+        let win_ps = root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if exists(&win_ps) {
+            return win_ps;
+        }
+    }
+    if let Some(cs) = comspec.filter(|c| !c.as_os_str().is_empty() && exists(c)) {
+        return cs;
+    }
+    PathBuf::from("cmd.exe")
+}
+
+#[cfg(any(windows, all(test, not(target_os = "ios"))))]
+fn login_shell_argv_windows(program: &Path) -> Vec<String> {
+    let raw = program.to_string_lossy();
+    let name = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match name.as_str() {
+        "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" => vec!["-NoLogo".into()],
+        _ => Vec::new(),
+    }
 }
 
 /// The data dir's parent (the `engine` user's home on a node), else `$HOME`.
@@ -512,6 +609,7 @@ mod tests {
     use super::*;
     use crate::pty::{Key, PtyOut};
 
+    #[cfg(unix)]
     #[test]
     fn login_shell_prefers_existing_absolute_shell() {
         let all = |_: &Path| true;
@@ -521,6 +619,131 @@ mod tests {
         assert_eq!(login_shell(Some("zsh".into()), all), PathBuf::from("/bin/bash"));
         assert_eq!(login_shell(None, all), PathBuf::from("/bin/bash"));
         assert_eq!(login_shell(zsh, none), PathBuf::from("/bin/sh"));
+        assert_eq!(login_shell_argv("/bin/zsh"), ["-l"]);
+        assert_eq!(login_shell_argv(Path::new("/bin/sh")), ["-l"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn login_shell_and_argv_on_windows() {
+        let none = |_: &Path| false;
+        let custom = PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe");
+        assert_eq!(login_shell(Some(custom.clone()), |_: &Path| true), custom);
+        assert_eq!(login_shell(None, none), PathBuf::from("cmd.exe"));
+        assert_eq!(login_shell_argv(&custom), ["-NoLogo"]);
+        assert!(login_shell_argv("cmd.exe").is_empty());
+    }
+
+    #[test]
+    fn windows_login_shell_prefers_pwsh_then_powershell_then_comspec_then_cmd() {
+        let all = |_: &Path| true;
+        let none = |_: &Path| false;
+        let no_which = |_: &str| None;
+        let pwsh = PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe");
+        let ps = PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        let comspec = PathBuf::from(r"C:\Windows\System32\cmd.exe");
+        let sysroot = PathBuf::from(r"C:\Windows");
+
+        // Explicit existing absolute shell wins; relative shell is ignored.
+        let custom = PathBuf::from(r"C:\Tools\nu.exe");
+        assert_eq!(
+            login_shell_windows(Some(custom.clone()), no_which, None, None, all),
+            custom
+        );
+        assert_eq!(
+            login_shell_windows(
+                Some(PathBuf::from("pwsh.exe")),
+                |name| (name == "pwsh").then(|| pwsh.clone()),
+                None,
+                None,
+                all,
+            ),
+            pwsh
+        );
+
+        // Prefers pwsh over powershell when both are on PATH.
+        let both_which = |name: &str| match name {
+            "pwsh" => Some(pwsh.clone()),
+            "powershell" => Some(ps.clone()),
+            _ => None,
+        };
+        assert_eq!(
+            login_shell_windows(None, both_which, Some(comspec.clone()), Some(sysroot.clone()), all),
+            pwsh
+        );
+
+        // Falls back to powershell on PATH when pwsh is absent.
+        let ps_only = |name: &str| (name == "powershell").then(|| ps.clone());
+        assert_eq!(
+            login_shell_windows(None, ps_only, Some(comspec.clone()), Some(sysroot.clone()), all),
+            ps
+        );
+
+        // Falls back to standard SystemRoot WindowsPowerShell path when not on PATH.
+        let expected_sysroot_ps = sysroot
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        assert_eq!(
+            login_shell_windows(
+                None,
+                no_which,
+                Some(comspec.clone()),
+                Some(sysroot.clone()),
+                |p| p == expected_sysroot_ps.as_path(),
+            ),
+            expected_sysroot_ps
+        );
+
+        // Falls back to COMSPEC when PowerShell is unavailable.
+        assert_eq!(
+            login_shell_windows(
+                None,
+                no_which,
+                Some(comspec.clone()),
+                Some(sysroot),
+                |p| p == comspec.as_path(),
+            ),
+            comspec
+        );
+
+        // Final fallback is cmd.exe when nothing exists.
+        assert_eq!(
+            login_shell_windows(Some(custom), both_which, Some(comspec), None, none),
+            PathBuf::from("cmd.exe")
+        );
+    }
+
+    #[test]
+    fn windows_login_shell_argv_uses_nologo_for_powershell_and_empty_otherwise() {
+        for ps in [
+            "pwsh",
+            "pwsh.exe",
+            "PWSH.EXE",
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            "powershell",
+            "powershell.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        ] {
+            assert_eq!(
+                login_shell_argv_windows(Path::new(ps)),
+                ["-NoLogo"],
+                "expected -NoLogo for {ps}"
+            );
+        }
+        for other in [
+            "cmd",
+            "cmd.exe",
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Program Files\Git\bin\bash.exe",
+            "",
+        ] {
+            assert!(
+                login_shell_argv_windows(Path::new(other)).is_empty(),
+                "expected empty argv for {other}"
+            );
+        }
     }
 
     #[test]
