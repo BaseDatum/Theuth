@@ -1,9 +1,13 @@
 // 160 §7: the costs page's small shared pieces — the card with its mono title, the segmented control, tags, swatches.
 // Theme tokens only.
 
-import { type ReactNode, startTransition, useEffect, useRef, useState } from 'react'
+import { createContext, type ReactNode, startTransition, useContext, useEffect, useRef, useState } from 'react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+
+/** Whether the costs page is currently visible on screen (`true` when mounted standalone outside `CostsResident`). */
+export const CostsVisibleCtx = createContext(true)
+export const useCostsVisible = (): boolean => useContext(CostsVisibleCtx)
 
 /** A card: 5 px square + mono uppercase title, an optional muted note and actions on the right. */
 export function Panel({ title, note, actions, className, children, id }: { title: ReactNode; note?: ReactNode; actions?: ReactNode; className?: string; children: ReactNode; id?: string }) {
@@ -114,12 +118,14 @@ const unidle = (id: number) => (typeof cancelIdleCallback === 'function' ? cance
  * mounts, or earlier when a scroll brings it within half a viewport — then its children, in a transition. The block
  * holds the section's usual height so nothing above it moves. A server render (tests) mounts at once.
  */
-export function Later({ order, height, children }: { order: number; height: number; children: ReactNode }) {
+export function Later({ order, height, visible, children }: { order: number; height: number; visible?: boolean; children: ReactNode }) {
+  const ctxVisible = useCostsVisible()
+  const isVisible = visible ?? ctxVisible
   const [on, setOn] = useState(typeof window === 'undefined')
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const el = ref.current
-    if (on || !el) return
+    if (on || !el || !isVisible) return
     let live = true
     const go = () => live && startTransition(() => setOn(true))
     // The first callback reports the starting layout; only a later one (the user scrolled) mounts early.
@@ -140,6 +146,6 @@ export function Later({ order, height, children }: { order: number; height: numb
       io.disconnect()
       unidle(id)
     }
-  }, [on, order])
+  }, [on, order, isVisible])
   return on ? children : <div ref={ref} aria-hidden style={{ height }} />
 }

@@ -25,6 +25,7 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { forgetArtifact, handledArtifacts } from "@/lib/artifact-cache";
 import { fmtBytes } from "@/lib/files";
 import { clamp, PX_STEP } from "@/lib/resize-drag";
 import { openTileOf, tileable } from "@/lib/tiles";
@@ -213,17 +214,11 @@ function SheetParts({ title, meta, controls, body }: ArtifactParts) {
   );
 }
 
-/** `turnSeq` per session of the turn whose first artifact already opened (or was dismissed): auto-open once per turn. */
-const handled = new Map<string, number | undefined>();
+export { forgetArtifact };
 
 /** The user closed `session`'s artifact (sheet or tile): no auto-open for the rest of this turn. */
 export function dismissArtifact(session: string): void {
-  handled.set(session, useSessions.getState().sessions[session]?.turnSeq);
-}
-
-/** A deleted chat's once-per-turn mark goes with it (`App`'s `SessionDeleted`). */
-export function forgetArtifact(session: string): void {
-  handled.delete(session);
+  handledArtifacts.set(session, useSessions.getState().sessions[session]?.turnSeq);
 }
 
 /** The artifact on screen for `session`: its tile's in tile mode, else the sheet's. */
@@ -246,8 +241,8 @@ export function ArtifactPanel({ session }: { session: string }) {
   useEffect(() => {
     const open = (id: string) => {
       const turn = useSessions.getState().sessions[session]?.turnSeq;
-      if (handled.get(session) === turn) return;
-      handled.set(session, turn);
+      if (handledArtifacts.get(session) === turn) return;
+      handledArtifacts.set(session, turn);
       if (document.hasFocus()) showArtifact(session, id);
     };
     const offShown = on("artifact.shown@1", "ArtifactShown", (e) => {

@@ -90,8 +90,8 @@ const patch = (scope: string, f: (s: Slice) => Partial<Slice>) =>
     return { scopes: { ...st.scopes, [scope]: { ...cur, ...f(cur) } } }
   })
 
-/** Per scope: the mounted cells, the api the last mount brought, and the read in flight. */
-const registry = new Map<string, { scope: CellScope; api: Api; cells: Map<string, Registered>; inflight: boolean; again: boolean; queued: boolean }>()
+/** Per scope: the mounted cells, kernel-only watchers, the api the last mount brought, and the read in flight. */
+const registry = new Map<string, { scope: CellScope; api: Api; cells: Map<string, Registered>; watchers: number; inflight: boolean; again: boolean; queued: boolean }>()
 const notified = new Set<string>()
 
 function announceEnd(prev: CellRun | null | undefined, next: CellRun | null, label: string) {
@@ -113,6 +113,7 @@ export async function refresh(scope: CellScope): Promise<void> {
   r.inflight = true
   try {
     const reply = await r.api.cell_state(scope, [...r.cells.values()].map((c) => c.ref))
+    if (registry.get(key) !== r) return
     const prev = cells.getState().scopes[key]?.states ?? {}
     const states: Record<string, CellState> = {}
     for (const s of reply.cells) {
@@ -123,10 +124,10 @@ export async function refresh(scope: CellScope): Promise<void> {
     patch(key, () => ({ states, kernels: reply.kernels, error: null, pass: reply.pass ?? null }))
     if (scope.type === 'doc') void readLatest(key)
   } catch (e) {
-    patch(key, () => ({ error: errorText(e) }))
+    if (registry.get(key) === r) patch(key, () => ({ error: errorText(e) }))
   } finally {
     r.inflight = false
-    if (r.again) {
+    if (r.again && registry.get(key) === r) {
       r.again = false
       void refresh(scope)
     }
@@ -138,7 +139,7 @@ async function readLatest(key: string) {
   const r = registry.get(key)
   if (r?.scope.type !== 'doc') return
   const rows = await r.api.cell_latest(r.scope.id).catch(() => null)
-  if (rows) patch(key, () => ({ rows }))
+  if (rows && registry.get(key) === r) patch(key, () => ({ rows }))
 }
 
 function schedule(scope: CellScope) {
@@ -173,18 +174,34 @@ export function register(api: Api, scope: CellScope, cell: { ref: CellRef; spec:
   listen()
   const key = scopeKey(scope)
   let r = registry.get(key)
-  if (!r) registry.set(key, (r = { scope, api, cells: new Map(), inflight: false, again: false, queued: false }))
+  if (!r) registry.set(key, (r = { scope, api, cells: new Map(), watchers: 0, inflight: false, again: false, queued: false }))
   r.api = api
   const k = cell && refKey(cell.ref)
   if (cell && k) {
     const cur = r.cells.get(k)
     r.cells.set(k, cur?.spec && !cell.spec ? { ...cur, mounts: cur.mounts + 1 } : { ...cell, mounts: (cur?.mounts ?? 0) + 1 })
+  } else {
+    r.watchers++
   }
   schedule(scope)
+  let done = false
   return () => {
-    if (!k) return
-    const cur = r.cells.get(k)
-    if (cur && --cur.mounts <= 0) r.cells.delete(k)
+    if (done) return
+    done = true
+    if (k) {
+      const cur = r.cells.get(k)
+      if (cur && --cur.mounts <= 0) r.cells.delete(k)
+    } else {
+      r.watchers = Math.max(0, r.watchers - 1)
+    }
+    if (r.cells.size === 0 && r.watchers === 0 && registry.get(key) === r) {
+      registry.delete(key)
+      cells.setState((st) => {
+        if (!(key in st.scopes)) return st
+        const { [key]: _, ...rest } = st.scopes
+        return { scopes: rest }
+      })
+    }
   }
 }
 

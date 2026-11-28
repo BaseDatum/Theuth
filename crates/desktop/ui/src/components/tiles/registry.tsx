@@ -22,54 +22,105 @@ import {
   Terminal,
   Workflow,
 } from 'lucide-react'
-import { useEffect, useMemo } from 'react'
+import { lazy, Suspense, useEffect, useMemo } from 'react'
 import { closePopout } from '@/lib/popout'
 import { closeTile, type Tile, tileId, useTile } from '@/lib/tiles'
+import { viewTitle } from '@/lib/view-title'
+import { useSessions } from '@/store/sessions'
+import type {
+  ArtifactProps,
+  DiagramProps,
+  DiffProps,
+  FileProps,
+  JobLogProps,
+  JobTerminalProps,
+  MediaProps,
+  NoteProps,
+  PluginTileProps,
+  SkillProps,
+  TasksGraphProps,
+  ViewProps,
+  VmProps,
+  WhiteboardProps,
+} from './open'
 import { TileAlone, TileFrame } from './TileFrame'
-import type { TileKind } from './types'
-import { artifactTile } from './kinds/artifact'
-import { browserTile } from './kinds/browser'
-import { codemapTile } from './kinds/codemap'
-import { diagramTile } from './kinds/diagram'
-import { diffTile } from './kinds/diff'
-import { fileTile } from './kinds/file'
-import { jobLogTile, jobsTile } from './kinds/jobs'
-import { mediaTile } from './kinds/media'
-import { memoryTile } from './kinds/memory'
-import { newTaskTile } from './kinds/newTask'
-import { noteTile } from './kinds/note'
-import { pluginTile } from './kinds/plugin'
-import { promptTile } from './kinds/prompt'
-import { skillTile } from './kinds/skill'
-import { tasksGraphTile } from './kinds/tasksGraph'
-import { jobTerminalTile, terminalsTile } from './kinds/terminals'
-import { viewTile } from './kinds/view'
-import { vmTile } from './kinds/vm'
-import { whiteboardTile } from './kinds/whiteboard'
+import type { TileKind, TileRender } from './types'
+
+function TileLoading({ title, first, onClose }: { title: string; first: boolean; onClose(): void }) {
+  return (
+    <TileFrame title={title} first={first} onClose={onClose}>
+      <div className="flex flex-1 items-center justify-center text-xs text-fg-tertiary">Loading…</div>
+    </TileFrame>
+  )
+}
+
+function lazyTile<K extends string>(
+  title: TileKind['title'],
+  load: () => Promise<Record<K, TileKind>>,
+  exportName: K,
+): TileKind {
+  const LazyBody = lazy(() =>
+    load().then((m) => ({
+      default: function TileKindBody(p: TileRender) {
+        return <>{m[exportName].render(p)}</>
+      },
+    })),
+  )
+  return {
+    title,
+    render: (p) => (
+      <Suspense fallback={<TileLoading title={title(p.tile)} first={p.first} onClose={p.close} />}>
+        <LazyBody {...p} />
+      </Suspense>
+    ),
+  }
+}
 
 /** Every generic tile kind, by the `kind` its opener passes to `openTile`. */
 export const TILE_KINDS: Record<string, TileKind> = {
-  artifact: artifactTile,
-  browser: browserTile,
-  codemap: codemapTile,
-  diagram: diagramTile,
-  diff: diffTile,
-  file: fileTile,
-  jobs: jobsTile,
-  'job-log': jobLogTile,
-  'job-terminal': jobTerminalTile,
-  media: mediaTile,
-  memory: memoryTile,
-  'new-task': newTaskTile,
-  note: noteTile,
-  plugin: pluginTile,
-  prompt: promptTile,
-  skill: skillTile,
-  'tasks-graph': tasksGraphTile,
-  terminals: terminalsTile,
-  view: viewTile,
-  vm: vmTile,
-  whiteboard: whiteboardTile,
+  artifact: lazyTile(
+    (tile) => {
+      const { callId } = tile.props as ArtifactProps
+      const s = useSessions.getState().sessions[tile.session]
+      return s?.artifacts.get(callId)?.title ?? s?.appDrafts.get(callId)?.title ?? 'Artifact'
+    },
+    () => import('./kinds/artifact'),
+    'artifactTile',
+  ),
+  browser: lazyTile(() => 'Live browser', () => import('./kinds/browser'), 'browserTile'),
+  codemap: lazyTile(() => 'CodeMap', () => import('./kinds/codemap'), 'codemapTile'),
+  diagram: lazyTile((tile) => `Diagram · ${(tile.props as DiagramProps).label}`, () => import('./kinds/diagram'), 'diagramTile'),
+  diff: lazyTile((tile) => (tile.props as DiffProps).title, () => import('./kinds/diff'), 'diffTile'),
+  file: lazyTile((tile) => (tile.props as FileProps).title, () => import('./kinds/file'), 'fileTile'),
+  jobs: lazyTile(() => 'Jobs', () => import('./kinds/jobs'), 'jobsTile'),
+  'job-log': lazyTile((tile) => `Job · ${(tile.props as JobLogProps).job}`, () => import('./kinds/jobs'), 'jobLogTile'),
+  'job-terminal': lazyTile((tile) => `Terminal · ${(tile.props as JobTerminalProps).job}`, () => import('./kinds/terminals'), 'jobTerminalTile'),
+  media: lazyTile((tile) => (tile.props as MediaProps).item.name, () => import('./kinds/media'), 'mediaTile'),
+  memory: lazyTile(() => 'Context', () => import('./kinds/memory'), 'memoryTile'),
+  'new-task': lazyTile(() => 'New task', () => import('./kinds/newTask'), 'newTaskTile'),
+  note: lazyTile((tile) => (tile.props as NoteProps).title || 'Note', () => import('./kinds/note'), 'noteTile'),
+  plugin: lazyTile(
+    (tile) => {
+      const p = tile.props as PluginTileProps
+      return `${p.placement} · plugin ${p.plugin}`
+    },
+    () => import('./kinds/plugin'),
+    'pluginTile',
+  ),
+  prompt: lazyTile(() => 'System prompt', () => import('./kinds/prompt'), 'promptTile'),
+  skill: lazyTile((tile) => (tile.props as SkillProps).name, () => import('./kinds/skill'), 'skillTile'),
+  'tasks-graph': lazyTile((tile) => `Task graph · ${(tile.props as TasksGraphProps).project ?? 'All projects'}`, () => import('./kinds/tasksGraph'), 'tasksGraphTile'),
+  terminals: lazyTile(() => 'Terminals', () => import('./kinds/terminals'), 'terminalsTile'),
+  view: lazyTile(
+    (tile) => {
+      const p = (tile.props ?? { path: '/' }) as ViewProps
+      return viewTitle(p.path || '/', p.title)
+    },
+    () => import('./kinds/view'),
+    'viewTile',
+  ),
+  vm: lazyTile((tile) => (tile.props as VmProps).name, () => import('./kinds/vm'), 'vmTile'),
+  whiteboard: lazyTile((tile) => (tile.props as WhiteboardProps).title || 'Whiteboard', () => import('./kinds/whiteboard'), 'whiteboardTile'),
 }
 
 /** Each kind's Trellis tab icon (the tab bar shows while views share a panel, e.g. tiles of one kind). */

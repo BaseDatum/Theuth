@@ -70,18 +70,41 @@ export function Island() {
   const [natural, setNatural] = useState(STRIP)
   const parts = useRef(new Set<HTMLElement>())
   const ro = useRef<ResizeObserver | null>(null)
+  const recompute = useCallback(() => {
+    let sum = 2 // the two dividers
+    for (const p of parts.current) sum += p.offsetHeight
+    setNatural(Math.max(STRIP, Math.ceil(sum)))
+  }, [])
   /** Ref callback for every block whose natural height adds up to the window's: the strip, the pane's content, the box. */
   const measure = useCallback((el: HTMLElement | null) => {
-    ro.current ??= new ResizeObserver(() => {
-      let sum = 2 // the two dividers
-      for (const p of parts.current) sum += p.offsetHeight
-      setNatural(Math.max(STRIP, Math.ceil(sum)))
-    })
-    if (el) {
-      parts.current.add(el)
-      ro.current.observe(el)
+    if (!el) {
+      for (const p of parts.current) {
+        if (!p.isConnected) {
+          parts.current.delete(p)
+          ro.current?.unobserve(p)
+        }
+      }
+      recompute()
+      return
     }
-  }, [])
+    ro.current ??= new ResizeObserver(recompute)
+    parts.current.add(el)
+    ro.current.observe(el)
+    recompute()
+    return () => {
+      parts.current.delete(el)
+      ro.current?.unobserve(el)
+      recompute()
+    }
+  }, [recompute])
+  useEffect(
+    () => () => {
+      ro.current?.disconnect()
+      ro.current = null
+      parts.current.clear()
+    },
+    [],
+  )
   const sizes = useMeetingSettings((s) => s.sizes)
   const saved = key.current ? sizes[key.current] : undefined
   const size: [number, number] = saved ?? [WIDTH, natural]

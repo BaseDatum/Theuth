@@ -1,21 +1,18 @@
-// 160 R2: the costs page is resident. It is pre-rendered at idle once the cube is held and stays mounted when you
-// leave, laid out off-screen at the real width (hidden, inert, frozen), so opening /costs only flips its visibility:
-// Recharts builds a chart over several commits, and paying that on every navigation was the ~300 ms first-paint hitch.
+// 160 R2: the costs page is resident once first visited. It mounts lazily on the first visit to `/costs` and stays
+// mounted when you leave, laid out off-screen at the real width (hidden, inert, frozen), so returning to `/costs` only
+// flips its visibility without paying Recharts mount cost again.
 // The `/costs` route renders nothing under this host; a popped-out window (no host) renders the page itself.
 
 import { useRouterState } from '@tanstack/react-router'
-import { createContext, lazy, startTransition, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useCostCube } from '@/lib/costs/queries'
+import { createContext, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type CostsSearch, validateCostsSearch } from '@/lib/costs/search'
 import { cn } from '@/lib/utils'
+import { CostsVisibleCtx } from './ui'
 
 const CostsPage = lazy(() => import('./CostsPage').then((m) => ({ default: m.CostsPage })))
 
 /** `true` under the shell's resident host: the `/costs` route component then renders nothing. */
 export const ResidentCtx = createContext(false)
-
-/** How long after the cube lands the hidden page is pre-rendered (idle permitting). */
-const PREWARM_MS = 1_500
 
 export function CostsResident() {
   const location = useRouterState({ select: (s) => s.location })
@@ -27,17 +24,14 @@ export function CostsResident() {
   useEffect(() => {
     if (key !== null && key !== last?.key) setLast({ key, search })
   }, [key, last, search])
-  const held = useCostCube().cells.hour.length > 0
-  const [warm, setWarm] = useState(false)
+  const [visited, setVisited] = useState(here)
   useEffect(() => {
-    if (warm || !held) return
-    const t = setTimeout(() => (typeof requestIdleCallback === 'function' ? requestIdleCallback(() => startTransition(() => setWarm(true)), { timeout: 3_000 }) : startTransition(() => setWarm(true))), PREWARM_MS)
-    return () => clearTimeout(t)
-  }, [warm, held])
+    if (here && !visited) setVisited(true)
+  }, [here, visited])
   // Hidden, its width is pinned to what it last was (`right: auto`), so the column resizing under it (a sidebar toggle or
   // drag, a split) never re-lays out the page or fires its charts' resize observers; on /costs it takes the column again.
   const box = useRef<HTMLDivElement>(null)
-  const mounted = warm || here
+  const mounted = visited || here
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
@@ -59,9 +53,11 @@ export function CostsResident() {
       className={cn('absolute inset-0 flex flex-col overflow-hidden [contain:strict]', !here && '-z-10 opacity-0')}
       inert={!here}
     >
-      <Suspense fallback={null}>
-        <CostsPage search={search} visible={here} />
-      </Suspense>
+      <CostsVisibleCtx value={here}>
+        <Suspense fallback={null}>
+          <CostsPage search={search} visible={here} />
+        </Suspense>
+      </CostsVisibleCtx>
     </div>
   )
 }

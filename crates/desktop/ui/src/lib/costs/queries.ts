@@ -4,8 +4,8 @@ import { useQuerySupport } from '@/rpc/capabilities'
 // the page reads it synchronously through `useCostIndex`. `?sim=costs` serves the synthetic fixture instead.
 
 import { keepPreviousData, type QueryClient, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRouter } from '@tanstack/react-router'
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
+import { useCostsVisible } from '@/components/costs/ui'
 import { costCallsFixture, costsFixture, limitsFixture } from '@/dev/costs-fixture'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { Api } from '@/rpc/bindings/client'
@@ -34,7 +34,7 @@ export function costsSim(search = typeof location === 'undefined' ? '' : locatio
 
 /** The held cube; `emptyCube()` until the snapshot or the engine answers (never a loading state). */
 export function useCostCube(): CostCube {
-  const q = useQuery({ queryKey: CUBE_KEY, queryFn: () => emptyCube(), enabled: false, staleTime: Infinity, gcTime: Infinity })
+  const q = useQuery({ queryKey: CUBE_KEY, queryFn: () => emptyCube(), enabled: false, staleTime: Infinity, gcTime: Infinity, refetchOnWindowFocus: false })
   return q.data ?? EMPTY
 }
 const EMPTY = emptyCube()
@@ -62,16 +62,18 @@ const idle = (fn: () => void): void => void (typeof requestIdleCallback === 'fun
 const engineKey = (scope: string): string => (scope === 'local' ? (import.meta.env.VITE_THEUTH_URL ?? 'local') : scope)
 
 /**
- * The shell's costs bridge (like `RoutineDraftBridge`): renders nothing. Hydrates from IndexedDB, then `cost_cube(since)`;
- * on `CostCubeChanged` one delta request at a time (a newer rev seen mid-flight fetches again once); persists 2 s after
- * the last change, at idle. Preloads `/costs` and the limits snapshot at idle after start, and (R2) indexes every cube the
- * cache takes, at idle, so no page render builds one.
+ * The costs cube bridge: renders nothing. Hydrates from IndexedDB, then `cost_cube(since)`; on `CostCubeChanged`
+ * fetches one delta at a time while visible (deferring hidden deltas until `/costs` is shown again); persists 2 s after
+ * the last change, at idle. Indexes every cube the cache takes, at idle, so no page render builds one.
  */
-export function CostsPrefetch() {
+export function CostsPrefetch({ visible = true }: { visible?: boolean } = {}) {
   const api = useApi()
   const qc = useQueryClient()
-  const router = useRouter()
   const engine = engineKey(useScope().id)
+  const visibleRef = useRef(visible)
+  visibleRef.current = visible
+  const dirtyRef = useRef(false)
+  const triggerRef = useRef<(() => Promise<void>) | null>(null)
   useEffect(
     () =>
       qc.getQueryCache().subscribe((e) => {
@@ -83,9 +85,14 @@ export function CostsPrefetch() {
     [qc],
   )
   useEffect(() => {
+    if (visible && dirtyRef.current) {
+      dirtyRef.current = false
+      void triggerRef.current?.()
+    }
+  }, [visible])
+  useEffect(() => {
     let live = true
     const sim = costsSim()
-    idle(() => void router.preloadRoute({ to: '/costs' }).catch(() => undefined))
     if (sim === 'costs') {
       const now = Date.now()
       qc.setQueryData(CUBE_KEY, costsFixture(now))
@@ -96,7 +103,7 @@ export function CostsPrefetch() {
       void fetch(import.meta.env.VITE_COSTS_FIXTURE_URL as string)
         .then((r) => r.json() as Promise<CostCube>)
         .then((c) => live && qc.setQueryData(CUBE_KEY, c))
-      idle(() => void qc.prefetchQuery({ queryKey: LIMITS_KEY, queryFn: () => api.usage_limits() }))
+      if (visibleRef.current) idle(() => void qc.prefetchQuery({ queryKey: LIMITS_KEY, queryFn: () => api.usage_limits() }))
       return () => void (live = false)
     }
     let flight: Promise<void> | null = null
@@ -132,7 +139,8 @@ export function CostsPrefetch() {
         flight = null
         if (again && live) {
           again = false
-          void fetchCube()
+          if (visibleRef.current) void fetchCube()
+          else dirtyRef.current = true
         }
       })
       return run
@@ -140,25 +148,35 @@ export function CostsPrefetch() {
     // The page's refresh button: a fetch that starts after any one in flight, so it sees everything up to the click.
     const refresh = (): Promise<void> => (flight ?? Promise.resolve()).then(fetchCube)
     cubeRefresh = refresh
+    triggerRef.current = fetchCube
     void loadCube(engine).then((disk) => {
       if (live && disk && !held()) qc.setQueryData(CUBE_KEY, disk)
-      if (live) void fetchCube()
+      if (!live) return
+      if (visibleRef.current) void fetchCube()
+      else dirtyRef.current = true
     })
-    idle(() => void qc.prefetchQuery({ queryKey: LIMITS_KEY, queryFn: () => api.usage_limits() }))
+    if (visibleRef.current) idle(() => void qc.prefetchQuery({ queryKey: LIMITS_KEY, queryFn: () => api.usage_limits() }))
     const offs = [
       on("agent.cost-cube@1", 'CostCubeChanged', (e) => {
         const h = held()
-        if (!h || h.epoch !== e.epoch || e.rev > h.rev) void fetchCube()
+        if (!h || h.epoch !== e.epoch || e.rev > h.rev) {
+          if (visibleRef.current) void fetchCube()
+          else dirtyRef.current = true
+        }
       }),
-      on("rpc.stream@1", 'Lagged', () => void fetchCube()),
+      on("rpc.stream@1", 'Lagged', () => {
+        if (visibleRef.current) void fetchCube()
+        else dirtyRef.current = true
+      }),
     ]
     return () => {
       live = false
       clearTimeout(save)
       if (cubeRefresh === refresh) cubeRefresh = null
+      if (triggerRef.current === fetchCube) triggerRef.current = null
       for (const off of offs) off()
     }
-  }, [api, qc, router, engine])
+  }, [api, qc, engine])
   return null
 }
 
@@ -202,31 +220,37 @@ export function useRefreshCosts(): () => Promise<void> {
  */
 export function useUsageLimits(onScreen = true) {
   const canQuery1 = useQuerySupport(["usage_limits"])
+  const visible = useCostsVisible()
+  const active = onScreen && visible
   const api = useApi()
   const sim = costsSim()
   useEffect(() => {
-    if (sim === 'costs' || !onScreen) return
+    if (sim === 'costs' || !active) return
     const kick = () => void (document.visibilityState === 'visible' && api.usage_limits_refresh(null).catch(() => undefined))
     kick()
     const t = setInterval(kick, 60_000)
     return () => clearInterval(t)
-  }, [api, sim, onScreen])
-  return useQuery({ enabled: canQuery1,
+  }, [api, sim, active])
+  return useQuery({
+    enabled: canQuery1 && active,
     queryKey: LIMITS_KEY,
     queryFn: () => (sim === 'costs' ? limitsFixture(Date.now()) : api.usage_limits()),
-    refetchInterval: onScreen ? 15_000 : false,
+    refetchInterval: active ? 15_000 : false,
+    refetchOnWindowFocus: false,
     staleTime: 10_000,
     retry: false,
   })
 }
 
 /** The ledger: newest-first keyset pages of `query` (its `before` is the page cursor); previous rows stay while the next arrive. */
-export function useCostCalls(query: Omit<CostCallsQuery, 'before'>) {
+export function useCostCalls(query: Omit<CostCallsQuery, 'before'>, enabled = true) {
   const canQuery2 = useQuerySupport(["cost_calls"])
+  const visible = useCostsVisible()
   const api = useApi()
   const qc = useQueryClient()
   const sim = costsSim()
-  return useInfiniteQuery({ enabled: canQuery2,
+  return useInfiniteQuery({
+    enabled: canQuery2 && enabled && visible,
     queryKey: [...CALLS_KEY, query],
     queryFn: ({ pageParam }): Promise<CostCallsPage> => {
       const q = { ...query, before: pageParam }
@@ -235,6 +259,7 @@ export function useCostCalls(query: Omit<CostCallsQuery, 'before'>) {
     initialPageParam: null as CostCallsQuery['before'],
     getNextPageParam: (p: CostCallsPage) => p.next,
     placeholderData: keepPreviousData,
+    refetchOnWindowFocus: false,
     staleTime: 15_000,
     retry: false,
   })

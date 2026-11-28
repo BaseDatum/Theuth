@@ -103,7 +103,27 @@ export default defineConfig({
   // plugin); scanning every module up front avoids the mid-session full reload.
   optimizeDeps: { entries: ['index.html', 'src/**/*.{ts,tsx}'] },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
-  build: { target: 'safari17' },
+  build: {
+    target: 'safari17',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('/@blocknote/') || id.includes('/prosemirror-') || id.includes('/@tiptap/')) return 'vendor-blocknote'
+          if (id.includes('/@codemirror/') || id.includes('/@uiw/react-codemirror') || id.includes('/@lezer/')) return 'vendor-codemirror'
+          if (id.includes('/@xterm/')) return 'vendor-xterm'
+          if (id.includes('/mermaid/') || id.includes('/elkjs/')) return 'vendor-mermaid'
+          if (id.includes('/recharts/') || id.includes('/d3-')) return 'vendor-recharts'
+          if (id.includes('/@xyflow/')) return 'vendor-xyflow'
+          if (id.includes('/pdfjs-dist/')) return 'vendor-pdf'
+          if (id.includes('/shiki/') || id.includes('/@shikijs/')) return 'vendor-shiki'
+          if (id.includes('/@openuidev/')) return 'vendor-openui'
+          if (id.includes('/@novnc/')) return 'vendor-novnc'
+          return undefined
+        },
+      },
+    },
+  },
   // The apps package's OpenUI deps go through Vite (not node's resolver) so `dedupe` gives them our React in tests too.
   test: { include: ['src/**/*.test.{ts,tsx}'], server: { deps: { inline: [/packages\/apps\/node_modules/] } } },
 })
