@@ -1,6 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { Row } from '@/components/chat/rows'
 import type { Entry } from '@/store/sessions'
+import { useToolRuns } from './tool-runs'
 import { bucket, counters, estimateRow, estimateText, heights, PERSIST_KEYS, persist, recall, remember } from './measured'
 
 const mem = new Map<string, string>()
@@ -88,11 +89,23 @@ test('persist is debounced ≥ 1 s after the last remember and swallows quota er
 
 const assistant = (text: string, open = false): Row => ({ key: 'e', entry: { id: 'e', kind: 'assistant', text, open } as Entry, prompts: null })
 
-test('estimateRow: floor 96, fixed kinds, monotonic in text length', () => {
-  expect(estimateRow({ key: 'g', gap: '1 h later' }, 736)).toBe(96)
+test('estimateRow: per-kind floors (gap 32, collapsed reasoning 32, run 64, tool 64), monotonic in text length', () => {
+  expect(estimateRow({ key: 'g', gap: '1 h later' }, 736)).toBe(32)
   expect(estimateRow(assistant('hi'), 736)).toBe(96)
-  expect(estimateRow({ key: 'r', run: [], prompts: null }, 736)).toBe(96)
+  expect(estimateRow({ key: 'r', run: [], prompts: null }, 736)).toBe(64)
+  expect(estimateRow({ key: 't', entry: { id: 't1', kind: 'tool', callId: 'c1', name: 'shell', args: {} } as Entry, prompts: null }, 736)).toBe(64)
   expect(estimateRow({ key: 'p', prompt: { id: 'p' } as never }, 736)).toBe(160)
+  // Collapsed reasoning returns 32 regardless of hidden text length; expanded reasoning estimates its text.
+  const longThought: Row = {
+    key: 'reason-1',
+    entry: { id: 'reason-1', kind: 'reasoning', text: 'deep thought '.repeat(200), done: true } as Entry,
+    prompts: null,
+  }
+  expect(estimateRow(longThought, 736)).toBe(32)
+  useToolRuns.getState().toggleThinking('reason-1', false)
+  expect(estimateRow(longThought, 736)).toBeGreaterThan(200)
+  useToolRuns.getState().toggleThinking('reason-1', false)
+  expect(estimateRow(longThought, 736)).toBe(32)
   let prev = 0
   let text = ''
   for (let i = 0; i < 40; i++) {

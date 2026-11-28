@@ -5,6 +5,7 @@
 import { createContext } from 'react'
 import type { Row } from '@/components/chat/rows'
 import { LruCache } from './diagram/elk'
+import { useToolRuns } from './tool-runs'
 
 /** Heights measured in one session at one content width: rows by entry id, surfaces by `<entry>/<hash>`. */
 export type Heights = { width: number; h: Map<string, number> }
@@ -97,6 +98,10 @@ export const MeasuredContext = createContext<{ session: string; width: number } 
 const CHAR = 7.2
 const LINE = 26
 const FLOOR = 96
+const GAP_HEIGHT = 32
+const REASONING_HEIGHT = 32
+const RUN_HEIGHT = 64
+const TOOL_HEIGHT = 64
 const FENCE: Record<string, number> = { mermaid: 320, 'json-render': 320, openui: 240 }
 
 const charsPerLine = (contentWidth: number) => Math.max(20, Math.floor(contentWidth / CHAR))
@@ -156,17 +161,18 @@ const estimated = new WeakMap<object, { width: number; px: number }>()
 
 /** Content-based height guess for a row never measured at `contentWidth`: the point is a small first-measure delta. */
 export function estimateRow(row: Row, contentWidth: number): number {
-  if ('gap' in row) return FLOOR
+  if ('gap' in row) return GAP_HEIGHT
   if ('prompt' in row) return 160
   if ('form' in row) return 360
-  if ('run' in row) return FLOOR
+  if ('run' in row) return RUN_HEIGHT
   const e = row.entry
+  if (e.kind === 'reasoning' && !useToolRuns.getState().thinking[e.id]) return REASONING_HEIGHT
+  if (e.kind === 'tool') return TOOL_HEIGHT
   const hit = estimated.get(e)
   if (hit && hit.width === contentWidth) return hit.px
   counters.estimates++
   let px = 'text' in e && typeof e.text === 'string' ? 16 + estimateText(e.text, contentWidth) : 56
   if (e.kind === 'assistant' && !e.open) px += 44 // the action bar
-  else if (e.kind === 'tool') px = 56
   px = Math.max(FLOOR, Math.round(px))
   estimated.set(e, { width: contentWidth, px })
   return px

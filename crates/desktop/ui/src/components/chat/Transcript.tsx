@@ -35,8 +35,8 @@ import { notesFor, usePendingNotes } from '@/lib/voice-pending'
 import { PendingNoteBubble } from './PendingNote'
 
 const PAGE = 60
-/** Distance from the bottom (px) within which new content keeps the view pinned. */
-const STICK = 80
+/** Distance from the bottom (px) within which a downward user scroll re-pins the view. */
+export const REPIN_GAP = 24
 /** Distance from the top (px) at which the previous page loads. */
 const TOP = 200
 /** Ms without a scroll event (and after `touchend`) before the scroller counts as at rest (135 §3.3). */
@@ -47,6 +47,40 @@ const SLACK_MAX = 40_000
 const DEFAULT_WIDTH = 736
 
 type Scroller = Virtualizer<HTMLDivElement, Element>
+
+/** Pure pin transition on a non-programmatic scroll event: upward scroll always unsticks; downward scroll re-pins only within `repinGap`; unchanged `scrollTop` (layout growth / viewport shrink) never unsticks. */
+export function nextStuckOnScroll(stuck: boolean, prevTop: number, top: number, gap: number, repinGap = REPIN_GAP): boolean {
+  if (top < prevTop) return false
+  if (top > prevTop && gap <= repinGap) return true
+  return stuck
+}
+
+/** Prepend height that could not be absorbed by existing slack. */
+export function computePrependOverflow(estimated: number, prevSlack: number): number {
+  return Math.max(0, estimated - prevSlack)
+}
+
+/** Merge urgent `[lo..hi]` items and `deferred` lookahead keys into ONE sorted keyed array so rows crossing into the viewport never unmount/remount across sibling React slots. */
+export function mergeVisibleAndDeferred(
+  items: readonly VirtualItem[],
+  lo: number,
+  hi: number,
+  deferred: readonly string[],
+  indexOf: ReadonlyMap<string, number>,
+  cache: readonly VirtualItem[],
+): VirtualItem[] {
+  const byIndex = new Map<number, VirtualItem>()
+  for (const item of items) {
+    if (item.index >= lo && item.index <= hi) byIndex.set(item.index, item)
+  }
+  for (const key of deferred) {
+    const i = indexOf.get(key)
+    if (i === undefined || byIndex.has(i)) continue
+    const item = cache[i]
+    if (item) byIndex.set(i, item)
+  }
+  return [...byIndex.values()].sort((a, b) => a.index - b.index)
+}
 
 /** What a row is anchored by across re-keying: its (first) entry id; a prompt or gap row has only its key. */
 const rowEntry = (row: Row): string => ('entry' in row ? row.entry.id : 'run' in row ? (row.run[0]?.id ?? row.key) : row.key)
@@ -195,6 +229,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
 
   // 135 §2: the content column's width bucket; heights are remembered and recalled per session at this bucket.
   const column = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   const widthRef = useRef(0)
   /** Row keys resized since the last remember pass (every size change passes through the predicate). */
@@ -209,9 +244,37 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   const restTimer = useRef(0)
   const touching = useRef(false)
   const touchEnd = useRef(0)
-  /** `scrollTop` delta owed to the next commit: the compensated half of a rest write. */
-  const pendingWrite = useRef(0)
+  const touchY = useRef<number | null>(null)
+  /** Absolute `scrollTop` owed to the next commit (positive rest write or prepend overflow). */
+  const pendingTop = useRef<number | null>(null)
+  /** Coalesces multiple ResizeObserver microtask `flushSync(bump)` calls in one turn. */
+  const flushScheduled = useRef(false)
+  /** Guards `onScroll` against programmatic `scrollTop` writes so they never flip `stuck` or re-arm `rest`. */
+  const programmatic = useRef<{ target: number; seq: number } | null>(null)
+  const progSeq = useRef(0)
+  const lastScrollTop = useRef(0)
   const stats = useRef({ absorbed: 0, wrote: 0, renders: 0 })
+
+  const setPinned = useCallback((next: boolean) => {
+    stuck.current = next
+    setUnstuck(!next)
+  }, [])
+
+  const writeScrollTop = useCallback((el: HTMLDivElement, top: number) => {
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+    const clamped = Math.max(0, Math.min(top, maxTop))
+    if (Math.abs(el.scrollTop - clamped) < 0.5) {
+      lastScrollTop.current = el.scrollTop
+      return
+    }
+    const seq = ++progSeq.current
+    programmatic.current = { target: clamped, seq }
+    el.scrollTop = clamped
+    lastScrollTop.current = el.scrollTop
+    requestAnimationFrame(() => {
+      if (programmatic.current?.seq === seq) programmatic.current = null
+    })
+  }, [])
 
   const collapse = useToolRuns((s) => s.collapse)
   const pinnedThinking = useToolRuns((s) => s.pinned)
@@ -235,9 +298,11 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     (i: number): number => {
       const row = rowsRef.current[i]
       if (!row) return 96
-      return known?.get(row.key) ?? estimateRow(row, (width || DEFAULT_WIDTH) - 32)
+      const w = widthRef.current || width
+      const h = w && w !== width ? heights(session, w).h : known
+      return h?.get(row.key) ?? estimateRow(row, (w || DEFAULT_WIDTH) - 32)
     },
-    [width, known],
+    [session, width, known],
   )
   const getScrollElement = useCallback(() => ref.current, [])
   if (import.meta.env.DEV) stats.current.renders++
@@ -263,7 +328,16 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
       let estimated = 0
       for (let i = 0; i < k; i++) estimated += estimateSize(i)
       if (rows[k]!.key !== prev.key) estimated += estimateSize(k) - (vRef.current?.itemSizeCache.get(prev.key) ?? estimateSize(k))
-      slack.current = step({ slack: slack.current, target: 0, anchor: null }, { kind: 'prepend', estimated })[0].slack
+      const prevSlack = slack.current
+      slack.current = step({ slack: prevSlack, target: 0, anchor: null }, { kind: 'prepend', estimated })[0].slack
+      const remainder = computePrependOverflow(estimated, prevSlack)
+      if (remainder > 0 && !stuck.current) {
+        const el = ref.current
+        const prevScrollTop = el ? el.scrollTop : (vRef.current?.scrollOffset ?? 0)
+        const targetTop = prevScrollTop + remainder
+        if (vRef.current) vRef.current.scrollOffset = targetTop
+        pendingTop.current = targetTop
+      }
     }
   }
   firstEntry.current = head
@@ -273,9 +347,12 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     fresh.current.add(String(item.key))
     const a = anchor.current
     let moved = 0
-    const el = ref.current
-    if (a && item.index === a.index && anchorEl.current?.isConnected && el) {
-      moved = anchorEl.current.getBoundingClientRect().top - el.getBoundingClientRect().top - a.offset
+    const rowEl = inst.elementsCache.get(item.key)
+    const animating =
+      (entrance.current?.isEntering(String(item.key)) ?? false) ||
+      Boolean(rowEl?.querySelector('.paper-enter'))
+    if (!animating && a && item.index === a.index && anchorEl.current?.isConnected && rowEl?.isConnected) {
+      moved = anchorEl.current.getBoundingClientRect().top - rowEl.getBoundingClientRect().top - a.offset
     }
     const [s, e] = step({ slack: slack.current, target: 0, anchor: a }, { kind: 'grow', index: item.index, delta, moved })
     if (a && s.anchor && s.anchor.offset !== a.offset) a.offset = s.anchor.offset
@@ -283,9 +360,14 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
       if (import.meta.env.DEV) stats.current.absorbed += Math.abs(slack.current - e.slack)
       slack.current = e.slack
       setSlack(inst, e.slack)
-      // Commit before paint: the library's own notify is an async re-render; a microtask after this ResizeObserver
-      // callback (or after React's commit, on the `measureElement` ref path) still runs before the frame paints.
-      queueMicrotask(() => flushSync(bump))
+      // Commit before paint: coalesce multiple ResizeObserver hits into a single synchronous flush per microtask.
+      if (!flushScheduled.current) {
+        flushScheduled.current = true
+        queueMicrotask(() => {
+          flushScheduled.current = false
+          flushSync(bump)
+        })
+      }
     }
     return e.library
   }
@@ -311,8 +393,6 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     overscan: 0,
     rangeExtractor,
     getItemKey,
-    // Keeps the row at the fold in place when a page is prepended above it.
-    anchorTo: 'end',
     paddingStart: slack.current,
   })
   vRef.current = v
@@ -325,8 +405,33 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   // The "Next:" suggestions are content too (the last item, read by this component so their arrival re-renders it).
   useLayoutEffect(() => {
     const el = ref.current
-    if (el) height.current = followContent(el, stuck.current, height.current)
+    if (!el) return
+    const prevTop = el.scrollTop
+    height.current = followContent(el, stuck.current, height.current)
+    if (el.scrollTop !== prevTop) {
+      const seq = ++progSeq.current
+      programmatic.current = { target: el.scrollTop, seq }
+      lastScrollTop.current = el.scrollTop
+      requestAnimationFrame(() => {
+        if (programmatic.current?.seq === seq) programmatic.current = null
+      })
+    }
   }, [totalSize, rows, suggestions, notes, running, activity, statusText, visionStatus])
+  // Observe the inner content wrapper (column + PendingNoteBubble + NextSteps + ActivityIndicator) so async child
+  // growth keeps the viewport pinned to bottom when `stuck.current === true`.
+  useLayoutEffect(() => {
+    const el = ref.current
+    const content = contentRef.current
+    if (!el || !content) return
+    const ro = new ResizeObserver(() => {
+      if (stuck.current) {
+        writeScrollTop(el, el.scrollHeight)
+        height.current = el.scrollHeight
+      }
+    })
+    ro.observe(content)
+    return () => ro.disconnect()
+  }, [writeScrollTop])
   // The viewport itself changed height with the content unchanged — the dash row or the composer below took or gave
   // back room — so the effect above never runs: re-pin when the view was at the bottom, before paint.
   useLayoutEffect(() => {
@@ -334,19 +439,49 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     if (!el) return
     let last = el.clientHeight
     const ro = new ResizeObserver(() => {
+      const prevTop = el.scrollTop
       last = followViewport(el, stuck.current, last)
+      if (el.scrollTop !== prevTop) {
+        const seq = ++progSeq.current
+        programmatic.current = { target: el.scrollTop, seq }
+        lastScrollTop.current = el.scrollTop
+        requestAnimationFrame(() => {
+          if (programmatic.current?.seq === seq) programmatic.current = null
+        })
+      }
     })
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-  // The compensated half of a rest write, in the same commit as the moved positions. Pinned, the effect above owns
-  // the position (the bottom moved by the same amount).
+  // Re-pin to bottom when the user sends a new message or voice note in this session.
+  const tailEntry = entries[entries.length - 1]
+  const prevSendRef = useRef<{ session: string; id: string | null; count: number; notes: number }>({
+    session,
+    id: tailEntry?.id ?? null,
+    count: entries.length,
+    notes: notes.length,
+  })
+  useLayoutEffect(() => {
+    const prev = prevSendRef.current
+    const tailId = tailEntry?.id ?? null
+    const sameSession = prev.session === session
+    const sentUser = sameSession && tailEntry?.kind === 'user' && tailId !== prev.id && entries.length > prev.count && prev.count > 0
+    const sentNote = sameSession && notes.length > prev.notes
+    prevSendRef.current = { session, id: tailId, count: entries.length, notes: notes.length }
+    if ((sentUser || sentNote) && ref.current) {
+      setPinned(true)
+      writeScrollTop(ref.current, ref.current.scrollHeight)
+      height.current = ref.current.scrollHeight
+    }
+  }, [session, tailEntry?.id, tailEntry?.kind, entries.length, notes.length, setPinned, writeScrollTop])
+  // Apply pending absolute `scrollTop` (positive rest write or prepend overflow) in the same commit as moved positions.
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el || pendingWrite.current === 0) return
-    if (!stuck.current) el.scrollTop += pendingWrite.current
-    pendingWrite.current = 0
-  }, [tick])
+    const top = pendingTop.current
+    if (!el || top === null) return
+    pendingTop.current = null
+    if (!stuck.current) writeScrollTop(el, top)
+  }, [tick, head?.id, writeScrollTop])
 
   /** §3.3 anchor: the row under the viewport's top edge, once per frame, from virtual coordinates (no layout). R1.4: the
    * element walk (`getBoundingClientRect`) only on a slow frame — the scroller moved < `clientHeight / 4` since the
@@ -372,7 +507,11 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     const edge = rowEl ? el.getBoundingClientRect().top : 0
     const node = rowEl ? anchorElement(rowEl, edge) : null
     anchorEl.current = node
-    anchor.current = { index: item.index, entry: rowEntry(row), offset: node ? node.getBoundingClientRect().top - edge : 0 }
+    anchor.current = {
+      index: item.index,
+      entry: rowEntry(row),
+      offset: node && rowEl ? node.getBoundingClientRect().top - rowEl.getBoundingClientRect().top : 0,
+    }
   }
 
   /** §3.3 rest: remember what was measured, then rebase the slack toward its target with one compensated write.
@@ -387,6 +526,8 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
       if (h !== undefined) remember(session, width, key, h)
     }
     fresh.current.clear()
+    // Never rebase slack while pinned at bottom (avoids 200 ms post-load unmount jump).
+    if (stuck.current) return
     const content = v.getTotalSize() - slack.current
     // §3.1: a page's worth of average rows, at least two viewports, only while there is more to load and it scrolls.
     const target = more && rows.length && content > el.clientHeight ? Math.min(SLACK_MAX, Math.max(2 * el.clientHeight, (PAGE * content) / rows.length)) : 0
@@ -397,10 +538,26 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
       console.debug(`steady-scroll: absorbed ${Math.round(absorbed)} px / wrote ${Math.round(wrote)} · estimates ${counters.estimates} · renders ${renders}`)
     }
     if (e.write === 0 && s.slack === slack.current) return
-    slack.current = s.slack
-    setSlack(v, s.slack)
-    pendingWrite.current += e.write
-    flushSync(bump)
+    const targetTop = Math.max(0, el.scrollTop + e.write)
+    if (e.write < 0) {
+      // Negative write: move scrollTop and virtualizer offset UP before shrinking slack so column shrink never double-clamps scrollTop.
+      writeScrollTop(el, targetTop)
+      v.scrollOffset = targetTop
+      slack.current = s.slack
+      setSlack(v, s.slack)
+      flushSync(bump)
+    } else if (e.write > 0) {
+      // Positive write: sync virtualizer offset before flushSync so visible rows never unmount, then write scrollTop in useLayoutEffect.
+      slack.current = s.slack
+      setSlack(v, s.slack)
+      v.scrollOffset = targetTop
+      pendingTop.current = targetTop
+      flushSync(bump)
+    } else {
+      slack.current = s.slack
+      setSlack(v, s.slack)
+      flushSync(bump)
+    }
   }
   const latest = useRef(rest)
   latest.current = rest
@@ -417,10 +574,10 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     const measure = () => {
       const b = bucket(col.clientWidth)
       if (b !== widthRef.current) {
-        if (widthRef.current === 0 && b) v.measure()
         widthRef.current = b
         fresh.current.clear()
         setWidth(b)
+        if (b) v.measure()
       }
       armRest()
     }
@@ -429,27 +586,62 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     ro.observe(col)
     return () => ro.disconnect()
   }, [])
-  // Touch state for the rest check; `armRest` after a touch ends so a fling that stops without a last scroll event still rebases.
+  // User scroll intent + touch state: any upward user gesture immediately unsticks (even within 80 px),
+  // clears programmatic-scroll suppression, and re-arms rest on touchend.
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    const start = () => {
-      touching.current = true
+    const onWheel = (ev: WheelEvent) => {
+      programmatic.current = null
+      if (ev.deltaY < 0 && stuck.current) setPinned(false)
     }
-    const end = () => {
+    const onTouchStart = (ev: TouchEvent) => {
+      touching.current = true
+      programmatic.current = null
+      touchY.current = ev.touches[0]?.clientY ?? null
+    }
+    const onTouchMove = (ev: TouchEvent) => {
+      programmatic.current = null
+      const y = ev.touches[0]?.clientY
+      if (y !== undefined && touchY.current !== null) {
+        if (y > touchY.current + 2 && stuck.current) setPinned(false)
+        touchY.current = y
+      }
+    }
+    const onTouchEnd = () => {
       touching.current = false
+      touchY.current = null
       touchEnd.current = Date.now()
       armRest()
     }
-    el.addEventListener('touchstart', start, { passive: true })
-    el.addEventListener('touchend', end, { passive: true })
-    el.addEventListener('touchcancel', end, { passive: true })
-    return () => {
-      el.removeEventListener('touchstart', start)
-      el.removeEventListener('touchend', end)
-      el.removeEventListener('touchcancel', end)
+    const onPointerDown = () => {
+      programmatic.current = null
     }
-  }, [])
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'ArrowUp' || ev.key === 'PageUp' || ev.key === 'Home' || (ev.key === ' ' && ev.shiftKey)) {
+        programmatic.current = null
+        if (stuck.current) setPinned(false)
+      } else if (ev.key === 'ArrowDown' || ev.key === 'PageDown' || ev.key === 'End' || ev.key === ' ') {
+        programmatic.current = null
+      }
+    }
+    el.addEventListener('wheel', onWheel, { passive: true })
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchmove', onTouchMove, { passive: true })
+    el.addEventListener('touchend', onTouchEnd, { passive: true })
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    el.addEventListener('pointerdown', onPointerDown, { passive: true })
+    el.addEventListener('keydown', onKeyDown, { passive: true })
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchmove', onTouchMove)
+      el.removeEventListener('touchend', onTouchEnd)
+      el.removeEventListener('touchcancel', onTouchEnd)
+      el.removeEventListener('pointerdown', onPointerDown)
+      el.removeEventListener('keydown', onKeyDown)
+    }
+  }, [setPinned])
   // `more` flipping and a prepend landing both change the target; persist on unmount.
   useEffect(armRest, [more, head?.id])
   useEffect(() => store.getState().pin(session), [session, store])
@@ -485,13 +677,22 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   const onScroll = () => {
     const el = ref.current
     if (!el) return
-    const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-    stuck.current = gap <= STICK
-    setUnstuck(!stuck.current)
-    setAt(v.getVirtualItemForOffset(el.scrollTop + el.clientHeight / 2)?.index ?? 0)
+    const top = el.scrollTop
+    const gap = el.scrollHeight - top - el.clientHeight
+    if (programmatic.current !== null && (Math.abs(top - programmatic.current.target) <= 2 || (stuck.current && gap <= REPIN_GAP))) {
+      programmatic.current = null
+      lastScrollTop.current = top
+      setAt(v.getVirtualItemForOffset(top + el.clientHeight / 2)?.index ?? 0)
+      return
+    }
+    const prevTop = lastScrollTop.current
+    lastScrollTop.current = top
+    const nextStuck = nextStuckOnScroll(stuck.current, prevTop, top, gap)
+    if (nextStuck !== stuck.current) setPinned(nextStuck)
+    setAt(v.getVirtualItemForOffset(top + el.clientHeight / 2)?.index ?? 0)
     if (!tracking.current) tracking.current = requestAnimationFrame(() => track())
     armRest()
-    if (el.scrollTop < slack.current + TOP) void page()
+    if (top < slack.current + TOP) void page()
   }
 
   const ticks = useMemo(() => ticksOf(rows), [rows])
@@ -567,42 +768,37 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   return (
     <div className="relative min-h-0 flex-1">
       {/* Never a page-wide horizontal scroll: long words wrap (inherited; `pre` and `nowrap` cells keep scrolling inside their own boxes). */}
-      <div ref={ref} onScroll={onScroll} className="h-full overflow-x-hidden overflow-y-auto wrap-anywhere">
-        <div
-          ref={column}
-          className={cn('relative w-full', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')}
-          style={{ height: totalSize }}
-        >
-          <MeasuredContext value={measured}>
-            <div className="relative h-full w-full">
-              {items.map((item) => {
-                const row = item.index >= lo && item.index <= hi ? rows[item.index] : undefined
-                return row ? cell(item, row) : null
-              })}
-              {deferred.map((key) => {
-                const i = indexOf.get(key)
-                if (i === undefined || (i >= lo && i <= hi)) return null
-                const item = v.measurementsCache[i]
-                const row = rows[i]
-                return item && row ? cell(item, row) : null
-              })}
+      <div ref={ref} onScroll={onScroll} className="h-full overflow-x-hidden overflow-y-auto wrap-anywhere [overflow-anchor:none]">
+        <div ref={contentRef}>
+          <div
+            ref={column}
+            className={cn('relative w-full', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')}
+            style={{ height: totalSize }}
+          >
+            <MeasuredContext value={measured}>
+              <div className="relative h-full w-full">
+                {mergeVisibleAndDeferred(items, lo, hi, deferred, indexOf, v.measurementsCache).map((item) => {
+                  const row = rows[item.index]
+                  return row ? cell(item, row) : null
+                })}
+              </div>
+            </MeasuredContext>
+          </div>
+          {notes.map(([key, n]) => (
+            <PendingNoteBubble key={n.id} noteKey={key} note={n} className={cn('w-full', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')} />
+          ))}
+          {suggestions && (
+            <div data-next-slot="" className={cn('w-full pt-1 pb-3', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')}>
+              <NextSteps items={suggestions} onPick={(text) => useNextPick.getState().pick(session, text)} />
             </div>
-          </MeasuredContext>
+          )}
+          {(running || activity !== 'idle') && (
+            <div className={cn('flex w-full items-center gap-2 py-3 text-sm text-fg-secondary', compact ? 'px-4' : 'mx-auto md:max-w-[768px] px-8')}>
+              <ActivityIndicator activity={activity} />
+              {statusLine(activity, statusText, visionStatus) || WORD[activity]}
+            </div>
+          )}
         </div>
-        {notes.map(([key, n]) => (
-          <PendingNoteBubble key={n.id} noteKey={key} note={n} className={cn('w-full', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')} />
-        ))}
-        {suggestions && (
-          <div data-next-slot="" className={cn('w-full pt-1 pb-3', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')}>
-            <NextSteps items={suggestions} onPick={(text) => useNextPick.getState().pick(session, text)} />
-          </div>
-        )}
-        {(running || activity !== 'idle') && (
-          <div className={cn('flex w-full items-center gap-2 py-3 text-sm text-fg-secondary', compact ? 'px-4' : 'mx-auto md:max-w-[768px] px-8')}>
-            <ActivityIndicator activity={activity} />
-            {statusLine(activity, statusText, visionStatus) || WORD[activity]}
-          </div>
-        )}
       </div>
       {!compact && <Ruler ticks={ticks} at={pinned ? Number.POSITIVE_INFINITY : at} onJump={jump} />}
       {unstuck && (
@@ -611,9 +807,8 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
           className="absolute bottom-3 left-1/2 size-9 -translate-x-1/2 rounded-full shadow-sm"
           aria-label="Scroll to bottom"
           onClick={() => {
-            stuck.current = true
-            setUnstuck(false)
-            if (ref.current) ref.current.scrollTop = ref.current.scrollHeight
+            setPinned(true)
+            if (ref.current) writeScrollTop(ref.current, ref.current.scrollHeight)
           }}
         >
           <ArrowDown />

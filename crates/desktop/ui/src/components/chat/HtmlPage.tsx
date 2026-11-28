@@ -4,7 +4,7 @@
  * in a plain browser it is a `srcdoc`. Never `allow-same-origin`, `allow-popups`, `allow-top-navigation` or
  * `allow-modals`. The card frames it inline (`cap = height ?? 2000`), the panel and the explorer uncapped.
  */
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   type ConsoleLine,
@@ -18,6 +18,7 @@ import {
 } from '@/lib/page-bootstrap'
 import { type PageTheme, useHtmlPageTheme } from '@/lib/page-theme'
 import { pageDrop, pagePut } from '@/lib/pages'
+import { MeasuredContext, recall, remember } from '@/lib/measured'
 import { isTauri } from '@/lib/tauri'
 import { cn } from '@/lib/utils'
 import { useScopedDisclosure } from './disclosure'
@@ -101,10 +102,17 @@ export function HtmlPage({
   const frame = useRef<HTMLIFrameElement>(null)
   const latest = useRef<PageTheme>(theme)
   latest.current = theme
+  const measured = useContext(MeasuredContext)
+  const measuredRef = useRef(measured)
+  measuredRef.current = measured
+  const recalled = () => {
+    const m = measuredRef.current
+    return reported.get(callId) ?? (m ? recall(m.session, m.width, `html:${callId}`) : undefined) ?? null
+  }
   const [src, setSrc] = useState<{ url?: string; doc?: string } | null>(null)
   const [failed, setFailed] = useState(false)
   const [loaded, setLoaded] = useState(false)
-  const [report, setReport] = useState<number | null>(() => reported.get(callId) ?? null)
+  const [report, setReport] = useState<number | null>(recalled)
   const [errors, setErrors] = useState<string[]>([])
   const [showErrors, setShowErrors] = useScopedDisclosure(`page-errors|${callId}`)
 
@@ -114,7 +122,7 @@ export function HtmlPage({
     setSrc(null)
     setFailed(false)
     setLoaded(false)
-    setReport(reported.get(callId) ?? null)
+    setReport(recalled())
     setErrors([])
     if (!html) return
     const doc = injectBootstrap(html, latest.current)
@@ -147,6 +155,8 @@ export function HtmlPage({
         activation: navigator.userActivation?.isActive !== false,
         onHeight: (h) => {
           reported.set(callId, h)
+          const m = measuredRef.current
+          if (m) remember(m.session, m.width, `html:${callId}`, h)
           setReport(h)
         },
         onConsole: (l) => setErrors((e) => errorsAfter(e, l)),
@@ -172,7 +182,6 @@ export function HtmlPage({
           src={src.url}
           srcDoc={src.doc}
           title={title}
-          loading="lazy"
           className={cn('block w-full border-0 bg-transparent', !loaded && 'animate-pulse rounded-xl bg-layer-2')}
           style={{ height }}
           onLoad={() => {
