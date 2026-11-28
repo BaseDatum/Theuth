@@ -708,9 +708,9 @@ impl Store {
     /// a replica never lists the owner's live turn as its own to act on.
     pub async fn open_turns(&self, scope: Scope) -> anyhow::Result<Vec<OpenTurnRow>> {
         let rows: Vec<(String, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT o.session_id, o.turn_id, o.last_at FROM ({NEWEST}) o \
+            "SELECT o.session_id, o.turn_id, o.last_at FROM active_turns o \
              JOIN sessions s ON s.id = o.session_id \
-             WHERE o.rn = 1 AND o.kind != 'turn_finished' AND {} ORDER BY o.last_at DESC",
+             WHERE {} ORDER BY o.last_at DESC",
             scope.sql()
         )))
         .bind(&*self.me)
@@ -727,11 +727,11 @@ impl Store {
         &self,
         session: SessionId,
     ) -> anyhow::Result<Option<(TurnId, DateTime<Utc>)>> {
-        let row: Option<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT turn_id, last_at FROM ({NEWEST}) \
-             WHERE rn = 1 AND kind != 'turn_finished' AND session_id = ? \
-             ORDER BY last_at DESC LIMIT 1"
-        )))
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT turn_id, last_at FROM active_turns \
+             WHERE session_id = ? \
+             ORDER BY last_at DESC LIMIT 1",
+        )
         .bind(session.to_string())
         .fetch_optional(&self.read)
         .await?;
@@ -773,10 +773,7 @@ impl Store {
         let row: Option<(i64,)> = sqlx::query_as(
             "WITH RECURSIVE tree(id) AS ( \
                  SELECT ?1 UNION ALL SELECT s.id FROM sessions s JOIN tree t ON s.parent = t.id) \
-             SELECT 1 FROM (SELECT kind, ROW_NUMBER() OVER (PARTITION BY session_id, turn_id \
-                 ORDER BY (kind = 'assistant_partial'), n DESC) AS rn \
-               FROM turn_steps WHERE session_id IN (SELECT id FROM tree)) \
-             WHERE rn = 1 AND kind != 'turn_finished' LIMIT 1",
+             SELECT 1 FROM active_turns WHERE session_id IN (SELECT id FROM tree) LIMIT 1",
         )
         .bind(root.to_string())
         .fetch_optional(&self.read)
@@ -1185,6 +1182,7 @@ impl Store {
         )
         .await?;
         tx.commit().await?;
+        self.bump_cost_gen();
         Ok(call)
     }
 

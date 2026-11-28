@@ -300,8 +300,10 @@ impl runtime::Plugin for DocumentPlugin {
         });
         let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
         let helper = helper::Helper::new(events_tx, rt.shutdown.clone());
-        let actor =
-            DocumentActor::spawn(DocumentActor::new(store.clone(), helper, cfg, rt.clone()));
+        let actor = DocumentActor::spawn_with_mailbox(
+            DocumentActor::new(store.clone(), helper, cfg, rt.clone()),
+            runtime::subscriber_mailbox(),
+        );
         actor.register(DOCUMENT_ACTOR)?;
         // 144 §4.2: the ingest job runner beside the document actor (hub-only by its writes).
         if let Err(e) = ingest::IngestActor::start(rt, store.clone(), actor.clone()) {

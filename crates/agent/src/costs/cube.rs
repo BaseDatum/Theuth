@@ -22,6 +22,10 @@ const MAX_DIRTY_ROOTS: usize = 50;
 /// A settle can only touch rows created this long before it (max observed
 /// reserve → settle latency 540 s; endless 5 × 120 s).
 const SETTLE_WINDOW_MS: u64 = 15 * 60 * 1000;
+/// Cap the in-flight lookback watermark so a single stale or remote stuck
+/// `pending`/`dispatched` row can never poison incremental refreshes into
+/// full-history rescans.
+const MAX_IN_FLIGHT_LOOKBACK_MS: u64 = 24 * 3_600_000;
 /// Native rows' `via`.
 pub(crate) const THEUTH: &str = "theuth";
 /// Reported rows' `kind`.
@@ -218,8 +222,13 @@ impl Cube {
             .filter(|k| in_flight.contains(&k.5))
             .map(|k| k.0)
             .min();
+        let min_lookback_hour =
+            hour_of(self.last_refresh_ms.saturating_sub(MAX_IN_FLIGHT_LOOKBACK_MS));
+        let capped_in_flight = oldest_in_flight
+            .map(|h| h.max(min_lookback_hour))
+            .unwrap_or(u32::MAX);
         let from_hour = hour_of(self.last_refresh_ms.saturating_sub(SETTLE_WINDOW_MS))
-            .min(oldest_in_flight.unwrap_or(u32::MAX));
+            .min(capped_in_flight);
         let from_text = super::ms_text(u64::from(from_hour) * 3_600_000);
         let from_text = &from_text[..13];
         let dirty: Vec<String> = dirty.into_iter().collect();
@@ -473,6 +482,24 @@ impl Cube {
                 cache_saved: Prices::cache_saved(prices.rate(id), n(t.cache_read_tokens)),
                 ..Default::default()
             });
+        }
+        out
+    }
+
+    /// Non-empty native providers with at least one dispatched call in the last
+    /// 30 days (mirrors `limits::budgets::recent_providers`, served from memory
+    /// via a B-tree range seek on each root's native cells).
+    pub(crate) fn recent_providers(&self, now_ms: u64) -> HashSet<String> {
+        let since_hour = hour_of(now_ms.saturating_sub(30 * 86_400_000));
+        let mut out = HashSet::new();
+        for cells in self.native.values() {
+            for (k, _) in cells.range((since_hour, 0, 0, 0, 0, 0)..) {
+                if let Some(p) = self.providers.items.get(k.2 as usize)
+                    && !p.is_empty()
+                {
+                    out.insert(p.clone());
+                }
+            }
         }
         out
     }

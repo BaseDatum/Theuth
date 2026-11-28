@@ -27,6 +27,12 @@ const PARKED_MAX: i64 = 256;
 const UNATTACHED_MAX: i64 = 65_536;
 /// 180: a parked change set older than this is dropped.
 const PARKED_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 86_400);
+/// Maximum rows applied per transaction in [`apply_table`] so large snapshot
+/// bursts do not starve single-writer attached databases (e.g. `sessions.sqlite`).
+const APPLY_CHUNK_ROWS: usize = 300;
+/// Maximum primary keys fetched per batched `WHERE pk IN (...)` query in
+/// [`Engine::snapshot_batch`].
+const SNAPSHOT_CHUNK_ROWS: usize = 200;
 
 impl Engine {
     /// Apply `batch` unless it is ours or already applied. Returns whether it
@@ -411,18 +417,81 @@ impl Engine {
             .map(|(t, a)| (t.clone(), a.clone()))
             .collect();
         let mut changes = Vec::new();
+        let mut book_conn = self.store.pool().acquire().await?;
         for (table, a) in &attached {
+            if a.info.columns.is_empty() {
+                continue;
+            }
+            let pk_col = quote(&a.info.pk);
+            let tbl = quote(table);
+            let cols = a
+                .info
+                .columns
+                .iter()
+                .map(|c| quote(c))
+                .collect::<Vec<_>>()
+                .join(", ");
             let pks: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT CAST({} AS TEXT) FROM {}",
-                quote(&a.info.pk),
-                quote(table)
+                "SELECT CAST({pk_col} AS TEXT) FROM {tbl}"
             )))
             .fetch_all(&a.pool)
             .await?;
-            for (pk,) in &pks {
-                changes.extend(self.row_as_changes(a, table, pk, &Hlc::stand_in()).await?);
+            let unclocked = Hlc::stand_in();
+            let total_chunks = pks.len().div_ceil(SNAPSHOT_CHUNK_ROWS);
+            for (chunk_idx, chunk) in pks.chunks(SNAPSHOT_CHUNK_ROWS).enumerate() {
+                let marks = vec!["?"; chunk.len()].join(", ");
+                let row_sql = format!(
+                    "SELECT CAST({pk_col} AS TEXT), {cols} FROM {tbl} WHERE {pk_col} IN ({marks})"
+                );
+                let mut row_q = sqlx::query(sqlx::AssertSqlSafe(row_sql));
+                for (pk,) in chunk {
+                    row_q = row_q.bind(pk);
+                }
+                let rows = row_q.fetch_all(&a.pool).await?;
+
+                let clock_sql = format!(
+                    "SELECT pk, column_name, hlc FROM col_clock WHERE table_name = ? AND pk IN ({marks})"
+                );
+                let mut clock_q = sqlx::query(sqlx::AssertSqlSafe(clock_sql)).bind(table);
+                for (pk,) in chunk {
+                    clock_q = clock_q.bind(pk);
+                }
+                let clock_rows = clock_q.fetch_all(&mut *book_conn).await?;
+                let mut clocks_by_pk: HashMap<String, HashMap<String, Hlc>> =
+                    HashMap::with_capacity(chunk.len());
+                for r in clock_rows {
+                    let pk: String = r.get(0);
+                    let col: String = r.get(1);
+                    if let Some(hlc) = Hlc::parse(r.get::<&str, _>(2)) {
+                        clocks_by_pk.entry(pk).or_default().insert(col, hlc);
+                    }
+                }
+
+                for row in rows {
+                    let pk: String = row.get(0);
+                    let clocks = clocks_by_pk.get(&pk);
+                    for (i, col) in a.info.columns.iter().enumerate() {
+                        let hlc = clocks
+                            .and_then(|m| m.get(col))
+                            .unwrap_or(&unclocked)
+                            .clone();
+                        let value = Val::from_row(&row, i + 1)?.encode();
+                        changes.push(Change {
+                            table: table.to_owned(),
+                            pk: pk.clone(),
+                            column: Some(col.clone()),
+                            value,
+                            hlc,
+                            deleted: false,
+                        });
+                    }
+                }
+                if chunk_idx + 1 < total_chunks {
+                    tokio::task::yield_now().await;
+                }
             }
         }
+        drop(book_conn);
         let tombs: Vec<(String, String, String)> =
             sqlx::query_as("SELECT table_name, pk, hlc FROM tombstone")
                 .fetch_all(self.store.pool())
@@ -447,8 +516,10 @@ impl Engine {
     }
 }
 
-/// One table of a batch in its own transaction on the table's pool (shadow
-/// clocks into `book`); returns the pks whose delete lost (to re-announce).
+/// One table of a batch applied in bounded transactions of at most
+/// [`APPLY_CHUNK_ROWS`] rows on the table's pool (shadow clocks into `book`),
+/// yielding between chunks so large bursts do not starve single-writer pools;
+/// returns the pks whose delete lost (to re-announce).
 async fn apply_table(
     attached: &Attached,
     table: &str,
@@ -456,51 +527,58 @@ async fn apply_table(
     book: &mut sqlx::SqliteConnection,
     skipped: &mut Vec<String>,
 ) -> anyhow::Result<Vec<String>> {
-    let mut tx = attached.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let base_seq: i64 = sqlx::query("SELECT COALESCE(MAX(seq), 0) FROM _replica_log")
-        .fetch_one(&mut *tx)
-        .await?
-        .get(0);
+    let entries: Vec<(&str, &Vec<&Change>)> = rows.iter().map(|(pk, cs)| (*pk, cs)).collect();
     let mut lost = Vec::new();
-    for (pk, changes) in rows {
-        if apply_row(attached, table, pk, changes, &mut tx, book, skipped)
-            .await
-            .with_context(|| format!("pk {pk}"))?
-        {
-            lost.push((*pk).to_owned());
+    let total_chunks = entries.len().div_ceil(APPLY_CHUNK_ROWS);
+    for (chunk_idx, chunk) in entries.chunks(APPLY_CHUNK_ROWS).enumerate() {
+        let mut tx = attached.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let base_seq: i64 = sqlx::query("SELECT COALESCE(MAX(seq), 0) FROM _replica_log")
+            .fetch_one(&mut *tx)
+            .await?
+            .get(0);
+        for &(pk, changes) in chunk {
+            if apply_row(attached, table, pk, changes, &mut tx, book, skipped)
+                .await
+                .with_context(|| format!("pk {pk}"))?
+            {
+                lost.push(pk.to_owned());
+            }
         }
-    }
-    // 180: a local trigger may have written other rows as a side effect (the
-    // agent's parent stand-in for a child applied before its parent). They
-    // carry their writer's stamp in `hlc` but got no shadow clock; give them
-    // that stamp, so a later partial update that raises the row's `hlc` can
-    // never become the clock of a placeholder column.
-    let side: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT tbl, pk, col, hlc FROM _replica_log WHERE seq > ? AND col IS NOT NULL AND hlc IS NOT NULL",
-    )
-    .bind(base_seq)
-    .fetch_all(&mut *tx)
-    .await?;
-    for (tbl, pk, col, hlc) in side {
-        if (tbl == table && rows.contains_key(pk.as_str())) || Hlc::parse(&hlc).is_none() {
-            continue;
-        }
-        sqlx::query(
-            "INSERT OR IGNORE INTO col_clock (table_name, pk, column_name, hlc) VALUES (?, ?, ?, ?)",
+        // 180: a local trigger may have written other rows as a side effect (the
+        // agent's parent stand-in for a child applied before its parent). They
+        // carry their writer's stamp in `hlc` but got no shadow clock; give them
+        // that stamp, so a later partial update that raises the row's `hlc` can
+        // never become the clock of a placeholder column.
+        let side: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT tbl, pk, col, hlc FROM _replica_log WHERE seq > ? AND col IS NOT NULL AND hlc IS NOT NULL",
         )
-        .bind(&tbl)
-        .bind(&pk)
-        .bind(&col)
-        .bind(&hlc)
-        .execute(&mut *book)
-        .await?;
-    }
-    // The writes above fired the capture triggers: they are not local writes.
-    sqlx::query("DELETE FROM _replica_log WHERE seq > ?")
         .bind(base_seq)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?;
-    tx.commit().await?;
+        for (tbl, pk, col, hlc) in side {
+            if (tbl == table && rows.contains_key(pk.as_str())) || Hlc::parse(&hlc).is_none() {
+                continue;
+            }
+            sqlx::query(
+                "INSERT OR IGNORE INTO col_clock (table_name, pk, column_name, hlc) VALUES (?, ?, ?, ?)",
+            )
+            .bind(&tbl)
+            .bind(&pk)
+            .bind(&col)
+            .bind(&hlc)
+            .execute(&mut *book)
+            .await?;
+        }
+        // The writes above fired the capture triggers: they are not local writes.
+        sqlx::query("DELETE FROM _replica_log WHERE seq > ?")
+            .bind(base_seq)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        if chunk_idx + 1 < total_chunks {
+            tokio::task::yield_now().await;
+        }
+    }
     Ok(lost)
 }
 

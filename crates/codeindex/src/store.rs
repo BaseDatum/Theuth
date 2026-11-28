@@ -69,6 +69,7 @@ const DDL: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS symbols_file ON symbols(file_id)",
     "CREATE INDEX IF NOT EXISTS symbols_name ON symbols(name)",
     "CREATE INDEX IF NOT EXISTS symbols_moniker ON symbols(moniker)",
+    "CREATE INDEX IF NOT EXISTS symbols_parent_id ON symbols(parent_id)",
     "CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
   name, signature, docs, path UNINDEXED, symbol_id UNINDEXED,
   tokenize = 'porter unicode61 remove_diacritics 2'
@@ -102,6 +103,7 @@ const DDL: &[&str] = &[
   confidence REAL NOT NULL
 )",
     "CREATE INDEX IF NOT EXISTS refs_file ON refs(file_id)",
+    "CREATE INDEX IF NOT EXISTS refs_from_symbol ON refs(from_symbol)",
     "CREATE INDEX IF NOT EXISTS refs_to ON refs(to_symbol)",
     "CREATE INDEX IF NOT EXISTS refs_name ON refs(name)",
     "CREATE TABLE IF NOT EXISTS cochanges (
@@ -110,6 +112,7 @@ const DDL: &[&str] = &[
   count  INTEGER NOT NULL,
   PRIMARY KEY (file_a, file_b)
 )",
+    "CREATE INDEX IF NOT EXISTS cochanges_file_b ON cochanges(file_b)",
 ];
 
 /// Open (creating) the index for `root` at `path`; a schema mismatch or an
@@ -1686,5 +1689,119 @@ mod tests {
         assert_eq!(like_pattern("Registry"), "%Registry%");
         assert_eq!(like_pattern("tool  registry"), "%tool%registry%");
         assert_eq!(like_pattern("a%b %"), "%ab%");
+    }
+
+    #[tokio::test]
+    async fn fk_indexes_prevent_cascade_scans_and_backfill_existing_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("index.sqlite");
+        let pool = open(&db_path, dir.path()).await.unwrap();
+
+        // Seed rows exercising all three FK relationships (symbols.parent_id,
+        // refs.from_symbol, cochanges.file_b).
+        let f1: i64 = sqlx::query_scalar(
+            "INSERT INTO files (path, mtime_ns, size, language, lines) VALUES ('a.rs', 1, 10, 'rust', 5) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let f2: i64 = sqlx::query_scalar(
+            "INSERT INTO files (path, mtime_ns, size, language, lines) VALUES ('b.rs', 1, 10, 'rust', 5) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let parent_sym: i64 = sqlx::query_scalar(
+            "INSERT INTO symbols (file_id, name, kind, line_start, line_end, byte_start, byte_end, signature, moniker) \
+             VALUES (?, 'Parent', 'struct', 1, 5, 0, 10, 'struct Parent', 'a.rs::Parent') RETURNING id",
+        )
+        .bind(f1)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let child_sym: i64 = sqlx::query_scalar(
+            "INSERT INTO symbols (file_id, name, kind, parent_id, line_start, line_end, byte_start, byte_end, signature, moniker) \
+             VALUES (?, 'child', 'fn', ?, 1, 2, 0, 5, 'fn child()', 'b.rs::child') RETURNING id",
+        )
+        .bind(f2)
+        .bind(parent_sym)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO refs (file_id, from_symbol, name, kind, line, to_symbol, provenance, confidence) \
+             VALUES (?, ?, 'Parent', 'call', 2, ?, 'resolved', 1.0)",
+        )
+        .bind(f2)
+        .bind(parent_sym)
+        .bind(child_sym)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO cochanges (file_a, file_b, count) VALUES (?, ?, 3)")
+            .bind(f1)
+            .bind(f2)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Simulate an existing schema_version=4 DB missing the 3 new FK indexes,
+        // then reopen and verify `open` adds them without wiping existing rows.
+        for idx in ["symbols_parent_id", "refs_from_symbol", "cochanges_file_b"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {idx}")))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool.close().await;
+
+        let pool = open(&db_path, dir.path()).await.unwrap();
+        let file_count: i64 = sqlx::query_scalar("SELECT count(*) FROM files")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(file_count, 2, "existing v4 DB must not be rebuilt");
+
+        for (sql, expected_idx) in [
+            (
+                "EXPLAIN QUERY PLAN SELECT 1 FROM symbols WHERE parent_id = 1",
+                "symbols_parent_id",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT 1 FROM refs WHERE from_symbol = 1",
+                "refs_from_symbol",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT 1 FROM cochanges WHERE file_b = 1",
+                "cochanges_file_b",
+            ),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> =
+                sqlx::query_as(sql).fetch_all(&pool).await.unwrap();
+            let details: Vec<&str> = plan.iter().map(|r| r.3.as_str()).collect();
+            assert!(
+                details.iter().any(|d| d.contains(expected_idx)),
+                "expected index {expected_idx} in query plan for `{sql}`, got {details:?}"
+            );
+        }
+
+        // Verify cascading delete succeeds and nulls/removes child FK rows.
+        sqlx::query("DELETE FROM files WHERE id = ?")
+            .bind(f1)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let remaining_parent: Option<i64> =
+            sqlx::query_scalar("SELECT parent_id FROM symbols WHERE id = ?")
+                .bind(child_sym)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining_parent, None);
+        let remaining_cochanges: i64 = sqlx::query_scalar("SELECT count(*) FROM cochanges")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining_cochanges, 0);
     }
 }

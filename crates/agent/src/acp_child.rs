@@ -837,7 +837,7 @@ impl AcpChild {
     /// apply exactly as for a local child. The child's own id is the
     /// idempotency key: a re-sent notification is not delivered twice. A
     /// message for a session other than ours on this conn is dropped.
-    async fn uplink(&self, m: acp::PeerMessage) {
+    fn uplink(&self, m: acp::PeerMessage) {
         if self.harness.as_ref().map(Harness::session_id) != Some(m.session_id.as_str()) {
             tracing::warn!(session = %self.id, "peer_message for another session dropped");
             return;
@@ -845,20 +845,23 @@ impl AcpChild {
         let Ok(Some(agents)) = ActorRef::<Agents>::lookup(AGENT_ACTOR) else {
             return;
         };
-        let r = agents
-            .ask(Deliver {
-                from: self.id,
-                to: "parent".to_owned(),
-                text: m.text,
-                await_reply: false,
-                reply_to: m.reply_to,
-                request_id: Some(format!("uplink:{}", m.id)),
-                admitted: CancellationToken::new(),
-            })
-            .await;
-        if let Err(e) = r {
-            tracing::info!(session = %self.id, "peer_message not delivered: {e}");
-        }
+        let session = self.id;
+        tokio::spawn(async move {
+            let r = agents
+                .ask(Deliver {
+                    from: session,
+                    to: "parent".to_owned(),
+                    text: m.text,
+                    await_reply: false,
+                    reply_to: m.reply_to,
+                    request_id: Some(format!("uplink:{}", m.id)),
+                    admitted: CancellationToken::new(),
+                })
+                .await;
+            if let Err(e) = r {
+                tracing::info!(session = %session, "peer_message not delivered: {e}");
+            }
+        });
     }
 
     /// 51 §6.3: one `usage_update.cost` observation → the ledger. An
@@ -886,17 +889,6 @@ impl AcpChild {
                 }
             }
             Err(e) => tracing::warn!(session = %self.id, "apply_meter: {e:#}"),
-        }
-    }
-
-    /// Persist `m`; its seq, or 0 when the write failed (logged).
-    async fn append(&self, m: ChatMessage) -> i64 {
-        match self.store.append(self.id, &m).await {
-            Ok(seq) => seq,
-            Err(e) => {
-                tracing::error!(session = %self.id, "append: {e:#}");
-                0
-            }
         }
     }
 
@@ -1358,10 +1350,13 @@ impl AcpChild {
         }
     }
 
-    /// Persist `messages` in order (06 §3.6).
+    /// Persist `messages` in order in a single write transaction (06 §3.6).
     async fn persist_all(&self, messages: Vec<ChatMessage>) {
-        for m in messages {
-            self.append(m).await;
+        if messages.is_empty() {
+            return;
+        }
+        if let Err(e) = self.store.append_messages_batch(self.id, &messages).await {
+            tracing::error!(session = %self.id, "append_messages_batch: {e:#}");
         }
     }
 
@@ -2366,7 +2361,7 @@ impl Message<Update> for AcpChild {
                     self.permission(p);
                 }
             }
-            Update::Peer(m) => self.uplink(m).await,
+            Update::Peer(m) => self.uplink(m),
             Update::Closed(why) => self.closed(why, ctx).await,
         }
     }

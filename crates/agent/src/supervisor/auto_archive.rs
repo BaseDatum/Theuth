@@ -25,9 +25,10 @@ pub(super) const FIRST_SWEEP: Duration = Duration::from_secs(120);
 /// Longest the Jobs actor may take to answer; a round it does not answer in is skipped.
 const JOBS_PROBE: Duration = Duration::from_secs(5);
 
-/// `tell` (internal): a sweep's Jobs reading. `None` = Jobs did not answer, so
-/// nothing is archived this round (a live job could not be ruled out).
-struct AutoArchiveRound(Option<HashSet<SessionId>>);
+/// `tell` (internal): a sweep's Jobs + durable sessions reading, both fetched
+/// off `Agents`'s mailbox. `None` = Jobs did not answer, so nothing is archived
+/// this round (a live job could not be ruled out).
+struct AutoArchiveRound(Option<(HashSet<SessionId>, Vec<crate::SessionSummary>)>);
 
 impl Message<AutoArchiveSweep> for Agents {
     type Reply = ();
@@ -37,9 +38,22 @@ impl Message<AutoArchiveSweep> for Agents {
             return;
         }
         let me = ctx.actor_ref().clone();
+        let store = self.store.clone();
         tokio::spawn(async move {
-            let jobs = live_job_sessions().await;
-            let _ = me.tell(AutoArchiveRound(jobs)).await;
+            let Some(jobs) = live_job_sessions().await else {
+                let _ = me.tell(AutoArchiveRound(None)).await;
+                return;
+            };
+            // Durable sessions only: a private tree closes with its owner (51 §4).
+            // Fetched off `Agents`'s mailbox so slow/large session lists never stall actor handling.
+            let rows = match store.list_sessions().await {
+                Ok(rows) => rows,
+                Err(e) => {
+                    tracing::warn!("auto-archive: list sessions: {e:#}");
+                    return;
+                }
+            };
+            let _ = me.tell(AutoArchiveRound(Some((jobs, rows)))).await;
         });
     }
 }
@@ -64,24 +78,23 @@ async fn live_job_sessions() -> Option<HashSet<SessionId>> {
 impl Message<AutoArchiveRound> for Agents {
     type Reply = ();
 
-    async fn handle(&mut self, AutoArchiveRound(jobs): AutoArchiveRound, _: &mut Context<Self, ()>) {
-        let Some(jobs) = jobs else {
+    async fn handle(&mut self, AutoArchiveRound(data): AutoArchiveRound, _: &mut Context<Self, ()>) {
+        let Some((jobs, rows)) = data else {
             tracing::debug!("auto-archive: jobs did not answer; skipped this round");
             return;
         };
-        self.auto_archive_round(&jobs).await;
+        self.auto_archive_with_rows(&jobs, &rows).await;
     }
 }
 
 impl Agents {
     /// Archive every root chat [`auto_archive::eligible`] picks now; `jobs` = the
     /// sessions holding a live job, PTY or reminder. The archived roots, oldest first.
+    #[cfg(test)]
     async fn auto_archive_round(&mut self, jobs: &HashSet<SessionId>) -> Vec<SessionId> {
-        let cfg = self.cfg.auto_archive;
-        if !cfg.enabled {
+        if !self.cfg.auto_archive.enabled {
             return Vec::new();
         }
-        // Durable sessions only: a private tree closes with its owner (51 §4).
         let rows = match self.store.list_sessions().await {
             Ok(rows) => rows,
             Err(e) => {
@@ -89,9 +102,21 @@ impl Agents {
                 return Vec::new();
             }
         };
+        self.auto_archive_with_rows(jobs, &rows).await
+    }
+
+    async fn auto_archive_with_rows(
+        &mut self,
+        jobs: &HashSet<SessionId>,
+        rows: &[crate::SessionSummary],
+    ) -> Vec<SessionId> {
+        let cfg = self.cfg.auto_archive;
+        if !cfg.enabled {
+            return Vec::new();
+        }
         let now = chrono::Utc::now();
         let stale: Vec<(SessionId, Duration, Option<String>)> =
-            auto_archive::candidates(&rows, |id| jobs.contains(&id) || self.busy(id))
+            auto_archive::candidates(rows, |id| jobs.contains(&id) || self.busy(id))
                 .into_iter()
                 .filter_map(|c| {
                     let age = auto_archive::eligible(&cfg, &c, now)?;

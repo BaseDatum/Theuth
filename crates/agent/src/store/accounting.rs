@@ -666,6 +666,7 @@ impl Store {
         let mut tx = self.begin_write().await?;
         ensure_owner_in(&mut tx, id, parent).await?;
         tx.commit().await?;
+        self.bump_cost_gen();
         Ok(())
     }
 
@@ -688,6 +689,7 @@ impl Store {
         )
         .await?;
         tx.commit().await?;
+        self.bump_cost_gen();
         Ok(call)
     }
 
@@ -762,6 +764,9 @@ impl Store {
         .await?
         .rows_affected();
         tx.commit().await?;
+        if n > 0 {
+            self.bump_cost_gen();
+        }
         anyhow::ensure!(n == 1, "call {call} is not pending");
         Ok(())
     }
@@ -827,6 +832,7 @@ impl Store {
         };
         let bumped = bump_in(&mut tx, &owner).await?;
         tx.commit().await?;
+        self.bump_cost_gen();
         Ok(bumped)
     }
 
@@ -847,6 +853,9 @@ impl Store {
         .await?
         .rows_affected();
         tx.commit().await?;
+        if n > 0 {
+            self.bump_cost_gen();
+        }
         anyhow::ensure!(n == 1, "call {call} is not pending");
         Ok(())
     }
@@ -900,6 +909,7 @@ impl Store {
             }
         }
         tx.commit().await?;
+        self.bump_cost_gen();
         Ok(n)
     }
 
@@ -1039,6 +1049,7 @@ impl Store {
                         Vec::new()
                     };
                     tx.commit().await?;
+                    self.bump_cost_gen();
                     return Ok(bumped);
                 }
                 // Currency change: unobserved boundary, new epoch with an imported baseline.
@@ -1086,6 +1097,7 @@ impl Store {
         record_report_in(&mut tx, &id, total_nanos, &total.currency, &at).await?;
         let bumped = bump_in(&mut tx, &oid).await?;
         tx.commit().await?;
+        self.bump_cost_gen();
         Ok(bumped)
     }
 
@@ -1380,6 +1392,7 @@ impl Store {
         let mut tx = self.begin_write().await?;
         tombstone_owner_in(&mut tx, id).await?;
         tx.commit().await?;
+        self.bump_cost_gen();
         Ok(())
     }
 
@@ -1388,6 +1401,7 @@ impl Store {
         let mut tx = self.begin_write().await?;
         tombstone_root_in(&mut tx, root).await?;
         tx.commit().await?;
+        self.bump_cost_gen();
         Ok(())
     }
 
@@ -1439,32 +1453,53 @@ impl Store {
         roots: Option<&[String]>,
         since: Option<&str>,
     ) -> anyhow::Result<Vec<NativeGroup>> {
-        let roots_json = roots.map(|r| serde_json::to_string(r).unwrap_or_default());
-        Ok(sqlx::query_as(
-            "SELECT substr(m.created_at, 1, 13) AS hour, c.root_id, \
-             COALESCE(m.provider, '') AS provider, COALESCE(m.requested_model, '') AS model, m.kind, \
-             CASE WHEN m.returned_nanos IS NOT NULL THEN 0 WHEN m.estimated_nanos IS NOT NULL THEN 2 ELSE 3 END AS cls, \
-             CASE WHEN m.returned_nanos IS NULL AND m.estimated_nanos IS NULL \
-                  THEN COALESCE(m.unknown_reason, m.status) END AS reason, \
-             CASE WHEN m.returned_nanos IS NULL AND m.estimated_nanos IS NULL \
-                  AND (m.input_tokens IS NOT NULL OR m.output_tokens IS NOT NULL) THEN m.call_id END AS solo, \
-             COUNT(*) AS calls, \
-             SUM(m.status IN ('failed', 'cancelled', 'unresolved')) AS failed, \
-             SUM(CASE WHEN m.returned_nanos IS NOT NULL THEN IIF(m.returned_currency = 'USD', m.returned_nanos, 0) \
-                 WHEN m.estimated_nanos IS NOT NULL THEN IIF(m.estimated_currency = 'USD', m.estimated_nanos, 0) \
-                 ELSE 0 END) AS nanos, \
-             SUM(COALESCE(m.input_tokens, 0)) AS input, SUM(COALESCE(m.output_tokens, 0)) AS output, \
-             SUM(COALESCE(m.cache_read_tokens, 0)) AS cache_read, \
-             SUM(COALESCE(m.cache_write_tokens, 0)) AS cache_write \
-             FROM cost_owners c JOIN model_calls m ON m.owner_id = c.id AND m.created_at >= COALESCE(?2, '') \
-             WHERE (?1 IS NULL OR c.root_id IN (SELECT value FROM json_each(?1))) \
-             AND m.status <> 'not_dispatched' \
-             GROUP BY 1, 2, 3, 4, 5, 6, 7, 8",
-        )
-        .bind(roots_json)
-        .bind(since)
-        .fetch_all(&self.read)
-        .await?)
+        macro_rules! cost_native_select {
+            () => {
+                "SELECT substr(m.created_at, 1, 13) AS hour, c.root_id, \
+                 COALESCE(m.provider, '') AS provider, COALESCE(m.requested_model, '') AS model, m.kind, \
+                 CASE WHEN m.returned_nanos IS NOT NULL THEN 0 WHEN m.estimated_nanos IS NOT NULL THEN 2 ELSE 3 END AS cls, \
+                 CASE WHEN m.returned_nanos IS NULL AND m.estimated_nanos IS NULL \
+                      THEN COALESCE(m.unknown_reason, m.status) END AS reason, \
+                 CASE WHEN m.returned_nanos IS NULL AND m.estimated_nanos IS NULL \
+                      AND (m.input_tokens IS NOT NULL OR m.output_tokens IS NOT NULL) THEN m.call_id END AS solo, \
+                 COUNT(*) AS calls, \
+                 SUM(m.status IN ('failed', 'cancelled', 'unresolved')) AS failed, \
+                 SUM(CASE WHEN m.returned_nanos IS NOT NULL THEN IIF(m.returned_currency = 'USD', m.returned_nanos, 0) \
+                     WHEN m.estimated_nanos IS NOT NULL THEN IIF(m.estimated_currency = 'USD', m.estimated_nanos, 0) \
+                     ELSE 0 END) AS nanos, \
+                 SUM(COALESCE(m.input_tokens, 0)) AS input, SUM(COALESCE(m.output_tokens, 0)) AS output, \
+                 SUM(COALESCE(m.cache_read_tokens, 0)) AS cache_read, \
+                 SUM(COALESCE(m.cache_write_tokens, 0)) AS cache_write "
+            };
+        }
+        // Split filtered vs unfiltered queries so SQLite avoids `(?1 IS NULL OR ...)`
+        // and drives filtered incremental refreshes via `cost_owners_root` index seeks.
+        match roots {
+            Some([]) => Ok(Vec::new()),
+            Some(roots) => {
+                let roots_json = serde_json::to_string(roots).unwrap_or_default();
+                Ok(sqlx::query_as(concat!(
+                    cost_native_select!(),
+                    "FROM cost_owners c JOIN model_calls m ON m.owner_id = c.id AND m.created_at >= COALESCE(?2, '') \
+                     WHERE c.root_id IN (SELECT value FROM json_each(?1)) \
+                     AND m.status <> 'not_dispatched' \
+                     GROUP BY 1, 2, 3, 4, 5, 6, 7, 8",
+                ))
+                .bind(roots_json)
+                .bind(since)
+                .fetch_all(&self.read)
+                .await?)
+            }
+            None => Ok(sqlx::query_as(concat!(
+                cost_native_select!(),
+                "FROM cost_owners c JOIN model_calls m ON m.owner_id = c.id AND m.created_at >= COALESCE(?1, '') \
+                 WHERE m.status <> 'not_dispatched' \
+                 GROUP BY 1, 2, 3, 4, 5, 6, 7, 8",
+            ))
+            .bind(since)
+            .fetch_all(&self.read)
+            .await?),
+        }
     }
 
     /// 160 cube, reported leg: every remote meter with its owner's root and

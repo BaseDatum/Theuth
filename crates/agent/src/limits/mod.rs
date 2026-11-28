@@ -376,15 +376,22 @@ impl LimitsHub {
         match source {
             Source::Local => {
                 let presence = presence(&ctx.auth);
-                let pieces = match crate::costs::CostService::engine() {
-                    Some(costs) => costs.pieces().await.unwrap_or_else(|e| {
-                        tracing::debug!("limits: reported pieces: {e:#}");
-                        Arc::default()
-                    }),
-                    None => Arc::default(),
+                let (pieces, recent_from_cube) = match crate::costs::CostService::engine() {
+                    Some(costs) => {
+                        let pieces = costs.pieces().await.unwrap_or_else(|e| {
+                            tracing::debug!("limits: reported pieces: {e:#}");
+                            Arc::default()
+                        });
+                        let recent = costs.recent_providers(now);
+                        (pieces, recent)
+                    }
+                    None => (Arc::default(), None),
                 };
                 let budgets = budgets::read(&ctx.db, &ctx.data_dir, now, &pieces).await;
-                let recent = budgets::recent_providers(&ctx.db, now).await;
+                let recent = match recent_from_cube {
+                    Some(r) => Ok(r),
+                    None => budgets::recent_providers(&ctx.db, now).await,
+                };
                 let mut st = self.inner.state.lock();
                 st.apply_presence(presence);
                 match budgets {

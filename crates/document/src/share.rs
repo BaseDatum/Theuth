@@ -79,26 +79,59 @@ impl DocumentActor {
             }
         };
         let all = self.hub.holding();
+        let me = self.hub.self_id();
+        let mut closed: Vec<(DocId, bool, Option<Option<mesh::EngineId>>)> = Vec::new();
         for d in docs {
-            if !all
-                && !self.serves(&d.id)
-                && !self.home_of(&d.id).is_some_and(|h| self.hub.is_me(&h))
-            {
-                continue;
-            }
+            let serves = self.serves(&d.id);
             if let Some(o) = self.open.get_mut(&d.id) {
-                if reseal_links(&vault, &mut o.meta.links) {
+                let eligible =
+                    all || serves || o.meta.home.as_ref().is_some_and(|h| me.as_ref() == Some(h));
+                if eligible && reseal_links(&vault, &mut o.meta.links) {
                     self.save_members(&d.id).await;
                 }
                 continue;
             }
-            let Ok(mut meta) = self.store.read_meta(&d.id) else {
-                continue;
-            };
-            if reseal_links(&vault, &mut meta.links)
-                && let Err(e) = self.store.write_meta(&meta).await
+            let cached_home = self.homes.get(&d.id).cloned();
+            if !all
+                && !serves
+                && let Some(ref home) = cached_home
+                && !home.as_ref().is_some_and(|h| me.as_ref() == Some(h))
             {
-                tracing::warn!(doc = %d.id, error = %e, "meta.json: re-sealed links not saved");
+                continue;
+            }
+            closed.push((d.id, serves, cached_home));
+        }
+        if !closed.is_empty() {
+            let store = self.store.clone();
+            let vault_bg = vault.clone();
+            let (homes_read, to_write) = tokio::task::spawn_blocking(move || {
+                let mut homes_read = Vec::new();
+                let mut to_write = Vec::new();
+                for (id, serves, cached_home) in closed {
+                    let Ok(mut meta) = store.read_meta(&id) else {
+                        continue;
+                    };
+                    if cached_home.is_none() {
+                        homes_read.push((id.clone(), meta.home.clone()));
+                    }
+                    let eligible = all
+                        || serves
+                        || meta.home.as_ref().is_some_and(|h| me.as_ref() == Some(h));
+                    if eligible && reseal_links(&vault_bg, &mut meta.links) {
+                        to_write.push(meta);
+                    }
+                }
+                (homes_read, to_write)
+            })
+            .await
+            .unwrap_or_default();
+            for (id, home) in homes_read {
+                self.homes.entry(id).or_insert(home);
+            }
+            for meta in to_write {
+                if let Err(e) = self.store.write_meta(&meta).await {
+                    tracing::warn!(doc = %meta.id, error = %e, "meta.json: re-sealed links not saved");
+                }
             }
         }
         true

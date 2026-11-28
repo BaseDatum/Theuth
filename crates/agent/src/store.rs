@@ -107,6 +107,11 @@ pub struct Store {
     log_tx: Arc<tokio::sync::watch::Sender<i64>>,
     /// Bumped by every `harness_enqueue`, for shippers waiting on outbox rows (139 R2).
     harness_tx: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Monotonic generation bumped whenever accounting tables (`model_calls`,
+    /// `cost_owners`, `remote_meters`, `remote_turns`, `cost_root_tombstones`)
+    /// or replicated batches commit, so [`crate::costs::CostService`] skips
+    /// idle 15 s refreshes when no writes occurred.
+    cost_gen: Arc<std::sync::atomic::AtomicU64>,
     /// Exactly one connection; every mutating statement runs on it.
     write: SqlitePool,
     /// Readers (four connections; the write pool itself on a private store).
@@ -398,6 +403,7 @@ impl ApplyTx<'_> {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        self.store.bump_cost_gen();
         Ok(())
     }
 }
@@ -538,6 +544,25 @@ macro_rules! session_cols {
             root_col!("mesh_id"),
             " AS mesh_id"
         )
+    };
+}
+
+/// [`session_cols!`] variant for queries that resolve each session's root once
+/// via a top-level `WITH RECURSIVE roots(id, root_id)` CTE joined to
+/// `sessions r ON r.id = roots.root_id`, avoiding 4x/5x correlated recursive
+/// CTEs per row.
+macro_rules! session_cols_with_root {
+    () => {
+        "sessions.id, sessions.created_at, sessions.updated_at, sessions.title, sessions.tags, sessions.model, \
+         sessions.parent, sessions.name, sessions.effort, sessions.agent, sessions.cwd, sessions.harness_model, \
+         sessions.context_size, sessions.desk, sessions.pinned, \
+         COALESCE(r.archived, sessions.archived) AS archived, \
+         r.project AS project, \
+         r.notebook AS notebook, sessions.owner, sessions.epoch, sessions.kind, sessions.memory, \
+         sessions.acp_session, sessions.observed_source, sessions.observed_state, sessions.observed_stop, \
+         sessions.observed_cancel, sessions.observed_description, sessions.observed_tool_call, \
+         sessions.observed_detail, sessions.observed_cost_rule, sessions.finished_at, \
+         r.mesh_id AS mesh_id"
     };
 }
 
@@ -939,6 +964,7 @@ impl Store {
             reseed: Arc::default(),
             log_tx: Arc::new(tokio::sync::watch::Sender::new(last_seq.unwrap_or(0))),
             harness_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
+            cost_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             write,
             read,
             #[cfg(any(test, feature = "test-support"))]
@@ -1015,6 +1041,7 @@ impl Store {
             reseed: Arc::default(),
             log_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
             harness_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
+            cost_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             #[cfg(not(target_os = "ios"))]
             clock: Arc::new(replica::Clock::new(hlc_origin(""), (0, 0))),
             write: pool.clone(),
@@ -1022,6 +1049,18 @@ impl Store {
             #[cfg(any(test, feature = "test-support"))]
             read_delay: Arc::default(),
         })
+    }
+
+    /// Monotonic generation of accounting mutations observed by this `Store`.
+    pub(crate) fn cost_gen(&self) -> u64 {
+        self.cost_gen.load(Ordering::Acquire)
+    }
+
+    /// Record that an accounting table (`model_calls`, `cost_owners`,
+    /// `remote_meters`, `remote_turns`, `cost_root_tombstones`) committed a
+    /// write so [`crate::costs::CostService`] knows a refresh is due.
+    pub(crate) fn bump_cost_gen(&self) {
+        self.cost_gen.fetch_add(1, Ordering::Release);
     }
 
     /// Whether this is a private `:memory:` store (one pool, nothing captured).
@@ -1033,7 +1072,11 @@ impl Store {
     /// `model_calls`, `remote_meters`, or `remote_turns` (callable on demand
     /// when sync imports new owners).
     pub async fn repair_cost_owners(&self) -> anyhow::Result<accounting::OwnersRepaired> {
-        repair_cost_owners(&self.write).await
+        let r = repair_cost_owners(&self.write).await?;
+        if r.derived + r.tombstoned > 0 {
+            self.bump_cost_gen();
+        }
+        Ok(r)
     }
 
     /// Flush and truncate the SQLite WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) on
@@ -1196,6 +1239,23 @@ impl Store {
         tables.extend(contacts::RECORD_TABLES);
         tables.extend(suffixes::SUFFIX_TABLES);
         let handle = replica::attach(&self.write, &tables).await?;
+        let mut rx = handle.subscribe();
+        let cost_gen = self.cost_gen.clone();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(batch) => {
+                        if batch.changes.iter().any(|c| c.table == "cost_owners") {
+                            cost_gen.fetch_add(1, Ordering::Release);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        cost_gen.fetch_add(1, Ordering::Release);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
         Ok((handle.announce_unstamped().await?, handle))
     }
 
@@ -1292,29 +1352,73 @@ impl Store {
 
     /// Delete shipped rows below `seq` (every known peer is past them, or a
     /// snapshot supersedes them). Orphans stay; see [`Store::prune_orphans_before`].
+    /// Pre-checks on the read pool and deletes in bounded 500-row chunks so
+    /// pruning never starves the single write connection.
     pub async fn prune_log_below(&self, seq: i64) -> anyhow::Result<u64> {
-        let mut tx = self.begin_write().await?;
-        let n = sqlx::query("DELETE FROM session_log WHERE seq < ? AND orphaned = 0")
+        const CHUNK: i64 = 500;
+        let mut total = 0u64;
+        loop {
+            let seqs: Vec<(i64,)> = sqlx::query_as(
+                "SELECT seq FROM session_log WHERE seq < ? AND orphaned = 0 ORDER BY seq LIMIT ?",
+            )
             .bind(seq)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        tx.commit().await?;
-        Ok(n)
+            .bind(CHUNK)
+            .fetch_all(&self.read)
+            .await?;
+            if seqs.is_empty() {
+                return Ok(total);
+            }
+            let mut tx = self.begin_write().await?;
+            let mut q = sqlx::QueryBuilder::new("DELETE FROM session_log WHERE seq IN (");
+            let mut sep = q.separated(", ");
+            for (s,) in &seqs {
+                sep.push_bind(*s);
+            }
+            q.push(")");
+            let n = q.build().execute(&mut *tx).await?.rows_affected();
+            tx.commit().await?;
+            total += n;
+            if (seqs.len() as i64) < CHUNK {
+                return Ok(total);
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
     /// Delete orphaned rows stamped before `wall_ms` (`sessions.orphan_keep_days`).
+    /// Uses `hlc < ?` (matching `session_log_orphans` B-tree range seek instead
+    /// of `substr`), pre-checks on `&self.read` so empty ticks never touch
+    /// `&self.write`, and deletes in bounded 500-row chunks yielding between chunks.
     pub async fn prune_orphans_before(&self, wall_ms: u64) -> anyhow::Result<u64> {
+        const CHUNK: i64 = 500;
         let bound = format!("{wall_ms:016x}");
-        let mut tx = self.begin_write().await?;
-        let n =
-            sqlx::query("DELETE FROM session_log WHERE orphaned = 1 AND substr(hlc, 1, 16) < ?")
-                .bind(bound)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-        tx.commit().await?;
-        Ok(n)
+        let mut total = 0u64;
+        loop {
+            let seqs: Vec<(i64,)> = sqlx::query_as(
+                "SELECT seq FROM session_log WHERE orphaned = 1 AND hlc < ? LIMIT ?",
+            )
+            .bind(&bound)
+            .bind(CHUNK)
+            .fetch_all(&self.read)
+            .await?;
+            if seqs.is_empty() {
+                return Ok(total);
+            }
+            let mut tx = self.begin_write().await?;
+            let mut q = sqlx::QueryBuilder::new("DELETE FROM session_log WHERE seq IN (");
+            let mut sep = q.separated(", ");
+            for (s,) in &seqs {
+                sep.push_bind(*s);
+            }
+            q.push(")");
+            let n = q.build().execute(&mut *tx).await?.rows_affected();
+            tx.commit().await?;
+            total += n;
+            if (seqs.len() as i64) < CHUNK {
+                return Ok(total);
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
     /// The next `session_log.seq` minus one: may count a transaction still
@@ -2280,6 +2384,26 @@ impl Store {
         let seq = append_in(&mut tx, &id.to_string(), message).await?;
         tx.commit().await?;
         Ok(seq)
+    }
+
+    /// Append `messages` in order inside a single write transaction; returns
+    /// their assigned `seq` values. Empty input does not touch the write pool.
+    pub async fn append_messages_batch(
+        &self,
+        id: SessionId,
+        messages: &[ChatMessage],
+    ) -> anyhow::Result<Vec<i64>> {
+        if messages.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sid = id.to_string();
+        let mut tx = self.begin_write().await?;
+        let mut seqs = Vec::with_capacity(messages.len());
+        for message in messages {
+            seqs.push(append_in(&mut tx, &sid, message).await?);
+        }
+        tx.commit().await?;
+        Ok(seqs)
     }
 
     /// [`Store::append`] for a user row a channel delivered (172): the row
@@ -3699,10 +3823,17 @@ impl Store {
     ) -> anyhow::Result<Vec<SessionSummary>> {
         self.stall().await;
         let rows: Vec<SessionRow> = sqlx::query_as(concat!(
-            "SELECT ",
-            session_cols!(),
-            " FROM sessions WHERE (? OR sessions.kind != 'advisor') \
-             ORDER BY pinned DESC, updated_at DESC, id DESC"
+            "WITH RECURSIVE roots(id, root_id) AS ( \
+                 SELECT id, id FROM sessions WHERE parent IS NULL \
+                 UNION ALL \
+                 SELECT s.id, roots.root_id FROM sessions s JOIN roots ON s.parent = roots.id) \
+             SELECT ",
+            session_cols_with_root!(),
+            " FROM sessions \
+             LEFT JOIN roots ON roots.id = sessions.id \
+             LEFT JOIN sessions r ON r.id = roots.root_id \
+             WHERE (? OR sessions.kind != 'advisor') \
+             ORDER BY sessions.pinned DESC, sessions.updated_at DESC, sessions.id DESC"
         ))
         .bind(include_advisors)
         .fetch_all(&self.read)
@@ -3721,11 +3852,17 @@ impl Store {
         };
         self.stall().await;
         let rows: Vec<SessionRow> = sqlx::query_as(concat!(
-            "SELECT ",
-            session_cols!(),
-            " FROM sessions WHERE sessions.kind != 'advisor' AND ",
-            root_col!("mesh_id"),
-            " = ? ORDER BY pinned DESC, updated_at DESC, id DESC"
+            "WITH RECURSIVE roots(id, root_id) AS ( \
+                 SELECT id, id FROM sessions WHERE parent IS NULL \
+                 UNION ALL \
+                 SELECT s.id, roots.root_id FROM sessions s JOIN roots ON s.parent = roots.id) \
+             SELECT ",
+            session_cols_with_root!(),
+            " FROM sessions \
+             LEFT JOIN roots ON roots.id = sessions.id \
+             LEFT JOIN sessions r ON r.id = roots.root_id \
+             WHERE sessions.kind != 'advisor' AND r.mesh_id = ? \
+             ORDER BY sessions.pinned DESC, sessions.updated_at DESC, sessions.id DESC"
         ))
         .bind(mesh_id)
         .fetch_all(&self.read)

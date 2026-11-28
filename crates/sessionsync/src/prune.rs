@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use crate::sync::Node;
 
 /// Prune period.
-pub const PRUNE_SECS: u64 = 60;
+pub const PRUNE_SECS: u64 = 600;
 
 /// Hard cap on retained `session_log` rows per local engine: if a stale,
 /// unpaired, or long-offline peer cursor falls more than this many rows behind
