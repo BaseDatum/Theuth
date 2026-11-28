@@ -1,7 +1,7 @@
 import { container } from '@/lib/platform'
 import { SUBSCRIPTIONS, type MethodMap, type TopicEvent } from '@/rpc/bindings/client'
 import { receiveStream } from '@/rpc/bindings/receive'
-import { capabilitiesSchema, disconnected, rawResult, ready, supports, UnsupportedCapability, validateDocument, verifyHash, type Capabilities, type Discovery, type DiscoveryDocument } from '@/rpc/discovery'
+import { capabilitiesSchema, disconnected, rawResult, ready, supports, supportsTopic, UnsupportedCapability, validateDocument, verifyHash, type Capabilities, type Discovery, type DiscoveryDocument } from '@/rpc/discovery'
 import { readLegacy, readTopic } from '@/rpc/topics'
 import { type ConnState, type DropReason, type LocalEndpoint, LocalTransport, type Transport } from '@/rpc/transport'
 
@@ -433,7 +433,7 @@ export class RpcClient {
       if (!Object.hasOwn(params, 'result')) { this.#malformed(); return }
       if (sub.feed) {
         const event = sub.method === 'subscribe_topics' ? readTopic(params.result, this.#malformed) : readLegacy(params.result, this.#malformed)
-        if (event && (this.#discovery.phase === 'legacy' || supports(this.#discovery, { topics: [event.key] }))) sub.onItem(event)
+        if (event && (this.#discovery.phase === 'legacy' || supportsTopic(this.#discovery, event.key))) sub.onItem(event)
       } else sub.onItem(receiveStream(sub.method, params.result))
       return
     }

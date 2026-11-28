@@ -44,25 +44,79 @@ export type Requirements = {
   topics?: readonly TopicKey[]
   fields?: readonly { method: keyof MethodMap; parameter?: string; path: readonly string[]; value?: string | number | boolean }[]
 }
+type IndexedDiscovery = {
+  methods: Map<string, DiscoveryDocument['methods'][number]>
+  subscriptions: Map<string, DiscoveryDocument['x-theuth']['subscriptions'][number]>
+  topics: Set<string>
+}
+
+const discoveryIndex = new WeakMap<Discovery, IndexedDiscovery>()
+
+function getDiscoveryIndex(d: Discovery, doc: DiscoveryDocument): IndexedDiscovery {
+  let index = discoveryIndex.get(d)
+  if (index) return index
+  const methods = new Map<string, DiscoveryDocument['methods'][number]>()
+  for (let i = 0; i < doc.methods.length; i++) {
+    const m = doc.methods[i]!
+    methods.set(m.name, m)
+  }
+  const subscriptions = new Map<string, DiscoveryDocument['x-theuth']['subscriptions'][number]>()
+  const subs = doc['x-theuth'].subscriptions
+  for (let i = 0; i < subs.length; i++) {
+    const s = subs[i]!
+    subscriptions.set(s.subscribe, s)
+  }
+  const topics = new Set<string>()
+  const events = doc['x-theuth'].events
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]!
+    topics.add(`${e.topic}@${e.version}`)
+  }
+  index = { methods, subscriptions, topics }
+  discoveryIndex.set(d, index)
+  return index
+}
+
+function supportsMethodIndexed(d: Discovery, index: IndexedDiscovery, name: string): boolean {
+  if (d.unavailable.has(name) || !index.methods.has(name)) return false
+  if (!Object.hasOwn(SUBSCRIPTIONS, name)) return true
+  const expected = SUBSCRIPTIONS[name as keyof typeof SUBSCRIPTIONS]
+  const stream = index.subscriptions.get(name)
+  return stream?.notification === expected.notification && stream.unsubscribe === expected.unsubscribe &&
+    !d.unavailable.has(stream.unsubscribe) && index.methods.has(stream.unsubscribe)
+}
+
+export function supportsTopic(d: Discovery, key: TopicKey): boolean {
+  if (!ready(d) || !d.document) return false
+  const index = getDiscoveryIndex(d, d.document)
+  return supportsMethodIndexed(d, index, 'subscribe_topics') && index.topics.has(key)
+}
+
 export function supports(d: Discovery, required: Requirements): boolean {
   if (!ready(d) || !d.document) return false
   const doc = d.document
-  const method = (name: string) => {
-    if (d.unavailable.has(name) || !doc.methods.some(m => m.name === name)) return false
-    if (!Object.hasOwn(SUBSCRIPTIONS, name)) return true
-    const expected = SUBSCRIPTIONS[name as keyof typeof SUBSCRIPTIONS]
-    const stream = doc['x-theuth'].subscriptions.find(s => s.subscribe === name)
-    return stream?.notification === expected.notification && stream.unsubscribe === expected.unsubscribe &&
-      !d.unavailable.has(stream.unsubscribe) && doc.methods.some(m => m.name === stream.unsubscribe)
+  const index = getDiscoveryIndex(d, doc)
+  if (required.methods) {
+    for (let i = 0; i < required.methods.length; i++) {
+      if (!supportsMethodIndexed(d, index, required.methods[i]!)) return false
+    }
   }
-  if (required.methods?.some(name => !method(name))) return false
-  if (required.topics?.length && (!method('subscribe_topics') || required.topics.some(key => !doc['x-theuth'].events.some(e => `${e.topic}@${e.version}` === key)))) return false
-  return !required.fields?.some(field => {
-    if (!method(field.method)) return true
-    const endpoint = doc.methods.find(m => m.name === field.method)!
-    const root = field.parameter === undefined ? endpoint.result.schema : endpoint.params.find(p => p.name === field.parameter)?.schema
-    return !hasField(doc, root, field.path, field.value)
-  })
+  if (required.topics?.length) {
+    if (!supportsMethodIndexed(d, index, 'subscribe_topics')) return false
+    for (let i = 0; i < required.topics.length; i++) {
+      if (!index.topics.has(required.topics[i]!)) return false
+    }
+  }
+  if (required.fields) {
+    for (let i = 0; i < required.fields.length; i++) {
+      const field = required.fields[i]!
+      if (!supportsMethodIndexed(d, index, field.method)) return false
+      const endpoint = index.methods.get(field.method)!
+      const root = field.parameter === undefined ? endpoint.result.schema : endpoint.params.find(p => p.name === field.parameter)?.schema
+      if (!hasField(doc, root, field.path, field.value)) return false
+    }
+  }
+  return true
 }
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)

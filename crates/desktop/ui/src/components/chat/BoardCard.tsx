@@ -4,13 +4,14 @@
 // a binding the user already changed (New chat) is left alone.
 import { Link } from '@tanstack/react-router'
 import { AppWindow, LayoutPanelTop } from 'lucide-react'
-import { useEffect } from 'react'
+import { memo, useEffect, useMemo } from 'react'
 import { ToolSpinner } from './Indicators'
 import { Button } from '@/components/ui/button'
 import { resultLine } from '@/lib/describe'
 import { useNoteChat } from '@/lib/note-chat'
 import { canPopout, openPopout } from '@/lib/popout'
-import { type Entry, useSessionField, useSessions } from '@/store/sessions'
+import { useScope } from '@/store/engine-scope'
+import { type Entry, useSessionField } from '@/store/sessions'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -36,18 +37,23 @@ export function drawingSection(entries: readonly Entry[], doc: string): string |
   return section
 }
 
-export function BoardCard({ tool, session, readOnly }: { tool: Tool; session: string; readOnly?: boolean }) {
+export const BoardCard = memo(function BoardCard({ tool, session, readOnly }: { tool: Tool; session: string; readOnly?: boolean }) {
   const title = String((tool.args as Record<string, unknown>).title ?? 'Board')
   const id = createdBoard(tool.result?.output)
   const failed = tool.result?.isError
   const running = useSessionField(session, 'running')
-  const section = useSessions((s) => (id ? drawingSection(s.sessions[session]?.entries ?? [], id) : null))
+  const drawing = !!id && !!running
+  const entriesVersion = useSessionField(session, 'entriesVersion') ?? 0
+  const { sessions: sessionsStore } = useScope()
+  const section = useMemo(() => {
+    if (!drawing || !id) return null
+    return drawingSection(sessionsStore.getState().sessions[session]?.entries ?? [], id)
+  }, [drawing, id, session, entriesVersion, sessionsStore])
   useEffect(() => {
     if (!id || readOnly) return
     const chat = useNoteChat.getState()
     if (!chat.notes[id]) chat.set(id, { session })
   }, [id, session, readOnly])
-  const drawing = !!id && !!running
   return (
     <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm" data-board-card={id ?? undefined} data-drawing={drawing || undefined}>
       <div className="flex items-center gap-2 font-medium">
@@ -73,4 +79,4 @@ export function BoardCard({ tool, session, readOnly }: { tool: Tool; session: st
       )}
     </div>
   )
-}
+})

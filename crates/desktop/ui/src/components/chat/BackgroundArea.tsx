@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { CornerLeftUp } from 'lucide-react'
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useSessionDrag } from '@/components/chat/Panes'
 import { motionAllowed } from '@/lib/animations'
@@ -54,7 +54,7 @@ export function countdown(firesAt: number, now: number): string {
  * circle; jobs · terminals · kernels · browsers · artifacts · desktop · reminders · links right), the `trailing`
  * Advisor pill last.
  */
-export function BackgroundArea({ session, trailing }: { session: string; trailing?: ReactNode }) {
+export const BackgroundArea = memo(function BackgroundArea({ session, trailing }: { session: string; trailing?: ReactNode }) {
   const { sessions: store } = useScope()
   const api = useApi()
   const canListSessions = useQuerySupport(['list_sessions'])
@@ -84,17 +84,22 @@ export function BackgroundArea({ session, trailing }: { session: string; trailin
   const tray = useTray(session)
 
   const hasTodos = !!todos && (!!todos.items.length || stale)
-  const terminalCount = new Set([...(terminals ?? []), ...(ptys ?? [])]).size
+  const terminalCount = useMemo(() => {
+    if (!terminals?.size && !ptys?.size) return 0
+    if (!ptys?.size) return terminals!.size
+    if (!terminals?.size) return ptys.size
+    return new Set([...terminals, ...ptys]).size
+  }, [terminals, ptys])
   const jobCount = jobs?.size ?? 0
   const reminderCount = reminders?.size ?? 0
   const busyKernels = kernels.filter((k) => k.phase !== 'ready').length
   // `agents` (liveRows) is the uncapped stripRows, so every dash the row could show keeps the bar visible; so does any
   // panel (`trayHasItems`), the bar being its only way in.
   const hasActivity = hasTodos || !!agents.length || jobCount > 0 || terminalCount > 0 || kernels.length > 0 || reminderCount > 0 || links.length > 0 || trayHasItems(tray)
-  const sessionRow = sessions?.find((s) => s.id === session)
+  const sessionRow = useMemo(() => sessions?.find((s) => s.id === session), [sessions, session])
   const parentId = parent ?? sessionRow?.parent ?? null
   const isObserved = Boolean(observed ?? sessionRow?.observed)
-  const parentRow = parentId ? sessions?.find((s) => s.id === parentId) : undefined
+  const parentRow = useMemo(() => (parentId ? sessions?.find((s) => s.id === parentId) : undefined), [sessions, parentId])
   const parentName = parentRow ? (parentRow.name ?? chatName(parentRow)) : 'Untitled chat'
   const showParent = Boolean(parentId) && !isObserved
 
@@ -223,7 +228,7 @@ export function BackgroundArea({ session, trailing }: { session: string; trailin
       </div>
     </>
   )
-}
+})
 
 /** Compact circular up-to-parent control for a subagent view; lives in the same left-side slot as `<SubagentDashes />`. */
 function ParentUpButton({ id, name }: { id: string; name: string }) {

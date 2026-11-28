@@ -37,7 +37,7 @@ export function createHost(o: { doc: DocId; rpc: () => BlobRpc | null; touch: bo
       if (disposed) return Promise.resolve(null)
       const hit = urls.get(key)
       if (hit) return hit
-      let p: Promise<string | null>
+      let p!: Promise<string | null>
       p = (async () => {
         const rpc = o.rpc()
         if (!rpc) return null

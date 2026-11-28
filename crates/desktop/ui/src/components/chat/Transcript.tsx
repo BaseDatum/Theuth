@@ -191,7 +191,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   const [unstuck, setUnstuck] = useState(false)
   /** Row at the viewport's midpoint: the ruler's active turn while scrolled up. */
   const [at, setAt] = useState(0)
-  const [, bump] = useReducer((x: number) => x + 1, 0)
+  const [tick, bump] = useReducer((x: number) => x + 1, 0)
 
   // 135 §2: the content column's width bucket; heights are remembered and recalled per session at this bucket.
   const column = useRef<HTMLDivElement>(null)
@@ -221,22 +221,25 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     () => buildRows(entries, pending, session, children, collapse, pinnedThinking, forms),
     [entries, pending, session, children, collapse, pinnedThinking, forms],
   )
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
   const entrance = useRef<LiveRowTracker | null>(null)
   if (!entrance.current) entrance.current = new LiveRowTracker()
   entrance.current.sync(session, rows, !!running)
-  // R1.2: the library's measurement memo keys on `getItemKey`'s identity — a new one means a full pass, so it changes
-  // only when the rows do (and with the width, so the pass re-estimates at the new bucket). The remembered heights
-  // map is hoisted: `remember` mutates it in place; a new bucket makes a new one through `width`.
-  const getItemKey = useCallback((i: number) => rows[i]?.key ?? i, [rows, width])
+  // R1.2: the library's measurement memo keys on `getItemKey`'s identity — keep it stable across streaming deltas
+  // by reading `rowsRef.current`, depending only on `[width]` so a new width bucket re-estimates while 60 Hz text
+  // deltas never invalidate cached row measurements.
+  const getItemKey = useCallback((i: number) => rowsRef.current[i]?.key ?? i, [width])
   const known = useMemo(() => (width ? heights(session, width).h : null), [session, width])
   const estimateSize = useCallback(
     (i: number): number => {
-      const row = rows[i]
+      const row = rowsRef.current[i]
       if (!row) return 96
       return known?.get(row.key) ?? estimateRow(row, (width || DEFAULT_WIDTH) - 32)
     },
-    [rows, width, known],
+    [width, known],
   )
+  const getScrollElement = useCallback(() => ref.current, [])
   if (import.meta.env.DEV) stats.current.renders++
 
   // Rows may move or be re-keyed (a prepend, a gap row, a loose prompt, a run refolded with the page before it):
@@ -303,7 +306,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
 
   const v = useVirtualizer({
     count: rows.length,
-    getScrollElement: () => ref.current,
+    getScrollElement,
     estimateSize,
     overscan: 0,
     rangeExtractor,
@@ -315,6 +318,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   vRef.current = v
   // An instance field, not an option (3.17.11): reassigned every render so it closes over the current rows and anchor.
   v.shouldAdjustScrollPositionOnItemSizeChange = predicate
+  const totalSize = v.getTotalSize()
 
   // Pinned: whenever the content grows (deltas, measurements) the view lands at the bottom.
   // Scroll-only renders leave it alone so a small upward scroll is not undone.
@@ -322,7 +326,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   useLayoutEffect(() => {
     const el = ref.current
     if (el) height.current = followContent(el, stuck.current, height.current)
-  })
+  }, [totalSize, rows, suggestions, notes, running, activity, statusText, visionStatus])
   // The viewport itself changed height with the content unchanged — the dash row or the composer below took or gave
   // back room — so the effect above never runs: re-pin when the view was at the bottom, before paint.
   useLayoutEffect(() => {
@@ -342,12 +346,12 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     if (!el || pendingWrite.current === 0) return
     if (!stuck.current) el.scrollTop += pendingWrite.current
     pendingWrite.current = 0
-  })
+  }, [tick])
 
   /** §3.3 anchor: the row under the viewport's top edge, once per frame, from virtual coordinates (no layout). R1.4: the
    * element walk (`getBoundingClientRect`) only on a slow frame — the scroller moved < `clientHeight / 4` since the
-   * last tracked one — and at rest (`settled`); mid-fling the anchor element is `null` and its row's growth counts as
-   * `moved: 0`. */
+   * last tracked one — and at rest (`settled`), and skipped completely while pinned (`stuck.current`); mid-fling or
+   * while pinned the anchor element is `null` and its row's growth counts as `moved: 0`. */
   const tracking = useRef(0)
   const tracked = useRef(0)
   const track = (settled = false) => {
@@ -358,13 +362,13 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     const slow = settled || Math.abs(top - tracked.current) < el.clientHeight / 4
     tracked.current = top
     const item = v.getVirtualItemForOffset(top)
-    const row = item && rows[item.index]
+    const row = item && rowsRef.current[item.index]
     if (!item || !row) {
       anchor.current = null
       anchorEl.current = null
       return
     }
-    const rowEl = slow ? v.elementsCache.get(item.key) : undefined
+    const rowEl = !stuck.current && slow ? v.elementsCache.get(item.key) : undefined
     const edge = rowEl ? el.getBoundingClientRect().top : 0
     const node = rowEl ? anchorElement(rowEl, edge) : null
     anchorEl.current = node
@@ -448,6 +452,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   }, [])
   // `more` flipping and a prepend landing both change the target; persist on unmount.
   useEffect(armRest, [more, head?.id])
+  useEffect(() => store.getState().pin(session), [session, store])
   useEffect(
     () => () => {
       clearTimeout(restTimer.current)
@@ -475,7 +480,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   useEffect(() => {
     const el = ref.current
     if (el && more && el.scrollHeight - slack.current <= el.clientHeight) void page()
-  })
+  }, [more, firstSeq, rows.length, totalSize, session])
 
   const onScroll = () => {
     const el = ref.current
@@ -566,7 +571,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
         <div
           ref={column}
           className={cn('relative w-full', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')}
-          style={{ height: v.getTotalSize() }}
+          style={{ height: totalSize }}
         >
           <MeasuredContext value={measured}>
             <div className="relative h-full w-full">

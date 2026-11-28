@@ -6,7 +6,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
 import { type AnyRouter, useRouter } from '@tanstack/react-router'
 import { BookOpen, FileText, type LucideIcon, MessageSquare, Mic, StickyNote } from 'lucide-react'
-import { type ComponentProps, type MouseEvent, type ReactNode, createContext, useContext, useEffect, useMemo } from 'react'
+import { type ComponentProps, type MouseEvent, type ReactNode, createContext, useContext, useEffect, useMemo, useRef } from 'react'
 import { useNotebookChat } from '@/components/notebooks/NotebookContext'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -22,17 +22,36 @@ import { useScopedDisclosure } from './disclosure'
 
 type Resolved = { hrefs: string[]; byHref: Map<string, Citation> }
 
+const EMPTY_HREFS: string[] = Object.freeze([]) as unknown as string[]
+const EMPTY_BY_HREF = new Map<string, Citation>()
+const EMPTY_RESOLVED: Resolved = Object.freeze({ hrefs: EMPTY_HREFS, byHref: EMPTY_BY_HREF })
+
 const Context = createContext<Resolved | null>(null)
 
 export const KIND_ICON: Record<CiteKind, LucideIcon> = { notes: StickyNote, sources: FileText, knowledge: BookOpen, meetings: Mic, sessions: MessageSquare }
 
 /** How many distinct citations a message carries. */
-export const citationCount = (text: string): number => collectCitations(text).length
+export const citationCount = (text: string): number => (text.includes('theuth://') ? collectCitations(text).length : 0)
 
 /** Collects the message's citations and resolves them once; chips and the footer read the result. */
 export function CitationsProvider({ text, children }: { text: string; children: ReactNode }) {
   const canQuery1 = useQuerySupport(["cite_resolve"])
-  const hrefs = useMemo(() => collectCitations(text), [text])
+  const prevHrefs = useRef<string[]>(EMPTY_HREFS)
+  const hrefs = useMemo(() => {
+    if (!text.includes('theuth://')) {
+      prevHrefs.current = EMPTY_HREFS
+      return EMPTY_HREFS
+    }
+    const found = collectCitations(text)
+    if (found.length === 0) {
+      prevHrefs.current = EMPTY_HREFS
+      return EMPTY_HREFS
+    }
+    const prev = prevHrefs.current
+    if (prev.length === found.length && prev.every((h, i) => h === found[i])) return prev
+    prevHrefs.current = found
+    return found
+  }, [text])
   // The connection's client, not `useNotebooksApi()`: a guest page has none and must not throw.
   const client = useConnection((s) => s.client)
   const { data } = useQuery({
@@ -41,7 +60,10 @@ export function CitationsProvider({ text, children }: { text: string; children: 
     enabled: canQuery1 && (client !== null && hrefs.length > 0),
     staleTime: 60_000,
   })
-  const value = useMemo<Resolved>(() => ({ hrefs, byHref: new Map((data ?? []).map((c) => [c.href, c])) }), [hrefs, data])
+  const value = useMemo<Resolved>(() => {
+    if (hrefs.length === 0) return EMPTY_RESOLVED
+    return { hrefs, byHref: new Map((data ?? []).map((c) => [c.href, c])) }
+  }, [hrefs, data])
   return <Context value={value}>{children}</Context>
 }
 

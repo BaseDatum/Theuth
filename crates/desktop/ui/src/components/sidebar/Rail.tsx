@@ -16,6 +16,7 @@ import { chatLeaves, CHAT, isDraft, PERSIST, STORAGE_KEY, usePanes } from '@/lib
 import { live, notAdvisor, notStudy, rootOf } from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
+import { useScope } from '@/store/engine-scope'
 import { type SessionSlice, useSessionField, useSessions } from '@/store/sessions'
 import { AgentTree, ago } from './AgentTree'
 import { useDeskList } from './Desks'
@@ -333,9 +334,14 @@ const POP_ROW =
   'flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg-secondary outline-hidden hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-[active=true]:font-medium data-[active=true]:text-foreground pointer-coarse:h-10'
 
 /** The running subagents of `id`, any depth: live in its slice's tree (`children`) or, before this client saw them,
- * running in `list_sessions` (`subs`). Joined inside the selector so a streamed delta does not re-render the row. */
+ * running in `list_sessions` (`subs`). Driven by O(1) `activeSessionsKey` so streamed deltas skip scanning. */
 function useRunningSubagents(id: string, subs: readonly SessionSummary[] | undefined): { id: string; name: string }[] {
-  const key = useSessions((st) => runningKey(id, subs, st.sessions))
+  const { sessions: sessionsStore } = useScope()
+  const activeSessionsKey = useSessions((st) => st.activeSessionsKey)
+  const key = useMemo(
+    () => runningKey(id, subs, sessionsStore.getState().sessions),
+    [id, subs, activeSessionsKey, sessionsStore],
+  )
   return useMemo(() => (key ? key.split('\n').map((l) => { const [sid = '', name = ''] = l.split('\t'); return { id: sid, name } }) : []), [key])
 }
 
@@ -507,7 +513,12 @@ const sectionIcon = (s: RailSection, size: string) =>
 
 /** The green dot on a section icon: anything of Active running (`running`), or any subagent running under one of its chats. */
 function SectionDot({ section, subs, running }: { section: RailSection; subs: ReadonlyMap<string, readonly SessionSummary[]>; running: boolean }) {
-  const sub = useSessions((st) => section.items.some(({ session }) => runningKey(session.id, subs.get(session.id), st.sessions) !== ''))
+  const { sessions: sessionsStore } = useScope()
+  const activeSessionsKey = useSessions((st) => st.activeSessionsKey)
+  const sub = useMemo(
+    () => !running && section.items.some(({ session }) => runningKey(session.id, subs.get(session.id), sessionsStore.getState().sessions) !== ''),
+    [running, section.items, subs, activeSessionsKey, sessionsStore],
+  )
   if (!running && !sub) return null
   return <span className={cn(ICON_MARK, 'bg-success')} aria-label="running" />
 }

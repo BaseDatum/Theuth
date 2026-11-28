@@ -8,7 +8,6 @@ const env = vi.hoisted(() => ({ pathname: '/c/chat' }))
 vi.mock('@tanstack/react-router', () => ({
   useRouterState: ({ select }: { select(s: { location: { pathname: string; search: object } }): unknown }) => select({ location: { pathname: env.pathname, search: {} } }),
 }))
-vi.mock('@/lib/costs/queries', () => ({ useCostCube: () => ({ cells: { hour: [{}] } }) }))
 vi.mock('./CostsPage', () => ({ CostsPage: () => null }))
 
 // Ours is an own property of `HTMLElement.prototype` over jsdom's `Element.prototype.clientWidth`; deleting it restores that.
@@ -19,22 +18,31 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-test('hidden, the resident page keeps the width it had, so the column resizing under it lays nothing out; on /costs it takes the column again', async () => {
+test('mounts lazily on first /costs visit, then stays resident with frozen width while hidden', async () => {
   vi.useFakeTimers()
   let column = 900
   Object.defineProperty(proto, 'clientWidth', { configurable: true, get: () => column })
   const root = createRoot(document.body.appendChild(document.createElement('div')))
   const go = (pathname: string) => act(async () => ((env.pathname = pathname), root.render(h(CostsResident))))
   await go('/c/chat')
-  // Pre-rendered hidden once the cube is held.
-  await act(async () => void vi.advanceTimersByTime(2_000))
+  // Does NOT eagerly pre-render before /costs is visited.
+  await act(async () => void vi.advanceTimersByTime(5_000))
+  expect(document.querySelector('.absolute')).toBeNull()
+  // Visiting /costs mounts it live at full column width.
+  await go('/costs')
   const box = document.querySelector<HTMLElement>('.absolute')!
+  expect(box).not.toBeNull()
+  expect(box.hasAttribute('inert')).toBe(false)
+  expect([box.style.width, box.style.right]).toEqual(['', ''])
+  // Leaving pins the width it had so background resizes lay nothing out.
+  await go('/c/chat')
   expect(box.hasAttribute('inert')).toBe(true)
   expect([box.style.width, box.style.right]).toEqual(['900px', 'auto'])
   // The sidebar toggles while away: the pinned width stays.
   column = 1100
   await go('/c/other')
   expect(box.style.width).toBe('900px')
+  // Returning to /costs restores full column sizing.
   await go('/costs')
   expect(box.hasAttribute('inert')).toBe(false)
   expect([box.style.width, box.style.right]).toEqual(['', ''])

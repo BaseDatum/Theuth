@@ -26,10 +26,13 @@ import type { AgentInfo } from '@/store/ui-events'
 import type { AppCallChanged } from "@/rpc/bindings/event.app_2ecalls.output"
 import type { Artifact } from "@/rpc/bindings/method.artifact.output"
 import type { Loaded as LoadedPage, VisionNote, VisionSource } from "@/rpc/bindings/method.agent.output"
+import { live } from '@/lib/session-tree';
 import {
   adopt,
   empty,
+  findLastAssistantId,
   fromHistoryPage,
+  hasInterruptedEntry,
   lastOpenedBy,
   interruptDangling,
   nextId,
@@ -378,6 +381,12 @@ export type SessionSlice = {
    * it is up may a replicated commit be swallowed or a settled page wait on an open reply: with it down no `TurnFinished`
    * is coming. */
   following?: boolean;
+  /** O(1) flag tracking whether `entries` contains any `interrupted` row (avoids O(N) scan on every streaming delta). */
+  hasInterrupted: boolean;
+  /** O(1) id of the last `assistant` entry in `entries`, or `null` when none exist. */
+  lastAssistantId: string | null;
+  /** Incremented on structural `entries` mutations (append/remove/replace/tool status), NOT on in-place `TextDelta`/`ReasoningDelta` text appends. */
+  entriesVersion: number;
 };
 
 /** What a page or settled snapshot must still match when it lands (48 §5): `historyGeneration` and `live` at request time. */
@@ -391,10 +400,16 @@ export const freshness = (s: SessionSlice): Freshness => ({
 
 type SessionsStore = {
   sessions: Record<string, SessionSlice>;
+  /** Incremental O(1) key encoding active/running/observed/live-children state; unchanged across streaming deltas. */
+  activeSessionsKey: string;
   /** Texts we sent ourselves, so the `TurnStarted` echo is skipped once. */
   sent: Set<string>;
   /** Events the server dropped; the UI reloads and resets it. */
   lagged: number;
+  /** Mark a loaded session as recently used for LRU retention. */
+  touch(id: string): void;
+  /** Pin a session while mounted (ref-counted) so LRU eviction never clears it; returns unpin cleanup. */
+  pin(id: string): () => void;
   /** Fold a frame's events into the touched slices with one `set`. */
   applyEvents(events: WireEvent[]): void;
   /**
@@ -489,33 +504,319 @@ export function foldCells(entries: Entry[]): Entry[] {
   return out.concat(run);
 }
 
+/** Maximum number of inactive visited sessions whose full transcript/artifacts/files stay resident in memory. */
+export const SESSION_LRU_LIMIT = 15;
+
+/**
+ * Coalesce consecutive streaming deltas (`TextDelta`, `ReasoningDelta`) and `ToolCallProgress`
+ * frames for the same session inside one rAF batch so `route()` runs once per contiguous run
+ * instead of copying `entries` and calling `jsonrepair` per token.
+ */
+export function coalesceEvents(events: readonly WireEvent[]): WireEvent[] {
+  if (events.length <= 1) return events as WireEvent[];
+  const out: WireEvent[] = [];
+  const lastText = new Map<string, number>();
+  const lastReasoning = new Map<string, number>();
+  const lastProgress = new Map<string, number>();
+
+  const clearSession = (session: string) => {
+    lastText.delete(session);
+    lastReasoning.delete(session);
+    const prefix = `${session}\0`;
+    for (const k of lastProgress.keys()) {
+      if (k.startsWith(prefix)) lastProgress.delete(k);
+    }
+  };
+
+  for (const e of events) {
+    if (e.type === "TextDelta") {
+      lastReasoning.delete(e.session);
+      const prevIdx = lastText.get(e.session);
+      if (prevIdx !== undefined) {
+        const prev = out[prevIdx] as Extract<WireEvent, { type: "TextDelta" }>;
+        out[prevIdx] = { ...prev, text: prev.text + e.text };
+        continue;
+      }
+      lastText.set(e.session, out.length);
+      out.push(e);
+    } else if (e.type === "ReasoningDelta") {
+      lastText.delete(e.session);
+      const prevIdx = lastReasoning.get(e.session);
+      if (prevIdx !== undefined) {
+        const prev = out[prevIdx] as Extract<WireEvent, { type: "ReasoningDelta" }>;
+        out[prevIdx] = { ...prev, text: prev.text + e.text };
+        continue;
+      }
+      lastReasoning.set(e.session, out.length);
+      out.push(e);
+    } else if (e.type === "ToolCallProgress") {
+      const key = `${e.session}\0${e.call_id}`;
+      const prevIdx = lastProgress.get(key);
+      if (prevIdx !== undefined) {
+        out[prevIdx] = e;
+        continue;
+      }
+      lastProgress.set(key, out.length);
+      out.push(e);
+    } else {
+      if ("session" in e && typeof e.session === "string") clearSession(e.session);
+      else {
+        lastText.clear();
+        lastReasoning.clear();
+        lastProgress.clear();
+      }
+      out.push(e);
+    }
+  }
+  return out;
+}
+
+/**
+ * Compact signature capturing only the fields that affect sidebar/rail active indicators and
+ * running subagent pills. Stays identical across 60 Hz `TextDelta`/`ReasoningDelta`/`ToolCallProgress`,
+ * `JobOutput`, and 250 ms child `beat` updates.
+ */
+function sliceActivitySignature(s: SessionSlice | undefined): string {
+  if (!s) return "";
+  const act = shownActivity(s.activity, s.harvesting) !== "idle" ? 1 : 0;
+  const run = s.running ? 1 : 0;
+  const bg =
+    s.jobs.size > 0 || s.terminals.size > 0 || s.ptys.size > 0 || s.reminders.size > 0
+      ? 1
+      : 0;
+  const obs = s.observed === undefined ? "" : (s.observed?.state ?? "n");
+  let liveChildren = "";
+  const kids = Object.values(s.children);
+  if (kids.length > 0) {
+    const parts: string[] = [];
+    for (const r of kids) {
+      if (live(r.state.state)) parts.push(`${r.id}:${r.name}`);
+    }
+    if (parts.length > 0) {
+      parts.sort();
+      liveChildren = parts.join(",");
+    }
+  }
+  if (!act && !run && !bg && !obs && !liveChildren) return "";
+  return `${act}${run}${bg}|${obs}|${liveChildren}`;
+}
+
+function isEvictable(
+  id: string,
+  s: SessionSlice,
+  currentId: string,
+  protectedPanes: ReadonlySet<string>,
+): boolean {
+  if (id === currentId || protectedPanes.has(id)) return false;
+  if (
+    s.running ||
+    shownActivity(s.activity, s.harvesting) !== "idle" ||
+    s.jobs.size > 0 ||
+    s.terminals.size > 0 ||
+    s.ptys.size > 0 ||
+    s.reminders.size > 0 ||
+    s.artifactPanel !== null ||
+    s.codemapPanel !== null ||
+    s.browserLive
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function evictSlice(s: SessionSlice): SessionSlice {
+  return {
+    ...s,
+    entries: [],
+    hasInterrupted: false,
+    lastAssistantId: null,
+    entriesVersion: s.entriesVersion + 1,
+    artifacts: new Map(),
+    files: new Map(),
+    appDrafts: new Map(),
+    appCalls: new Map(),
+    scrape: new Map(),
+    sandbox: new Map(),
+    progress: new Map(),
+    loaded: false,
+    more: false,
+    firstSeq: null,
+    contextStale: true,
+    historyGeneration: s.historyGeneration + 1,
+  };
+}
+
+let protectedSessionsProvider: (() => Iterable<string>) | null = null;
+
+/** Register a provider returning open/focused pane session IDs protected from LRU eviction. */
+export function setProtectedSessionsProvider(
+  provider: (() => Iterable<string>) | null,
+): void {
+  protectedSessionsProvider = provider;
+}
+
 /** One engine's sessions (31 §7.4); `useSessions` reads the enclosing engine's. */
-export const createSessions = (): SessionsApi =>
-  createStore<SessionsStore>()(
+export const createSessions = (options?: {
+  lruLimit?: number;
+  getProtected?: () => Iterable<string>;
+}): SessionsApi => {
+  const lruLimit = Math.max(1, options?.lruLimit ?? SESSION_LRU_LIMIT);
+  const lru = new Set<string>();
+  const pinned = new Map<string, number>();
+  const activeSignatures = new Map<string, string>();
+  let activeKeyCache = "";
+
+  const formatActiveKey = (): string => {
+    if (activeSignatures.size === 0) return "";
+    const parts: string[] = [];
+    for (const [id, sig] of activeSignatures) parts.push(`${id}=${sig}`);
+    parts.sort();
+    return parts.join("\n");
+  };
+
+  const syncActiveKey = (
+    ids: Iterable<string>,
+    sessions: Record<string, SessionSlice>,
+  ): string => {
+    let dirty = false;
+    for (const id of ids) {
+      const next = sliceActivitySignature(sessions[id]);
+      const prev = activeSignatures.get(id) ?? "";
+      if (next === prev) continue;
+      if (next) activeSignatures.set(id, next);
+      else activeSignatures.delete(id);
+      dirty = true;
+    }
+    if (dirty) activeKeyCache = formatActiveKey();
+    return activeKeyCache;
+  };
+
+  const rebuildActiveKey = (sessions: Record<string, SessionSlice>): string => {
+    activeSignatures.clear();
+    for (const [id, s] of Object.entries(sessions)) {
+      const sig = sliceActivitySignature(s);
+      if (sig) activeSignatures.set(id, sig);
+    }
+    activeKeyCache = formatActiveKey();
+    return activeKeyCache;
+  };
+
+  const touchLru = (id: string) => {
+    lru.delete(id);
+    lru.add(id);
+  };
+
+  const evictIfNeeded = (
+    sessions: Record<string, SessionSlice>,
+    currentId: string,
+  ): void => {
+    if (lru.size <= lruLimit) return;
+    const protectedPanes = new Set<string>(pinned.keys());
+    const extra = options?.getProtected?.();
+    if (extra) {
+      for (const id of extra) protectedPanes.add(id);
+    }
+    const globalProtected = protectedSessionsProvider?.();
+    if (globalProtected) {
+      for (const id of globalProtected) protectedPanes.add(id);
+    }
+
+    for (const candidate of [...lru]) {
+      if (lru.size <= lruLimit) break;
+      const slice = sessions[candidate];
+      if (!slice || !slice.loaded) {
+        lru.delete(candidate);
+        continue;
+      }
+      if (!isEvictable(candidate, slice, currentId, protectedPanes)) continue;
+      sessions[candidate] = evictSlice(slice);
+      lru.delete(candidate);
+    }
+  };
+
+  return createStore<SessionsStore>()(
     subscribeWithSelector((set, get) => ({
       sessions: {},
+      activeSessionsKey: "",
       sent: new Set(),
       lagged: 0,
+      touch(id) {
+        const s = get().sessions[id];
+        if (s?.loaded) touchLru(id);
+      },
+      pin(id) {
+        pinned.set(id, (pinned.get(id) ?? 0) + 1);
+        const s = get().sessions[id];
+        if (s?.loaded) touchLru(id);
+        let active = true;
+        return () => {
+          if (!active) return;
+          active = false;
+          const count = (pinned.get(id) ?? 1) - 1;
+          if (count <= 0) pinned.delete(id);
+          else pinned.set(id, count);
+        };
+      },
       applyEvents(events) {
+        if (events.length === 0) return;
         const { sessions, sent, lagged } = get();
+        const coalesced = coalesceEvents(events);
         const draft = { ...sessions };
+        const touched = new Set<string>();
         let changed = false;
         let dropped = 0;
-        for (const e of events) {
-          if (e.type === "Lagged") dropped += e.count;
-          else changed = route(draft, e, { sent, now: Date.now() }) || changed;
+        let deleted = false;
+        const now = Date.now();
+        const markAncestors = (start: string | null | undefined) => {
+          for (let id = start; id; ) {
+            touched.add(id);
+            id = draft[id]?.parent;
+          }
+        };
+        for (const e of coalesced) {
+          if (e.type === "Lagged") {
+            dropped += e.count;
+            continue;
+          }
+          const did = route(draft, e, { sent, now });
+          if (!did) continue;
+          changed = true;
+          if (e.type === "SessionDeleted") {
+            lru.delete(e.session);
+            deleted = true;
+          } else if (e.type === "SubagentSpawned" || e.type === "ObservedChildChanged") {
+            touched.add(e.child);
+            markAncestors(e.parent);
+          } else if ("session" in e && typeof e.session === "string") {
+            touched.add(e.session);
+            markAncestors(draft[e.session]?.parent);
+          }
         }
-        if (changed || dropped)
+        if (changed || dropped) {
+          const nextSessions = changed ? draft : sessions;
+          const activeSessionsKey = changed
+            ? deleted
+              ? rebuildActiveKey(nextSessions)
+              : syncActiveKey(touched, nextSessions)
+            : activeKeyCache;
           set({
-            sessions: changed ? draft : sessions,
+            sessions: nextSessions,
+            activeSessionsKey,
             lagged: lagged + dropped,
           });
+        }
       },
       stampTail(id, loaded, fresh) {
         const s = get().sessions[id];
         if (!s || s.historyGeneration !== fresh.gen) return;
         const entries = stampStored(s.entries, loaded.history, s.turnSeq);
-        if (entries !== s.entries) set((st) => ({ sessions: { ...st.sessions, [id]: { ...s, entries } } }));
+        if (entries !== s.entries)
+          set((st) => ({
+            sessions: {
+              ...st.sessions,
+              [id]: { ...s, entries, entriesVersion: s.entriesVersion + 1 },
+            },
+          }));
       },
       loadHistory(id, loaded, mode, fresh) {
         const before = get().sessions[id] ?? empty(id);
@@ -563,12 +864,16 @@ export const createSessions = (): SessionsApi =>
         );
         let next: SessionSlice;
         if (mode === "prepend") {
+          const merged = foldCells([...entries, ...cur.entries]);
           next = {
             ...cur,
             browser,
             codemap,
             // A page may end inside a parked run whose user row opens the page already shown.
-            entries: foldCells([...entries, ...cur.entries]),
+            entries: merged,
+            hasInterrupted: cur.hasInterrupted || hasInterruptedEntry(entries),
+            lastAssistantId: cur.lastAssistantId ?? findLastAssistantId(merged),
+            entriesVersion: cur.entriesVersion + 1,
             firstSeq: loaded.first_seq ?? cur.firstSeq,
             more: loaded.more,
           };
@@ -579,11 +884,15 @@ export const createSessions = (): SessionsApi =>
           const useEstimate =
             estimate !== undefined &&
             (cur.contextEstimated || cur.context === undefined);
+          const adopted = adopt(cur.entries, entries);
           next = {
             ...cur,
             browser,
             codemap,
-            entries: adopt(cur.entries, entries),
+            entries: adopted,
+            hasInterrupted: hasInterruptedEntry(adopted),
+            lastAssistantId: findLastAssistantId(adopted),
+            entriesVersion: cur.entriesVersion + 1,
             running: loaded.running,
             // 186: a page holding the running turn's opener names its full contact; one that starts later keeps ours.
             turnBy: !loaded.running ? undefined : opened === undefined ? cur.turnBy : (opened ?? undefined),
@@ -617,11 +926,22 @@ export const createSessions = (): SessionsApi =>
             resume: resumeFromLoaded(cur.resume, loaded.resume),
           };
         }
-        set((st) => ({ sessions: { ...st.sessions, [id]: next } }));
+        set((st) => {
+          const sessions = { ...st.sessions, [id]: next };
+          if (next.loaded) {
+            touchLru(id);
+            evictIfNeeded(sessions, id);
+          }
+          return {
+            sessions,
+            activeSessionsKey: syncActiveKey([id], sessions),
+          };
+        });
         return true;
       },
       markSent(id, text, files) {
         get().sent.add(text);
+        if (lru.has(id)) touchLru(id);
         set((st) => {
           const cur = st.sessions[id] ?? empty(id);
           const entry: Entry = {
@@ -634,7 +954,11 @@ export const createSessions = (): SessionsApi =>
           return {
             sessions: {
               ...st.sessions,
-              [id]: { ...cur, entries: [...cur.entries, entry] },
+              [id]: {
+                ...cur,
+                entries: [...cur.entries, entry],
+                entriesVersion: cur.entriesVersion + 1,
+              },
             },
           };
         });
@@ -649,7 +973,11 @@ export const createSessions = (): SessionsApi =>
         set((st) => ({
           sessions: {
             ...st.sessions,
-            [id]: { ...cur, entries: cur.entries.toSpliced(at, 1) },
+            [id]: {
+              ...cur,
+              entries: cur.entries.toSpliced(at, 1),
+              entriesVersion: cur.entriesVersion + 1,
+            },
           },
         }));
       },
@@ -661,10 +989,17 @@ export const createSessions = (): SessionsApi =>
             (e.kind === "user" || e.kind === "assistant") && e.turn === turn,
         );
         if (at < 0) return;
+        const entries = cur.entries.slice(0, at);
         set((st) => ({
           sessions: {
             ...st.sessions,
-            [id]: { ...cur, entries: cur.entries.slice(0, at) },
+            [id]: {
+              ...cur,
+              entries,
+              hasInterrupted: hasInterruptedEntry(entries),
+              lastAssistantId: findLastAssistantId(entries),
+              entriesVersion: cur.entriesVersion + 1,
+            },
           },
         }));
       },
@@ -673,9 +1008,13 @@ export const createSessions = (): SessionsApi =>
         if (!cur) return;
         const next = settleCompacting(cur);
         if (next !== cur)
-          set((st) => ({ sessions: { ...st.sessions, [id]: next } }));
+          set((st) => {
+            const sessions = { ...st.sessions, [id]: next };
+            return { sessions, activeSessionsKey: syncActiveKey([id], sessions) };
+          });
       },
       ensure(id) {
+        if (lru.has(id)) touchLru(id);
         if (!get().sessions[id])
           set((st) => ({ sessions: { ...st.sessions, [id]: empty(id) } }));
       },
@@ -692,7 +1031,8 @@ export const createSessions = (): SessionsApi =>
                 return [a.id, known ? { ...a, model: known } : a];
               }),
           );
-          return { sessions: { ...st.sessions, [id]: { ...cur, children } } };
+          const sessions = { ...st.sessions, [id]: { ...cur, children } };
+          return { sessions, activeSessionsKey: syncActiveKey([id], sessions) };
         });
       },
       setBrowserLive(id, open) {
@@ -717,6 +1057,7 @@ export const createSessions = (): SessionsApi =>
         });
       },
       setArtifacts(id, artifacts) {
+        if (lru.has(id)) touchLru(id);
         set((st) => {
           const cur = st.sessions[id] ?? empty(id);
           return {
@@ -802,24 +1143,26 @@ export const createSessions = (): SessionsApi =>
         });
       },
       setReminders(id, rows) {
-        set((st) => ({
-          sessions: {
+        set((st) => {
+          const sessions = {
             ...st.sessions,
             [id]: {
               ...(st.sessions[id] ?? empty(id)),
               reminders: new Set(rows.map((r) => r.id)),
               reminderDetails: new Map(rows.map((r) => [r.id, r])),
             },
-          },
-        }));
+          };
+          return { sessions, activeSessionsKey: syncActiveKey([id], sessions) };
+        });
       },
       setTerminals(id, ids) {
-        set((st) => ({
-          sessions: {
+        set((st) => {
+          const sessions = {
             ...st.sessions,
             [id]: { ...(st.sessions[id] ?? empty(id)), terminals: new Set(ids) },
-          },
-        }));
+          };
+          return { sessions, activeSessionsKey: syncActiveKey([id], sessions) };
+        });
       },
       markTodosStale(id) {
         set((st) => ({
@@ -838,8 +1181,8 @@ export const createSessions = (): SessionsApi =>
         // 142 F4: a gap over every session (reconnect, `Lagged`) also lost the `TurnFinished`s; drop the running
         // marks until `seedRunning` installs the engine's answer. One session leaving event focus keeps its events.
         const now = new Date().toISOString();
-        set((st) => ({
-          sessions: Object.fromEntries(
+        set((st) => {
+          const sessions = Object.fromEntries(
             Object.entries(st.sessions).map(([k, s]) => {
               const dropped = id === undefined ? reseedRunning(s, () => false, now) : s;
               return [
@@ -854,10 +1197,15 @@ export const createSessions = (): SessionsApi =>
                   : dropped,
               ];
             }),
-          ),
-        }));
+          );
+          return {
+            sessions,
+            activeSessionsKey: id === undefined ? rebuildActiveKey(sessions) : activeKeyCache,
+          };
+        });
       },
       unload() {
+        lru.clear();
         set((st) => ({
           sessions: Object.fromEntries(
             Object.entries(st.sessions).map(([id, s]) => [
@@ -878,22 +1226,28 @@ export const createSessions = (): SessionsApi =>
         const now = new Date().toISOString();
         set((st) => {
           let changed = false;
+          const touched: string[] = [];
           const sessions = { ...st.sessions };
           for (const [id, s] of Object.entries(sessions)) {
             const next = reseedRunning(s, (k) => running.get(k), now);
             if (next === s) continue;
             sessions[id] = next;
+            touched.push(id);
             changed = true;
           }
-          return changed ? { sessions } : st;
+          return changed
+            ? { sessions, activeSessionsKey: syncActiveKey(touched, sessions) }
+            : st;
         });
       },
       seedLive(rows) {
         set((st) => {
           const sessions = { ...st.sessions };
           const seen = new Set<string>();
+          const touched: string[] = [];
           for (const r of rows) {
             seen.add(r.session);
+            touched.push(r.session);
             const prev = sessions[r.session] ?? empty(r.session);
             sessions[r.session] = {
               ...prev,
@@ -909,13 +1263,18 @@ export const createSessions = (): SessionsApi =>
           }
           for (const [id, s] of Object.entries(sessions)) {
             if (seen.has(id) || !(s.jobs.size || s.ptys.size || s.terminals.size || s.reminders.size)) continue;
+            touched.push(id);
             sessions[id] = { ...s, jobs: new Set(), ptys: new Set(), terminals: new Set(), reminders: new Set(), reminderDetails: new Map(), jobBeats: {} };
           }
-          return { sessions };
+          return {
+            sessions,
+            activeSessionsKey: syncActiveKey(touched, sessions),
+          };
         });
       },
     })),
   );
+};
 
 export const useSessions = scoped((st) => st.sessions);
 

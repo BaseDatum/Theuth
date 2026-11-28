@@ -11,7 +11,8 @@ import { loadHighlighter } from '@/lib/shiki'
 import { disclosureKey, useDisclosure, useToolRuns } from '@/lib/tool-runs'
 import { cn } from '@/lib/utils'
 import { rows } from '@/lib/jobTail'
-import { useSessions, type Entry } from '@/store/sessions'
+import { useScope } from '@/store/engine-scope'
+import { useSessionField, type Entry } from '@/store/sessions'
 import type { JobLogPage, JobView } from '@/rpc/bindings/method.agent.output'
 import type { JobCursor } from '@/rpc/bindings/method.agent.input'
 import { useQuerySupport } from '@/rpc/capabilities'
@@ -141,14 +142,32 @@ export function JobCard({ job, bodyOnly = false, onJump }: { job: JobView; bodyO
   const [now, setNow] = useState(Date.now)
   const [killing, setKilling] = useState(false)
   const running = job.state === 'running'
-  const entries = useSessions((s) => s.sessions[job.session]?.entries ?? EMPTY)
+  const { sessions: sessionsStore } = useScope()
+  const entriesVersion = useSessionField(job.session, 'entriesVersion') ?? 0
   const origin = useMemo(() => {
-    const index = entries.findIndex((e) => e.kind === 'tool' && e.callId === job.call_id)
-    const entry = entries[index]
-    if (!entry || entry.kind !== 'tool') return null
-    const turn = entries.slice(0, index + 1).findLast((e) => e.kind === 'user' && e.turn !== undefined)
-    return { entry, turn: turn?.kind === 'user' ? turn.turn : undefined }
-  }, [entries, job.call_id])
+    if (!job.call_id) return null
+    const entries = sessionsStore.getState().sessions[job.session]?.entries ?? EMPTY
+    let index = -1
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i]
+      if (e?.kind === 'tool' && e.callId === job.call_id) {
+        index = i
+        break
+      }
+    }
+    if (index < 0) return null
+    const entry = entries[index]!
+    if (entry.kind !== 'tool') return null
+    let turn: number | undefined
+    for (let i = index; i >= 0; i--) {
+      const e = entries[i]
+      if (e?.kind === 'user' && e.turn !== undefined) {
+        turn = e.turn
+        break
+      }
+    }
+    return { entry, turn }
+  }, [sessionsStore, job.session, job.call_id, entriesVersion])
   useEffect(() => {
     if (!running) return
     const timer = setInterval(() => setNow(Date.now()), 1000)

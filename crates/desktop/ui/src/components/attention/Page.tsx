@@ -146,10 +146,10 @@ export function Page() {
   const items = attention.data
   const [view, setViewState] = useState(readView)
   const { filter, sort } = view
-  const setView = (next: View) => {
+  const setView = useCallback((next: View) => {
     setViewState(next)
     saveView(next)
-  }
+  }, [])
   /** Item ids, snapshotted when selected (review 12). */
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set())
   const [anchor, setAnchor] = useState<string | null>(null)
@@ -158,6 +158,8 @@ export function Page() {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [now, setNow] = useState(Date.now)
   const entries = useMemo(() => visibleEntries(items ?? [], filter, sort, now), [items, filter, sort, now])
+  const entriesRef = useRef(entries)
+  entriesRef.current = entries
   const keys = useMemo(() => entries.map((e) => e.key), [entries])
   const shownIds = useMemo(() => entries.flatMap(entryIds), [entries])
   const live = useMemo(() => (items ?? []).filter((i) => typeof i.expires_ms !== 'number' || i.expires_ms > now), [items, now])
@@ -177,7 +179,7 @@ export function Page() {
     if (!items) return
     const pruned = pruneFilter(filter, kinds.map((k) => k.kind), projects.map((p) => p.name))
     if (pruned !== filter) setView({ filter: pruned, sort })
-  })
+  }, [items, filter, kinds, projects, sort, setView])
   // Items that leave the list leave the selection.
   useEffect(() => {
     const present = new Set(shownIds)
@@ -201,12 +203,15 @@ export function Page() {
     void (next ? navigate({ to: '/attention/$id', params: { id: next }, search: true }) : navigate({ to: '/attention', search: true }))
   }, [entries, items, active, mobile, navigate])
 
+  const getScrollElement = useCallback(() => scrollRef.current, [])
+  const estimateSize = useCallback(() => 112, [])
+  const getItemKey = useCallback((i: number) => entriesRef.current[i]?.key ?? i, [])
   const v = useVirtualizer({
     count: entries.length,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => 112,
+    getScrollElement,
+    estimateSize,
     overscan: 8,
-    getItemKey: (i) => entries[i]?.key ?? i,
+    getItemKey,
   })
 
   // Review 2: the focused card left (resolved, filtered out) — focus the one now in its place and give the scroller DOM
@@ -356,9 +361,10 @@ export function Page() {
     if (k) setFocus(k)
     else if (focus === null) setFocus(keys[0] ?? null)
   }
+  const viewContextValue = useMemo(() => ({ entries }), [entries])
 
   return (
-    <ViewContext.Provider value={{ entries }}>
+    <ViewContext.Provider value={viewContextValue}>
       <article className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header
           data-tauri-drag-region={(!insideTile && mac) || undefined}
