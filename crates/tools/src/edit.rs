@@ -677,10 +677,10 @@ impl Tool for Edit {
         let path = crate::seat::writable(cx.session, &a.path)?;
         crate::seat::refuse_cell_record(&cx.resources.root, &path)?;
         match a.ops()? {
-            Ops::Old(ops) => edit_file(&path, &ops, cx.session).await,
+            Ops::Old(ops) => edit_file(&path, &ops, &cx).await,
             Ops::Range(ops) => {
                 let ops: Vec<_> = ops.into_iter().map(|o| (o.anchor, o.new)).collect();
-                crate::text::edit_ranges(cx.session, &path, ops).await
+                crate::text::edit_ranges(&cx, &path, ops).await
             }
         }
     }
@@ -693,11 +693,8 @@ const BOM: &str = "\u{feff}";
 /// atomically (tmp + rename, permissions kept). CRLF files are matched as LF
 /// and written back as CRLF; a BOM and the presence or absence of a final
 /// newline are preserved.
-async fn edit_file(
-    path: &Path,
-    ops: &[Op],
-    session: runtime::SessionId,
-) -> anyhow::Result<ToolOutput> {
+async fn edit_file(path: &Path, ops: &[Op], cx: &ToolCx) -> anyhow::Result<ToolOutput> {
+    let session = cx.session;
     let shown = path.display().to_string();
     let bytes = tokio::fs::read(path)
         .await
@@ -735,7 +732,9 @@ async fn edit_file(
         crate::textref::stamp(&mut o, session, path, &shown, raw.as_bytes());
         return Ok(o);
     }
+    let prepared = crate::tx::prepare(cx, Edit::NAME, vec![path.to_path_buf()]).await;
     write_atomic(path, out.as_bytes()).await?;
+    crate::tx::commit(prepared, vec![(path.to_path_buf(), out.as_bytes().to_vec())]).await;
     let plural = if replacements == 1 { "" } else { "s" };
     let tier_note = if tier == Tier::Exact {
         String::new()

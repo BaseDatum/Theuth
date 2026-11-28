@@ -11,6 +11,7 @@ mod plugin_cli;
 mod secret_cli;
 mod service;
 mod subsystems;
+mod tx_cli;
 mod vault_cli;
 mod worker;
 #[cfg(test)]
@@ -217,6 +218,11 @@ enum Cmd {
     Vault {
         #[command(subcommand)]
         cmd: vault_cli::VaultCmd,
+    },
+    /// Per-file copy-on-write transactions recorded by builtin file tools: list, show, undo, prune.
+    Tx {
+        #[command(subcommand)]
+        cmd: tx_cli::TxCmd,
     },
 }
 
@@ -679,6 +685,7 @@ async fn cmd_67(data_dir: &Path, config: &Figment, cmd: Cmd) -> anyhow::Result<(
         Cmd::Dreaming { .. } => unreachable!("t dreaming runs without an engine"),
         Cmd::Plugin { .. } => unreachable!("t plugin is served by plugin_cli::run"),
         Cmd::Vault { .. } => unreachable!("t vault is served by vault_cli::run"),
+        Cmd::Tx { .. } => unreachable!("t tx is served by tx_cli::run"),
     };
     match r {
         Ok(v) => {
@@ -1395,6 +1402,11 @@ tools:
     destructive: ask
   # approvals: false   # never prompt; `/approvals off always` writes this
   # pty_shell: ~        # program for `start` PTY jobs; default $SHELL, on Windows pwsh.exe else powershell.exe (58 §0.3)
+  # tx:                 # per-file copy-on-write pre-image checkpoints (`t tx list` / `t tx undo`)
+  #   enabled: true
+  #   max_entries: 500
+  #   max_bytes: 268435456
+  #   max_age_days: 30
 
 # secrets:                   # design doc 37; `/secrets`, Settings › Secrets, `t --secret-set`
 #   key_store: auto          # auto | keychain | file | sealed — how the vault key opens at boot (225); auto = keychain, else <data_dir>/secrets.key (0600) with a warning; sealed = never a key file: master password / device unlock only (`t vault`)
@@ -1767,6 +1779,7 @@ async fn run() -> anyhow::Result<()> {
             },
         }) if k8s.k8s && k8s.dry_run => return k8s_cli::dry_run(&k8s, name, image).await,
         Some(Cmd::Vault { cmd }) => return vault_cli::run(&data_dir, &config, cmd).await,
+        Some(Cmd::Tx { cmd }) => return tx_cli::run(&data_dir, &config, cmd),
         Some(cmd) => return cmd_67(&data_dir, &config, cmd).await,
         None => {}
     }

@@ -368,9 +368,11 @@ struct Written {
     diff: String,
 }
 
-/// Write `docs` all-or-nothing (§5), record their snapshots for `session`.
+/// Write `docs` all-or-nothing (§5), record their snapshots for `cx.session`
+/// and their CoW transaction pre-images under `cx.resources`.
 /// Unchanged documents are not written but still reported.
-async fn write_docs(session: runtime::SessionId, docs: &[&Doc]) -> anyhow::Result<Vec<Written>> {
+async fn write_docs(cx: &ToolCx, tool: &'static str, docs: &[&Doc]) -> anyhow::Result<Vec<Written>> {
+    let session = cx.session;
     let rendered: Vec<Vec<u8>> = docs.iter().map(|d| d.render()).collect();
     let plan: Vec<Planned> = docs
         .iter()
@@ -383,7 +385,20 @@ async fn write_docs(session: runtime::SessionId, docs: &[&Doc]) -> anyhow::Resul
             after: after.clone(),
         })
         .collect();
+    let prepared = if plan.is_empty() {
+        None
+    } else {
+        let paths: Vec<PathBuf> = plan.iter().map(|p| p.path.clone()).collect();
+        crate::tx::prepare(cx, tool, paths).await
+    };
     textref::commit(&plan).await?;
+    if !plan.is_empty() {
+        let written: Vec<(PathBuf, Vec<u8>)> = plan
+            .iter()
+            .map(|p| (p.path.clone(), p.after.clone()))
+            .collect();
+        crate::tx::commit(prepared, written).await;
+    }
     let mut out = Vec::new();
     for (d, after) in docs.iter().zip(&rendered) {
         let orig = match &d.before {
@@ -744,9 +759,10 @@ async fn paste(
     let seams = seams(&tdoc, c, d);
     let tshown = tdoc.shown.clone();
 
+    let tool_name = if cut { MoveText::NAME } else { CopyText::NAME };
     let files = match (cut, src_doc.as_ref()) {
-        (true, Some(sd)) => write_docs(session, &[sd, &tdoc]).await?,
-        _ => write_docs(session, &[&tdoc]).await?,
+        (true, Some(sd)) => write_docs(cx, tool_name, &[sd, &tdoc]).await?,
+        _ => write_docs(cx, tool_name, &[&tdoc]).await?,
     };
     let verb = if cut { "moved" } else { "copied" };
     let ind = match mode {
@@ -898,7 +914,7 @@ impl Tool for Indent {
         let delta = target - base as i64;
         let bytes = rendered_bytes(&sh.lines, doc.crlf);
         doc.lines.splice(x - 1..y, sh.lines);
-        let files = write_docs(session, &[&doc]).await?;
+        let files = write_docs(&cx, Self::NAME, &[&doc]).await?;
         let mut notes = p.notes;
         notes.extend(strings_note(strings, sh.kept));
         let head = format!(
@@ -920,10 +936,11 @@ impl Tool for Indent {
 /// they must not overlap and apply together, bottom-up. `new` replaces the
 /// lines with their breaks; `""` deletes them.
 pub(crate) async fn edit_ranges(
-    session: runtime::SessionId,
+    cx: &ToolCx,
     path: &Path,
     ops: Vec<(Anchor, String)>,
 ) -> anyhow::Result<ToolOutput> {
+    let session = cx.session;
     let shown = path.display().to_string();
     let mut doc = Doc::load(path.to_path_buf(), &shown, false).await?;
     let mut p = Parsed::default();
@@ -977,7 +994,7 @@ pub(crate) async fn edit_ranges(
         };
         doc.lines.splice(a - 1..*b, lines);
     }
-    let files = write_docs(session, &[&doc]).await?;
+    let files = write_docs(cx, crate::edit::Edit::NAME, &[&doc]).await?;
     let head = if spans.len() == 1 {
         single
     } else {

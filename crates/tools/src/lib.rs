@@ -65,6 +65,7 @@ pub mod shell;
 pub mod shell_registry;
 pub mod text;
 pub mod textref;
+pub mod tx;
 
 pub use activity::{
     Activity, ActivitySink, Admission, Admit, Kind, Notice, Operation, OperationId, Rejected,
@@ -735,6 +736,9 @@ pub struct ToolsConfig {
     /// 219 §3.1: harness-wide always-ask entries (`tools.always_ask`): registered tool
     /// names or [`registry::mcp_server_key`]s whose calls always raise a human card.
     pub always_ask: Vec<String>,
+    /// Per-file copy-on-write action transaction backups and retention (`tools.tx`).
+    #[serde(default)]
+    pub tx: tx::TxConfig,
 }
 
 impl Default for ToolsConfig {
@@ -756,6 +760,7 @@ impl Default for ToolsConfig {
             pty_tree_cpu_pct: 2,
             builtins: BuiltinsConfig::default(),
             categories: ToolCategoriesConfig::default(),
+            tx: tx::TxConfig::default(),
         }
     }
 }
@@ -867,6 +872,8 @@ impl runtime::Plugin for ToolsPlugin {
     async fn start(self: Box<Self>, rt: &runtime::Runtime) -> anyhow::Result<()> {
         declare_wire(rt).await?;
         seat::set_data_dir(&rt.data_dir);
+        let cfg = registry::config(rt)?;
+        tx::set_config(cfg.tx);
         let registry = registry::start(rt).await?;
         let _ = registry
             .ask(RegisterPrompt {
@@ -874,7 +881,7 @@ impl runtime::Plugin for ToolsPlugin {
                 text: prompt_block(&rt.data_dir),
             })
             .await;
-        mcp::start(rt, registry, registry::config(rt)?.policy).await
+        mcp::start(rt, registry, cfg.policy).await
     }
 }
 
