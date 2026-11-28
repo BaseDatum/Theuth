@@ -15,10 +15,10 @@ import { Button } from '@/components/ui/button'
 import { useApi } from '@/lib/rpc'
 import { useSnapshot } from '@/lib/snapshot-mode'
 import { FenceScope, useScopedDisclosure } from '../disclosure'
-import { FenceContext, FenceFallback } from './JsonRenderFence'
+import { FenceContext, FenceFallback } from './FenceContext'
 import { registerDiagramHosts } from './diagram-hosts'
 import { useBare } from './bare'
-import { INERT, openAsApp, staticProvider } from './OpenUIFence'
+import { INERT, openAsApp, staticProvider } from './OpenUIFenceShared'
 
 // 123 §6: a static openui fence draws its diagrams with the chat's renderers, as `AppHost` does.
 registerDiagramHosts()

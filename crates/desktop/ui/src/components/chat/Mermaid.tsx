@@ -15,7 +15,7 @@ import { type SnapshotMode, useSnapshot } from '@/lib/snapshot-mode'
 import { subscribeDark } from '@/lib/theme'
 import { DiagramFrame } from './DiagramFrame'
 import { FenceScope } from './disclosure'
-import { ErrorCard, FenceContext } from './surface/JsonRenderFence'
+import { ErrorCard, FenceContext } from './surface/FenceContext'
 
 /** 65 §4.2. `layout` unset: ELK is 12's default; a diagram's frontmatter may still say `layout: dagre`. */
 function config(t: DiagramTokens = diagramTokens()): MermaidConfig {

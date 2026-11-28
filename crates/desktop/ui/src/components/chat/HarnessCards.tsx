@@ -17,7 +17,7 @@ import type { Risk } from "@/rpc/bindings/method.agent.output"
 import type { Entry } from '@/store/sessions'
 import { markdownComponents, plugins, shikiTheme } from './MessageAssistant'
 import { Details, FenceText } from './disclosure'
-import { FenceContext } from './surface/JsonRenderFence'
+import { FenceContext } from './surface/FenceContext'
 
 const SHELL = 'my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm'
 const SUMMARY = 'flex items-center gap-2 rounded-sm focus-visible:outline-2'

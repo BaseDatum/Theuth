@@ -97,7 +97,7 @@ export function supports(d: Discovery, required: Requirements): boolean {
     if (required.fields?.length) return false
     if (required.methods) {
       for (let i = 0; i < required.methods.length; i++) {
-        if (d.unavailable.has(required.methods[i]!)) return false
+        if (d.unavailable?.has(required.methods[i]!)) return false
       }
     }
     return true

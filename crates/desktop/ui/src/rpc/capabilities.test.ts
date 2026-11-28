@@ -5,15 +5,18 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { useConnection } from '@/store/connection'
 import { Capability } from './capabilities'
-import { RpcClient, type ConnState, type Transport } from './client'
+import { RpcClient, type ConnState } from './client'
 import { disconnected, supports, type Discovery, type DiscoveryDocument } from './discovery'
 import { SUBSCRIPTIONS } from './bindings/client'
 
 function makeTransport() {
+  type T = ConstructorParameters<typeof RpcClient>[0]
+  type StateCb = Parameters<T['onState']>[0]
   const msgListeners = new Set<(text: string) => void>()
-  const stateListeners = new Set<(s: ConnState, why?: string) => void>()
+  const stateListeners = new Set<StateCb>()
   const sent: string[] = []
-  const transport: Transport = {
+  const transport: T = {
+    async connect() {},
     send(text) {
       sent.push(text)
     },
@@ -31,7 +34,7 @@ function makeTransport() {
   return {
     transport,
     sent,
-    emitState(s: ConnState, why?: string) {
+    emitState(s: ConnState, why?: Parameters<StateCb>[1]) {
       for (const cb of stateListeners) cb(s, why)
     },
     emitMessage(obj: unknown) {
@@ -98,7 +101,7 @@ describe('Capability and discovery resilience across transient reconnects & lega
     const firstDoc = client.discovery.document
 
     // Transient drop on same engine: phase becomes 'connecting', document stays preserved!
-    t.emitState('reconnecting', 'onclose code=1006')
+    t.emitState('reconnecting')
     expect(client.discovery.phase).toBe('connecting')
     expect(client.discovery.document).toBe(firstDoc)
     expect(supports(client.discovery, { methods: ['list_artifacts'] })).toBe(true)
@@ -135,7 +138,7 @@ describe('Capability and discovery resilience across transient reconnects & lega
 
     // 1. Cold connecting (document: null): must NOT flash Unavailable.
     useConnection.getState().setDiscovery(disconnected())
-    await act(async () => root.render(h(Capability, { required: req }, h(ArtifactsView))))
+    await act(async () => root.render(h(Capability, { required: req, children: h(ArtifactsView) })))
     expect(host.textContent).not.toContain('Unavailable on this engine')
     expect(host.querySelector('[data-testid="artifacts-view"]')).toBeNull()
 
