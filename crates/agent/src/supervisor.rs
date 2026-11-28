@@ -26209,6 +26209,30 @@ done
 
         // Let x finish normally so it becomes idle, then stop it.
         agents.tell(finished(x)).await.unwrap();
+        // Wait for x's underlying Session actor to finish winding down its
+        // async turn so `stop_child` deterministically observes it as idle.
+        let mut x_idle = false;
+        for _ in 0..200 {
+            let (tracked, actor) = agents
+                .ask(With(move |a: &mut Agents| {
+                    (
+                        a.running.contains(&x) || a.child_turns.contains_key(&x),
+                        a.live(x).cloned(),
+                    )
+                }))
+                .await
+                .unwrap();
+            let actor_running = match actor {
+                Some(actor) => actor.is_running().await,
+                None => false,
+            };
+            if !tracked && !actor_running {
+                x_idle = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(x_idle, "x did not become idle within 2s");
         let r_idle = agents
             .ask(StopChild {
                 caller: p,
