@@ -144,6 +144,15 @@ export function useTier(header: RefObject<HTMLElement | null>, row: RefObject<HT
   return tier
 }
 
+/** The title shown in the chat header bar: empty on the new-chat view, otherwise the session's formatted title. */
+export function headerTitle(
+  session: string | null,
+  liveTitle?: string | null,
+  row?: { title: string; created_at: string },
+): string {
+  return session ? chatTitle(liveTitle || (row ? chatName(row) : 'Untitled chat')) : ''
+}
+
 /**
  * 52 px bar over the column. Every control is one `HeaderItem` (`headerOrder`), rendered inline by the full bar and,
  * when the pane is too narrow for that (`useTier`), either kept in the compact bar (title · popout · chevron · ⋯) or
@@ -204,12 +213,11 @@ export function Header({
   const tier = useTier(ref, rowRef)
   const compact = tier > 0
 
-  const raw = session ? liveTitle || (row ? chatName(row) : 'Untitled chat') : 'New chat'
-  const title = chatTitle(raw)
+  const title = headerTitle(session, liveTitle, row)
   // Beside other panes the bar drags this one (`useViewDrag`) and must not be a window drag region.
   const drag = useViewDrag()
   // The pane's Trellis tab (shown while it shares a panel): the chat's title, a dot while its turn runs.
-  useViewTitle(title)
+  useViewTitle(title || 'New chat')
   useViewBadge(running || null)
   const region = (mac && drag.region) || undefined
   // A popped window has no sidebar to open and is already its own window: no toggle, no search, no popout button.
@@ -239,9 +247,9 @@ export function Header({
     // `w-0 flex-1`: takes the slack without counting towards the bar's natural width, so a long title never pushes
     // the controls out; it truncates to nothing before they move (or, in the full bar, before the tier drops).
     title: () => (
-      <span data-tauri-drag-region={region} className="flex w-0 min-w-0 flex-1 items-center gap-1.5 truncate text-sm font-medium" title={title}>
+      <span data-tauri-drag-region={region} className="flex w-0 min-w-0 flex-1 items-center gap-1.5 truncate text-sm font-medium" title={title || undefined}>
         {observed && <EyeMark className="size-3.5" />}
-        <span className="truncate">{title}</span>
+        {title && <span className="truncate">{title}</span>}
       </span>
     ),
     memory: (mode) => (session ? <MemoryBadge session={session} summary={row} row={mode === 'row'} open={host === null ? memory : memoryTile} onToggle={toggleMemory} /> : null),
