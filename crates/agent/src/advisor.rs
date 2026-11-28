@@ -459,6 +459,20 @@ impl kameo::Actor for Advisors {
     }
 }
 
+/// Internal startup message that hydrates links on the actor's mailbox before
+/// any externally delivered message runs (Kameo preserves FIFO delivery).
+struct Hydrate;
+
+impl Message<Hydrate> for Advisors {
+    type Reply = ();
+
+    async fn handle(&mut self, _: Hydrate, _: &mut Context<Self, Self::Reply>) {
+        if let Err(e) = self.load().await {
+            tracing::warn!("advisor: async link hydration failed: {e:#}");
+        }
+    }
+}
+
 impl Advisors {
     /// Load every link (125 §4.14), spawn, register and subscribe. Runs
     /// before `resume_scan` (which the activity registration triggers).
@@ -486,18 +500,49 @@ impl Advisors {
         Ok(actor)
     }
 
+    /// Spawn and register the actor immediately, enqueueing link hydration on
+    /// its FIFO mailbox before registration/subscription so startup does not
+    /// block on SQLite reads while still guaranteeing links are loaded before
+    /// any external message is handled.
+    pub async fn start_async(
+        store: Store,
+        rt: Runtime,
+        cfg: AdvisorConfig,
+        compact_at: f32,
+        redact: Arc<dyn Fn(&str) -> String + Send + Sync>,
+    ) -> anyhow::Result<ActorRef<Self>> {
+        let me = Self {
+            store,
+            rt: rt.clone(),
+            cfg,
+            redact,
+            compact_at,
+            links: HashMap::new(),
+            by_advisor: HashMap::new(),
+            oneshots: HashSet::new(),
+        };
+        let actor = Self::spawn_with_mailbox(me, runtime::subscriber_mailbox());
+        let _ = actor.tell(Hydrate).await;
+        actor.register(ADVISORS_ACTOR)?;
+        rt.subscribe::<Self, AgentEvent>(&actor).await;
+        Ok(actor)
+    }
+
     /// Boot: re-seed every cursor at the current rendered length with an
     /// empty prefix, mark the next update with the restart preface,
     /// `reviewing` → `idle`; `paused`/`halted` stay.
     async fn load(&mut self) -> anyhow::Result<()> {
         for mut row in self.store.advisor_links().await? {
             let was = row.cursor;
-            let count = self.counted_rows(row.session).await?.len() as i64;
+            let prev_state = row.state;
+            let count = self.store.advisor_counted_rows(row.session).await?;
             row.cursor = count;
             if row.state == AdvisorState::Reviewing {
                 row.state = AdvisorState::Idle;
             }
-            self.store.put_advisor_link(&row).await?;
+            if row.cursor != was || row.state != prev_state {
+                self.store.put_advisor_link(&row).await?;
+            }
             let mut link = Link::new(row, self.cfg.max_notes_per_update, 0);
             link.preface = Some(format!(
                 "_(engine restarted: steps between {was} and now were not reviewed)_"

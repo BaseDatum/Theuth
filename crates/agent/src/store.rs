@@ -86,6 +86,9 @@ pub struct Store {
     session: Arc<Mutex<Option<capture::Session>>>,
     /// A `:memory:` private store: one pool, no capture, no log.
     private: bool,
+    /// On-disk database path (`None` for private `:memory:` stores), used to
+    /// inspect `<path>-wal` size during periodic WAL maintenance.
+    path: Option<PathBuf>,
     /// This engine's mesh id as `sessions.owner` spells it; `""` when opened
     /// without one (a lone engine: every `''` row is ours).
     me: Arc<str>,
@@ -223,6 +226,12 @@ impl WriteTx<'_> {
             midway.0 = None;
         }
         done
+    }
+
+    /// Explicitly roll back this write transaction without committing or logging.
+    pub(crate) async fn rollback(self) -> anyhow::Result<()> {
+        self.tx.rollback().await?;
+        Ok(())
     }
 
     async fn log_and_commit(mut self) -> anyhow::Result<()> {
@@ -381,7 +390,13 @@ impl ApplyTx<'_> {
 
     /// Commit without logging; `Drop` turns capture back on.
     pub async fn commit(mut self) -> anyhow::Result<()> {
-        let tx = self.tx.take().expect("open apply transaction");
+        let mut tx = self.tx.take().expect("open apply transaction");
+        // Remote sync may introduce sessions/model_calls whose `cost_owners`
+        // arrive on a separate stream; clear the one-shot boot marker so the
+        // next open (or explicit `repair_cost_owners`) can repair them.
+        sqlx::query("DELETE FROM local_meta WHERE key = 'cost_owners_repaired'")
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -772,13 +787,24 @@ impl Store {
             .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(Duration::from_secs(5));
+            .busy_timeout(Duration::from_secs(5))
+            .pragma("cache_size", "-64000")
+            .pragma("mmap_size", "268435456")
+            .pragma("temp_store", "MEMORY")
+            .pragma("journal_size_limit", "67108864")
+            .pragma("auto_vacuum", "INCREMENTAL");
         // Migrations (and any backfill) run before the capture session exists:
         // DDL on an attached table would leave the session unusable.
         let read = SqlitePoolOptions::new()
             .max_connections(4)
             .idle_timeout(None)
             .max_lifetime(None)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    let _ = sqlx::query("PRAGMA optimize").execute(&mut *conn).await;
+                    Ok(())
+                })
+            })
             .connect_with(opts.clone())
             .await
             .with_context(|| format!("open {}", path.display()))?;
@@ -789,14 +815,22 @@ impl Store {
         if !me.is_empty() {
             // 68 §8 / 139 D17: a store written before this engine had a mesh
             // identity; local and unreplicated (Revision 1 Q6: log only).
-            let n = sqlx::query("UPDATE sessions SET owner = ? WHERE owner = ''")
-                .bind(&*me)
-                .execute(&read)
-                .await
-                .context("backfill sessions.owner")?
-                .rows_affected();
-            if n > 0 {
-                tracing::info!("68: claimed {n} unowned session(s) as {me}");
+            // Fast EXISTS probe uses partial index `sessions_unowned`.
+            let has_unowned: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE owner = '')")
+                    .fetch_one(&read)
+                    .await
+                    .context("check unowned sessions")?;
+            if has_unowned {
+                let n = sqlx::query("UPDATE sessions SET owner = ? WHERE owner = ''")
+                    .bind(&*me)
+                    .execute(&read)
+                    .await
+                    .context("backfill sessions.owner")?
+                    .rows_affected();
+                if n > 0 {
+                    tracing::info!("68: claimed {n} unowned session(s) as {me}");
+                }
             }
         }
         // 180 D3: owners that replicated `sessions`, `model_calls`,
@@ -804,15 +838,42 @@ impl Store {
         // backs (the record replica delivers `cost_owners` on its own stream,
         // often minutes after the session log). Stand-ins carry the sentinel
         // HLC, so the record replica lets the owner's real row replace them.
-        match repair_cost_owners(&read).await {
-            Ok(r) if r.derived + r.tombstoned > 0 => tracing::info!(
-                "accounting: repaired {} missing cost owner(s): {} derived from sessions, {} tombstoned root(s)",
-                r.derived + r.tombstoned,
-                r.derived,
-                r.tombstoned
-            ),
-            Ok(_) => {}
-            Err(e) => tracing::warn!("accounting: cost owner repair: {e:#}"),
+        // Gated by `local_meta` so clean restarts do not scan 250k+ rows;
+        // `ApplyTx::commit` invalidates the marker whenever remote rows arrive.
+        let cost_repaired: Option<String> =
+            sqlx::query_scalar("SELECT value FROM local_meta WHERE key = 'cost_owners_repaired'")
+                .fetch_optional(&read)
+                .await
+                .unwrap_or(None);
+        if cost_repaired.as_deref() != Some("1") {
+            match repair_cost_owners(&read).await {
+                Ok(r) => {
+                    if r.derived + r.tombstoned > 0 {
+                        tracing::info!(
+                            "accounting: repaired {} missing cost owner(s): {} derived from sessions, {} tombstoned root(s)",
+                            r.derived + r.tombstoned,
+                            r.derived,
+                            r.tombstoned
+                        );
+                    }
+                    let non_empty: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM sessions) \
+                         OR EXISTS(SELECT 1 FROM cost_owners) \
+                         OR EXISTS(SELECT 1 FROM model_calls)",
+                    )
+                    .fetch_one(&read)
+                    .await
+                    .unwrap_or(false);
+                    if non_empty {
+                        let _ = sqlx::query(
+                            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('cost_owners_repaired', '1')",
+                        )
+                        .execute(&read)
+                        .await;
+                    }
+                }
+                Err(e) => tracing::warn!("accounting: cost owner repair: {e:#}"),
+            }
         }
         #[cfg(not(target_os = "ios"))]
         let session: Arc<Mutex<Option<capture::Session>>> = Arc::new(Mutex::new(None));
@@ -868,6 +929,7 @@ impl Store {
             #[cfg(not(target_os = "ios"))]
             session,
             private: false,
+            path: Some(path.to_path_buf()),
             #[cfg(not(target_os = "ios"))]
             clock,
             me,
@@ -884,10 +946,36 @@ impl Store {
         };
         // 0065: provenance of rows consumed before `messages.peer`, captured
         // so it replicates (the writer and its capture session exist now).
-        match store.backfill_peer_origins().await {
-            Ok(0) => {}
-            Ok(n) => tracing::info!("0065: recorded peer provenance on {n} history row(s)"),
-            Err(e) => tracing::warn!("0065: peer provenance backfill: {e:#}"),
+        // Gated by `local_meta` + partial index `peer_exchanges_history` so
+        // clean restarts avoid scanning `peer_exchanges`/`messages`.
+        let peer_backfilled: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM local_meta WHERE key = 'peer_origins_backfilled'",
+        )
+        .fetch_optional(&store.read)
+        .await
+        .unwrap_or(None);
+        if peer_backfilled.as_deref() != Some("1") {
+            let has_history: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM peer_exchanges WHERE history_seq IS NOT NULL)",
+            )
+            .fetch_one(&store.read)
+            .await
+            .unwrap_or(false);
+            if has_history {
+                match store.backfill_peer_origins().await {
+                    Ok(n) => {
+                        if n > 0 {
+                            tracing::info!("0065: recorded peer provenance on {n} history row(s)");
+                        }
+                        let _ = sqlx::query(
+                            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('peer_origins_backfilled', '1')",
+                        )
+                        .execute(&store.write)
+                        .await;
+                    }
+                    Err(e) => tracing::warn!("0065: peer provenance backfill: {e:#}"),
+                }
+            }
         }
         Ok(store)
     }
@@ -919,6 +1007,7 @@ impl Store {
             #[cfg(not(target_os = "ios"))]
             session: Arc::new(Mutex::new(None)),
             private: true,
+            path: None,
             me: Arc::from(""),
             #[cfg(not(target_os = "ios"))]
             tables: Arc::new(Vec::new()),
@@ -940,6 +1029,13 @@ impl Store {
         self.private
     }
 
+    /// Repair any missing `cost_owners` rows referenced by `sessions`,
+    /// `model_calls`, `remote_meters`, or `remote_turns` (callable on demand
+    /// when sync imports new owners).
+    pub async fn repair_cost_owners(&self) -> anyhow::Result<accounting::OwnersRepaired> {
+        repair_cost_owners(&self.write).await
+    }
+
     /// Flush and truncate the SQLite WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) on
     /// the write connection so pending transactions are safely folded into the
     /// main database file before OS suspension (e.g. iOS backgrounding).
@@ -952,6 +1048,40 @@ impl Store {
             .execute(&self.write)
             .await
             .context("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        Ok(())
+    }
+
+    /// Periodic WAL hygiene, incremental freelist reclamation, and query
+    /// planner statistics maintenance. No-op on private in-memory stores.
+    pub async fn maintenance_tick(&self) -> anyhow::Result<()> {
+        if self.private {
+            return Ok(());
+        }
+        sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
+            .execute(&self.write)
+            .await
+            .context("PRAGMA wal_checkpoint(PASSIVE)")?;
+        if let Some(path) = &self.path {
+            const WAL_TRUNCATE_THRESHOLD: u64 = 64 * 1024 * 1024;
+            let mut wal = path.as_os_str().to_os_string();
+            wal.push("-wal");
+            if let Ok(meta) = std::fs::metadata(&wal)
+                && meta.len() > WAL_TRUNCATE_THRESHOLD
+            {
+                sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+                    .execute(&self.write)
+                    .await
+                    .context("PRAGMA wal_checkpoint(TRUNCATE)")?;
+            }
+        }
+        sqlx::query("PRAGMA incremental_vacuum(2000)")
+            .execute(&self.write)
+            .await
+            .context("PRAGMA incremental_vacuum(2000)")?;
+        sqlx::query("PRAGMA optimize")
+            .execute(&self.write)
+            .await
+            .context("PRAGMA optimize")?;
         Ok(())
     }
 
@@ -2304,7 +2434,7 @@ impl Store {
             None => (0, 0, -1, None),
         };
         let rows = rows_in(&mut tx, id, tail_from).await?;
-        drop(tx);
+        tx.rollback().await?;
         let mut images = Vec::new();
         if let Some((h, mask)) = &head {
             images.extend(crate::vision::images(ContextOwner::Head { epoch }, h, mask));
@@ -3164,7 +3294,7 @@ impl Store {
         let mut tx = self.read.begin().await?;
         let revision = revision_in(&mut tx, &id.to_string()).await?;
         let mut active = active_in(&mut tx, id).await?;
-        drop(tx);
+        tx.rollback().await?;
         self.mark_peers(id, &mut active).await?;
         let groups = active.groups();
         Ok(active.snapshot(&revision.to_string(), &groups))
@@ -3365,7 +3495,7 @@ impl Store {
         let revision = revision_in(&mut tx, &sid).await?.to_string();
         let rows = rows_in(&mut tx, id, 0).await?;
         let epochs = epochs_in(&mut tx, &sid).await?;
-        drop(tx);
+        tx.rollback().await?;
         let latest = epochs.last().map(|(e, _)| (e.n, e.tail_from, e.at_seq));
         let (epoch, tail_from, at_seq) = latest.unwrap_or((0, 0, -1));
         let mut active = Active {
@@ -3477,6 +3607,88 @@ impl Store {
     /// rows (125 §4.2) hidden.
     pub async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
         self.list_sessions_incl(false).await
+    }
+
+    /// Lightweight `(id, parent)` projection of `sessions` for startup
+    /// topology loading (avoids `list_sessions`'s recursive ancestor CTEs).
+    pub async fn list_session_parents(&self) -> anyhow::Result<Vec<(SessionId, Option<SessionId>)>> {
+        let rows: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, parent FROM sessions")
+                .fetch_all(&self.read)
+                .await?;
+        rows.into_iter()
+            .map(|(id, parent)| {
+                let id = id.parse().context("bad session id")?;
+                let parent = parent
+                    .map(|p| p.parse().context("bad parent session id"))
+                    .transpose()?;
+                Ok((id, parent))
+            })
+            .collect()
+    }
+
+    /// Count rendered advisor-counted history entries for `id` without loading
+    /// `context_history`, epochs, peer provenance, or UI metadata. Matches
+    /// `rows_since(id, 0)` filtered by `advisor::render::counted`.
+    pub async fn advisor_counted_rows(&self, id: SessionId) -> anyhow::Result<i64> {
+        let sid = id.to_string();
+        let mut tx = self.read.begin().await?;
+        let user_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM messages \
+             WHERE session_id = ?1 \
+               AND seq < COALESCE((SELECT cut_at FROM sessions WHERE id = ?1), 9223372036854775807) \
+               AND advisory IS NULL \
+               AND json_extract(body, '$.role') = 'User'",
+        )
+        .bind(&sid)
+        .fetch_one(&mut *tx)
+        .await?;
+        let bodies: Vec<(String,)> = sqlx::query_as(
+            "SELECT body FROM messages \
+             WHERE session_id = ?1 \
+               AND seq < COALESCE((SELECT cut_at FROM sessions WHERE id = ?1), 9223372036854775807) \
+               AND json_extract(body, '$.role') IN ('Assistant', 'Tool') \
+             ORDER BY seq",
+        )
+        .bind(&sid)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        let mut count = user_count;
+        let mut pending: Vec<String> = Vec::new();
+        for (body,) in bodies {
+            let m: ChatMessage = serde_json::from_str(&body)
+                .with_context(|| format!("decode message body in session {id}"))?;
+            match m.role {
+                ChatRole::Assistant => {
+                    let reasoning = m.content.reasoning_contents().concat();
+                    if !reasoning.trim().is_empty() {
+                        count += 1;
+                    }
+                    if !text_of(&m.content).is_empty() {
+                        count += 1;
+                    }
+                    for part in m.content.iter() {
+                        if let Some(call) = part.as_tool_call() {
+                            pending.push(call.call_id.clone());
+                        }
+                    }
+                }
+                ChatRole::Tool => {
+                    for part in m.content.iter() {
+                        if let Some(resp) = part.as_tool_response() {
+                            if let Some(pos) = pending.iter().position(|cid| cid == &resp.call_id) {
+                                pending.remove(pos);
+                            }
+                            count += 1;
+                        }
+                    }
+                }
+                ChatRole::User | ChatRole::System => {}
+            }
+        }
+        count += pending.len() as i64;
+        Ok(count)
     }
 
     /// [`Store::list_sessions`] with `kind = advisor` rows included when

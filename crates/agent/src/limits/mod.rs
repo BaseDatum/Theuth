@@ -344,7 +344,7 @@ impl LimitsHub {
         shutdown: tokio_util::sync::CancellationToken,
     ) {
         let first = if source == Source::Local {
-            0
+            5_000
         } else {
             FIRST_POLL_MS
         };
@@ -510,9 +510,11 @@ fn load(path: &Path) -> Option<UsageLimits> {
 fn open_db(path: &Path) -> sqlx::SqlitePool {
     let opts = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(path)
-        .read_only(true);
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(5));
     sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
+        .idle_timeout(Some(Duration::from_secs(30)))
         .connect_lazy_with(opts)
 }
 

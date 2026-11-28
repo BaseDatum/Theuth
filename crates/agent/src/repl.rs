@@ -214,7 +214,8 @@ impl RunCx {
 
 /// Python workers harness-wide (08 §9): a turn holds one from its first cell
 /// to its end, so this bounds concurrently *executing* turns, independent of
-/// the per-tree child caps (01 §2.6). Lazy: `min_processes` stays 1.
+/// the per-tree child caps (01 §2.6). Lazy: `min_processes` stays 0 so boot
+/// never blocks spawning a subprocess before the first cell runs.
 pub const REPL_POOL_MAX: usize = 48;
 
 /// Start the worker pool on `worker`, spawned as `<worker> subprocess`. In
@@ -224,7 +225,7 @@ pub const REPL_POOL_MAX: usize = 48;
 #[cfg(not(any(target_os = "ios", feature = "inproc-monty")))]
 pub async fn open_pool(worker: &Path, max_processes: usize) -> Option<Arc<MontyPool>> {
     let mut pool = PoolConfig::subprocess(worker);
-    pool.min_processes = 1;
+    pool.min_processes = 0;
     pool.max_processes = max_processes.max(1);
     pool.request_timeout = Some(REQUEST_TIMEOUT);
     pool.max_checkouts_per_worker = Some(100);

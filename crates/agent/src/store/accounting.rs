@@ -853,18 +853,46 @@ impl Store {
 
     /// Startup: attempts still `pending`/`dispatched` become `unresolved`
     /// (neither lost nor resent). Returns how many.
+    ///
+    /// Scoped to locally writable owners matching [`crate::store::WriteTx`]'s
+    /// fence (`session_epochs` / `sessions` highest-epoch owner is `''` or
+    /// `self.me`), so remote-owned open calls never trip `NotOwner` and roll
+    /// back the entire transaction.
     pub async fn unresolve_open_calls(&self) -> anyhow::Result<u64> {
+        let has_open: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM model_calls WHERE status IN (?, ?))",
+        )
+        .bind(CallStatus::Pending.as_str())
+        .bind(CallStatus::Dispatched.as_str())
+        .fetch_one(&self.read)
+        .await?;
+        if !has_open {
+            return Ok(0);
+        }
         let mut tx = self.begin_write().await?;
         let owners: Vec<(String,)> = sqlx::query_as(
-            "UPDATE model_calls SET status = ?, settled_at = ? WHERE status IN (?, ?) RETURNING owner_id",
+            "UPDATE model_calls SET status = ?1, settled_at = ?2 \
+             WHERE status IN (?3, ?4) \
+               AND CASE \
+                     WHEN (SELECT epoch FROM session_epochs WHERE session_id = model_calls.owner_id) \
+                          >= COALESCE((SELECT epoch FROM sessions WHERE id = model_calls.owner_id), -1) \
+                     THEN (SELECT owner FROM session_epochs WHERE session_id = model_calls.owner_id) \
+                     ELSE COALESCE((SELECT owner FROM sessions WHERE id = model_calls.owner_id), '') \
+                   END IN ('', ?5) \
+             RETURNING owner_id",
         )
         .bind(CallStatus::Unresolved.as_str())
         .bind(now())
         .bind(CallStatus::Pending.as_str())
         .bind(CallStatus::Dispatched.as_str())
+        .bind(&*self.me)
         .fetch_all(&mut *tx)
         .await?;
         let n = owners.len() as u64;
+        if n == 0 {
+            tx.rollback().await?;
+            return Ok(0);
+        }
         let mut seen = std::collections::HashSet::new();
         for (owner,) in owners {
             if seen.insert(owner.clone()) {
@@ -1072,6 +1100,7 @@ impl Store {
                 .fetch_optional(&mut *tx)
                 .await?;
         let Some((history_coverage, revision)) = head else {
+            tx.rollback().await?;
             return Ok(None);
         };
         /// `?1` = subtree root, `?2` = depth cap; prefix for the three subtree reads.
@@ -1117,7 +1146,7 @@ impl Store {
         .bind(&sid)
         .fetch_all(&mut *tx)
         .await?;
-        drop(tx);
+        tx.rollback().await?;
 
         let mut nodes: HashMap<String, Node> = owners
             .into_iter()
@@ -2784,5 +2813,87 @@ mod tests {
         assert_eq!(row.3, Coverage::Complete.as_str(), "the origin's coverage");
         assert_ne!(row.5.as_deref(), Some(STAND_IN_HLC));
         assert!(ledger_fk_clean(b.pool()).await);
+    }
+
+    #[tokio::test]
+    async fn unresolve_open_calls_skips_remote_owned_and_fenced_calls() {
+        let dir = crate::test_dir("acct-unresolve-fence");
+        let path = dir.path().join("sessions.sqlite");
+        // Seed as engine "peer-a": create two sessions and open calls for them.
+        let remote_sess = SessionId::new();
+        let fenced_sess = SessionId::new();
+        let remote_call;
+        let fenced_call;
+        {
+            let a = Store::open(&path, Some(mesh::EngineId("peer-a".into())))
+                .await
+                .unwrap();
+            a.create_session(remote_sess, "m", None, None, None)
+                .await
+                .unwrap();
+            remote_call = a
+                .reserve_call(remote_sess, "req-remote", 1, None, CallKind::Round, None, None)
+                .await
+                .unwrap();
+            a.create_session(fenced_sess, "m", None, None, None)
+                .await
+                .unwrap();
+            fenced_call = a
+                .reserve_call(fenced_sess, "req-fenced", 1, None, CallKind::Round, None, None)
+                .await
+                .unwrap();
+            a.close().await;
+        }
+        // Reopen as engine "local-b".
+        let b = Store::open(&path, Some(mesh::EngineId("local-b".into())))
+            .await
+            .unwrap();
+        // Make `fenced_sess` look locally owned in `sessions`, but fenced to
+        // `peer-a` at a higher epoch in `session_epochs` (mirrors WriteTx::log).
+        sqlx::query("UPDATE sessions SET owner = 'local-b', epoch = 1 WHERE id = ?")
+            .bind(fenced_sess.to_string())
+            .execute(b.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT OR REPLACE INTO session_epochs (session_id, owner, epoch) VALUES (?, 'peer-a', 2)",
+        )
+        .bind(fenced_sess.to_string())
+        .execute(b.pool())
+        .await
+        .unwrap();
+
+        // Create a locally owned session with a pending call.
+        let local_sess = SessionId::new();
+        b.create_session(local_sess, "m", None, None, None)
+            .await
+            .unwrap();
+        let local_call = b
+            .reserve_call(local_sess, "req-local", 1, None, CallKind::Round, None, None)
+            .await
+            .unwrap();
+
+        // `unresolve_open_calls` must succeed (no NotOwner rollback!), resolve
+        // only the local call, and leave both remote/fenced calls pending.
+        let resolved = b.unresolve_open_calls().await.unwrap();
+        assert_eq!(resolved, 1);
+
+        let status = |id: &CallId| {
+            let pool = b.pool().clone();
+            let cid = id.0.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT status FROM model_calls WHERE call_id = ?")
+                    .bind(cid)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(status(&local_call).await, CallStatus::Unresolved.as_str());
+        assert_eq!(status(&remote_call).await, CallStatus::Pending.as_str());
+        assert_eq!(status(&fenced_call).await, CallStatus::Pending.as_str());
+
+        // Second call with only remote open calls remaining is a clean 0-row no-op.
+        assert_eq!(b.unresolve_open_calls().await.unwrap(), 0);
     }
 }

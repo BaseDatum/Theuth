@@ -13714,10 +13714,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         });
     }
     // 51 §4.5: scratch dirs of dead processes, proven free by their lock.
-    let swept = crate::private::sweep_stale();
-    if swept > 0 {
-        tracing::info!("private: {swept} stale scratch dir(s) removed");
-    }
+    tokio::task::spawn_blocking(|| {
+        let swept = crate::private::sweep_stale();
+        if swept > 0 {
+            tracing::info!("private: {swept} stale scratch dir(s) removed");
+        }
+    });
     // Plugins start in order and `secrets` precedes `agent`, so the actor is
     // registered by now or never (its vault failed to open).
     let vault = match ActorRef::<secrets::SecretsActor>::lookup(secrets::SECRETS_ACTOR) {
@@ -13760,10 +13762,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             None
         }
     };
-    spill::sweep(
-        &rt.data_dir.join("spill"),
-        Duration::from_secs(7 * 24 * 3600),
-    );
+    {
+        let spill_dir = rt.data_dir.join("spill");
+        tokio::task::spawn_blocking(move || {
+            spill::sweep(&spill_dir, Duration::from_secs(7 * 24 * 3600));
+        });
+    }
     let catalog = Arc::new(load_catalog(&rt.data_dir, &auth));
     let configured = configured(auth.clone());
     // Unresolvable → warn and fall back to the session model rather than fail every title.
@@ -13866,6 +13870,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     };
     // 183 §6.1 (D3, D6): absent → on once this engine has a paired machine (source `mesh`),
     // re-evaluated on mesh events ([`Agents::mesh_default`]); an explicit value wins.
+    let mut has_peers = None;
     let (enabled, source) = match cfg.communication {
         Some(on) => (on, source),
         None => {
@@ -13873,6 +13878,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
                 Some(n) => n > 0,
                 None => mesh::has_stored_peers(&rt.data_dir).await,
             };
+            has_peers = Some(paired);
             (paired, if paired { "mesh" } else { source })
         }
     };
@@ -13881,7 +13887,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     // 179 D8: paused agents' trees are held from the start — before the
     // reminders re-arm and spared results go — and what was sent to them
     // stays `accepted` for the un-pause (the restart accounting spares it).
-    let boot_paused = pause::boot_accounting(&store, &rt.data_dir).await;
+    let boot_paused = pause::boot_accounting_with_peers(&store, &rt.data_dir, has_peers).await;
     // 199: this engine's file service, after the restart accounting (its first pass fails
     // the files of the exchanges that failed there); it registers the offers the a2a file
     // route serves through.
@@ -13910,7 +13916,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         let keep_days = cfg.durability.journal_keep_days;
         let shutdown = rt.shutdown.clone();
         tokio::spawn(async move {
+            let mut wait = Duration::from_secs(45);
             loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    () = tokio::time::sleep(wait) => {}
+                }
                 match store.journal_prune(store::Scope::Here, keep_days).await {
                     Ok(n) if n > 0 => {
                         tracing::info!(
@@ -13920,10 +13931,25 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
                     Ok(_) => {}
                     Err(e) => tracing::warn!("109: journal prune: {e:#}"),
                 }
+                wait = Duration::from_secs(3600);
+            }
+        });
+    }
+    // Periodic SQLite WAL checkpoint, incremental vacuum, and PRAGMA optimize.
+    {
+        let store = store.clone();
+        let shutdown = rt.shutdown.clone();
+        tokio::spawn(async move {
+            let mut wait = Duration::from_secs(120);
+            loop {
                 tokio::select! {
                     () = shutdown.cancelled() => return,
-                    () = tokio::time::sleep(Duration::from_secs(3600)) => {}
+                    () = tokio::time::sleep(wait) => {}
                 }
+                if let Err(e) = store.maintenance_tick().await {
+                    tracing::warn!("store maintenance tick: {e:#}");
+                }
+                wait = Duration::from_secs(600);
             }
         });
     }
@@ -14089,13 +14115,23 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             }
         });
     }
-    // 137 §8.7: pumps for every endless session with unbuilt nodes.
-    match endless.resume_all().await {
-        Ok(0) => {}
-        Ok(n) => tracing::info!(pumps = n, "endless: resumed"),
-        Err(e) => tracing::warn!("endless resume_all: {e:#}"),
+    // 137 §8.7: pumps for every endless session with unbuilt nodes — spawned
+    // off the boot critical path so startup doesn't wait for session hydration.
+    {
+        let endless = endless.clone();
+        let shutdown = rt.shutdown.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                res = endless.resume_all() => match res {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(pumps = n, "endless: resumed"),
+                    Err(e) => tracing::warn!("endless resume_all: {e:#}"),
+                }
+            }
+        });
     }
-    crate::advisor::Advisors::start(
+    crate::advisor::Advisors::start_async(
         advisor_store,
         rt.clone(),
         cfg.advisor.clone(),
@@ -14268,24 +14304,25 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
 /// row is missing is skipped and logged: that session routes nothing until
 /// its topology is repaired.
 async fn load_topology(store: &Store, communication: &SharedPolicy) {
-    let (roots, rows) = match (store.roots().await, store.list_sessions().await) {
+    let (roots, rows) = match (store.roots().await, store.list_session_parents().await) {
         (Ok(r), Ok(s)) => (r, s),
         (Err(e), _) | (_, Err(e)) => {
             tracing::error!("communication topology not loaded; every route fails closed: {e:#}");
             return;
         }
     };
-    // 125 §4.2: advisor children are absent from `list_sessions`; the policy
-    // learns them as hidden so no route ever reaches one.
-    let hidden: Vec<SessionId> = match store.advisor_links().await {
+    // 125 §4.2: advisor children are hidden from routing; the policy learns
+    // them as hidden so no route ever reaches one, and we exclude them from
+    // parent mirroring.
+    let hidden: HashSet<SessionId> = match store.advisor_links().await {
         Ok(links) => links.into_iter().map(|l| l.advisor).collect(),
         Err(e) => {
             tracing::warn!("advisor links not loaded: {e:#}");
-            Vec::new()
+            HashSet::new()
         }
     };
     let mut p = communication.0.write();
-    for id in hidden {
+    for &id in &hidden {
         p.record_hidden(id);
     }
     for (id, scope, alias) in roots {
@@ -14297,7 +14334,7 @@ async fn load_topology(store: &Store, communication: &SharedPolicy) {
     }
     let mut pending: Vec<(SessionId, SessionId)> = rows
         .into_iter()
-        .filter_map(|r| Some((r.id, r.parent?)))
+        .filter_map(|(id, parent)| (!hidden.contains(&id)).then_some((id, parent?)))
         .collect();
     // Parents first: repeat until a pass records nothing new.
     loop {

@@ -17,6 +17,9 @@ use super::{
 use crate::AgentEvent;
 use crate::store::Store;
 
+/// Short startup delay before the initial cube build so boot queries are not
+/// contended; cancelled immediately if a caller queries or an event wakes it.
+const INITIAL_DELAY: Duration = Duration::from_secs(3);
 /// Trailing debounce of ledger events.
 const DEBOUNCE: Duration = Duration::from_secs(1);
 /// Longest a burst of events may defer a refresh.
@@ -69,8 +72,9 @@ impl CostService {
         ENGINE.get()
     }
 
-    /// Start the background task: full build, then refresh on events and
-    /// ticks until `shutdown`; `publish` receives every `CostCubeChanged`.
+    /// Start the background task: full build (after a short startup settle
+    /// delay unless immediately queried), then refresh on events and ticks
+    /// until `shutdown`; `publish` receives every `CostCubeChanged`.
     pub fn spawn<F, Fut>(&self, shutdown: tokio_util::sync::CancellationToken, publish: F)
     where
         F: Fn(CostCubeChanged) -> Fut + Send + 'static,
@@ -78,6 +82,11 @@ impl CostService {
     {
         let me = self.clone();
         tokio::spawn(async move {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = me.inner.wake.notified() => {}
+                () = tokio::time::sleep(INITIAL_DELAY) => {}
+            }
             loop {
                 match me.step().await {
                     Ok(Some(ev)) => publish(ev).await,
@@ -160,7 +169,10 @@ impl CostService {
     pub fn cube(&self, since: Option<&CostCubeCursor>) -> CostCube {
         match self.inner.cube.read().clone() {
             Some(c) => c.answer(since),
-            None => cube::empty(&self.inner.engine),
+            None => {
+                self.inner.wake.notify_one();
+                cube::empty(&self.inner.engine)
+            }
         }
     }
 
@@ -169,6 +181,7 @@ impl CostService {
         if let Some(c) = self.inner.cube.read().clone() {
             return Ok(c.pieces.clone());
         }
+        self.inner.wake.notify_one();
         let prices = self.inner.catalog.read().1.clone();
         Ok(Arc::new(cube::pieces(&self.inner.store, &prices).await?))
     }

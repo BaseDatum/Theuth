@@ -1251,7 +1251,7 @@ pub(crate) async fn attach(
     let meta = store.endless_meta(session).await?;
     let mode = meta.mode;
     let existing = inner.sessions.lock().get(&session).map(|h| h.state.clone());
-    let state = match existing {
+    let (state, loaded) = match existing {
         Some(state) => {
             let mut live = state.live.lock();
             live.mode = meta.mode;
@@ -1263,14 +1263,14 @@ pub(crate) async fn attach(
             live.picks = Picks::of(&meta);
             live.invalidate();
             drop(live);
-            state
+            (state, false)
         }
         None => {
             let picks = Picks::of(&meta);
             let current = compactor_for(inner, session, &attached, &picks);
             let state = Arc::new(State::new(session, store, inner, current, meta));
             load(&state).await?;
-            state
+            (state, true)
         }
     };
     state.live.lock().agent_profile = inner
@@ -1290,7 +1290,7 @@ pub(crate) async fn attach(
     let picks = state.live.lock().picks.clone();
     state.switch(compactor_for(inner, session, &attached, &picks));
     if mode == MemoryMode::Endless {
-        start_pump(state, cancel);
+        start_pump(state, cancel, !loaded);
     }
     Ok(())
 }
@@ -1316,22 +1316,32 @@ async fn load(state: &State) -> anyhow::Result<()> {
     // 201 R1-3b: a row removed from the context after ingest keeps its unit
     // (indices never shift) but not its text — in a drafting session.
     let drafting = state.live.lock().drafting();
+    let cap_chars = state.cfg.read().cap_chars;
+    // Derive each message's parts at most once instead of once per unit row.
+    let mut derived: HashMap<i64, HashMap<u16, String>> = HashMap::new();
     for r in &rows {
-        let text = by_seq.get(&r.seq).and_then(|m| {
-            units::derive_row(m, state.cfg.read().cap_chars, 0)
-                .into_iter()
-                .find(|u| u.part == r.part)
-        });
-        let at = by_seq.get(&r.seq).and_then(|m| m.at);
+        let msg = by_seq.get(&r.seq).copied();
+        let at = msg.and_then(|m| m.at);
+        let text = match msg {
+            Some(m) if drafting && m.excluded => REMOVED.to_owned(),
+            Some(m) => derived
+                .entry(r.seq)
+                .or_insert_with(|| {
+                    units::derive_row(m, cap_chars, 0)
+                        .into_iter()
+                        .map(|u| (u.part, u.text))
+                        .collect()
+                })
+                .remove(&r.part)
+                .unwrap_or_default(),
+            None => String::new(),
+        };
         units.push(Unit {
             i: r.i,
             seq: r.seq,
             part: r.part,
             kind: r.kind,
-            text: match by_seq.get(&r.seq) {
-                Some(m) if drafting && m.excluded => REMOVED.to_owned(),
-                _ => text.map(|u| u.text).unwrap_or_default(),
-            },
+            text,
             size: r.size,
             at,
         });
@@ -1790,14 +1800,18 @@ pub(crate) async fn artefact(
     })
 }
 
-fn start_pump(state: Arc<State>, cancel: CancellationToken) {
+fn start_pump(state: Arc<State>, cancel: CancellationToken, mut do_ingest: bool) {
     tokio::spawn(async move {
         loop {
             if cancel.is_cancelled() {
                 return;
             }
-            if let Err(e) = ingest(&state).await {
-                tracing::warn!(session = %state.session, error = %e, "endless: ingest");
+            if do_ingest {
+                if let Err(e) = ingest(&state).await {
+                    tracing::warn!(session = %state.session, error = %e, "endless: ingest");
+                }
+            } else {
+                do_ingest = true;
             }
             schedule(&state);
             let sleep = emit_progress(&state);
@@ -4396,6 +4410,10 @@ pub(crate) async fn set_mode(
             })
         }
         MemoryMode::Epochs => {
+            if let Some(h) = inner.sessions.lock().get_mut(&session) {
+                h.cancel.cancel();
+                h.cancel = CancellationToken::new();
+            }
             let head = match state_of(inner, session) {
                 Some(state) => {
                     ingest(&state).await?;
@@ -4405,10 +4423,6 @@ pub(crate) async fn set_mode(
                     let view = render_within(&mut live, cfg, max_bytes, session).text();
                     live.mode = MemoryMode::Epochs;
                     drop(live);
-                    if let Some(h) = inner.sessions.lock().get_mut(&session) {
-                        h.cancel.cancel();
-                        h.cancel = CancellationToken::new();
-                    }
                     Some(off_head(epoch, &view))
                 }
                 None => None,
