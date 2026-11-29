@@ -13018,16 +13018,21 @@ impl Message<AddAcp> for Agents {
         // Network + download: off the mailbox.
         tokio::spawn(async move {
             let result = async {
-                let agents = acp::registry::fetch(&data_dir)
-                    .await
-                    .map_err(|e| format!("registry: {e:#}"))?;
-                let agent = agents
-                    .iter()
-                    .find(|a| a.id == m.id)
-                    .ok_or_else(|| format!("unknown registry id `{}`", m.id))?;
-                let entry = acp::registry::install(&data_dir, agent)
-                    .await
-                    .map_err(|e| format!("install {}: {e:#}", m.id))?;
+                let entry = if m.id == "agy" {
+                    acp::registry::install_agy_cli()
+                        .map_err(|e| format!("install {}: {e:#}", m.id))?
+                } else {
+                    let agents = acp::registry::fetch(&data_dir)
+                        .await
+                        .map_err(|e| format!("registry: {e:#}"))?;
+                    let agent = agents
+                        .iter()
+                        .find(|a| a.id == m.id)
+                        .ok_or_else(|| format!("unknown registry id `{}`", m.id))?;
+                    acp::registry::install(&data_dir, agent)
+                        .await
+                        .map_err(|e| format!("install {}: {e:#}", m.id))?
+                };
                 let mut entries = acp::load(&data_dir).map_err(|e| format!("{e:#}"))?;
                 entries.insert(m.id.clone(), entry.clone());
                 acp::save(&data_dir, &entries).map_err(|e| format!("{e:#}"))?;

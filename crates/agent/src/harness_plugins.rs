@@ -351,11 +351,6 @@ pub fn merge_antigravity_hooks(
         .with_context(|| format!("parse {}", src_hooks.display()))?;
     substitute_plugin_dir(&mut src_val, &plugin_root.to_string_lossy());
 
-    let src_map: Map<String, Value> = match src_val.get("hooks").and_then(Value::as_object) {
-        Some(m) => m.clone(),
-        None => Map::new(),
-    };
-
     let existed = dest_hooks.exists();
     let existing_raw = if existed {
         Some(
@@ -364,6 +359,49 @@ pub fn merge_antigravity_hooks(
         )
     } else {
         None
+    };
+
+    // Antigravity's native hooks.json schema uses named top-level hook blocks
+    // (e.g. `{"theuth": {"SessionStart": [...], "PreToolUse": [...]}}`).
+    if let Some(theuth_block) = src_val.get("theuth").and_then(Value::as_object) {
+        let mut dest_val: Value = match existing_raw.as_deref().map(str::trim) {
+            Some("") | None => Value::Object(Map::new()),
+            Some(raw) => serde_json::from_str(raw)
+                .with_context(|| format!("parse existing {}", dest_hooks.display()))?,
+        };
+        let original_val = dest_val.clone();
+        let Some(root_obj) = dest_val.as_object_mut() else {
+            bail!("existing {} is not a JSON object", dest_hooks.display());
+        };
+        if theuth_block.is_empty() {
+            if !existed {
+                return Ok(());
+            }
+            root_obj.remove("theuth");
+        } else {
+            root_obj.insert("theuth".to_owned(), Value::Object(theuth_block.clone()));
+        }
+        if existed && dest_val == original_val {
+            return Ok(());
+        }
+        if let Some(parent) = dest_hooks.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create {}", parent.display()))?;
+        }
+        if existed && !backup_path.exists() {
+            std::fs::copy(dest_hooks, backup_path).with_context(|| {
+                format!("backup {} to {}", dest_hooks.display(), backup_path.display())
+            })?;
+        }
+        let out = serde_json::to_string_pretty(&dest_val).context("serialize hooks.json")?;
+        platform::files::write_atomic(dest_hooks, format!("{out}\n").as_bytes())
+            .with_context(|| format!("write {}", dest_hooks.display()))?;
+        return Ok(());
+    }
+
+    let src_map: Map<String, Value> = match src_val.get("hooks").and_then(Value::as_object) {
+        Some(m) => m.clone(),
+        None => Map::new(),
     };
 
     let mut dest_val: Value = match existing_raw.as_deref().map(str::trim) {
@@ -669,6 +707,49 @@ mod tests {
                 .unwrap();
         assert_eq!(merged2["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
         assert_eq!(merged2["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn embedded_antigravity_plugin_merges_top_level_theuth_block_idempotently() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        extract_plugin(&data_dir, "antigravity").unwrap();
+        let root = plugin_root(&data_dir);
+
+        let home = tmp.path().join("home");
+        let gemini_cfg = home.join(".gemini/config");
+        std::fs::create_dir_all(&gemini_cfg).unwrap();
+        let user_hooks = r#"{
+  "my-guard": {
+    "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/user/guard.sh" }] }]
+  }
+}
+"#;
+        std::fs::write(gemini_cfg.join("hooks.json"), user_hooks).unwrap();
+
+        install_antigravity_plugin(&root, &home).unwrap();
+        assert!(gemini_cfg.join("plugins/theuth/plugin.json").is_file());
+        assert!(gemini_cfg.join("plugins/theuth/bin/theuth-hook").is_file());
+        assert!(gemini_cfg.join("plugins/theuth/skills/theuth-collab/SKILL.md").is_file());
+        assert!(!gemini_cfg.join("plugins/theuth/hooks.json").exists());
+
+        let merged: Value = serde_json::from_str(
+            &std::fs::read_to_string(gemini_cfg.join("hooks.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(merged["my-guard"]["PreToolUse"].is_array(), "user hook preserved");
+        assert!(merged["theuth"]["SessionStart"].is_array());
+        assert!(merged["theuth"]["PreToolUse"].is_array());
+        assert!(merged["theuth"]["PostToolUse"].is_array());
+        assert!(merged["theuth"]["Stop"].is_array());
+
+        let backup = gemini_cfg.join("hooks.json.bak-theuth");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), user_hooks);
+
+        // Idempotent second install does not overwrite backup.
+        std::fs::write(&backup, "KEEP_ORIGINAL").unwrap();
+        install_antigravity_plugin(&root, &home).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "KEEP_ORIGINAL");
     }
 
     #[test]

@@ -395,6 +395,43 @@ fn reports_for_binary(registry_id: &str, cmd: &str, args: &[String]) -> Reports 
     Reports::for_registry(registry_id)
 }
 
+/// Construct an `agents.yaml` [`Entry`] for the locally installed `agy` ≥ 1.5.5
+/// CLI (`agy acp`), without touching any existing legacy `antigravity-acp`
+/// entry. Used by `add_acp("agy")` from Settings › Harnesses.
+pub fn install_agy_cli() -> anyhow::Result<Entry> {
+    install_agy_cli_with(find_agy_cli())
+}
+
+/// Testable [`install_agy_cli`] resolving `agy` from an explicit `PATH` value.
+pub fn install_agy_cli_with_path(path_env: Option<&OsStr>) -> anyhow::Result<Entry> {
+    install_agy_cli_with(find_agy_cli_in_path(path_env))
+}
+
+fn install_agy_cli_with(agy: Option<(PathBuf, String)>) -> anyhow::Result<Entry> {
+    let Some((agy_path, version)) = agy else {
+        anyhow::bail!(
+            "Antigravity CLI (`agy` >= {}.{}.{}) not found on PATH",
+            antigravity::MIN_CLI_VERSION.0,
+            antigravity::MIN_CLI_VERSION.1,
+            antigravity::MIN_CLI_VERSION.2,
+        );
+    };
+    Ok(Entry {
+        command: agy_path.to_string_lossy().into_owned(),
+        args: vec!["acp".to_owned()],
+        env: BTreeMap::new(),
+        description: Some(format!("Antigravity CLI {version}")),
+        model: None,
+        skills: None,
+        skills_dir: None,
+        mcp: None,
+        mcp_allow: Vec::new(),
+        plugin: None,
+        reports: Some(Variant::Cli.default_reports()),
+        steering: Default::default(),
+    })
+}
+
 /// Locate `agy` ≥ 1.5.5 on the system `PATH` (including login shell paths on
 /// macOS) and return `(absolute_path, version_string)`.
 #[must_use]

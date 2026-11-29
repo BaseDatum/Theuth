@@ -154,3 +154,44 @@ test('terminal-only harness shows the command instead of a Log in button, and ok
   expect(host.textContent).toContain('ok')
   await unmount()
 })
+
+
+test('legacy antigravity row with migration hint shows Switch to agy acp button and adds agy without removing legacy', async () => {
+  const legacy = entry({
+    name: 'antigravity-acp',
+    command: '/data/acp/bin/antigravity-acp/agy_acp_server.par',
+    args: [],
+    description:
+      'Google AI (upgrade available: Antigravity CLI 1.5.20 found at /opt/homebrew/bin/agy — switch to `/opt/homebrew/bin/agy acp` (or re-add via /acp))',
+    status: 'ok',
+  })
+  const plain = entry({
+    name: 'claude-acp',
+    description: 'Claude Code',
+    status: 'ok',
+  })
+  const addedAgy = entry({
+    name: 'agy',
+    command: '/opt/homebrew/bin/agy',
+    args: ['acp'],
+    description: 'Antigravity CLI 1.5.20',
+    status: null,
+  })
+  api.add_acp.mockResolvedValueOnce(addedAgy)
+
+  const { host, unmount } = await mount([legacy, plain])
+  const switchBtns = [...host.querySelectorAll('button')].filter(
+    (b) => b.textContent === 'Switch to agy acp',
+  )
+  expect(switchBtns).toHaveLength(1)
+
+  await act(async () => {
+    switchBtns[0]!.click()
+    await new Promise((r) => setTimeout(r, 0))
+  })
+  expect(api.add_acp).toHaveBeenCalledTimes(1)
+  expect(api.add_acp).toHaveBeenCalledWith('agy')
+  expect(api.remove_acp).not.toHaveBeenCalled()
+  expect(notify.success).toHaveBeenCalledWith('Added agy')
+  await unmount()
+})

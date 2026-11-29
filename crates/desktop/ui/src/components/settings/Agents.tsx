@@ -9,6 +9,11 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import type { EntryInfo } from '@/rpc/bindings/method.agent.output'
 
 const LOGIN_PREFIX = 'login required: '
+const AGY_CLI_ID = 'agy'
+
+export function hasAgyMigrationHint(entry: Pick<EntryInfo, 'description'>): boolean {
+  return Boolean(entry.description && /upgrade available:.*antigravity cli/i.test(entry.description))
+}
 
 export function Agents() {
   const canQuery1 = useQuerySupport(["list_acp"])
@@ -88,9 +93,11 @@ export function Agents() {
             entry={e}
             probing={probe.isPending}
             removing={remove.isPending}
+            switching={add.isPending && add.variables === AGY_CLI_ID}
             loggingIn={login.isPending && login.variables?.name === e.name}
             loginBusy={login.isPending}
             onLogin={(name, method) => login.mutate({ name, method })}
+            onSwitchToAgy={() => add.mutate(AGY_CLI_ID)}
             onRemove={(name) => remove.mutate(name)}
           />
         ))}
@@ -120,17 +127,21 @@ function HarnessRow({
   entry: e,
   probing,
   removing,
+  switching,
   loggingIn,
   loginBusy,
   onLogin,
+  onSwitchToAgy,
   onRemove,
 }: {
   entry: EntryInfo
   probing: boolean
   removing: boolean
+  switching: boolean
   loggingIn: boolean
   loginBusy: boolean
   onLogin: (name: string, method: string | null) => void
+  onSwitchToAgy: () => void
   onRemove: (name: string) => void
 }) {
   const loginDetail =
@@ -191,6 +202,16 @@ function HarnessRow({
           onClick={() => onLogin(e.name, selectedMethod)}
         >
           {loggingIn ? 'Waiting for browser…' : 'Log in'}
+        </Button>
+      )}
+      {hasAgyMigrationHint(e) && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={switching || removing || probing}
+          onClick={onSwitchToAgy}
+        >
+          {switching ? 'Switching…' : 'Switch to agy acp'}
         </Button>
       )}
       <Button
