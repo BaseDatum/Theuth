@@ -90,7 +90,7 @@ t --update                      # verify signature and self-update to the latest
 | **Workspace & Surfaces** | Ratatui TUI, native Tauri 2 Desktop & iPadOS apps, live interactive **OpenUI Lang** apps, side-by-side **Web / PTY / File / Diff / Note** tiles, **Whiteboards** with Apple Pencil ink, **Notebooks** with source indexing, **Code-Anchored Boards**, one-press **User Cells**, and compiled **Typst PDFs** |
 | **Delegation & Automation** | **Standing Agents** with charters & budgets, **Kanban Tasks** with dependency graphs, cron/interval **Schedules** & `until` **Loops**, zero-token Python **Watcher** sensors, measured git-worktree **Autoresearch** studies, nightly **Dreaming** memory consolidation, and the **Owner's Double** |
 | **Local AI & Capture** | On-device **Parakeet TDT** (ONNX / MLX) & **Nemotron** streaming dictation, **Pocket TTS** read-aloud & **Live Talk**, bot-free macOS **Meetings** with live briefs, embedded headless **Browser** (`obscura`) with cookie import & JSON **Route Learning**, site **Crawler** (`firecrawl-native`), and OS Accessibility **Desktop Control** |
-| **Connectivity & Isolation** | Encrypted **`iroh` Mesh**, **Sandboxes** (microsandbox Linux desktop VMs, Docker, SSH nodes), owner-approved **Contacts** & **A2A 1.0** remote peer exports, and SNI-spliced **Public HTTPS Sharing** (`theuth-share-edge`) |
+| **Connectivity & Isolation** | Encrypted **`iroh` Mesh**, **Sandboxes** (microsandbox Linux desktop VMs, Docker, SSH nodes), owner-approved **Contacts** & **A2A 1.0** remote peer exports, and SNI-spliced **Public HTTPS Sharing** (`theuth-share-edge`, default edge [tun.zip](https://tun.zip)) |
 | **Extensibility** | Hot-reloaded **MCP** servers (`~/.theuth/mcp/`), **`t mcp`** server mode for external MCP clients, **External Plugins** with SDKs in 6 languages (`python`, `ts`, `go`, `rust`, `ruby`, `sh`), and reusable Markdown **Skills** |
 
 ---
@@ -216,7 +216,7 @@ RELAY_HOST=relay.example.com docker compose -f deploy/relay/compose.yaml up -d
 #     relay: wss://relay.example.com
 ```
 
-**Public Share Edge** (`theuth-share-edge`, SNI-spliced TLS passthrough over `iroh` — never decrypts traffic or holds certificates):
+**Public Share Edge** (`theuth-share-edge`, SNI-spliced TLS passthrough over `iroh` — never decrypts traffic or holds certificates; default hosted edge at [tun.zip](https://tun.zip), also available standalone via the [tunzip](https://tun.zip) CLI and MCP server):
 
 ```sh
 cp deploy/share-edge/config.example.yaml deploy/share-edge/config.yaml      # configure domain, iroh.public_addrs, DNS
