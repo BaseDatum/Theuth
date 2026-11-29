@@ -12,6 +12,7 @@ import { openNewChat } from '@/components/chat/NewChatPane'
 import { createNote } from '@/components/notes/create'
 import { openNewTaskModal } from '@/components/tasks/TaskModal'
 import { SidebarProvider } from '@/components/ui/sidebar'
+import { isDraft, usePanes } from '@/lib/panes'
 import { canPopout, openPopout, popoutLabel, type PopoutTarget } from '@/lib/popout'
 import type { DocSummary } from '@/rpc/bindings/method.agent.output'
 import { AppSidebar } from './AppSidebar'
@@ -295,4 +296,81 @@ test('New task sits directly below Chat and opens the global task modal from exp
   await mount({ open: false })
   await click(document.querySelector<HTMLButtonElement>('button[aria-label="New task"]')!)
   expect(openNewTaskModal).toHaveBeenCalledTimes(2)
+})
+
+test('every sidebar row (all 13 in order + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
+  type Expected =
+    | { kind: 'view'; path: string; title: string }
+    | { kind: 'draft'; title: string }
+    | { kind: 'deferred'; title: string }
+
+  const cases: {
+    expanded: () => HTMLElement
+    railLabel: string
+    expected: Expected
+  }[] = [
+    { expanded: () => row('Inbox').item.querySelector('a')!, railLabel: 'Inbox', expected: { kind: 'view', path: '/attention', title: 'Inbox' } },
+    { expanded: () => row('Chat').item.querySelector('a')!, railLabel: 'New chat', expected: { kind: 'draft', title: 'New chat' } },
+    { expanded: () => row('Task').item.querySelector('button')!, railLabel: 'New task', expected: { kind: 'deferred', title: 'New task' } },
+    { expanded: () => row('Projects').item.querySelector('a')!, railLabel: 'Projects', expected: { kind: 'view', path: '/tasks', title: 'Projects' } },
+    { expanded: () => row('Agents').item.querySelector('a')!, railLabel: 'Agents', expected: { kind: 'view', path: '/agents', title: 'Agents' } },
+    { expanded: () => row('Terminals').item.querySelector('button')!, railLabel: 'Terminals', expected: { kind: 'deferred', title: 'New terminal' } },
+    { expanded: () => row('Note').item.querySelector('button')!, railLabel: 'New note', expected: { kind: 'deferred', title: 'New note' } },
+    { expanded: () => row('Meeting').item.querySelector('a')!, railLabel: 'Meeting', expected: { kind: 'view', path: '/meetings/new', title: 'Meeting' } },
+    { expanded: () => row('Boards').item.querySelector('button')!, railLabel: 'Boards', expected: { kind: 'view', path: '/whiteboards', title: 'Boards' } },
+    { expanded: () => row('Decks').item.querySelector('button')!, railLabel: 'Decks', expected: { kind: 'view', path: '/decks', title: 'Decks' } },
+    { expanded: () => row('Secrets').item.querySelector('a')!, railLabel: 'Secrets', expected: { kind: 'view', path: '/secrets', title: 'Secrets' } },
+    { expanded: () => row('Library').item.querySelector('a')!, railLabel: 'Library', expected: { kind: 'view', path: '/artifacts', title: 'Library' } },
+    { expanded: () => row('Costs').item.querySelector('a')!, railLabel: 'Costs', expected: { kind: 'view', path: '/costs', title: 'Costs' } },
+    { expanded: () => row('Settings').item.querySelector('button')!, railLabel: 'Settings', expected: { kind: 'view', path: '/settings/appearance', title: 'Settings' } },
+  ]
+
+  const ptr = (type: string, clientX: number, clientY: number) =>
+    Object.assign(
+      new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY }),
+      { pointerId: 1, pointerType: 'mouse' },
+    )
+
+  const verifyDrag = async (el: HTMLElement, expected: Expected) => {
+    usePanes.setState({ drag: null })
+    expect(el.getAttribute('draggable')).toBe('false')
+    expect(el.getAttribute('data-drag-row')).toBe('true')
+    el.setPointerCapture = () => {}
+    el.releasePointerCapture = () => {}
+    el.hasPointerCapture = () => false
+    await act(async () => {
+      el.dispatchEvent(ptr('pointerdown', 10, 10))
+    })
+    await act(async () => {
+      el.dispatchEvent(ptr('pointermove', 40, 10))
+    })
+    const live = usePanes.getState().drag
+    expect(live).not.toBeNull()
+    expect(live!.title).toBe(expected.title)
+    if (expected.kind === 'view') {
+      expect(live!.payload).toEqual({ kind: 'view', path: expected.path, title: expected.title })
+    } else if (expected.kind === 'draft') {
+      expect(isDraft(live!.session)).toBe(true)
+    } else {
+      expect(live!.session).toBe('')
+      expect(live!.payload).toBeUndefined()
+    }
+    await act(async () => {
+      el.dispatchEvent(ptr('pointercancel', 40, 10))
+    })
+    expect(usePanes.getState().drag).toBeNull()
+  }
+
+  await mount({ open: true })
+  for (const c of cases) {
+    await verifyDrag(c.expanded(), c.expected)
+  }
+
+  await unmount()
+  await mount({ open: false })
+  for (const c of cases) {
+    const railEl = document.querySelector<HTMLElement>(`[data-slot="sidebar"] [aria-label="${c.railLabel}"]`)!
+    expect(railEl).not.toBeNull()
+    await verifyDrag(railEl, c.expected)
+  }
 })

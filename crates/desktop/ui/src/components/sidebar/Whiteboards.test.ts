@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
+import { usePanes } from '@/lib/panes'
 import type { DocSummary } from '@/rpc/bindings/method.agent.output'
 import { POPOVER_CAP } from './Rail'
 import { WhiteboardsMenu, WhiteboardsRail, WhiteboardsRow } from './Whiteboards'
@@ -77,6 +78,86 @@ test('WhiteboardsRow and WhiteboardsRail display the "Boards" label, keep the Pr
       railBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
     })
     expect(document.querySelector('[data-whiteboards-menu] a[href="/whiteboards"]')).not.toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    qc.clear()
+    host.remove()
+  }
+})
+
+test('WhiteboardsRow, WhiteboardsRail, and WhiteboardsMenu items are drag sources with /whiteboards pane payloads', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const qc = new QueryClient()
+  const ptr = (type: string, clientX: number, clientY: number) =>
+    Object.assign(
+      new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY }),
+      { pointerId: 1, pointerType: 'mouse' },
+    )
+  const dragFrom = async (el: HTMLElement) => {
+    usePanes.setState({ drag: null })
+    el.setPointerCapture = () => {}
+    el.releasePointerCapture = () => {}
+    el.hasPointerCapture = () => false
+    await act(async () => {
+      el.dispatchEvent(ptr('pointerdown', 10, 10))
+    })
+    await act(async () => {
+      el.dispatchEvent(ptr('pointermove', 35, 10))
+    })
+    const live = usePanes.getState().drag
+    await act(async () => {
+      el.dispatchEvent(ptr('pointerup', 35, 10))
+    })
+    usePanes.setState({ drag: null })
+    return live
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: qc },
+          h(
+            SidebarProvider,
+            { defaultOpen: true },
+            h(WhiteboardsRow),
+            h(WhiteboardsRail, { itemClass: 'rail-item', wrap: (t) => t }),
+            h(WhiteboardsMenu, { rows: [wb(0)], onNew: () => {}, onPick: () => {} }),
+          ),
+        ),
+      )
+    })
+
+    const rowBtn = host.querySelector<HTMLButtonElement>('[data-sidebar="menu-button"][aria-label="Boards"]')!
+    expect((await dragFrom(rowBtn))?.payload).toEqual({ kind: 'view', path: '/whiteboards', title: 'Boards' })
+    // Trailing click after drag is swallowed so the popover stays closed.
+    await act(async () => {
+      rowBtn.click()
+    })
+    expect(document.body.querySelector('[data-slot="popover-content"]')).toBeNull()
+
+    const railBtn = host.querySelector<HTMLButtonElement>('button.rail-item[aria-label="Boards"]')!
+    expect((await dragFrom(railBtn))?.payload).toEqual({ kind: 'view', path: '/whiteboards', title: 'Boards' })
+    await act(async () => {
+      railBtn.click()
+    })
+    expect(document.body.querySelector('[data-slot="popover-content"]')).toBeNull()
+
+    const item = host.querySelector<HTMLElement>('[data-whiteboard="w0"]')!
+    expect((await dragFrom(item))?.payload).toEqual({ kind: 'view', path: '/whiteboards/w0', title: 'Board 0' })
+
+    const allLink = host.querySelector<HTMLElement>('[data-whiteboards-menu] a[href="/whiteboards"]')!
+    expect((await dragFrom(allLink))?.payload).toEqual({ kind: 'view', path: '/whiteboards', title: 'Whiteboards' })
+
+    const newBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-whiteboards-menu] button')].find((b) =>
+      b.textContent?.includes('New whiteboard'),
+    )!
+    const newDrag = await dragFrom(newBtn)
+    expect(newDrag?.session).toBe('')
+    expect(newDrag?.payload).toBeUndefined()
+    expect(newDrag?.title).toBe('New whiteboard')
   } finally {
     await act(async () => root.unmount())
     qc.clear()

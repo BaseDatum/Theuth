@@ -363,6 +363,83 @@ describe('createUserTerminal, openTerminalPane, and older-node errors', () => {
     }
   })
 
+  test('CreateTerminalRail and CreateTerminalMenu popover items (nodes and existing terminals) are drag sources with the right payloads', async () => {
+    meshRef.data = {
+      self_id: 'self-1',
+      self_name: 'mac-studio',
+      peers: [{ id: 'peer-1', name: 'build-box', reachable: true, path: 'lan', last_seen_ms: Date.now() }],
+    }
+    const existing = { engine: 'self-1', shell: 'term-abcd', name: 'mac-studio terminal', node: 'mac-studio' }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const ptr = (type: string, clientX: number, clientY: number) =>
+      Object.assign(
+        new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY }),
+        { pointerId: 1, pointerType: 'mouse' },
+      )
+    const dragFrom = async (el: HTMLElement) => {
+      usePanes.setState({ drag: null })
+      el.setPointerCapture = () => {}
+      el.releasePointerCapture = () => {}
+      el.hasPointerCapture = () => false
+      await act(async () => {
+        el.dispatchEvent(ptr('pointerdown', 10, 10))
+      })
+      await act(async () => {
+        el.dispatchEvent(ptr('pointermove', 35, 10))
+      })
+      const live = usePanes.getState().drag
+      await act(async () => {
+        el.dispatchEvent(ptr('pointercancel', 35, 10))
+      })
+      usePanes.setState({ drag: null })
+      return live
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            'div',
+            null,
+            createElement(CreateTerminalRail, { itemClass: 'rail-item', wrap: (t) => t }),
+            createElement(CreateTerminalMenu, {
+              nodes: terminalNodes(meshRef.data as never),
+              terminals: [existing],
+              pending: null,
+              error: null,
+              onCreate: () => {},
+              onOpen: () => {},
+            }),
+          ),
+        )
+      })
+
+      const railBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Terminals"]')!
+      const railDrag = await dragFrom(railBtn)
+      expect(railDrag?.session).toBe('')
+      expect(railDrag?.payload).toBeUndefined()
+      expect(railDrag?.title).toBe('New terminal')
+
+      const nodeBtn = host.querySelector<HTMLButtonElement>('[data-terminal-node="peer-1"]')!
+      const nodeDrag = await dragFrom(nodeBtn)
+      expect(nodeDrag?.session).toBe('')
+      expect(nodeDrag?.payload).toBeUndefined()
+      expect(nodeDrag?.title).toBe('build-box terminal')
+
+      const termBtn = host.querySelector<HTMLButtonElement>('[data-user-terminal="self-1:term-abcd"]')!
+      const termDrag = await dragFrom(termBtn)
+      expect(termDrag?.payload).toEqual({
+        kind: 'view',
+        path: terminalPath(existing),
+        title: existing.name,
+      })
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
   test('dragging TerminalsRow does not call engine_shell on start/cancel; calls engine_shell on valid drop and places at dropped (target, edge)', async () => {
     const ws = tiling(['a'])
     meshRef.data = { self_id: 'self-1', self_name: 'mac-studio', peers: [] }
