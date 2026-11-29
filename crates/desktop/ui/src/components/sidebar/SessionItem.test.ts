@@ -35,12 +35,12 @@ const child = receiveComponent('method.agent.output.SessionSummary', { id: 'chil
 const glyph = (label: string) => document.querySelector(`[role="img"][aria-label="${label}"]`)!
 let unmount = async () => {}
 let client: QueryClient
-async function mount(subagents: SessionSummary[] = [child], endless = false, pinned = false, at: { owner?: string; here?: boolean; meshId?: string | null } = {}) {
+async function mount(subagents: SessionSummary[] = [child], endless = false, pinned = false, at: { owner?: string; here?: boolean; meshId?: string | null; agent?: string | null } = {}) {
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   client = new QueryClient()
   await act(async () => root.render(createElement(QueryClientProvider, { client, children: createElement(SidebarProvider, null, createElement('div', { onClick: rowClick, onPointerDown: rowPointerDown, onMouseDown: rowMouseDown }, createElement(SessionItem, {
-    id: 'root', title: 'Background work', created: '2026-11-16T12:00:00Z', tags: [], pinned, archived: false, project: null, owner: at.owner ?? '', epoch: 1, here: at.here ?? true, meshId: at.meshId, running: true, endless, subagents, active: false, selected: false, selecting: false, select,
+    id: 'root', title: 'Background work', created: '2026-11-16T12:00:00Z', tags: [], pinned, archived: false, project: null, owner: at.owner ?? '', epoch: 1, here: at.here ?? true, meshId: at.meshId, agent: at.agent, running: true, endless, subagents, active: false, selected: false, selecting: false, select,
   }))) })))
   unmount = async () => { await act(async () => root.unmount()) }
 }
@@ -229,4 +229,16 @@ test('Shape A: on LOCAL, a session with meshId displays its paired mesh badge; h
   useEngines.setState({ active: 'm1' })
   await mount([child], false, false, { meshId: 'm1' })
   expect(meshBadge()).toBeNull()
+})
+
+test('top-level external harness session row shows its HarnessGlyph; native row does not', async () => {
+  await mount([], false, false, { agent: 'antigravity' })
+  const badge = glyph('antigravity')
+  expect(badge).not.toBeNull()
+  expect(badge.querySelector('svg')).not.toBeNull()
+  await unmount()
+  document.body.innerHTML = ''
+  await mount([], false, false, { agent: null })
+  expect(glyph('theuth')).toBeNull()
+  expect(glyph('antigravity')).toBeNull()
 })

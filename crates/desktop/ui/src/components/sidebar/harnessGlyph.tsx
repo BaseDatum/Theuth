@@ -4,7 +4,7 @@
 import { Bot, Terminal } from 'lucide-react'
 import type { ReactNode, SVGProps } from 'react'
 
-export type HarnessKey = 'theuth' | 'omp' | 'claude' | 'opencode' | 'codex' | 'terminal'
+export type HarnessKey = 'theuth' | 'omp' | 'claude' | 'opencode' | 'codex' | 'antigravity' | 'terminal'
 
 /** Prefix → glyph, checked in order; `theuth` last so a harness merely named after it still matches its own prefix first. */
 const PREFIXES: readonly [string, HarnessKey][] = [
@@ -12,6 +12,8 @@ const PREFIXES: readonly [string, HarnessKey][] = [
   ['claude', 'claude'],
   ['opencode', 'opencode'],
   ['codex', 'codex'],
+  ['antigravity', 'antigravity'],
+  ['agy', 'antigravity'],
   ['theuth', 'theuth'],
 ]
 
@@ -71,6 +73,13 @@ const GLYPHS: Record<HarnessKey, Glyph> = {
       <path d="M12 2.5 20.5 7.25v9.5L12 21.5l-8.5-4.75v-9.5Z" />
       <path d="m8.5 9.5 2.5 2.5-2.5 2.5" />
       <path d="M13 14.5h3" />
+    </svg>
+  ),
+  // An ascending orbital arch: antigravity / agy.
+  antigravity: ({ className }) => (
+    <svg {...line} className={className}>
+      <path d="M4.5 18.5 12 4.5l7.5 14" />
+      <path d="M7.5 15c2.8-2.2 6.2-2.2 9 0" />
     </svg>
   ),
 }

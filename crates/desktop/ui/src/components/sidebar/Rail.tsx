@@ -14,6 +14,8 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { revealSection } from '@/lib/sidebar-reveal'
 import { chatLeaves, CHAT, isDraft, PERSIST, STORAGE_KEY, usePanes } from '@/lib/panes'
 import { live, notAdvisor, notStudy, rootOf } from '@/lib/session-tree'
+import { isHarnessSession } from '@/lib/sessionCaps'
+import { HarnessGlyph } from './harnessGlyph'
 import { cn } from '@/lib/utils'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
 import { useScope } from '@/store/engine-scope'
@@ -407,6 +409,11 @@ function PopChat({
       <div className={cn('group/pop-row relative flex items-center rounded-md', recent && 'opacity-70')}>
         <Link to="/c/$session" params={{ session: s.id }} {...drag} data-rail-item data-active={active || undefined} title={title} className={cn(POP_ROW, 'min-w-0 flex-1')} onClick={pop.close}>
           {s.pinned && <PinnedGlyph />}
+          {isHarnessSession(s.agent) && (
+            <span role="img" aria-label={s.agent} title={s.agent} className="flex shrink-0 text-fg-tertiary">
+              <HarnessGlyph agent={s.agent} className="size-3.5" />
+            </span>
+          )}
           <SessionActivity id={s.id} here={s.here} running={s.running} />
           <SessionPending id={s.id} />
           <span className="min-w-0 flex-1 truncate">{title}</span>

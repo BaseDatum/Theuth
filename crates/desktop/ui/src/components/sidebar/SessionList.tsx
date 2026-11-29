@@ -567,6 +567,7 @@ export function SessionList({
                   meshId={row.session.mesh_id ?? null}
                   running={row.session.running}
                   endless={row.session.memory === 'endless'}
+                  agent={row.session.agent}
                   subagents={subs.get(row.session.id)}
                   active={row.session.id === active}
                   selected={selected.has(row.session.id)}
