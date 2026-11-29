@@ -3,9 +3,9 @@ import { GROUPS, groupOf, pageTitle, projectsLandingTab, sectionOf, tabOf } from
 
 test('the sidebar Projects entry lands on Tasks, falling back to the first supported tab', () => {
   expect(projectsLandingTab(() => true)?.to).toBe('/tasks')
-  expect(projectsLandingTab((t) => t.required === GROUPS.projects[0].required)?.to).toBe('/projects')
+  expect(projectsLandingTab((t) => t.required === GROUPS.projects[0]?.required)?.to).toBe('/projects')
   expect(projectsLandingTab(() => false)).toBeUndefined()
-  expect(projectsLandingTab((t) => t.required !== GROUPS.projects[0].required)?.to).toBe('/tasks')
+  expect(projectsLandingTab((t) => t.required !== GROUPS.projects[0]?.required)?.to).toBe('/tasks')
 })
 
 test('tabOf matches the route exactly or as a prefix at a / boundary', () => {
