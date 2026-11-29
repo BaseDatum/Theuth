@@ -436,6 +436,8 @@ mod tests {
             model: None,
             effort: None,
             mcp_servers: Vec::new(),
+            claude_plugin_dir: None,
+            harness_key: None,
         }
     }
 
