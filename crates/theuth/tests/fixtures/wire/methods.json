@@ -696,6 +696,7 @@
   "sharing_list",
   "sharing_revoke",
   "shell_close",
+  "shell_cwd",
   "shell_input",
   "shell_resize",
   "shells_list",
