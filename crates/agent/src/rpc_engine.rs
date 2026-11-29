@@ -36,7 +36,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
-use tools::shell_registry::{self, DEFAULT_SHELL_ID, login_shell, login_shell_argv, shell_cwd};
+use tools::shell_registry::{
+    self, DEFAULT_SHELL_ID, login_shell, login_shell_argv, shell_cwd as default_shell_cwd,
+};
 use tools::{JobExit, JobId, Key, PtyAttached, PtyChunk, PtyOut};
 
 /// `engine_logs` lines when `tail` is unset.
@@ -173,6 +175,11 @@ pub trait EngineApi {
     /// from the registry). Idempotent. Owner only.
     #[method(name = "shell_close", with_extensions)]
     async fn shell_close(&self, shell: String, engine: Option<String>) -> RpcResult<()>;
+    /// Current working directory of an open in-memory engine shell (`None` when
+    /// missing, exited, or unavailable on this OS). Owner only.
+    #[method(name = "shell_cwd", with_extensions)]
+    async fn shell_cwd(&self, shell: String, engine: Option<String>)
+    -> RpcResult<Option<String>>;
     /// Attach a terminal emulator to an in-memory engine shell: first a `reset`
     /// replay, then every byte as `data`, `exit` when it ends, or `disconnected`
     /// if the mesh stream drops. `rows`/`cols` resize before the snapshot.
@@ -210,7 +217,7 @@ fn open_local_shell(
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_SHELL_ID);
     let program = login_shell(std::env::var_os("SHELL").map(PathBuf::from), Path::exists);
-    let cwd = shell_cwd(data_dir);
+    let cwd = default_shell_cwd(data_dir);
     let argv = login_shell_argv(&program);
     registry
         .open_or_reuse(id, (&program, &argv), &cwd, cols, rows)
@@ -377,6 +384,21 @@ impl EngineApiServer for Server {
         }
         shell_registry::global().close(&shell);
         Ok(())
+    }
+
+    async fn shell_cwd(
+        &self,
+        ext: &Extensions,
+        shell: String,
+        engine: Option<String>,
+    ) -> RpcResult<Option<String>> {
+        rpc_core::owner(ext)?;
+        if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
+            return forward::call_peer(ext, &peer, "shell_cwd", (&shell,)).await;
+        }
+        tokio::task::spawn_blocking(move || shell_registry::global().cwd(&shell))
+            .await
+            .map_err(|e| failed(format!("shell_cwd task: {e}")))
     }
 
     async fn subscribe_shell(
@@ -1356,6 +1378,16 @@ mod tests {
             .await
             .expect_err("non-owner shell_close must be rejected");
         assert_eq!(err.code(), rpc_core::UNAUTHORIZED);
+        let err = EngineApiServer::shell_cwd(&server, &non_owner, "main".into(), None)
+            .await
+            .expect_err("non-owner shell_cwd must be rejected");
+        assert_eq!(err.code(), rpc_core::UNAUTHORIZED);
+        assert_eq!(
+            EngineApiServer::shell_cwd(&server, &owner_ext, "missing-shell".into(), None)
+                .await
+                .expect("owner shell_cwd on missing shell returns None"),
+            None
+        );
     }
 
     #[tokio::test]

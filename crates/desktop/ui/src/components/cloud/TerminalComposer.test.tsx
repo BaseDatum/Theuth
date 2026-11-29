@@ -1,0 +1,492 @@
+import '../settings/test-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, createElement as h, type ReactElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TileHost } from '@/components/tiles/host'
+import { InsideTileProvider } from '@/components/tiles/tile-context'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { NO_PICK, useDrafts } from '@/lib/drafts'
+import { usePanes } from '@/lib/panes'
+import type * as Popout from '@/lib/popout'
+import type * as Rpc from '@/lib/rpc'
+import type * as Discovery from '@/rpc/discovery'
+import type { EntryInfo, SessionSummary } from '@/rpc/bindings/method.agent.output'
+import { useConnection } from '@/store/connection'
+import { useSessions } from '@/store/sessions'
+import { NodeTerminal } from './NodeTerminal'
+import {
+  isSessionOnEngine,
+  resolveShellCwd,
+  sendTerminalMessage,
+  sessionsForEngine,
+} from './terminal-composer-model'
+
+const mocks = vi.hoisted(() => ({
+  api: {} as Record<string, unknown>,
+  navigate: vi.fn(),
+  isPopout: vi.fn(() => false),
+  openPopout: vi.fn(async (_t: Popout.PopoutTarget) => undefined),
+  isTauri: vi.fn(() => false),
+  emitTo: vi.fn(async (..._a: unknown[]) => undefined),
+  mainShow: vi.fn(async () => undefined),
+  mainFocus: vi.fn(async () => undefined),
+  getByLabel: vi.fn(),
+  capsAll: false,
+}))
+
+vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => mocks.api }))
+vi.mock('@tanstack/react-router', async (original) => ({
+  ...(await original<object>()),
+  useNavigate: () => mocks.navigate,
+  useRouter: () => ({ history: { back: vi.fn() } }),
+  useRouterState: () => '/terminal/xeus/main',
+}))
+vi.mock('@/rpc/discovery', async (original) => {
+  const m = await original<typeof Discovery>()
+  return { ...m, supports: (...a: Parameters<typeof m.supports>) => mocks.capsAll || m.supports(...a) }
+})
+vi.mock('@/lib/popout', async (original) => ({
+  ...(await original<typeof Popout>()),
+  isPopout: () => mocks.isPopout(),
+  openPopout: (...a: Parameters<typeof Popout.openPopout>) => mocks.openPopout(...a),
+  registerNodeTerminalPopout: vi.fn(),
+}))
+vi.mock('@/lib/tauri', () => ({
+  isTauri: () => mocks.isTauri(),
+}))
+vi.mock('@tauri-apps/api/event', () => ({
+  emitTo: (...a: unknown[]) => mocks.emitTo(...a),
+}))
+vi.mock('@tauri-apps/api/webviewWindow', () => ({
+  WebviewWindow: {
+    getByLabel: (...a: unknown[]) => mocks.getByLabel(...a),
+  },
+}))
+vi.mock('@/components/chat/TerminalViewer', () => ({
+  Terminal: () => h('div', { className: 'xterm', tabIndex: 0, 'data-testid': 'terminal-view' }),
+}))
+vi.mock('@/lib/owner', async (original) => ({
+  ...(await original<object>()),
+  useEngineLabel: (id: string) => (id === 'xeus' ? 'Xeus' : id === 'local-1' ? 'MacBook' : id),
+}))
+
+window.HTMLElement.prototype.scrollIntoView = () => {}
+Element.prototype.setPointerCapture ??= () => {}
+
+const sess = (id: string, over: Partial<SessionSummary> = {}): SessionSummary =>
+  ({
+    id,
+    name: `name-${id}`,
+    title: `Title ${id}`,
+    project: null,
+    archived: false,
+    parent: null,
+    desk: null,
+    kind: 'chat',
+    owner: 'xeus',
+    here: false,
+    running: false,
+    updated_at: '2026-11-29T00:00:00Z',
+    ...over,
+  }) as SessionSummary
+
+describe('terminal-composer-model pure helpers', () => {
+  it('filters sessions to only unarchived root non-observed non-desk sessions on the terminal machine', () => {
+    const all = [
+      sess('on-xeus-old', { owner: 'xeus', here: false, updated_at: '2026-11-29T01:00:00Z' }),
+      sess('on-xeus-new', { owner: 'xeus', here: false, updated_at: '2026-11-29T05:00:00Z' }),
+      sess('on-other', { owner: 'atlas', here: false, updated_at: '2026-11-29T09:00:00Z' }),
+      sess('on-local', { owner: 'local-1', here: true, updated_at: '2026-11-29T09:00:00Z' }),
+      sess('archived', { owner: 'xeus', archived: true, updated_at: '2026-11-29T09:00:00Z' }),
+      sess('child', { owner: 'xeus', parent: 'on-xeus-new', updated_at: '2026-11-29T09:00:00Z' }),
+      sess('obs', { owner: 'xeus', kind: 'observed', updated_at: '2026-11-29T09:00:00Z' }),
+      sess('desk', { owner: 'xeus', desk: 'chief', updated_at: '2026-11-29T09:00:00Z' }),
+    ]
+    expect(sessionsForEngine(all, 'xeus', 'local-1')).toEqual([
+      { session: 'on-xeus-new', title: 'Title on-xeus-new' },
+      { session: 'on-xeus-old', title: 'Title on-xeus-old' },
+    ])
+    expect(sessionsForEngine(all, 'local-1', 'local-1')).toEqual([{ session: 'on-local', title: 'Title on-local' }])
+    expect(isSessionOnEngine({ owner: '', here: true }, 'local-1', 'local-1')).toBe(true)
+    expect(isSessionOnEngine({ owner: '', here: true }, 'xeus', 'local-1')).toBe(false)
+  })
+
+  it('resolveShellCwd returns trimmed cwd and falls back silently to null on rejection or empty', async () => {
+    expect(await resolveShellCwd(undefined)).toBeNull()
+    expect(await resolveShellCwd(async () => '  /srv/app  ')).toBe('/srv/app')
+    expect(await resolveShellCwd(async () => '   ')).toBeNull()
+    expect(await resolveShellCwd(async () => null)).toBeNull()
+    expect(
+      await resolveShellCwd(async () => {
+        throw new Error('method not found: shell_cwd')
+      }),
+    ).toBeNull()
+  })
+
+  it('sendTerminalMessage creates on engine with shell cwd, falls back on old peer, handles harness, and sends to existing', async () => {
+    const createSession = vi.fn(async () => 'new-s1')
+    const sendInput = vi.fn(async () => 'new-s1')
+    const steer = vi.fn(async () => null)
+
+    const res1 = await sendTerminalMessage(
+      {
+        shellCwd: async () => '/home/sky/repo',
+        createSession,
+        sendInput,
+        steer,
+      },
+      {
+        engine: 'xeus',
+        session: null,
+        running: false,
+        text: 'check build',
+        files: ['/tmp/a.png'],
+        clientId: 'cid-1',
+        pick: { model: 'openai/gpt-5.4', effort: 'high' },
+      },
+    )
+    expect(res1).toEqual({ session: 'new-s1', created: true })
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        engine: 'xeus',
+        cwd: '/home/sky/repo',
+        model: 'openai/gpt-5.4',
+        effort: 'high',
+        retention: 'durable',
+      }),
+    )
+    expect(sendInput).toHaveBeenCalledWith('new-s1', 'check build', ['/tmp/a.png'], 'cid-1')
+
+    // Old remote peer where shell_cwd throws: falls back silently to cwd: null (home)
+    createSession.mockClear()
+    sendInput.mockClear()
+    await sendTerminalMessage(
+      {
+        shellCwd: async () => {
+          throw new Error('Method not found')
+        },
+        createSession,
+        sendInput,
+        steer,
+      },
+      {
+        engine: 'old-node',
+        session: null,
+        running: false,
+        text: 'hello',
+        files: [],
+        clientId: 'cid-2',
+      },
+    )
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ engine: 'old-node', cwd: null }))
+
+    // Harness session passes harness and suppresses native model/effort in create_session
+    createSession.mockClear()
+    sendInput.mockClear()
+    const setHarnessOption = vi.fn(async () => ({ options: [], pending: false }))
+    await sendTerminalMessage(
+      {
+        shellCwd: async () => '/work/proj',
+        createSession,
+        harnessOptions: async () => [
+          { id: 'model', name: 'Model', category: 'model', current: 'sonnet', options: [{ value: 'opus', name: 'Opus' }] } as never,
+        ],
+        setHarnessOption,
+        sendInput,
+        steer,
+      },
+      {
+        engine: 'xeus',
+        session: null,
+        running: false,
+        text: 'fix tests',
+        files: [],
+        clientId: 'cid-3',
+        harness: 'claude',
+        pick: { model: 'opus', effort: null },
+      },
+    )
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        engine: 'xeus',
+        cwd: '/work/proj',
+        harness: 'claude',
+        model: null,
+        effort: null,
+      }),
+    )
+    expect(setHarnessOption).toHaveBeenCalledWith('new-s1', 'model', 'opus')
+
+    // Existing idle session: sendInput only, no createSession or shellCwd
+    createSession.mockClear()
+    sendInput.mockClear()
+    const shellCwd = vi.fn(async () => '/unused')
+    const resExisting = await sendTerminalMessage(
+      { shellCwd, createSession, sendInput, steer },
+      { engine: 'xeus', session: 's-exist', running: false, text: 'follow up', files: [], clientId: 'cid-4' },
+    )
+    expect(resExisting).toEqual({ session: 's-exist', created: false })
+    expect(shellCwd).not.toHaveBeenCalled()
+    expect(createSession).not.toHaveBeenCalled()
+    expect(sendInput).toHaveBeenCalledWith('s-exist', 'follow up', [], 'cid-4')
+
+    // Existing running session: steer
+    steer.mockClear()
+    await sendTerminalMessage(
+      { shellCwd, createSession, sendInput, steer },
+      { engine: 'xeus', session: 's-exist', running: true, text: 'change course', files: [], clientId: 'cid-5' },
+    )
+    expect(steer).toHaveBeenCalledWith('s-exist', 'change course', 'cid-5', [])
+  })
+})
+
+describe('NodeTerminal + TerminalComposer DOM integration', () => {
+  let calls: unknown[][]
+  let root: Root
+  let el: HTMLDivElement
+  let sessionsList: SessionSummary[]
+  let acpEntries: EntryInfo[]
+  let shellCwdAnswer: () => Promise<string | null>
+  const origPanes = usePanes.getState()
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    calls = []
+    mocks.capsAll = true
+    mocks.isPopout.mockReturnValue(false)
+    mocks.isTauri.mockReturnValue(false)
+    mocks.getByLabel.mockResolvedValue({ show: mocks.mainShow, setFocus: mocks.mainFocus })
+    sessionsList = [
+      sess('s-xeus-1', { owner: 'xeus', title: 'Xeus Build', updated_at: '2026-11-29T05:00:00Z' }),
+      sess('s-atlas-1', { owner: 'atlas', title: 'Atlas Unrelated', updated_at: '2026-11-29T08:00:00Z' }),
+    ]
+    acpEntries = [
+      { key: 'claude', command: 'claude-agent-acp', description: 'Claude Code', status: 'ok', args: [], env: {}, skills_dir: null } as unknown as EntryInfo,
+    ]
+    shellCwdAnswer = async () => '/Users/sky/Develop/theuth'
+
+    const answers: Record<string, (...a: unknown[]) => unknown> = {
+      list_models: () => [
+        { id: 'm/one', name: 'One', provider: 'm', context: 0, reasoning: true, image: true, efforts: ['low', 'high'], budget_min: null, budget_max: null, local: false },
+      ],
+      list_sessions: () => sessionsList,
+      list_skills: () => [],
+      vision_model: () => null,
+      list_mcp: () => [],
+      list_terminals: () => [],
+      list_acp: () => acpEntries,
+      engine_call: (_engine: unknown, method: unknown) => (method === 'list_acp' ? acpEntries : null),
+      mesh_status: () => ({ self_id: 'local-1', self_name: 'MacBook', peers: [{ id: 'xeus', name: 'Xeus', reachable: true, path: 'lan', last_seen_ms: 0 }], stats: [] }),
+      load_session: () => new Promise(() => {}),
+      shell_cwd: () => shellCwdAnswer(),
+      create_session: () => ({ session: 'new-term-session', retention: 'durable', root: 'new-term-session', lease_secret: null }),
+      send_input: (s: unknown) => s ?? 'new-term-session',
+      steer: () => null,
+      engine_shell: () => ({ engine: 'xeus', shell: 'main' }),
+      shell_close: () => null,
+    }
+
+    mocks.api = new Proxy(
+      {},
+      {
+        get: (_, name: string) =>
+          async (...a: unknown[]) => {
+            calls.push([name, ...a])
+            return answers[name]?.(...a) ?? null
+          },
+      },
+    )
+
+    useConnection.setState({
+      state: 'open',
+      client: { call: async () => null } as never,
+      discovery: { ...useConnection.getState().discovery, phase: 'legacy' },
+      info: { favorite_models: [], default_model: 'm/one' } as never,
+    })
+    useDrafts.setState({ pick: NO_PICK, by: {}, settings: {} })
+    useSessions.setState({ sessions: {} })
+    usePanes.setState({ ws: null, leaves: [], focused: null, selected: null })
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    el.remove()
+    document.body.innerHTML = ''
+    usePanes.setState(origPanes)
+  })
+
+  async function mount(node: ReactElement) {
+    el = document.createElement('div')
+    document.body.append(el)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    root = createRoot(el)
+    await act(async () =>
+      root.render(h(QueryClientProvider, { client: qc }, h(TooltipProvider, null, node))),
+    )
+  }
+
+  async function typeInComposer(text: string) {
+    const ta = el.querySelector<HTMLTextAreaElement>('[data-terminal-composer] textarea')!
+    expect(ta).not.toBeNull()
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(ta, text)
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  const click = (target: Element | null) =>
+    act(async () => {
+      expect(target).not.toBeNull()
+      ;(target as HTMLElement).click()
+    })
+
+  it('renders on a terminal tile, keeps focus off the composer on mount, collapses/expands, and opens a new session beside the tile with shell cwd', async () => {
+    const placeSpy = vi.fn()
+    usePanes.setState({
+      ws: {} as never,
+      leaves: ['tile:view::%2Fterminal%2Fxeus%2Fmain'],
+      focused: null,
+      selected: 'tile:view::%2Fterminal%2Fxeus%2Fmain',
+      place: placeSpy,
+    })
+
+    await mount(
+      h(
+        TileHost.Provider,
+        { value: 'tile:view::%2Fterminal%2Fxeus%2Fmain' },
+        h(
+          InsideTileProvider,
+          { children: h(NodeTerminal, { engine: 'xeus', shell: 'main', name: 'Xeus' }) },
+        ),
+      ),
+    )
+
+    const dock = el.querySelector('[data-terminal-composer]')
+    expect(dock).not.toBeNull()
+
+    // Terminal keeps keyboard focus on mount — composer textarea must NOT steal focus.
+    const ta = el.querySelector<HTMLTextAreaElement>('[data-terminal-composer] textarea')
+    expect(ta).not.toBeNull()
+    expect(document.activeElement).not.toBe(ta)
+
+    // Collapsible so it doesn't eat terminal rows.
+    await click(el.querySelector('button[aria-label="Collapse composer"]'))
+    expect(el.querySelector('[data-terminal-composer]')).toBeNull()
+    expect(el.querySelector('[data-terminal-composer-collapsed]')).not.toBeNull()
+
+    await click(el.querySelector('button[aria-label="Expand composer"]'))
+    expect(el.querySelector('[data-terminal-composer]')).not.toBeNull()
+
+    // Send on "New session": resolves shell_cwd, creates session on xeus with cwd, opens pane beside tile.
+    await typeInComposer('debug the failing test')
+    await click(el.querySelector('[data-terminal-composer] button[aria-label="Send"]'))
+
+    await vi.waitFor(() => expect(calls.some((c) => c[0] === 'send_input')).toBe(true))
+    expect(calls.find((c) => c[0] === 'shell_cwd')).toEqual(['shell_cwd', 'main', 'xeus'])
+    expect(calls.find((c) => c[0] === 'create_session')?.[1]).toMatchObject({
+      engine: 'xeus',
+      cwd: '/Users/sky/Develop/theuth',
+      retention: 'durable',
+    })
+    expect(calls.find((c) => c[0] === 'send_input')).toEqual([
+      'send_input',
+      'new-term-session',
+      'debug the failing test',
+      [],
+      null,
+      expect.any(String),
+    ])
+    expect(placeSpy).toHaveBeenCalledWith('tile:view::%2Fterminal%2Fxeus%2Fmain', 'new-term-session', 'right')
+    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/c/$session', params: { session: 'new-term-session' } })
+  })
+
+  it('renders on a terminal popout window and focuses the new session in the main window on Tauri', async () => {
+    mocks.isPopout.mockReturnValue(true)
+    mocks.isTauri.mockReturnValue(true)
+    shellCwdAnswer = async () => '/srv/worker'
+
+    await mount(h(NodeTerminal, { engine: 'xeus', shell: 'sh-2', name: 'Xeus' }))
+
+    expect(el.querySelector('[data-terminal-composer]')).not.toBeNull()
+    await typeInComposer('inspect logs')
+    await click(el.querySelector('[data-terminal-composer] button[aria-label="Send"]'))
+
+    await vi.waitFor(() => expect(mocks.emitTo).toHaveBeenCalledWith('main', 'navigate', '/c/new-term-session'))
+    expect(mocks.mainShow).toHaveBeenCalledTimes(1)
+    expect(mocks.mainFocus).toHaveBeenCalledTimes(1)
+    expect(calls.find((c) => c[0] === 'create_session')?.[1]).toMatchObject({
+      engine: 'xeus',
+      cwd: '/srv/worker',
+    })
+  })
+
+  it('session selector lists only sessions on that machine and sends to the picked existing session', async () => {
+    await mount(
+      h(
+        InsideTileProvider,
+        { children: h(NodeTerminal, { engine: 'xeus', shell: 'main', name: 'Xeus' }) },
+      ),
+    )
+
+    // Open session selector popover.
+    await click(el.querySelector('button[aria-label="New session. Choose a session"]'))
+
+    await vi.waitFor(() => {
+      const list = document.querySelector('ul[aria-label="Sessions"]')
+      expect(list?.textContent).toContain('Xeus Build')
+    })
+    const listText = document.querySelector('ul[aria-label="Sessions"]')?.textContent ?? ''
+    expect(listText).toContain('Xeus Build')
+    expect(listText).not.toContain('Atlas Unrelated')
+
+    const existingBtn = Array.from(document.querySelectorAll('ul[aria-label="Sessions"] button')).find((b) =>
+      b.textContent?.includes('Xeus Build'),
+    )
+    await click(existingBtn ?? null)
+
+    await typeInComposer('run cargo check')
+    await click(el.querySelector('[data-terminal-composer] button[aria-label="Send"]'))
+
+    await vi.waitFor(() => expect(calls.some((c) => c[0] === 'send_input')).toBe(true))
+    expect(calls.filter((c) => c[0] === 'create_session')).toHaveLength(0)
+    expect(calls.filter((c) => c[0] === 'shell_cwd')).toHaveLength(0)
+    expect(calls.find((c) => c[0] === 'send_input')).toEqual([
+      'send_input',
+      's-xeus-1',
+      'run cargo check',
+      [],
+      null,
+      expect.any(String),
+    ])
+  })
+
+  it('includes the harness picker for new sessions on the terminal machine and passes harness to create_session', async () => {
+    await mount(
+      h(
+        InsideTileProvider,
+        { children: h(NodeTerminal, { engine: 'xeus', shell: 'main', name: 'Xeus' }) },
+      ),
+    )
+
+    await vi.waitFor(() => expect(el.querySelector('button[aria-label="Harness: theuth"]')).not.toBeNull())
+
+    // Simulate selecting the ACP harness (same store update HarnessBar.onSelect performs).
+    await act(async () => {
+      useDrafts.getState().setCreate({ harness: 'claude' })
+    })
+    expect(el.querySelector('button[aria-label="Harness: claude"]')).not.toBeNull()
+
+    await typeInComposer('refactor module')
+    await click(el.querySelector('[data-terminal-composer] button[aria-label="Send"]'))
+
+    await vi.waitFor(() => expect(calls.some((c) => c[0] === 'create_session')).toBe(true))
+    expect(calls.find((c) => c[0] === 'create_session')?.[1]).toMatchObject({
+      engine: 'xeus',
+      cwd: '/Users/sky/Develop/theuth',
+      harness: 'claude',
+      model: null,
+      effort: null,
+    })
+  })
+})

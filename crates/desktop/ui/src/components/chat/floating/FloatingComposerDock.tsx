@@ -43,9 +43,17 @@ export type FloatingComposerDockProps = {
   /** Ref forwarded to the dock wrapper element. */
   dockRef?: Ref<HTMLDivElement>
   /** Optional DOM marker attribute for callers/tests. */
-  marker?: 'whiteboard' | 'task-graph'
+  marker?: 'whiteboard' | 'task-graph' | 'terminal'
   /** Bind `⌘↵` / `Ctrl+↵` (when no input or dialog is focused) to focus the composer textarea. */
   focusShortcut?: boolean
+  /** Optional extra controls rendered beside `SessionChip` on the top strip row (e.g. harness picker). */
+  stripExtra?: ReactNode
+  /** Optional control rendered at the right end of the top strip row (e.g. collapse button). */
+  stripEnd?: ReactNode
+  /** Forwarded to `Composer`: when `false`, never claim focus on mount/send (e.g. over a terminal). */
+  autoFocus?: boolean
+  /** Forwarded to `Composer`: explicit target engine for draft model listing (`session === null`). */
+  targetEngine?: string | null
 }
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
@@ -72,6 +80,10 @@ export function FloatingComposerDock({
   dockRef,
   marker,
   focusShortcut = false,
+  stripExtra,
+  stripEnd,
+  autoFocus = true,
+  targetEngine,
 }: FloatingComposerDockProps) {
   const internalDock = useRef<HTMLDivElement | null>(null)
   const setDockRef = useCallback(
@@ -137,11 +149,13 @@ export function FloatingComposerDock({
     <div className="mb-1.5 flex flex-col gap-1.5">
       <div className="flex min-w-0 items-center gap-1.5">
         <SessionChip {...sessionChip} session={session} busy={running} />
+        {stripExtra}
         {status && (
           <p className="wb-glass min-w-0 flex-1 truncate rounded-full px-2.5 py-1.5 text-[12px]" aria-live="polite" title={status}>
             {status}
           </p>
         )}
+        {stripEnd}
       </div>
       {tray}
     </div>
@@ -164,6 +178,7 @@ export function FloatingComposerDock({
         aria-label="Composer"
         data-whiteboard-composer={marker === 'whiteboard' ? '' : undefined}
         data-task-graph-composer={marker === 'task-graph' ? '' : undefined}
+        data-terminal-composer={marker === 'terminal' ? '' : undefined}
         className="wb-dock absolute z-30 [&_[data-composer]]:shadow-lg"
         onPointerDown={(e) => e.stopPropagation()}
       >
@@ -173,6 +188,8 @@ export function FloatingComposerDock({
           draftScope={draftScope}
           compact
           ownModel
+          autoFocus={autoFocus}
+          targetEngine={targetEngine}
           lead={lead}
           strip={strip}
           carries={carries}

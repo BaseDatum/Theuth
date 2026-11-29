@@ -13,6 +13,7 @@ import { headerToggle } from '@/lib/sidebar-corner'
 import { isTauri } from '@/lib/tauri'
 import type { Requirements } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
+import { TerminalComposer } from './TerminalComposer'
 
 export const nodeTerminalRequirements = {
   methods: ['engine_shell', 'shell_close', 'shell_input', 'shell_resize', 'subscribe_shell', 'unsubscribe_shell'],
@@ -139,7 +140,7 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
           </Button>
         </div>
       )}
-      <div className="flex min-h-0 flex-1 flex-col gap-1 p-1">
+      <div className="relative flex min-h-0 flex-1 flex-col gap-1 p-1">
         <Terminal
           key={attempt}
           source={{ kind: 'shell', shell, engine }}
@@ -149,6 +150,7 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
           onDisconnect={(reason) => setDisconnected(reason)}
           className="rounded-none"
         />
+        <TerminalComposer engine={engine} shell={shell} title={title} popped={popped} inTile={inTile} />
       </div>
     </div>
   )

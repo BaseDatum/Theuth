@@ -169,7 +169,6 @@ mod imp {
         parser: Mutex<vt100::Parser>,
         stream: broadcast::Sender<PtyOut>,
         tree: ProcessTree,
-        #[cfg_attr(not(test), allow(dead_code))]
         pid: u32,
         exit: Mutex<Option<JobExit>>,
         alive: AtomicBool,
@@ -358,6 +357,16 @@ mod imp {
             true
         }
 
+        /// Current working directory of live shell `id`, or `None` when not found,
+        /// exited, or unsupported on this OS.
+        pub fn cwd(&self, id: &str) -> Option<String> {
+            let shell = lock(&self.shells).get(id).cloned()?;
+            if !shell.is_alive() {
+                return None;
+            }
+            process_cwd(shell.pid)
+        }
+
         fn get(&self, id: &str) -> Result<Arc<LiveShell>, String> {
             lock(&self.shells)
                 .get(id)
@@ -513,6 +522,51 @@ mod imp {
         }
     }
 
+    /// Parse `lsof -a -p <pid> -d cwd -Fn` output, returning the `n<path>` entry
+    /// belonging to the `fcwd` record.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn parse_lsof_cwd(stdout: &str) -> Option<String> {
+        let mut in_cwd = false;
+        for line in stdout.lines() {
+            if let Some(fd) = line.strip_prefix('f') {
+                in_cwd = fd == "cwd";
+            } else if in_cwd && let Some(path) = line.strip_prefix('n') {
+                let trimmed = path.trim();
+                return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    fn process_cwd(pid: u32) -> Option<String> {
+        let pid_arg = pid.to_string();
+        let args = ["-a", "-p", &pid_arg, "-d", "cwd", "-Fn"];
+        let out = std::process::Command::new("/usr/sbin/lsof")
+            .args(args)
+            .output()
+            .or_else(|_| std::process::Command::new("lsof").args(args).output())
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        parse_lsof_cwd(&stdout)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn process_cwd(pid: u32) -> Option<String> {
+        std::fs::read_link(format!("/proc/{pid}/cwd"))
+            .ok()
+            .and_then(|p| p.into_os_string().into_string().ok())
+            .filter(|s| !s.is_empty())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    fn process_cwd(_pid: u32) -> Option<String> {
+        None
+    }
+
     async fn escalate_kill(tree: ProcessTree) {
         for _ in 0..30 {
             if !tree.alive() {
@@ -591,6 +645,11 @@ mod imp {
         /// No-op on iOS.
         pub fn close(&self, _id: &str) -> bool {
             false
+        }
+
+        /// Unavailable on iOS.
+        pub fn cwd(&self, _id: &str) -> Option<String> {
+            None
         }
     }
 }
@@ -824,5 +883,73 @@ mod tests {
             !platform::process::pid_alive(pid),
             "shell child pid {pid} leaked after close"
         );
+    }
+
+    #[test]
+    fn parse_lsof_cwd_extracts_fcwd_name() {
+        let sample = "p12345\nfcwd\nn/Users/sky/Develop/theuth\n";
+        assert_eq!(
+            imp::parse_lsof_cwd(sample).as_deref(),
+            Some("/Users/sky/Develop/theuth")
+        );
+        let with_spaces = "p99\nftxt\nn/bin/zsh\nfcwd\nn/Users/sky/My Folder/proj\n";
+        assert_eq!(
+            imp::parse_lsof_cwd(with_spaces).as_deref(),
+            Some("/Users/sky/My Folder/proj")
+        );
+        assert_eq!(imp::parse_lsof_cwd("p99\nftxt\nn/bin/zsh\n"), None);
+        assert_eq!(imp::parse_lsof_cwd(""), None);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn shell_cwd_tracks_live_directory_and_returns_none_when_closed() {
+        let reg = ShellRegistry::new();
+        assert_eq!(reg.cwd("missing"), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("subdir");
+        std::fs::create_dir(&sub).unwrap();
+        let canonical_dir = std::fs::canonicalize(dir.path()).unwrap();
+        let canonical_sub = std::fs::canonicalize(&sub).unwrap();
+
+        let sh = Path::new("/bin/sh");
+        let id = reg
+            .open_or_reuse("cwd-test", (sh, &[]), &canonical_dir, Some(80), Some(24))
+            .expect("open shell");
+        let mut at = reg.attach(&id, None).expect("attach");
+
+        // Initial cwd matches the spawned directory.
+        let got = reg.cwd(&id).expect("initial cwd reported");
+        assert_eq!(
+            std::fs::canonicalize(&got).unwrap(),
+            canonical_dir,
+            "initial shell cwd mismatch"
+        );
+
+        // Changing directory inside the shell updates reported cwd.
+        let cmd = format!("cd '{}' && printf 'CD_DONE\\n'", canonical_sub.display());
+        reg.input(&id, Some(&cmd), &[Key::Enter]).expect("input cd");
+        let mut buf = String::from_utf8_lossy(&at.replay).into_owned();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !buf.contains("CD_DONE") {
+            let chunk = tokio::time::timeout_at(deadline, at.rx.recv())
+                .await
+                .expect("timed out waiting for cd")
+                .expect("broadcast open");
+            if let PtyOut::Data(bytes) = chunk {
+                buf.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+
+        let got_after = reg.cwd(&id).expect("updated cwd reported");
+        assert_eq!(
+            std::fs::canonicalize(&got_after).unwrap(),
+            canonical_sub,
+            "updated shell cwd mismatch"
+        );
+
+        assert!(reg.close(&id));
+        assert_eq!(reg.cwd(&id), None);
     }
 }

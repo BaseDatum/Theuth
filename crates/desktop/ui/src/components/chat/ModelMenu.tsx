@@ -65,14 +65,14 @@ export function useFavorites(): { favorites: string[]; toggleFavorite(id: string
 
 /** 183 §12.2 / §5.6: the catalog of the engine that would run this chat — a remote session's owner, or the new chat's
  * machine — via `list_models(engine)`; this engine's own list otherwise (the shared `queryKeys.models` entry). */
-export function useModels(session: string | null, enabled = true): ModelInfo[] {
+export function useModels(session: string | null, enabled = true, targetEngine?: string | null): ModelInfo[] {
   const canQuery1 = useQuerySupport(["list_sessions"])
   const canQuery1_2 = useQuerySupport(["list_models"])
   const api = useApi()
   const { data: rows } = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canQuery1 && (!!session) })
   const row = session ? rows?.find((r) => r.id === session) : undefined
   const draft = useDraftTarget((s) => s.engine)
-  const engine = session ? (row && !row.here ? row.owner : null) : draft
+  const engine = session ? (row && !row.here ? row.owner : null) : (targetEngine !== undefined ? targetEngine : draft)
   const { data = [] } = useQuery({ queryKey: engine ? [...queryKeys.models, engine] : queryKeys.models, queryFn: () => api.list_models(engine), enabled: canQuery1_2 && (enabled) })
   return data
 }
@@ -85,6 +85,8 @@ type Props = {
   slash?: boolean
   /** The px the composer bar leaves the label (its slot, measured); the label shortens in steps to fit. Unset: full. */
   room?: number
+  /** Explicit target engine for a draft (`session === null`), overriding `useDraftTarget` (e.g. a node terminal composer). */
+  targetEngine?: string | null
 }
 
 /** The picker's state shared by the composer's label, its popover and its touch dialog. */
@@ -116,7 +118,7 @@ export type Model = {
 }
 
 /** `done` closes whichever surface showed the picker; the picker calls it once the choice is complete. */
-function useModel({ session }: Props, done: () => void): Model {
+function useModel({ session, targetEngine }: Props, done: () => void): Model {
   const canQuery2 = useQuerySupport(["harness_options"])
   const api = useApi()
   const qc = useQueryClient()
@@ -134,7 +136,7 @@ function useModel({ session }: Props, done: () => void): Model {
   const pick = useDrafts((s) => s.pick)
   const model = (session ? sessionModel : pick.model) ?? info?.default_model
   const effort = session ? sessionEffort : (pick.effort ?? info?.default_effort)
-  const models = useModels(session, !agent && !watching)
+  const models = useModels(session, !agent && !watching, targetEngine)
   const current = models.find((m) => m.id === model)
   const acp = !!agent && !!session && !watching
   const { data: harness, isError } = useQuery({

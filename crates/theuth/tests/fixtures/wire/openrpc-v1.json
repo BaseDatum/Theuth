@@ -173310,6 +173310,49 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "shell_cwd",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "shell",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "x-theuth-receiverSchema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "shell_input",
       "paramStructure": "by-position",
       "params": [

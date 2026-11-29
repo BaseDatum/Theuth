@@ -155,19 +155,26 @@ export function pickHarness(harness: string | null): void {
 export function HarnessBar({
   harness: harnessProp,
   entries: entriesProp,
+  engine: engineProp,
+  compact = false,
+  onPick,
 }: {
   harness?: string | null
   entries?: readonly EntryInfo[]
+  engine?: string | null
+  compact?: boolean
+  onPick?: (harness: string | null) => void
 }) {
   const api = useApi()
   const canListAcp = useQuerySupport(['list_acp'])
   const canEngineCall = useQuerySupport(['engine_call'])
   const { data: mesh } = useMesh()
-  const targetEngine = useDraftTarget((s) => s.engine)
+  const draftEngine = useDraftTarget((s) => s.engine)
+  const targetEngine = engineProp !== undefined ? engineProp : draftEngine
   const storeHarness = useDrafts((s) => s.settings.create?.harness ?? null)
   const harness = harnessProp !== undefined ? harnessProp : storeHarness
   const hid = useId()
-  const remote = targetEngine !== null && targetEngine !== mesh?.self_id
+  const remote = targetEngine !== null && targetEngine !== '' && targetEngine !== mesh?.self_id
   const query = useQuery({
     queryKey: remote ? [...queryKeys.acp, targetEngine] : queryKeys.acp,
     queryFn: () => (remote ? forEngine(api, targetEngine, mesh?.self_id ?? '').list_acp(false) : api.list_acp(false)),
@@ -182,40 +189,58 @@ export function HarnessBar({
     description: '',
     status: null,
   }
-  return (
-    <div className="flex min-w-0 items-center gap-2">
-      <Label htmlFor={hid} className="text-fg-secondary">
-        Harness
-      </Label>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
+  const select = onPick ?? pickHarness
+  const menu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        {compact ? (
+          <button
+            id={hid}
+            type="button"
+            aria-label={`Harness: ${chosen.name}`}
+            className="wb-glass flex h-8 min-w-0 max-w-[9.5rem] shrink items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold"
+          >
+            <HarnessGlyph agent={chosen.id} className="size-3.5 shrink-0" />
+            <span className="min-w-0 truncate">{chosen.name}</span>
+            <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
+          </button>
+        ) : (
           <Button id={hid} variant="outline" size="sm" aria-label={`Harness: ${chosen.name}`}>
             <HarnessGlyph agent={chosen.id} className="size-3.5 shrink-0" />
             <span className="truncate">{chosen.name}</span>
             <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
           </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-[min(22rem,calc(100vw-2rem))]">
-          {rows.map((r) => (
-            <DropdownMenuItem key={r.id ?? 'theuth'} onSelect={() => pickHarness(r.id)} className="items-start gap-2.5">
-              <HarnessGlyph agent={r.id} className="mt-0.5 size-4 shrink-0 text-fg-secondary" />
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium">{r.name}</span>
-                {r.description && <span className="block truncate text-xs text-fg-secondary">{r.description}</span>}
-              </span>
-              <span className="flex shrink-0 items-center gap-1.5 text-xs text-fg-tertiary">
-                {r.status && (
-                  <span className={cn('inline-flex items-center gap-1', r.status === 'ok' ? 'text-success' : 'text-warning')}>
-                    <span className={cn('size-1.5 rounded-full', r.status === 'ok' ? 'bg-success' : 'bg-warning')} aria-hidden="true" />
-                    <span className="max-w-28 truncate">{r.status}</span>
-                  </span>
-                )}
-                {r.id === (harness ?? null) && <Check className="size-3.5" aria-hidden="true" />}
-              </span>
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side={compact ? 'top' : 'bottom'} align="start" className="w-[min(22rem,calc(100vw-2rem))]">
+        {rows.map((r) => (
+          <DropdownMenuItem key={r.id ?? 'theuth'} onSelect={() => select(r.id)} className="items-start gap-2.5">
+            <HarnessGlyph agent={r.id} className="mt-0.5 size-4 shrink-0 text-fg-secondary" />
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium">{r.name}</span>
+              {r.description && <span className="block truncate text-xs text-fg-secondary">{r.description}</span>}
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5 text-xs text-fg-tertiary">
+              {r.status && (
+                <span className={cn('inline-flex items-center gap-1', r.status === 'ok' ? 'text-success' : 'text-warning')}>
+                  <span className={cn('size-1.5 rounded-full', r.status === 'ok' ? 'bg-success' : 'bg-warning')} aria-hidden="true" />
+                  <span className="max-w-28 truncate">{r.status}</span>
+                </span>
+              )}
+              {r.id === (harness ?? null) && <Check className="size-3.5" aria-hidden="true" />}
+            </span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+  if (compact) return menu
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <Label htmlFor={hid} className="text-fg-secondary">
+        Harness
+      </Label>
+      {menu}
     </div>
   )
 }
