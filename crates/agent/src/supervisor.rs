@@ -4127,11 +4127,11 @@ impl Message<Withdraw> for Agents {
             return Err("not queued".into());
         };
         // `SendError::HandlerError` displays as the inner `String`.
-        let r = actor
-            .native()?
-            .ask(WithdrawInput(m.id))
-            .await
-            .map_err(|e| e.to_string());
+        let r = match actor {
+            LiveActor::Native(a) => a.ask(WithdrawInput(m.id)).await.map_err(|e| e.to_string()),
+            #[cfg(not(target_os = "ios"))]
+            LiveActor::Acp(a) => a.ask(WithdrawInput(m.id)).await.map_err(|e| e.to_string()),
+        };
         if r.is_ok() {
             // The queued input left the loop with its ticket: nothing is owed.
             self.ledger.withdrawn(m.session, m.id);
@@ -4210,8 +4210,10 @@ impl Message<ListQueued> for Agents {
     type Reply = Vec<QueuedInput>;
 
     async fn handle(&mut self, m: ListQueued, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        match self.live(m.session).and_then(|a| a.native().ok()) {
-            Some(actor) => actor.ask(QueuedInputs).await.unwrap_or_default(),
+        match self.live(m.session) {
+            Some(LiveActor::Native(actor)) => actor.ask(QueuedInputs).await.unwrap_or_default(),
+            #[cfg(not(target_os = "ios"))]
+            Some(LiveActor::Acp(actor)) => actor.ask(QueuedInputs).await.unwrap_or_default(),
             None => Vec::new(),
         }
     }
@@ -9572,9 +9574,10 @@ async fn load_session(
         Some(actor) => (
             actor.is_running().await,
             actor.resumed_turn().await,
-            match actor.native() {
-                Ok(a) => a.ask(QueuedInputs).await.unwrap_or_default(),
-                Err(_) => Vec::new(),
+            match actor {
+                LiveActor::Native(a) => a.ask(QueuedInputs).await.unwrap_or_default(),
+                #[cfg(not(target_os = "ios"))]
+                LiveActor::Acp(a) => a.ask(QueuedInputs).await.unwrap_or_default(),
             },
         ),
         None => (false, None, Vec::new()),
@@ -14749,27 +14752,51 @@ impl Message<CreateSession> for Agents {
                 if m.options.retention != Retention::Durable {
                     return Err("an external harness cannot open a private session".into());
                 }
+                if m.options.memory == Some(MemoryMode::Endless) {
+                    return Err("endless memory is not supported for external harnesses".into());
+                }
                 // Ours only: a node's harness never chains on to another node.
                 let entries = acp::load(&self.rt.data_dir).map_err(|e| format!("{e:#}"))?;
                 if !entries.contains_key(harness) {
                     return Err(acp::unknown(harness, &entries));
                 }
                 let cwd = m.options.cwd.as_deref().map(PathBuf::from);
+                let effort = m
+                    .options
+                    .effort
+                    .as_deref()
+                    .filter(|e| *e != "default" && !e.is_empty());
                 let (id, _) = self
                     .session(
                         None,
                         None,
-                        Some((harness.clone(), cwd, None, Vec::new())),
-                        (m.options.model.as_deref(), None),
+                        Some((harness.clone(), cwd, None, m.options.skills.clone())),
+                        (m.options.model.as_deref(), effort),
                     )
                     .await
                     .map_err(|e| format!("{e:#}"))?;
+                self.store
+                    .set_root_scope(id, PeerScope::Owner, None)
+                    .await
+                    .map_err(comm_err)?;
+                self.communication
+                    .0
+                    .write()
+                    .set_scope(id, PeerScope::Owner, None)
+                    .map_err(|e| e.to_string())?;
+                self.communication_changed(Some(id)).await;
                 if project.is_some() {
                     self.store
                         .set_project(id, project.as_deref())
                         .await
                         .map_err(|e| e.to_string())?;
                     self.search.invalidate();
+                }
+                if let Some(nb) = m.options.notebook.as_deref().filter(|n| !n.is_empty()) {
+                    self.store
+                        .set_notebook(id, Some(nb))
+                        .await
+                        .map_err(|e| e.to_string())?;
                 }
                 if let Some(mesh_id) = m.options.mesh_id.as_deref().filter(|s| !s.is_empty()) {
                     self.store

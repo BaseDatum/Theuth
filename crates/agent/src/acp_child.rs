@@ -42,13 +42,13 @@ use crate::cost::{MeterUpdate, Money, TokenTotals};
 use crate::durability::handoff;
 use crate::loop_::{
     CancelPeerScope, CancelTurn, DISPLAY_OUTPUT_CHARS, IsRunning, PEER_INTAKE, PeerInput, PeerMeta,
-    SuppressPeerInputs, UserInput, peer_wrapper, refuse_peer,
+    QueuedInputs, SuppressPeerInputs, UserInput, WithdrawInput, peer_wrapper, refuse_peer,
 };
 use crate::store::Store;
 use crate::store::communication::CommError;
 use crate::supervisor::Deliver;
 use crate::todo::{Status, Todo, TodoSource};
-use crate::{AGENT_ACTOR, AgentEvent, Agents, HarnessCommand, Usage, attach};
+use crate::{AGENT_ACTOR, AgentEvent, Agents, HarnessCommand, QueuedInput, Usage, attach};
 
 mod idle;
 mod observed;
@@ -203,13 +203,27 @@ struct Queued {
     id: Option<InputId>,
     ticket: Option<InputTicket>,
     text: String,
+    /// Attached files (`UserInput::files`); empty for peer/synthetic inputs.
+    files: Vec<PathBuf>,
     /// Owning A2A request scope, if any (50 §6.3).
     scope: Option<Uuid>,
     peer: Option<PeerMeta>,
     /// 172: the channel that delivered the input (`UserInput::channel`).
     channel: Option<crate::ChannelOrigin>,
+    /// `true`: hold until the running turn ends (do not interrupt mid-turn).
+    defer: bool,
+    /// `true` for internal synthetic inputs (respawn briefs) that never steer.
+    synthetic: bool,
     /// When this actor accepted the input: the busy-retry deadline counts from here.
     admitted: Instant,
+}
+
+impl Queued {
+    /// Whether this queued input may interrupt an active turn of scope `scope`
+    /// under `SteerMode::Interrupt` (non-deferred user input or peer message).
+    fn can_steer(&self, scope: Option<Uuid>) -> bool {
+        !self.defer && !self.synthetic && self.scope == scope
+    }
 }
 
 /// Per-turn state the translation accumulates into (06 §3.3). Text and tool
@@ -247,9 +261,9 @@ pub(crate) struct Turn {
     /// Owning A2A request scope of the input that opened the turn (50 §6.3):
     /// the turn is that task's work and reports as such.
     scope: Option<Uuid>,
-    /// The prompt text and its admission time, for a busy retry; `None` for
-    /// a continuation turn.
-    input: Option<(String, Instant)>,
+    /// The prompt text, attached files, and admission time, for a busy retry;
+    /// `None` for a continuation turn.
+    input: Option<(String, Vec<PathBuf>, Instant)>,
     /// Busy refusals so far; indexes the retry schedule.
     retries: usize,
     /// The pending busy retry.
@@ -926,7 +940,22 @@ impl AcpChild {
     /// refused a write; `Err(None)` when a peer exchange was refused (already
     /// reported; nothing to run).
     async fn persist_input(&self, q: &Queued, turn: TurnId) -> Result<i64, Option<String>> {
-        let msg = ChatMessage::user(&q.text);
+        let msg = if q.files.is_empty() {
+            ChatMessage::user(&q.text)
+        } else {
+            let mut parts = Vec::with_capacity(q.files.len() + 1);
+            parts.push(genai::chat::ContentPart::Text(q.text.clone()));
+            for f in &q.files {
+                parts.push(match crate::loop_::attachment_part(f).await {
+                    Ok(p) => p,
+                    Err(e) => genai::chat::ContentPart::Text(format!(
+                        "[file {} unreadable: {e}]",
+                        f.display()
+                    )),
+                });
+            }
+            ChatMessage::user(MessageContent::from_parts(parts))
+        };
         let Some(p) = &q.peer else {
             let seq = self
                 .store
@@ -1055,7 +1084,7 @@ impl AcpChild {
         })
         .await;
         let mut t = Turn::new(self.id, turn, q.scope);
-        t.input = Some((q.text.clone(), q.admitted));
+        t.input = Some((q.text.clone(), q.files.clone(), q.admitted));
         self.turn = Some(t);
         match persisted {
             Ok(_) => Ok(turn),
@@ -1080,11 +1109,12 @@ impl AcpChild {
             return;
         }
         let peer = q.peer.is_some();
+        let files = q.files;
         let text = self.noted(q.text);
         if let Some(t) = &mut self.turn {
-            t.input = Some((text.clone(), q.admitted));
+            t.input = Some((text.clone(), files.clone(), q.admitted));
         }
-        self.prompt(&text, me);
+        self.prompt(&text, &files, me).await;
         if peer {
             self.arm_watch(me);
         }
@@ -1101,11 +1131,23 @@ impl AcpChild {
         out
     }
 
-    /// Send `text` as `session/prompt`; its result arrives as [`PromptDone`]
-    /// under the id the open turn now waits for.
-    fn prompt(&mut self, text: &str, me: &ActorRef<Self>) {
-        let Some(harness) = &self.harness else { return };
-        let fut = harness.prompt(crate::diff_output::strip(text).into_owned());
+    /// Send `text` (and any attached `files`) as `session/prompt`; its result
+    /// arrives as [`PromptDone`] under the id the open turn now waits for.
+    async fn prompt(&mut self, text: &str, files: &[PathBuf], me: &ActorRef<Self>) {
+        let Some(harness) = self.harness.clone() else {
+            return;
+        };
+        let fut = if files.is_empty() {
+            harness.prompt(crate::diff_output::strip(text).into_owned())
+        } else {
+            let blocks = build_prompt_blocks(
+                text.to_owned(),
+                files.to_vec(),
+                harness.prompt_capabilities().clone(),
+            )
+            .await;
+            harness.prompt_blocks(blocks)
+        };
         self.prompts += 1;
         let id = self.prompts;
         if let Some(t) = &mut self.turn {
@@ -1138,21 +1180,26 @@ impl AcpChild {
         h.cancel()
     }
 
-    /// The front of the queue is a peer message that may join a turn of
-    /// request scope `scope` (50 §6.3).
-    fn peer_front(&self, scope: Option<Uuid>) -> bool {
-        self.queue
-            .front()
-            .is_some_and(|q| q.peer.is_some() && q.scope == scope)
+    /// Whether any queued input may interrupt the active turn (a non-deferred
+    /// user input or a peer message of matching scope; any non-deferred input
+    /// for a continuation turn).
+    fn has_steerable(&self) -> bool {
+        let Some(t) = &self.turn else { return false };
+        if t.continuation {
+            self.queue.iter().any(|q| !q.defer && !q.synthetic)
+        } else {
+            self.queue.iter().any(|q| q.can_steer(t.scope))
+        }
     }
 
-    /// 06 §8.6: a peer message waits behind the open turn. Arm the batching
-    /// window of an interrupt once; messages arriving inside it join it.
+    /// 06 §8.6: a steerable user or peer message waits behind the open turn.
+    /// Arm the batching window of an interrupt once; messages arriving inside
+    /// it join it.
     fn arm_steer(&mut self, me: &ActorRef<Self>) {
         if self.steer.mode != acp::SteerMode::Interrupt
             || self.steer_timer.is_some()
             || self.harness.is_none()
-            || !self.queue.iter().any(|q| q.peer.is_some())
+            || !self.has_steerable()
         {
             return;
         }
@@ -1172,32 +1219,59 @@ impl AcpChild {
         t.watch = Some(Self::timer(me, after, NudgeCheck(t.id)));
     }
 
-    /// 06 §8.6: persist the peer messages at the front of the queue that
-    /// may share turn `turn` (request scope `scope`) as its input, as
-    /// [`Self::open`] does for an opener; their texts in order. A message
-    /// the store could not write goes back to the front for a turn of its
-    /// own, which fails it visibly; a refused exchange is already reported.
-    async fn take_peers(&mut self, turn: TurnId, scope: Option<Uuid>) -> Vec<String> {
+    /// 06 §8.6: persist the queued steerable inputs (peer messages and
+    /// non-deferred user inputs) that may share turn `turn` (request scope
+    /// `scope`) as its input, leaving deferred or other-scope inputs queued.
+    /// Emits `InputInjected` for each user input with an [`InputId`]. A
+    /// message the store could not write goes back to the front for a turn of
+    /// its own, which fails it visibly; a refused exchange is already reported.
+    async fn take_steers(&mut self, turn: TurnId, scope: Option<Uuid>) -> (Vec<String>, Vec<PathBuf>) {
+        let mut taken = Vec::new();
+        let mut keep = VecDeque::with_capacity(self.queue.len());
+        while let Some(q) = self.queue.pop_front() {
+            if q.can_steer(scope) {
+                taken.push(q);
+            } else {
+                keep.push_back(q);
+            }
+        }
+        self.queue = keep;
         let mut texts = Vec::new();
-        while self.peer_front(scope) {
-            let Some(q) = self.queue.pop_front() else {
-                break;
-            };
+        let mut files = Vec::new();
+        let mut iter = taken.into_iter();
+        while let Some(q) = iter.next() {
             match self.persist_input(&q, turn).await {
-                Ok(_) => texts.push(q.text),
+                Ok(_) => {
+                    if let Some(id) = q.id {
+                        self.publish(AgentEvent::InputInjected {
+                            session: self.id,
+                            id,
+                            turn,
+                        })
+                        .await;
+                    }
+                    texts.push(q.text);
+                    files.extend(q.files);
+                }
                 Err(None) => {}
                 Err(Some(why)) => {
                     tracing::error!(session = %self.id, "append: {why}");
-                    self.queue.push_front(q);
+                    // Preserve order of `q` and any remaining unpersisted items at the front.
+                    let mut remaining = VecDeque::new();
+                    remaining.push_back(q);
+                    remaining.extend(iter);
+                    while let Some(r) = remaining.pop_back() {
+                        self.queue.push_front(r);
+                    }
                     break;
                 }
             }
         }
-        texts
+        (texts, files)
     }
 
     /// 06 §8.6: the open turn goes on after theuth's own interrupt `why`.
-    /// The segment so far is closed and persisted, the queued peer
+    /// The segment so far is closed and persisted, the queued steerable
     /// messages become the turn's input, and one `session/prompt` carries
     /// them under the interrupt's note — behind the turn's own input when
     /// the harness never accepted it (a busy refusal was being waited
@@ -1209,15 +1283,23 @@ impl AcpChild {
         let refused = match turn.retry.take() {
             Some(r) => {
                 r.abort();
-                turn.input.as_ref().map(|(t, _)| t.clone())
+                turn.input
+                    .as_ref()
+                    .map(|(t, f, _)| (t.clone(), f.clone()))
             }
             None => None,
         };
         let messages = std::mem::take(&mut turn.messages);
         self.persist_all(messages).await;
         let mut parts = Vec::new();
-        parts.extend(refused);
-        parts.extend(self.take_peers(id, scope).await);
+        let mut files = Vec::new();
+        if let Some((t, f)) = refused {
+            parts.push(t);
+            files.extend(f);
+        }
+        let (steered_texts, steered_files) = self.take_steers(id, scope).await;
+        parts.extend(steered_texts);
+        files.extend(steered_files);
         let text = self.noted(format!(
             "<runtime>{}</runtime>\n{}",
             why.note(),
@@ -1228,35 +1310,41 @@ impl AcpChild {
         // The cancelled prompt's token answered its asks; the new prompt's
         // asks and busy retries need a live one.
         turn.cancel = CancellationToken::new();
-        turn.input = Some((text.clone(), Instant::now()));
+        turn.input = Some((text.clone(), files.clone(), Instant::now()));
         turn.retries = 0;
-        self.prompt(&text, me);
+        self.prompt(&text, &files, me).await;
         self.arm_watch(me);
     }
 
     /// 06 §8.6: the harness's own work (a continuation turn) was cancelled
-    /// for the queued peer messages: one new turn, opened by the first and
+    /// for queued steerable message(s): one new turn, opened by the first and
     /// joined by the rest, prompted under [`STEER_NOTE`].
     async fn start_steer(&mut self, me: &ActorRef<Self>) {
-        if self.turn.is_some() || !self.queue.front().is_some_and(|q| q.peer.is_some()) {
+        if self.turn.is_some() {
             return self.next(me).await;
         }
-        let Some(q) = self.queue.pop_front() else {
+        let Some(pos) = self.queue.iter().position(|q| !q.defer && !q.synthetic) else {
+            return self.next(me).await;
+        };
+        let Some(q) = self.queue.remove(pos) else {
             return;
         };
         let Ok(id) = self.open(&q).await else {
             return self.next(me).await;
         };
         let mut texts = vec![q.text];
-        texts.extend(self.take_peers(id, q.scope).await);
+        let mut files = q.files;
+        let (more_texts, more_files) = self.take_steers(id, q.scope).await;
+        texts.extend(more_texts);
+        files.extend(more_files);
         let text = self.noted(format!(
             "<runtime>{STEER_NOTE}</runtime>\n{}",
             texts.join("\n\n")
         ));
         if let Some(t) = &mut self.turn {
-            t.input = Some((text.clone(), Instant::now()));
+            t.input = Some((text.clone(), files.clone(), Instant::now()));
         }
-        self.prompt(&text, me);
+        self.prompt(&text, &files, me).await;
         self.arm_watch(me);
     }
 
@@ -1283,7 +1371,7 @@ impl AcpChild {
         let Some(turn) = &mut self.turn else {
             return false;
         };
-        let Some((_, admitted)) = &turn.input else {
+        let Some((_, _, admitted)) = &turn.input else {
             return false;
         };
         if turn.cancel.is_cancelled() || admitted.elapsed() >= window {
@@ -1376,6 +1464,9 @@ impl AcpChild {
         };
         turn.cancel.cancel();
         turn.disarm();
+        if let Some(s) = self.steer_timer.take() {
+            s.abort();
+        }
         self.observe_turn_end().await;
         if let Some(e) = &error {
             self.publish(AgentEvent::Error {
@@ -1525,9 +1616,12 @@ impl AcpChild {
             id: None,
             ticket: None,
             text: text.to_owned(),
+            files: Vec::new(),
             scope: None,
             peer: None,
             channel: None,
+            defer: false,
+            synthetic: true,
             admitted: Instant::now(),
         }
     }
@@ -2114,8 +2208,6 @@ impl Message<Connected> for AcpChild {
     }
 }
 
-// `files` is dropped: harness inputs come from text tools, so there is no
-// image to hand over (17 §5).
 impl Message<UserInput> for AcpChild {
     type Reply = ();
 
@@ -2124,11 +2216,9 @@ impl Message<UserInput> for AcpChild {
         UserInput {
             id,
             text,
-            files: _,
+            files,
             channel,
-            // No mid-turn injection on the ACP prompt path: every queued
-            // input waits for the turn already, so `defer` changes nothing (62 §3.1).
-            defer: _,
+            defer,
             ticket,
             scope,
         }: UserInput,
@@ -2138,9 +2228,12 @@ impl Message<UserInput> for AcpChild {
             id,
             ticket,
             text,
+            files,
             scope,
             peer: None,
             channel,
+            defer,
+            synthetic: false,
             admitted: Instant::now(),
         };
         if let Some(why) = self.dead.clone() {
@@ -2148,23 +2241,78 @@ impl Message<UserInput> for AcpChild {
             ctx.stop();
             return;
         }
-        self.end_continuation().await;
+        let me = ctx.actor_ref().clone();
+        let can_steer = !q.defer && self.steer.mode == acp::SteerMode::Interrupt;
+        if !can_steer {
+            self.end_continuation().await;
+        }
         if self.harness.is_none() || self.turn.is_some() {
             if let Some(id) = q.id {
                 self.publish(AgentEvent::InputQueued {
                     session: self.id,
                     id,
                     text: q.text.clone(),
-                    defer: false,
+                    defer: q.defer,
                     channel: q.channel.clone(),
                 })
                 .await;
             }
             self.queue.push_back(q);
+            if can_steer {
+                self.arm_steer(&me);
+            }
             return;
         }
-        let me = ctx.actor_ref().clone();
         self.start(q, &me).await;
+    }
+}
+
+impl Message<WithdrawInput> for AcpChild {
+    type Reply = Result<String, String>;
+
+    async fn handle(
+        &mut self,
+        WithdrawInput(id): WithdrawInput,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<String, String> {
+        let Some(at) = self.queue.iter().position(|q| q.id == Some(id)) else {
+            return Err("not queued".into());
+        };
+        let q = self.queue.remove(at).expect("index checked");
+        if !self.has_steerable() {
+            if let Some(h) = self.steer_timer.take() {
+                h.abort();
+            }
+            if let Some(t) = &mut self.turn
+                && t.interrupt == Some(Interrupt::Steer)
+            {
+                t.interrupt = None;
+            }
+        }
+        self.publish(AgentEvent::InputWithdrawn {
+            session: self.id,
+            id,
+        })
+        .await;
+        Ok(q.text)
+    }
+}
+
+impl Message<QueuedInputs> for AcpChild {
+    type Reply = Vec<QueuedInput>;
+
+    async fn handle(&mut self, _: QueuedInputs, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.queue
+            .iter()
+            .filter_map(|q| {
+                Some(QueuedInput {
+                    id: q.id?,
+                    text: q.text.clone(),
+                    channel: q.channel.clone(),
+                    files: q.files.clone(),
+                })
+            })
+            .collect()
     }
 }
 
@@ -2194,6 +2342,7 @@ impl Message<PeerInput> for AcpChild {
             id: None,
             ticket: Some(m.ticket),
             text: peer_wrapper(&m.record, m.reply_expected, chrono::Local::now()),
+            files: Vec::new(),
             scope: m.request_scope,
             peer: Some(PeerMeta {
                 id: m.record.receipt.id,
@@ -2202,6 +2351,8 @@ impl Message<PeerInput> for AcpChild {
                 contact: None,
             }),
             channel: None,
+            defer: false,
+            synthetic: false,
             admitted: Instant::now(),
         };
         if let Some(why) = self.dead.clone() {
@@ -2596,11 +2747,11 @@ impl Message<Retry> for AcpChild {
             return;
         }
         turn.retry = None;
-        let Some((text, _)) = turn.input.clone() else {
+        let Some((text, files, _)) = turn.input.clone() else {
             return;
         };
         let me = ctx.actor_ref().clone();
-        self.prompt(&text, &me);
+        self.prompt(&text, &files, &me).await;
     }
 }
 
@@ -2645,15 +2796,10 @@ impl Message<SteerNow> for AcpChild {
             return;
         }
         let (continuation, waiting) = (turn.continuation, turn.retry.is_some());
-        let ready = if continuation {
-            self.queue.front().is_some_and(|q| q.peer.is_some())
-        } else {
-            self.peer_front(turn.scope)
-        };
-        if !ready {
+        if !self.has_steerable() {
             return;
         }
-        tracing::info!(session = %self.id, harness = %self.name, continuation, waiting, "steer: interrupting the turn for a peer message");
+        tracing::info!(session = %self.id, harness = %self.name, continuation, waiting, "steer: interrupting the turn for a queued input");
         if let Err(e) = self.cancel_prompt() {
             self.closed(e, ctx).await;
             return;
@@ -2709,7 +2855,7 @@ impl Message<NudgeCheck> for AcpChild {
         tracing::info!(session = %self.id, harness = %self.name, nudge = turn.nudges, "no activity after a message; nudging");
         let sent = if let Some(r) = turn.retry.take() {
             r.abort();
-            let text = turn.input.as_ref().map(|(t, _)| t.clone());
+            let saved = turn.input.as_ref().map(|(t, f, _)| (t.clone(), f.clone()));
             // Only the harness's own work is cancelled: the turn's token
             // stays live for the busy retries of the re-sent prompt.
             let cancelled = match (&self.harness, interrupt) {
@@ -2717,9 +2863,9 @@ impl Message<NudgeCheck> for AcpChild {
                 _ => Ok(()),
             };
             if cancelled.is_ok()
-                && let Some(text) = text
+                && let Some((text, files)) = saved
             {
-                self.prompt(&text, &me);
+                self.prompt(&text, &files, &me).await;
             }
             cancelled
         } else if turn.interrupt.is_some() {
@@ -2729,8 +2875,8 @@ impl Message<NudgeCheck> for AcpChild {
             self.cancel_prompt()
         } else {
             let text = format!("<runtime>{NUDGE_NOTE}</runtime>");
-            turn.input = Some((text.clone(), Instant::now()));
-            self.prompt(&text, &me);
+            turn.input = Some((text.clone(), Vec::new(), Instant::now()));
+            self.prompt(&text, &[], &me).await;
             Ok(())
         };
         if let Err(e) = sent {
@@ -2814,6 +2960,119 @@ impl Message<SetOption> for AcpChild {
             pending: false,
         })
     }
+}
+
+/// Build ACP `ContentBlock`s for `(text, files)` according to the harness's
+/// `promptCapabilities`:
+/// - Supported raster images (`tools::images::sniff`): `ContentBlock::Image`
+///   when `caps.image` is true, else appended as a fallback text note.
+/// - Other regular files: when `caps.embedded_context` is true, UTF-8 text
+///   files up to `tools::fs::MAX_BYTES` become embedded `ContentBlock::Resource`
+///   blocks and larger/binary files become `ContentBlock::ResourceLink` blocks;
+///   when `caps.embedded_context` is false, appended as a fallback text note.
+/// - Missing or unreadable files fall back to the text note listing the paths.
+async fn build_prompt_blocks(
+    text: String,
+    files: Vec<PathBuf>,
+    caps: agent_client_protocol::schema::v1::PromptCapabilities,
+) -> Vec<agent_client_protocol::schema::v1::ContentBlock> {
+    use agent_client_protocol::schema::v1::{
+        ContentBlock, EmbeddedResource, EmbeddedResourceResource, ImageContent, ResourceLink,
+        TextResourceContents,
+    };
+    use base64::Engine as _;
+
+    let mut stripped = crate::diff_output::strip(&text).into_owned();
+    if files.is_empty() {
+        return vec![ContentBlock::from(stripped)];
+    }
+
+    let (attachments, fallback) = tokio::task::spawn_blocking(move || {
+        let mut attachments: Vec<ContentBlock> = Vec::new();
+        let mut fallback: Vec<PathBuf> = Vec::new();
+        for path in files {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                fallback.push(path);
+                continue;
+            };
+            if !meta.is_file() {
+                fallback.push(path);
+                continue;
+            }
+            let Ok(mut f) = std::fs::File::open(&path) else {
+                fallback.push(path);
+                continue;
+            };
+            let mut header = [0u8; 512];
+            let n = std::io::Read::read(&mut f, &mut header).unwrap_or(0);
+            let header = &header[..n];
+            let uri = format!("file://{}", path.display());
+
+            if tools::images::sniff(header).is_some() {
+                if caps.image
+                    && let Ok(Some((bytes, mime))) = tools::images::for_provider(&path)
+                {
+                    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    attachments.push(ContentBlock::Image(
+                        ImageContent::new(data, mime).uri(uri),
+                    ));
+                } else {
+                    fallback.push(path);
+                }
+                continue;
+            }
+
+            if !caps.embedded_context {
+                fallback.push(path);
+                continue;
+            }
+
+            let mime = mime_guess::from_path(&path)
+                .first_or_octet_stream()
+                .essence_str()
+                .to_owned();
+            if meta.len() <= tools::fs::MAX_BYTES as u64
+                && let Ok(bytes) = std::fs::read(&path)
+                && !bytes.contains(&0)
+                && let Ok(body) = String::from_utf8(bytes)
+            {
+                let res = TextResourceContents::new(body, uri).mime_type(mime);
+                attachments.push(ContentBlock::Resource(EmbeddedResource::new(
+                    EmbeddedResourceResource::TextResourceContents(res),
+                )));
+            } else {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let mut link = ResourceLink::new(name, uri).mime_type(mime);
+                if let Ok(sz) = i64::try_from(meta.len()) {
+                    link = link.size(sz);
+                }
+                attachments.push(ContentBlock::ResourceLink(link));
+            }
+        }
+        (attachments, fallback)
+    })
+    .await
+    .unwrap_or_else(|_| (Vec::new(), Vec::new()));
+
+    if !fallback.is_empty() {
+        let list = fallback
+            .iter()
+            .map(|p| format!("- {}", p.display()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !stripped.is_empty() {
+            stripped.push_str("\n\n");
+        }
+        stripped.push_str("Attached files:\n");
+        stripped.push_str(&list);
+    }
+    let mut blocks = Vec::with_capacity(attachments.len() + 1);
+    blocks.push(ContentBlock::from(stripped));
+    blocks.extend(attachments);
+    blocks
 }
 
 #[cfg(test)]

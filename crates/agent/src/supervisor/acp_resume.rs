@@ -140,16 +140,21 @@ impl Agents {
                 candidates.extend(
                     rows.into_iter()
                         .filter(|(c, _)| seen.insert(*c))
-                        .map(|(c, p)| (Some(p), c)),
+                        .map(|(c, p)| (p, c)),
                 );
             }
             Err(e) => tracing::error!("146: midprompt_acp_children: {e:#}"),
         }
         for (parent, child) in candidates {
-            let name = match self.store.session(child).await {
-                Ok(Some(row)) => row.name.unwrap_or_else(|| child.to_string()),
+            let (name, archived) = match self.store.session(child).await {
+                Ok(Some(row)) => (row.name.unwrap_or_else(|| child.to_string()), row.archived),
                 _ => continue,
             };
+            if parent.is_none() && archived {
+                self.lose(&mut boot, None, child, name, "session is archived".into())
+                    .await;
+                continue;
+            }
             match self.parent_gate(parent).await {
                 Ok(()) => boot.pending.push_back((parent, child, name)),
                 Err(why) => self.lose(&mut boot, parent, child, name, why).await,
@@ -775,7 +780,7 @@ mod tests {
         let since = chrono::Utc::now() - chrono::Duration::days(7);
         let found: Vec<_> = store.midprompt_acp_children(since).await.unwrap();
         assert_eq!(found.len(), 2, "{found:?}");
-        assert!(found.contains(&(mid, parent)) && found.contains(&(orphan, arch)));
+        assert!(found.contains(&(mid, Some(parent))) && found.contains(&(orphan, Some(arch))));
         let open = b.open_here().await;
         let (acp_open, native_open) = b.split_acp_turns(&open).await;
         assert_eq!(acp_open, vec![(Some(parent), journaled)], "{open:?}");
