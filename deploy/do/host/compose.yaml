@@ -98,6 +98,19 @@ services:
     networks:
       theuth: {ipv4_address: 172.30.0.13}
 
+  # https://tun.zip — tunzip's static site (BaseDatum/tunzip deploy/site), behind Caddy (Caddyfile `tun.zip`).
+  tunzip-site:
+    image: ${TUNZIP_SITE_IMAGE:-ghcr.io/basedatum/tunzip-site:main}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # The caddy binary carries file capability cap_net_bind_service; with every cap dropped exec is refused.
+    cap_add: [NET_BIND_SERVICE]
+    tmpfs: [/tmp, /data, /config]
+    networks:
+      theuth: {ipv4_address: 172.30.0.15}
+
   share-edge:
     image: ${SHARE_EDGE_IMAGE:?}
     profiles: [edge]

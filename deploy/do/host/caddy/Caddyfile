@@ -42,6 +42,16 @@ relay.theuth.io, app.theuth.io {
 	reverse_proxy 172.30.0.12:8787
 }
 
+# tunzip's site (BaseDatum/tunzip, deploy/site): static Caddy on 172.30.0.15:8080. The tun.zip apex CAA pins
+# issuers by account, so this Caddy account's line (acct/4049425351, dns-01) is listed beside the edge's.
+tun.zip {
+	reverse_proxy 172.30.0.15:8080
+}
+
+www.tun.zip {
+	redir https://tun.zip{uri} permanent
+}
+
 # Never reached through HAProxy (it routes this SNI to iroh-relay); the block only makes Caddy obtain and renew
 # the certificate iroh-relay serves.
 iroh.relay.theuth.io {
