@@ -324,6 +324,7 @@
   "get_todos",
   "handoff_resolve",
   "handoffs_list",
+  "harness_hook",
   "harness_options",
   "import_external_secret",
   "info",
