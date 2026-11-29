@@ -476,6 +476,10 @@ pub struct Harness {
     resumed: bool,
     /// `initialize.agentInfo` (name/version), when the harness sent one.
     agent: Option<Implementation>,
+    /// Detected Antigravity server variant, when applicable.
+    antigravity: Option<crate::antigravity::Variant>,
+    /// Harness-native mid-turn steering capability detected at `initialize`.
+    native_steer: Option<crate::steer_native::NativeSteer>,
     /// The harness's `configOptions` (75 §8): from `session/new` | `session/load`,
     /// every `config_option_update`, every `set_config_option` response.
     options: Options,
@@ -539,6 +543,10 @@ struct Opened {
     options: Vec<SessionConfigOption>,
     /// `initialize.agentInfo`.
     agent: Option<Implementation>,
+    /// Detected Antigravity variant.
+    antigravity: Option<crate::antigravity::Variant>,
+    /// Detected native steering capability.
+    native_steer: Option<crate::steer_native::NativeSteer>,
 }
 
 impl Link {
@@ -750,6 +758,16 @@ impl Link {
             Ok(i) => i,
             Err(e) => return Err(Fail::Other(self.explain(e).await)),
         };
+        let cmd_str = config.map(|c| c.command().to_string_lossy().into_owned());
+        let cmd_args = config.map_or(&[][..], |c| c.arguments());
+        let native_steer = crate::steer_native::detect(&init, cmd_str.as_deref(), cmd_args);
+        let antigravity = crate::antigravity::detect(crate::antigravity::Probe {
+            command: cmd_str.as_deref(),
+            args: cmd_args,
+            agent_name: init.agent_info.as_ref().map(|a| a.name.as_str()),
+            agent_version: init.agent_info.as_ref().map(|a| a.version.as_str()),
+            ..Default::default()
+        });
         self.auth_methods = init.auth_methods.clone();
         let mut load = resume.filter(|_| init.agent_capabilities.load_session);
         let mut authenticated = false;
@@ -792,6 +810,8 @@ impl Link {
                         resumed,
                         options,
                         agent: init.agent_info,
+                        antigravity,
+                        native_steer,
                     });
                 }
                 Err(e) if e.code == ErrorCode::AuthRequired && !authenticated => {
@@ -866,6 +886,8 @@ impl Harness {
             resumed,
             mut options,
             agent,
+            antigravity,
+            native_steer,
         } = match link
             .open(config.as_ref(), &cwd, resume, meta, &mcp_servers, true)
             .await
@@ -887,6 +909,13 @@ impl Harness {
         }
         // 06 §8.4: `session/new` `_meta` sets nothing on opencode; the model
         // and effort go through `set_config_option`, after `session/load` too.
+        let want = want.map(|w| {
+            if antigravity.is_some() {
+                crate::antigravity::normalize_model_for_options(&w, &options).to_owned()
+            } else {
+                w
+            }
+        });
         if let Some(want) = want
             && current_model(&options).as_deref() != Some(want.as_str())
         {
@@ -925,6 +954,8 @@ impl Harness {
             session,
             resumed,
             agent,
+            antigravity,
+            native_steer,
             options: shared,
             shutdown: Arc::new(Mutex::new(Some(shutdown))),
         })
@@ -967,12 +998,13 @@ impl Harness {
     /// Would [`Self::set_config_option`]`(key, value)` pass the local checks
     /// now (the option exists, the value is listed)? The refusal text otherwise.
     pub fn check_option(&self, key: &str, value: &str) -> Result<(), String> {
-        resolve(
-            &self.options.lock().unwrap_or_else(|p| p.into_inner()),
-            key,
-            value,
-        )
-        .map(drop)
+        let opts = self.options.lock().unwrap_or_else(|p| p.into_inner());
+        let value = if self.antigravity.is_some() && key == "model" {
+            crate::antigravity::normalize_model_for_options(value, &opts)
+        } else {
+            value
+        };
+        resolve(&opts, key, value).map(drop)
     }
 
     /// `session/set_config_option` (75 §8): `key` is an option id or the
@@ -990,6 +1022,11 @@ impl Harness {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
+        let value = if self.antigravity.is_some() && key == "model" {
+            crate::antigravity::normalize_model_for_options(value, &current)
+        } else {
+            value
+        };
         let fresh = set_option(&self.cx, &self.session, &current, key, value).await?;
         *self.options.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
         Ok(self.options())
@@ -1022,6 +1059,36 @@ impl Harness {
                 .map_err(|e| error_text(&e))?;
             Ok((stop_reason(r.stop_reason), r.usage))
         })
+    }
+
+    /// Harness-native mid-turn steering capability detected at `initialize`.
+    #[must_use]
+    pub fn native_steer(&self) -> Option<crate::steer_native::NativeSteer> {
+        self.native_steer
+    }
+
+    /// Deliver a mid-turn steer without `session/cancel` when supported by the
+    /// connected harness; returns `None` if the harness does not support native
+    /// steering (caller falls back to cancel + re-prompt).
+    #[must_use]
+    pub fn steer(&self, text: String) -> Option<crate::steer_native::SteerDelivery> {
+        match self.native_steer? {
+            crate::steer_native::NativeSteer::ExtensionMethod => {
+                Some(crate::steer_native::SteerDelivery::Extension(
+                    crate::steer_native::send_extension_steer(
+                        self.cx.clone(),
+                        self.session.clone(),
+                        text,
+                    ),
+                ))
+            }
+            crate::steer_native::NativeSteer::ClaudePromptQueueing
+            | crate::steer_native::NativeSteer::AntigravityConcurrentPrompt => {
+                Some(crate::steer_native::SteerDelivery::ConcurrentPrompt(
+                    self.prompt(text),
+                ))
+            }
+        }
     }
 
     /// `session/cancel` notification; the in-flight prompt then resolves `cancelled`.

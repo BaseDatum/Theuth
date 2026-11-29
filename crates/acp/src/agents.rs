@@ -68,11 +68,17 @@ pub struct Entry {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SteerMode {
+    /// Deliver the steer through a harness-native mechanism (`_session/steering`
+    /// or concurrent `session/prompt`) when supported by `initialize`, falling
+    /// back to [`Self::Interrupt`] when unsupported. This is the default when
+    /// `steer:` is omitted (except Antigravity legacy, which defaults to
+    /// [`Self::Queue`]).
+    #[default]
+    Native,
     /// `session/cancel` the turn in flight, then prompt again at once with
     /// the message(s) and a note to resume (what the user's Stop does,
     /// minus the stop). ACP makes `session/cancel` baseline, so every
-    /// harness takes it; this is the default.
-    #[default]
+    /// harness takes it.
     Interrupt,
     /// Queue the message until the turn's prompt returns (the pre-06 §8.6
     /// behaviour), for a harness that mishandles `session/cancel`.
@@ -168,6 +174,9 @@ impl Reports {
     /// The §8.1 table by command basename / npx package. Unknown → default.
     #[must_use]
     pub fn for_command(command: &str, args: &[String]) -> Self {
+        if let Some(variant) = crate::antigravity::variant_for_command(command, args) {
+            return variant.default_reports();
+        }
         let base = std::path::Path::new(command)
             .file_name()
             .and_then(|b| b.to_str())
@@ -238,7 +247,14 @@ impl Entry {
     /// 06 §8.6: the steering keys resolved against their defaults.
     #[must_use]
     pub fn steer(&self) -> Steer {
-        self.steering.resolve()
+        let mut steer = self.steering.resolve();
+        if self.steering.steer.is_none()
+            && let Some(variant) =
+                crate::antigravity::variant_for_command(&self.command, &self.args)
+        {
+            steer.mode = variant.default_steer(variant == crate::antigravity::Variant::Cli);
+        }
+        steer
     }
 }
 
@@ -528,12 +544,27 @@ mod tests {
         assert_eq!(
             entries["omp"].steer(),
             Steer {
-                mode: SteerMode::Interrupt,
+                mode: SteerMode::Native,
                 window: Duration::from_millis(1500),
                 nudge_after: Some(Duration::from_secs(20)),
                 max_nudges: 1,
             }
         );
+        let agy: BTreeMap<String, Entry> = serde_yaml::from_str(
+            "legacy:
+  command: /x/agy_acp_server.par
+cli:
+  command: /opt/homebrew/bin/agy
+  args: [acp]
+forced:
+  command: x
+  steer: interrupt
+",
+        )
+        .unwrap();
+        assert_eq!(agy["legacy"].steer().mode, SteerMode::Queue);
+        assert_eq!(agy["cli"].steer().mode, SteerMode::Native);
+        assert_eq!(agy["forced"].steer().mode, SteerMode::Interrupt);
         assert_eq!(
             entries["slow"].steer(),
             Steer {
