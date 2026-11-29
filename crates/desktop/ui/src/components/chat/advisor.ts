@@ -4,6 +4,8 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { notify as toast } from '@/lib/notify'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { sessionCaps } from '@/lib/sessionCaps'
+import { useSessionField } from '@/store/sessions'
 import type { AdvisorStatus } from "@/rpc/bindings/method.agent.output"
 
 /**
@@ -13,10 +15,11 @@ import type { AdvisorStatus } from "@/rpc/bindings/method.agent.output"
 export function useAdvisor(session: string | null): AdvisorStatus | undefined {
   const canQuery1 = useQuerySupport(["advisor_status"])
   const api = useApi()
+  const agent = useSessionField(session ?? '', 'agent')
   return useQuery({
     queryKey: queryKeys.advisorStatus(session ?? ''),
     queryFn: () => api.advisor_status(session ?? ''),
-    enabled: canQuery1 && (!!session),
+    enabled: canQuery1 && !!session && sessionCaps(agent).can('advisor'),
     retry: false,
   }).data
 }

@@ -14,7 +14,9 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { RpcError } from '@/rpc/client'
 import type { CompactStyle, CostBucket } from '@/rpc/bindings/method.agent.output'
 import { useApprovals } from '@/store/approvals'
+import { sessionCaps } from '@/lib/sessionCaps'
 import { useConnection } from '@/store/connection'
+import { useSessionField } from '@/store/sessions'
 import { type ApprovalLevel, type ApprovalsChoice, approvalsChoice, setApprovalsLevel } from './approvals-level'
 import { type AlwaysAskScope, alwaysAskEntries, alwaysAskSummary, alwaysAskWhere, useAlwaysAsk } from '@/lib/always-ask'
 import { useToolsSheet } from './tools-sheet'
@@ -276,7 +278,11 @@ const ROW = 'flex min-h-9 w-full flex-col items-start justify-center rounded-md 
  * to clear") and only the second within `CLEAR_CONFIRM_MS` clears. Mounted with the popover's content, so closing the
  * popover disarms it too; using another row disarms it.
  */
-function ContextActions({ onAction }: { onAction(action: ContextAction): void }) {
+function ContextActions({ onAction, agent }: { onAction(action: ContextAction): void; agent?: string | null }) {
+  const caps = sessionCaps(agent)
+  const canCompact = caps.can('compact')
+  const canShake = caps.can('contextItems')
+  const canClear = caps.can('clear')
   const [hint, setHint] = useState<CompactPick | null>(null)
   const [armed, setArmed] = useState(false)
   useEffect(() => {
@@ -299,37 +305,47 @@ function ContextActions({ onAction }: { onAction(action: ContextAction): void })
               key={style}
               type="button"
               data-compact-style={style}
+              disabled={!canCompact}
               aria-label={`Compact: ${style} — ${does}`}
-              title={`Compact: ${style} — ${does}`}
-              className="grid size-9 shrink-0 place-items-center rounded-md text-fg-secondary outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+              title={canCompact ? `Compact: ${style} — ${does}` : (caps.why('compact') ?? undefined)}
+              className="grid size-9 shrink-0 place-items-center rounded-md text-fg-secondary outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
               onMouseEnter={() => setHint(style)}
               onMouseLeave={() => setHint(null)}
               onFocus={() => setHint(style)}
               onBlur={() => setHint(null)}
-              onClick={() => run({ compact: style })}
+              onClick={() => canCompact && run({ compact: style })}
             >
               <Icon className="size-4" aria-hidden />
             </button>
           ))}
         </div>
         <span data-compact-caption="" className="truncate text-[11px] text-fg-tertiary">
-          {hinted ? `${hinted.style[0]!.toUpperCase()}${hinted.style.slice(1)} — ${hinted.does}` : 'Fold older turns: snap, cut or summary'}
+          {!canCompact ? caps.why('compact') : hinted ? `${hinted.style[0]!.toUpperCase()}${hinted.style.slice(1)} — ${hinted.does}` : 'Fold older turns: snap, cut or summary'}
         </span>
       </div>
-      <button type="button" data-context-action="/shake" className={cn(ROW, 'hover:bg-foreground/6')} onClick={() => run('/shake')}>
+      <button
+        type="button"
+        data-context-action="/shake"
+        disabled={!canShake}
+        title={caps.why('contextItems') ?? undefined}
+        className={cn(ROW, 'hover:bg-foreground/6 disabled:pointer-events-none disabled:opacity-45')}
+        onClick={() => canShake && run('/shake')}
+      >
         <span className="font-medium">Shake…</span>
-        <span className="text-[11px] text-fg-tertiary">Pick what to drop: tool output, files, images</span>
+        <span className="text-[11px] text-fg-tertiary">{canShake ? 'Pick what to drop: tool output, files, images' : caps.why('contextItems')}</span>
       </button>
       <button
         type="button"
         data-context-action="/clear"
         data-confirm={armed || undefined}
-        className={cn(ROW, armed ? 'bg-danger text-primary-foreground hover:bg-danger/90' : 'hover:bg-foreground/6')}
-        onClick={() => (armed ? run('/clear') : setArmed(true))}
+        disabled={!canClear}
+        title={caps.why('clear') ?? undefined}
+        className={cn(ROW, 'disabled:pointer-events-none disabled:opacity-45', armed ? 'bg-danger text-primary-foreground hover:bg-danger/90' : 'hover:bg-foreground/6')}
+        onClick={() => canClear && (armed ? run('/clear') : setArmed(true))}
       >
         <span className={cn('font-medium', !armed && 'text-danger')}>{armed ? 'Tap again to clear' : 'Clear'}</span>
         <span className={cn('text-[11px]', armed ? 'text-primary-foreground/85' : 'text-fg-tertiary')}>
-          {armed ? 'This drops the whole conversation' : "Drop the conversation, keep this chat's settings"}
+          {!canClear ? caps.why('clear') : armed ? 'This drops the whole conversation' : "Drop the conversation, keep this chat's settings"}
         </span>
       </button>
     </>
@@ -343,11 +359,13 @@ function ContextActions({ onAction }: { onAction(action: ContextAction): void })
 export function ContextButtonView({
   reading,
   onAction,
+  agent,
   open,
   onOpenChange,
 }: {
   reading: ContextReading | null
   onAction(action: ContextAction): void
+  agent?: string | null
   open?: boolean
   onOpenChange?(open: boolean): void
 }) {
@@ -382,7 +400,7 @@ export function ContextButtonView({
         <div className="mx-2 mt-2 mb-1.5 h-1 overflow-hidden rounded-full bg-foreground/10">
           <div className={cn('h-full rounded-full bg-current', tone === 'text-fg-tertiary' ? 'text-fg-secondary' : tone)} style={{ width: `${Math.min(100, Math.max(0, pct ?? 0))}%` }} />
         </div>
-        <ContextActions onAction={onAction} />
+        <ContextActions onAction={onAction} agent={agent} />
       </PopoverContent>
     </Popover>
   )
@@ -395,11 +413,12 @@ export function ContextButtonView({
 export function ContextButton({ session }: { session: string }) {
   const api = useApi()
   const reading = useSessionContext(session)
+  const agent = useSessionField(session, 'agent')
   const [open, setOpen] = useState(false)
   const act = (action: ContextAction) => {
     setOpen(false)
     if (action === '/shake' || action === '/clear') contextCommand(api, session, action)
     else compactWith(api, session, action.compact)
   }
-  return <ContextButtonView reading={reading} onAction={act} open={open} onOpenChange={setOpen} />
+  return <ContextButtonView reading={reading} onAction={act} agent={agent} open={open} onOpenChange={setOpen} />
 }

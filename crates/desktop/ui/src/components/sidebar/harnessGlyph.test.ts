@@ -21,13 +21,19 @@ test('harness keys resolve case-insensitively by prefix, ignore an @node suffix,
   expect(harnessKey('opencode_task')).toBe('opencode')
   expect(harnessKey('codex')).toBe('codex')
   expect(harnessKey('codex-acp')).toBe('codex')
+  expect(harnessKey('antigravity')).toBe('antigravity')
+  expect(harnessKey('antigravity-acp')).toBe('antigravity')
+  expect(harnessKey('Antigravity@xeus')).toBe('antigravity')
+  expect(harnessKey('agy')).toBe('antigravity')
+  expect(harnessKey('agy-acp')).toBe('antigravity')
+  expect(harnessKey('agy@studio')).toBe('antigravity')
   expect(harnessKey('gemini-cli')).toBe('terminal')
   expect(harnessKey('rfd')).toBe('terminal')
   expect(harnessKey('@P50')).toBe('theuth')
 })
 
 test('every glyph is a single-colour line drawing (currentColor stroke, no fill)', () => {
-  for (const agent of [null, 'omp', 'claude-acp', 'opencode', 'codex', 'mystery']) {
+  for (const agent of [null, 'omp', 'claude-acp', 'antigravity', 'agy', 'opencode', 'codex', 'mystery']) {
     const svg = renderToStaticMarkup(createElement(HarnessGlyph, { agent, className: 'size-3.5' }))
     expect(svg).toMatch(/^<svg/)
     expect(svg).toContain('stroke="currentColor"')

@@ -7,6 +7,7 @@ import { type AttachRef, compose, parse } from '@/lib/attach'
 import { type Segment, type SharedMessage, originLabel, originOf, parseMrkdwn, parseShared, shownText } from '@/lib/channel-origin'
 import { parseAsk } from '@/lib/board-ask'
 import { type Edit, useDrafts } from '@/lib/drafts'
+import { sessionCaps } from '@/lib/sessionCaps'
 import { type CellResultInput, parseSpoken } from '@/lib/injected'
 import { useApi } from '@/lib/rpc'
 import { parseScreenLines } from '@/lib/screen-context'
@@ -226,6 +227,8 @@ export const MessageUser = memo(function MessageUser({
 }) {
   const api = useApi()
   const running = useSessionField(session, 'running')
+  const agent = useSessionField(session, 'agent')
+  const caps = sessionCaps(agent)
   const fork = useFork(session)
   const edit = useDrafts((s) => s.edits[session])
   const editing = !readOnly && turn != null && edit?.turn === turn
@@ -299,8 +302,20 @@ export const MessageUser = memo(function MessageUser({
               {body.trim() && <CopyButton text={body} />}
               {turn != null && !running && (
                 <>
-                  <ActionButton icon={Pencil} label="Edit" onClick={() => useDrafts.getState().beginEdit(session, { turn, text: body, refs })} />
-                  <ActionButton icon={GitFork} label="Fork from here" onClick={() => void fork(turn)} />
+                  <ActionButton
+                    icon={Pencil}
+                    label="Edit"
+                    disabled={!caps.can('editTurn')}
+                    tooltip={caps.why('editTurn') ?? undefined}
+                    onClick={() => useDrafts.getState().beginEdit(session, { turn, text: body, refs })}
+                  />
+                  <ActionButton
+                    icon={GitFork}
+                    label="Fork from here"
+                    disabled={!caps.can('fork')}
+                    tooltip={caps.why('fork') ?? undefined}
+                    onClick={() => void fork(turn)}
+                  />
                 </>
               )}
               {context && <RemoveButton session={session} target={context.target} active={context.active} />}

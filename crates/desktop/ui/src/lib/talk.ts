@@ -14,8 +14,9 @@ import type { Aec } from "@/rpc/bindings/method.talk.output"
 import type { State } from "@/rpc/bindings/method.talk.output"
 import type { TalkEvent } from "@/rpc/bindings/event.talk_2eevents.output"
 import type { VoiceEvent } from "@/rpc/bindings/event.voice_2eevents.output"
-import { on } from '@/store/sessions'
-import { openDraftSession } from '@/lib/drafts'
+import { on, useSessions } from '@/store/sessions'
+import { openDraftSession, useDrafts } from '@/lib/drafts'
+import { sessionCap } from '@/lib/sessionCaps'
 
 /** The orb's three looks (§0.12). */
 export type OrbState = 'idle' | 'thinking' | 'speaking'
@@ -325,6 +326,9 @@ export async function start(api: Api, session: string): Promise<void> {
  */
 export async function open(api: Api, session: string | null): Promise<string> {
   if (talk.phase !== 'off' && talk.session) return talk.session
+  const agent = session ? useSessions.getState().sessions[session]?.agent : useDrafts.getState().settings.create?.harness
+  const cap = sessionCap(agent, 'talk')
+  if (!cap.allowed) throw new Error(cap.reason!)
   const target = session ?? (await openDraftSession(api)).id
   void start(api, target)
   return target

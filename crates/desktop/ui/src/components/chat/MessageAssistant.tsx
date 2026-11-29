@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useNotebooksApi } from '@/lib/notebooks-rpc'
 import { routed } from '@/lib/owner'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { sessionCaps } from '@/lib/sessionCaps'
 import * as speech from '@/lib/speech'
 import { cn } from '@/lib/utils'
 import type { ContextEntry } from "@/rpc/bindings/method.agent.output"
@@ -124,6 +125,7 @@ export function lastCode(text: string): string | null {
 export function ActionButton({
   icon: Icon,
   label,
+  tooltip,
   onClick,
   done,
   disabled,
@@ -132,6 +134,7 @@ export function ActionButton({
 }: {
   icon: LucideIcon
   label: string
+  tooltip?: string
   onClick?: () => void
   done?: boolean
   disabled?: boolean
@@ -152,7 +155,7 @@ export function ActionButton({
           {text && label}
         </Button>
       </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      <TooltipContent>{tooltip ?? label}</TooltipContent>
     </Tooltip>
   )
 }
@@ -187,15 +190,19 @@ export function RemoveButton({
 }) {
   const ok = useContextEditable(session)
   const revision = useSessionField(session, 'contextRevision')
+  const agent = useSessionField(session, 'agent')
+  const caps = sessionCaps(agent)
   if (!active) return <ActionButton icon={icon} label="Already outside current context" disabled text={text} className={className} />
+  const allowRemove = caps.can('removeContext')
   return (
     <ActionButton
       icon={icon}
       label={label}
-      disabled={!ok || revision == null}
+      tooltip={allowRemove ? undefined : (caps.why('removeContext') ?? undefined)}
+      disabled={!allowRemove || !ok || revision == null}
       text={text}
       className={className}
-      onClick={() => revision != null && openContextPicker(session, undefined, [target], revision)}
+      onClick={() => allowRemove && revision != null && openContextPicker(session, undefined, [target], revision)}
     />
   )
 }
@@ -375,6 +382,8 @@ export const MessageAssistant = memo(function MessageAssistant({
       speech.speak(api, session, id, text).catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
     }
   }
+  const agent = useSessionField(session, 'agent')
+  const caps = sessionCaps(agent)
   const stamp = useStampToggle()
   const nbc = useNotebookChat()
   // 171F B13 (T4): streamdown's static and streaming modes are different trees, so switching when the stream closes (the
@@ -414,8 +423,20 @@ export const MessageAssistant = memo(function MessageAssistant({
           <CopyButton text={text} />
           {!readOnly && turn != null && !running && !context?.removed && (
             <>
-              <ActionButton icon={RefreshCw} label="Regenerate" onClick={() => rewind(session, turn, () => api.regenerate(session, turn))} />
-              <ActionButton icon={GitFork} label="Fork from here" onClick={() => void fork(turn, replyIndex(session, turn, id))} />
+              <ActionButton
+                icon={RefreshCw}
+                label="Regenerate"
+                disabled={!caps.can('regenerate')}
+                tooltip={caps.why('regenerate') ?? undefined}
+                onClick={() => rewind(session, turn, () => api.regenerate(session, turn))}
+              />
+              <ActionButton
+                icon={GitFork}
+                label="Fork from here"
+                disabled={!caps.can('fork')}
+                tooltip={caps.why('fork') ?? undefined}
+                onClick={() => void fork(turn, replyIndex(session, turn, id))}
+              />
             </>
           )}
           {!readOnly && context && !context.removed && <RemoveButton session={session} target={context.target} active={context.active} />}

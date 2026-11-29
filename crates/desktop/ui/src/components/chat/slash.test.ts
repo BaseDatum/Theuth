@@ -3,6 +3,8 @@ import { notify as toast } from '@/lib/notify'
 import type { Api } from '@/rpc/bindings/client'
 import { NO_PICK, useDrafts } from '@/lib/drafts'
 import { active } from '@/store/engine-scope'
+import { harnessOptionsKey } from '@/lib/harness-options'
+import { empty } from '@/store/reduce'
 import { useSessions } from '@/store/sessions'
 import { placement, pluginInfo } from '@/components/plugins/test-fixtures'
 import { EMPTY_PLUGINS, commandsOf, pluginStore, seed } from '@/lib/plugins'
@@ -423,4 +425,96 @@ test('219 §6.1: /always-ask sets this chat or every chat; the draft keeps it pe
   expect(toast).toHaveBeenCalledWith('always ask · always: shell · this chat: edit · inherited: write_file')
   await run('/always-ask edit off', draft)
   expect(useDrafts.getState().settings).toEqual({})
+})
+test('/model and /effort on an external harness session route to set_harness_option and surface errors', async () => {
+  const options = [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      current: 'claude-sonnet',
+      options: [
+        { value: 'claude-sonnet', name: 'Claude Sonnet', description: null },
+        { value: 'claude-opus', name: 'Claude Opus', description: null },
+      ],
+    },
+    {
+      id: 'thinking',
+      name: 'Thinking',
+      category: 'thought_level',
+      current: 'medium',
+      options: [
+        { value: 'low', name: 'Low', description: null },
+        { value: 'high', name: 'High', description: null },
+      ],
+    },
+  ]
+  const nextOptions = [{ ...options[0]!, current: 'claude-opus' }, options[1]!]
+  const set_model = vi.fn()
+  const set_effort = vi.fn()
+  const harness_options = vi.fn().mockResolvedValue(options)
+  const set_harness_option = vi.fn()
+    .mockResolvedValueOnce({ options: nextOptions, pending: false })
+    .mockResolvedValueOnce({ options, pending: true })
+    .mockRejectedValueOnce(new Error('invalid model value'))
+
+  useSessions.setState({ sessions: { h1: { ...empty('h1'), agent: 'omp' } } })
+  try {
+    vi.mocked(toast).mockClear()
+    await run('/model Claude Opus', ctxFor({ set_model, set_effort, harness_options, set_harness_option }, 'h1'))
+    expect(set_model).not.toHaveBeenCalled()
+    expect(set_harness_option).toHaveBeenNthCalledWith(1, 'h1', 'model', 'claude-opus')
+    expect(active().qc.getQueryData(harnessOptionsKey('h1'))).toEqual(nextOptions)
+    expect(toast).toHaveBeenLastCalledWith('Model: Claude Opus')
+
+    await run('/effort HIGH', ctxFor({ set_model, set_effort, harness_options, set_harness_option }, 'h1'))
+    expect(set_effort).not.toHaveBeenCalled()
+    expect(set_harness_option).toHaveBeenNthCalledWith(2, 'h1', 'thinking', 'high')
+    expect(toast).toHaveBeenLastCalledWith('Thinking: → high (after this turn)')
+
+    await expect(run('/model bogus', ctxFor({ harness_options, set_harness_option }, 'h1'))).rejects.toThrow('invalid model value')
+
+    // Missing effort option surfaces a clear inline error.
+    harness_options.mockResolvedValueOnce([options[0]!])
+    await expect(run('/effort high', ctxFor({ harness_options, set_harness_option }, 'h1'))).rejects.toThrow('this harness does not expose an effort option')
+  } finally {
+    useSessions.setState({ sessions: {} })
+  }
+})
+
+test('native-only slash commands refuse on external harness sessions before touching backend or state', async () => {
+  const api = {
+    compact: vi.fn(),
+    compact_style: vi.fn().mockResolvedValue('summary'),
+    undo: vi.fn(),
+    redo: vi.fn(),
+    regenerate: vi.fn(),
+    fork_session: vi.fn(),
+    set_session_memory: vi.fn(),
+    knowledge_harvest: vi.fn(),
+  }
+  useSessions.setState({
+    sessions: {
+      h1: { ...empty('h1'), agent: 'omp', entries: [{ id: 'u1', kind: 'user', text: 'hi', turn: 1 }] },
+    },
+  })
+  useDrafts.setState({ settings: { create: { harness: 'omp' } } })
+  try {
+    for (const cmd of ['/compact', '/compact summary', '/clear', '/undo', '/redo', '/regen', '/shake', '/fork', '/fractal on', '/endless off', '/knowledge harvest']) {
+      await expect(run(cmd, ctxFor(api, 'h1'))).rejects.toThrow('not available for omp sessions')
+    }
+    // Transcript was not truncated by /regen refusal.
+    expect(useSessions.getState().sessions.h1?.entries).toHaveLength(1)
+    for (const fn of [api.compact, api.undo, api.redo, api.regenerate, api.fork_session, api.set_session_memory, api.knowledge_harvest]) {
+      expect(fn).not.toHaveBeenCalled()
+    }
+    // Draft /fractal also refuses when a harness is selected.
+    await expect(run('/fractal on', { ...ctxFor(api, 'h1'), session: null })).rejects.toThrow('not available for omp sessions')
+    // Global /compact style still works.
+    await run('/compact style', ctxFor(api, 'h1'))
+    expect(api.compact_style).toHaveBeenCalledTimes(1)
+  } finally {
+    useSessions.setState({ sessions: {} })
+    useDrafts.setState({ settings: {} })
+  }
 })
