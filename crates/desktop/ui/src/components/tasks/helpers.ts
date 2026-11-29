@@ -7,9 +7,8 @@ import type { TaskState } from "@/rpc/bindings/method.roster.output"
 /** Board columns in order — Backlog first (69 TASKS); `cancelled` sits behind a toggle (67 §12). */
 export const COLUMNS: readonly TaskState[] = ['backlog', 'todo', 'doing', 'review', 'blocked', 'done']
 export const STATES: readonly TaskState[] = [...COLUMNS, 'cancelled']
-/** The two columns a card may be dragged between (user-intent moves; everything else is a button). */
-export const DRAG_STATES: readonly TaskState[] = ['backlog', 'todo']
-export const canDrag = (from: TaskState, to: TaskState): boolean => from !== to && DRAG_STATES.includes(from) && DRAG_STATES.includes(to)
+/** A card may be dropped on any other column. */
+export const canDrag = (from: TaskState, to: TaskState): boolean => from !== to
 
 /** A node the work can run on: this one first, then every mesh peer (the UI says node where the record says engine). */
 export type Node = { name: string; here: boolean; reachable: boolean }

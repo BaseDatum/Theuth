@@ -78,12 +78,12 @@ test('state chip text follows the rulings: not started, queued for a desk, at a 
   expect(stateChip(task({ state: 'blocked' }))).toBe('blocked')
 })
 
-test('drag is backlog ↔ todo only', () => {
+test('a card may be dragged to any other column', () => {
   expect(canDrag('backlog', 'todo')).toBe(true)
-  expect(canDrag('todo', 'backlog')).toBe(true)
+  expect(canDrag('todo', 'doing')).toBe(true)
+  expect(canDrag('review', 'done')).toBe(true)
+  expect(canDrag('done', 'cancelled')).toBe(true)
   expect(canDrag('todo', 'todo')).toBe(false)
-  expect(canDrag('todo', 'doing')).toBe(false)
-  expect(canDrag('review', 'todo')).toBe(false)
 })
 
 test('nodes list this node first, then peers, without repeating self', () => {
