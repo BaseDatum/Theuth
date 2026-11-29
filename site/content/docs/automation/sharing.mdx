@@ -11,7 +11,7 @@ Public means public: anyone with the URL can open it. It is a tunnel to your com
 
 - **Allow public sharing on this machine** switched on in Settings › Sharing › Public shares. It is off by default, per machine. While it is off, `share_publish` is refused with `Public sharing is off in Settings › Sharing`, and nothing dials the edge.
 - The edge's terms accepted once (Settings › Sharing › Domains › Terms, next to name reservation, or the card the first publish shows).
-- A sharing edge. Every install ships with the default edge, `tun.zip`, run by theuth's author. You can run your own ([Self-hosting the edge](#self-hosting-the-edge)).
+- A sharing edge. Every install ships with the default edge, [`tun.zip`](https://tun.zip), run by BaseDatum (also available standalone via the [`tunzip`](https://tun.zip) CLI and MCP server). You can run your own ([Self-hosting the edge](#self-hosting-the-edge)).
 - For a `port` source: something listening on `localhost:<port>` on the machine that publishes.
 
 ## How it works
@@ -48,7 +48,7 @@ Shares take one of two shapes:
 
 Each name has **one wildcard certificate** covering `<name>.<domain>` and `*.<name>.<domain>`, so every label and path under it is covered by the same certificate. The edge runs the ACME order with Let's Encrypt over DNS-01 and writes the DNS records for the name (two CNAMEs, and a temporary `_acme-challenge` TXT during an order). The **private key and the certificate request are made on your side**: the mesh's lease holder creates the name key in the mesh vault, and the edge only ever receives the CSR. Name keys and the mesh's share key are vault rows, replicated to every machine of your mesh like other [secrets](/docs/reference/secrets), so any of your machines can publish under the name. Renewals follow Let's Encrypt's renewal information, else happen at two thirds of the lifetime; certificates last at most 90 days.
 
-On the default edge (`tun.zip`) certificates come from Let's Encrypt's production CA.
+On the default edge ([`tun.zip`](https://tun.zip)) certificates come from Let's Encrypt's production CA.
 
 ### Timing
 

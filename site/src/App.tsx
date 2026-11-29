@@ -12,6 +12,7 @@ declare const __RELEASE_VERSION__: string;
 
 const GITHUB = "https://github.com/BaseDatum/Theuth";
 const APP = "https://app.theuth.io";
+const TUNZIP = "https://tun.zip";
 const RELEASES_API = "https://api.github.com/repos/BaseDatum/Theuth/releases/latest";
 /** Release artifacts are attached to each GitHub Release tag as v<version>/theuth_<version>_<target>. */
 const artifact = (v: string, target: string) => `${GITHUB}/releases/download/v${v}/theuth_${v}_${target}`;
@@ -958,7 +959,9 @@ export function App() {
               app.theuth.io
             </a>
             <span>relay.theuth.io</span>
-            <span>tun.zip</span>
+            <a href={TUNZIP} className="nav-link">
+              tun.zip
+            </a>
           </nav>
         </div>
       </footer>

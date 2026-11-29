@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Doc } from "./doc";
 
 /**
@@ -6,7 +7,7 @@ import { Doc } from "./doc";
  */
 
 /** One public share, hop by hop: who holds what, and where TLS starts and ends. */
-const HOPS = [
+const HOPS: { role: string; title: ReactNode; body: string; tls: string }[] = [
   {
     role: "visitor",
     title: "A browser anywhere",
@@ -15,7 +16,17 @@ const HOPS = [
   },
   {
     role: "sharing edge",
-    title: "tun.zip, or your own",
+    title: (
+      <>
+        <a
+          href="https://tun.zip"
+          className="underline decoration-fg-3 underline-offset-4 hover:text-fg-2"
+        >
+          tun.zip
+        </a>
+        , or your own
+      </>
+    ),
     body: "Reads the hostname in the TLS hello and splices the connection into the tunnel your machine dialled out. It never presents a certificate and never decrypts.",
     tls: "ciphertext passes through",
   },

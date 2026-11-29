@@ -30,9 +30,16 @@ export function Publish() {
         <p className="mt-6 max-w-[34em] text-[17px] leading-relaxed text-fg-2">
           Ask for a link and theuth puts the thing you are building on the
           public internet at a real https address, served from your own
-          machine. It works behind NAT: your machine dials out to the edge, so
-          no port is opened and no account is made. Pick a name like sky.tun.zip
-          or take a random one; any machine in your mesh can publish under it.
+          machine. It works behind NAT: your machine dials out to the{" "}
+          <a
+            href="https://tun.zip"
+            className="underline decoration-fg-3 underline-offset-4 hover:text-fg"
+          >
+            tun.zip
+          </a>{" "}
+          edge, so no port is opened and no account is made. Pick a name like
+          sky.tun.zip or take a random one; any machine in your mesh can publish
+          under it.
         </p>
       </div>
 
@@ -56,9 +63,14 @@ export function Publish() {
           never gets it. Visitors see a short interstitial before your page.
           The machine has to stay awake: this is a tunnel, not hosting.
         </p>
-        <Doc path="automation/sharing" className="docs-cta mt-4">
-          Docs: sharing →
-        </Doc>
+        <p className="mt-4 flex flex-wrap gap-x-6">
+          <Doc path="automation/sharing" className="docs-cta">
+            Docs: sharing →
+          </Doc>
+          <a href="https://tun.zip" className="docs-link docs-cta">
+            Standalone tunnels at tun.zip →
+          </a>
+        </p>
       </div>
     </section>
   );
