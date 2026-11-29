@@ -3081,8 +3081,8 @@ impl Agents {
 fn mcp_shim(
     data_dir: &Path,
     session: SessionId,
-) -> anyhow::Result<agent_client_protocol::schema::v1::McpServer> {
-    use agent_client_protocol::schema::v1::{McpServer, McpServerStdio};
+) -> anyhow::Result<agent_client_protocol::v1::schema::McpServer> {
+    use agent_client_protocol::v1::schema::{McpServer, McpServerStdio};
     let exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("cannot locate own executable: {e}"))?;
     Ok(McpServer::Stdio(McpServerStdio::new("theuth", exe).args(
@@ -25653,7 +25653,7 @@ done
         }
         fake.respond(
             &option,
-            agent_client_protocol::schema::v1::SetSessionConfigOptionResponse::new(options(
+            agent_client_protocol::v1::schema::SetSessionConfigOptionResponse::new(options(
                 "openai/gpt-5.4",
             )),
         );

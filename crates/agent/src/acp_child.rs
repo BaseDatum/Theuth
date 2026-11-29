@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acp::{Connect, Harness, Permission, Transport, Update};
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AvailableCommand, AvailableCommandInput, PermissionOptionKind, Plan, PlanEntryStatus,
     RequestPermissionOutcome, SelectedPermissionOutcome, SessionUpdate, ToolCallStatus,
     Usage as AcpUsage, UsageUpdate,
@@ -229,7 +229,7 @@ pub(crate) struct Turn {
     /// Calls started and not yet finished, in start order.
     open: Vec<String>,
     /// Latest content snapshot; a terminal status may arrive without its earlier Diff blocks.
-    tool_content: HashMap<String, Vec<agent_client_protocol::schema::v1::ToolCallContent>>,
+    tool_content: HashMap<String, Vec<agent_client_protocol::v1::schema::ToolCallContent>>,
     /// The last queued message is a tool response: the turn must still close
     /// with an assistant row so the next user message opens a turn.
     tool_last: bool,
@@ -576,7 +576,7 @@ impl AcpChild {
         store: Store,
         rt: Runtime,
         skills: crate::skills::Materialised,
-        mcp_servers: Vec<agent_client_protocol::schema::v1::McpServer>,
+        mcp_servers: Vec<agent_client_protocol::v1::schema::McpServer>,
     ) -> Self {
         let remote = matches!(transport, Transport::Dial(_));
         let connect = Connect {
@@ -1695,7 +1695,7 @@ pub(crate) fn is_busy(error: &str) -> bool {
 /// `raw_input ∪ {"kind": kind}` (06 §3.3); a non-object input is kept under `input`.
 fn with_kind(
     raw: Option<serde_json::Value>,
-    kind: agent_client_protocol::schema::v1::ToolKind,
+    kind: agent_client_protocol::v1::schema::ToolKind,
 ) -> serde_json::Value {
     let kind = serde_json::to_value(kind).unwrap_or_default();
     let mut m = match raw {
@@ -1720,7 +1720,7 @@ pub(crate) const LEFT_TO_AGENT: &str =
 /// — by the spec that is the answer to a cancelled prompt turn — but the
 /// reject option with [`LEFT_TO_AGENT`] under `_meta.theuth`.
 fn outcome(
-    options: &[agent_client_protocol::schema::v1::PermissionOption],
+    options: &[agent_client_protocol::v1::schema::PermissionOption],
     verdict: Option<ExternalVerdict>,
 ) -> RequestPermissionOutcome {
     let Some(verdict) = verdict else {
@@ -1930,10 +1930,10 @@ fn finished(status: ToolCallStatus) -> Option<bool> {
 
 /// Render content as before, marking ACP diffs as unified patches rather than flattening their type.
 fn output(
-    content: &[agent_client_protocol::schema::v1::ToolCallContent],
+    content: &[agent_client_protocol::v1::schema::ToolCallContent],
     raw: Option<&serde_json::Value>,
 ) -> String {
-    use agent_client_protocol::schema::v1::ToolCallContent;
+    use agent_client_protocol::v1::schema::ToolCallContent;
     let mut text = String::new();
     for block in content {
         let rendered = match block {
@@ -2842,7 +2842,7 @@ pub(crate) mod tests {
         rig.until_finished().await;
     }
 
-    use agent_client_protocol::schema::v1::{
+    use agent_client_protocol::v1::schema::{
         ContentBlock, ContentChunk, Cost, PlanEntry, PlanEntryPriority, ToolCall, ToolCallContent,
         ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
     };
@@ -2858,7 +2858,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn acp_diff_carrier_survives_partial_updates_and_history() {
-        use agent_client_protocol::schema::v1::Diff;
+        use agent_client_protocol::v1::schema::Diff;
         let mut t = turn();
         let before = format!("{}old\nlast", "context\n".repeat(500));
         let after = format!("{}new\nlast\n", "context\n".repeat(500));
@@ -3469,7 +3469,7 @@ pub(crate) mod tests {
 
     #[test]
     fn permission_outcome_prefers_once_and_cancels_without_decision() {
-        use agent_client_protocol::schema::v1::PermissionOption;
+        use agent_client_protocol::v1::schema::PermissionOption;
         let opts = vec![
             PermissionOption::new("always", "Always", PermissionOptionKind::AllowAlways),
             PermissionOption::new("once", "Once", PermissionOptionKind::AllowOnce),
@@ -3494,7 +3494,7 @@ pub(crate) mod tests {
     /// no `_meta`.
     #[test]
     fn dismissed_permission_is_reject_once_marked_left_to_agent() {
-        use agent_client_protocol::schema::v1::PermissionOption;
+        use agent_client_protocol::v1::schema::PermissionOption;
         let opts = vec![
             PermissionOption::new("never", "Never", PermissionOptionKind::RejectAlways),
             PermissionOption::new("no", "No", PermissionOptionKind::RejectOnce),
@@ -3537,7 +3537,7 @@ pub(crate) mod tests {
     // ---- actor tests against an in-process fake harness ---------------
 
     use agent_client_protocol::schema::ProtocolVersion;
-    use agent_client_protocol::schema::v1::{
+    use agent_client_protocol::v1::schema::{
         InitializeResponse, LoadSessionResponse, NewSessionResponse, PermissionOption,
         PromptResponse, RequestPermissionRequest, SessionConfigOption, SessionNotification,
         SetSessionConfigOptionResponse, StopReason,
@@ -3624,7 +3624,7 @@ pub(crate) mod tests {
         pub(crate) async fn handshake(
             &mut self,
             options: Vec<SessionConfigOption>,
-            agent: Option<agent_client_protocol::schema::v1::Implementation>,
+            agent: Option<agent_client_protocol::v1::schema::Implementation>,
         ) {
             let m = self.next().await;
             assert_eq!(m["method"], "initialize", "{m}");
@@ -3641,7 +3641,7 @@ pub(crate) mod tests {
             let m = self.next().await;
             assert_eq!(m["method"], "session/new", "{m}");
             let mut r =
-                NewSessionResponse::new(agent_client_protocol::schema::v1::SessionId::new("s1"));
+                NewSessionResponse::new(agent_client_protocol::v1::schema::SessionId::new("s1"));
             r.config_options = Some(options);
             self.respond(&m["id"], r);
         }
@@ -3686,7 +3686,7 @@ pub(crate) mod tests {
             self.send(json!({
                 "jsonrpc": "2.0",
                 "method": "session/update",
-                "params": SessionNotification::new(agent_client_protocol::schema::v1::SessionId::new("s1"), u),
+                "params": SessionNotification::new(agent_client_protocol::v1::schema::SessionId::new("s1"), u),
             }));
         }
 
@@ -3695,7 +3695,7 @@ pub(crate) mod tests {
                 "jsonrpc": "2.0",
                 "id": id,
                 "method": "session/request_permission",
-                "params": RequestPermissionRequest::new(agent_client_protocol::schema::v1::SessionId::new("s1"), tool_call, options),
+                "params": RequestPermissionRequest::new(agent_client_protocol::v1::schema::SessionId::new("s1"), tool_call, options),
             }));
         }
     }
@@ -3759,7 +3759,7 @@ pub(crate) mod tests {
         async fn with_agent(
             deadline: Duration,
             options: Vec<SessionConfigOption>,
-            agent: Option<agent_client_protocol::schema::v1::Implementation>,
+            agent: Option<agent_client_protocol::v1::schema::Implementation>,
         ) -> Self {
             Self::build(deadline, options, agent, |_| {}, true).await
         }
@@ -3777,7 +3777,7 @@ pub(crate) mod tests {
         async fn build(
             deadline: Duration,
             options: Vec<SessionConfigOption>,
-            agent: Option<agent_client_protocol::schema::v1::Implementation>,
+            agent: Option<agent_client_protocol::v1::schema::Implementation>,
             tune: impl FnOnce(&mut AcpChild),
             handshake: bool,
         ) -> Self {
@@ -4144,7 +4144,7 @@ pub(crate) mod tests {
         assert_eq!(m["method"], "session/new", "falls back: {m}");
         fake.respond(
             &m["id"],
-            NewSessionResponse::new(agent_client_protocol::schema::v1::SessionId::new("s2")),
+            NewSessionResponse::new(agent_client_protocol::v1::schema::SessionId::new("s2")),
         );
         let (id, text) = fake.prompt().await;
         assert!(text.starts_with("<resume_handoff>\n"), "{text}");
@@ -4468,7 +4468,7 @@ pub(crate) mod tests {
     /// turnless update after a turn is attributed to that turn.
     #[tokio::test]
     async fn manifest_and_usage_apply_without_a_turn() {
-        use agent_client_protocol::schema::v1::{
+        use agent_client_protocol::v1::schema::{
             AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate,
             UnstructuredCommandInput,
         };
@@ -4654,7 +4654,7 @@ pub(crate) mod tests {
     /// gauge at zero with no size and the ledger row intact.
     #[tokio::test]
     async fn opencode_usage_is_flagged_lower_bound_by_version() {
-        use agent_client_protocol::schema::v1::Implementation;
+        use agent_client_protocol::v1::schema::Implementation;
         let fixture = |version: &str| -> PromptResponse {
             let path = format!(
                 "{}/../acp/fixtures/opencode-{version}/prompt.result.json",
@@ -5527,7 +5527,7 @@ pub(crate) mod tests {
     /// recorded, the parent's own tool card kept. A 2.x harness ignores them.
     #[tokio::test]
     async fn opencode_task_frames_announce_and_rekey_one_child() {
-        use agent_client_protocol::schema::v1::Implementation;
+        use agent_client_protocol::v1::schema::Implementation;
         let frame = |name: &str| -> serde_json::Value {
             let path = format!(
                 "{}/../acp/fixtures/opencode-1.18.30/task.{name}.json",
@@ -5920,7 +5920,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn omp_task_frames_preserve_one_thinking_block() {
-        use agent_client_protocol::schema::v1::Implementation;
+        use agent_client_protocol::v1::schema::Implementation;
 
         let mut rig = Rig::with_agent(
             Duration::from_secs(3600),
@@ -5989,7 +5989,7 @@ pub(crate) mod tests {
     /// is not omp ignores the rows.
     #[tokio::test]
     async fn omp_task_frames_announce_two_children_through_progress_rows() {
-        use agent_client_protocol::schema::v1::Implementation;
+        use agent_client_protocol::v1::schema::Implementation;
         let mut rig = Rig::with_agent(
             Duration::from_secs(3600),
             Vec::new(),
@@ -6255,7 +6255,7 @@ pub(crate) mod tests {
     /// 0.12128025 USD.
     #[tokio::test]
     async fn omp_tail_drains_after_completion_and_meters_counted_cost() {
-        use agent_client_protocol::schema::v1::Implementation;
+        use agent_client_protocol::v1::schema::Implementation;
         let (home, art) = omp_home();
         let frame = |name: &str| -> serde_json::Value {
             let path = format!(
@@ -6393,7 +6393,7 @@ pub(crate) mod tests {
     /// `completed`.
     #[tokio::test]
     async fn aborted_omp_child_is_cancelled_not_completed_after_a_restart() {
-        use agent_client_protocol::schema::v1::Implementation;
+        use agent_client_protocol::v1::schema::Implementation;
         let (home, art) = omp_home();
         let h = home.path().to_path_buf();
         let mut rig = Rig::build(
@@ -6502,7 +6502,7 @@ pub(crate) mod tests {
     /// the cursor, so the meter reads a + b + c — no lower, no higher.
     #[tokio::test]
     async fn omp_tail_cost_survives_an_engine_restart() {
-        use agent_client_protocol::schema::v1::Implementation;
+        use agent_client_protocol::v1::schema::Implementation;
         let (home, art) = omp_home();
         let h = home.path().to_path_buf();
         let mut rig = Rig::build(
