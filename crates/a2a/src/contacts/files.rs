@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -24,7 +24,7 @@ use agent::communication::files::{
 };
 pub use agent::communication::files::{Gone, REASON_MAX, Receipt};
 
-use super::reach::{READ_TIMEOUT, read_line};
+use super::reach::{READ_TIMEOUT, read_line, read_line_buf};
 use crate::Ctx;
 use crate::config::Staged;
 
@@ -755,9 +755,9 @@ struct Answer {
 
 /// A status line and the head after it: a malformed one (or a repeated `content-range` or
 /// `content-length`, any `transfer-encoding`) is `InvalidData`.
-async fn read_answer(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Answer> {
+async fn read_answer(r: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Answer> {
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "malformed answer");
-    let line = read_line(r).await?;
+    let line = read_line_buf(r).await?;
     let status = std::str::from_utf8(&line)
         .ok()
         .and_then(|l| l.strip_prefix("HTTP/1.1 "))
@@ -766,7 +766,7 @@ async fn read_answer(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Answer> {
         .ok_or_else(bad)?;
     let (mut content_range, mut content_length) = (None, None);
     for _ in 0..=HEAD_LINES {
-        let l = read_line(r).await?;
+        let l = read_line_buf(r).await?;
         if l == b"\r\n" {
             return Ok(Answer {
                 status,

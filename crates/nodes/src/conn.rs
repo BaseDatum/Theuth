@@ -197,7 +197,7 @@ impl Codec {
     /// Decrypt one `DATA` payload; `Some` when it completed a message.
     pub fn decode(&mut self, data: &[u8]) -> anyhow::Result<Option<Vec<u8>>> {
         let n = self.transport.read_message(data, &mut self.buf)?;
-        Ok(self.asm.push(&self.buf[..n]))
+        Ok(self.asm.push(&self.buf[..n])?)
     }
 }
 
@@ -323,7 +323,7 @@ mod tests {
         let mut got = None;
         for r in &recs {
             let n = transport.read_message(r, &mut buf).unwrap();
-            if let Some(m) = asm.push(&buf[..n]) {
+            if let Some(m) = asm.push(&buf[..n]).unwrap() {
                 got = Some(m);
             }
         }

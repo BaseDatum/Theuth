@@ -196,6 +196,12 @@ pub struct Engine {
     /// Per remote origin, the highest `seq` per origin it is known to hold
     /// (persisted in `peer_vv`, refreshed from its `Hello` and advanced as batches go each way).
     pub(crate) remote_vv: Mutex<HashMap<PeerId, RemotePeer>>,
+    /// Active sync stream per remote replica origin so concurrent streams never race `remote_vv`.
+    pub(crate) active_streams: Mutex<HashMap<PeerId, crate::sync::ActiveStream>>,
+    /// Monotonic generation counter for `active_streams` entries.
+    pub(crate) stream_gen: AtomicU64,
+    /// Wakes parked dialers when an active inbound stream closes.
+    pub(crate) stream_closed: tokio::sync::Notify,
     /// The mesh transport once registered, for other ALPN users (knowledge sync).
     pub(crate) transport: Mutex<Option<Arc<dyn crate::Transport>>>,
     pub(crate) counters: Counters,
@@ -239,6 +245,9 @@ impl Engine {
             feed,
             write_lock: tokio::sync::Mutex::new(()),
             remote_vv: Mutex::new(persisted_vv),
+            active_streams: Mutex::new(HashMap::new()),
+            stream_gen: AtomicU64::new(0),
+            stream_closed: tokio::sync::Notify::new(),
             transport: Mutex::new(None),
             counters: Counters::default(),
             recent: Mutex::new(VecDeque::new()),

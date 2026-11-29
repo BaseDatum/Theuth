@@ -401,8 +401,17 @@ impl Control {
             .1)
     }
 
-    /// `GET /v1/events`: SSE parsed into [`Event`]s on a channel; closes when the stream ends.
+    /// `GET /v1/events`: SSE parsed into [`Event`]s on a channel; closes when the stream ends
+    /// or goes completely silent past [`SSE_IDLE_TIMEOUT`].
     pub async fn events(&self) -> Result<mpsc::Receiver<Event>, EdgeError> {
+        self.events_with_timeout(SSE_IDLE_TIMEOUT).await
+    }
+
+    /// Like [`Self::events`] with an explicit idle watchdog duration.
+    pub async fn events_with_timeout(
+        &self,
+        idle: Duration,
+    ) -> Result<mpsc::Receiver<Event>, EdgeError> {
         let resp = self
             .send(
                 http::Method::GET,
@@ -415,7 +424,17 @@ impl Control {
         tokio::spawn(async move {
             let mut body = resp.into_body();
             let mut parser = SseParser::default();
-            while let Some(Ok(frame)) = body.frame().await {
+            loop {
+                let frame = match tokio::time::timeout(idle, body.frame()).await {
+                    Ok(Some(Ok(f))) => f,
+                    Ok(Some(Err(_))) | Ok(None) => break,
+                    Err(_) => {
+                        tracing::warn!(
+                            "share: edge SSE stream silent for {idle:?}; closing to reconnect"
+                        );
+                        break;
+                    }
+                };
                 let Ok(data) = frame.into_data() else {
                     continue;
                 };
@@ -618,6 +637,9 @@ pub fn backoff(attempt: u32) -> Duration {
 pub const RENEW: Duration = Duration::from_millis(limits::DELEGATION_RENEW_MS);
 /// Wait after a clock code (§5.9).
 pub const CLOCK_RETRY: Duration = Duration::from_secs(300);
+/// Edge SSE idle watchdog: `share-edge` sends keep-alive comments every 15 s; closing after 90 s
+/// of total silence catches silently half-open edge streams.
+pub const SSE_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Timings, overridable in tests.
 #[derive(Clone, Debug)]
@@ -630,6 +652,8 @@ pub struct Timing {
     pub clock_retry: Duration,
     /// Jitter before redialing after a drain.
     pub drain_redial: fn() -> Duration,
+    /// Idle watchdog on `/v1/events` SSE stream.
+    pub sse_idle: Duration,
 }
 
 impl Default for Timing {
@@ -641,6 +665,7 @@ impl Default for Timing {
             drain_redial: || {
                 Duration::from_millis(1000 + (uuid::Uuid::new_v4().as_u128() % 4000) as u64)
             },
+            sse_idle: SSE_IDLE_TIMEOUT,
         }
     }
 }
@@ -678,6 +703,7 @@ impl Client {
     /// `blocked` is the user action that retries.
     pub async fn run(self, mut need: watch::Receiver<bool>) {
         let mut attempt = 0u32;
+        let mut ticket_idx = 0usize;
         loop {
             self.set(EdgeState::Idle, None);
             if need.wait_for(|n| *n).await.is_err() {
@@ -689,7 +715,7 @@ impl Client {
                 }
                 self.set(EdgeState::Dialing { attempt }, None);
                 let next = tokio::select! {
-                    n = self.session(&mut attempt) => n,
+                    n = self.session(&mut attempt, &mut ticket_idx) => n,
                     _ = need.wait_for(|n| !*n) => Next::Idle,
                 };
                 match next {
@@ -719,26 +745,44 @@ impl Client {
         }
     }
 
-    /// One connection, `dialing` through `attached`/`draining`.
-    async fn session(&self, attempt: &mut u32) -> Next {
-        let Some(ticket) = self.tickets.first() else {
+    /// One connection, `dialing` through `attached`/`draining`. Tries configured tickets
+    /// round-robin starting at `*ticket_idx` so a dead primary fails over to a standby ticket.
+    async fn session(&self, attempt: &mut u32, ticket_idx: &mut usize) -> Next {
+        let n = self.tickets.len();
+        if n == 0 {
             return Next::Blocked(crate::config::NO_SHARING_EDGE.into());
-        };
-        let conn = match self
-            .dialer
-            .dial(ticket.addr.clone(), share_proto::ALPNS)
-            .await
-        {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::debug!("share: dial {}: {e:#}", ticket.edge_id());
-                return Next::Dial;
+        }
+        let mut dialed = None;
+        for offset in 0..n {
+            let idx = (*ticket_idx + offset) % n;
+            let ticket = &self.tickets[idx];
+            match self
+                .dialer
+                .dial(ticket.addr.clone(), share_proto::ALPNS)
+                .await
+            {
+                Ok(c) => {
+                    *ticket_idx = idx;
+                    dialed = Some((ticket, c));
+                    break;
+                }
+                Err(e) => {
+                    tracing::debug!("share: dial {}: {e:#}", ticket.edge_id());
+                }
             }
+        }
+        let Some((ticket, conn)) = dialed else {
+            *ticket_idx = (*ticket_idx + 1) % n;
+            return Next::Dial;
         };
         // Also when `run` drops this future (nothing needs the edge any more): the attachment
         // must not keep a control client on a connection nobody reads (E2E1 finding 4).
         let _lost = Lost(conn.clone(), self.attachment.clone());
-        self.attached(ticket, conn, attempt).await
+        let next = self.attached(ticket, conn, attempt).await;
+        if matches!(next, Next::Dial) && n > 1 {
+            *ticket_idx = (*ticket_idx + 1) % n;
+        }
+        next
     }
 
     async fn attached(
@@ -768,7 +812,7 @@ impl Client {
             .then_some(skew);
 
         // delegating → hello, repeated at renewal and after `delegation_expired`.
-        let welcome = match self.hello(&control, &info, clock).await {
+        let welcome = match self.hello(&control, &info, ticket, clock).await {
             Ok(w) => w,
             Err(n) => return n,
         };
@@ -777,7 +821,7 @@ impl Client {
         }
         *attempt = 0;
         self.attachment.welcome(&control, &info, &welcome).await;
-        let mut events = match control.events().await {
+        let mut events = match control.events_with_timeout(self.timing.sse_idle).await {
             Ok(rx) => rx,
             Err(_) => return Next::Dial,
         };
@@ -811,7 +855,7 @@ impl Client {
                     }
                     Some(Event::Kill(k)) if k.host.is_none() => match k.reason {
                         KillReason::DelegationExpired => {
-                            if let Err(n) = self.hello(&control, &info, clock).await { return n; }
+                            if let Err(n) = self.hello(&control, &info, ticket, clock).await { return n; }
                             self.set(EdgeState::Attached, clock);
                         }
                         KillReason::Revoked => return Next::Removed,
@@ -822,7 +866,8 @@ impl Client {
                     Some(ev) => self.attachment.event(&control, ev).await,
                 },
                 _ = renew.tick() => {
-                    if let Err(n) = self.hello(&control, &info, clock).await { return n; }
+                    if let Err(n) = self.hello(&control, &info, ticket, clock).await { return n; }
+                    self.set(EdgeState::Attached, clock);
                 }
             }
         }
@@ -833,6 +878,7 @@ impl Client {
         &self,
         control: &Control,
         info: &Info,
+        ticket: &ShareEdgeTicket,
         clock: Option<i64>,
     ) -> Result<Welcome, Next> {
         self.set(EdgeState::Delegating, clock);
@@ -851,7 +897,7 @@ impl Client {
         let hello = Hello {
             v: share_proto::PROTOCOL_MAJOR,
             delegation,
-            invite: self.tickets.first().and_then(|t| t.invite),
+            invite: ticket.invite,
             client: share_proto::version::client_agent(platform::version::get()),
             terms_rev: self.terms_rev.borrow().clone(),
         };

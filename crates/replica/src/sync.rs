@@ -32,6 +32,41 @@ const TAG_BATCH: u8 = 1;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// Minimum healthy stream lifetime before reconnect backoff resets to [`BACKOFF_MIN`].
+const MIN_HEALTHY_CONN: Duration = Duration::from_secs(10);
+/// Flush batched catch-up frames every N batches (and at catch-up end).
+const CATCHUP_FLUSH_EVERY: usize = 32;
+
+/// One active stream registered for a remote replica origin.
+pub(crate) struct ActiveStream {
+    epoch: u64,
+    link: PeerId,
+    is_dialer: bool,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+struct StreamGuard {
+    engine: Arc<Engine>,
+    remote: PeerId,
+    epoch: u64,
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        let mut map = self.engine.active_streams.lock();
+        if map.get(&self.remote).is_some_and(|s| s.epoch == self.epoch) {
+            map.remove(&self.remote);
+            drop(map);
+            self.engine.stream_closed.notify_waiters();
+        }
+    }
+}
+
+fn jittered(base: Duration) -> Duration {
+    let ms = base.as_millis() as i64;
+    let permille = (uuid::Uuid::new_v4().as_u128() % 401) as i64 - 200; // -20%..=+20%
+    Duration::from_millis((ms + ms * permille / 1000).max(1) as u64)
+}
 
 /// 182 M2a: peers this process has caught up with — every batch their
 /// `Hello` said they held has landed here.
@@ -117,7 +152,7 @@ impl Engine {
                     Ok((peer, stream)) => {
                         let engine = engine.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = run_stream(&engine, stream, &peer).await {
+                            if let Err(e) = run_stream(&engine, stream, &peer, false).await {
                                 tracing::warn!("replica: stream from {peer} ended: {e:#}");
                             }
                         });
@@ -203,31 +238,91 @@ impl Engine {
         );
     }
 
-    /// [`Self::learn`] and persist to `peer_vv` so restarts retain peer progress.
-    pub(crate) async fn learn_and_persist(
-        &self,
+    /// True while an active sync stream is already open on transport peer `link`.
+    fn has_active_link(&self, link: &PeerId) -> bool {
+        self.active_streams.lock().values().any(|s| &s.link == link)
+    }
+
+    /// Claim the single active sync stream slot for `remote`, resolving simultaneous dual-dials
+    /// deterministically (lower `origin` dials; higher accepts) so a duplicate stream never
+    /// overwrites `remote_vv`. Returns `None` when an already-canonical stream holds the slot.
+    fn claim_stream(
+        self: &Arc<Self>,
         remote: &PeerId,
-        theirs: &HashMap<PeerId, u64>,
-    ) -> anyhow::Result<()> {
+        link: &PeerId,
+        is_dialer: bool,
+        theirs_vv: &HashMap<PeerId, u64>,
+    ) -> Option<(StreamGuard, tokio::sync::oneshot::Receiver<()>, u64)> {
+        let mut active = self.active_streams.lock();
+        if let Some(existing) = active.get_mut(remote) {
+            let want_dialer = self.origin < *remote;
+            if existing.is_dialer != is_dialer && existing.is_dialer == want_dialer {
+                // Existing stream is already the canonical direction: drop this duplicate cleanly
+                // without touching `remote_vv`.
+                return None;
+            }
+            if let Some(cancel) = existing.cancel.take() {
+                let _ = cancel.send(());
+            }
+        }
+        let epoch = self
+            .stream_gen
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        active.insert(
+            remote.clone(),
+            ActiveStream {
+                epoch,
+                link: link.clone(),
+                is_dialer,
+                cancel: Some(tx),
+            },
+        );
+        // Atomically replace `remote_vv` while holding `active_streams` so no racing stream can
+        // clobber it out of order.
         let now = crate::engine::now_ms();
-        self.learn_at(remote, theirs, now);
-        self.store.save_peer_vv(remote, theirs, now).await
+        self.learn_at(remote, theirs_vv, now);
+        Some((
+            StreamGuard {
+                engine: self.clone(),
+                remote: remote.clone(),
+                epoch,
+            },
+            rx,
+            now,
+        ))
     }
 }
 
 async fn dial(engine: Arc<Engine>, t: Arc<dyn Transport>, peer: PeerId) {
     let mut backoff = BACKOFF_MIN;
     loop {
+        if engine.has_active_link(&peer) {
+            let notified = engine.stream_closed.notified();
+            if engine.has_active_link(&peer) {
+                notified.await;
+                backoff = BACKOFF_MIN;
+                continue;
+            }
+        }
+        let started = tokio::time::Instant::now();
         match t.open(&peer, ALPN_RECORDS).await {
             Ok(stream) => {
-                backoff = BACKOFF_MIN;
-                if let Err(e) = run_stream(&engine, stream, &peer).await {
+                if let Err(e) = run_stream(&engine, stream, &peer, true).await {
                     tracing::warn!("replica: stream to {peer} ended: {e:#}");
+                }
+                if started.elapsed() >= MIN_HEALTHY_CONN {
+                    backoff = BACKOFF_MIN;
                 }
             }
             Err(e) => tracing::debug!("replica: open {peer}: {e:#}"),
         }
-        tokio::time::sleep(backoff).await;
+        if engine.has_active_link(&peer) {
+            backoff = BACKOFF_MIN;
+            continue;
+        }
+        tokio::time::sleep(jittered(backoff)).await;
         backoff = (backoff * 2).min(BACKOFF_MAX);
     }
 }
@@ -245,11 +340,13 @@ async fn run_stream(
     engine: &Arc<Engine>,
     stream: Box<dyn ByteStream>,
     link: &PeerId,
+    is_dialer: bool,
 ) -> anyhow::Result<()> {
     let codec = LengthDelimitedCodec::builder()
         .max_frame_length(MAX_FRAME)
         .new_codec();
-    let mut framed = Framed::new(stream, codec);
+    let framed = Framed::new(stream, codec);
+    let (mut sink, mut inbound) = framed.split();
     // Subscribe before snapshotting the vector so nothing falls between them.
     let mut feed = engine.subscribe();
 
@@ -257,140 +354,301 @@ async fn run_stream(
         origin: engine.origin.clone(),
         version_vector: engine.store.version_vector().await?,
     };
-    framed
-        .send(frame(TAG_HELLO, &postcard::to_allocvec(&hello)?))
-        .await?;
-    let first = framed
-        .next()
-        .await
-        .ok_or_else(|| anyhow::anyhow!("closed before hello"))??;
+    let hello_frame = frame(TAG_HELLO, &postcard::to_allocvec(&hello)?);
+    let ((), first) = tokio::try_join!(
+        async {
+            sink.send(hello_frame).await?;
+            Ok::<(), anyhow::Error>(())
+        },
+        async {
+            let first = inbound
+                .next()
+                .await
+                .ok_or_else(|| anyhow::anyhow!("closed before hello"))??;
+            Ok::<BytesMut, anyhow::Error>(first)
+        }
+    )?;
     anyhow::ensure!(first.first() == Some(&TAG_HELLO), "expected hello");
     let theirs: Hello = postcard::from_bytes(&first[1..])?;
     let remote = theirs.origin.clone();
+    let Some((_guard, cancel_rx, learned_at)) =
+        engine.claim_stream(&remote, link, is_dialer, &theirs.version_vector)
+    else {
+        tracing::debug!("replica: dropping duplicate stream for {remote} (canonical already active)");
+        return Ok(());
+    };
     if let Err(e) = engine
-        .learn_and_persist(&remote, &theirs.version_vector)
+        .store
+        .save_peer_vv(&remote, &theirs.version_vector, learned_at)
         .await
     {
         tracing::warn!("replica: persist peer_vv for {remote}: {e:#}");
     }
-    let mut caught = note_caught_up(engine, link, &theirs.version_vector).await?;
+    let caught = note_caught_up(engine, link, &theirs.version_vector).await?;
 
-    // Catch-up: everything we hold above what they hold, in seq order per origin. A peer whose
-    // point lies below the oldest batch still held of some origin (a newcomer, an engine away
-    // longer than the prune) cannot be rebuilt from batches: it gets the whole state first as
-    // one batch, then the tail (whose columns then lose LWW to the same clocks — no partial rows).
-    let mut behind = false;
-    for (origin, seq) in &hello.version_vector {
-        let after = theirs.version_vector.get(origin).copied().unwrap_or(0);
-        if *seq > after
-            && engine
-                .store
-                .oldest_seq(origin)
-                .await?
-                .is_some_and(|oldest| after + 1 < oldest)
-        {
-            behind = true;
-        }
-    }
-    let mut catchup_sent = false;
-    if behind && let Some(batch) = engine.snapshot_batch().await? {
-        tracing::info!(
-            "replica: {remote} is behind the pruned outbox; sent a snapshot of {} change(s) as seq {}",
-            batch.changes.len(),
-            batch.seq
-        );
-        if engine.mark_sent(&remote, &batch) {
-            framed
-                .send(frame(TAG_BATCH, &postcard::to_allocvec(&batch)?))
-                .await?;
-            catchup_sent = true;
-        }
-    }
-    for (origin, seq) in &hello.version_vector {
-        let after = theirs.version_vector.get(origin).copied().unwrap_or(0);
-        if *seq <= after {
-            continue;
-        }
-        for bytes in engine.store.batches_after(origin, after).await? {
-            let batch: ChangeBatch = postcard::from_bytes(&bytes)?;
-            if engine.mark_sent(&remote, &batch) {
-                if batch.origin != engine.origin {
-                    engine.count_relayed(&batch.changes);
+    // Run reader and writer concurrently so large bidirectional catch-up batches never deadlock
+    // on QUIC/TCP stream flow-control windows.
+    let reader = async {
+        let mut caught = caught;
+        while let Some(item) = inbound.next().await {
+            let bytes = item?;
+            match bytes.first() {
+                Some(&TAG_BATCH) => {
+                    let batch: ChangeBatch = postcard::from_bytes(&bytes[1..])?;
+                    let advanced = engine.mark_sent(&remote, &batch);
+                    engine.apply(&batch).await?;
+                    if advanced
+                        && let Err(e) = engine
+                            .store
+                            .upsert_peer_vv_entry(
+                                &remote,
+                                &batch.origin,
+                                batch.seq,
+                                crate::engine::now_ms(),
+                            )
+                            .await
+                    {
+                        tracing::warn!("replica: persist peer_vv entry for {remote}: {e:#}");
+                    }
+                    if !caught {
+                        caught = note_caught_up(engine, link, &theirs.version_vector).await?;
+                    }
                 }
-                framed.send(frame(TAG_BATCH, &bytes)).await?;
-                catchup_sent = true;
+                Some(&TAG_HELLO) => {}
+                other => anyhow::bail!("bad frame tag {other:?}"),
             }
         }
-    }
-    if catchup_sent {
-        let snapshot = engine.remote_vv.lock().get(&remote).cloned();
-        if let Some(rp) = snapshot
-            && let Err(e) = engine
-                .store
-                .save_peer_vv(&remote, &rp.vv, rp.last_seen_ms)
-                .await
-        {
-            tracing::warn!("replica: persist peer_vv after catch-up for {remote}: {e:#}");
-        }
-    }
+        Ok::<(), anyhow::Error>(())
+    };
 
-    loop {
-        tokio::select! {
-            inbound = framed.next() => {
-                let Some(bytes) = inbound else { return Ok(()) };
-                let bytes = bytes?;
-                match bytes.first() {
-                    Some(&TAG_BATCH) => {
-                        let batch: ChangeBatch = postcard::from_bytes(&bytes[1..])?;
-                        let advanced = engine.mark_sent(&remote, &batch);
-                        engine.apply(&batch).await?;
-                        if advanced
-                            && let Err(e) = engine
-                                .store
-                                .upsert_peer_vv_entry(
-                                    &remote,
-                                    &batch.origin,
-                                    batch.seq,
-                                    crate::engine::now_ms(),
-                                )
-                                .await
+    let writer = async {
+        // Catch-up: everything we hold above what they hold, in seq order per origin. A peer whose
+        // point lies below the oldest batch still held of some origin (a newcomer, an engine away
+        // longer than the prune) cannot be rebuilt from batches: it gets the whole state first as
+        // one batch, then the tail (whose columns then lose LWW to the same clocks — no partial rows).
+        let mut behind = false;
+        for (origin, seq) in &hello.version_vector {
+            let after = theirs.version_vector.get(origin).copied().unwrap_or(0);
+            if *seq > after
+                && engine
+                    .store
+                    .oldest_seq(origin)
+                    .await?
+                    .is_some_and(|oldest| after + 1 < oldest)
+            {
+                behind = true;
+            }
+        }
+        let mut fed = 0usize;
+        if behind && let Some(batch) = engine.snapshot_batch().await? {
+            tracing::info!(
+                "replica: {remote} is behind the pruned outbox; sent a snapshot of {} change(s) as seq {}",
+                batch.changes.len(),
+                batch.seq
+            );
+            if engine.mark_sent(&remote, &batch) {
+                sink.feed(frame(TAG_BATCH, &postcard::to_allocvec(&batch)?))
+                    .await?;
+                fed += 1;
+            }
+        }
+        for (origin, seq) in &hello.version_vector {
+            let after = theirs.version_vector.get(origin).copied().unwrap_or(0);
+            if *seq <= after {
+                continue;
+            }
+            for bytes in engine.store.batches_after(origin, after).await? {
+                let batch: ChangeBatch = postcard::from_bytes(&bytes)?;
+                if engine.mark_sent(&remote, &batch) {
+                    if batch.origin != engine.origin {
+                        engine.count_relayed(&batch.changes);
+                    }
+                    sink.feed(frame(TAG_BATCH, &bytes)).await?;
+                    fed += 1;
+                    if fed % CATCHUP_FLUSH_EVERY == 0 {
+                        sink.flush().await?;
+                    }
+                }
+            }
+        }
+        if fed > 0 {
+            sink.flush().await?;
+            let snapshot = engine.remote_vv.lock().get(&remote).cloned();
+            if let Some(rp) = snapshot
+                && let Err(e) = engine
+                    .store
+                    .save_peer_vv(&remote, &rp.vv, rp.last_seen_ms)
+                    .await
+            {
+                tracing::warn!("replica: persist peer_vv after catch-up for {remote}: {e:#}");
+            }
+        }
+
+        loop {
+            match feed.recv().await {
+                Ok(batch) => {
+                    if engine.mark_sent(&remote, &batch) {
+                        if batch.origin != engine.origin {
+                            engine.count_relayed(&batch.changes);
+                        }
+                        sink.send(frame(TAG_BATCH, &postcard::to_allocvec(&batch)?))
+                            .await?;
+                        if let Err(e) = engine
+                            .store
+                            .upsert_peer_vv_entry(
+                                &remote,
+                                &batch.origin,
+                                batch.seq,
+                                crate::engine::now_ms(),
+                            )
+                            .await
                         {
                             tracing::warn!("replica: persist peer_vv entry for {remote}: {e:#}");
                         }
-                        if !caught {
-                            caught = note_caught_up(engine, link, &theirs.version_vector).await?;
-                        }
                     }
-                    Some(&TAG_HELLO) => {}
-                    other => anyhow::bail!("bad frame tag {other:?}"),
                 }
-            }
-            outbound = feed.recv() => {
-                match outbound {
-                    Ok(batch) => {
-                        if engine.mark_sent(&remote, &batch) {
-                            if batch.origin != engine.origin {
-                                engine.count_relayed(&batch.changes);
-                            }
-                            framed.send(frame(TAG_BATCH, &postcard::to_allocvec(&batch)?)).await?;
-                            if let Err(e) = engine
-                                .store
-                                .upsert_peer_vv_entry(
-                                    &remote,
-                                    &batch.origin,
-                                    batch.seq,
-                                    crate::engine::now_ms(),
-                                )
-                                .await
-                            {
-                                tracing::warn!("replica: persist peer_vv entry for {remote}: {e:#}");
-                            }
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(n)) => anyhow::bail!("feed lagged by {n}; resyncing"),
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    anyhow::bail!("feed lagged by {n}; resyncing")
                 }
+                Err(broadcast::error::RecvError::Closed) => return Ok(()),
             }
         }
+    };
+
+    tokio::select! {
+        r = reader => r,
+        w = writer => w,
+        _ = cancel_rx => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod sync_unit_tests {
+    use super::*;
+    use sqlx::Row as _;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    async fn test_node() -> (Arc<Engine>, sqlx::SqlitePool, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("replica.sqlite"))
+            .await
+            .unwrap();
+        let opts = SqliteConnectOptions::new()
+            .filename(dir.path().join("app.sqlite"))
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT, hlc TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        engine.attach(&pool, &["items"]).await.unwrap();
+        (engine, pool, dir)
+    }
+
+    /// P0: bidirectional large catch-up over a tiny flow-control window (4 KiB duplex) must
+    /// complete cleanly without deadlocking (previously both sides blocked inside `framed.send`
+    /// while neither drained `framed.next`).
+    #[tokio::test]
+    async fn bidirectional_catchup_does_not_deadlock_on_small_window() {
+        let (ea, pa, _da) = test_node().await;
+        let (eb, pb, _db) = test_node().await;
+
+        let payload = "x".repeat(4096);
+        for i in 0..40 {
+            sqlx::query("INSERT INTO items (id, body) VALUES (?, ?)")
+                .bind(format!("a-{i}"))
+                .bind(&payload)
+                .execute(&pa)
+                .await
+                .unwrap();
+            ea.capture(&pa, &["items".to_owned()]).await.unwrap();
+            sqlx::query("INSERT INTO items (id, body) VALUES (?, ?)")
+                .bind(format!("b-{i}"))
+                .bind(&payload)
+                .execute(&pb)
+                .await
+                .unwrap();
+            eb.capture(&pb, &["items".to_owned()]).await.unwrap();
+        }
+
+        // 4 KiB buffer is far smaller than the ~160 KiB each side pushes during catch-up.
+        let (sa, sb) = tokio::io::duplex(4096);
+        let ta = tokio::spawn({
+            let ea = ea.clone();
+            let link = PeerId("b".into());
+            async move { run_stream(&ea, Box::new(sa), &link, true).await }
+        });
+        let tb = tokio::spawn({
+            let eb = eb.clone();
+            let link = PeerId("a".into());
+            async move { run_stream(&eb, Box::new(sb), &link, false).await }
+        });
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let ca: i64 = sqlx::query("SELECT COUNT(*) FROM items")
+                    .fetch_one(&pa)
+                    .await
+                    .unwrap()
+                    .get(0);
+                let cb: i64 = sqlx::query("SELECT COUNT(*) FROM items")
+                    .fetch_one(&pb)
+                    .await
+                    .unwrap()
+                    .get(0);
+                if ca == 80 && cb == 80 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("bidirectional catch-up deadlocked on small window");
+
+        ta.abort();
+        tb.abort();
+    }
+
+    /// P0: simultaneous dual streams between the same pair must deduplicate to the single
+    /// canonical stream without letting the duplicate overwrite `remote_vv`.
+    #[tokio::test]
+    async fn duplicate_stream_is_deduplicated_without_clobbering_remote_vv() {
+        let (ea, _pa, _da) = test_node().await;
+        let (eb, _pb, _db) = test_node().await;
+        // Pick (lo, hi) so `lo.origin < hi.origin` deterministically.
+        let (lo, hi) = if ea.origin < eb.origin {
+            (ea, eb)
+        } else {
+            (eb, ea)
+        };
+        let mut vv_hi = HashMap::new();
+        vv_hi.insert(lo.origin.clone(), 42);
+        // Canonical stream on `lo` is `is_dialer = true`.
+        let (_g1, _rx1, _) = lo
+            .claim_stream(&hi.origin, &PeerId("hi".into()), true, &vv_hi)
+            .expect("canonical dialer claims slot");
+
+        // A stale duplicate inbound stream (`is_dialer = false`) announcing seq=0 must be
+        // rejected without clobbering `remote_vv[hi][lo] == 42`.
+        let stale_vv = HashMap::new();
+        assert!(
+            lo.claim_stream(&hi.origin, &PeerId("hi".into()), false, &stale_vv)
+                .is_none(),
+            "non-canonical duplicate stream must be rejected"
+        );
+        assert_eq!(
+            lo.remote_vv
+                .lock()
+                .get(&hi.origin)
+                .and_then(|rp| rp.vv.get(&lo.origin))
+                .copied(),
+            Some(42),
+            "remote_vv must not be overwritten by rejected duplicate stream"
+        );
     }
 }

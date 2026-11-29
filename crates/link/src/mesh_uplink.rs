@@ -119,27 +119,36 @@ pub async fn supervise(
 /// graceful handover, 69 decision 6); otherwise the dead socket already cost
 /// them and the relay says `HARNESS_GONE`.
 async fn set_connected(ctx: &Ctx, connected: bool, hub_moved: Option<&mpsc::Sender<Message>>) {
-    let (changed, moved) = {
+    let (changed, moved, tokens) = {
         let mut st = ctx.lock();
         let changed = st.mesh.as_ref().is_some_and(|m| m.connected != connected);
         if let Some(m) = st.mesh.as_mut() {
             m.connected = connected;
         }
         let mut moved = Vec::new();
+        let mut tokens = Vec::new();
         if !connected {
-            // Dropping the inbound senders ends the conn tasks without a CLOSE
-            // echo (the same path as a relay CLOSE); a session close still
-            // writes `last_seen_ms`.
-            if hub_moved.is_some() {
-                moved.extend(st.mesh_conns.keys().copied());
+            // Drain handles so inbound senders drop; on a non-handover disconnect we cancel
+            // every conn token immediately so tasks blocked in handshake/dispatch cannot leak.
+            // On a handover (`hub_moved.is_some()`), we send CLOSE_HUB_MOVED first and let
+            // `run_once` cancel the conn root token once the writer flushes/stops so no
+            // `CLOSE_NORMAL` races `CLOSE_HUB_MOVED`.
+            for (id, handle) in st.mesh_conns.drain() {
+                if hub_moved.is_some() {
+                    moved.push(id);
+                } else {
+                    tokens.push(handle.cancel);
+                }
             }
-            st.mesh_conns.clear();
         }
-        (changed, moved)
+        (changed, moved, tokens)
     };
+    for tok in tokens {
+        tok.cancel();
+    }
     if let Some(out) = hub_moved {
         for id in moved {
-            let _ = out.send(frame(OP_CLOSE, id, &[CLOSE_HUB_MOVED])).await;
+            let _ = out.try_send(frame(OP_CLOSE, id, &[CLOSE_HUB_MOVED]));
         }
     }
     if changed {
@@ -209,6 +218,17 @@ async fn run_once(
     tracing::info!(id = %identity.id, "mesh uplink registered: serving paired devices");
     set_connected(ctx, true, None).await;
 
+    struct CancelOnDrop(CancellationToken);
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+    // Root token for every conn spawned on this socket. Cancelled unconditionally when
+    // `run_once` returns (after handover CLOSE_HUB_MOVED flushes) or is dropped, so no conn
+    // token can stay detached.
+    let conn_root = CancelOnDrop(CancellationToken::new());
+
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let pong = tokio::time::sleep(PONG_TIMEOUT);
@@ -219,11 +239,17 @@ async fn run_once(
             _ = cancel.cancelled() => break Ok(()),
             m = stream.next() => m,
             _ = ping.tick() => {
-                if out.send(Message::Ping(Bytes::new())).await.is_err() {
-                    break Err(anyhow::anyhow!("writer gone"));
+                match out.try_send(Message::Ping(Bytes::new())) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {
+                        if !awaiting_pong {
+                            awaiting_pong = true;
+                            pong.as_mut().reset(tokio::time::Instant::now() + PONG_TIMEOUT);
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        break Err(anyhow::anyhow!("writer gone"));
+                    }
                 }
-                awaiting_pong = true;
-                pong.as_mut().reset(tokio::time::Instant::now() + PONG_TIMEOUT);
                 continue;
             }
             _ = &mut pong, if awaiting_pong => {
@@ -243,7 +269,7 @@ async fn run_once(
         match op {
             OP_OPEN => {
                 let (tx, rx) = mpsc::channel(CONN_QUEUE);
-                let token = CancellationToken::new();
+                let token = conn_root.0.child_token();
                 ctx.lock().mesh_conns.insert(
                     id,
                     ConnHandle {
@@ -267,7 +293,7 @@ async fn run_once(
                 };
                 if full {
                     ctx.lock().mesh_conns.remove(&id);
-                    let _ = out.send(frame(OP_CLOSE, id, &[CLOSE_QUEUE_FULL])).await;
+                    let _ = out.try_send(frame(OP_CLOSE, id, &[CLOSE_QUEUE_FULL]));
                 }
             }
             OP_CLOSE => {
@@ -290,6 +316,7 @@ async fn run_once(
         // ends once every conn task dropped its sender clone).
         writer.abort();
     }
+    drop(conn_root);
     if !*serve.borrow() {
         tracing::info!(id = %identity.id, "mesh uplink stopped: the hub lease is held elsewhere");
     }

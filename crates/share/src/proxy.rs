@@ -249,6 +249,7 @@ impl Proxy {
         let fail = |status, msg: &str| fail(status, msg, nav, Some(&shown));
         let connect = async {
             let stream = self.ports.connect(port).await.map_err(|e| e.to_string())?;
+            let _ = stream.set_nodelay(true);
             hyper::client::conn::http1::handshake(TokioIo::new(stream))
                 .await
                 .map_err(|e| e.to_string())

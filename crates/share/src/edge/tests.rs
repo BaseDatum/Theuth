@@ -234,6 +234,7 @@ fn run(
             renew: Duration::from_secs(3600),
             clock_retry: Duration::from_millis(10),
             drain_redial: || Duration::from_millis(10),
+            sse_idle: Duration::from_secs(60),
         },
     };
     let need = watch::channel(false).0;
@@ -372,4 +373,152 @@ fn protocol_versions_are_checked() {
     );
     let e = compat(share_proto::PROTOCOL_MAJOR, "3.0.0", me).unwrap_err();
     assert!(e.to_string().starts_with("client_too_old"));
+}
+
+#[tokio::test]
+async fn scheduled_renew_returns_state_to_attached() {
+    let fake = Arc::new(Fake {
+        edge: SecretKey::from_bytes(&[8; 32]),
+        too_old: false,
+        dials: AtomicU32::new(0),
+        hellos: AtomicU32::new(0),
+        routes: Mutex::new(vec![]),
+        sse: Mutex::new(None),
+    });
+    let mesh = SecretKey::from_bytes(&[1; 32]);
+    let states = watch::channel(Vec::new()).0;
+    let mut rx = states.subscribe();
+    let lost = Arc::new(AtomicU32::new(0));
+    let client = Client {
+        dialer: Arc::new(FakeDialer(fake.clone())),
+        delegation: Arc::new(SelfHolder {
+            mesh_key: mesh,
+            engine: SecretKey::from_bytes(&[2; 32]).public(),
+        }),
+        tickets: vec![ShareEdgeTicket {
+            addr: EndpointAddr::new(fake.edge.public()),
+            invite: None,
+        }],
+        terms_rev: watch::channel(None).1,
+        attachment: Arc::new(Att { states, lost }),
+        timing: Timing {
+            backoff: |_| Duration::from_millis(10),
+            renew: Duration::from_millis(40),
+            clock_retry: Duration::from_millis(10),
+            drain_redial: || Duration::from_millis(10),
+            sse_idle: Duration::from_secs(60),
+        },
+    };
+    let need = watch::channel(true).0;
+    tokio::spawn(client.run(need.subscribe()));
+    until(&mut rx, 2, EdgeState::Attached).await;
+    assert!(fake.hellos.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test]
+async fn fails_over_to_standby_ticket_when_primary_unreachable() {
+    struct FailFirstDialer {
+        dead: PublicKey,
+        live: Arc<Fake>,
+    }
+    #[async_trait::async_trait]
+    impl EdgeDialer for FailFirstDialer {
+        async fn dial(
+            &self,
+            addr: EndpointAddr,
+            _alpns: &[&[u8]],
+        ) -> anyhow::Result<Arc<dyn EdgeConn>> {
+            if addr.id == self.dead {
+                anyhow::bail!("primary unreachable");
+            }
+            FakeDialer(self.live.clone()).dial(addr, _alpns).await
+        }
+    }
+
+    let dead = SecretKey::from_bytes(&[9; 32]).public();
+    let live = Arc::new(Fake {
+        edge: SecretKey::from_bytes(&[10; 32]),
+        too_old: false,
+        dials: AtomicU32::new(0),
+        hellos: AtomicU32::new(0),
+        routes: Mutex::new(vec![]),
+        sse: Mutex::new(None),
+    });
+    let mesh = SecretKey::from_bytes(&[1; 32]);
+    let states = watch::channel(Vec::new()).0;
+    let mut rx = states.subscribe();
+    let lost = Arc::new(AtomicU32::new(0));
+    let client = Client {
+        dialer: Arc::new(FailFirstDialer {
+            dead,
+            live: live.clone(),
+        }),
+        delegation: Arc::new(SelfHolder {
+            mesh_key: mesh,
+            engine: SecretKey::from_bytes(&[2; 32]).public(),
+        }),
+        tickets: vec![
+            ShareEdgeTicket {
+                addr: EndpointAddr::new(dead),
+                invite: None,
+            },
+            ShareEdgeTicket {
+                addr: EndpointAddr::new(live.edge.public()),
+                invite: None,
+            },
+        ],
+        terms_rev: watch::channel(None).1,
+        attachment: Arc::new(Att { states, lost }),
+        timing: Timing {
+            backoff: |_| Duration::from_millis(10),
+            renew: Duration::from_secs(3600),
+            clock_retry: Duration::from_millis(10),
+            drain_redial: || Duration::from_millis(10),
+            sse_idle: Duration::from_secs(60),
+        },
+    };
+    let need = watch::channel(true).0;
+    tokio::spawn(client.run(need.subscribe()));
+    until(&mut rx, 1, EdgeState::Attached).await;
+    assert_eq!(live.dials.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn silent_sse_stream_triggers_watchdog_reconnect() {
+    let fake = Arc::new(Fake {
+        edge: SecretKey::from_bytes(&[11; 32]),
+        too_old: false,
+        dials: AtomicU32::new(0),
+        hellos: AtomicU32::new(0),
+        routes: Mutex::new(vec![]),
+        sse: Mutex::new(None),
+    });
+    let mesh = SecretKey::from_bytes(&[1; 32]);
+    let states = watch::channel(Vec::new()).0;
+    let mut rx = states.subscribe();
+    let lost = Arc::new(AtomicU32::new(0));
+    let client = Client {
+        dialer: Arc::new(FakeDialer(fake.clone())),
+        delegation: Arc::new(SelfHolder {
+            mesh_key: mesh,
+            engine: SecretKey::from_bytes(&[2; 32]).public(),
+        }),
+        tickets: vec![ShareEdgeTicket {
+            addr: EndpointAddr::new(fake.edge.public()),
+            invite: None,
+        }],
+        terms_rev: watch::channel(None).1,
+        attachment: Arc::new(Att { states, lost }),
+        timing: Timing {
+            backoff: |_| Duration::from_millis(10),
+            renew: Duration::from_secs(3600),
+            clock_retry: Duration::from_millis(10),
+            drain_redial: || Duration::from_millis(10),
+            sse_idle: Duration::from_millis(50),
+        },
+    };
+    let need = watch::channel(true).0;
+    tokio::spawn(client.run(need.subscribe()));
+    until(&mut rx, 2, EdgeState::Attached).await;
+    assert!(fake.dials.load(Ordering::SeqCst) >= 2);
 }

@@ -21,7 +21,10 @@ use futures::stream::BoxStream;
 use http_body_util::BodyExt as _;
 use hyper_util::rt::TokioIo;
 use replica::ByteStream;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+    ReadBuf,
+};
 use tower::ServiceExt as _;
 
 use crate::Ctx;
@@ -95,7 +98,76 @@ impl AsyncWrite for Prefixed {
     }
 }
 
-/// Read up to and including the first `\n`, at most [`LINE_MAX`] bytes.
+/// Read up to and including the first `\n` from a buffered reader, at most [`LINE_MAX`] bytes.
+/// Consumes only through `\n`, leaving any trailing bytes intact in the buffer.
+pub(crate) async fn read_line_buf(
+    r: &mut (impl AsyncBufRead + Unpin),
+) -> std::io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    loop {
+        let buf = r.fill_buf().await?;
+        if buf.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "unexpected eof before newline",
+            ));
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if line.len() + take > LINE_MAX {
+                return Err(std::io::Error::other("first line too long"));
+            }
+            line.extend_from_slice(&buf[..take]);
+            r.consume(take);
+            return Ok(line);
+        }
+        let avail = buf.len();
+        if line.len() + avail >= LINE_MAX {
+            return Err(std::io::Error::other("first line too long"));
+        }
+        line.extend_from_slice(buf);
+        r.consume(avail);
+    }
+}
+
+/// Read up to and including the first `\n` in 4 KiB chunks from `stream` (at most [`LINE_MAX`]
+/// bytes), returning the line and a stream with any bytes read past `\n` prefixed back on.
+pub(crate) async fn read_line_split(
+    mut stream: Box<dyn ByteStream>,
+) -> std::io::Result<(Vec<u8>, Box<dyn ByteStream>)> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "unexpected eof before newline",
+            ));
+        }
+        if let Some(pos) = chunk[..n].iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len() + take > LINE_MAX {
+                return Err(std::io::Error::other("first line too long"));
+            }
+            buf.extend_from_slice(&chunk[..take]);
+            let rest = &chunk[take..n];
+            let next: Box<dyn ByteStream> = if rest.is_empty() {
+                stream
+            } else {
+                Box::new(Prefixed::new(rest.to_vec(), stream))
+            };
+            return Ok((buf, next));
+        }
+        if buf.len() + n >= LINE_MAX {
+            return Err(std::io::Error::other("first line too long"));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// Read up to and including the first `\n`, at most [`LINE_MAX`] bytes, without reading past `\n`
+/// on an unbuffered [`AsyncRead`] (use [`read_line_buf`] or [`read_line_split`] on hot paths).
 pub(crate) async fn read_line(s: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>> {
     let mut line = Vec::new();
     loop {
@@ -149,9 +221,9 @@ impl mesh::net::ContactAlpn for Gate {
 pub(crate) async fn serve(
     c: Arc<Ctx>,
     remote: String,
-    mut stream: Box<dyn ByteStream>,
+    stream: Box<dyn ByteStream>,
 ) -> anyhow::Result<()> {
-    let line = tokio::time::timeout(READ_TIMEOUT, read_line(&mut stream)).await??;
+    let (line, stream) = tokio::time::timeout(READ_TIMEOUT, read_line_split(stream)).await??;
     if line.first() == Some(&b'{') {
         return super::ceremony::serve(c, remote, line, stream).await;
     }
@@ -185,8 +257,9 @@ pub const NOT_A_CONTACT: &str = "not a contact of this machine";
 /// read first (at most 64 lines, within [`READ_TIMEOUT`]), so the answer follows its request.
 async fn refuse(remote: &str, mut stream: Box<dyn ByteStream>) -> anyhow::Result<()> {
     let head = async {
+        let mut reader = BufReader::with_capacity(4096, &mut stream);
         for _ in 0..64 {
-            if matches!(&read_line(&mut stream).await?[..], b"\r\n" | b"\n") {
+            if matches!(&read_line_buf(&mut reader).await?[..], b"\r\n" | b"\n") {
                 break;
             }
         }

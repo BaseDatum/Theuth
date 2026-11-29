@@ -1024,12 +1024,32 @@ impl Ctx {
                         let _ = self.store.availability_open(&self.net.id, &id, up, now).await;
                         Self::lock(&self.live).touches.wrote(&id, now);
                         self.emit(MeshEvent::Peer(ev)).await;
-                        if !up {
+                        if up {
+                            if let Ok(eid) = id.0.parse::<iroh::EndpointId>()
+                                && let Err(e) = sender.join_peers(vec![eid]).await
+                            {
+                                tracing::debug!("mesh: gossip rejoin {}: {e}", eid.fmt_short());
+                            }
+                        } else {
                             Self::lock(&self.live).seen.remove(&id);
                             self.recompute("disconnect").await;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::debug!("mesh: lease loop lagged {n} peer events; resyncing gossip");
+                        let connected: Vec<iroh::EndpointId> = self
+                            .net
+                            .connected()
+                            .into_iter()
+                            .filter_map(|(id, _)| id.0.parse().ok())
+                            .collect();
+                        if !connected.is_empty()
+                            && let Err(e) = sender.join_peers(connected).await
+                        {
+                            tracing::debug!("mesh: gossip resync join_peers: {e}");
+                        }
+                        self.recompute("lagged").await;
+                    }
                     Err(_) => break,
                 },
                 r = peers_gen.changed() => {

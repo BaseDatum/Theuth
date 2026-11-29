@@ -206,11 +206,25 @@ async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<
             _ = cancel.cancelled() => break Ok(()),
             m = stream.next() => m,
             _ = ping.tick() => {
-                if out.send(Message::Ping(Bytes::new())).await.is_err() {
-                    break Err(anyhow::anyhow!("writer gone"));
+                match out.try_send(Message::Ping(Bytes::new())) {
+                    Ok(()) => {
+                        if !awaiting_pong {
+                            awaiting_pong = true;
+                            pong.as_mut().reset(tokio::time::Instant::now() + PONG_TIMEOUT);
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        // Outbound queue backed up on a half-open socket: never block the demux
+                        // loop waiting for space; arm/preserve PONG_TIMEOUT so we redial.
+                        if !awaiting_pong {
+                            awaiting_pong = true;
+                            pong.as_mut().reset(tokio::time::Instant::now() + PONG_TIMEOUT);
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        break Err(anyhow::anyhow!("writer gone"));
+                    }
                 }
-                awaiting_pong = true;
-                pong.as_mut().reset(tokio::time::Instant::now() + PONG_TIMEOUT);
                 continue;
             }
             _ = &mut pong, if awaiting_pong => {
@@ -254,7 +268,7 @@ async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<
                 };
                 if full {
                     ctx.lock().conns.remove(&id);
-                    let _ = out.send(frame(OP_CLOSE, id, &[CLOSE_QUEUE_FULL])).await;
+                    let _ = out.try_send(frame(OP_CLOSE, id, &[CLOSE_QUEUE_FULL]));
                 }
             }
             OP_CLOSE => {
@@ -411,6 +425,53 @@ mod liveness_tests {
             started.elapsed() >= PING_EVERY + PONG_TIMEOUT,
             "{:?}",
             started.elapsed()
+        );
+    }
+
+    /// P0: when the outbound queue is completely full (e.g. half-open TCP socket wedging the
+    /// writer task), `ping.tick()` must use `try_send` and arm `PONG_TIMEOUT` instead of
+    /// deadlocking the demux loop on `out.send(Ping).await`.
+    #[tokio::test]
+    async fn ping_does_not_deadlock_when_outbound_queue_is_full() {
+        let (out, _rx) = mpsc::channel::<Message>(1);
+        out.try_send(Message::Binary(Bytes::from_static(b"fill")))
+            .unwrap();
+
+        tokio::time::pause();
+        let mut ping =
+            tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let pong = tokio::time::sleep(PONG_TIMEOUT);
+        tokio::pin!(pong);
+        let mut awaiting_pong = false;
+
+        let started = tokio::time::Instant::now();
+        let outcome: anyhow::Result<()> = loop {
+            tokio::select! {
+                _ = ping.tick() => {
+                    match out.try_send(Message::Ping(Bytes::new())) {
+                        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {
+                            if !awaiting_pong {
+                                awaiting_pong = true;
+                                pong.as_mut().reset(tokio::time::Instant::now() + PONG_TIMEOUT);
+                            }
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            break Err(anyhow::anyhow!("writer gone"));
+                        }
+                    }
+                }
+                _ = &mut pong, if awaiting_pong => {
+                    break Err(anyhow::anyhow!("relay silent; redialing"));
+                }
+            }
+        };
+        assert!(outcome.is_err());
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= PING_EVERY + PONG_TIMEOUT
+                && elapsed < PING_EVERY + PONG_TIMEOUT + Duration::from_secs(1),
+            "unexpected elapsed: {elapsed:?}"
         );
     }
 }

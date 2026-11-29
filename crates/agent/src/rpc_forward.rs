@@ -630,10 +630,14 @@ async fn answer(
 ) -> anyhow::Result<()> {
     let (read, mut write) = tokio::io::split(stream);
     let mut line = String::new();
-    BufReader::with_capacity(64 * 1024, read)
-        .take(MAX_LINE as u64)
-        .read_line(&mut line)
-        .await?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        BufReader::with_capacity(64 * 1024, read)
+            .take(MAX_LINE as u64)
+            .read_line(&mut line),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("forwarded request read timed out"))??;
     anyhow::ensure!(!line.trim().is_empty(), "empty request");
     let (rp, _) = methods.raw_json_request(line.trim_end(), 1).await?;
     let mut out = rp.get().to_owned();

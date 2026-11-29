@@ -215,16 +215,65 @@ pub fn split(text: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
     })
 }
 
-/// Joins records until FIN.
-#[derive(Default)]
-pub struct Reassembler(Vec<u8>);
+/// Maximum reassembled message size for an authenticated session (32 MiB).
+pub const MAX_AUTH_MSG: usize = 32 * 1024 * 1024;
+/// Maximum reassembled message size for a guest session (1 MiB).
+pub const MAX_GUEST_MSG: usize = 1024 * 1024;
+/// Maximum concurrent in-flight JSON-RPC dispatches per authenticated connection.
+const MAX_AUTH_INFLIGHT: usize = 64;
+/// Maximum concurrent in-flight JSON-RPC dispatches per guest connection.
+const MAX_GUEST_INFLIGHT: usize = 8;
+
+/// Error returned by [`Reassembler::push`] when a peer sends an oversized message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReassembleError {
+    /// Byte limit that was exceeded.
+    pub limit: usize,
+}
+
+impl std::fmt::Display for ReassembleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "reassembled message exceeds {} bytes", self.limit)
+    }
+}
+
+impl std::error::Error for ReassembleError {}
+
+/// Joins records until FIN, enforcing a hard byte cap (`max_bytes`) against OOM DoS.
+pub struct Reassembler {
+    buf: Vec<u8>,
+    max_bytes: usize,
+}
+
+impl Default for Reassembler {
+    fn default() -> Self {
+        Self::with_limit(MAX_AUTH_MSG)
+    }
+}
 
 impl Reassembler {
-    /// Feed one decrypted record; `Some` when it carried FIN.
-    pub fn push(&mut self, plain: &[u8]) -> Option<Vec<u8>> {
-        let (flags, body) = plain.split_first()?;
-        self.0.extend_from_slice(body);
-        ((flags & 1) != 0).then(|| std::mem::take(&mut self.0))
+    /// Create a reassembler that rejects any message larger than `max_bytes`.
+    pub fn with_limit(max_bytes: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            max_bytes,
+        }
+    }
+
+    /// Feed one decrypted record; `Ok(Some(msg))` when it carried FIN, `Err` when the
+    /// accumulated message would exceed `max_bytes`.
+    pub fn push(&mut self, plain: &[u8]) -> Result<Option<Vec<u8>>, ReassembleError> {
+        let Some((flags, body)) = plain.split_first() else {
+            return Ok(None);
+        };
+        if self.buf.len().saturating_add(body.len()) > self.max_bytes {
+            self.buf.clear();
+            return Err(ReassembleError {
+                limit: self.max_bytes,
+            });
+        }
+        self.buf.extend_from_slice(body);
+        Ok(((flags & 1) != 0).then(|| std::mem::take(&mut self.buf)))
     }
 }
 
@@ -492,7 +541,8 @@ async fn run_api(
         },
     };
     let (resp_tx, mut resp_rx) = mpsc::channel::<Box<JsonRawValue>>(256);
-    let mut asm = Reassembler::default();
+    let inflight = Arc::new(tokio::sync::Semaphore::new(MAX_AUTH_INFLIGHT));
+    let mut asm = Reassembler::with_limit(MAX_AUTH_MSG);
     let mut buf = vec![0u8; MAX_MSG];
     let mut first = true;
     let first_deadline = tokio::time::sleep_until(deadline);
@@ -520,9 +570,35 @@ async fn run_api(
                     }
                     session = true;
                 }
-                if let Some(text) = asm.push(&buf[..n]) {
-                    tokio::spawn(dispatch(methods.clone(), text, resp_tx.clone()));
-                }
+                let text = match asm.push(&buf[..n]) {
+                    Ok(Some(t)) => t,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        c.close(CLOSE_REFUSED).await;
+                        break;
+                    }
+                };
+                let permit = loop {
+                    if let Ok(p) = inflight.clone().try_acquire_owned() {
+                        break Some(p);
+                    }
+                    tokio::select! {
+                        _ = c.cancel.cancelled() => { c.close(CLOSE_NORMAL).await; break None }
+                        p = inflight.clone().acquire_owned() => break p.ok(),
+                        r = resp_rx.recv() => {
+                            let Some(raw) = r else { break None };
+                            if !c.write_records(transport, raw.get().as_bytes(), &mut buf).await {
+                                break None;
+                            }
+                        }
+                    }
+                };
+                let Some(permit) = permit else { break };
+                let (m, tx) = (methods.clone(), resp_tx.clone());
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    dispatch(m, text, tx).await;
+                });
             }
             r = resp_rx.recv() => {
                 let Some(raw) = r else { break };
@@ -585,7 +661,8 @@ async fn run_guest(
     };
     let guest = guest.guest().expect("opened as guest");
     let (resp_tx, mut resp_rx) = mpsc::channel::<Box<JsonRawValue>>(256);
-    let mut asm = Reassembler::default();
+    let inflight = Arc::new(tokio::sync::Semaphore::new(MAX_GUEST_INFLIGHT));
+    let mut asm = Reassembler::with_limit(MAX_GUEST_MSG);
     let mut buf = vec![0u8; MAX_MSG];
     let join_deadline = tokio::time::sleep_until(Instant::now() + JOIN_DEADLINE);
     tokio::pin!(join_deadline);
@@ -604,12 +681,47 @@ async fn run_guest(
                     c.close(CLOSE_REFUSED).await;
                     break;
                 };
-                if let Some(text) = asm.push(&buf[..n]) {
-                    match guest_gate(&text) {
-                        Some(refused) => {
-                            if !c.write_records(transport, refused.get().as_bytes(), &mut buf).await { break }
+                let text = match asm.push(&buf[..n]) {
+                    Ok(Some(t)) => t,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        c.close(CLOSE_REFUSED).await;
+                        break;
+                    }
+                };
+                match guest_gate(&text) {
+                    Some(refused) => {
+                        if !c.write_records(transport, refused.get().as_bytes(), &mut buf).await {
+                            break;
                         }
-                        None => { tokio::spawn(dispatch(methods.clone(), text, resp_tx.clone())); }
+                    }
+                    None => {
+                        let permit = loop {
+                            if let Ok(p) = inflight.clone().try_acquire_owned() {
+                                break Some(p);
+                            }
+                            tokio::select! {
+                                _ = c.cancel.cancelled() => { c.close(CLOSE_NORMAL).await; break None }
+                                _ = &mut join_deadline, if !guest.joined() => {
+                                    tracing::debug!(conn = c.id, "guest did not join within {JOIN_DEADLINE:?}; refused");
+                                    c.close(CLOSE_REFUSED).await;
+                                    break None
+                                }
+                                p = inflight.clone().acquire_owned() => break p.ok(),
+                                r = resp_rx.recv() => {
+                                    let Some(raw) = r else { break None };
+                                    if !c.write_records(transport, raw.get().as_bytes(), &mut buf).await {
+                                        break None;
+                                    }
+                                }
+                            }
+                        };
+                        let Some(permit) = permit else { break };
+                        let (m, tx) = (methods.clone(), resp_tx.clone());
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            dispatch(m, text, tx).await;
+                        });
                     }
                 }
             }
@@ -658,9 +770,18 @@ async fn run_acp(c: &mut Conn, transport: &mut TransportState, deadline: Instant
                     break;
                 };
                 first = false;
-                if let Some(rec) = asm.push(&buf[..n]) && in_tx.send(rec).await.is_err() {
-                    c.close(CLOSE_NORMAL).await;
-                    break;
+                match asm.push(&buf[..n]) {
+                    Ok(Some(rec)) => {
+                        if in_tx.send(rec).await.is_err() {
+                            c.close(CLOSE_NORMAL).await;
+                            break;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        c.close(CLOSE_REFUSED).await;
+                        break;
+                    }
                 }
             }
             r = out_rx.recv() => {
@@ -854,12 +975,42 @@ mod tests {
             let mut asm = Reassembler::default();
             let mut out = None;
             for (i, r) in recs.iter().enumerate() {
-                let got = asm.push(r);
+                let got = asm.push(r).unwrap();
                 assert_eq!(got.is_some(), i + 1 == recs.len());
                 out = got;
             }
             assert_eq!(out.unwrap(), text);
         }
+    }
+
+    /// P0: `Reassembler` rejects oversized multi-frame messages cleanly with `ReassembleError`
+    /// and clears its buffer instead of growing unboundedly until OOM.
+    #[test]
+    fn reassembler_rejects_oversized_messages() {
+        let mut guest_asm = Reassembler::with_limit(MAX_GUEST_MSG);
+        // Exact boundary succeeds.
+        let exact = vec![b'a'; MAX_GUEST_MSG];
+        let mut out = None;
+        for rec in split(&exact) {
+            out = guest_asm.push(&rec).unwrap();
+        }
+        assert_eq!(out.unwrap().len(), MAX_GUEST_MSG);
+
+        // One byte over the limit fails cleanly before FIN (no-FIN continuation flood).
+        let chunk = vec![0u8; 1 + MAX_CHUNK]; // flags = 0 (no FIN), MAX_CHUNK bytes
+        let mut overflowed = false;
+        for _ in 0..=(MAX_GUEST_MSG / MAX_CHUNK + 2) {
+            if let Err(err) = guest_asm.push(&chunk) {
+                assert_eq!(err.limit, MAX_GUEST_MSG);
+                overflowed = true;
+                break;
+            }
+        }
+        assert!(overflowed, "expected Reassembler to reject oversized stream");
+
+        // After overflow, buffer is cleared and small messages work again.
+        let ok = guest_asm.push(&[1, b'o', b'k']).unwrap();
+        assert_eq!(ok.as_deref(), Some(&b"ok"[..]));
     }
 
     /// `null` when the call carries no peer.
@@ -1183,7 +1334,7 @@ mod tests {
             let (op, _, payload) = frame(rx).await;
             assert_eq!(op, uplink::OP_DATA);
             let n = t.read_message(&payload, &mut buf).unwrap();
-            if let Some(text) = asm.push(&buf[..n]) {
+            if let Some(text) = asm.push(&buf[..n]).unwrap() {
                 return serde_json::from_slice(&text).unwrap();
             }
         }

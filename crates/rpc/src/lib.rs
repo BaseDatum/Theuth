@@ -10,8 +10,8 @@ use futures::future::{self, Either, Ready, ready};
 use jsonrpsee::Methods;
 use jsonrpsee::core::BoxError;
 use jsonrpsee::server::{
-    HttpBody, HttpRequest, HttpResponse, ServerBuilder, ServerConfig, serve_with_graceful_shutdown,
-    stop_channel,
+    HttpBody, HttpRequest, HttpResponse, PingConfig, ServerBuilder, ServerConfig,
+    serve_with_graceful_shutdown, stop_channel,
 };
 use runtime::Runtime;
 
@@ -85,7 +85,10 @@ pub async fn accept(
     let (stop_handle, server) = stop_channel();
     // One WebSocket per ACP child's MCP shim plus every UI and `t` CLI call:
     // jsonrpsee's default 100 refuses the ~95th child with 429, silently.
-    let config = ServerConfig::builder().max_connections(4096).build();
+    let config = ServerConfig::builder()
+        .max_connections(4096)
+        .enable_ws_ping(PingConfig::new().ping_interval(std::time::Duration::from_secs(20)))
+        .build();
     let services = ServerBuilder::new().set_config(config).to_service_builder();
     tokio::pin!(shutdown);
     let mut consecutive_errors: u32 = 0;

@@ -631,7 +631,7 @@ struct Out {
     node: Arc<Node>,
     remote: PeerId,
     sink: SplitSink<Stream, Bytes>,
-    replies: mpsc::UnboundedReceiver<Msg>,
+    replies: mpsc::Receiver<Msg>,
     /// Bytes the transport took on this stream ([`Counted`]).
     written: Arc<AtomicU64>,
 }
@@ -866,7 +866,7 @@ async fn stream(
 
     let (framed, written) = counted(framed);
     let (sink, inbound) = framed.split();
-    let (replies, queued) = mpsc::unbounded_channel();
+    let (replies, queued) = mpsc::channel(512);
     let mut out = Out {
         node: node.clone(),
         remote: remote.clone(),
@@ -979,7 +979,7 @@ async fn read(
     node: &Arc<Node>,
     remote: &PeerId,
     mut inbound: SplitStream<Stream>,
-    replies: mpsc::UnboundedSender<Msg>,
+    replies: mpsc::Sender<Msg>,
 ) -> anyhow::Result<()> {
     let mut inflight: HashMap<PeerId, InFlight> = HashMap::new();
     while let Some(bytes) = inbound.next().await {
@@ -1006,7 +1006,7 @@ async fn read(
                     if origin == *remote {
                         node.track(remote, |s| s.applied = Some(seq));
                     }
-                    let _ = replies.send(Msg::Ack { origin, seq });
+                    let _ = replies.send(Msg::Ack { origin, seq }).await;
                 }
             }
             part @ Msg::Snapshot { .. } => {
@@ -1045,7 +1045,7 @@ async fn read(
                     }
                     Err(_) => Some("malformed session id".to_owned()),
                 };
-                let _ = replies.send(Msg::HarnessAck { id, error });
+                let _ = replies.send(Msg::HarnessAck { id, error }).await;
             }
             Msg::HarnessAck { id, error } => match error {
                 None => node
@@ -1509,7 +1509,7 @@ async fn receive_snapshot(
     remote: &PeerId,
     part: Msg,
     inflight: &mut HashMap<PeerId, InFlight>,
-    replies: &mpsc::UnboundedSender<Msg>,
+    replies: &mpsc::Sender<Msg>,
 ) -> anyhow::Result<()> {
     let Msg::Snapshot {
         origin,
@@ -1562,10 +1562,12 @@ async fn receive_snapshot(
             s.peer_head = Some(s.peer_head.unwrap_or(0).max(*current_to_seq));
         });
     }
-    let _ = replies.send(Msg::Ack {
-        origin: origin.clone(),
-        seq: *current_to_seq,
-    });
+    let _ = replies
+        .send(Msg::Ack {
+            origin: origin.clone(),
+            seq: *current_to_seq,
+        })
+        .await;
     tracing::info!(
         "sessions: snapshot of {origin} (to seq {current_to_seq}) applied from {remote}"
     );
