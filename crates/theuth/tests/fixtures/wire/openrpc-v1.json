@@ -139684,7 +139684,7 @@
           },
           "harness": {
             "default": null,
-            "description": "Open the root as a child of this `acp/agents.yaml` harness of ours\ninstead of a native session (67 §8, `agent: \"<harness>@<engine>\"`\narriving as `_meta.theuth.harness`). `model` then goes through the\nharness's model option; `effort` and `cap` do not apply.",
+            "description": "Open the root as a child of this `acp/agents.yaml` harness of ours\ninstead of a native session (67 §8, `agent: \"<harness>@<engine>\"`\narriving as `_meta.theuth.harness`). `model` and `effort` then go\nthrough the harness's config options; `cap` does not apply.",
             "type": [
               "string",
               "null"
@@ -139757,6 +139757,13 @@
             ],
             "default": "durable",
             "description": "`durable` (default) or `private`."
+          },
+          "skills": {
+            "description": "Skills to materialise into the cwd for a harness root (75 §4).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "view": {
             "default": null,
