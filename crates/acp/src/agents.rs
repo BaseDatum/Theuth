@@ -76,11 +76,17 @@ pub struct Entry {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SteerMode {
+    /// Deliver the steer through a harness-native mechanism (`_session/steering`
+    /// or concurrent `session/prompt`) when supported by `initialize`, falling
+    /// back to [`Self::Interrupt`] when unsupported. This is the default when
+    /// `steer:` is omitted (except Antigravity legacy, which defaults to
+    /// [`Self::Queue`]).
+    #[default]
+    Native,
     /// `session/cancel` the turn in flight, then prompt again at once with
     /// the message(s) and a note to resume (what the user's Stop does,
     /// minus the stop). ACP makes `session/cancel` baseline, so every
-    /// harness takes it; this is the default.
-    #[default]
+    /// harness takes it.
     Interrupt,
     /// Queue the message until the turn's prompt returns (the pre-06 §8.6
     /// behaviour), for a harness that mishandles `session/cancel`.
@@ -137,10 +143,10 @@ impl Default for Steer {
 }
 
 impl SteerKeys {
-    /// Every unset key at its default (`SteerMode::Interrupt`).
+    /// Every unset key at its default (`SteerMode::Native`).
     #[must_use]
     pub fn resolve(&self) -> Steer {
-        self.resolve_with_default(SteerMode::Interrupt)
+        self.resolve_with_default(SteerMode::default())
     }
 
     /// Every unset key at its default, using `default_mode` when `steer` is
@@ -218,14 +224,25 @@ impl HarnessKind {
                     return Some(k);
                 }
             }
+            if crate::antigravity::variant_for_command(cmd, args).is_some() {
+                return Some(Self::Antigravity);
+            }
         }
-        if let Some(name) = agent_name
-            && let Some(k) = Self::from_token(name)
-        {
-            return Some(k);
+        if let Some(name) = agent_name {
+            if let Some(k) = Self::from_token(name) {
+                return Some(k);
+            }
+            if crate::antigravity::variant_for_agent_info(name, None).is_some() {
+                return Some(Self::Antigravity);
+            }
         }
-        if let Some(k) = key.and_then(Self::from_token) {
-            return Some(k);
+        if let Some(key) = key {
+            if let Some(k) = Self::from_token(key) {
+                return Some(k);
+            }
+            if crate::antigravity::variant_for_key(key).is_some() {
+                return Some(Self::Antigravity);
+            }
         }
         None
     }
@@ -268,14 +285,6 @@ impl HarnessKind {
             || t.starts_with("omp_")
         {
             return Some(Self::Omp);
-        }
-        if matches!(t, "antigravity" | "antigravity-acp" | "agy_acp_server" | "agy")
-            || t.contains("antigravity")
-            || t.contains("agy_acp_server")
-            || t.starts_with("agy-")
-            || t.starts_with("agy_")
-        {
-            return Some(Self::Antigravity);
         }
         None
     }
@@ -328,6 +337,9 @@ impl Reports {
     /// The §8.1 table by command basename / npx package. Unknown → default.
     #[must_use]
     pub fn for_command(command: &str, args: &[String]) -> Self {
+        if let Some(variant) = crate::antigravity::variant_for_command(command, args) {
+            return variant.default_reports();
+        }
         Self::for_registry(command_id(command, args))
     }
 
@@ -347,12 +359,17 @@ impl Reports {
             // omp returns from `session/prompt` and may keep working; theuth
             // folds that into a continuation turn (§13 item 1).
             "omp" => known(true),
-            "opencode" | "opencode2" => known(false),
-            "claude-agent-acp" | "@agentclientprotocol/claude-agent-acp" => known(false),
-            "codex-acp" | "@agentclientprotocol/codex-acp" => known(false),
-            // Confirmed from ~/.theuth/logs/acp-antigravity-acp.log & theuth.log:
-            // sends session/request_permission, returns end_turn, and resumes via session/load.
-            "antigravity-acp" | "agy_acp_server" | "agy" => known(true),
+            // Verified 2026-11-29: opencode 2.4.1, claude-agent-acp 0.113.0, and
+            // codex-acp 2.12.1 all advertise loadSession=true at initialize.
+            "opencode" | "opencode2" => known(true),
+            "claude-agent-acp" | "@agentclientprotocol/claude-agent-acp" => known(true),
+            "codex-acp" | "@agentclientprotocol/codex-acp" => known(true),
+            // Built-in `agy acp` CLI advertises loadSession=true; legacy
+            // `agy_acp_server.par` keeps session_load=false.
+            "agy" => crate::antigravity::Variant::Cli.default_reports(),
+            "antigravity-acp" | "agy_acp_server" => {
+                crate::antigravity::Variant::Legacy.default_reports()
+            }
             _ => Self::default(),
         }
     }
@@ -394,7 +411,8 @@ impl Entry {
     }
 
     /// 06 §8.6: the steering keys resolved against their per-harness defaults
-    /// (`queue` for Antigravity, `interrupt` otherwise; explicit YAML wins).
+    /// (`queue` for Antigravity legacy & CLI, `native` with `interrupt`
+    /// fallback otherwise; explicit YAML always wins).
     #[must_use]
     pub fn steer(&self) -> Steer {
         self.steer_for(None)
@@ -404,9 +422,14 @@ impl Entry {
     /// when detecting Antigravity.
     #[must_use]
     pub fn steer_for(&self, key: Option<&str>) -> Steer {
-        let default_mode = match HarnessKind::detect(key, Some(&self.command), &self.args, None) {
-            Some(HarnessKind::Antigravity) => SteerMode::Queue,
-            _ => SteerMode::Interrupt,
+        let default_mode = match crate::antigravity::detect(crate::antigravity::Probe {
+            key,
+            command: Some(&self.command),
+            args: &self.args,
+            ..Default::default()
+        }) {
+            Some(variant) => variant.default_steer(false),
+            None => SteerMode::Native,
         };
         self.steering.resolve_with_default(default_mode)
     }
@@ -641,24 +664,24 @@ mod tests {
         assert_eq!(Reports::for_command("/opt/bin/omp", &[]), all);
         assert_eq!(
             Reports::for_command("/usr/local/bin/opencode", &args(&["acp"])),
-            no_load
+            all
         );
-        assert_eq!(Reports::for_command("opencode2", &[]), no_load);
+        assert_eq!(Reports::for_command("opencode2", &[]), all);
         assert_eq!(
             Reports::for_command(
                 "npx",
                 &args(&["-y", "@agentclientprotocol/claude-agent-acp"])
             ),
-            no_load
+            all
         );
         assert_eq!(
             Reports::for_command(
                 "npx",
                 &args(&["-y", "@agentclientprotocol/codex-acp@1.11.0"])
             ),
-            no_load
+            all
         );
-        assert_eq!(Reports::for_command("codex-acp", &[]), no_load);
+        assert_eq!(Reports::for_command("codex-acp", &[]), all);
         assert_eq!(
             Reports::for_command("gemini", &args(&["--acp"])),
             Reports::default()
@@ -667,7 +690,8 @@ mod tests {
             Reports::for_command("npx", &args(&["-y", "some-acp"])),
             Reports::default()
         );
-        assert_eq!(Reports::for_registry("codex-acp"), no_load);
+        assert_eq!(Reports::for_registry("codex-acp"), all);
+        assert_eq!(Reports::for_registry("antigravity-acp"), no_load);
         assert_eq!(Reports::for_registry("py"), Reports::default());
 
         let entries: BTreeMap<String, Entry> = serde_yaml::from_str(
@@ -702,12 +726,27 @@ mod tests {
         assert_eq!(
             entries["omp"].steer(),
             Steer {
-                mode: SteerMode::Interrupt,
+                mode: SteerMode::Native,
                 window: Duration::from_millis(1500),
                 nudge_after: Some(Duration::from_secs(20)),
                 max_nudges: 1,
             }
         );
+        let agy: BTreeMap<String, Entry> = serde_yaml::from_str(
+            "legacy:
+  command: /x/agy_acp_server.par
+cli:
+  command: /opt/homebrew/bin/agy
+  args: [acp]
+forced:
+  command: x
+  steer: interrupt
+",
+        )
+        .unwrap();
+        assert_eq!(agy["legacy"].steer().mode, SteerMode::Queue);
+        assert_eq!(agy["cli"].steer().mode, SteerMode::Queue);
+        assert_eq!(agy["forced"].steer().mode, SteerMode::Interrupt);
         assert_eq!(
             entries["slow"].steer(),
             Steer {
@@ -767,15 +806,20 @@ off:
             turn_end: true,
             session_load: true,
         };
-        assert_eq!(Reports::for_registry("antigravity-acp"), all);
-        assert_eq!(Reports::for_registry("agy_acp_server"), all);
+        let legacy = Reports {
+            permission: true,
+            turn_end: true,
+            session_load: false,
+        };
+        assert_eq!(Reports::for_registry("antigravity-acp"), legacy);
+        assert_eq!(Reports::for_registry("agy_acp_server"), legacy);
         assert_eq!(Reports::for_registry("agy"), all);
         assert_eq!(
             Reports::for_command(
                 "/Users/sky/.theuth/acp/bin/antigravity-acp/agy_acp_server.par",
                 &[]
             ),
-            all
+            legacy
         );
         assert_eq!(
             Reports::for_command("/usr/local/bin/agy", &["acp".into()]),
@@ -785,8 +829,12 @@ off:
         let entries: BTreeMap<String, Entry> = serde_yaml::from_str(
             "antigravity-acp:
   command: /bin/agy_acp_server.par
+agy-cli:
+  command: /opt/homebrew/bin/agy
+  args: [acp]
 explicit:
   command: agy
+  args: [acp]
   steer: interrupt
 wrapper:
   command: /usr/local/bin/custom-wrapper
@@ -796,6 +844,7 @@ omp:
         )
         .unwrap();
         assert_eq!(entries["antigravity-acp"].steer().mode, SteerMode::Queue);
+        assert_eq!(entries["agy-cli"].steer().mode, SteerMode::Queue);
         assert_eq!(
             entries["explicit"].steer().mode,
             SteerMode::Interrupt,
@@ -806,7 +855,7 @@ omp:
             SteerMode::Queue,
             "key-based antigravity detection sets queue default"
         );
-        assert_eq!(entries["omp"].steer().mode, SteerMode::Interrupt);
+        assert_eq!(entries["omp"].steer().mode, SteerMode::Native);
     }
 
     #[test]
