@@ -404,6 +404,7 @@ const DOCS_SECTIONS: { title: string; path: string; body: string; links: [string
     body: "Install, the first session, picking a model.",
     links: [
       ["Quickstart", "getting-started"],
+      ["Why theuth", "getting-started/why-theuth"],
       ["Installation", "getting-started/installation"],
       ["First session", "getting-started/first-session"],
       ["Models", "getting-started/models"],
@@ -466,8 +467,10 @@ const DOCS_SECTIONS: { title: string; path: string; body: string; links: [string
 
 export function App() {
   const [version, setVersion] = useState(__RELEASE_VERSION__);
-  const [os, setOs] = useState<Os>(detectOs);
+  // macOS is the stable prerendered default. Detect the real OS after hydration to avoid a markup mismatch.
+  const [os, setOs] = useState<Os>("macos");
   useEffect(() => {
+    setOs(detectOs());
     // Follow newer GitHub Releases at runtime when reachable; while the repo is private (404) or rate-limited, keep __RELEASE_VERSION__.
     fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } })
       .then((r) => (r.ok ? (r.json() as Promise<{ tag_name?: string }>) : null))
@@ -495,6 +498,9 @@ export function App() {
         <nav aria-label="Primary" className="flex items-center gap-3 text-[14px] text-fg-2 sm:gap-6">
           <a href={DOCS} className="nav-link">
             docs
+          </a>
+          <a href="/statistics" className="nav-link max-sm:hidden">
+            statistics
           </a>
           <a href={GITHUB} className="nav-link max-sm:hidden">
             github

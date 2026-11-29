@@ -54,17 +54,136 @@ export default function Docs() {
   )
 }
 
+const BUYER_FAQ = [
+  {
+    question: 'What is theuth?',
+    answer:
+      'theuth is an AI harness that runs on your machines. It works with models and coding agents, delegates tasks and checks results before reporting back.',
+  },
+  {
+    question: 'Is theuth a replacement for Claude Code, Codex or OpenCode?',
+    answer:
+      'No. Those are coding agents. theuth is the orchestration layer that can run them as children, steer them and verify their diffs. Use the coding agent that fits the task.',
+  },
+  {
+    question: 'Can theuth run several coding agents?',
+    answer:
+      'Yes. With communication enabled and each external harness configured over ACP, theuth can spawn native children and external coding agents, message running children and receive their final reports.',
+  },
+  {
+    question: 'Does theuth support local models?',
+    answer:
+      'Yes. It can use local model servers and hosted providers. Prompts go to whichever provider you configure.',
+  },
+  {
+    question: 'How does theuth handle secrets?',
+    answer:
+      'Secret values are encrypted at rest and substituted into approved tool calls at execution time. The model sees secret names and placeholders, not values.',
+  },
+  {
+    question: 'What can the sharing edge see?',
+    answer:
+      'The edge sees visitor IP addresses, hostnames, byte counts and timing. Its connection log keeps visitor IPs for 30 days by default. TLS for public shares terminates on your machine.',
+  },
+  {
+    question: 'What can the sharing domain operator do?',
+    answer:
+      'Whoever operates the sharing domain can mint a certificate for any name under it. That would be visible in Certificate Transparency. Run your own edge if that residual risk matters.',
+  },
+  {
+    question: 'Does theuth support custom domains for public shares?',
+    answer: 'Custom domains for public shares are not built. The sharing edge uses its own domain names.',
+  },
+  {
+    question: 'Is the theuth iPhone app on TestFlight?',
+    answer:
+      'The iPhone app is not on TestFlight yet. The desktop app runs on macOS, Windows and Linux, and phones can pair through the web app.',
+  },
+  {
+    question: 'How is theuth different from a cloud coding sandbox?',
+    answer:
+      "Cloud sandboxes execute in a provider's environment. theuth runs its engine on your machines and can also create local Linux sandbox VMs. It is not a hosted cloud sandbox.",
+  },
+  {
+    question: 'Can theuth use MCP?',
+    answer:
+      'theuth loads local and remote MCP servers, gates their tools by risk and can expose its own tools as an MCP server.',
+  },
+  {
+    question: 'What leaves your machine when you use theuth?',
+    answer:
+      'Prompts and context go to the model provider you configure. Web requests reach the sites you use. Published shares and contact messages leave by choice. Replication between paired machines is encrypted in transit.',
+  },
+]
+
+function structuredData(page: Page) {
+  const url = SITE + page.url
+  const breadcrumbs = [
+    { name: 'theuth', item: `${SITE}/` },
+    { name: 'Docs', item: `${SITE}/docs` },
+  ]
+  if (page.slugs.length > 1) {
+    const section = page.slugs[0] ?? ''
+    const name = section
+      .split('-')
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(' ')
+    breadcrumbs.push({ name, item: `${SITE}/docs/${section}` })
+  }
+  if (page.slugs.length > 0) breadcrumbs.push({ name: page.data.title, item: url })
+
+  const graph: Record<string, unknown>[] = [
+    {
+      '@type': 'TechArticle',
+      '@id': `${url}#article`,
+      headline: page.data.title,
+      description: page.data.description,
+      url,
+      mainEntityOfPage: url,
+      inLanguage: 'en',
+      author: { '@type': 'Organization', name: 'theuth', url: `${SITE}/` },
+      publisher: { '@type': 'Organization', name: 'theuth', url: `${SITE}/` },
+      about: { '@type': 'SoftwareApplication', name: 'theuth', url: `${SITE}/` },
+    },
+    {
+      '@type': 'BreadcrumbList',
+      '@id': `${url}#breadcrumb`,
+      itemListElement: breadcrumbs.map((entry, index) => ({
+        '@type': 'ListItem',
+        position: index + 1,
+        name: entry.name,
+        item: entry.item,
+      })),
+    },
+  ]
+  if (page.url === '/docs/getting-started/why-theuth') {
+    graph.push({
+      '@type': 'FAQPage',
+      '@id': `${url}#faq`,
+      mainEntity: BUYER_FAQ.map((entry) => ({
+        '@type': 'Question',
+        name: entry.question,
+        acceptedAnswer: { '@type': 'Answer', text: entry.answer },
+      })),
+    })
+  }
+  return JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c')
+}
+
 function Content({ page }: { page: Page }) {
   // Preloaded by the loaders; `load()` is memoised and status-tracked, so `use` unwraps without suspending.
   const { toc } = use(page.data.load())
   const Mdx = page.data.body
   return (
-    <DocsPage toc={toc}>
-      <DocsTitle>{page.data.title}</DocsTitle>
-      <DocsDescription>{page.data.description}</DocsDescription>
-      <DocsBody>
-        <Mdx components={mdxComponents} />
-      </DocsBody>
-    </DocsPage>
+    <>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: structuredData(page) }} />
+      <DocsPage toc={toc}>
+        <DocsTitle>{page.data.title}</DocsTitle>
+        <DocsDescription>{page.data.description}</DocsDescription>
+        <DocsBody>
+          <Mdx components={mdxComponents} />
+        </DocsBody>
+      </DocsPage>
+    </>
   )
 }
