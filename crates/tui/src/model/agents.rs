@@ -584,6 +584,7 @@ impl Model {
             | AgentEvent::ModelUsageChanged { .. }
             | AgentEvent::SessionOwnerChanged { .. }
             | AgentEvent::SessionClosing { .. }
+            | AgentEvent::HarnessHook { .. }
             | AgentEvent::PartialDropped { .. } => {}
             // 199: every line of the file takes its state; an outgoing file's first event adds its line.
             AgentEvent::ContactFileChanged { file, .. } => crate::components::files::changed(&mut self.entries, &file),
