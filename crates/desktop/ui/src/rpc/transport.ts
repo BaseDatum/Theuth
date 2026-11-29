@@ -1,3 +1,5 @@
+import type { Engine } from '@/link/engines'
+
 /** Socket lifecycle as the store shows it. */
 export type ConnState = 'connecting' | 'open' | 'reconnecting' | 'closed'
 
@@ -16,6 +18,8 @@ export type DropReason = 'probe-timeout' | 'send-timeout' | 'foreground-reset' |
  */
 export interface Transport {
   readonly loopback?: boolean
+  /** Paired relay engine when speaking over `LinkTransport` (unset for loopback). */
+  readonly linkEngine?: Engine
   connect(): Promise<void>
   send(text: string): void
   onMessage(cb: (text: string) => void): void

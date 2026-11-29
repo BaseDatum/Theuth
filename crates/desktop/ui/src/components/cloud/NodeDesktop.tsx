@@ -41,7 +41,13 @@ export function NodeDesktopView({ name, access, placeholder }: { name: string; a
       <div className={cn('relative min-h-0 flex-1', fit ? 'overflow-hidden' : 'overflow-auto', taken && 'ring-4 ring-danger ring-inset')}>
         {placeholder ?? <div ref={box} className={cn('h-full w-full', !fit && 'h-auto w-auto')} />}
         {shown !== 'connected' && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-fg-secondary">{shown === 'reconnecting' ? 'reconnecting…' : (reason ?? 'connecting…')}</div>
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-4 text-center text-sm text-fg-secondary">
+            {shown === 'failed'
+              ? (reason ?? 'Could not connect to desktop')
+              : shown === 'reconnecting'
+                ? (reason ? `reconnecting… (${reason})` : 'reconnecting…')
+                : (reason ?? 'connecting…')}
+          </div>
         )}
       </div>
     </div>

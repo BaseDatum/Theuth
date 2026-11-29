@@ -1058,6 +1058,61 @@ fn ws_url(port: u16) -> String {
     format!("ws://127.0.0.1:{port}/websockify")
 }
 
+/// Open a raw byte stream to a watchable desktop's websockify:
+/// - `engine` is `None`, empty, or this engine's own id → loopback TCP to
+///   [`desktop_target`] (`<data_dir>/desktop.json`; never caller-supplied host/port).
+/// - Otherwise → a `theuth/desktop/1` ([`ALPN_DESKTOP`]) stream over the mesh to
+///   that connected paired peer.
+pub async fn open_desktop_stream(
+    rt: &Runtime,
+    engine: Option<&str>,
+) -> anyhow::Result<Box<dyn replica::ByteStream>> {
+    let engine = engine.filter(|e| !e.is_empty());
+    let self_id = match engine {
+        Some(_) => ask::<crate::Agents, _>(crate::AGENT_ACTOR, crate::DurableStore)
+            .await
+            .ok()
+            .map(|s| s.engine().to_owned()),
+        None => None,
+    };
+    let transport = match engine {
+        Some(id) if self_id.as_deref() != Some(id) => forward::transport().await,
+        _ => None,
+    };
+    open_desktop_stream_with(&rt.data_dir, self_id.as_deref(), transport.as_deref(), engine).await
+}
+
+async fn open_desktop_stream_with(
+    data_dir: &Path,
+    self_id: Option<&str>,
+    transport: Option<&dyn Transport>,
+    engine: Option<&str>,
+) -> anyhow::Result<Box<dyn replica::ByteStream>> {
+    let target_peer = engine
+        .filter(|e| !e.is_empty())
+        .filter(|e| self_id != Some(*e))
+        .map(|e| PeerId(e.to_owned()));
+    match target_peer {
+        None => {
+            let target = desktop_target(data_dir).map_err(anyhow::Error::msg)?;
+            let tcp = tokio::net::TcpStream::connect(target).await?;
+            Ok(Box::new(tcp))
+        }
+        Some(peer) => open_peer_desktop_stream(&peer, transport).await,
+    }
+}
+
+async fn open_peer_desktop_stream(
+    peer: &PeerId,
+    transport: Option<&dyn Transport>,
+) -> anyhow::Result<Box<dyn replica::ByteStream>> {
+    let t = transport.ok_or_else(|| anyhow::anyhow!("the mesh is not running"))?;
+    if !t.peers().contains(peer) {
+        anyhow::bail!("peer {} is not a connected paired mesh peer", peer.0);
+    }
+    t.open(peer, ALPN_DESKTOP).await
+}
+
 /// [`EngineDesktop`] of mesh peer `peer` for an in-process caller (cloud
 /// nodes' `cloud_desktop`): its password and geometry, and `ws_url` a
 /// loopback tunnel here to its websockify. `Err`: the peer's error message
@@ -1107,10 +1162,8 @@ async fn tunnel_port(peer: &PeerId) -> std::io::Result<u16> {
         let open = move || {
             let to = to.clone();
             async move {
-                let t = forward::transport()
-                    .await
-                    .ok_or_else(|| anyhow::anyhow!("the mesh is not running"))?;
-                t.open(&to, ALPN_DESKTOP).await
+                let t = forward::transport().await;
+                open_peer_desktop_stream(&to, t.as_deref()).await
             }
         };
         tunnel(listener, open, touched, TUNNEL_IDLE).await;
@@ -1596,5 +1649,91 @@ mod tests {
             .expect("the idle listener closes")
             .unwrap();
         assert!(tokio::net::TcpStream::connect(local).await.is_err());
+    }
+
+    struct FakeDesktopTransport {
+        known: Vec<PeerId>,
+        data_dir: PathBuf,
+    }
+
+    #[async_trait]
+    impl Transport for FakeDesktopTransport {
+        fn peers(&self) -> Vec<PeerId> {
+            self.known.clone()
+        }
+        async fn open(
+            &self,
+            peer: &PeerId,
+            alpn: &str,
+        ) -> anyhow::Result<Box<dyn replica::ByteStream>> {
+            assert_eq!(alpn, ALPN_DESKTOP);
+            assert!(self.known.contains(peer), "open called for unknown peer");
+            let (near, far) = tokio::io::duplex(4096);
+            let data_dir = self.data_dir.clone();
+            tokio::spawn(async move {
+                let _ = answer_desktop(far, &data_dir).await;
+            });
+            Ok(Box::new(near))
+        }
+        async fn accept(&self, _alpn: &str) -> anyhow::Result<(PeerId, Box<dyn replica::ByteStream>)> {
+            anyhow::bail!("unused")
+        }
+        fn subscribe(&self) -> broadcast::Receiver<replica::PeerEvent> {
+            broadcast::channel(1).1
+        }
+    }
+
+    #[tokio::test]
+    async fn open_desktop_stream_connects_local_and_rejects_unknown_peers() {
+        let dir = tempfile::tempdir().unwrap();
+        // Missing desktop.json → clear error for local target.
+        let err = match open_desktop_stream_with(dir.path(), Some("me"), None, None).await {
+            Ok(_) => panic!("expected error without desktop.json"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("no watchable desktop"), "{err}");
+
+        // With desktop.json pointing at a loopback echo server: None, empty, and self id connect locally.
+        let port = echo().await;
+        std::fs::write(
+            dir.path().join(DESKTOP_FILE),
+            format!(r#"{{"password":"p","port":{port}}}"#),
+        )
+        .unwrap();
+        for local_engine in [None, Some(""), Some("me")] {
+            let mut stream = open_desktop_stream_with(dir.path(), Some("me"), None, local_engine)
+                .await
+                .expect("local desktop stream");
+            stream.write_all(b"RFB 003.008\n").await.unwrap();
+            let mut got = [0u8; 12];
+            stream.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, b"RFB 003.008\n");
+        }
+
+        // Unknown peer without a transport → mesh not running.
+        let err = match open_desktop_stream_with(dir.path(), Some("me"), None, Some("other")).await {
+            Ok(_) => panic!("expected mesh not running"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("mesh is not running"), "{err}");
+
+        // With a transport: unknown peer is rejected; known paired peer opens ALPN_DESKTOP.
+        let t = FakeDesktopTransport {
+            known: vec![PeerId("sky-do".into())],
+            data_dir: dir.path().to_path_buf(),
+        };
+        let err = match open_desktop_stream_with(dir.path(), Some("me"), Some(&t), Some("intruder")).await {
+            Ok(_) => panic!("expected unknown peer rejection"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("not a connected paired mesh peer"), "{err}");
+
+        let mut remote = open_desktop_stream_with(dir.path(), Some("me"), Some(&t), Some("sky-do"))
+            .await
+            .expect("paired peer desktop stream");
+        remote.write_all(b"RFB 003.008\n").await.unwrap();
+        let mut got = [0u8; 12];
+        remote.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"RFB 003.008\n");
     }
 }

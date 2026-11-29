@@ -1,4 +1,5 @@
 import { container } from '@/lib/platform'
+import type { Engine } from '@/link/engines'
 import { SUBSCRIPTIONS, type MethodMap, type TopicEvent } from '@/rpc/bindings/client'
 import { receiveStream } from '@/rpc/bindings/receive'
 import { capabilitiesSchema, disconnected, rawResult, ready, supports, supportsTopic, UnsupportedCapability, validateDocument, verifyHash, type Capabilities, type Discovery, type DiscoveryDocument } from '@/rpc/discovery'
@@ -202,6 +203,10 @@ export class RpcClient {
   }
 
   get generation(): number { return this.#generation }
+  /** Whether the underlying transport dials loopback (true) or a remote relay (false). */
+  get loopback(): boolean { return !!this.#t.loopback }
+  /** The paired relay engine when connected over `LinkTransport`, else `null`. */
+  get linkEngine(): Engine | null { return this.#t.linkEngine ?? null }
   /** The current state, for a reader that may have missed an event (a window returning from hidden). */
   get state(): ConnState { return this.#state }
   /** `Date.now()` of the last inbound frame of any kind (`-Infinity` before the first): 217 §4's evidence of liveness. */

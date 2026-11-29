@@ -14,13 +14,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
 use bytes::Bytes;
+use futures::{SinkExt, StreamExt};
 use jsonrpsee::core::JsonRawValue;
 use serde::{Deserialize, Serialize};
 use snow::{Builder, TransportState};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
 use tokio_util::sync::CancellationToken;
 
 use crate::devices::{Row, device_id};
@@ -150,6 +155,9 @@ pub fn respond(
             [mode] => *mode,
             _ => return None,
         };
+        if !known(&key) && !matches!(mode, 0 | 2) {
+            return None;
+        }
         let hello = serde_json::to_vec(&SessionHello {
             name,
             version: platform::version::get(),
@@ -510,6 +518,10 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
             run_acp(c, &mut transport, deadline).await;
             true
         }
+        3 => {
+            run_desktop(c, &mut transport, deadline).await;
+            true
+        }
         _ => {
             c.close(CLOSE_REFUSED).await;
             true
@@ -790,6 +802,215 @@ async fn run_acp(c: &mut Conn, transport: &mut TransportState, deadline: Instant
             }
         }
     }
+}
+
+/// First record payload for a mode-3 (desktop) conn.
+#[derive(Deserialize)]
+struct DesktopOpenRequest {
+    #[serde(default)]
+    engine: Option<String>,
+}
+
+/// Ack record sent back on a mode-3 (desktop) conn before binary RFB pumping begins.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum DesktopOpenAck<'a> {
+    Ok { ok: bool },
+    Error { error: &'a str },
+}
+
+/// Maximum size of the mode-3 open request JSON record (64 KiB).
+const MAX_DESKTOP_OPEN: usize = 64 * 1024;
+/// Maximum time to open the desktop stream and complete the websockify WS upgrade.
+const DESKTOP_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Mode 3: remote watchable desktop tunnel for authenticated sessions only.
+/// Reads one JSON open request `{"engine": Option<String>}` before `deadline`,
+/// opens the local or paired-mesh desktop stream, upgrades it to a binary
+/// WebSocket against `ws://127.0.0.1/websockify`, replies `{"ok":true}` (or
+/// `{"error":"..."}` and closes normally on failure), then pumps binary frames
+/// both ways.
+async fn run_desktop(c: &mut Conn, transport: &mut TransportState, deadline: Instant) {
+    let rt = c.ctx.rt.clone();
+    run_desktop_with(c, transport, deadline, move |engine| {
+        let rt = rt.clone();
+        async move { agent::rpc_engine::open_desktop_stream(&rt, engine.as_deref()).await }
+    })
+    .await;
+}
+
+async fn run_desktop_with<F, Fut>(
+    c: &mut Conn,
+    transport: &mut TransportState,
+    deadline: Instant,
+    open_stream: F,
+) where
+    F: FnOnce(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Box<dyn replica::ByteStream>>>,
+{
+    let mut asm = Reassembler::with_limit(MAX_DESKTOP_OPEN);
+    let mut buf = vec![0u8; MAX_MSG];
+    let first_deadline = tokio::time::sleep_until(deadline);
+    tokio::pin!(first_deadline);
+
+    let open_bytes = loop {
+        tokio::select! {
+            _ = c.cancel.cancelled() => {
+                c.close(CLOSE_NORMAL).await;
+                return;
+            }
+            _ = &mut first_deadline => {
+                c.close(CLOSE_REFUSED).await;
+                return;
+            }
+            m = c.inbound.recv() => {
+                let Some(bytes) = m else { return };
+                let Ok(n) = transport.read_message(&bytes, &mut buf) else {
+                    c.close(CLOSE_REFUSED).await;
+                    return;
+                };
+                match asm.push(&buf[..n]) {
+                    Ok(Some(msg)) => break msg,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        c.close(CLOSE_REFUSED).await;
+                        return;
+                    }
+                }
+            }
+        }
+    };
+
+    let req: DesktopOpenRequest = match serde_json::from_slice(&open_bytes) {
+        Ok(r) => r,
+        Err(e) => {
+            send_desktop_error(c, transport, &mut buf, &format!("invalid desktop request: {e}")).await;
+            return;
+        }
+    };
+
+    let connect_fut = async move {
+        let stream = open_stream(req.engine).await?;
+        let mut ws_req = "ws://127.0.0.1/websockify"
+            .into_client_request()
+            .map_err(|e| anyhow::anyhow!("desktop ws request: {e}"))?;
+        ws_req
+            .headers_mut()
+            .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("binary"));
+        let (ws, _resp) = tokio_tungstenite::client_async(ws_req, stream)
+            .await
+            .map_err(|e| anyhow::anyhow!("desktop websocket handshake: {e}"))?;
+        anyhow::Ok(ws)
+    };
+
+    let ws = tokio::select! {
+        _ = c.cancel.cancelled() => {
+            c.close(CLOSE_NORMAL).await;
+            return;
+        }
+        res = tokio::time::timeout(DESKTOP_OPEN_TIMEOUT, connect_fut) => match res {
+            Ok(Ok(ws)) => ws,
+            Ok(Err(e)) => {
+                send_desktop_error(c, transport, &mut buf, &e.to_string()).await;
+                return;
+            }
+            Err(_) => {
+                send_desktop_error(c, transport, &mut buf, "timed out connecting to desktop").await;
+                return;
+            }
+        },
+    };
+
+    let ok_json = serde_json::to_vec(&DesktopOpenAck::Ok { ok: true }).expect("static ack");
+    if !c.write_records(transport, &ok_json, &mut buf).await {
+        return;
+    }
+
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let mut asm = Reassembler::with_limit(MAX_AUTH_MSG);
+
+    loop {
+        tokio::select! {
+            _ = c.cancel.cancelled() => {
+                let _ = ws_tx.close().await;
+                c.close(CLOSE_NORMAL).await;
+                break;
+            }
+            m = c.inbound.recv() => {
+                let Some(bytes) = m else {
+                    let _ = ws_tx.close().await;
+                    break;
+                };
+                let Ok(n) = transport.read_message(&bytes, &mut buf) else {
+                    let _ = ws_tx.close().await;
+                    c.close(CLOSE_REFUSED).await;
+                    break;
+                };
+                match asm.push(&buf[..n]) {
+                    Ok(Some(msg)) => {
+                        if ws_tx.send(Message::Binary(msg.into())).await.is_err() {
+                            c.close(CLOSE_NORMAL).await;
+                            break;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        let _ = ws_tx.close().await;
+                        c.close(CLOSE_REFUSED).await;
+                        break;
+                    }
+                }
+            }
+            ws_msg = ws_rx.next() => {
+                match ws_msg {
+                    Some(Ok(Message::Binary(data))) => {
+                        if !c.write_records(transport, &data, &mut buf).await {
+                            let _ = ws_tx.close().await;
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        match base64::engine::general_purpose::STANDARD.decode(text.as_bytes()) {
+                            Ok(data) => {
+                                if !c.write_records(transport, &data, &mut buf).await {
+                                    let _ = ws_tx.close().await;
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                tracing::debug!(conn = c.id, error = %e, "desktop ws text frame not valid base64");
+                                let _ = ws_tx.close().await;
+                                c.close(CLOSE_NORMAL).await;
+                                break;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Ping(p))) => {
+                        if ws_tx.send(Message::Pong(p)).await.is_err() {
+                            c.close(CLOSE_NORMAL).await;
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                        c.close(CLOSE_NORMAL).await;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn send_desktop_error(
+    c: &Conn,
+    transport: &mut TransportState,
+    buf: &mut [u8],
+    error: &str,
+) {
+    let payload = serde_json::to_vec(&DesktopOpenAck::Error { error }).expect("ack serializes");
+    let _ = c.write_records(transport, &payload, buf).await;
+    c.close(CLOSE_NORMAL).await;
 }
 
 async fn mark_online(c: &Conn, key: &[u8; 32], uplink: Uplink) {
@@ -1722,5 +1943,191 @@ mod tests {
                 "{m}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn mode_3_desktop_is_rejected_for_guests() {
+        use crate::mesh_uplink::testing;
+        let mesh = testing::identity();
+        let (gpriv, _) = keypair();
+        let ctx = testing::ctx("ws://x", None, Some(mesh.clone()));
+        dispatch_with_info(&ctx);
+
+        // `respond` itself refuses mode 3 for unknown statics.
+        let mut hs = initiator("IK", &gpriv, &mesh, None);
+        let mut msg1 = vec![0u8; MAX_MSG];
+        let n = hs.write_message(&[3], &mut msg1).unwrap();
+        assert!(respond(&msg1[..n], &mesh, "h", |_| false, |_| None).is_none());
+
+        // Over a live conn, a guest requesting mode 3 gets CLOSE_REFUSED before msg2.
+        let mut out = mesh_conn(&ctx, 1);
+        data(&ctx, 1, &msg1[..n]).await;
+        assert_eq!(
+            frame(&mut out).await,
+            (uplink::OP_CLOSE, 1, Bytes::from_static(&[CLOSE_REFUSED]))
+        );
+        assert!(out.recv().await.is_none());
+    }
+
+    /// Receive one reassembled raw Noise message from the conn's outbound frames.
+    async fn device_recv_raw(
+        t: &mut TransportState,
+        rx: &mut mpsc::Receiver<Message>,
+    ) -> Vec<u8> {
+        let mut asm = Reassembler::default();
+        let mut buf = vec![0u8; MAX_MSG];
+        loop {
+            let (op, _, payload) = frame(rx).await;
+            assert_eq!(op, uplink::OP_DATA);
+            let n = t.read_message(&payload, &mut buf).unwrap();
+            if let Some(msg) = asm.push(&buf[..n]).unwrap() {
+                return msg;
+            }
+        }
+    }
+
+    async fn device_send_raw(tx: &mpsc::Sender<Bytes>, t: &mut TransportState, msg: &[u8]) {
+        let mut buf = vec![0u8; MAX_MSG];
+        for rec in split(msg) {
+            let n = t.write_message(&rec, &mut buf).unwrap();
+            tx.send(Bytes::copy_from_slice(&buf[..n])).await.unwrap();
+        }
+    }
+
+    fn noise_pair() -> (TransportState, TransportState) {
+        let (hpriv, _) = keypair();
+        let harness = Identity::from_private(hpriv);
+        let (dpriv, dpub) = keypair();
+        let mut dev = initiator("IK", &dpriv, &harness, None);
+        let mut msg1 = vec![0u8; MAX_MSG];
+        let n = dev.write_message(&[3], &mut msg1).unwrap();
+        let Some(Handshake::Session {
+            transport: server_t,
+            msg2,
+            mode: 3,
+            ..
+        }) = respond(&msg1[..n], &harness, "h", |k| k == &dpub, |_| None)
+        else {
+            panic!("expected mode 3 session");
+        };
+        let mut buf = vec![0u8; MAX_MSG];
+        dev.read_message(&msg2, &mut buf).unwrap();
+        (dev.into_transport_mode().unwrap(), server_t)
+    }
+
+    #[tokio::test]
+    #[allow(clippy::result_large_err)]
+    async fn run_desktop_pumps_binary_ping_and_base64_fallback() {
+        use crate::mesh_uplink::testing;
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+        let ctx = testing::ctx("ws://x", None, None);
+        let (mut client_t, mut server_t) = noise_pair();
+        let (in_tx, in_rx) = mpsc::channel(16);
+        let (out_tx, mut out_rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        let mut conn = Conn {
+            ctx,
+            id: 7,
+            inbound: in_rx,
+            out: out_tx,
+            cancel,
+        };
+
+        let (near, far) = tokio::io::duplex(16 * 1024);
+        // Mock websockify server checking Sec-WebSocket-Protocol: binary.
+        let ws_server = tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_hdr_async(far, |req: &Request, mut resp: Response| {
+                assert_eq!(
+                    req.headers().get(SEC_WEBSOCKET_PROTOCOL).and_then(|v| v.to_str().ok()),
+                    Some("binary")
+                );
+                resp.headers_mut()
+                    .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("binary"));
+                Ok(resp)
+            })
+            .await
+            .unwrap();
+            ws.send(Message::Binary(Bytes::from_static(b"RFB 003.008\n")))
+                .await
+                .unwrap();
+            assert_eq!(
+                ws.next().await.unwrap().unwrap(),
+                Message::Binary(Bytes::from_static(b"RFB 003.008\n"))
+            );
+            ws.send(Message::Ping(Bytes::from_static(b"hi"))).await.unwrap();
+            assert_eq!(
+                ws.next().await.unwrap().unwrap(),
+                Message::Pong(Bytes::from_static(b"hi"))
+            );
+            // Text base64 fallback frame.
+            ws.send(Message::Text(
+                base64::engine::general_purpose::STANDARD
+                    .encode(b"\x01\x02\x03")
+                    .into(),
+            ))
+            .await
+            .unwrap();
+            ws.close(None).await.unwrap();
+        });
+
+        let task = tokio::spawn(async move {
+            run_desktop_with(&mut conn, &mut server_t, Instant::now() + HANDSHAKE_DEADLINE, |engine| async move {
+                assert_eq!(engine.as_deref(), Some("sky-do"));
+                Ok(Box::new(near) as Box<dyn replica::ByteStream>)
+            })
+            .await;
+        });
+
+        device_send_raw(&in_tx, &mut client_t, br#"{"engine":"sky-do"}"#).await;
+        let ack: serde_json::Value =
+            serde_json::from_slice(&device_recv_raw(&mut client_t, &mut out_rx).await).unwrap();
+        assert_eq!(ack, serde_json::json!({ "ok": true }));
+
+        assert_eq!(device_recv_raw(&mut client_t, &mut out_rx).await, b"RFB 003.008\n");
+        device_send_raw(&in_tx, &mut client_t, b"RFB 003.008\n").await;
+        assert_eq!(device_recv_raw(&mut client_t, &mut out_rx).await, b"\x01\x02\x03");
+        assert_eq!(
+            frame(&mut out_rx).await,
+            (uplink::OP_CLOSE, 7, Bytes::from_static(&[CLOSE_NORMAL]))
+        );
+        task.await.unwrap();
+        ws_server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_desktop_reports_open_error_and_closes_normally() {
+        use crate::mesh_uplink::testing;
+        let ctx = testing::ctx("ws://x", None, None);
+        let (mut client_t, mut server_t) = noise_pair();
+        let (in_tx, in_rx) = mpsc::channel(16);
+        let (out_tx, mut out_rx) = mpsc::channel(16);
+        let mut conn = Conn {
+            ctx,
+            id: 9,
+            inbound: in_rx,
+            out: out_tx,
+            cancel: CancellationToken::new(),
+        };
+
+        let task = tokio::spawn(async move {
+            run_desktop_with(&mut conn, &mut server_t, Instant::now() + HANDSHAKE_DEADLINE, |_| async {
+                anyhow::bail!("this engine has no watchable desktop")
+            })
+            .await;
+        });
+
+        device_send_raw(&in_tx, &mut client_t, br#"{"engine":null}"#).await;
+        let ack: serde_json::Value =
+            serde_json::from_slice(&device_recv_raw(&mut client_t, &mut out_rx).await).unwrap();
+        assert_eq!(
+            ack,
+            serde_json::json!({ "error": "this engine has no watchable desktop" })
+        );
+        assert_eq!(
+            frame(&mut out_rx).await,
+            (uplink::OP_CLOSE, 9, Bytes::from_static(&[CLOSE_NORMAL]))
+        );
+        task.await.unwrap();
     }
 }
