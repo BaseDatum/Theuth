@@ -1,0 +1,37 @@
+#!/bin/sh
+# Forward an Antigravity lifecycle hook event (stdin JSON) to the running theuth engine.
+# Exits 0 quickly and always emits valid Antigravity protojson output so it never blocks
+# or denies tool execution (and is a no-op outside a theuth-managed session).
+
+event="${1:-}"
+
+emit_default() {
+  case "$event" in
+    PreToolUse)
+      # "allow" defers to Antigravity's normal permission policy without auto-approving.
+      printf '{"decision":"allow"}\n'
+      ;;
+    *)
+      printf '{}\n'
+      ;;
+  esac
+}
+
+if [ -z "${THEUTH_SESSION_ID:-}" ] || [ -z "${THEUTH_BIN:-}" ] || [ -z "${THEUTH_DATA_DIR:-}" ] || [ ! -x "$THEUTH_BIN" ] || [ -z "$event" ]; then
+  emit_default
+  exit 0
+fi
+
+out=$("$THEUTH_BIN" --data-dir "$THEUTH_DATA_DIR" hook \
+  --session "$THEUTH_SESSION_ID" \
+  --harness antigravity \
+  --event "$event" \
+  2>/dev/null || true)
+
+if [ -n "$out" ]; then
+  printf '%s\n' "$out"
+else
+  emit_default
+fi
+
+exit 0
