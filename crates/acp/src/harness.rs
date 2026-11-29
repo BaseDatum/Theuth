@@ -488,6 +488,8 @@ pub struct Harness {
     antigravity: Option<crate::antigravity::Variant>,
     /// Harness-native mid-turn steering capability detected at `initialize`.
     native_steer: Option<crate::steer_native::NativeSteer>,
+    /// `initialize.agentCapabilities.promptCapabilities`.
+    prompt_capabilities: agent_client_protocol::v1::schema::PromptCapabilities,
     /// The harness's `configOptions` (75 §8): from `session/new` | `session/load`,
     /// every `config_option_update`, every `set_config_option` response.
     options: Options,
@@ -555,6 +557,8 @@ struct Opened {
     antigravity: Option<crate::antigravity::Variant>,
     /// Detected native steering capability.
     native_steer: Option<crate::steer_native::NativeSteer>,
+    /// `initialize.agentCapabilities.promptCapabilities`.
+    prompt_capabilities: agent_client_protocol::v1::schema::PromptCapabilities,
 }
 
 impl Link {
@@ -844,6 +848,7 @@ impl Link {
                         agent: init.agent_info,
                         antigravity,
                         native_steer,
+                        prompt_capabilities: init.agent_capabilities.prompt_capabilities,
                     });
                 }
                 Err(e) if e.code == ErrorCode::AUTH_REQUIRED && !authenticated => {
@@ -922,6 +927,7 @@ impl Harness {
             agent,
             antigravity,
             native_steer,
+            prompt_capabilities,
         } = match link
             .open(
                 config.as_ref(),
@@ -999,6 +1005,7 @@ impl Harness {
             agent,
             antigravity,
             native_steer,
+            prompt_capabilities,
             options: shared,
             shutdown: Arc::new(Mutex::new(Some(shutdown))),
         })
@@ -1087,16 +1094,28 @@ impl Harness {
         self.resumed
     }
 
-    /// One `session/prompt`; the returned future resolves with the stop reason
-    /// string (`end_turn` …) and the response's token usage, or `Err(text)` on
-    /// transport failure. Await it from a task, never from inside an SDK
-    /// handler. Dropping it cancels the request.
+    /// `initialize.agentCapabilities.promptCapabilities` advertised by the harness.
+    #[must_use]
+    pub fn prompt_capabilities(&self) -> &agent_client_protocol::v1::schema::PromptCapabilities {
+        &self.prompt_capabilities
+    }
+
+    /// One `session/prompt` with a single text block; see [`Self::prompt_blocks`].
     pub fn prompt(&self, text: String) -> Turn {
+        self.prompt_blocks(vec![ContentBlock::from(text)])
+    }
+
+    /// One `session/prompt` carrying arbitrary ACP `ContentBlock`s; the returned
+    /// future resolves with the stop reason string (`end_turn` …) and the
+    /// response's token usage, or `Err(text)` on transport failure. Await it
+    /// from a task, never from inside an SDK handler. Dropping it cancels the
+    /// request.
+    pub fn prompt_blocks(&self, blocks: Vec<ContentBlock>) -> Turn {
         let cx = self.cx.clone();
         let session = self.session.clone();
         Box::pin(async move {
             let r = cx
-                .send_request(PromptRequest::new(session, vec![ContentBlock::from(text)]))
+                .send_request(PromptRequest::new(session, blocks))
                 .block_task()
                 .await
                 .map_err(|e| error_text(&e))?;

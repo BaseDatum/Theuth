@@ -1683,12 +1683,12 @@ impl Store {
     pub async fn midprompt_acp_children(
         &self,
         since: DateTime<Utc>,
-    ) -> anyhow::Result<Vec<(SessionId, SessionId)>> {
-        let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    ) -> anyhow::Result<Vec<(SessionId, Option<SessionId>)>> {
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT c.id, c.parent FROM sessions c \
              JOIN messages m ON m.session_id = c.id \
                AND m.seq = (SELECT MAX(seq) FROM messages WHERE session_id = c.id) \
-             WHERE c.agent IS NOT NULL AND c.parent IS NOT NULL AND c.kind IN {DRIVEN_KINDS} \
+             WHERE c.agent IS NOT NULL AND c.kind IN {DRIVEN_KINDS} \
                AND (c.owner = '' OR c.owner = ?1) AND c.updated_at > ?2 AND {MIDPROMPT} \
                AND NOT EXISTS (SELECT 1 FROM turn_steps t WHERE t.session_id = c.id) \
              ORDER BY c.updated_at DESC"
@@ -1698,7 +1698,7 @@ impl Store {
         .fetch_all(&self.read)
         .await?;
         rows.into_iter()
-            .map(|(c, p)| Ok((parse_session(&c)?, parse_session(&p)?)))
+            .map(|(c, p)| Ok((parse_session(&c)?, p.as_deref().map(parse_session).transpose()?)))
             .collect()
     }
 

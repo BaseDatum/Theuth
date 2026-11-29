@@ -59,10 +59,14 @@ pub struct CreateSessionOptions {
     pub parent_engine: Option<String>,
     /// Open the root as a child of this `acp/agents.yaml` harness of ours
     /// instead of a native session (67 §8, `agent: "<harness>@<engine>"`
-    /// arriving as `_meta.theuth.harness`). `model` then goes through the
-    /// harness's model option; `effort` and `cap` do not apply.
+    /// arriving as `_meta.theuth.harness`). `model` and `effort` then go
+    /// through the harness's config options; `cap` does not apply.
     #[serde(default)]
     pub harness: Option<String>,
+    /// Skills to materialise into the cwd for a harness root (75 §4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub skills: Vec<String>,
     /// Memory mode (137 D1): `epochs` | `endless`; `None` = `agent.endless.default_chat`.
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional))]
