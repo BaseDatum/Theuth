@@ -161,6 +161,9 @@ pub enum Transport {
     Anthropic,
     /// Implicit prefix caching routed by `prompt_cache_key`, 24 h retention where supported.
     OpenAiLike,
+    /// OpenAI Responses; implicit prefix caching; the system prompt goes in `input` as an initial
+    /// system message because top-level `instructions` is uncached for GPT-6.2+.
+    OpenAiResp,
     /// Nothing to place; a stable prefix is all these providers need.
     Plain,
 }
@@ -173,9 +176,10 @@ impl Transport {
         use AdapterKind::*;
         let t = match kind {
             Anthropic | MiniMax => Self::Anthropic,
-            OpenAI | OpenAIResp | Groq | Xai | DeepSeek | Together | Fireworks | OpenRouter
-            | Nebius | Moonshot | Kimi | Mimo | Zai | Aliyun | Baidu | Aihubmix | AtlasCloud
-            | Omlx | OpenCodeGo => Self::OpenAiLike,
+            OpenAIResp => Self::OpenAiResp,
+            OpenAI | Groq | Xai | DeepSeek | Together | Fireworks | OpenRouter | Nebius
+            | Moonshot | Kimi | Mimo | Zai | Aliyun | Baidu | Aihubmix | AtlasCloud | Omlx
+            | OpenCodeGo => Self::OpenAiLike,
             // Gemini relies on implicit caching (2.5+, automatic, no key): a
             // stable prefix is all it needs, and genai maps its hits
             // (`usageMetadata.cachedContentTokenCount`) to
@@ -189,7 +193,9 @@ impl Transport {
         // Google's OpenAI-compatible endpoints (Gemini API, Vertex) answer
         // `prompt_cache_key` / `prompt_cache_retention` with a 400
         // INVALID_ARGUMENT; they cache implicitly, like native Gemini.
-        if t == Self::OpenAiLike && crate::backend::google_api_host(endpoint) {
+        if matches!(t, Self::OpenAiLike | Self::OpenAiResp)
+            && crate::backend::google_api_host(endpoint)
+        {
             Self::Plain
         } else {
             t
@@ -258,12 +264,19 @@ impl Frame<'_> {
         effort: Option<ReasoningEffort>,
     ) -> (ChatRequest, ChatOptions) {
         let mut messages = Vec::with_capacity(
-            usize::from(t == Transport::Anthropic)
+            usize::from(matches!(t, Transport::Anthropic | Transport::OpenAiResp))
                 + usize::from(self.head.is_some())
                 + self.history.len(),
         );
-        if t == Transport::Anthropic {
-            messages.push(ChatMessage::system(self.system).with_options(CacheControl::Ephemeral1h));
+        match t {
+            Transport::Anthropic => {
+                messages
+                    .push(ChatMessage::system(self.system).with_options(CacheControl::Ephemeral1h));
+            }
+            Transport::OpenAiResp => {
+                messages.push(ChatMessage::system(self.system));
+            }
+            Transport::OpenAiLike | Transport::Plain => {}
         }
         messages.extend(self.head.cloned());
         messages.extend_from_slice(self.history);
@@ -293,8 +306,12 @@ impl Frame<'_> {
         if !self.tools.is_empty() {
             req = req.with_tools(self.tools.iter().cloned());
         }
-        if t != Transport::Anthropic {
-            req = req.with_system(self.system);
+        match t {
+            Transport::Anthropic => {}
+            // Codex rejects a missing top-level `instructions`; an empty value is the canonical
+            // shape, while the real prompt is the cached input message.
+            Transport::OpenAiResp => req = req.with_system(String::new()),
+            Transport::OpenAiLike | Transport::Plain => req = req.with_system(self.system),
         }
         // Reasoning content is always captured: Anthropic's thinking blocks
         // (with signatures) must round-trip in the assistant message of a
@@ -304,7 +321,7 @@ impl Frame<'_> {
             .with_capture_usage(true)
             .with_capture_content(true)
             .with_capture_reasoning_content(true);
-        if t == Transport::OpenAiLike {
+        if matches!(t, Transport::OpenAiLike | Transport::OpenAiResp) {
             opts = opts
                 .with_prompt_cache_key(session.to_string())
                 .with_cache_control(CacheControl::Ephemeral24h);
@@ -620,6 +637,7 @@ mod tests {
             Transport::Anthropic,
             Transport::Plain,
             Transport::OpenAiLike,
+            Transport::OpenAiResp,
         ] {
             let (request, _) = Frame {
                 tools: &[],
@@ -738,9 +756,10 @@ mod tests {
         assert_eq!(line(None, None), None);
     }
 
-    const ALL: [Transport; 3] = [
+    const ALL: [Transport; 4] = [
         Transport::Anthropic,
         Transport::OpenAiLike,
+        Transport::OpenAiResp,
         Transport::Plain,
     ];
 
@@ -789,7 +808,14 @@ mod tests {
                 assert!(req.system.is_none());
                 serde_json::to_string(&s.content).unwrap()
             }
-            _ => req.system.clone().unwrap(),
+            Transport::OpenAiResp => {
+                let s = msgs.remove(0);
+                assert_eq!(s.role, ChatRole::System);
+                assert!(s.options.is_none());
+                assert_eq!(req.system.as_deref(), Some(""));
+                serde_json::to_string(&s.content).unwrap()
+            }
+            Transport::OpenAiLike | Transport::Plain => req.system.clone().unwrap(),
         };
         if t == Transport::Anthropic && !msgs.is_empty() {
             let marks = msgs
@@ -892,6 +918,11 @@ mod tests {
                 Transport::OpenAiLike,
                 "{url}"
             );
+            assert_eq!(
+                Transport::of(AdapterKind::OpenAIResp, url),
+                Transport::OpenAiResp,
+                "{url}"
+            );
         }
         assert_eq!(
             Transport::of(AdapterKind::Anthropic, "https://api.anthropic.com/v1/"),
@@ -964,6 +995,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn openai_resp_puts_system_in_input_for_caching() {
+        let history = script();
+        let system = "baseline system prompt";
+        let frame = Frame {
+            tools: &[],
+            system,
+            head: None,
+            history: &history,
+            vision: true,
+            strip_reasoning: false,
+            max_tokens: None,
+        };
+        let session = SessionId::new();
+        let expected_key = session.to_string();
+
+        let (req, opts) = frame.request(Transport::OpenAiResp, session, None);
+        assert_eq!(req.system.as_deref(), Some(""));
+        assert_eq!(req.messages.len(), history.len() + 1);
+        let first = req.messages.first().expect("leading system message");
+        assert_eq!(first.role, ChatRole::System);
+        assert_eq!(first.content.first_text(), Some(system));
+        assert!(first.options.is_none());
+        assert!(req.messages.iter().all(|m| m.options.is_none()));
+        assert_eq!(
+            opts.prompt_cache_key.as_deref(),
+            Some(expected_key.as_str())
+        );
+        assert_eq!(opts.cache_control, Some(CacheControl::Ephemeral24h));
+
+        let (req, opts) = frame.request(Transport::OpenAiLike, session, None);
+        assert_eq!(req.system.as_deref(), Some(system));
+        assert!(req.messages.iter().all(|m| m.role != ChatRole::System));
+        assert_eq!(
+            opts.prompt_cache_key.as_deref(),
+            Some(expected_key.as_str())
+        );
+        assert_eq!(opts.cache_control, Some(CacheControl::Ephemeral24h));
+    }
+
     /// 201 §3: one user message per view block; on Anthropic two marks —
     /// the view's end (frozen for a generation) and the latest marked deep
     /// band before it (system 1 h + the newest tail message 5 min take the
@@ -992,6 +1063,7 @@ mod tests {
         };
         assert_eq!(marks(Transport::Anthropic), [false, false, true, true]);
         assert_eq!(marks(Transport::OpenAiLike), [false; 4]);
+        assert_eq!(marks(Transport::OpenAiResp), [false; 4]);
         assert_eq!(marks(Transport::Plain), [false; 4]);
         let msgs = view_messages(&blocks, Transport::Anthropic);
         assert!(msgs.iter().all(|m| m.role == ChatRole::User));
