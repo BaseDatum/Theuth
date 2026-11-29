@@ -25,7 +25,7 @@ use agent::{
     AgentEvent, CancelScope, CreateSessionOptions, HistoryEntry, PeerDelivered, PeerUplink,
     RegisterNode, UnregisterNode,
 };
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, Cost,
     EmbeddedResourceResource, Implementation, InitializeRequest, InitializeResponse,
     ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
@@ -35,7 +35,8 @@ use agent_client_protocol::schema::v1::{
     SessionInfo, SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent,
     ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
 };
-use agent_client_protocol::{Agent, Client, ConnectTo, ConnectionTo, Error, Lines, Stdio};
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::{Agent, Client, ConnectTo, Error, Lines, Stdio};
 use artifact::ArtifactShown;
 use base64::Engine as _;
 use jsonrpsee::core::client::Error as ClientError;
@@ -325,7 +326,7 @@ async fn serve(
     let (api_new, api_load, api_list, api_prompt, api_cancel) =
         (api.clone(), api.clone(), api.clone(), api.clone(), api);
     let result = Agent
-        .builder()
+        .v1()
         .name("theuth")
         .on_receive_request(
             async move |req: InitializeRequest, responder, _cx| {
@@ -945,7 +946,7 @@ impl Message<ApprovalRequested> for Relay {
 
 #[cfg(test)]
 mod tests {
-    use agent_client_protocol::schema::v1::{
+    use agent_client_protocol::v1::schema::{
         BlobResourceContents, EmbeddedResource, ImageContent, TextContent,
     };
 
@@ -1030,10 +1031,10 @@ mod tests {
             None
         );
 
-        let bad: agent_client_protocol::schema::v1::Meta =
+        let bad: agent_client_protocol::v1::schema::Meta =
             serde_json::from_str(r#"{"theuth":{"tools":"all"}}"#).unwrap();
         let e = new_session_options(&NewSessionRequest::new("/work").meta(bad)).unwrap_err();
-        assert_eq!(e.code, agent_client_protocol::ErrorCode::InvalidParams);
+        assert_eq!(e.code, agent_client_protocol::ErrorCode::INVALID_PARAMS);
     }
 
     /// 51 §8.3: cost goes out only when one currency covers everything.
@@ -1162,7 +1163,7 @@ mod tests {
     /// prove the transport).
     #[tokio::test]
     async fn child_session_over_the_mesh_loopback() {
-        use agent_client_protocol::schema::v1::NewSessionResponse;
+        use agent_client_protocol::v1::schema::NewSessionResponse;
         use replica::{PeerId, Transport};
         use std::time::Duration;
 
@@ -1222,7 +1223,7 @@ mod tests {
             let (from, stream) = c.accept(replica::ALPN_ACP).await.unwrap();
             let d = acp::line_duplex(stream);
             Agent
-                .builder()
+                .v1()
                 .on_receive_request(
                     async move |req: InitializeRequest, responder, _cx| {
                         responder.respond(InitializeResponse::new(req.protocol_version))
@@ -1380,7 +1381,7 @@ mod tests {
 
         let target = SessionId::new();
         Client
-            .builder()
+            .v1()
             .connect_with(
                 Lines::new(c_dup.outgoing, c_dup.incoming),
                 async move |cx: ConnectionTo<Agent>| {
