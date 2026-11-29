@@ -6,7 +6,7 @@
 //! mistaken for ours; an absent key is "no instructions" and the node
 //! behaves exactly as for any ACP client.
 
-use agent_client_protocol::schema::v1::Meta;
+use agent_client_protocol::v1::schema::Meta;
 use serde::{Deserialize, Serialize};
 use tools::Risk;
 

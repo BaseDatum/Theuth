@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ContentBlock, EmbeddedResourceResource, ToolCallContent, ToolKind,
 };
 use tools::Risk;
@@ -121,7 +121,7 @@ pub fn kind(tool_name: &str, risk: Risk) -> ToolKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::schema::v1::{Diff, Terminal, TextContent};
+    use agent_client_protocol::v1::schema::{Diff, Terminal, TextContent};
 
     #[test]
     fn diff_of_three_line_change() {

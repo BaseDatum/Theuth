@@ -19,19 +19,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AgentRequest, AuthCapabilities, AuthMethod, AuthMethodTerminal, AuthenticateRequest,
-    CancelNotification, ClientCapabilities, ContentBlock, Error, ErrorCode, Implementation,
-    InitializeRequest, InitializeResponse, LoadSessionRequest, McpServer, Meta, NewSessionRequest,
-    PermissionOption, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SessionConfigId, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOptions,
-    SessionConfigValueId, SessionId, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, StopReason, SubagentCapabilities, ToolCallUpdate, Usage,
+    CancelNotification, ClientCapabilities, ContentBlock, Implementation, InitializeRequest,
+    InitializeResponse, LoadSessionRequest, McpServer, Meta, NewSessionRequest, PermissionOption,
+    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigOptionValue, SessionConfigSelectOptions, SessionConfigValueId, SessionId,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, StopReason,
+    SubagentCapabilities, ToolCallUpdate, Usage,
 };
+use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
-    AcpAgent, AcpAgentConfig, Agent, Client, ConnectionTo, JsonRpcRequest, LineDirection, Lines,
-    Responder, UntypedMessage, is_incoming_transport_closed,
+    AcpAgent, AcpAgentConfig, Agent, Client, Error, ErrorCode, JsonRpcRequest, LineDirection,
+    Lines, UntypedMessage, is_incoming_transport_closed,
 };
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -403,7 +404,7 @@ impl From<&SessionConfigOption> for ConfigOption {
     fn from(o: &SessionConfigOption) -> Self {
         let (current, options) = match &o.kind {
             SessionConfigKind::Select(s) => {
-                let flat: Vec<&agent_client_protocol::schema::v1::SessionConfigSelectOption> =
+                let flat: Vec<&agent_client_protocol::v1::schema::SessionConfigSelectOption> =
                     match &s.options {
                         SessionConfigSelectOptions::Ungrouped(v) => v.iter().collect(),
                         SessionConfigSelectOptions::Grouped(g) => {
@@ -562,7 +563,7 @@ impl Link {
         let children: Arc<Mutex<opencode::Children>> = Arc::default();
         let children_typed = children.clone();
         let builder = Client
-            .builder()
+            .v1()
             .on_receive_notification(
                 async move |n: SessionNotification, _cx| {
                     // 75 §8: the option list is a session fact; keep it
@@ -794,7 +795,7 @@ impl Link {
                         agent: init.agent_info,
                     });
                 }
-                Err(e) if e.code == ErrorCode::AuthRequired && !authenticated => {
+                Err(e) if e.code == ErrorCode::AUTH_REQUIRED && !authenticated => {
                     let agent_method = init.auth_methods.iter().find_map(|m| match m {
                         AuthMethod::Agent(a) => Some(a),
                         _ => None,
@@ -819,7 +820,7 @@ impl Link {
                 // 141 D14: the back-channel must never cost the session.
                 Err(e)
                     if with_mcp
-                        && e.code != ErrorCode::AuthRequired
+                        && e.code != ErrorCode::AUTH_REQUIRED
                         && !is_incoming_transport_closed(&e) =>
                 {
                     tracing::warn!(
@@ -1468,7 +1469,7 @@ fn open_log(path: &Path) -> Option<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::schema::v1::{AuthMethodAgent, AuthMethodTerminal};
+    use agent_client_protocol::v1::schema::{AuthMethodAgent, AuthMethodTerminal};
 
     #[test]
     fn stop_reasons_are_serde_names() {
@@ -1670,12 +1671,12 @@ mod tests {
         assert!(r.tool_call.tool_call_id.0.contains(':'));
         assert_eq!(
             r.tool_call.fields.kind,
-            Some(agent_client_protocol::schema::v1::ToolKind::Edit)
+            Some(agent_client_protocol::v1::schema::ToolKind::Edit)
         );
         let content = r.tool_call.fields.content.as_deref().unwrap();
         assert!(matches!(
             content[0],
-            agent_client_protocol::schema::v1::ToolCallContent::Diff { .. }
+            agent_client_protocol::v1::schema::ToolCallContent::Diff { .. }
         ));
         assert_eq!(
             r.tool_call.fields.locations.as_deref().unwrap()[0].path,
@@ -1688,7 +1689,7 @@ mod tests {
             assert_eq!(ids, ["once", "always", "reject"], "{version}");
             assert_eq!(
                 r.tool_call.fields.kind,
-                Some(agent_client_protocol::schema::v1::ToolKind::Execute)
+                Some(agent_client_protocol::v1::schema::ToolKind::Execute)
             );
         }
     }
@@ -1698,7 +1699,7 @@ mod tests {
     /// carries `used`/`size`/`cost` on both.
     #[test]
     fn usage_fixtures_deserialize() {
-        use agent_client_protocol::schema::v1::{PromptResponse, UsageUpdate};
+        use agent_client_protocol::v1::schema::{PromptResponse, UsageUpdate};
         for version in ["2.0.22", "1.18.30"] {
             let r: PromptResponse =
                 serde_json::from_value(fixture(version, "prompt.result.json")).unwrap();
@@ -1989,7 +1990,7 @@ exit 3
     }
 
     fn shim() -> McpServer {
-        use agent_client_protocol::schema::v1::McpServerStdio;
+        use agent_client_protocol::v1::schema::McpServerStdio;
         McpServer::Stdio(McpServerStdio::new("theuth", "/usr/bin/true"))
     }
 
