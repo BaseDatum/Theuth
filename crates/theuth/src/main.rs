@@ -194,9 +194,12 @@ enum Cmd {
     /// catalogue — the same tools the engine serves over HTTP — for any MCP
     /// client's `mcpServers` entry. Both need a running engine.
     Mcp {
-        /// The child's theuth session id (ACP shim mode).
+        /// The session id (ACP shim mode).
         #[arg(long)]
         session: Option<String>,
+        /// Opt-in tool or MCP server globs to expose in `--session` mode (repeatable).
+        #[arg(long = "allow")]
+        allow: Vec<String>,
     },
     /// The owner's double (design doc 126): the Tier B training job a GPU node runs in-process
     /// (`t double train-b`), without an engine.
@@ -1734,8 +1737,8 @@ async fn run() -> anyhow::Result<()> {
         .merge(Yaml::file(&config_path))
         .merge(Env::prefixed("THEUTH_").split("__"));
     match cli.cmd {
-        Some(Cmd::Mcp { session }) => {
-            return mcp::run(&data_dir, &listen(&data_dir, &config), session).await;
+        Some(Cmd::Mcp { session, allow }) => {
+            return mcp::run(&data_dir, &listen(&data_dir, &config), session, allow).await;
         }
         Some(Cmd::Double {
             cmd:
