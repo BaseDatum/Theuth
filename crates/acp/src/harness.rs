@@ -355,6 +355,13 @@ pub struct Connect {
     /// MCP servers for `session/new` / `session/load` `mcpServers` (75 §9):
     /// the theuth shim, or nothing.
     pub mcp_servers: Vec<McpServer>,
+    /// `agents.yaml` key for harness detection in `Link::open` (alongside command,
+    /// args, and `initialize.agentInfo.name`).
+    pub harness_key: Option<String>,
+    /// Extracted Claude Code plugin directory; when the harness is detected as
+    /// Claude Code, merged into `_meta.claudeCode.options.plugins` on both
+    /// `session/new` and `session/load`.
+    pub claude_plugin_dir: Option<PathBuf>,
 }
 
 /// One selectable value of a [`ConfigOption`].
@@ -737,6 +744,7 @@ impl Link {
     /// theuth skills back-channel, 141 D14) is retried once without it, with
     /// a warning naming the harness. Returns the session, whether it was
     /// loaded, its `configOptions` and the agent's `agentInfo`.
+    #[allow(clippy::too_many_arguments)]
     async fn open(
         &mut self,
         config: Option<&AcpAgentConfig>,
@@ -745,6 +753,8 @@ impl Link {
         meta: Option<Meta>,
         mcp: &[McpServer],
         authenticate: bool,
+        harness_key: Option<&str>,
+        claude_plugin_dir: Option<&Path>,
     ) -> Result<Opened, Fail> {
         let init: InitializeResponse = match self.request(initialize_request()).await {
             Ok(i) => i,
@@ -760,12 +770,33 @@ impl Link {
             .map(|a| a.name.clone())
             .or_else(|| config.map(|c| c.command().display().to_string()))
             .unwrap_or_else(|| "dialled harness".to_owned());
+        let cmd_str = config.map(|c| c.command().to_string_lossy().into_owned());
+        let args_slice: &[String] = config.map_or(&[], |c| c.arguments());
+        let is_claude = crate::HarnessKind::detect(
+            harness_key,
+            cmd_str.as_deref(),
+            args_slice,
+            init.agent_info.as_ref().map(|a| a.name.as_str()),
+        ) == Some(crate::HarnessKind::Claude);
+        let (new_meta, load_meta) = if is_claude {
+            if let Some(plugin_dir) = claude_plugin_dir {
+                (
+                    Some(merge_claude_plugin_meta(meta, plugin_dir)),
+                    Some(merge_claude_plugin_meta(None, plugin_dir)),
+                )
+            } else {
+                (meta, None)
+            }
+        } else {
+            (meta, None)
+        };
         loop {
             let servers = if with_mcp { mcp.to_vec() } else { Vec::new() };
             let opened = match &load {
                 Some(sid) => self
                     .request(
                         LoadSessionRequest::new(SessionId::new(sid.as_str()), cwd)
+                            .meta(load_meta.clone())
                             .mcp_servers(servers),
                     )
                     .await
@@ -779,7 +810,7 @@ impl Link {
                 None => self
                     .request(
                         NewSessionRequest::new(cwd)
-                            .meta(meta.clone())
+                            .meta(new_meta.clone())
                             .mcp_servers(servers),
                     )
                     .await
@@ -857,6 +888,8 @@ impl Harness {
             model: want,
             effort,
             mcp_servers,
+            harness_key,
+            claude_plugin_dir,
         } = c;
         let config = transport.config().cloned();
         let meta = meta.as_ref().and_then(crate::SessionMeta::to_meta);
@@ -867,7 +900,16 @@ impl Harness {
             mut options,
             agent,
         } = match link
-            .open(config.as_ref(), &cwd, resume, meta, &mcp_servers, true)
+            .open(
+                config.as_ref(),
+                &cwd,
+                resume,
+                meta,
+                &mcp_servers,
+                true,
+                harness_key.as_deref(),
+                claude_plugin_dir.as_deref(),
+            )
             .await
         {
             Ok(s) => s,
@@ -1287,7 +1329,7 @@ pub async fn probe(transport: Transport, stderr_log: PathBuf) -> ProbeResult {
             Ok(l) => l,
             Err(status) => return Err((status, Vec::new())),
         };
-        let r = link.open(config.as_ref(), &cwd, None, None, &[], false).await;
+        let r = link.open(config.as_ref(), &cwd, None, None, &[], false, None, None).await;
         let auth_methods = auth_methods_info(&link.auth_methods);
         match r {
             Ok(_) => Ok(auth_methods),
@@ -1421,6 +1463,46 @@ fn login_command(config: Option<&AcpAgentConfig>, methods: &[AuthMethod]) -> Str
 }
 
 /// Serde name of a stop reason (`end_turn`, `cancelled`, …).
+/// Merge `_meta.claudeCode.options.plugins = [{"type": "local", "path": "<plugin_dir>"}]`
+/// into an existing `_meta` map, preserving all unrelated keys and any existing
+/// `claudeCode` options or plugins (idempotent on duplicate path).
+#[must_use]
+pub fn merge_claude_plugin_meta(base: Option<Meta>, plugin_dir: &Path) -> Meta {
+    let mut meta = base.unwrap_or_default();
+    let path_str = plugin_dir.to_string_lossy().into_owned();
+    let entry = serde_json::json!({
+        "type": "local",
+        "path": path_str,
+    });
+    let claude = meta
+        .entry("claudeCode".to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !claude.is_object() {
+        *claude = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let options = claude
+        .as_object_mut()
+        .expect("object")
+        .entry("options".to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !options.is_object() {
+        *options = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let plugins = options
+        .as_object_mut()
+        .expect("object")
+        .entry("plugins".to_owned())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    if !plugins.is_array() {
+        *plugins = serde_json::Value::Array(Vec::new());
+    }
+    let arr = plugins.as_array_mut().expect("array");
+    if !arr.contains(&entry) {
+        arr.push(entry);
+    }
+    meta
+}
+
 pub(crate) fn stop_reason(s: StopReason) -> String {
     serde_json::to_value(s)
         .ok()
@@ -1856,6 +1938,8 @@ mod tests {
                 model: None,
                 effort: None,
                 mcp_servers: Vec::new(),
+                harness_key: None,
+                claude_plugin_dir: None,
             },
             tx,
         )
@@ -1878,6 +1962,8 @@ mod tests {
             model: None,
             effort: None,
             mcp_servers,
+            harness_key: None,
+            claude_plugin_dir: None,
         }
     }
 
@@ -2038,6 +2124,150 @@ exit 3
             ]
         );
         h.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_plugin_meta_merges_and_preserves_existing() {
+        let dir = Path::new("/data/harness-plugins/claude-code");
+        let fresh = merge_claude_plugin_meta(None, dir);
+        assert_eq!(
+            serde_json::Value::Object(fresh.clone()),
+            serde_json::json!({
+                "claudeCode": {
+                    "options": {
+                        "plugins": [{ "type": "local", "path": "/data/harness-plugins/claude-code" }]
+                    }
+                }
+            })
+        );
+        // Idempotent when merged a second time.
+        let again = merge_claude_plugin_meta(Some(fresh), dir);
+        assert_eq!(
+            again["claudeCode"]["options"]["plugins"].as_array().unwrap().len(),
+            1
+        );
+
+        // Preserves unrelated `_meta` keys, `claudeCode.options` fields, and existing plugins.
+        let mut base: Meta = serde_json::from_value(serde_json::json!({
+            "theuth": { "model": "opus" },
+            "claudeCode": {
+                "options": {
+                    "strictMcpConfig": true,
+                    "plugins": [{ "type": "local", "path": "/other/plugin" }]
+                }
+            }
+        }))
+        .unwrap();
+        base = merge_claude_plugin_meta(Some(base), dir);
+        assert_eq!(base["theuth"]["model"], "opus");
+        assert_eq!(base["claudeCode"]["options"]["strictMcpConfig"], true);
+        let plugins = base["claudeCode"]["options"]["plugins"].as_array().unwrap();
+        assert_eq!(plugins.len(), 2);
+        assert_eq!(plugins[0]["path"], "/other/plugin");
+        assert_eq!(plugins[1]["path"], "/data/harness-plugins/claude-code");
+    }
+
+    #[derive(Debug)]
+    struct ClaudeMetaSpy {
+        seen: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Dialer for ClaudeMetaSpy {
+        async fn dial(&self) -> Result<LineDuplex, String> {
+            use futures::{SinkExt, StreamExt};
+            let (ours, theirs) = tokio::io::duplex(1 << 16);
+            let seen = self.seen.clone();
+            tokio::spawn(async move {
+                let mut d = crate::mesh::line_duplex(Box::new(theirs));
+                while let Some(Ok(line)) = d.incoming.next().await {
+                    let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else {
+                        continue;
+                    };
+                    seen.lock().unwrap_or_else(|p| p.into_inner()).push(req.clone());
+                    let Some(id) = req.get("id").cloned() else {
+                        continue;
+                    };
+                    let reply = match req["method"].as_str().unwrap_or("") {
+                        "initialize" => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": 1,
+                                "agentCapabilities": {"loadSession": true},
+                                "authMethods": [],
+                                "agentInfo": {"name": "claude-agent-acp", "version": "0.113.0"}
+                            }
+                        }),
+                        "session/new" => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {"sessionId": "claude-s1"}
+                        }),
+                        "session/load" => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {}
+                        }),
+                        _ => continue,
+                    };
+                    if d.outgoing.send(reply.to_string()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            Ok(crate::mesh::line_duplex(Box::new(ours)))
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_plugin_meta_sent_on_session_new_and_load_via_agent_info() {
+        let dir = scratch("claude-meta");
+        let plugin_dir = dir.join("harness-plugins/claude-code");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let dialer = Arc::new(ClaudeMetaSpy { seen: seen.clone() });
+
+        // session/new with existing SessionMeta
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut c = connect_to(Transport::Dial(dialer.clone()), &dir, Vec::new());
+        c.meta = Some(crate::SessionMeta {
+            model: Some("opus".into()),
+            ..Default::default()
+        });
+        c.claude_plugin_dir = Some(plugin_dir.clone());
+        let h = Harness::connect(c, tx).await.unwrap();
+        h.close();
+
+        {
+            let reqs = seen.lock().unwrap_or_else(|p| p.into_inner());
+            let new_req = reqs.iter().find(|r| r["method"] == "session/new").unwrap();
+            assert_eq!(new_req["params"]["_meta"]["theuth"]["model"], "opus");
+            assert_eq!(
+                new_req["params"]["_meta"]["claudeCode"]["options"]["plugins"][0]["path"],
+                plugin_dir.to_string_lossy().as_ref()
+            );
+        }
+
+        // session/load also carries _meta.claudeCode.options.plugins
+        seen.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut c = connect_to(Transport::Dial(dialer), &dir, Vec::new());
+        c.resume = Some("claude-s1".into());
+        c.claude_plugin_dir = Some(plugin_dir.clone());
+        let h = Harness::connect(c, tx).await.unwrap();
+        assert!(h.resumed());
+        h.close();
+
+        {
+            let reqs = seen.lock().unwrap_or_else(|p| p.into_inner());
+            let load_req = reqs.iter().find(|r| r["method"] == "session/load").unwrap();
+            assert_eq!(
+                load_req["params"]["_meta"]["claudeCode"]["options"]["plugins"][0]["path"],
+                plugin_dir.to_string_lossy().as_ref()
+            );
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
