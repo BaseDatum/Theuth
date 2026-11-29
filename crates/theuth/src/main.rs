@@ -6,6 +6,7 @@ mod external_backends;
 mod k8s_cli;
 mod link_cli;
 mod logs;
+mod hook;
 mod mcp;
 mod plugin_cli;
 mod secret_cli;
@@ -197,6 +198,20 @@ enum Cmd {
         /// The child's theuth session id (ACP shim mode).
         #[arg(long)]
         session: Option<String>,
+    },
+    /// Ingest a lifecycle hook event from an external ACP harness (`claude`, `codex`,
+    /// `omp`, `antigravity`). Reads stdin JSON (cap 256 KiB), posts to `harness_hook`
+    /// with a 1.5 s timeout, and always exits 0 so hooks never block a harness.
+    Hook {
+        /// The theuth session id (defaults to `$THEUTH_SESSION_ID` if omitted).
+        #[arg(long)]
+        session: Option<String>,
+        /// Harness identifier (`claude` | `codex` | `omp` | `antigravity`).
+        #[arg(long)]
+        harness: String,
+        /// Harness hook event name (e.g. `SessionStart`, `PreToolUse`, `Stop`).
+        #[arg(long)]
+        event: String,
     },
     /// The owner's double (design doc 126): the Tier B training job a GPU node runs in-process
     /// (`t double train-b`), without an engine.
@@ -678,6 +693,7 @@ async fn cmd_67(data_dir: &Path, config: &Figment, cmd: Cmd) -> anyhow::Result<(
         },
         // Dispatched by `run` before this: stdout is its protocol channel.
         Cmd::Mcp { .. } => unreachable!("t mcp is served by mcp::run"),
+        Cmd::Hook { .. } => unreachable!("t hook is served by hook::run"),
         Cmd::Double { .. } => unreachable!("t double runs without an engine"),
         Cmd::Dreaming { .. } => unreachable!("t dreaming runs without an engine"),
         Cmd::Plugin { .. } => unreachable!("t plugin is served by plugin_cli::run"),
@@ -1708,6 +1724,17 @@ async fn run() -> anyhow::Result<()> {
         .data_dir
         .or_else(|| dirs::home_dir().map(|h| h.join(".theuth")))
         .ok_or_else(|| anyhow::anyhow!("cannot determine data dir; pass --data-dir"))?;
+
+    // P4a: `t hook` must never write to disk, block past 1.5 s, or exit non-zero.
+    if let Some(Cmd::Hook {
+        session,
+        harness,
+        event,
+    }) = cli.cmd
+    {
+        hook::run(&data_dir, session, harness, event).await;
+        return Ok(());
+    }
 
     // 136: the dry run reads a (copied) data dir and must write nothing — not
     // even `first_run`'s config.yaml / prompt.md.

@@ -486,6 +486,19 @@ pub struct SetOption {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HarnessOptions;
 
+/// `ask` → `()`: record a lifecycle hook event from the running harness process
+/// as activity (heartbeat for design 155 stall detection and 06 §8.6 nudge watch)
+/// and publish [`AgentEvent::HarnessHook`].
+#[derive(Clone, Debug)]
+pub struct HookActivity {
+    /// Harness identifier (`claude` | `codex` | `omp` | `antigravity`).
+    pub harness: String,
+    /// Hook event name (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, …).
+    pub event: String,
+    /// Concise summary extracted from the hook payload.
+    pub summary: String,
+}
+
 /// `tell` (75 §10): end the connection — killing a local harness process,
 /// whether idle or still working on its own after a cancel (06 §8.3) — finish
 /// an open turn `cancelled`, fail queued inputs and stop the actor. The
@@ -588,6 +601,8 @@ impl AcpChild {
             model,
             effort,
             mcp_servers,
+            harness_key: None,
+            claude_plugin_dir: None,
         };
         Self {
             id,
@@ -642,6 +657,17 @@ impl AcpChild {
     #[must_use]
     pub fn with_steer(mut self, steer: acp::Steer) -> Self {
         self.steer = steer;
+        self
+    }
+
+    /// Pass the `agents.yaml` key and extracted Claude plugin directory (when
+    /// `plugin` is enabled) down to [`acp::Connect`].
+    #[must_use]
+    pub fn with_plugin(mut self, harness_key: String, claude_plugin_dir: Option<PathBuf>) -> Self {
+        if let Some(c) = &mut self.connect {
+            c.harness_key = Some(harness_key);
+            c.claude_plugin_dir = claude_plugin_dir;
+        }
         self
     }
 
@@ -2769,6 +2795,37 @@ impl Message<IsRunning> for AcpChild {
 
     async fn handle(&mut self, _: IsRunning, _: &mut Context<Self, Self::Reply>) -> bool {
         self.turn.is_some() || !self.queue.is_empty()
+    }
+}
+
+impl Message<HookActivity> for AcpChild {
+    type Reply = ();
+
+    async fn handle(&mut self, m: HookActivity, ctx: &mut Context<Self, Self::Reply>) {
+        let now = Instant::now();
+        let was_stalled = self.activity.stalled().is_some();
+        self.activity.update(now, ChildUpdate::Other);
+        self.quiet_since = now;
+        if was_stalled {
+            self.stall_cleared().await;
+        }
+        if let Some(turn) = &mut self.turn
+            && turn.interrupt.is_none()
+        {
+            turn.nudges = 0;
+            if let Some(w) = turn.watch.take() {
+                w.abort();
+            }
+        }
+        let me = ctx.actor_ref().clone();
+        self.arm_stall(&me);
+        self.publish(AgentEvent::HarnessHook {
+            session: self.id,
+            harness: m.harness,
+            event: m.event,
+            summary: m.summary,
+        })
+        .await;
     }
 }
 
@@ -6882,5 +6939,44 @@ pub(crate) mod tests {
         rig.silent(Duration::from_millis(300)).await;
         let row = rig.observed(ObservedSource::Rfd, "sess_child_1").await;
         assert_eq!(row.observed.unwrap().state, ObservedState::Running);
+    }
+
+    #[tokio::test]
+    async fn hook_activity_disarms_nudge_watch_and_publishes_harness_hook() {
+        // Short 200 ms nudge watch: without activity, a peer message triggers a nudge cancel.
+        let mut rig = steered(steering(50, Some(200), 1)).await;
+        rig.warm().await;
+        rig.peer("ping").await;
+        let (first, _) = rig.fake.prompt().await;
+        // Hook heartbeat arrives before 200 ms -> disarms nudge watch & publishes HarnessHook.
+        rig.actor
+            .ask(HookActivity {
+                harness: "claude".into(),
+                event: "PreToolUse".into(),
+                summary: "tool=Bash".into(),
+            })
+            .await
+            .unwrap();
+        let ev = rig
+            .until(|e| matches!(e, AgentEvent::HarnessHook { .. }))
+            .await;
+        match ev.last().unwrap() {
+            AgentEvent::HarnessHook {
+                session,
+                harness,
+                event,
+                summary,
+            } => {
+                assert_eq!(*session, rig.session);
+                assert_eq!(harness, "claude");
+                assert_eq!(event, "PreToolUse");
+                assert_eq!(summary, "tool=Bash");
+            }
+            other => panic!("expected HarnessHook, got {other:?}"),
+        }
+        // Wait past the 200 ms nudge window: no cancel/nudge should arrive.
+        rig.silent(Duration::from_millis(350)).await;
+        rig.fake.end_turn(&first);
+        rig.until_finished().await;
     }
 }

@@ -1388,12 +1388,135 @@ impl Agents {
             .unwrap_or_else(|p| p.into_inner())
             .get(engine)
             .map(|(_, d)| d.clone());
-        let (transport, fallback_model, meta, model, effort, harness_skills, mcp, steer) =
-            match (harness, entries.get(engine), node) {
-                // A local harness: `model` and `effort` through its options
-                // after `session/new` (67 §8, 75 §8).
-                (None, Some(entry), _) => (
-                    acp::Transport::Process(entry.config()),
+        let abs_data_dir = if self.rt.data_dir.is_absolute() {
+            self.rt.data_dir.clone()
+        } else {
+            std::env::current_dir()
+                .map(|d| d.join(&self.rt.data_dir))
+                .unwrap_or_else(|_| self.rt.data_dir.clone())
+        };
+        let parent_env = row
+            .as_ref()
+            .and_then(|r| r.parent)
+            .or_else(|| parent.map(|(p, _)| p))
+            .map_or_else(String::new, |p| p.to_string());
+        let (
+            transport,
+            fallback_model,
+            meta,
+            model,
+            effort,
+            harness_skills,
+            mcp,
+            mcp_allow,
+            steer,
+            plugin_wire,
+        ) = match (harness, entries.get(engine), node) {
+            // A local harness: `model` and `effort` through its options
+            // after `session/new` (67 §8, 75 §8).
+            (None, Some(entry), _) => {
+                let mut entry_cfg = entry.clone();
+                let mut claude_plugin_dir = None;
+                if entry_cfg.plugin_enabled() {
+                    let plugin_root = crate::harness_plugins::plugin_root(&abs_data_dir);
+                    let detected = acp::HarnessKind::detect(
+                        Some(engine),
+                        Some(&entry_cfg.command),
+                        &entry_cfg.args,
+                        None,
+                    );
+                    match detected {
+                        Some(acp::HarnessKind::Claude) | None => {
+                            match crate::harness_plugins::extract_plugin(
+                                &abs_data_dir,
+                                acp::HarnessKind::Claude.plugin_dir_name(),
+                            ) {
+                                Ok(dir) => claude_plugin_dir = Some(dir),
+                                Err(e) => tracing::warn!(
+                                    harness = %engine,
+                                    "failed to extract claude-code plugin: {e}"
+                                ),
+                            }
+                        }
+                        Some(acp::HarnessKind::Codex) => {
+                            if let Err(e) = crate::harness_plugins::extract_plugin(
+                                &abs_data_dir,
+                                acp::HarnessKind::Codex.plugin_dir_name(),
+                            ) {
+                                tracing::warn!(harness = %engine, "failed to extract codex plugin: {e}");
+                            } else {
+                                let existing =
+                                    entry_cfg.env.get("CODEX_CONFIG").map(String::as_str);
+                                match crate::harness_plugins::build_codex_config(
+                                    &plugin_root,
+                                    existing,
+                                ) {
+                                    Ok(json) => {
+                                        entry_cfg.env.insert("CODEX_CONFIG".to_owned(), json);
+                                    }
+                                    Err(e) => tracing::warn!(
+                                        harness = %engine,
+                                        "failed to build CODEX_CONFIG: {e}"
+                                    ),
+                                }
+                            }
+                        }
+                        Some(acp::HarnessKind::Omp) => {
+                            match crate::harness_plugins::extract_plugin(
+                                &abs_data_dir,
+                                acp::HarnessKind::Omp.plugin_dir_name(),
+                            ) {
+                                Ok(dir) => crate::harness_plugins::append_omp_args(
+                                    &mut entry_cfg.args,
+                                    &dir.join("theuth.ts"),
+                                ),
+                                Err(e) => tracing::warn!(
+                                    harness = %engine,
+                                    "failed to extract omp plugin: {e}"
+                                ),
+                            }
+                        }
+                        Some(acp::HarnessKind::Antigravity) => {
+                            if let Err(e) = crate::harness_plugins::extract_plugin(
+                                &abs_data_dir,
+                                acp::HarnessKind::Antigravity.plugin_dir_name(),
+                            ) {
+                                tracing::warn!(
+                                    harness = %engine,
+                                    "failed to extract antigravity plugin: {e}"
+                                );
+                            } else if let Some(home) = std::env::home_dir() {
+                                if let Err(e) = crate::harness_plugins::install_antigravity_plugin(
+                                    &plugin_root,
+                                    &home,
+                                ) {
+                                    tracing::warn!(
+                                        harness = %engine,
+                                        "failed to install antigravity plugin: {e}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                let theuth_bin = std::env::current_exe()
+                    .ok()
+                    .map(|p| {
+                        std::fs::canonicalize(&p)
+                            .unwrap_or(p)
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .unwrap_or_default();
+                let proc_cfg = entry_cfg
+                    .config()
+                    .env("THEUTH_SESSION_ID", id.to_string())
+                    .env("THEUTH_DATA_DIR", abs_data_dir.to_string_lossy().into_owned())
+                    .env("THEUTH_BIN", theuth_bin)
+                    .env("THEUTH_HARNESS", engine.to_owned())
+                    .env("THEUTH_PARENT", parent_env);
+                (
+                    acp::Transport::Process(proc_cfg),
                     entry.model.clone(),
                     None,
                     pick.0.map(str::to_owned),
@@ -1406,35 +1529,40 @@ impl Agents {
                             .unwrap_or_else(|| acp::DEFAULT_SKILLS_DIR.into()),
                     )),
                     entry.mcp_enabled(),
-                    entry.steer(),
-                ),
-                // A node: native there, or its own `harness`; either way the
-                // instructions ride in `session/new` `_meta`.
-                (_, _, Some(dialer)) => {
-                    let meta = acp::SessionMeta {
-                        model: pick.0.map(str::to_owned),
-                        effort: pick.1.map(str::to_owned),
-                        tools: cap,
-                        parent: parent.map(|p| p.0.to_string()),
-                        parent_engine: dialer.caller_id(),
-                        harness: harness.map(str::to_owned),
-                    };
-                    (
-                        acp::Transport::Dial(dialer),
-                        None,
-                        Some(meta),
-                        None,
-                        None,
-                        None,
-                        false,
-                        acp::Steer::default(),
-                    )
-                }
-                _ => anyhow::bail!(
-                    "{}",
-                    crate::peers::unknown(engine, &entries, &node_lines(&self.nodes))
-                ),
-            };
+                    entry.mcp_allow.clone(),
+                    entry.steer_for(Some(engine)),
+                    Some((engine.to_owned(), claude_plugin_dir)),
+                )
+            }
+            // A node: native there, or its own `harness`; either way the
+            // instructions ride in `session/new` `_meta`.
+            (_, _, Some(dialer)) => {
+                let meta = acp::SessionMeta {
+                    model: pick.0.map(str::to_owned),
+                    effort: pick.1.map(str::to_owned),
+                    tools: cap,
+                    parent: parent.map(|p| p.0.to_string()),
+                    parent_engine: dialer.caller_id(),
+                    harness: harness.map(str::to_owned),
+                };
+                (
+                    acp::Transport::Dial(dialer),
+                    None,
+                    Some(meta),
+                    None,
+                    None,
+                    None,
+                    false,
+                    Vec::new(),
+                    acp::Steer::default(),
+                    None,
+                )
+            }
+            _ => anyhow::bail!(
+                "{}",
+                crate::peers::unknown(engine, &entries, &node_lines(&self.nodes))
+            ),
+        };
         let cwd_path = cwd
             .clone()
             .or_else(|| {
@@ -1484,7 +1612,7 @@ impl Agents {
             _ => Default::default(),
         };
         let mcp_servers = if mcp {
-            vec![mcp_shim(&self.rt.data_dir, id)?]
+            vec![mcp_shim(&self.rt.data_dir, id, &mcp_allow)?]
         } else {
             Vec::new()
         };
@@ -1552,6 +1680,10 @@ impl Agents {
         )
         .with_activity(self.cfg.activity)
         .with_steer(steer);
+        let child = match plugin_wire {
+            Some((key, claude_dir)) => child.with_plugin(key, claude_dir),
+            None => child,
+        };
         let actor = LiveActor::Acp(AcpChild::spawn_with_mailbox(
             child,
             runtime::subscriber_mailbox(),
@@ -3081,19 +3213,48 @@ impl Agents {
 fn mcp_shim(
     data_dir: &Path,
     session: SessionId,
+    mcp_allow: &[String],
 ) -> anyhow::Result<agent_client_protocol::v1::schema::McpServer> {
     use agent_client_protocol::v1::schema::{McpServer, McpServerStdio};
     let exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("cannot locate own executable: {e}"))?;
-    Ok(McpServer::Stdio(McpServerStdio::new("theuth", exe).args(
-        vec![
-            "--data-dir".to_owned(),
-            data_dir.to_string_lossy().into_owned(),
-            "mcp".to_owned(),
-            "--session".to_owned(),
-            session.to_string(),
-        ],
-    )))
+    let mut args = vec![
+        "--data-dir".to_owned(),
+        data_dir.to_string_lossy().into_owned(),
+        "mcp".to_owned(),
+        "--session".to_owned(),
+        session.to_string(),
+    ];
+    for glob in mcp_allow {
+        let glob = glob.trim();
+        if !glob.is_empty() {
+            args.push("--allow".to_owned());
+            args.push(glob.to_owned());
+        }
+    }
+    Ok(McpServer::Stdio(McpServerStdio::new("theuth", exe).args(args)))
+}
+
+#[cfg(all(test, not(target_os = "ios")))]
+#[test]
+fn mcp_shim_only_passes_allow_flags_when_non_empty() {
+    use agent_client_protocol::v1::schema::McpServer;
+    let id = SessionId::new();
+    let dir = Path::new("/tmp/theuth-test-data");
+
+    let McpServer::Stdio(plain) = mcp_shim(dir, id, &[]).unwrap() else {
+        panic!("expected stdio");
+    };
+    assert!(!plain.args.iter().any(|a| a == "--allow"), "{:?}", plain.args);
+
+    let allow = vec!["knowledge_*".to_owned(), "  ".to_owned(), "task_*".to_owned()];
+    let McpServer::Stdio(with_allow) = mcp_shim(dir, id, &allow).unwrap() else {
+        panic!("expected stdio");
+    };
+    assert_eq!(
+        &with_allow.args[with_allow.args.len() - 4..],
+        &["--allow", "knowledge_*", "--allow", "task_*"]
+    );
 }
 
 /// Where a peer address points after [`Agents::resolve`].
@@ -11372,6 +11533,58 @@ impl Agents {
 /// option list, not the catalog, is what it can switch to.
 const NOT_NATIVE_OPTION: &str =
     "an external harness picks from its own options; use harness_options / set_harness_option";
+
+/// `ask` → `Result<(), String>`: ingest a lifecycle hook event from an
+/// external ACP harness (`t hook`), recording activity for stall/nudge
+/// detection and publishing [`AgentEvent::HarnessHook`].
+#[cfg(not(target_os = "ios"))]
+#[derive(Clone, Debug)]
+pub struct HarnessHook {
+    /// Target ACP session.
+    pub session: SessionId,
+    /// Harness identifier (`claude` | `codex` | `omp` | `antigravity`).
+    pub harness: String,
+    /// Hook event name.
+    pub event: String,
+    /// Raw hook JSON payload from stdin.
+    pub payload: serde_json::Value,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<HarnessHook> for Agents {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: HarnessHook,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let row = self.stored(m.session).await?;
+        if row.agent.is_none() {
+            return Err("not an external harness session".into());
+        }
+        let summary = crate::harness_plugins::summarize_hook_payload(&m.payload);
+        if let Some(LiveActor::Acp(a)) = self.live(m.session) {
+            a.ask(crate::acp_child::HookActivity {
+                harness: m.harness,
+                event: m.event,
+                summary,
+            })
+            .await
+            .map_err(|e| e.to_string())
+        } else {
+            self.rt
+                .publish(AgentEvent::HarnessHook {
+                    session: m.session,
+                    harness: m.harness,
+                    event: m.event,
+                    summary,
+                })
+                .await;
+            Ok(())
+        }
+    }
+}
 
 /// `ask` → `Result<Vec<acp::ConfigOption>, String>` (75 §8): the config
 /// options of `session`'s live harness process; `Err` when the session is

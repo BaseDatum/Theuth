@@ -17,6 +17,7 @@ agent.events#EffortChanged public
 agent.events#Error public
 agent.events#FavoriteModelsChanged public
 agent.events#HarnessCommandsChanged public
+agent.events#HarnessHook public
 agent.events#HarnessModelChanged public
 agent.events#Harvested public
 agent.events#Harvesting public

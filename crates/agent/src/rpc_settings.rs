@@ -1,7 +1,7 @@
 use crate as agent;
 use agent::rpc_forward as forward;
 #[cfg(not(target_os = "ios"))]
-use agent::supervisor::{ChildResumed, HarnessOptions, ResumeChild, SetHarnessOption};
+use agent::supervisor::{ChildResumed, HarnessHook, HarnessOptions, ResumeChild, SetHarnessOption};
 #[cfg(not(target_os = "ios"))]
 use agent::{
     AcpLogin, AddAcp, AwsProfiles, ListAcp, ListAwsProfiles, ListRegistry, RemoveAcp,
@@ -252,6 +252,18 @@ pub trait AgentSettingsApi {
     /// Persist `advisor.max_consults` (0–32; 0 removes the `consult` tool) (125 R1).
     #[method(name = "set_advisor_max_consults")]
     async fn set_advisor_max_consults(&self, n: u8) -> RpcResult<AdvisorDefaults>;
+    /// Ingest a lifecycle hook event from an external ACP harness (`t hook`),
+    /// recording session activity for stall/nudge detection and publishing
+    /// `AgentEvent::HarnessHook` on the wire hub.
+    #[cfg(not(target_os = "ios"))]
+    #[method(name = "harness_hook", with_extensions)]
+    async fn harness_hook(
+        &self,
+        session: SessionId,
+        harness: String,
+        event: String,
+        payload: serde_json::Value,
+    ) -> RpcResult<()>;
     /// An ACP child's harness config options (75 §8): model, effort/thinking,
     /// mode … as the harness lists them, with current values. Errors when the
     /// session is not an external harness or its process is gone.
@@ -792,6 +804,38 @@ impl AgentSettingsApiServer for Server {
             SetAdvisorDefaults {
                 max_consults: Some(n),
                 ..SetAdvisorDefaults::default()
+            },
+        )
+        .await
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    async fn harness_hook(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        harness: String,
+        event: String,
+        payload: serde_json::Value,
+    ) -> RpcResult<()> {
+        self.authorize_fwd(ext, session).await?;
+        if let Some(r) = forward::route(
+            ext,
+            session,
+            "harness_hook",
+            (session, &harness, &event, &payload),
+        )
+        .await?
+        {
+            return Ok(r);
+        }
+        ask::<Agents, _>(
+            agent::AGENT_ACTOR,
+            HarnessHook {
+                session,
+                harness,
+                event,
+                payload,
             },
         )
         .await

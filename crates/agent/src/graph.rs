@@ -1468,6 +1468,7 @@ fn activity_sessions(ev: &AgentEvent) -> Vec<SessionId> {
         | AgentEvent::Compacting { .. }
         | AgentEvent::Compacted { .. }
         | AgentEvent::VisionProgress { .. }
+        | AgentEvent::HarnessHook { .. }
         | AgentEvent::StatusChanged { .. } => event_sessions(ev),
         _ => Vec::new(),
     }

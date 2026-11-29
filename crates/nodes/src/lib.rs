@@ -774,6 +774,8 @@ mod tests {
                 skills: None,
                 skills_dir: None,
                 mcp: None,
+                mcp_allow: Vec::new(),
+                plugin: None,
                 reports: None,
                 steering: Default::default(),
             },

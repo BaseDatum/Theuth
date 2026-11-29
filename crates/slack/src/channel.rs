@@ -2930,6 +2930,7 @@ impl Worker {
             | AgentEvent::ModelChanged { .. }
             | AgentEvent::DefaultModelChanged { .. }
             | AgentEvent::HarnessModelChanged { .. }
+            | AgentEvent::HarnessHook { .. }
             | AgentEvent::EffortChanged { .. }
             | AgentEvent::DefaultEffortChanged { .. }
             | AgentEvent::FavoriteModelsChanged { .. }

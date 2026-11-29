@@ -166,6 +166,8 @@ pub fn entry_from_distribution(
         skills: None,
         skills_dir: None,
         mcp: None,
+        mcp_allow: Vec::new(),
+        plugin: None,
         reports: None,
         steering: Default::default(),
     }))
@@ -206,6 +208,8 @@ pub async fn install(data_dir: &Path, agent: &RegistryAgent) -> anyhow::Result<E
             skills: None,
             skills_dir: None,
             mcp: None,
+        mcp_allow: Vec::new(),
+        plugin: None,
             reports: Some(Reports::for_registry(&agent.id)),
             steering: Default::default(),
         });
@@ -278,6 +282,8 @@ pub async fn install(data_dir: &Path, agent: &RegistryAgent) -> anyhow::Result<E
         skills: None,
         skills_dir: None,
         mcp: None,
+        mcp_allow: Vec::new(),
+        plugin: None,
         reports: Some(Reports::for_registry(&agent.id)),
         steering: Default::default(),
     })

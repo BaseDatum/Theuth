@@ -2105,6 +2105,43 @@
             "type": "object"
           },
           {
+            "description": "An external harness lifecycle hook reported activity (`t hook` / `harness_hook`).",
+            "properties": {
+              "event": {
+                "description": "Hook event name (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, …).",
+                "type": "string"
+              },
+              "harness": {
+                "description": "Harness identifier (`claude` | `codex` | `omp` | `antigravity`).",
+                "type": "string"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.SessionId"
+                  }
+                ],
+                "description": "Session."
+              },
+              "summary": {
+                "description": "Concise one-line summary extracted from the hook payload.",
+                "type": "string"
+              },
+              "type": {
+                "const": "HarnessHook",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "harness",
+              "event",
+              "summary"
+            ],
+            "type": "object"
+          },
+          {
             "description": "The session's reasoning effort was set or cleared (takes effect on its next turn).",
             "properties": {
               "effort": {
@@ -5525,6 +5562,43 @@
               "type",
               "session",
               "commands"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An external harness lifecycle hook reported activity (`t hook` / `harness_hook`).",
+            "properties": {
+              "event": {
+                "description": "Hook event name (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, …).",
+                "type": "string"
+              },
+              "harness": {
+                "description": "Harness identifier (`claude` | `codex` | `omp` | `antigravity`).",
+                "type": "string"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.SessionId"
+                  }
+                ],
+                "description": "Session."
+              },
+              "summary": {
+                "description": "Concise one-line summary extracted from the hook payload.",
+                "type": "string"
+              },
+              "type": {
+                "const": "HarnessHook",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "harness",
+              "event",
+              "summary"
             ],
             "type": "object"
           },
@@ -160732,6 +160806,54 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "roster"
+    },
+    {
+      "name": "harness_hook",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "harness",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "event",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "payload",
+          "required": true,
+          "schema": true,
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
     },
     {
       "name": "harness_options",
