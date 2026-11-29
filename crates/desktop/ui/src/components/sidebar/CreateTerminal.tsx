@@ -5,6 +5,7 @@ import { openCreatedInPane, useCreateDrag, useViewDrag } from '@/components/chat
 import { age } from '@/components/tasks/helpers'
 import { useMesh } from '@/components/tasks/queries'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
 import { isMobileLayout } from '@/hooks/use-mobile'
 import type { PressDragProps } from '@/hooks/use-press-drag'
 import { type DropPlacement, usePanes } from '@/lib/panes'
@@ -406,7 +407,19 @@ function CreateTerminalPopover({
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
-      {wrap(<PopoverTrigger asChild>{renderTrigger(triggerProps)}</PopoverTrigger>)}
+      {wrap(
+        <PopoverTrigger
+          asChild
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' && !open && usePanes.getState().drag === null) {
+              e.preventDefault()
+              setOpen(true)
+            }
+          }}
+        >
+          {renderTrigger(triggerProps)}
+        </PopoverTrigger>,
+      )}
       <PopoverContent
         side="right"
         align="start"
@@ -425,35 +438,33 @@ function CreateTerminalPopover({
   )
 }
 
-/** Expanded sidebar Create terminal control, placed next to New chat. */
-export function CreateTerminalButton({ className }: { className?: string }) {
+/** Expanded sidebar Terminals row. */
+export function TerminalsRow({ className }: { className?: string }) {
   return (
-    <CreateTerminalPopover
-      renderTrigger={(triggerProps) => (
-        <button
-          type="button"
-          aria-label="Create terminal"
-          title="Create terminal"
-          className={cn(
-            'flex size-9 shrink-0 items-center justify-center rounded-[10px] text-sidebar-foreground outline-hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring',
-            className,
-          )}
-          {...triggerProps}
-        >
-          <Terminal className="size-4" aria-hidden />
-        </button>
-      )}
-    />
+    <SidebarMenuItem>
+      <CreateTerminalPopover
+        renderTrigger={(triggerProps) => (
+          <SidebarMenuButton
+            type="button"
+            aria-label="Terminals"
+            className={className}
+            {...triggerProps}
+          >
+            <Terminal aria-hidden /> <span>Terminals</span>
+          </SidebarMenuButton>
+        )}
+      />
+    </SidebarMenuItem>
   )
 }
 
-/** Collapsed icon rail Create terminal control, placed next to New chat. */
+/** Collapsed icon rail Terminals control. */
 export function CreateTerminalRail({ itemClass, wrap }: { itemClass: string; wrap(trigger: ReactNode): ReactNode }) {
   return (
     <CreateTerminalPopover
       wrap={wrap}
       renderTrigger={(triggerProps) => (
-        <button type="button" aria-label="Create terminal" className={itemClass} {...triggerProps}>
+        <button type="button" aria-label="Terminals" className={itemClass} {...triggerProps}>
           <Terminal className="size-[18px]" aria-hidden />
         </button>
       )}

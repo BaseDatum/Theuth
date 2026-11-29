@@ -2,7 +2,7 @@ import { Capability } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 import { GROUPS, projectsLandingTab } from '@/lib/nav'
-import { requirements as talkRequirements } from '@/components/talk/requirements'
+import { secretsRequirements } from '@/components/library/requirements'
 import { requirements as noteRequirements } from '@/components/notes/requirements'
 import { requirements as whiteboardRequirements } from '@/components/whiteboard/requirements'
 import { requirements as deckRequirements } from '@/components/decks/requirements'
@@ -11,7 +11,7 @@ import { requirements as costsRequirements } from '@/components/costs/requiremen
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { AudioLines, Bot, ChartColumn, FolderKanban, Inbox, Library, ListTodo, Megaphone, PanelLeft, Plus, Settings, SquarePen, StickyNote, Users } from 'lucide-react'
+import { Bot, ChartColumn, FolderKanban, Inbox, Library, ListTodo, Lock, Megaphone, PanelLeft, Plus, Settings, SquarePen, StickyNote, Users } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
@@ -48,12 +48,11 @@ import { canPopout, openPopout } from '@/lib/popout'
 import { label } from '@/lib/chord'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useShortcuts } from '@/lib/shortcuts'
-import * as talk from '@/lib/talk'
 import { useUpdate } from '@/lib/update'
 import { takeReveal, useSidebarReveal } from '@/lib/sidebar-reveal'
 import { cn } from '@/lib/utils'
 import type { DocSummary } from "@/rpc/bindings/method.agent.output"
-import { CreateTerminalButton, CreateTerminalRail } from './CreateTerminal'
+import { CreateTerminalRail, TerminalsRow } from './CreateTerminal'
 import { Desks } from './Desks'
 import { ICON_COUNT, ICON_MARK, ICON_PLUS, RAIL_ITEM, RailSections, useSettledRail } from './Rail'
 import { SearchTrigger } from './SearchTrigger'
@@ -100,9 +99,10 @@ function RailTip({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * ChatGPT's left rail: Chat, Inbox, Talk, Note, Meeting, Agents, Library, Costs, the desks, the chat list, Settings; Search sits in
- * the header beside the toggle (49 §5.1). 97: the five Agents pages and the five Library pages are one row each; the
- * page under it carries the tab band (`SectionBand`), so the rail stays short.
+ * Left sidebar & collapsed icon rail: Inbox, Chat, Task, Projects, Agents, Terminals, Note, Meeting, Boards, Decks,
+ * Secrets, Library, Costs, then Desks, plugin items, the chat list, and Settings; Search sits in the header beside the
+ * toggle (49 §5.1). 97: the Agents pages and Library pages are grouped under their rows; the page under them carries
+ * the tab band (`SectionBand`), so the rail stays short.
  */
 export function AppSidebar({ session }: { session: string | undefined }) {
   const discovery = useConnection(s => s.discovery)
@@ -150,16 +150,12 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const newChat = useShortcuts((s) => s.chords['new-chat'])
   const api = useApi()
   const queryClient = useQueryClient()
-  // 76 §0.12: the live dot while a talk runs (anywhere); the entry opens the running talk rather than starting a second.
-  const talking = talk.useTalk()
-  const live = talking.phase !== 'off'
-  // B3: talk is a mode of the session — from a chat (or its talk view) the entry talks there; only elsewhere does it open a new session.
-  const current = /^\/(?:c|talk)\/([^/?#]+)/.exec(href)?.[1] ?? null
   // Dragged onto a pane, New chat opens as a draft pane in the split (25 §12.3); a click opens the draft in the
   // focused pane when the view is split, else goes to `/new`.
   const dragNew = useSessionDrag(null, 'New chat')
   const dragInbox = useViewDrag('/attention', 'Inbox')
   const dragAgents = useViewDrag(agentsTab?.to ?? '/agents', 'Agents')
+  const dragSecrets = useViewDrag('/secrets', 'Secrets')
   const dragLibrary = useViewDrag(libraryTab?.to ?? '/artifacts', 'Library')
   const dragProjects = useViewDrag(projectsTab?.to ?? '/projects', 'Projects')
   const dragCosts = useViewDrag('/costs', 'Costs')
@@ -227,15 +223,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const dragNewTask = useCreateDrag('New task', (placement) => {
     openNewTaskInPane(placement)
   })
-  // The Talk row's click (and its popout button while idle): talk where the row says, then `show` the talk's session.
-  const openTalk = (show: (session: string) => unknown) =>
-    void talk.open(api, current).then(
-      (session) => {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-        return show(session)
-      },
-      (err: unknown) => toast.error(errorText(err)),
-    )
 
   return (
     <>
@@ -264,6 +251,16 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </Capability>
           </div>
           <nav ref={setRailNav} aria-label="Sidebar" className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto py-1 [scrollbar-width:none]">
+            <Capability required={attentionRequirements} hide>
+              <RailTip label="Inbox">
+                <Link to="/attention" aria-label="Inbox" className={RAIL_ITEM} data-active={section === 'attention' || undefined} data-tour="nav-inbox" {...dragInbox}>
+                  <span className="relative inline-flex">
+                    <Inbox />
+                    <AttentionBadge className={ICON_COUNT} />
+                  </span>
+                </Link>
+              </RailTip>
+            </Capability>
             <RailTip label={`New chat${newChat ? ` (${label(newChat)})` : ''}`}>
               <Link
                 to="/new"
@@ -278,33 +275,37 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 <SquarePen />
               </Link>
             </RailTip>
-            <CreateTerminalRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Create terminal">{t}</RailTip>} />
-            <Capability required={attentionRequirements} hide>
-              <RailTip label="Inbox">
-                <Link to="/attention" aria-label="Inbox" className={RAIL_ITEM} data-active={section === 'attention' || undefined} data-tour="nav-inbox" {...dragInbox}>
-                  <span className="relative inline-flex">
-                    <Inbox />
-                    <AttentionBadge className={ICON_COUNT} />
-                  </span>
-                </Link>
-              </RailTip>
-            </Capability>
-            <Capability required={talkRequirements} hide>
-              <RailTip label={live ? 'Talk (running)' : 'Talk'}>
+            <Capability required={{ methods: ['task_create'] }} hide>
+              <RailTip label="New task">
                 <button
                   type="button"
-                  aria-label={live ? 'Talk (running)' : 'Talk'}
+                  aria-label="New task"
                   className={RAIL_ITEM}
-                  data-active={section === 'talk' || undefined}
-                  onClick={() => openTalk((session) => navigate({ to: '/talk/$session', params: { session } }))}
+                  {...dragNewTask}
+                  onClick={() => openNewTaskInPane()}
                 >
                   <span className="relative inline-flex">
-                    <AudioLines />
-                    {live && <span className={cn(ICON_MARK, 'bg-success')} aria-label="talk running" />}
+                    <ListTodo className="size-[18px]" />
+                    <Plus className={cn(ICON_PLUS, TASK_PLUS)} strokeWidth={3.5} aria-hidden />
                   </span>
                 </button>
               </RailTip>
             </Capability>
+            {projectsTab && (
+              <RailTip label="Projects">
+                <Link to={projectsTab.to} aria-label="Projects" className={RAIL_ITEM} data-active={section === 'projects' || undefined} data-tour="nav-projects" {...dragProjects}>
+                  <FolderKanban />
+                </Link>
+              </RailTip>
+            )}
+            {agentsTab && (
+              <RailTip label="Agents">
+                <Link to={agentsTab.to} aria-label="Agents" className={RAIL_ITEM} data-active={section === 'agents' || undefined} data-tour="nav-agents" {...dragAgents}>
+                  <Bot />
+                </Link>
+              </RailTip>
+            )}
+            <CreateTerminalRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Terminals">{t}</RailTip>} />
             <Capability required={noteRequirements} hide>
               <RailTip label="New note">
                 <button
@@ -325,28 +326,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 </button>
               </RailTip>
             </Capability>
-            <Capability required={{ methods: ['task_create'] }} hide>
-              <RailTip label="New task">
-                <button
-                  type="button"
-                  aria-label="New task"
-                  className={RAIL_ITEM}
-                  {...dragNewTask}
-                  onClick={() => openNewTaskInPane()}
-                >
-                  <span className="relative inline-flex">
-                    <ListTodo className="size-[18px]" />
-                    <Plus className={cn(ICON_PLUS, TASK_PLUS)} strokeWidth={3.5} aria-hidden />
-                  </span>
-                </button>
-              </RailTip>
-            </Capability>
-            <Capability required={whiteboardRequirements} hide>
-              <WhiteboardsRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Whiteboards">{t}</RailTip>} />
-            </Capability>
-            <Capability required={deckRequirements} hide>
-              <DecksRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Decks">{t}</RailTip>} />
-            </Capability>
             {canRecord && (
               <RailTip label="Meeting">
                 <Link to="/meetings/new" aria-label="Meeting" className={RAIL_ITEM} data-active={section === 'meeting' || undefined} {...dragMeeting}>
@@ -357,20 +336,19 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 </Link>
               </RailTip>
             )}
-            {agentsTab && (
-              <RailTip label="Agents">
-                <Link to={agentsTab.to} aria-label="Agents" className={RAIL_ITEM} data-active={section === 'agents' || undefined} data-tour="nav-agents" {...dragAgents}>
-                  <Bot />
+            <Capability required={whiteboardRequirements} hide>
+              <WhiteboardsRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Boards">{t}</RailTip>} />
+            </Capability>
+            <Capability required={deckRequirements} hide>
+              <DecksRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Decks">{t}</RailTip>} />
+            </Capability>
+            <Capability required={secretsRequirements} hide>
+              <RailTip label="Secrets">
+                <Link to="/secrets" aria-label="Secrets" className={RAIL_ITEM} data-active={section === 'secrets' || undefined} data-tour="nav-secrets" {...dragSecrets}>
+                  <Lock />
                 </Link>
               </RailTip>
-            )}
-            {projectsTab && (
-              <RailTip label="Projects">
-                <Link to={projectsTab.to} aria-label="Projects" className={RAIL_ITEM} data-active={section === 'projects' || undefined} data-tour="nav-projects" {...dragProjects}>
-                  <FolderKanban />
-                </Link>
-              </RailTip>
-            )}
+            </Capability>
             {libraryTab && (
               <RailTip label="Library">
                 <Link to={libraryTab.to} aria-label="Library" className={RAIL_ITEM} data-active={section === 'library' || undefined} data-tour="nav-library" {...dragLibrary}>
@@ -444,32 +422,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
       </SidebarHeader>
       <SidebarContent ref={setScrollEl} className="gap-0 overflow-y-auto">
         <SidebarMenu className="px-1.5">
-          <SidebarMenuItem className="flex items-center gap-1">
-            <div className="group/popout-row relative min-w-0 flex-1">
-              <SidebarMenuButton asChild className={cn('h-9 rounded-[10px] px-2.5', canPopout() && (peers ? 'pointer-fine:pr-14' : 'pointer-fine:pr-8'))}>
-                <Link
-                  to="/new"
-                  aria-label="New chat"
-                  {...dragNew}
-                  onClick={(e) => {
-                    e.preventDefault()
-                    openNewChat(navigate)
-                  }}
-                >
-                  <SquarePen /> Chat
-                  <span className="ml-auto text-xs text-fg-tertiary">{label(newChat)}</span>
-                </Link>
-              </SidebarMenuButton>
-              {/* New chat creates nothing until its first send (`/new`), so its window is that page; every press a new
-               * window (`key`), since the last one may already be the chat its first send made. */}
-              <SidebarPopoutButton
-                target={() => void openPopout({ kind: 'page', path: '/new', key: safeRandomId().slice(0, 8) })}
-                className={cn('top-2', peers ? 'right-8' : 'right-2')}
-              />
-              <NewChatOnMenu />
-            </div>
-            <CreateTerminalButton />
-          </SidebarMenuItem>
           <Capability required={attentionRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-inbox">
             <SidebarMenuButton asChild isActive={section === 'attention'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to="/attention" {...dragInbox}>
@@ -479,25 +431,62 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </SidebarMenuButton>
             <SidebarPopoutButton target={{ kind: 'page', path: '/attention' }} className="top-2 right-2" />
           </SidebarMenuItem></Capability>
-          <Capability required={talkRequirements} hide><SidebarMenuItem className="group/popout-row">
-            <SidebarMenuButton asChild isActive={section === 'talk'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
+          <SidebarMenuItem className="group/popout-row">
+            <SidebarMenuButton asChild className={cn('h-9 rounded-[10px] px-2.5', canPopout() && (peers ? 'pointer-fine:pr-14' : 'pointer-fine:pr-8'))}>
               <Link
-                to="/"
-                aria-label={live ? 'Talk (running)' : 'Talk'}
+                to="/new"
+                aria-label="New chat"
+                {...dragNew}
                 onClick={(e) => {
                   e.preventDefault()
-                  openTalk((session) => navigate({ to: '/talk/$session', params: { session } }))
+                  openNewChat(navigate)
                 }}
               >
-                <AudioLines /> Talk
-                {live && <span className="ml-auto size-2 shrink-0 rounded-full bg-success" aria-label="talk running" />}
+                <SquarePen /> Chat
+                <span className="ml-auto text-xs text-fg-tertiary">{label(newChat)}</span>
               </Link>
             </SidebarMenuButton>
+            {/* New chat creates nothing until its first send (`/new`), so its window is that page; every press a new
+             * window (`key`), since the last one may already be the chat its first send made. */}
             <SidebarPopoutButton
-              target={live && talking.session ? { kind: 'talk', session: talking.session } : () => openTalk((session) => openPopout({ kind: 'talk', session }))}
-              className="top-2 right-2"
+              target={() => void openPopout({ kind: 'page', path: '/new', key: safeRandomId().slice(0, 8) })}
+              className={cn('top-2', peers ? 'right-8' : 'right-2')}
             />
+            <NewChatOnMenu />
+          </SidebarMenuItem>
+          <Capability required={{ methods: ['task_create'] }} hide><SidebarMenuItem>
+            <SidebarMenuButton asChild className="h-9 rounded-[10px] px-2.5">
+              <button
+                type="button"
+                aria-label="New task"
+                {...dragNewTask}
+                onClick={() => openNewTaskInPane()}
+              >
+                <span className="relative inline-flex">
+                  <ListTodo className="size-4" />
+                  <Plus className={cn(ICON_PLUS, TASK_PLUS)} strokeWidth={3.5} aria-hidden />
+                </span>
+                <span>Task</span>
+              </button>
+            </SidebarMenuButton>
           </SidebarMenuItem></Capability>
+          {projectsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-projects">
+            <SidebarMenuButton asChild isActive={section === 'projects'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
+              <Link to={projectsTab.to} {...dragProjects}>
+                <FolderKanban /> Projects
+              </Link>
+            </SidebarMenuButton>
+            <SidebarPopoutButton target={{ kind: 'page', path: projectsTab.to }} className="top-2 right-2" />
+          </SidebarMenuItem>)}
+          {agentsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-agents">
+            <SidebarMenuButton asChild isActive={section === 'agents'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
+              <Link to={agentsTab.to} {...dragAgents}>
+                <Bot /> Agents
+              </Link>
+            </SidebarMenuButton>
+            <SidebarPopoutButton target={{ kind: 'page', path: agentsTab.to }} className="top-2 right-2" />
+          </SidebarMenuItem>)}
+          <TerminalsRow className="h-9 rounded-[10px] px-2.5" />
           <Capability required={noteRequirements} hide><SidebarMenuItem className="group/popout-row">
             <SidebarMenuButton asChild className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <button
@@ -520,24 +509,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </SidebarMenuButton>
             <SidebarPopoutButton target={() => { if (!createNoteAndOpen.isPending) createNoteAndOpen.mutate({ popout: true }) }} className="top-2 right-2" />
           </SidebarMenuItem></Capability>
-          <Capability required={{ methods: ['task_create'] }} hide><SidebarMenuItem>
-            <SidebarMenuButton asChild className="h-9 rounded-[10px] px-2.5">
-              <button
-                type="button"
-                aria-label="New task"
-                {...dragNewTask}
-                onClick={() => openNewTaskInPane()}
-              >
-                <span className="relative inline-flex">
-                  <ListTodo className="size-4" />
-                  <Plus className={cn(ICON_PLUS, TASK_PLUS)} strokeWidth={3.5} aria-hidden />
-                </span>
-                <span>Task</span>
-              </button>
-            </SidebarMenuButton>
-          </SidebarMenuItem></Capability>
-          <Capability required={whiteboardRequirements} hide><WhiteboardsRow className="h-9 rounded-[10px] px-2.5" /></Capability>
-          <Capability required={deckRequirements} hide><DecksRow className="h-9 rounded-[10px] px-2.5" /></Capability>
           {canRecord && (
             <SidebarMenuItem className="group/popout-row">
               <SidebarMenuButton asChild isActive={section === 'meeting'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
@@ -554,22 +525,16 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               <SidebarPopoutButton target={{ kind: 'page', path: '/meetings/new' }} className="top-2 right-2" />
             </SidebarMenuItem>
           )}
-          {agentsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-agents">
-            <SidebarMenuButton asChild isActive={section === 'agents'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to={agentsTab.to} {...dragAgents}>
-                <Bot /> Agents
+          <Capability required={whiteboardRequirements} hide><WhiteboardsRow className="h-9 rounded-[10px] px-2.5" /></Capability>
+          <Capability required={deckRequirements} hide><DecksRow className="h-9 rounded-[10px] px-2.5" /></Capability>
+          <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-secrets">
+            <SidebarMenuButton asChild isActive={section === 'secrets'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
+              <Link to="/secrets" {...dragSecrets}>
+                <Lock /> Secrets
               </Link>
             </SidebarMenuButton>
-            <SidebarPopoutButton target={{ kind: 'page', path: agentsTab.to }} className="top-2 right-2" />
-          </SidebarMenuItem>)}
-          {projectsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-projects">
-            <SidebarMenuButton asChild isActive={section === 'projects'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to={projectsTab.to} {...dragProjects}>
-                <FolderKanban /> Projects
-              </Link>
-            </SidebarMenuButton>
-            <SidebarPopoutButton target={{ kind: 'page', path: projectsTab.to }} className="top-2 right-2" />
-          </SidebarMenuItem>)}
+            <SidebarPopoutButton target={{ kind: 'page', path: '/secrets' }} className="top-2 right-2" />
+          </SidebarMenuItem></Capability>
           {/* Artifacts first (Sky, 2026-09-27): the most-opened Library entry; `/library` redirects there too. */}
           {libraryTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-library">
             <SidebarMenuButton asChild isActive={section === 'library'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>

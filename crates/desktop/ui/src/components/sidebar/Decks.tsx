@@ -1,13 +1,14 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import { Layers, Plus, Sparkles } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
-import { useViewDrag } from '@/components/chat/Panes'
+import { openCreatedInPane, useCreateDrag, useViewDrag } from '@/components/chat/Panes'
 import { useCreateDeck, useDecksList } from '@/components/decks/useDeckLive'
 import { type DeckSummary, safeIsoTimestamp } from '@/components/decks/types'
 import { ago } from '@/components/sidebar/AgentTree'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
-import { usePanes } from '@/lib/panes'
+import { isMobileLayout } from '@/hooks/use-mobile'
+import { type DropPlacement, usePanes } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 import { POPOVER_CAP } from './Rail'
 
@@ -74,18 +75,32 @@ export function DecksMenu({
   isPending?: boolean
   isError?: boolean
   errorMessage?: string
-  onNew(): void
-  onNewExample?(): void
+  onNew(placement?: DropPlacement): void
+  onNewExample?(placement?: DropPlacement): void
   onPick(): void
 }) {
+  const dragNew = useCreateDrag(
+    'New deck',
+    (placement) => {
+      onNew(placement)
+    },
+    { disabled: creating },
+  )
+  const dragExample = useCreateDrag(
+    'Workspace Pulse (Example)',
+    (placement) => {
+      onNewExample?.(placement)
+    },
+    { disabled: creating || !onNewExample },
+  )
   const dragAll = useViewDrag('/decks', 'Decks')
   return (
     <div className="flex flex-col gap-0.5" data-decks-menu onKeyDown={handleMenuArrows}>
-      <button type="button" className={ROW} disabled={creating} onClick={onNew} data-rail-item>
+      <button type="button" className={ROW} disabled={creating} {...dragNew} onClick={() => onNew()} data-rail-item>
         <Plus className="size-4 shrink-0" /> <span className="truncate">New deck</span>
       </button>
       {onNewExample && (
-        <button type="button" className={ROW} disabled={creating} onClick={onNewExample} data-rail-item>
+        <button type="button" className={ROW} disabled={creating} {...dragExample} onClick={() => onNewExample()} data-rail-item>
           <Sparkles className="size-4 shrink-0" /> <span className="truncate">Workspace Pulse (Example)</span>
         </button>
       )}
@@ -161,11 +176,23 @@ function DecksPopover({
   const list = useDecksList()
   const create = useCreateDeck()
 
-  const createAndOpen = (example: boolean) => {
+  const createAndOpen = (example: boolean, placement?: DropPlacement) => {
     create.mutate(example ? { example: true } : { title: 'Untitled Deck' }, {
       onSuccess: (detail) => {
         setOpen(false)
-        void navigate({ to: '/decks/$id', params: { id: detail.doc.doc_id } })
+        if (placement) {
+          openCreatedInPane(
+            { kind: 'view', path: `/decks/${encodeURIComponent(detail.doc.doc_id)}`, title: detail.doc.title || 'Untitled Deck' },
+            navigate,
+            {
+              placement,
+              isMobile: isMobileLayout(),
+              fallback: () => void navigate({ to: '/decks/$id', params: { id: detail.doc.doc_id } }),
+            },
+          )
+        } else {
+          void navigate({ to: '/decks/$id', params: { id: detail.doc.doc_id } })
+        }
       },
     })
   }
@@ -204,8 +231,8 @@ function DecksPopover({
           isPending={list.isPending}
           isError={list.isError}
           errorMessage={list.error?.message}
-          onNew={() => createAndOpen(false)}
-          onNewExample={() => createAndOpen(true)}
+          onNew={(placement) => createAndOpen(false, placement)}
+          onNewExample={(placement) => createAndOpen(true, placement)}
           onPick={() => setOpen(false)}
         />
       </PopoverContent>
