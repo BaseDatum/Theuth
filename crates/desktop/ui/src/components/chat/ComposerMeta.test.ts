@@ -388,3 +388,37 @@ test('the composer row\'s icon buttons (+, tools, context, shield) share one box
   expect(meta.match(/className=\{cn\(COMPOSER_ICON_BOX, 'grid place-items-center/g)).toHaveLength(2)
   expect(mcp).not.toMatch(/size-5/)
 })
+
+test('ContextButtonView keeps the context meter for harness sessions but disables native-only actions with a tooltip', () => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  const onAction = vi.fn()
+  act(() =>
+    root!.render(
+      h(ContextButtonView, {
+        reading: { used: 42_000, limit: 200_000, pct: 21, cache: null, estimated: false },
+        onAction,
+        agent: 'omp',
+        open: true,
+      }),
+    ),
+  )
+  expect(document.body.textContent).toContain('42k of 200k')
+  const reason = 'not available for omp sessions'
+  const compactButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-compact-style]'))
+  expect(compactButtons).toHaveLength(3)
+  for (const btn of compactButtons) {
+    expect(btn.disabled).toBe(true)
+    expect(btn.title).toBe(reason)
+  }
+  const shake = document.querySelector<HTMLButtonElement>('[data-context-action="/shake"]')!
+  const clear = document.querySelector<HTMLButtonElement>('[data-context-action="/clear"]')!
+  expect(shake.disabled).toBe(true)
+  expect(shake.title).toBe(reason)
+  expect(clear.disabled).toBe(true)
+  expect(clear.title).toBe(reason)
+  click(shake)
+  click(clear)
+  expect(onAction).not.toHaveBeenCalled()
+})

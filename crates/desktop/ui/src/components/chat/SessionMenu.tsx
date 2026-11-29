@@ -38,6 +38,7 @@ import { age } from '@/components/tasks/helpers'
 import { useAgents, useMesh } from '@/components/tasks/queries'
 import { openMeeting, useMeetingForSession } from '@/lib/meeting-link'
 import { useDrafts } from '@/lib/drafts'
+import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
 import { alwaysAskEntries, alwaysAskSummary, useAlwaysAsk } from '@/lib/always-ask'
 import { usePanes } from '@/lib/panes'
 import { tileable } from '@/lib/tiles'
@@ -244,10 +245,14 @@ export function SessionMenu({ session }: { session: string }) {
   const navigate = useNavigate()
   const parent = useSessionField(session, 'parent')
   const undone = useSessionField(session, 'undone') ?? 0
+  const sliceAgent = useSessionField(session, 'agent')
+  const draftHarness = useDrafts((s) => s.settings.create?.harness ?? null)
   const liveTags = useSessionField(session, 'tags')
   // Tags: live from `TitleChanged`, else the stored set from the session list; the owner row (68 §5) is always the list's.
   const sessions = useQuery({ enabled: canQuery3, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
   const row = sessions.data?.find((s) => s.id === session)
+  const agent = session ? (sliceAgent ?? row?.agent ?? null) : draftHarness
+  const caps = sessionCaps(agent)
   const tags = liveTags ?? row?.tags ?? []
   const here = row?.here ?? true
   // 70 POPOUT-2 item 3: the meeting this chat belongs to (its own session); no meeting, no items.
@@ -302,7 +307,7 @@ export function SessionMenu({ session }: { session: string }) {
     approvals: !session && approvals.data ? { ...approvals.data, pin: pending.approvals ?? undefined } : approvals.data,
     alwaysAsk: alwaysAskEntries(alwaysAsk).map((a) => a.entry),
     messaging: !session && messaging.data ? { effective: pending.communication ?? messaging.data.effective } : messaging.data,
-    model: current?.name ?? (session ? model : pick.model) ?? 'default',
+    model: !session && isHarnessSession(draftHarness) ? (pick.model ?? 'harness default') : (current?.name ?? (session ? model : pick.model) ?? 'default'),
     effort: session ? effort : pick.effort,
   }).filter((r) => !!session || (r.id !== 'continue' && r.id !== 'move' && r.id !== 'separator'))
   /** A setter through the owner: -32010 parks it behind the OwnerOfflineCard (nothing runs until Continue here). */
@@ -419,7 +424,11 @@ export function SessionMenu({ session }: { session: string }) {
                 </DropdownMenuCheckboxItem>
               )}
               {r.id === 'model' && (
-                <DropdownMenuItem disabled={r.disabled} onSelect={() => openSurface('model')}>
+                <DropdownMenuItem
+                  disabled={r.disabled || (!session && isHarnessSession(draftHarness))}
+                  title={!session && isHarnessSession(draftHarness) ? 'Harness default — model and effort options load once the session opens' : undefined}
+                  onSelect={() => openSurface('model')}
+                >
                   {r.label}
                   <span className="ml-auto text-fg-tertiary">›</span>
                 </DropdownMenuItem>
@@ -470,24 +479,28 @@ export function SessionMenu({ session }: { session: string }) {
             </>
           )}
           <DropdownMenuSeparator />
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>Compact</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              {STYLES.map((s) => (
-                <DropdownMenuItem key={s} onSelect={cmd(`/compact ${s}`)}>
-                  {s}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-          <DropdownMenuItem onSelect={cmd('/clear')}>Clear</DropdownMenuItem>
-          <DropdownMenuItem onSelect={cmd('/shake')}>Shake context…</DropdownMenuItem>
-          <DropdownMenuItem onSelect={cmd('/undo')}>Undo</DropdownMenuItem>
-          <DropdownMenuItem disabled={undone === 0} onSelect={cmd('/redo')}>
+          {caps.can('compact') ? (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Compact</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                {STYLES.map((s) => (
+                  <DropdownMenuItem key={s} onSelect={cmd(`/compact ${s}`)}>
+                    {s}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          ) : (
+            <DropdownMenuItem disabled title={caps.why('compact') ?? undefined}>Compact</DropdownMenuItem>
+          )}
+          <DropdownMenuItem disabled={!caps.can('clear')} title={caps.why('clear') ?? undefined} onSelect={cmd('/clear')}>Clear</DropdownMenuItem>
+          <DropdownMenuItem disabled={!caps.can('contextItems')} title={caps.why('contextItems') ?? undefined} onSelect={cmd('/shake')}>Shake context…</DropdownMenuItem>
+          <DropdownMenuItem disabled={!caps.can('undo')} title={caps.why('undo') ?? undefined} onSelect={cmd('/undo')}>Undo</DropdownMenuItem>
+          <DropdownMenuItem disabled={undone === 0 || !caps.can('redo')} title={caps.why('redo') ?? undefined} onSelect={cmd('/redo')}>
             Redo
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={cmd('/knowledge harvest')}>
+          <DropdownMenuItem disabled={!caps.can('harvest')} title={caps.why('harvest') ?? undefined} onSelect={cmd('/knowledge harvest')}>
             Harvest knowledge
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => show('prompt')}>Show prompt</DropdownMenuItem>
@@ -500,11 +513,11 @@ export function SessionMenu({ session }: { session: string }) {
           >
             Task graph
           </DropdownMenuItem>
-          </> : <DropdownMenuItem onSelect={() => openSurface('memory')}>Memory…</DropdownMenuItem>}
+          </> : caps.can('sessionMemory') ? <DropdownMenuItem onSelect={() => openSurface('memory')}>Memory…</DropdownMenuItem> : null}
           <DropdownMenuItem onSelect={() => useMessagingSheet.getState().show(session)}>Messaging…</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => useToolsSheet.getState().show(session)}>Tools…</DropdownMenuItem>
           {/* 183 §12.10, lifted 2026-11-17: wherever the connected engine offers the share methods, phone and iPad included. */}
-          {session && <Capability required={shareRequirements} hide><SharingItems session={session} onShare={() => setShare(true)} /></Capability>}
+          {session && caps.can('share') && <Capability required={shareRequirements} hide><SharingItems session={session} onShare={() => setShare(true)} /></Capability>}
         </DropdownMenuContent>
       </DropdownMenu>
       {session && <RenameDialog session={session} open={rename} onOpenChange={setRename} />}

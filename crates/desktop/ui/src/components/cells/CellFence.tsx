@@ -9,6 +9,7 @@ import { FenceContext } from '@/components/chat/surface/FenceContext'
 import { Button } from '@/components/ui/button'
 import { utf8ToB64 } from '@/lib/base64'
 import { PROMOTE_METHOD, promoteFence } from '@/lib/cell-promote'
+import { sessionCap } from '@/lib/sessionCaps'
 import { copyLine, copyText, copyToClipboard } from '@/lib/code-copy'
 import { notify } from '@/lib/notify'
 import { useApi } from '@/lib/rpc'
@@ -230,8 +231,9 @@ function usePromotable(plain: number | null): boolean {
   const fence = useContext(FenceContext)
   const ordinals = useContext(CellOrdinals)
   const running = useSessionField(fence.session ?? '', 'running') ?? false
+  const agent = useSessionField(fence.session ?? '', 'agent')
   const supported = useQuerySupport([PROMOTE_METHOD])
-  return plain !== null && supported && !fence.readOnly && !!fence.session && !!ordinals?.entry && !ordinals.turnRunning && !running
+  return plain !== null && supported && !fence.readOnly && !!fence.session && !!ordinals?.entry && !ordinals.turnRunning && !running && sessionCap(agent, 'cellPromote').allowed
 }
 
 /** 220: the quiet "Make runnable" control: the cell-nudge side call rewrites this fence (`body`, the code as given) as a cell, in place. */

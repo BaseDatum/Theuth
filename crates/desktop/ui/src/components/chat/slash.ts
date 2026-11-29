@@ -19,6 +19,8 @@ import { useSessions } from '@/store/sessions'
 import type { AlwaysAskState } from '@/rpc/bindings/method.agent.output'
 import { setAlwaysAsk } from '@/lib/always-ask'
 import { EMPTY, openDraftSession, useDrafts, useSkillDraft } from '@/lib/drafts'
+import { harnessGroups, harnessOptionsKey, resolveHarnessOptionValue } from '@/lib/harness-options'
+import { isHarnessSession, type NativeOnlyAction, sessionCap } from '@/lib/sessionCaps'
 import { useSuffixes } from '@/lib/suffixes'
 import { notebookKeys } from '@/lib/notebooks-rpc'
 import { openContextPicker } from './ContextPicker'
@@ -455,11 +457,19 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
     case '/model':
       if (!arg) return openSurface('model')
       if (!session) return useDrafts.getState().setPick({ model: arg })
+      if (isHarnessSession(sessionAgent(session))) {
+        await setHarnessSlashOption(api, session, 'model', arg)
+        return
+      }
       await api.set_model(session, arg, true)
       return
     case '/effort':
       if (!arg) return openSurface('model')
       if (!session) return useDrafts.getState().setPick({ effort: arg === 'clear' ? null : arg })
+      if (isHarnessSession(sessionAgent(session))) {
+        await setHarnessSlashOption(api, session, 'effort', arg)
+        return
+      }
       await api.set_effort(session, arg === 'clear' ? null : arg, true)
       return
     // 137 §8.6 (157 D3): the TUI's `/fractal on|off` on the desktop too — `set_session_memory`, idle sessions only; the
@@ -467,6 +477,7 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
     case '/fractal':
     case '/endless': {
       if (sub !== 'on' && sub !== 'off') throw new Error(`/fractal: expected on|off, got ${JSON.stringify(sub)}`)
+      requireNative(session, 'sessionMemory')
       if (!session) return useDrafts.getState().setCreate({ memory: sub === 'on' ? 'endless' : 'epochs' })
       const m = await api.set_session_memory(session, sub === 'on' ? 'endless' : 'epochs')
       active().qc.setQueryData(queryKeys.sessionMemory(session), m)
@@ -667,7 +678,9 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
         return
       }
       if (sub === 'harvest') {
-        const r = await api.knowledge_harvest(need(session))
+        const id = need(session)
+        requireNative(id, 'harvest')
+        const r = await api.knowledge_harvest(id)
         toast(`knowledge +${r.added} ~${r.updated}`)
         return
       }
@@ -788,9 +801,17 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
       window.dispatchEvent(new CustomEvent('theuth:terminals', { detail: { session: need(session) } }))
       return
     case '/compact': {
-      if (!arg) return contextCommand(api, need(session), '/compact')
+      if (!arg) {
+        const id = need(session)
+        requireNative(id, 'compact')
+        return contextCommand(api, id, '/compact')
+      }
       const s = style(sub)
-      if (s) return compact(api, need(session), s)
+      if (s) {
+        const id = need(session)
+        requireNative(id, 'compact')
+        return compact(api, id, s)
+      }
       if (sub === 'style') {
         if (!rest) {
           toast(`compact style: ${await api.compact_style()}`)
@@ -805,14 +826,18 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
       }
       throw new Error('usage: /compact [summary|cut|snap|style …]')
     }
-    case '/clear':
-      return contextCommand(api, need(session), '/clear')
+    case '/clear': {
+      const id = need(session)
+      requireNative(id, 'clear')
+      return contextCommand(api, id, '/clear')
+    }
     case '/cancel':
       if (session) await api.cancel(session, null, 'stop')
       return
     case '/undo':
     case '/redo': {
       const id = need(session)
+      requireNative(id, cmd === '/undo' ? 'undo' : 'redo')
       toast(await (cmd === '/undo' ? api.undo(id) : api.redo(id)))
       await ctx.reload()
       return
@@ -821,6 +846,7 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
     // stream repaints it; a refusal (`turn in flight`) reloads what was dropped.
     case '/regen': {
       const id = need(session)
+      requireNative(id, 'regenerate')
       const st = useSessions.getState()
       let turn: number | undefined
       for (const e of st.sessions[id]?.entries ?? [])
@@ -836,13 +862,16 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
     // Literal categories only (48 §2.1, 197 §7): an unknown word is usage, never a skill or chat input.
     case '/shake': {
       const id = need(session)
+      requireNative(id, 'contextItems')
       if (!arg) return contextCommand(api, id, '/shake')
       const w = SHAKE_WORDS.find((x) => x === arg)
       if (!w) throw new Error(SHAKE_USAGE)
       return openContextPicker(id, w)
     }
     case '/fork': {
-      const nid = await api.fork_session(need(session), null, null)
+      const id = need(session)
+      requireNative(id, 'fork')
+      const nid = await api.fork_session(id, null, null)
       await navigate({ to: '/c/$session', params: { session: nid } })
       return
     }
@@ -859,6 +888,7 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
       // `/<skill> [args]` hands the skill to the model now (04 §2.4): `isCommand` let only a known skill (or, before
       // the index loads, a plain word the agent may name) through; unknown words are message text, never an error.
       // `/skill:<name>` never reaches here: the composer parks it (`draftSkill`) and keeps the words typed after it.
+      const draftHarness = !session ? (useDrafts.getState().settings.create?.harness?.trim() || null) : null
       const drafted = session ? null : await openDraftSession(api, null, undefined, { deferSpend: true })
       const id = session ?? drafted!.id
       try {
@@ -866,7 +896,9 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
           const info = useConnection.getState().info
           useSessions.getState().loadHistory(
             id,
-            { ...FRESH, model: drafted.pick.model ?? info?.default_model ?? '', effort: drafted.pick.effort ?? info?.default_effort ?? null },
+            draftHarness
+              ? { ...FRESH, agent: draftHarness, harness_model: drafted.pick.model ?? null }
+              : { ...FRESH, model: drafted.pick.model ?? info?.default_model ?? '', effort: drafted.pick.effort ?? info?.default_effort ?? null },
             'replace',
           )
         }
@@ -876,6 +908,35 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
         drafted?.spend()
       }
     }
+  }
+}
+
+function sessionAgent(session: string | null): string | null {
+  if (session) return useSessions.getState().sessions[session]?.agent ?? null
+  return useDrafts.getState().settings.create?.harness ?? null
+}
+
+function requireNative(session: string | null, action: NativeOnlyAction): void {
+  const cap = sessionCap(sessionAgent(session), action)
+  if (!cap.allowed) throw new Error(cap.reason!)
+}
+
+async function setHarnessSlashOption(api: Api, session: string, kind: 'model' | 'effort', arg: string): Promise<void> {
+  const options = await api.harness_options(session)
+  const groups = harnessGroups(options)
+  const opt = kind === 'model' ? groups.model : groups.effort
+  if (!opt) {
+    throw new Error(kind === 'model' ? 'this harness does not expose a model option' : 'this harness does not expose an effort option')
+  }
+  const value = resolveHarnessOptionValue(opt, arg)
+  const res = await api.set_harness_option(session, opt.id, value)
+  if (res.options.length > 0) active().qc.setQueryData(harnessOptionsKey(session), res.options)
+  if (res.applied === 'pending') {
+    toast(`${opt.name}: → ${value} (after this turn)`)
+  } else {
+    const list = res.options.length > 0 ? res.options : options
+    const label = list.find((o) => o.id === opt.id)?.options.find((v) => v.value === value)?.name ?? value
+    toast(`${opt.name}: ${label}`)
   }
 }
 
