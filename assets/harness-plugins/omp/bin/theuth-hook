@@ -1,0 +1,19 @@
+#!/bin/sh
+# Forward an omp hook event (stdin JSON) to the running theuth engine.
+# Exits 0 quickly and is a no-op outside a theuth-managed session.
+
+[ -n "${THEUTH_SESSION_ID:-}" ] || exit 0
+[ -n "${THEUTH_BIN:-}" ] || exit 0
+[ -n "${THEUTH_DATA_DIR:-}" ] || exit 0
+[ -x "$THEUTH_BIN" ] || exit 0
+
+event="${1:-}"
+[ -n "$event" ] || exit 0
+
+"$THEUTH_BIN" --data-dir "$THEUTH_DATA_DIR" hook \
+  --session "$THEUTH_SESSION_ID" \
+  --harness omp \
+  --event "$event" \
+  >/dev/null 2>&1 || true
+
+exit 0

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "theuth",
+  "displayName": "theuth",
+  "description": "theuth agent integration for Antigravity: collaboration skill, model-decision session rule, and lifecycle telemetry hooks.",
+  "version": "1.0.0",
+  "author": {
+    "name": "theuth"
+  }
+}
