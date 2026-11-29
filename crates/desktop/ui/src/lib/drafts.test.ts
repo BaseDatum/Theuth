@@ -367,7 +367,7 @@ test('openDraftSession with a harness sends harness, strips native-only create o
       calls.push([name, args])
       if (name === 'create_session') return opened
       if (name === 'harness_options') return options
-      if (name === 'set_harness_option') return { options, applied: 'now' }
+      if (name === 'set_harness_option') return { options, pending: false }
       return undefined
     },
   })

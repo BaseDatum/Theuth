@@ -454,8 +454,8 @@ test('/model and /effort on an external harness session route to set_harness_opt
   const set_effort = vi.fn()
   const harness_options = vi.fn().mockResolvedValue(options)
   const set_harness_option = vi.fn()
-    .mockResolvedValueOnce({ options: nextOptions, applied: 'now' })
-    .mockResolvedValueOnce({ options, applied: 'pending' })
+    .mockResolvedValueOnce({ options: nextOptions, pending: false })
+    .mockResolvedValueOnce({ options, pending: true })
     .mockRejectedValueOnce(new Error('invalid model value'))
 
   useSessions.setState({ sessions: { h1: { ...empty('h1'), agent: 'omp' } } })

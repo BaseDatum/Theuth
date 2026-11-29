@@ -931,7 +931,7 @@ async function setHarnessSlashOption(api: Api, session: string, kind: 'model' | 
   const value = resolveHarnessOptionValue(opt, arg)
   const res = await api.set_harness_option(session, opt.id, value)
   if (res.options.length > 0) active().qc.setQueryData(harnessOptionsKey(session), res.options)
-  if (res.applied === 'pending') {
+  if (res.pending) {
     toast(`${opt.name}: → ${value} (after this turn)`)
   } else {
     const list = res.options.length > 0 ? res.options : options
