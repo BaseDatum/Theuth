@@ -962,6 +962,7 @@ function EditTaskBody({
   const close = useCloseDone()
   const [closing, setClosing] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const body = useRef<HTMLDivElement>(null)
 
   const patchOther = useMutation({
     mutationFn: ({ id, blockers }: { id: string; blockers: string[] }) => api.task_update(id, { blockers }),
@@ -1026,7 +1027,7 @@ function EditTaskBody({
       </header>
 
       {/* Scrollable body */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 text-sm">
+      <div ref={body} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 text-sm">
         <div className="flex flex-col gap-1">
           <input
             type="text"
@@ -1210,6 +1211,7 @@ function EditTaskBody({
             onChange={(next) => patch.mutate({ attachments: next })}
             disabled={patch.isPending}
             onBusyChange={setUploading}
+            pasteRoot={body}
           />
         </div>
 
