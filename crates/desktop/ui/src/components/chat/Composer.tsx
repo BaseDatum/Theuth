@@ -61,6 +61,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { useMesh } from '@/components/tasks/queries'
 import type { CreateSessionOptions } from '@/rpc/bindings/method.sessionsync.input'
 import { EMPTY, PLAIN_OPTIONS, sendFirst, useDraftTarget, useDrafts, useSkillDraft } from '@/lib/drafts'
+import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
 import { sendParked } from '@/lib/send-parked'
 import { type Suffix, activeFor, activeSuffix, useSuffixes, withSuffix } from '@/lib/suffixes'
 import { YOUNG_MS, useRemoteStart } from '@/lib/remote-start'
@@ -120,6 +121,8 @@ export type DraftCreate = {
   private: boolean
   project: string | null
   endless: boolean
+  /** External ACP harness key (`agents.yaml`), or `null`/`undefined` for native theuth. */
+  harness?: string | null
   /** Shape A: mesh id for a local chat, `null` for device-only, or `undefined` when unscoped / not yet chosen. */
   meshId?: string | null
   /** True when the user has >1 paired mesh on the local engine and must pick a mesh (or device-only) before sending. */
@@ -128,21 +131,26 @@ export type DraftCreate = {
   waitingReason?: string | null
 }
 /** The draft with every switch off: what `new_session()` would create. */
-export const PLAIN_DRAFT: DraftCreate = { private: false, project: null, endless: false }
+export const PLAIN_DRAFT: DraftCreate = { private: false, project: null, endless: false, harness: null }
 
 /**
  * The `create_session` options for a draft; `memory` is sent only when the ∞ switch is on (the engine's default
  * otherwise). `pick` is the draft's model/effort (148 R1): this session's only, `null` = the engine's default.
+ * When `draft.harness` is set, native-only options (private retention, endless memory) are suppressed.
  */
 export function createOptions(draft: DraftCreate, pick: { model: string | null; effort: string | null } = { model: null, effort: null }): CreateSessionOptions {
+  const harness = isHarnessSession(draft.harness) ? draft.harness.trim() : null
+  const priv = !harness && draft.private
+  const endless = !harness && draft.endless
   return {
     ...PLAIN_OPTIONS,
-    retention: draft.private ? 'private' : 'durable',
+    retention: priv ? 'private' : 'durable',
     project: draft.project,
-    view: draft.private ? VIEW : null,
-    model: pick.model,
-    effort: pick.effort,
-    memory: draft.endless ? 'endless' : undefined,
+    view: priv ? VIEW : null,
+    model: harness ? null : pick.model,
+    effort: harness ? null : pick.effort,
+    ...(harness ? { harness } : {}),
+    memory: endless ? 'endless' : undefined,
     ...(draft.meshId !== undefined ? { mesh_id: draft.meshId } : {}),
   }
 }
@@ -458,6 +466,9 @@ export function Composer({
   /** A "Next:" pick for this session (the transcript's last item, `useNextSteps`), sent here as typed. */
   const nextPick = useNextPick((s) => (session ? s.by[session] : undefined))
   const agent = useSessionField(session ?? '', 'agent')
+  const draftHarnessState = useDrafts((s) => s.settings.create?.harness ?? null)
+  const activeHarness = session ? agent : (draftCreate?.harness ?? draftHarnessState)
+  const caps = sessionCaps(activeHarness)
   const harnessCommands = useSessionField(session ?? '', 'harnessCommands')
   const defaultModel = useConnection((s) => s.info?.default_model)
   // 148 R1: a new session starts on the draft's pick, else the engine's defaults (a draft pick never sets those).
@@ -1245,9 +1256,14 @@ export function Composer({
         mode(id)
         await deadline(api.send_input(id, body, files, null, clientId))
       } else {
-        if (draftCreate?.private && (!client || !supports(client.discovery, privateRequirements))) throw new UnsupportedCapability('private sessions')
-        if (draftCreate?.endless && (!client || !supports(client.discovery, endlessRequirements))) throw new UnsupportedCapability('fractal context')
-        if (draftCreate?.private && !usePrivate.getState().acknowledged)
+        const draftHarness = isHarnessSession(draftCreate?.harness)
+          ? draftCreate!.harness!.trim()
+          : isHarnessSession(useDrafts.getState().settings.create?.harness)
+            ? useDrafts.getState().settings.create!.harness!.trim()
+            : null
+        if (!draftHarness && draftCreate?.private && (!client || !supports(client.discovery, privateRequirements))) throw new UnsupportedCapability('private sessions')
+        if (!draftHarness && draftCreate?.endless && (!client || !supports(client.discovery, endlessRequirements))) throw new UnsupportedCapability('fractal context')
+        if (!draftHarness && draftCreate?.private && !usePrivate.getState().acknowledged)
           throw new Error('Acknowledge the private session notice first')
         if (draftCreate?.needsMeshChoice)
           throw new Error('Choose a mesh (or "This device only") before sending')
@@ -1258,7 +1274,7 @@ export function Composer({
         // draft with the text (a split pane's draft leaf via `onUncreated`).
         await sendFirst({
           api,
-          options: draftCreate && (draftCreate.private || draftCreate.project || draftCreate.endless || draftCreate.meshId !== undefined) ? createOptions(draftCreate, useDrafts.getState().pick) : null,
+          options: draftCreate && (draftCreate.private || draftCreate.project || draftCreate.endless || draftCreate.harness || draftCreate.meshId !== undefined) ? createOptions(draftCreate, useDrafts.getState().pick) : null,
           input: clientId,
           deferSpend: true,
           machine: (engine) => (engine !== mesh?.self_id ? engineLabel(engine, mesh?.peers) : null),
@@ -1268,7 +1284,13 @@ export function Composer({
             if (open?.retention === 'private') usePrivate.getState().open(open)
             if (sessionTitle) await api.rename_session(id, sessionTitle)
             // Seed before sending: a fast failure can finish before the RPC reply.
-            loadHistory(id, { ...FRESH, model: pick.model ?? defaultModel ?? '', effort: pick.effort ?? defaultEffort ?? null }, 'replace')
+            loadHistory(
+              id,
+              draftHarness
+                ? { ...FRESH, agent: draftHarness, harness_model: pick.model ?? null }
+                : { ...FRESH, model: pick.model ?? defaultModel ?? '', effort: pick.effort ?? defaultEffort ?? null },
+              'replace',
+            )
             markSent(id, body, files)
             mode(id)
           },
@@ -1954,18 +1976,19 @@ export function Composer({
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
-                  className={cn('size-9 shrink-0 rounded-full', talkElsewhere && 'opacity-50')}
+                  className={cn('size-9 shrink-0 rounded-full', (talkElsewhere || !caps.can('talk')) && 'opacity-50')}
                   aria-label="Talk"
-                  aria-disabled={talkElsewhere}
+                  aria-disabled={talkElsewhere || !caps.can('talk')}
                   disabled={busy || !!note}
-                  onClick={() =>
+                  onClick={() => {
+                    if (!caps.can('talk')) return
                     void talk.open(api, session).then(showTalk, (e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
-                  }
+                  }}
                 >
                   <TalkGlyph className="size-5" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{talkElsewhere ? `Talking in ${talkTitle || 'another chat'} — open` : 'Talk'}</TooltipContent>
+              <TooltipContent>{!caps.can('talk') ? caps.why('talk') : talkElsewhere ? `Talking in ${talkTitle || 'another chat'} — open` : 'Talk'}</TooltipContent>
             </Tooltip>
           )}
           {/* 94 DICTATION-LAYOUT: while dictating the stop control lives in the voice bar under the text; nothing here. */}

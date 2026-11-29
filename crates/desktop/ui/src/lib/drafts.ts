@@ -18,6 +18,8 @@ import { create } from 'zustand'
 import type { AttachRef } from '@/lib/attach'
 import type { Paste, Pastes } from '@/lib/pastes'
 import { isNoSuchSession } from '@/lib/no-such-session'
+import { harnessGroups, resolveHarnessOptionValue } from '@/lib/harness-options'
+import { isHarnessSession } from '@/lib/sessionCaps'
 import { untilLive, useRemoteStart } from '@/lib/remote-start'
 import type { Api } from '@/rpc/bindings/client'
 import type { CreateSessionOptions } from '@/rpc/bindings/method.sessionsync.input'
@@ -254,7 +256,6 @@ export const PLAIN_OPTIONS: CreateSessionOptions = {
   effort: null,
   parent_session: null,
   parent_engine: null,
-  harness: null,
 }
 
 /** A chat created on `engine` (folder `cwd`) whose first message (client input id `input`) did not go: resending that
@@ -295,25 +296,58 @@ export async function openDraftSession(
   const { reuse } = target
   const held = opening && opening.engine === target.engine && opening.cwd === target.cwd ? opening.open : null
   const again = held?.session ?? (reuse && reuse.input === input && reuse.engine === target.engine && reuse.cwd === target.cwd ? reuse.session : null)
+  const rawHarness = options?.harness ?? settings.create?.harness ?? null
+  const harness = isHarnessSession(rawHarness) ? rawHarness.trim() : null
   const pending = Object.keys(settings).length > 0
   const base = options ?? (pending || pick.model || pick.effort || target.engine || target.cwd ? { ...PLAIN_OPTIONS, ...pick } : null)
-  const wanted = !again && base && { ...base, ...settings.create, ...(target.engine ? { engine: target.engine } : {}), ...(target.cwd ? { cwd: target.cwd } : {}) }
+  const rawWanted = !again && base && { ...base, ...settings.create, ...(target.engine ? { engine: target.engine } : {}), ...(target.cwd ? { cwd: target.cwd } : {}) }
+  // External harnesses refuse private retention, advisor and endless memory at create time; strip them here.
+  const wanted = rawWanted && harness
+    ? (() => {
+        const { memory: _m, advisor: _a, ...rest } = rawWanted
+        return {
+          ...rest,
+          retention: 'durable' as const,
+          view: null,
+          model: null,
+          effort: null,
+          harness,
+        }
+      })()
+    : rawWanted
   const open = held ?? (wanted ? await api.create_session(wanted) : null)
   const id = again ?? (open ? open.session : await api.new_session())
   // Persist before applying anything: a rejected setter or a reload must not orphan this empty chat.
   if (pending && open) draft.setOpening({ open, engine: target.engine, cwd: target.cwd })
-  const apply = async (name: string, call: () => Promise<unknown>) => {
+  const apply = async <T,>(name: string, call: () => Promise<T>): Promise<T> => {
     try {
-      await call()
+      return await call()
     } catch (cause) {
       throw new Error(`Could not apply ${name}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
     }
   }
   // A retry may have edited the create-time choices while the empty chat was retained.
   if (again && settings.create?.project !== undefined) await apply('project', () => api.set_session_project(id, settings.create!.project ?? null))
-  if (again && settings.create?.memory) await apply('memory', () => api.set_session_memory(id, settings.create!.memory!))
-  if (held && pick.model) await apply('model', () => api.set_model(id, pick.model!, true))
-  if (held) await apply('effort', () => api.set_effort(id, pick.effort, true))
+  if (harness) {
+    // External harness sessions reject native model/effort/memory/compactor/harvester setters (NOT_NATIVE).
+    // Apply any draft model/effort choice through the harness's config options instead.
+    if ((pick.model || pick.effort) && typeof api.harness_options === 'function') {
+      const configOpts = await apply('harness options', () => api.harness_options(id))
+      const { model: modelOpt, effort: effortOpt } = harnessGroups(configOpts ?? [])
+      if (pick.model && modelOpt) {
+        const val = resolveHarnessOptionValue(modelOpt, pick.model)
+        await apply('model', () => api.set_harness_option(id, modelOpt.id, val))
+      }
+      if (pick.effort && effortOpt) {
+        const val = resolveHarnessOptionValue(effortOpt, pick.effort)
+        await apply('effort', () => api.set_harness_option(id, effortOpt.id, val))
+      }
+    }
+  } else {
+    if (again && settings.create?.memory) await apply('memory', () => api.set_session_memory(id, settings.create!.memory!))
+    if (held && pick.model) await apply('model', () => api.set_model(id, pick.model!, true))
+    if (held) await apply('effort', () => api.set_effort(id, pick.effort, true))
+  }
   if (settings.approvals !== undefined) await apply('approvals', () => api.set_approvals(id, settings.approvals ?? true, settings.approvals === null))
   if (settings.communication !== undefined) await apply('messaging', () => api.set_communication(id, settings.communication!))
   for (const hidden of [false, true]) {
@@ -321,11 +355,13 @@ export async function openDraftSession(
     if (names.length) await apply('tools and MCP switches', () => api.set_mcp_hidden(id, names, hidden))
   }
   for (const name of settings.alwaysAsk ?? []) await apply('always ask', () => api.set_always_ask(id, name, true))
-  // A model change can clear its effort, so the model must be installed first.
-  if (settings.compactorModel !== undefined) await apply('summary model', () => api.set_session_compactor_model(id, settings.compactorModel!))
-  if (settings.compactorEffort !== undefined) await apply('summary effort', () => api.set_session_compactor_effort(id, settings.compactorEffort!))
-  if (settings.knowledgeHarvester) await apply('knowledge harvester', () => api.set_session_knowledge_harvester(id, settings.knowledgeHarvester![0], settings.knowledgeHarvester![1]))
-  if (settings.viewBytes !== undefined) await apply('memory view size', () => api.set_session_view_bytes(id, settings.viewBytes!))
+  if (!harness) {
+    // A model change can clear its effort, so the model must be installed first.
+    if (settings.compactorModel !== undefined) await apply('summary model', () => api.set_session_compactor_model(id, settings.compactorModel!))
+    if (settings.compactorEffort !== undefined) await apply('summary effort', () => api.set_session_compactor_effort(id, settings.compactorEffort!))
+    if (settings.knowledgeHarvester) await apply('knowledge harvester', () => api.set_session_knowledge_harvester(id, settings.knowledgeHarvester![0], settings.knowledgeHarvester![1]))
+    if (settings.viewBytes !== undefined) await apply('memory view size', () => api.set_session_view_bytes(id, settings.viewBytes!))
+  }
   if (settings.scope !== undefined) await apply('messaging scope and alias', () => api.set_peer_scope(id, settings.scope!, settings.alias ?? null))
   let spent = false
   const spend = () => {

@@ -23,7 +23,12 @@ const advisor = vi.hoisted(() => ({ status: undefined as unknown, mutate: (() =>
 vi.mock('./advisor', () => ({ useAdvisor: () => advisor.status, useSetAdvisor: () => ({ mutate: (v: unknown) => advisor.mutate(v) }) }))
 
 window.HTMLElement.prototype.scrollIntoView = () => {}
-afterEach(() => {
+const mounted: ReturnType<typeof createRoot>[] = []
+afterEach(async () => {
+  while (mounted.length) {
+    const r = mounted.pop()!
+    await act(async () => r.unmount())
+  }
   document.body.innerHTML = ''
 })
 
@@ -58,7 +63,9 @@ test('harness picker groups the model select and the thought_level option; a que
 async function mount(el: ReactElement) {
   const host = document.createElement('div')
   document.body.append(host)
-  await act(async () => createRoot(host).render(el))
+  const root = createRoot(host)
+  mounted.push(root)
+  await act(async () => root.render(el))
   const lead = (text: string) => [...host.querySelectorAll('button')].find((b) => b.textContent === text)
   /** The chip row right after `row`: labels, the active one starred. */
   const chipsAfter = (row: Element | null | undefined) => {
@@ -376,4 +383,21 @@ test('setModel and setEffort update the session slice immediately without stream
     'model → openai/gpt-5.4',
     'effort → high',
   ])
+})
+
+test('before a harness session opens, ComposerModel shows "harness default" (or draft model/effort) without opening the native picker', async () => {
+  engine()
+  rpc.api = { list_sessions: async () => [], list_models: async () => catalog }
+  useDrafts.setState({ pick: { model: null, effort: null }, settings: { create: { harness: 'omp' } } })
+  const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+  try {
+    const p = await mount(createElement(QueryClientProvider, { client: qc }, createElement(ComposerModel, { session: null })))
+    expect(p.host.textContent).toContain('omp · harness default')
+    expect(p.host.querySelector('button')).toBeNull()
+
+    await act(async () => useDrafts.getState().setPick({ model: 'gpt-5.4', effort: 'high' }))
+    expect(p.host.textContent).toContain('omp · gpt-5.4 · high')
+  } finally {
+    useDrafts.setState({ pick: { model: null, effort: null }, settings: {} })
+  }
 })
