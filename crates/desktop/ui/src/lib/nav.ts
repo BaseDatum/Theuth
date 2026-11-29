@@ -65,7 +65,7 @@ export const projectsLandingTab = (supported: (tab: { required: Requirements }) 
 export const groupOf = (pathname: string): Group | null =>
   (['agents', 'projects', 'library'] as const).find((g) => tabOf(g, pathname)) ?? null
 
-export type Section = 'talk' | 'agents' | 'projects' | 'attention' | 'library' | 'meeting' | 'whiteboards' | 'decks' | 'costs' | 'settings' | null
+export type Section = 'talk' | 'agents' | 'projects' | 'attention' | 'library' | 'meeting' | 'whiteboards' | 'decks' | 'secrets' | 'costs' | 'settings' | null
 
 /** Which sidebar row `pathname` lights up; null for chats and the rest. */
 export const sectionOf = (pathname: string): Section => {
@@ -79,6 +79,8 @@ export const sectionOf = (pathname: string): Section => {
   if (pathname === '/whiteboards' || pathname.startsWith('/whiteboards/')) return 'whiteboards'
   // 229: the Decks row/rail lights itself (`sidebar/Decks.tsx`); Library stays dark under it.
   if (pathname === '/decks' || pathname.startsWith('/decks/')) return 'decks'
+  // The Secrets row lights itself; Library stays dark under it.
+  if (pathname === '/secrets' || pathname.startsWith('/secrets/')) return 'secrets'
   if (tabOf('library', pathname)) return 'library'
   if (pathname === '/costs' || pathname.startsWith('/costs/')) return 'costs'
   // 188: Settings is a page now, its footer button lit like any row.

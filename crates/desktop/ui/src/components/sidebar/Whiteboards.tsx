@@ -87,7 +87,19 @@ function WhiteboardsPopover({ trigger, side, active, wrap = (t) => t }: { trigge
   })
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      {wrap(<PopoverTrigger asChild>{trigger}</PopoverTrigger>)}
+      {wrap(
+        <PopoverTrigger
+          asChild
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' && !open && usePanes.getState().drag === null) {
+              e.preventDefault()
+              setOpen(true)
+            }
+          }}
+        >
+          {trigger}
+        </PopoverTrigger>,
+      )}
       <PopoverContent side={side} align="start" className={cn('w-64 p-1', dragging && 'pointer-events-none invisible')}>
         <WhiteboardsMenu rows={list.data ?? []} active={active} creating={create.isPending} onNew={() => create.mutate()} onPick={() => setOpen(false)} />
       </PopoverContent>
@@ -95,7 +107,7 @@ function WhiteboardsPopover({ trigger, side, active, wrap = (t) => t }: { trigge
   )
 }
 
-/** 218: the expanded sidebar's Whiteboards row (near Note); its popover lists the newest whiteboards. */
+/** 218: the expanded sidebar's Boards row (for `/whiteboards`); its popover lists the newest whiteboards. */
 export function WhiteboardsRow({ className }: { className?: string }) {
   const active = useWhiteboardHere()
   return (
@@ -104,8 +116,8 @@ export function WhiteboardsRow({ className }: { className?: string }) {
         side="right"
         active={active}
         trigger={
-          <SidebarMenuButton isActive={active !== undefined} className={className} aria-label="Whiteboards">
-            <Presentation /> <span>Whiteboards</span>
+          <SidebarMenuButton isActive={active !== undefined} className={className} aria-label="Boards">
+            <Presentation /> <span>Boards</span>
           </SidebarMenuButton>
         }
       />
@@ -113,7 +125,7 @@ export function WhiteboardsRow({ className }: { className?: string }) {
   )
 }
 
-/** 218: the collapsed rail's Whiteboards icon, same popover. `wrap` puts the rail tooltip around the trigger. */
+/** 218: the collapsed rail's Boards icon, same popover. `wrap` puts the rail tooltip around the trigger. */
 export function WhiteboardsRail({ itemClass, wrap }: { itemClass: string; wrap(trigger: ReactNode): ReactNode }) {
   const active = useWhiteboardHere()
   return (
@@ -122,7 +134,7 @@ export function WhiteboardsRail({ itemClass, wrap }: { itemClass: string; wrap(t
       active={active}
       wrap={wrap}
       trigger={
-        <button type="button" aria-label="Whiteboards" className={itemClass} data-active={active !== undefined || undefined}>
+        <button type="button" aria-label="Boards" className={itemClass} data-active={active !== undefined || undefined}>
           <Presentation className="size-[18px]" />
         </button>
       }

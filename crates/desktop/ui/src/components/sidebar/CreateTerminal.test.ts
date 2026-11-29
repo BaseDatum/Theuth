@@ -39,6 +39,7 @@ vi.mock('@tanstack/react-router', () => ({
 }))
 
 import { openViewTile } from '@/components/tiles/open'
+import { SidebarProvider } from '@/components/ui/sidebar'
 import { hasPendingDrop, tileLeaf, usePanes } from '@/lib/panes'
 import { tiling, untile } from '@/lib/panes.testing'
 import { queryKeys } from '@/lib/rpc'
@@ -47,8 +48,9 @@ import { RpcError } from '@/rpc/client'
 import { active } from '@/store/engine-scope'
 import { terminalPath, useUserTerminals } from '@/store/terminals'
 import {
-  CreateTerminalButton,
   CreateTerminalMenu,
+  CreateTerminalRail,
+  TerminalsRow,
   createUserTerminal,
   formatTerminalError,
   openTerminalPane,
@@ -305,9 +307,10 @@ describe('createUserTerminal, openTerminalPane, and older-node errors', () => {
     const root = createRoot(host)
     try {
       await act(async () => {
-        root.render(createElement(CreateTerminalButton))
+        root.render(createElement(SidebarProvider, { defaultOpen: true }, createElement(TerminalsRow)))
       })
-      const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Create terminal"]')!
+      const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Terminals"]')!
+      expect(trigger.textContent?.trim()).toBe('Terminals')
       await act(async () => {
         trigger.click()
       })
@@ -334,7 +337,33 @@ describe('createUserTerminal, openTerminalPane, and older-node errors', () => {
     }
   })
 
-  test('dragging CreateTerminalButton does not call engine_shell on start/cancel; calls engine_shell on valid drop and places at dropped (target, edge)', async () => {
+  test('CreateTerminalRail renders an accessible Terminals trigger that opens its popover on ArrowRight', async () => {
+    meshRef.data = {
+      self_id: 'self-1',
+      self_name: 'mac-studio',
+      peers: [
+        { id: 'peer-1', name: 'build-box', reachable: true, path: 'lan', last_seen_ms: Date.now() },
+      ],
+    }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(createElement(CreateTerminalRail, { itemClass: 'rail-item', wrap: (t) => t }))
+      })
+      const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Terminals"]')!
+      expect(trigger).not.toBeNull()
+      await act(async () => {
+        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+      })
+      expect(document.querySelector('[data-create-terminal-menu]')).not.toBeNull()
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
+  test('dragging TerminalsRow does not call engine_shell on start/cancel; calls engine_shell on valid drop and places at dropped (target, edge)', async () => {
     const ws = tiling(['a'])
     meshRef.data = { self_id: 'self-1', self_name: 'mac-studio', peers: [] }
     const engine_shell = vi.fn(async (engine?: string | null, shell?: string | null) => ({
@@ -356,9 +385,9 @@ describe('createUserTerminal, openTerminalPane, and older-node errors', () => {
 
     try {
       await act(async () => {
-        root.render(createElement(CreateTerminalButton))
+        root.render(createElement(SidebarProvider, { defaultOpen: true }, createElement(TerminalsRow)))
       })
-      const btn = host.querySelector<HTMLButtonElement>('button[aria-label="Create terminal"]')!
+      const btn = host.querySelector<HTMLButtonElement>('button[aria-label="Terminals"]')!
       btn.setPointerCapture = vi.fn()
       btn.hasPointerCapture = vi.fn(() => false)
       btn.releasePointerCapture = vi.fn()

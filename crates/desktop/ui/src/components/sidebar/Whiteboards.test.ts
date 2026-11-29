@@ -1,14 +1,26 @@
-import { createElement as h, type ReactNode } from 'react'
+import '../settings/test-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, createElement as h, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
+import { SidebarProvider } from '@/components/ui/sidebar'
 import type { DocSummary } from '@/rpc/bindings/method.agent.output'
 import { POPOVER_CAP } from './Rail'
-import { WhiteboardsMenu } from './Whiteboards'
+import { WhiteboardsMenu, WhiteboardsRail, WhiteboardsRow } from './Whiteboards'
 
 vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<object>()),
+  useNavigate: () => vi.fn(),
+  useRouterState: ({ select }: { select: (s: { location: { pathname: string } }) => unknown }) =>
+    select({ location: { pathname: '/whiteboards' } }),
   Link: ({ to, params, children, onClick: _o, ...rest }: { to: string; params?: { id: string }; children: ReactNode; onClick?: unknown }) =>
     h('a', { href: params ? to.replace('$id', params.id) : to, ...rest }, children),
+}))
+
+vi.mock('@/components/whiteboard/useWhiteboards', () => ({
+  useWhiteboards: () => ({ data: [] }),
+  useCreateWhiteboard: () => vi.fn(async () => 'wb-new'),
 }))
 
 const wb = (i: number) => ({ id: `w${i}`, title: `Board ${i}`, updated_ms: 1_700_000_000_000 - i * 1000 }) as unknown as DocSummary
@@ -29,4 +41,45 @@ test('an empty list still offers New whiteboard and All whiteboards', () => {
   expect(html).toContain('New whiteboard')
   expect(html).not.toContain('data-whiteboard=')
   expect(html).toContain('All whiteboards')
+})
+
+test('WhiteboardsRow and WhiteboardsRail display the "Boards" label, keep the Presentation icon, and open the /whiteboards popover', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const qc = new QueryClient()
+  try {
+    await act(async () => {
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: qc },
+          h(
+            SidebarProvider,
+            { defaultOpen: true },
+            h(WhiteboardsRow),
+            h(WhiteboardsRail, { itemClass: 'rail-item', wrap: (t) => t }),
+          ),
+        ),
+      )
+    })
+    const rowBtn = host.querySelector<HTMLButtonElement>('[data-sidebar="menu-button"][aria-label="Boards"]')!
+    expect(rowBtn).not.toBeNull()
+    expect(rowBtn.textContent?.trim()).toBe('Boards')
+    expect(rowBtn.querySelector('.lucide-presentation')).not.toBeNull()
+    expect(rowBtn.getAttribute('data-active')).toBe('true')
+
+    const railBtn = host.querySelector<HTMLButtonElement>('button.rail-item[aria-label="Boards"]')!
+    expect(railBtn).not.toBeNull()
+    expect(railBtn.querySelector('.lucide-presentation')).not.toBeNull()
+    expect(railBtn.getAttribute('data-active')).toBe('true')
+
+    await act(async () => {
+      railBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    expect(document.querySelector('[data-whiteboards-menu] a[href="/whiteboards"]')).not.toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    qc.clear()
+    host.remove()
+  }
 })
