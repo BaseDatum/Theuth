@@ -1149,7 +1149,7 @@ impl AcpChild {
     /// 06 §8.6: a peer message waits behind the open turn. Arm the batching
     /// window of an interrupt once; messages arriving inside it join it.
     fn arm_steer(&mut self, me: &ActorRef<Self>) {
-        if self.steer.mode != acp::SteerMode::Interrupt
+        if self.steer.mode == acp::SteerMode::Queue
             || self.steer_timer.is_some()
             || self.harness.is_none()
             || !self.queue.iter().any(|q| q.peer.is_some())
@@ -2653,6 +2653,48 @@ impl Message<SteerNow> for AcpChild {
         if !ready {
             return;
         }
+        if self.steer.mode == acp::SteerMode::Native
+            && !continuation
+            && !waiting
+            && let Some(harness) = self.harness.clone()
+            && harness.native_steer().is_some()
+        {
+            let (tid, scope) = (turn.id, turn.scope);
+            let parts = self.take_peers(tid, scope).await;
+            if parts.is_empty() {
+                return;
+            }
+            let text = self.noted(parts.join("\n\n"));
+            let stripped = crate::diff_output::strip(&text).into_owned();
+            if let Some(delivery) = harness.steer(stripped) {
+                tracing::info!(session = %self.id, harness = %self.name, "steer: delivering mid-turn via native steering");
+                match delivery {
+                    acp::SteerDelivery::Extension(fut) => match fut.await {
+                        Ok(acp::SteerOutcome::Injected | acp::SteerOutcome::StartedNewTurn) => {
+                            self.activity.delivered(Instant::now());
+                        }
+                        other => {
+                            tracing::warn!(session = %self.id, harness = %self.name, ?other, "native steer did not inject; sending session/prompt");
+                            self.prompt(&text, &me);
+                        }
+                    },
+                    acp::SteerDelivery::ConcurrentPrompt(fut) => {
+                        self.prompts += 1;
+                        let pid = self.prompts;
+                        if let Some(t) = &mut self.turn {
+                            t.prompt = pid;
+                            t.input = Some((text, Instant::now()));
+                        }
+                        self.activity.delivered(Instant::now());
+                        self.arm_stall(&me);
+                        let me_done = me.clone();
+                        tokio::spawn(async move { let _ = me_done.tell(PromptDone { id: pid, r: fut.await }).await; });
+                    }
+                }
+                self.arm_watch(&me);
+                return;
+            }
+        }
         tracing::info!(session = %self.id, harness = %self.name, continuation, waiting, "steer: interrupting the turn for a peer message");
         if let Err(e) = self.cancel_prompt() {
             self.closed(e, ctx).await;
@@ -2685,7 +2727,9 @@ impl Message<NudgeCheck> for AcpChild {
 
     async fn handle(&mut self, NudgeCheck(id): NudgeCheck, ctx: &mut Context<Self, Self::Reply>) {
         let me = ctx.actor_ref().clone();
-        let interrupt = self.steer.mode == acp::SteerMode::Interrupt;
+        let interrupt = self.steer.mode != acp::SteerMode::Queue
+            && !(self.steer.mode == acp::SteerMode::Native
+                && self.harness.as_ref().is_some_and(|h| h.native_steer().is_some()));
         let Some(turn) = &mut self.turn else { return };
         if turn.id != id || turn.watch.take().is_none() {
             return;

@@ -12767,10 +12767,13 @@ impl Message<ListAcp> for Agents {
                 tracing::warn!("acp/agents.yaml: {e:#}");
                 Default::default()
             });
+            let migrations = acp::registry::suggest_migration(&entries);
+            let migrations = &migrations;
             let logs = data_dir.join("logs");
             let logs = &logs;
             let probes = entries.iter().map(|(name, e)| async move {
                 let mut info = acp_info(name.clone(), e);
+                acp::registry::apply_migration_hint(&mut info, migrations);
                 if m.probe {
                     let r = acp::probe(
                         acp::Transport::Process(e.config()),
