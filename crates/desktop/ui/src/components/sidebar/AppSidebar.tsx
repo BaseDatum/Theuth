@@ -1,7 +1,7 @@
 import { Capability } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
-import { GROUPS } from '@/lib/nav'
+import { GROUPS, projectsLandingTab } from '@/lib/nav'
 import { requirements as talkRequirements } from '@/components/talk/requirements'
 import { requirements as noteRequirements } from '@/components/notes/requirements'
 import { requirements as whiteboardRequirements } from '@/components/whiteboard/requirements'
@@ -109,7 +109,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const agentsTab = GROUPS.agents.find(tab => supports(discovery, tab.required))
   const libraryTab = GROUPS.library.find(tab => supports(discovery, tab.required))
   // 223: Projects, or the task board alone on an engine without the project methods.
-  const projectsTab = GROUPS.projects.find(tab => supports(discovery, tab.required))
+  const projectsTab = projectsLandingTab(tab => supports(discovery, tab.required))
   const navigate = useNavigate()
   const { isMobile, setOpenMobile, toggleSidebar, state } = useSidebar()
   // Desktop collapsed: the icon rail (a phone keeps the full Sheet).

@@ -55,6 +55,12 @@ export const GROUPS: Record<Group, readonly { to: Tab; label: string; icon: Luci
 export const tabOf = (group: Group, pathname: string): string | null =>
   GROUPS[group].find((t) => pathname === t.to || pathname.startsWith(`${t.to}/`))?.to ?? null
 
+/** The tab the sidebar's Projects entry opens: Tasks when supported, else the first supported tab. The strip order stays as in GROUPS. */
+export const projectsLandingTab = (supported: (tab: { required: Requirements }) => boolean) => {
+  const tabs = GROUPS.projects.filter(supported)
+  return tabs.find((t) => t.to === '/tasks') ?? tabs[0]
+}
+
 /** The group whose tab owns `pathname`; null outside every section. */
 export const groupOf = (pathname: string): Group | null =>
   (['agents', 'projects', 'library'] as const).find((g) => tabOf(g, pathname)) ?? null
