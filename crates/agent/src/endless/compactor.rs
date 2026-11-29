@@ -1517,12 +1517,16 @@ impl ModelCompactor {
         forced: bool,
     ) -> (ChatRequest, ChatOptions) {
         let anthropic = t == Transport::Anthropic;
+        let resp = t == Transport::OpenAiResp;
         let mut messages = Vec::with_capacity(convo.len() + 2);
-        if t == Transport::Anthropic {
+        if anthropic {
             messages.push(
                 ChatMessage::system(system.to_owned()).with_options(CacheControl::Ephemeral1h),
             );
             messages.push(ChatMessage::user(ctx.to_owned()).with_options(CacheControl::Ephemeral));
+        } else if resp {
+            messages.push(ChatMessage::system(system.to_owned()));
+            messages.push(ChatMessage::user(ctx.to_owned()));
         } else {
             messages.push(ChatMessage::user(ctx.to_owned()));
         }
@@ -1531,7 +1535,11 @@ impl ModelCompactor {
             .iter_mut()
             .for_each(crate::diff_output::strip_message);
         let mut req = ChatRequest::new(messages);
-        if t != Transport::Anthropic {
+        if resp {
+            // Codex rejects a missing top-level `instructions`; an empty value is the canonical
+            // shape, while the real prompt is the cached input message.
+            req = req.with_system(String::new());
+        } else if !anthropic {
             req = req.with_system(system.to_owned());
         }
         let ant_off = anthropic && !self.chosen;
@@ -1558,7 +1566,7 @@ impl ModelCompactor {
             opts.with_stream_header_timeout(attempt)
                 .with_stream_read_timeout(attempt)
         };
-        if t == Transport::OpenAiLike {
+        if matches!(t, Transport::OpenAiLike | Transport::OpenAiResp) {
             opts = opts
                 .with_prompt_cache_key(format!("endless:{}", self.session))
                 .with_cache_control(CacheControl::Ephemeral24h);
@@ -2253,9 +2261,29 @@ mod tests {
         // R1-12 / R2-4: cloud first byte and idle = the attempt bound.
         assert_eq!(opts.stream_header_timeout, Some(Duration::from_secs(300)));
         assert_eq!(opts.stream_read_timeout, Some(Duration::from_secs(300)));
+        let (req, opts) = c.request(Transport::OpenAiResp, "<chat>\n</chat>", &convo);
+        assert_eq!(req.system.as_deref(), Some(""));
+        assert_eq!(req.messages.len(), 3);
+        assert_eq!(req.messages[0].role, genai::chat::ChatRole::System);
+        assert_eq!(
+            req.messages[0].content.first_text(),
+            Some(c.system.as_str())
+        );
+        assert!(req.messages[0].options.is_none());
+        assert_eq!(req.messages[1].role, genai::chat::ChatRole::User);
+        assert!(req.messages[1].options.is_none());
+        assert_eq!(
+            opts.prompt_cache_key.as_deref(),
+            Some(format!("endless:{}", c.session).as_str())
+        );
+        assert_eq!(opts.cache_control, Some(CacheControl::Ephemeral24h));
         let carried = crate::diff_output::carried("receipt");
         let convo = [ChatMessage::user(carried.clone())];
-        for transport in [Transport::Anthropic, Transport::OpenAiLike] {
+        for transport in [
+            Transport::Anthropic,
+            Transport::OpenAiLike,
+            Transport::OpenAiResp,
+        ] {
             let (request, _) = c.request(transport, &carried, &convo);
             for message in request
                 .messages

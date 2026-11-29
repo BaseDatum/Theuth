@@ -411,10 +411,7 @@ fn go_headers(session: SessionId, key: &str, opts: ChatOptions) -> ChatOptions {
     let mut headers = opts.extra_headers.clone().unwrap_or_default();
     headers.merge(vec![
         ("Authorization", format!("Bearer {key}")),
-        (
-            "User-Agent",
-            format!("theuth/{}", platform::version::get()),
-        ),
+        ("User-Agent", format!("theuth/{}", platform::version::get())),
         ("x-opencode-session", session.to_string()),
     ]);
     opts.with_extra_headers(headers)
@@ -1424,7 +1421,7 @@ mod tests {
         );
         assert_eq!(
             Transport::of(zen(&r("opencode/gpt-5.6-sol")).kind, ZEN_ENDPOINT),
-            Transport::OpenAiLike
+            Transport::OpenAiResp
         );
     }
 
