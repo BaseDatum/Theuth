@@ -26642,4 +26642,406 @@ done
         assert_eq!(r_obs.status, StopChildStatus::ObservedUnsupported);
         assert!(!r_obs.jobs_killed);
     }
+
+    /// Write a tiny stdio Python3 fake ACP harness and register it in
+    /// `<data_dir>/acp/agents.yaml` as `pyfake`. Returns the JSONL log path
+    /// where every received JSON-RPC frame is appended.
+    #[cfg(not(target_os = "ios"))]
+    fn install_py_fake_harness(data_dir: &Path) -> PathBuf {
+        let script = data_dir.join("pyfake_acp.py");
+        let log = data_dir.join("pyfake_acp.jsonl");
+        std::fs::write(
+            &script,
+            r#"import json, sys
+
+log_path = sys.argv[1]
+options = [
+    {
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "m1",
+        "options": [
+            {"value": "m1", "name": "m1"},
+            {"value": "m2", "name": "m2"},
+        ],
+    },
+    {
+        "id": "effort",
+        "name": "Effort",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": "low",
+        "options": [
+            {"value": "low", "name": "Low"},
+            {"value": "high", "name": "High"},
+        ],
+    },
+]
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    with open(log_path, "a", encoding="utf-8") as lf:
+        lf.write(json.dumps(msg) + "\n")
+        lf.flush()
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "promptCapabilities": {"image": True, "embeddedContext": True}
+                },
+            },
+        })
+    elif method == "session/new":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {"sessionId": "s-pyfake", "configOptions": options},
+        })
+    elif method == "session/set_config_option":
+        cid = msg["params"]["configId"]
+        val = msg["params"]["value"]
+        for opt in options:
+            if opt["id"] == cid:
+                opt["currentValue"] = val
+        send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": options}})
+    elif method == "session/prompt":
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-pyfake",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "ack"},
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+"#,
+        )
+        .unwrap();
+        let yaml = format!(
+            "pyfake:\n  command: python3\n  args:\n    - \"-u\"\n    - {:?}\n    - {:?}\n  mcp: false\n",
+            script.display().to_string(),
+            log.display().to_string(),
+        );
+        acp::save(data_dir, &serde_yaml::from_str(&yaml).unwrap()).unwrap();
+        log
+    }
+
+    /// Lane P3b: `CreateSession` with `harness` rejects unsupported options
+    /// (`memory=endless`, `advisor`, `private`) before creating a session,
+    /// forwards `model`, `effort`, and `skills`, attaches `notebook`, and
+    /// sets `PeerScope::Owner` like `create_durable`.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn create_session_acp_harness_forwards_options_attaches_notebook_sets_owner_scope_and_rejects_unsupported()
+    {
+        let (_scratch, a) = agents().await;
+        let store = a.store.clone();
+        let rt = a.rt.clone();
+        let data_dir = rt.data_dir.clone();
+        let log = install_py_fake_harness(&data_dir);
+
+        // Stage one skill under `<data_dir>/skills/demo-skill/SKILL.md`.
+        let skill_dir = data_dir.join("skills").join("demo-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: demo-skill\ndescription: demo\n---\nDemo body\n",
+        )
+        .unwrap();
+        let work_dir = crate::test_dir("acp-top-cwd");
+
+        let agents = Agents::spawn(a);
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        let mut rx = tap(&rt).await;
+
+        // 1. Unsupported options fail cleanly before creating any session row.
+        let err = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    memory: Some(MemoryMode::Endless),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await;
+        assert!(
+            refused(err).contains("endless memory"),
+            "memory=endless must error clearly"
+        );
+        let err = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    advisor: Some(("m".into(), None)),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await;
+        assert!(
+            refused(err).contains("advisor"),
+            "advisor must error clearly"
+        );
+        let err = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    retention: Retention::Private,
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await;
+        assert!(
+            refused(err).contains("private"),
+            "private retention must error clearly"
+        );
+        assert!(
+            store.list_sessions().await.unwrap().is_empty(),
+            "rejected creates must not leave rows behind"
+        );
+
+        // 2. Valid top-level ACP harness session forwards everything and sets Owner scope.
+        let open = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    model: Some("m2".into()),
+                    effort: Some("high".into()),
+                    skills: vec!["demo-skill".into()],
+                    notebook: Some("notes-1".into()),
+                    project: Some("proj-a".into()),
+                    cwd: Some(work_dir.path().display().to_string()),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(open.session, open.root);
+        let id = open.session;
+
+        let row = store.session(id).await.unwrap().unwrap();
+        assert_eq!(row.parent, None);
+        assert_eq!(row.agent.as_deref(), Some("pyfake"));
+        assert_eq!(row.notebook.as_deref(), Some("notes-1"));
+        assert_eq!(row.project.as_deref(), Some("proj-a"));
+        assert_eq!(
+            store.acp_skills(id).await.unwrap(),
+            vec!["demo-skill".to_owned()]
+        );
+        assert_eq!(
+            store.root_scope(id).await.unwrap(),
+            Some((PeerScope::Owner, None))
+        );
+        let policy_is_owner = agents
+            .ask(With(move |a: &mut Agents| {
+                a.communication.0.read().state(Some(id)).unwrap().scope == PeerScope::Owner
+            }))
+            .await
+            .unwrap();
+        assert!(policy_is_owner);
+
+        // Wait for the fake harness handshake (model + effort options applied).
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::HarnessModelChanged { session, model } if *session == id && model == "m2"),
+        )
+        .await;
+
+        let logged: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let set_opts: Vec<(&str, &str)> = logged
+            .iter()
+            .filter(|m| m["method"] == "session/set_config_option")
+            .map(|m| {
+                (
+                    m["params"]["configId"].as_str().unwrap(),
+                    m["params"]["value"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert!(
+            set_opts.contains(&("model", "m2")),
+            "model forwarded: {set_opts:?}"
+        );
+        assert!(
+            set_opts.contains(&("effort", "high")),
+            "effort forwarded: {set_opts:?}"
+        );
+        assert!(
+            work_dir
+                .path()
+                .join(".agents")
+                .join("skills")
+                .join("demo-skill")
+                .join("SKILL.md")
+                .exists(),
+            "requested skill materialised into cwd"
+        );
+    }
+
+    /// Lane P3b: a top-level ACP harness session created with `PeerScope::Owner`
+    /// can be addressed by `send_message` (`Deliver`) from another Owner root.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn acp_root_session_with_owner_scope_can_be_addressed_by_send_message() {
+        let (_scratch, a) = agents_with(true).await;
+        let rt = a.rt.clone();
+        let log = install_py_fake_harness(&rt.data_dir);
+        let work_dir = crate::test_dir("acp-peer-cwd");
+        let (agents, isolated_root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        let mut rx = tap(&rt).await;
+
+        let native_root = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        let acp_root = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    cwd: Some(work_dir.path().display().to_string()),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+
+        // An Isolated root cannot reach the Owner ACP root, while an Owner root can.
+        assert!(
+            agents
+                .ask(Deliver {
+                    from: isolated_root,
+                    to: format!("session:{acp_root}"),
+                    text: "should be refused".into(),
+                    await_reply: false,
+                    reply_to: None,
+                    request_id: None,
+                    admitted: CancellationToken::new(),
+                })
+                .await
+                .is_err(),
+            "isolated root must not address owner ACP root"
+        );
+
+        agents
+            .ask(Deliver {
+                from: native_root,
+                to: format!("session:{acp_root}"),
+                text: "hello top-level acp root".into(),
+                await_reply: false,
+                reply_to: None,
+                request_id: None,
+                admitted: CancellationToken::new(),
+            })
+            .await
+            .unwrap();
+
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::TurnFinished { session, stop_reason, .. } if *session == acp_root && stop_reason == "end_turn"),
+        )
+        .await;
+
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            logged.contains("hello top-level acp root"),
+            "peer message reached top-level ACP harness: {logged}"
+        );
+    }
+
+    /// Lane P3b: supervisor `ListQueued` and `Withdraw` work on live ACP
+    /// sessions over the `AcpChild` queue and release the ledger entry.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn acp_supervisor_withdraw_and_list_queued() {
+        let (_scratch, a) = agents().await;
+        let mut fake = node(&a, "box");
+        let rt = a.rt.clone();
+        let (agents, p) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        let mut rx = tap(&rt).await;
+
+        let (_, e1, _) = agents.ask(spawn_on(p, "box", "e1", "first")).await.unwrap();
+        fake.handshake(Vec::new(), None).await;
+        let (p1, _) = fake.prompt().await;
+
+        let qid = InputId::new();
+        agents
+            .ask(SendInput {
+                channel: None,
+                session: Some(e1),
+                text: "never send this".into(),
+                files: Vec::new(),
+                delivery: Delivery::NextTurn,
+                id: Some(qid),
+            })
+            .await
+            .unwrap();
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::InputQueued { session, id, .. } if *session == e1 && *id == qid),
+        )
+        .await;
+
+        let listed = agents.ask(ListQueued { session: e1 }).await.unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].id, qid);
+        assert_eq!(listed[0].text, "never send this");
+
+        let withdrawn = agents
+            .ask(Withdraw {
+                session: e1,
+                id: qid,
+            })
+            .await
+            .unwrap();
+        assert_eq!(withdrawn, "never send this");
+
+        let after = agents.ask(ListQueued { session: e1 }).await.unwrap();
+        assert!(after.is_empty(), "{after:?}");
+
+        fake.end_turn(&p1);
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::TurnFinished { session, .. } if *session == e1),
+        )
+        .await;
+        // No second prompt arrives for the withdrawn input.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), fake.next())
+                .await
+                .is_err(),
+            "withdrawn input must not be prompted"
+        );
+    }
 }

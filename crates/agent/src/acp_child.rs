@@ -3885,6 +3885,20 @@ pub(crate) mod tests {
             options: Vec<SessionConfigOption>,
             agent: Option<agent_client_protocol::schema::v1::Implementation>,
         ) {
+            self.handshake_with_caps(
+                options,
+                agent,
+                agent_client_protocol::schema::v1::PromptCapabilities::default(),
+            )
+            .await;
+        }
+
+        pub(crate) async fn handshake_with_caps(
+            &mut self,
+            options: Vec<SessionConfigOption>,
+            agent: Option<agent_client_protocol::schema::v1::Implementation>,
+            prompt_caps: agent_client_protocol::schema::v1::PromptCapabilities,
+        ) {
             let m = self.next().await;
             assert_eq!(m["method"], "initialize", "{m}");
             let caps = &m["params"]["clientCapabilities"];
@@ -3896,6 +3910,7 @@ pub(crate) mod tests {
             );
             let mut init = InitializeResponse::new(ProtocolVersion::V1);
             init.agent_info = agent;
+            init.agent_capabilities.prompt_capabilities = prompt_caps;
             self.respond(&m["id"], init);
             let m = self.next().await;
             assert_eq!(m["method"], "session/new", "{m}");
@@ -3919,13 +3934,19 @@ pub(crate) mod tests {
 
         /// The next `session/prompt`: `(id, text)`.
         pub(crate) async fn prompt(&mut self) -> (serde_json::Value, String) {
+            let (id, blocks) = self.prompt_blocks().await;
+            let text = blocks[0]["text"].as_str().unwrap().to_owned();
+            (id, text)
+        }
+
+        /// The next `session/prompt`: `(id, prompt content blocks)`.
+        pub(crate) async fn prompt_blocks(
+            &mut self,
+        ) -> (serde_json::Value, Vec<serde_json::Value>) {
             let m = self.next().await;
             assert_eq!(m["method"], "session/prompt", "{m}");
-            let text = m["params"]["prompt"][0]["text"]
-                .as_str()
-                .unwrap()
-                .to_owned();
-            (m["id"].clone(), text)
+            let blocks = m["params"]["prompt"].as_array().unwrap().clone();
+            (m["id"].clone(), blocks)
         }
 
         /// omp 18.2.9's refusal of a prompt while its loop runs.
@@ -7141,5 +7162,323 @@ pub(crate) mod tests {
         rig.silent(Duration::from_millis(300)).await;
         let row = rig.observed(ObservedSource::Rfd, "sess_child_1").await;
         assert_eq!(row.observed.unwrap().state, ObservedState::Running);
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut enc = png::Encoder::new(&mut bytes, 2, 2);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&[255, 0, 0].repeat(4)).unwrap();
+        drop(w);
+        bytes
+    }
+
+    /// Lane P3b: `UserInput.files` are encoded as ACP `image` / `resource` /
+    /// `resource_link` blocks according to `promptCapabilities`, falling back
+    /// to a text note listing paths when unsupported, and persisted in the store.
+    #[tokio::test]
+    async fn acp_user_input_files_send_image_resource_link_and_fallback() {
+        let files_dir = crate::test_dir("acp-files");
+        let img = files_dir.path().join("pic.png");
+        let txt = files_dir.path().join("note.txt");
+        let bin = files_dir.path().join("blob.bin");
+        std::fs::write(&img, tiny_png()).unwrap();
+        std::fs::write(&txt, "hello attached text").unwrap();
+        std::fs::write(&bin, b"\x00\x01\x02binary").unwrap();
+
+        // Case A: image + embedded_context supported.
+        let mut rig = Rig::tuned(Duration::from_secs(60), |_| {}, false).await;
+        let caps = agent_client_protocol::schema::v1::PromptCapabilities::new()
+            .image(true)
+            .embedded_context(true);
+        rig.fake.handshake_with_caps(Vec::new(), None, caps).await;
+        rig.actor
+            .tell(UserInput {
+                channel: None,
+                id: Some(InputId::new()),
+                text: "check these".into(),
+                files: vec![img.clone(), txt.clone(), bin.clone()],
+                ticket: None,
+                scope: None,
+                defer: false,
+            })
+            .await
+            .unwrap();
+        let (id, blocks) = rig.fake.prompt_blocks().await;
+        assert_eq!(blocks.len(), 4, "{blocks:?}");
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[0]["text"], "check these");
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["mimeType"], "image/png");
+        assert!(!blocks[1]["data"].as_str().unwrap_or_default().is_empty());
+        assert_eq!(blocks[2]["type"], "resource");
+        assert_eq!(blocks[2]["resource"]["text"], "hello attached text");
+        assert_eq!(blocks[3]["type"], "resource_link");
+        assert_eq!(blocks[3]["name"], "blob.bin");
+        rig.fake.end_turn(&id);
+        rig.until_finished().await;
+
+        let stored = rig.store.messages(rig.session).await.unwrap();
+        assert!(!stored.is_empty(), "user message persisted");
+        assert_eq!(stored[0].1.role, genai::chat::ChatRole::User);
+        let has_binary = stored[0]
+            .1
+            .content
+            .parts()
+            .iter()
+            .any(|p| matches!(p, genai::chat::ContentPart::Binary(_)));
+        assert!(has_binary, "image persisted as binary part: {:?}", stored[0]);
+
+        // Case B: neither image nor embedded_context supported -> text fallback.
+        let mut rig2 = Rig::new(Duration::from_secs(60)).await;
+        rig2.actor
+            .tell(UserInput {
+                channel: None,
+                id: Some(InputId::new()),
+                text: "fallback check".into(),
+                files: vec![img.clone(), txt.clone()],
+                ticket: None,
+                scope: None,
+                defer: false,
+            })
+            .await
+            .unwrap();
+        let (id2, blocks2) = rig2.fake.prompt_blocks().await;
+        assert_eq!(blocks2.len(), 1, "{blocks2:?}");
+        let body = blocks2[0]["text"].as_str().unwrap();
+        assert!(body.contains("fallback check"), "{body}");
+        assert!(body.contains("Attached files:"), "{body}");
+        assert!(body.contains(&img.display().to_string()), "{body}");
+        assert!(body.contains(&txt.display().to_string()), "{body}");
+        rig2.fake.end_turn(&id2);
+        rig2.until_finished().await;
+    }
+
+    /// Lane P3b: mid-turn `UserInput` respects steer mode (`Interrupt` cancels
+    /// & reprompts the same turn; `defer: true` and `SteerMode::Queue` wait for
+    /// the next turn) and emits `InputQueued` / `InputInjected`.
+    #[tokio::test]
+    async fn acp_user_input_steer_interrupt_defer_and_queue_modes() {
+        let files_dir = crate::test_dir("acp-steer-files");
+        let txt = files_dir.path().join("extra.txt");
+        std::fs::write(&txt, "steer file body").unwrap();
+
+        // 1) Interrupt mode, defer=false -> cancels active turn, reprompts same turn with file.
+        let mut rig = Rig::tuned(
+            Duration::from_secs(3600),
+            |c| c.steer = steering(40, None, 1),
+            false,
+        )
+        .await;
+        rig.fake
+            .handshake_with_caps(
+                Vec::new(),
+                None,
+                agent_client_protocol::schema::v1::PromptCapabilities::new().embedded_context(true),
+            )
+            .await;
+        rig.input("first").await;
+        let (p1, _) = rig.fake.prompt().await;
+        let start_evs = rig
+            .until(|e| matches!(e, AgentEvent::TurnStarted { .. }))
+            .await;
+        let turn1 = start_evs
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::TurnStarted { turn, .. } => Some(*turn),
+                _ => None,
+            })
+            .unwrap();
+
+        let steer_id = InputId::new();
+        rig.actor
+            .tell(UserInput {
+                channel: None,
+                id: Some(steer_id),
+                text: "change course".into(),
+                files: vec![txt.clone()],
+                ticket: None,
+                scope: None,
+                defer: false,
+            })
+            .await
+            .unwrap();
+        let q_evs = rig
+            .until(|e| matches!(e, AgentEvent::InputQueued { id, .. } if *id == steer_id))
+            .await;
+        assert!(q_evs.iter().any(|e| matches!(
+            e,
+            AgentEvent::InputQueued { id, defer: false, .. } if *id == steer_id
+        )));
+
+        rig.cancelled().await;
+        rig.fake
+            .respond(&p1, PromptResponse::new(StopReason::Cancelled));
+        let (p2, blocks2) = rig.fake.prompt_blocks().await;
+        let text2 = blocks2[0]["text"].as_str().unwrap();
+        assert!(text2.contains(STEER_NOTE), "{text2}");
+        assert!(text2.contains("change course"), "{text2}");
+        assert!(
+            blocks2.iter().any(|b| b["type"] == "resource"
+                && b["resource"]["text"] == "steer file body"),
+            "attached file survived steer reprompt: {blocks2:?}"
+        );
+        rig.fake.end_turn(&p2);
+        let done_evs = rig.until_finished().await;
+        assert!(
+            done_evs.iter().any(|e| matches!(
+                e,
+                AgentEvent::InputInjected { id, turn, .. } if *id == steer_id && *turn == turn1
+            )),
+            "InputInjected emitted on same turn: {done_evs:?}"
+        );
+        assert_eq!(started(&done_evs), 0, "no extra TurnStarted: {done_evs:?}");
+        assert_eq!(stop_reasons(&done_evs), ["end_turn"], "{done_evs:?}");
+
+        // 2) Interrupt mode, defer=true -> does NOT cancel active turn; opens next turn.
+        rig.input("second").await;
+        let (p3, _) = rig.fake.prompt().await;
+        let defer_id = InputId::new();
+        rig.actor
+            .tell(UserInput {
+                channel: None,
+                id: Some(defer_id),
+                text: "afterwards".into(),
+                files: Vec::new(),
+                ticket: None,
+                scope: None,
+                defer: true,
+            })
+            .await
+            .unwrap();
+        let dq_evs = rig
+            .until(|e| matches!(e, AgentEvent::InputQueued { id, .. } if *id == defer_id))
+            .await;
+        assert!(dq_evs.iter().any(|e| matches!(
+            e,
+            AgentEvent::InputQueued { id, defer: true, .. } if *id == defer_id
+        )));
+        rig.silent(Duration::from_millis(120)).await;
+        rig.fake.end_turn(&p3);
+        rig.until_finished().await;
+        let (p4, text4) = rig.fake.prompt().await;
+        assert_eq!(text4, "afterwards");
+        rig.fake.end_turn(&p4);
+        let evs4 = rig.until_finished().await;
+        assert!(
+            evs4.iter().any(|e| matches!(
+                e,
+                AgentEvent::InputInjected { id, .. } if *id == defer_id
+            )),
+            "{evs4:?}"
+        );
+
+        // 3) Queue mode, defer=false -> does NOT cancel active turn; opens next turn.
+        let mut qrig = steered(acp::Steer {
+            mode: acp::SteerMode::Queue,
+            ..steering(40, None, 1)
+        })
+        .await;
+        qrig.input("q-first").await;
+        let (qp1, _) = qrig.fake.prompt().await;
+        let q_id = InputId::new();
+        qrig.actor
+            .tell(UserInput {
+                channel: None,
+                id: Some(q_id),
+                text: "q-next".into(),
+                files: Vec::new(),
+                ticket: None,
+                scope: None,
+                defer: false,
+            })
+            .await
+            .unwrap();
+        qrig.until(|e| matches!(e, AgentEvent::InputQueued { id, .. } if *id == q_id))
+            .await;
+        qrig.silent(Duration::from_millis(120)).await;
+        qrig.fake.end_turn(&qp1);
+        qrig.until_finished().await;
+        let (qp2, qtext2) = qrig.fake.prompt().await;
+        assert_eq!(qtext2, "q-next");
+        qrig.fake.end_turn(&qp2);
+        let qevs2 = qrig.until_finished().await;
+        assert!(
+            qevs2.iter().any(|e| matches!(
+                e,
+                AgentEvent::InputInjected { id, .. } if *id == q_id
+            )),
+            "{qevs2:?}"
+        );
+    }
+
+    /// Lane P3b: `QueuedInputs` and `WithdrawInput` inspect and withdraw items
+    /// from the ACP child queue, emitting `InputWithdrawn` and disarming any
+    /// pending steer timer when no steerable input remains.
+    #[tokio::test]
+    async fn acp_withdraw_and_list_queued_over_child_queue() {
+        let mut rig = steered(steering(150, None, 1)).await;
+        rig.input("busy").await;
+        let (p1, _) = rig.fake.prompt().await;
+
+        let id1 = InputId::new();
+        let id2 = InputId::new();
+        let f1 = PathBuf::from("/tmp/sample-acp-withdraw.txt");
+        rig.actor
+            .tell(UserInput {
+                channel: None,
+                id: Some(id1),
+                text: "first queued".into(),
+                files: vec![f1.clone()],
+                ticket: None,
+                scope: None,
+                defer: false,
+            })
+            .await
+            .unwrap();
+        rig.actor
+            .tell(UserInput {
+                channel: None,
+                id: Some(id2),
+                text: "second queued".into(),
+                files: Vec::new(),
+                ticket: None,
+                scope: None,
+                defer: true,
+            })
+            .await
+            .unwrap();
+
+        let listed = rig.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert_eq!(listed[0].id, id1);
+        assert_eq!(listed[0].text, "first queued");
+        assert_eq!(listed[0].files, vec![f1]);
+        assert_eq!(listed[1].id, id2);
+        assert_eq!(listed[1].text, "second queued");
+
+        let removed = rig.actor.ask(WithdrawInput(id1)).await.unwrap();
+        assert_eq!(removed, "first queued");
+        rig.until(|e| matches!(e, AgentEvent::InputWithdrawn { id, .. } if *id == id1))
+            .await;
+
+        // Withdrawing the only steerable item disarmed the steer timer: no cancel fires.
+        rig.silent(Duration::from_millis(250)).await;
+
+        let again = rig.actor.ask(WithdrawInput(id1)).await;
+        assert!(again.is_err(), "second withdraw must fail");
+
+        let listed = rig.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].id, id2);
+
+        rig.fake.end_turn(&p1);
+        rig.until_finished().await;
+        let (p2, text2) = rig.fake.prompt().await;
+        assert_eq!(text2, "second queued");
+        rig.fake.end_turn(&p2);
+        rig.until_finished().await;
     }
 }
