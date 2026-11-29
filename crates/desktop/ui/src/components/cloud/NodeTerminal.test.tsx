@@ -10,6 +10,7 @@ const {
   closePopoutMock,
   registerNodeTerminalPopoutMock,
   terminalSpy,
+  composerSpy,
 } = vi.hoisted(() => ({
   backMock: vi.fn(),
   navigateMock: vi.fn(),
@@ -17,6 +18,7 @@ const {
   closePopoutMock: vi.fn(),
   registerNodeTerminalPopoutMock: vi.fn(),
   terminalSpy: vi.fn(),
+  composerSpy: vi.fn(),
 }))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -28,6 +30,13 @@ vi.mock('@/components/chat/TerminalViewer', () => ({
   Terminal: (props: Record<string, unknown>) => {
     terminalSpy(props)
     return h('div', { 'data-testid': 'terminal-stub', 'data-popped': String(Boolean(props.popped)) })
+  },
+}))
+
+vi.mock('./TerminalComposer', () => ({
+  TerminalComposer: (props: Record<string, unknown>) => {
+    composerSpy(props)
+    return h('div', { 'data-testid': 'terminal-composer-stub' })
   },
 }))
 
@@ -108,6 +117,9 @@ describe('NodeTerminal', () => {
     expect(document.title).toBe('Build Shell')
     expect(registerNodeTerminalPopoutMock).not.toHaveBeenCalled()
     expect(terminalSpy).toHaveBeenCalledWith(expect.objectContaining({ popped: false }))
+    expect(composerSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ engine: 'eng-1', shell: 'sh-1', title: 'Build Shell', popped: false, inTile: false }),
+    )
 
     await act(async () => {
       closeBtn!.click()
@@ -139,6 +151,9 @@ describe('NodeTerminal', () => {
     expect(document.title).toBe('Initial Title')
     expect(registerNodeTerminalPopoutMock).not.toHaveBeenCalled()
     expect(terminalSpy).toHaveBeenCalledWith(expect.objectContaining({ popped: false }))
+    expect(composerSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ engine: 'eng-1', shell: 'sh-1', title: 'Tile Shell', popped: false, inTile: true }),
+    )
 
     await view.unmount()
   })
@@ -154,6 +169,9 @@ describe('NodeTerminal', () => {
       shell: 'sh-1',
     })
     expect(terminalSpy).toHaveBeenCalledWith(expect.objectContaining({ popped: true }))
+    expect(composerSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ engine: 'eng-1', shell: 'sh-1', title: 'Popout Shell', popped: true, inTile: false }),
+    )
 
     const lastProps = terminalSpy.mock.calls.at(-1)?.[0] as { onExit?: () => void }
     await act(async () => {

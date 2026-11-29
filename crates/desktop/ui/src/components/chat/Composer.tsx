@@ -191,12 +191,12 @@ function useWidth(ref: RefObject<HTMLElement | null>): number | undefined {
 /** 215 C2: the model's slot on the composer's bar: the room every button leaves (it is the bar's one `flex-1` item), so
  * the label picks the longest step that fits (`modelStep`) and never pushes a button. Its own component: the slot's
  * live width re-renders the picker alone, never the whole composer, on every pixel of a drag. */
-function ModelSlot({ session, own, show }: { session: string | null; own: boolean | undefined; show: boolean }) {
+function ModelSlot({ session, own, show, targetEngine }: { session: string | null; own: boolean | undefined; show: boolean; targetEngine?: string | null }) {
   const slot = useRef<HTMLDivElement>(null)
   const room = useWidth(slot)
   return (
     <div ref={slot} data-model-slot="" className="-ml-1 flex min-w-0 flex-1 justify-end">
-      {show && <ComposerModel session={session} own={own} room={room} />}
+      {show && <ComposerModel session={session} own={own} room={room} targetEngine={targetEngine} />}
     </div>
   )
 }
@@ -403,6 +403,8 @@ export function Composer({
   deliver,
   draftScope,
   carries = false,
+  autoFocus = true,
+  targetEngine,
 }: {
   session: string | null
   /** The split pane this composer sits in when it is not `session`'s (a draft pane's id); `null` = not tiled, always addressed. */
@@ -438,6 +440,10 @@ export function Composer({
   draftScope?: string
   /** 218: the host sends something besides the words (the whiteboard's fresh marks): an empty box can send. */
   carries?: boolean
+  /** When `false`, never claim focus on mount/send or via `theuth:focus-composer` (e.g. docked over a terminal). */
+  autoFocus?: boolean
+  /** Explicit target engine for a draft (`session === null`), overriding `useDraftTarget` for model listing. */
+  targetEngine?: string | null
 }) {
   const client = useConnection(s => s.client)
   const canQuery1 = useQuerySupport(["list_models"])
@@ -474,8 +480,8 @@ export function Composer({
   // 148 R1: a new session starts on the draft's pick, else the engine's defaults (a draft pick never sets those).
   const defaultEffort = useConnection((s) => s.info?.default_effort)
   const { data: models } = useQuery({ enabled: canQuery1,
-    queryKey: queryKeys.models,
-    queryFn: () => api.list_models(),
+    queryKey: targetEngine ? [...queryKeys.models, targetEngine] : queryKeys.models,
+    queryFn: () => api.list_models(targetEngine),
   })
   // 52 §3.2: what happens to an image the main model cannot see; the server stays authoritative when this is stale.
   const { data: visionModel } = useQuery({ enabled: canQuery1_2,
@@ -650,23 +656,23 @@ export function Composer({
   // ⇧Esc lands in the focused pane's composer (or the new-chat draft when it is not in a pane).
   const focused = usePanes((s) => pane === null || s.focused === pane)
   useEffect(() => {
-    if (!focused) return
+    if (!autoFocus || !focused) return
     const focus = () => ref.current?.focus()
     window.addEventListener('theuth:focus-composer', focus)
     return () => window.removeEventListener('theuth:focus-composer', focus)
-  }, [focused])
+  }, [autoFocus, focused])
 
   /** COMPOSER-FOCUS (2026-10-07): the caret comes back after a send on desktop so Esc (`keys.stop`) cancels the turn;
    * never on touch, never away from a dialog or another input (`lib/composer-focus`). */
   const refocus = () => {
-    if (shouldRefocus(document.activeElement, box.current, touch())) ref.current?.focus()
+    if (autoFocus && shouldRefocus(document.activeElement, box.current, touch())) ref.current?.focus()
   }
   // A new chat's send navigates to `/c/$session`, whose composer mounts fresh: it takes the caret like the one that sent.
   // Keyed on `focused`, not mount: the route's `usePanes.show(session)` runs after this child's effects, so on mount
   // this pane is not the focused one yet. The guard keeps a click into another input or a dialog where it is.
   useEffect(() => {
-    if (focused) refocus()
-  }, [focused])
+    if (autoFocus && focused) refocus()
+  }, [autoFocus, focused])
 
   // Dictation (54 §7): Ctrl+D / the Mic button toggles; we own the caret. The local daemon owns the mic; on a
   // relay-linked engine this browser's mic streams to it instead (§4.5). Both voice buttons stay while a turn
@@ -1944,7 +1950,7 @@ export function Composer({
           {/* 215 C2: the spacer, and the model's slot at its right end: `flex-1` from a 0 basis, so its width is exactly
               the room left, whatever the label shows. `-ml-1` cancels its own gap — 4px a 280px pane needs. A HUD
               composer's chat is named on demand, so no picker; a voice note takes the row, so it goes meanwhile. */}
-          <ModelSlot session={session} own={ownModel} show={!resolveSession && stage === 'idle'} />
+          <ModelSlot session={session} own={ownModel} show={!resolveSession && stage === 'idle'} targetEngine={targetEngine} />
           {/* 76 §0.12: the former voice-note button is Talk — the live spoken conversation on this session. B3: while it
               runs here, the chat view keeps a compact indicator: tap opens the talk view, the x ends the talk. */}
           {talkHere ? (
