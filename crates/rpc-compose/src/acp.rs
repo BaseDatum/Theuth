@@ -264,10 +264,12 @@ pub async fn serve_mesh(rt: Runtime, module: rpc_core::ModuleFactory) {
         loop {
             match events.recv().await {
                 Ok(mesh::MeshEvent::Peer(_)) | Err(broadcast::error::RecvError::Lagged(_)) => break,
+                Ok(mesh::MeshEvent::Changed { reason }) if reason == "rename" => break,
                 Ok(
                     mesh::MeshEvent::Lease(_)
                     | mesh::MeshEvent::Nearby(_)
-                    | mesh::MeshEvent::Pair(_),
+                    | mesh::MeshEvent::Pair(_)
+                    | mesh::MeshEvent::Changed { .. },
                 ) => {}
                 Err(broadcast::error::RecvError::Closed) => return,
             }
