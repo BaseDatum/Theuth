@@ -102,7 +102,7 @@ export function ConnSettingsPanel({ info }: { info: ConnInfo }) {
   )
 }
 
-/** The harness-wide D20 keys (Settings › Secrets). */
+/** The harness-wide D20 keys (Settings › Security › Secrets). */
 export function ExternalSettingsPanel() {
   const api = useApi()
   const can = useQuerySupport(['get_external_settings', 'set_external_setting'])

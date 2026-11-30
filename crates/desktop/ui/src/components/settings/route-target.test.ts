@@ -88,13 +88,15 @@ test('4: an unknown id lands on Appearance; prototype keys are unknown too', () 
 })
 
 test('S4: a hidden tab lands on its category’s first shown tab, else Appearance', () => {
-  hide('vms', 'machine')
-  expect(routeTarget('vms', {})).toEqual({ kind: 'tab', tab: 'mesh', search: {} })
+  hide('messaging', 'machine')
+  expect(routeTarget('messaging', {})).toEqual({ kind: 'tab', tab: 'mesh', search: {} })
+  hide('vms')
+  expect(routeTarget('vms', {})).toEqual({ kind: 'tab', tab: 'appearance', search: {} })
   hide('signal', 'slack', 'telegram')
   expect(routeTarget('telegram', {})).toEqual({ kind: 'tab', tab: 'appearance', search: {} })
 })
 
-test('Network tabs have no desktop-local visible gate: routeTarget without discovery renders machine/mesh and aliases network to machine, machines to mesh', () => {
+test('Network and Compute tabs have no desktop-local visible gate: routeTarget without discovery renders them, Security › Secrets keeps external-secrets, and aliases network/machines', () => {
   // Runs against the real registry (no `hide()`), matching `beforeLoad` in `routes/settings.$tab.tsx` even on non-desktop clients.
   expect(routeTarget('machine', {})).toEqual({ kind: 'render' })
   expect(routeTarget('mesh', {})).toEqual({ kind: 'render' })
@@ -102,5 +104,6 @@ test('Network tabs have no desktop-local visible gate: routeTarget without disco
   expect(routeTarget('messaging', {})).toEqual({ kind: 'render' })
   expect(routeTarget('vms', {})).toEqual({ kind: 'render' })
   expect(routeTarget('devices', {})).toEqual({ kind: 'render' })
+  expect(routeTarget('external-secrets', {})).toEqual({ kind: 'render' })
   expect(routeTarget('network', {})).toEqual({ kind: 'tab', tab: 'machine', search: {} })
 })
