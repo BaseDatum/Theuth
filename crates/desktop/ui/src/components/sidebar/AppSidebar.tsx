@@ -59,7 +59,7 @@ import { SearchTrigger } from './SearchTrigger'
 import { SessionList } from './SessionList'
 import { SidebarPopoutButton } from './SidebarPopoutButton'
 import { WhiteboardsRail, WhiteboardsRow } from './Whiteboards'
-import { DecksRail, DecksRow } from './Decks'
+import { DecksRail, DecksRow, PinnedDecksRail, PinnedDecksRows } from './Decks'
 import { WorkspaceRail, WorkspaceRow } from './Workspaces'
 
 /** Injected by vite `define` from tauri.conf.json. */
@@ -343,6 +343,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </Capability>
             <Capability required={deckRequirements} hide>
               <DecksRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Decks">{t}</RailTip>} />
+              <PinnedDecksRail itemClass={RAIL_ITEM} wrap={(label, t) => <RailTip label={label}>{t}</RailTip>} />
             </Capability>
             <Capability required={secretsRequirements} hide>
               <RailTip label="Secrets">
@@ -529,7 +530,10 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </SidebarMenuItem>
           )}
           <Capability required={whiteboardRequirements} hide><WhiteboardsRow className="h-9 rounded-[10px] px-2.5" /></Capability>
-          <Capability required={deckRequirements} hide><DecksRow className="h-9 rounded-[10px] px-2.5" /></Capability>
+          <Capability required={deckRequirements} hide>
+            <DecksRow className="h-9 rounded-[10px] px-2.5" />
+            <PinnedDecksRows className="h-9 rounded-[10px] px-2.5" />
+          </Capability>
           <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-secrets">
             <SidebarMenuButton asChild isActive={section === 'secrets'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to="/secrets" {...dragSecrets}>
