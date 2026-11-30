@@ -15,8 +15,8 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { Api } from '@/rpc/bindings/client'
 import type { SendRecord } from '@/rpc/bindings/method.secrets.output'
-import { bytesLabel, fileFits, premiumRefusal } from './labels'
-import { EXTERNAL_DEFAULTS, type SendArgs, type SendPassword } from './types'
+import { bytesLabel, premiumRefusal } from './labels'
+import type { SendArgs, SendPassword } from './types'
 
 /** Copy a Send's link (`copy_send_link`) to the clipboard, cleared after 60 s while still there; never rendered. */
 export async function copySendLink(api: Api, id: string): Promise<void> {
@@ -39,17 +39,14 @@ type PasswordMode = 'none' | 'from' | 'ask'
 /**
  * §12.5 Send dialog: connection, name, text or file (with the file name the recipient sees), expires (24 h), delete,
  * max opens (1), password (none / from a vault secret / typed, masked), hide email (on), notes. Create calls the owner
- * RPC `create_send`; the user is the actor, so there is no card. File mode is off when the file is over
- * `send_max_file_mb`. A Premium refusal of a text-capable Send offers "Send as text instead". The created Send shows
- * Copy link once; the link goes to the clipboard and is never rendered.
+ * RPC `create_send`; the user is the actor, so there is no card. A Premium refusal of a text-capable Send offers
+ * "Send as text instead". The created Send shows Copy link once; the link goes to the clipboard and is never rendered.
  */
 export function SendDialog({ initial, open, onOpenChange }: { initial: SendSource; open: boolean; onOpenChange: (open: boolean) => void }) {
   const api = useApi()
   const can = useQuerySupport(['list_secret_connections', 'create_send', 'copy_send_link'])
   const conns = useQuery({ enabled: can && open, queryKey: queryKeys.secretConnections, queryFn: () => api.list_secret_connections() })
-  const limits = useQuery({ enabled: can && open, queryKey: queryKeys.secretExternalSettings, queryFn: () => api.get_external_settings(), retry: false })
   const bw = (conns.data ?? []).filter((c) => c.backend === 'bw')
-  const maxMb = limits.data?.send_max_file_mb ?? EXTERNAL_DEFAULTS.send_max_file_mb
   const [conn, setConn] = useState<string | null>(null)
   const [source, setSource] = useState<SendSource>(initial)
   const [asFile, setAsFile] = useState<string | null>(null)
@@ -67,9 +64,6 @@ export function SendDialog({ initial, open, onOpenChange }: { initial: SendSourc
   const [created, setCreated] = useState<SendRecord | null>(null)
   const target = conn ?? bw[0]?.conn ?? null
   const fileBytes = source.kind === 'file' ? source.bytes : null
-  const tooBig = !fileFits(fileBytes, maxMb)
-  // File mode is off when the file the dialog opened with is over the limit.
-  const initialTooBig = initial.kind === 'file' && !fileFits(initial.bytes, maxMb)
   const opens = Number(maxOpens)
   // `ask`: after Create, a masked one-field card asks for the password (§12.3 `SendPassword::Ask`); the dialog never holds it.
   const password = (): SendPassword | null => (pwMode === 'from' ? { from: pwFrom.trim() } : pwMode === 'ask' ? { ask: true } : null)
@@ -89,7 +83,6 @@ export function SendDialog({ initial, open, onOpenChange }: { initial: SendSourc
   const ready =
     target !== null &&
     (source.kind === 'text' ? source.source : source.file) &&
-    !tooBig &&
     (pwMode !== 'from' || pwFrom.trim())
   const create = async (a: SendArgs) => {
     if (!target) return
@@ -153,7 +146,7 @@ export function SendDialog({ initial, open, onOpenChange }: { initial: SendSourc
               <ToggleGroupItem value="text" disabled={initial.kind !== 'text'}>
                 Text
               </ToggleGroupItem>
-              <ToggleGroupItem value="file" disabled={initialTooBig}>
+              <ToggleGroupItem value="file">
                 File
               </ToggleGroupItem>
             </ToggleGroup>
@@ -179,11 +172,7 @@ export function SendDialog({ initial, open, onOpenChange }: { initial: SendSourc
                     </Button>
                   )}
                 </div>
-                {tooBig && (
-                  <div className="text-xs text-danger">
-                    Over the {maxMb} MB limit (Settings › Agent › Secrets › Send file size).
-                  </div>
-                )}
+                <div className="text-xs text-fg-tertiary">Bitwarden accepts files up to 500 MB.</div>
                 <Input aria-label="file name the recipient sees" placeholder="File name the recipient sees (default: the source's own)" value={fileName} onChange={(e) => setFileName(e.target.value)} />
               </>
             )}
