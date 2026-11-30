@@ -176,9 +176,10 @@ export function AttachPicker({
   })
   const attachableTerminals = useMemo(() => {
     const merged = [...userTerminals]
-    const seen = new Set(userTerminals.map((t) => `${t.engine}:${t.shell}`))
+    const norm = (e: string) => (e === 'local' ? '' : e)
+    const seen = new Set(userTerminals.map((t) => `${norm(t.engine)}:${t.shell}`))
     for (const t of liveTerminals.data ?? []) {
-      const eng = t.engine || engine
+      const eng = norm(t.engine)
       const k = `${eng}:${t.id}`
       if (seen.has(k)) continue
       seen.add(k)
@@ -186,11 +187,11 @@ export function AttachPicker({
         engine: eng,
         shell: t.id,
         name: t.name || t.command || t.id,
-        node: t.engine || '',
+        node: eng,
       })
     }
     return merged
-  }, [userTerminals, liveTerminals.data, engine])
+  }, [userTerminals, liveTerminals.data])
   const notes = useNotes()
   const knowledge = useQuery({
     queryKey: [...queryKeys.knowledgeList, 'attach'],

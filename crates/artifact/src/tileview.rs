@@ -215,12 +215,7 @@ impl Tool for ShowPtyTool {
                     .unwrap_or_default();
                 let matched = terminals
                     .iter()
-                    .find(|t| {
-                        t.id == target_id
-                            && target_engine
-                                .as_deref()
-                                .is_none_or(|e| t.engine.is_empty() || t.engine == e)
-                    })
+                    .find(|t| t.id == target_id)
                     .or_else(|| {
                         terminals
                             .iter()
@@ -243,11 +238,11 @@ impl Tool for ShowPtyTool {
                 let is_own_agent = matches!(
                     term.opener,
                     TerminalOpener::Agent { session } if session == cx.session
-                );
+                ) && target_engine.is_none();
                 if !is_own_agent {
-                    let attach_engine = target_engine
-                        .clone()
-                        .or_else(|| (!term.engine.is_empty()).then(|| term.engine.clone()));
+                    let attach_engine = (!term.engine.is_empty())
+                        .then(|| term.engine.clone())
+                        .or_else(|| target_engine.clone());
                     let _ = jobs
                         .ask(AttachWatcher {
                             id: term.id.clone(),
@@ -269,9 +264,13 @@ impl Tool for ShowPtyTool {
                     .map(|t| clean_title(&t))
                     .filter(|t| !t.is_empty())
                     .unwrap_or(default_title);
-                let engine = target_engine
-                    .or_else(|| (!term.engine.is_empty()).then(|| term.engine.clone()));
-                let owner_terminal = matches!(term.opener, TerminalOpener::Owner);
+                let engine = (!term.engine.is_empty())
+                    .then(|| term.engine.clone())
+                    .or(target_engine);
+                // Any terminal not owned locally by `cx.session` (owner-opened,
+                // another session's agent PTY, or remote mesh terminal) routes
+                // through the unified shell stream / `terminal_cancel` / popout path.
+                let owner_terminal = !is_own_agent;
                 (
                     JobTile {
                         job: term.id.clone(),
@@ -299,11 +298,13 @@ impl Tool for ShowPtyTool {
                 owner_terminal,
             })
             .await;
-        let content = job_receipt(
+        let content = job_receipt_with(
             &view,
             cx.session,
             spawned.as_ref(),
             crate::preview::feed_live(),
+            resolved_engine.as_deref(),
+            owner_terminal,
         );
         let mut structured = serde_json::json!({
             "session": cx.session,
@@ -349,13 +350,21 @@ fn plan(args: &ShowPtyArgs) -> Result<Plan, String> {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
-    let (job, command, name) = (given(&args.job), given(&args.command), given(&args.name));
+    let (job, command, name, engine) = (
+        given(&args.job),
+        given(&args.command),
+        given(&args.name),
+        given(&args.engine),
+    );
     match job {
         Some(_) if command.is_some() => Err("give job or command, not both".into()),
         Some(_) if name.is_some() || args.cwd.is_some() => {
             Err("`name` and `cwd` apply only when starting a terminal (no `job`)".into())
         }
         Some(job) => Ok(Plan::Show(job)),
+        None if engine.is_some() => {
+            Err("`engine` applies only when showing an existing terminal (pass `job`)".into())
+        }
         None => Ok(Plan::Spawn { command, name }),
     }
 }
@@ -487,12 +496,50 @@ fn default_job_title(j: &JobView) -> String {
         .unwrap_or_else(|| j.id.0.clone())
 }
 
-/// The text the model reads; the first line is fixed, one form per tile kind (211 §1, §5).
+/// Percent-encode a query parameter value in a `tile pty:` receipt token.
 #[cfg(not(target_os = "ios"))]
+fn encode_query_val(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// The text the model reads; the first line is fixed, one form per tile kind (211 §1, §5).
+#[cfg(all(test, not(target_os = "ios")))]
 fn job_receipt(v: &JobTile, session: SessionId, spawned: Option<&Spawned>, live: bool) -> String {
+    job_receipt_with(v, session, spawned, live, None, false)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn job_receipt_with(
+    v: &JobTile,
+    session: SessionId,
+    spawned: Option<&Spawned>,
+    live: bool,
+    engine: Option<&str>,
+    owner_terminal: bool,
+) -> String {
     let kind = if v.pty { "pty" } else { "job" };
+    let mut params = Vec::new();
+    if let Some(eng) = engine.filter(|e| !e.is_empty()) {
+        params.push(format!("engine={}", encode_query_val(eng)));
+    }
+    if owner_terminal {
+        params.push("owner=1".to_owned());
+    }
+    let query = if params.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", params.join("&"))
+    };
     let mut s = format!(
-        "{kind} view opened · {} · tile {kind}:{session}/{}",
+        "{kind} view opened · {} · tile {kind}:{session}/{}{query}",
         v.title, v.job
     );
     if let Some(sp) = spawned {
@@ -1310,6 +1357,11 @@ mod tests {
         assert_eq!(frame.event["type"], "PtyViewOpened");
         assert_eq!(frame.event["job"], term_id);
         assert_eq!(frame.event["owner_terminal"], true);
+        assert!(
+            out.content.contains("?owner=1"),
+            "owner terminal receipt must encode owner=1: {}",
+            out.content
+        );
 
         let _ = jobs
             .ask(tools::CloseOwnerTerminal {
@@ -1318,5 +1370,33 @@ mod tests {
                 by_session: None,
             })
             .await;
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn show_pty_plan_rejects_engine_without_job() {
+        let err = plan(&ShowPtyArgs {
+            engine: Some("remote-box".into()),
+            ..ShowPtyArgs::default()
+        })
+        .expect_err("engine without job must be rejected");
+        assert!(err.contains("engine"), "{err}");
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn job_receipt_with_encodes_engine_and_owner_flag() {
+        let tile = JobTile {
+            job: "main".into(),
+            title: "Node shell".into(),
+            running: true,
+            pty: true,
+        };
+        let r = job_receipt_with(&tile, session(), None, true, Some("peer-1"), true);
+        let first = r.lines().next().unwrap();
+        assert!(
+            first.ends_with("/main?engine=peer-1&owner=1"),
+            "unexpected first line: {first}"
+        );
     }
 }

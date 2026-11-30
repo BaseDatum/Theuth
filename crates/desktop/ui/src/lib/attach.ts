@@ -280,7 +280,9 @@ export function idOf(src: Source): string {
     case 'whiteboard':
       return src.doc.id
     case 'terminal':
-      return `${src.terminal.engine}:${src.terminal.shell}`
+      return src.terminal.engine && src.terminal.engine !== 'local'
+        ? `${src.terminal.engine}:${src.terminal.shell}`
+        : src.terminal.shell
   }
 }
 

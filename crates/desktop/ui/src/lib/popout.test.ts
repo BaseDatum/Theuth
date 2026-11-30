@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { type PopoutTarget, TILE_STASH, artifactsRail, canPopout, noteOpenMode, popoutLabel, popoutTitle, popoutMeeting, popoutSession, popoutSize, popoutTarget, popoutUrl, registerNodeTerminalPopout, soloPopout, stashTileProps, takeNodeTerminalPopout, tileProps, newChatPopout } from './popout'
+import { type PopoutTarget, TILE_STASH, artifactsRail, canPopout, findNodeTerminalPopout, noteOpenMode, popoutLabel, popoutTitle, popoutMeeting, popoutSession, popoutSize, popoutTarget, popoutUrl, registerNodeTerminalPopout, soloPopout, stashTileProps, takeNodeTerminalPopout, tileProps, newChatPopout } from './popout'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -351,8 +351,24 @@ test('a standalone node terminal pops out at /terminal/$engine/$shell with label
     clear: () => map.clear(),
   } as Storage
   registerNodeTerminalPopout(popoutLabel(t), { engine: 'node-1', shell: 'main' }, store)
+  expect(findNodeTerminalPopout('main', 'node-1', store)).toEqual({
+    label: popoutLabel(t),
+    engine: 'node-1',
+    shell: 'main',
+  })
+  expect(findNodeTerminalPopout('main', 'other-node', store)).toBeNull()
   expect(takeNodeTerminalPopout(popoutLabel(t), store)).toEqual({ engine: 'node-1', shell: 'main' })
+  expect(findNodeTerminalPopout('main', 'node-1', store)).toBeNull()
   expect(takeNodeTerminalPopout(popoutLabel(t), store)).toBeNull()
+  // Local/unmeshed marks match both undefined and 'local'.
+  const localTarget: PopoutTarget = { kind: 'node-terminal', engine: 'local', shell: 'main' }
+  registerNodeTerminalPopout(popoutLabel(localTarget), { engine: 'local', shell: 'main' }, store)
+  expect(findNodeTerminalPopout('main', undefined, store)).toEqual({
+    label: popoutLabel(localTarget),
+    engine: 'local',
+    shell: 'main',
+  })
+  expect(takeNodeTerminalPopout(popoutLabel(localTarget), store)).toEqual({ engine: 'local', shell: 'main' })
 })
 
 test('a Deck pops out with kind deck preserving section, snapshot, and title across URL roundtrip', async () => {

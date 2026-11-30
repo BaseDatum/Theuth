@@ -5,6 +5,7 @@ import {
   Terminal,
   TerminalScreen,
   TerminalSelect,
+  useNodeTerminalPoppedElsewhere,
   usePoppedElsewhere,
   useTerminals,
 } from '@/components/chat/TerminalViewer'
@@ -81,14 +82,17 @@ function JobTerminal({ tile, first, close }: TileRender) {
   const api = useApi()
   const { session, job, label, engine, ownerTerminal } = tile.props as JobTerminalProps
   const alone = useContext(TileAlone)
-  const elsewhere = usePoppedElsewhere(alone || ownerTerminal ? null : { session, job })
+  const unified = Boolean(ownerTerminal || engine)
+  const ptyElsewhere = usePoppedElsewhere(alone || unified ? null : { session, job })
+  const nodeElsewhere = useNodeTerminalPoppedElsewhere(alone || !unified ? null : { shell: job, engine })
+  const elsewhere = ptyElsewhere || nodeElsewhere !== null
   const [closing, setClosing] = useState(false)
   const stopTerminal = async () => {
     if (closing) return
     setClosing(true)
     try {
-      if (ownerTerminal) {
-        await api.shell_close(job, ...(engine ? [engine] : []))
+      if (unified) {
+        await api.terminal_cancel(session, job, engine ?? null)
       } else {
         await api.cancel_job(session, job)
       }
@@ -100,9 +104,12 @@ function JobTerminal({ tile, first, close }: TileRender) {
       setClosing(false)
     }
   }
-  const source = ownerTerminal
+  const source = unified
     ? ({ kind: 'shell', shell: job, engine } as const)
-    : ({ kind: 'pty', session, job, engine } as const)
+    : ({ kind: 'pty', session, job } as const)
+  const popOutTarget = unified
+    ? ({ kind: 'node-terminal', engine: engine || 'local', shell: job, name: label } as const)
+    : ({ kind: 'pty', session, job } as const)
   return (
     <TileFrame
       first={first}
@@ -123,17 +130,23 @@ function JobTerminal({ tile, first, close }: TileRender) {
           Stop
         </Button>
       }
-      popOut={
-        ownerTerminal && engine
-          ? () => openPopout({ kind: 'node-terminal', engine, shell: job })
-          : () => openPopout({ kind: 'pty', session, job })
-      }
+      popOut={() => openPopout(popOutTarget)}
       className="gap-2 p-2"
     >
       {elsewhere ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-md p-4 text-sm" style={{ backgroundColor: '#12100e', color: '#e8dcc8' }}>
           <p>{label} · opened in its own window</p>
-          <FocusWindowButton session={session} job={job} />
+          {nodeElsewhere ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void openPopout({ kind: 'node-terminal', engine: nodeElsewhere.engine, shell: nodeElsewhere.shell, name: label })}
+            >
+              Focus window
+            </Button>
+          ) : (
+            <FocusWindowButton session={session} job={job} />
+          )}
         </div>
       ) : (
         <Terminal source={source} label={label} />

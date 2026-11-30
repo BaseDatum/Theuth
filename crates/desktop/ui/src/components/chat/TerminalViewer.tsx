@@ -17,7 +17,16 @@ import { isApple } from '@/lib/chord'
 import { runsElsewhere } from '@/lib/front-door'
 import { useNeedsTerminalKeys } from '@/lib/mobile'
 import { useEngineLabel } from '@/lib/owner'
-import { canPopout, isPopout, openPopout, popoutLabel, popoutOpen } from '@/lib/popout'
+import {
+  canPopout,
+  findNodeTerminalPopout,
+  isPopout,
+  onNodeTerminalPopoutChange,
+  openPopout,
+  popoutLabel,
+  popoutOpen,
+  takeNodeTerminalPopout,
+} from '@/lib/popout'
 import { isTauri, onPopoutClosed } from '@/lib/tauri'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { macKeyBytes } from '@/lib/terminal-keys'
@@ -226,9 +235,11 @@ export function clearPopoutMark(j: JobRef): void {
 }
 const subscribeMarks = (cb: () => void) => {
   markListeners.add(cb)
+  const offNode = onNodeTerminalPopoutChange(cb)
   if (typeof window !== 'undefined') window.addEventListener('storage', cb)
   return () => {
     markListeners.delete(cb)
+    offNode()
     if (typeof window !== 'undefined') window.removeEventListener('storage', cb)
   }
 }
@@ -265,6 +276,57 @@ export function usePoppedElsewhere(job: JobRef | null): boolean {
     }
   }, [session, jobId, isMarked])
   return isMarked
+}
+
+/**
+ * Whether an owner/node terminal (`shell` on optional `engine`) is already open in its own
+ * `node-terminal` popout window. When true, an inline `show_pty` tile must render a stub
+ * instead of mounting a competing `<Terminal>` that would steal focus and resize the owner's window.
+ */
+export function useNodeTerminalPoppedElsewhere(
+  target: { shell: string; engine?: string } | null,
+): { engine: string; shell: string } | null {
+  const shell = target?.shell ?? null
+  const engine = target?.engine
+  const foundKey = useSyncExternalStore(
+    subscribeMarks,
+    () => {
+      if (!shell) return ''
+      const found = findNodeTerminalPopout(shell, engine)
+      return found ? `${found.label}\0${found.engine}\0${found.shell}` : ''
+    },
+    () => '',
+  )
+  const parsed = foundKey
+    ? (() => {
+        const [label = '', foundEngine = '', foundShell = ''] = foundKey.split('\0')
+        return { label, engine: foundEngine, shell: foundShell }
+      })()
+    : null
+  const foundLabel = parsed?.label ?? null
+  const foundEngine = parsed?.engine ?? null
+  const foundShell = parsed?.shell ?? null
+  useEffect(() => {
+    if (!foundLabel || foundEngine === null || !foundShell || !isTauri()) return
+    const popTarget = { kind: 'node-terminal', engine: foundEngine, shell: foundShell } as const
+    let cancelled = false
+    const verify = () => {
+      void popoutOpen(popTarget).then((open) => {
+        if (!cancelled && !open) takeNodeTerminalPopout(foundLabel)
+      })
+    }
+    verify()
+    window.addEventListener('focus', verify)
+    const off = onPopoutClosed((closed) => {
+      if (closed === foundLabel) takeNodeTerminalPopout(foundLabel)
+    })
+    return () => {
+      cancelled = true
+      window.removeEventListener('focus', verify)
+      void off.then((u) => u())
+    }
+  }, [foundLabel, foundEngine, foundShell])
+  return parsed ? { engine: parsed.engine, shell: parsed.shell } : null
 }
 
 /** "Open in new window" for one terminal; nothing where no second window exists. */

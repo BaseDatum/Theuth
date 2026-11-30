@@ -86,8 +86,10 @@ function openFileInWindow(ref: AttachRef): void {
 }
 
 function parseTerminalId(id: string): { engine: string; shell: string } | null {
+  if (!id) return null
   const sep = id.indexOf(':')
-  if (sep <= 0 || sep === id.length - 1) return null
+  if (sep < 0) return { engine: 'local', shell: id }
+  if (sep === 0 || sep === id.length - 1) return null
   return { engine: id.slice(0, sep), shell: id.slice(sep + 1) }
 }
 
