@@ -1830,3 +1830,431 @@ async fn output_file_serves_images_and_code_only() {
         assert!(file(refused).await.is_err(), "{refused}");
     }
 }
+
+/// Regression: cell A runs and fails -> press danger cell B (`after: A`) -> confirm twice
+/// concurrently -> deduplicates to a single run, executes immediately (never stuck in `queued`),
+/// and finishes `Done` with `ran_past` recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_predecessor_and_double_confirm_runs_dependent_danger_cell_once() {
+    let _one = note::DOCS_TEST.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let cells = cells_in(&dir).await;
+    if !python_here(&cells, &dir).await {
+        return;
+    }
+    let cwd = format!("#| cwd: {}", dir.display());
+    let blocks: HashMap<String, String> = [
+        (
+            "py-preview",
+            format!("#| name: py-preview\n{cwd}\nraise RuntimeError('boom')"),
+        ),
+        (
+            "py-apply",
+            format!(
+                "#| name: py-apply\n#| label: Apply\n#| danger\n#| after: py-preview\n{cwd}\nprint('applied ok')"
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    note::set_docs(Arc::new(Blocks(blocks.clone())));
+    let doc = DocId("d-fail-after".into());
+    let scope = Scope::Doc(doc.clone());
+    let cell = |n: &str| CellRef::Note {
+        doc: doc.clone(),
+        key: NoteKey::Block(n.into()),
+    };
+    let req = |name: &str, id: &str, confirmed: bool| RunRequest {
+        cell: cell(name),
+        seen: surface::cell::digest(&blocks[name]),
+        mode: RunMode::Cell,
+        run: RunId(id.into()),
+        edited: None,
+        member_ack: None,
+        confirmed,
+        pressed_by: "desktop · test".into(),
+    };
+    let wait_done = |id: RunId| {
+        let cells = cells.clone();
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                if let Ok(Some(r)) = cells.find_run(&id).await
+                    && r.ended_ms.is_some()
+                    && !cells.is_live(&id)
+                {
+                    return r;
+                }
+                assert!(Instant::now() < deadline, "{id} never finished");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+
+    // 1. Run cell A; it completes and fails.
+    let a = cells.run(req("py-preview", "r_a", false)).await.unwrap();
+    let a = wait_done(a.id).await;
+    assert_eq!(a.state, RunState::Failed);
+
+    // 2. Dependent danger cell B is disarmed (reason names the failed predecessor) and refuses unconfirmed.
+    let st = cells
+        .state(scope.clone(), vec![cell("py-apply")])
+        .await
+        .unwrap();
+    assert_eq!(
+        st.cells[0].disarmed.as_deref(),
+        Some("after: py-preview did not succeed — run it again")
+    );
+    assert!(matches!(
+        cells.run(req("py-apply", "r_b0", false)).await,
+        Err(CellsError::Disarmed(_))
+    ));
+
+    // 3. Confirm cell B twice concurrently (simulating rapid double-confirm).
+    let (r1, r2) = tokio::join!(
+        cells.run(req("py-apply", "r_b1", true)),
+        cells.run(req("py-apply", "r_b2", true)),
+    );
+    let (r1, r2) = (r1.unwrap(), r2.unwrap());
+    assert_eq!(
+        r1.id, r2.id,
+        "repeated confirm presses must attach to one run, not double-enqueue"
+    );
+
+    // 4. B executes immediately and completes Done (never stuck queued).
+    let b = wait_done(r1.id.clone()).await;
+    assert_eq!(b.state, RunState::Done);
+    assert_eq!(
+        b.ran_past.as_deref(),
+        Some("ran past after: py-preview — it did not succeed")
+    );
+    let out = cells.output(b.id.clone(), 0, 4096, false).await.unwrap();
+    assert!(out.text.contains("applied ok"), "{:?}", out.text);
+
+    // Exactly two runs recorded in the scope (A and one B).
+    let all = cells.runs(scope.clone(), 10).await.unwrap();
+    assert_eq!(all.len(), 2, "{all:?}");
+    for k in cells.kernels_of(&scope) {
+        cells.kernel_close(k.id).await.unwrap();
+    }
+}
+
+/// Regression: a shell predecessor that fails AND exits the shell (`set -e; false`) releases the
+/// kernel slot cleanly so a confirmed `after:` danger cell runs right away without staying queued
+/// or colliding on the kernel job name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_shell_exiting_kernel_releases_queue_for_confirmed_after_cell() {
+    if !Path::new("/bin/bash").is_file() {
+        return;
+    }
+    let _one = note::DOCS_TEST.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let rt = Runtime::new(figment::Figment::new(), dir.join("data"));
+    let _jobs = jobs_actor(&rt);
+    let cells = start(&rt, CellsConfig::default()).await;
+    *cells.inner.env.lock().await = Some(env_with(&dir));
+
+    let cwd = format!("#| cwd: {}", dir.display());
+    let blocks: HashMap<String, String> = [
+        (
+            "sh-preview",
+            format!("#| name: sh-preview\n{cwd}\nset -e\nfalse"),
+        ),
+        (
+            "sh-apply",
+            format!(
+                "#| name: sh-apply\n#| label: Apply\n#| danger\n#| after: sh-preview\n{cwd}\necho shell-applied"
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    note::set_docs(Arc::new(Blocks(blocks.clone())));
+    let doc = DocId("d-sh-after".into());
+    let scope = Scope::Doc(doc.clone());
+    let cell = |n: &str| CellRef::Note {
+        doc: doc.clone(),
+        key: NoteKey::Block(n.into()),
+    };
+    let req = |name: &str, id: &str, confirmed: bool| RunRequest {
+        cell: cell(name),
+        seen: surface::cell::digest(&blocks[name]),
+        mode: RunMode::Cell,
+        run: RunId(id.into()),
+        edited: None,
+        member_ack: None,
+        confirmed,
+        pressed_by: "desktop · test".into(),
+    };
+    let wait_done = |id: RunId| {
+        let cells = cells.clone();
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                if let Ok(Some(r)) = cells.find_run(&id).await
+                    && r.ended_ms.is_some()
+                    && !cells.is_live(&id)
+                {
+                    return r;
+                }
+                assert!(Instant::now() < deadline, "{id} never finished");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+
+    let a = cells.run(req("sh-preview", "r_sa", false)).await.unwrap();
+    let a = wait_done(a.id).await;
+    assert_eq!(a.state, RunState::Failed);
+
+    let (b1, b2) = tokio::join!(
+        cells.run(req("sh-apply", "r_sb1", true)),
+        cells.run(req("sh-apply", "r_sb2", true)),
+    );
+    let (b1, b2) = (b1.unwrap(), b2.unwrap());
+    assert_eq!(b1.id, b2.id);
+
+    let b = wait_done(b1.id.clone()).await;
+    assert_eq!(b.state, RunState::Done, "summary={:?}", b.summary);
+    let out = cells.output(b.id.clone(), 0, 4096, false).await.unwrap();
+    assert!(out.text.contains("shell-applied"), "{:?}", out.text);
+
+    for k in cells.kernels_of(&scope) {
+        cells.kernel_close(k.id).await.unwrap();
+    }
+}
+
+/// Regression: if a kernel slot's worker channel is closed (worker exited), pressing a cell
+/// respawns a live worker instead of silently dropping the run into permanent `Queued`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dead_worker_channel_respawns_and_dispatches_queued_run() {
+    let _one = note::DOCS_TEST.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let cells = cells_in(&dir).await;
+    if !python_here(&cells, &dir).await {
+        return;
+    }
+    let cwd = format!("#| cwd: {}", dir.display());
+    let text = format!("#| name: py-respawn\n{cwd}\nprint('dispatched')");
+    note::set_docs(Arc::new(Blocks([("py-respawn".to_owned(), text.clone())].into())));
+    let doc = DocId("d-respawn".into());
+    let scope = Scope::Doc(doc.clone());
+    let cell = CellRef::Note {
+        doc: doc.clone(),
+        key: NoteKey::Block("py-respawn".into()),
+    };
+    let env = cells.login_env().await;
+    let (spec, _) = crate::interp::resolve(None, &dir, &env.vars, true)
+        .await
+        .unwrap();
+    let kid = KernelId {
+        scope: scope.clone(),
+        spec,
+        instance: 0,
+    };
+    let key = json(&kid);
+    // Insert a slot whose receiver has already been dropped (closed worker channel).
+    let (dead_tx, dead_rx) = mpsc::unbounded_channel();
+    drop(dead_rx);
+    cells.inner.state.lock().kernels.insert(
+        key,
+        Slot {
+            id: kid,
+            label: "Python".into(),
+            kernel: None,
+            log: None,
+            tx: dead_tx,
+            prev_cell: None,
+            last_used: Instant::now(),
+            busy: true,
+            env_warning: None,
+            pending: 0,
+            seed: None,
+            snap_at: None,
+        },
+    );
+    let r = cells
+        .run(RunRequest {
+            cell,
+            seen: surface::cell::digest(&text),
+            mode: RunMode::Cell,
+            run: RunId("r_respawn".into()),
+            edited: None,
+            member_ack: None,
+            confirmed: false,
+            pressed_by: "desktop · test".into(),
+        })
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let done = loop {
+        if let Ok(Some(cur)) = cells.find_run(&r.id).await
+            && cur.ended_ms.is_some()
+            && !cells.is_live(&r.id)
+        {
+            break cur;
+        }
+        assert!(Instant::now() < deadline, "run stayed queued on dead worker");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(done.state, RunState::Done);
+    for k in cells.kernels_of(&scope) {
+        cells.kernel_close(k.id).await.unwrap();
+    }
+}
+
+/// A mock kernel that accepts `execute` and never emits `KernelEvent::Started`.
+struct WedgedKernel(KernelSpec, Mutex<Option<crate::kernel::KernelSink>>);
+
+#[async_trait::async_trait]
+impl Kernel for WedgedKernel {
+    fn spec(&self) -> &KernelSpec {
+        &self.0
+    }
+    fn phase(&self) -> KernelPhase {
+        KernelPhase::Ready
+    }
+    async fn execute(&self, _: ExecuteRequest, sink: crate::kernel::KernelSink) -> Result<()> {
+        *self.1.lock() = Some(sink);
+        Ok(())
+    }
+    async fn input(&self, _: &RunId, _: Vec<u8>) -> Result<()> {
+        Ok(())
+    }
+    async fn interrupt(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn kill(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn shutdown(&self) -> Result<()> {
+        self.1.lock().take();
+        Ok(())
+    }
+    fn live_cwd(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Regression: a wedged kernel that never emits `Started` must not leave the run stuck in
+/// `Queued` forever — the startup watchdog resets the kernel and ends the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wedged_kernel_that_never_starts_does_not_stay_queued_forever() {
+    let _one = note::DOCS_TEST.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let cells = cells_in(&dir).await;
+    if !python_here(&cells, &dir).await {
+        return;
+    }
+    cells.inner.state.lock().start_timeout = Some(Duration::from_millis(150));
+    let cwd = format!("#| cwd: {}", dir.display());
+    let text = format!("#| name: py-wedged\n{cwd}\nprint('after-reset')");
+    note::set_docs(Arc::new(Blocks([("py-wedged".to_owned(), text.clone())].into())));
+    let doc = DocId("d-wedged".into());
+    let scope = Scope::Doc(doc.clone());
+    let cell = CellRef::Note {
+        doc: doc.clone(),
+        key: NoteKey::Block("py-wedged".into()),
+    };
+    let env = cells.login_env().await;
+    let (spec, _) = crate::interp::resolve(None, &dir, &env.vars, true)
+        .await
+        .unwrap();
+    let kid = KernelId {
+        scope: scope.clone(),
+        spec: spec.clone(),
+        instance: 0,
+    };
+    let key = json(&kid);
+    let (tx, rx) = mpsc::unbounded_channel();
+    {
+        let me = cells.clone();
+        let k = key.clone();
+        tokio::spawn(async move { me.worker(k, rx).await });
+    }
+    cells.inner.state.lock().kernels.insert(
+        key,
+        Slot {
+            id: kid,
+            label: "Python".into(),
+            kernel: Some(Arc::new(WedgedKernel(spec, Mutex::new(None)))),
+            log: None,
+            tx,
+            prev_cell: None,
+            last_used: Instant::now(),
+            busy: false,
+            env_warning: None,
+            pending: 0,
+            seed: None,
+            snap_at: None,
+        },
+    );
+    let r = cells
+        .run(RunRequest {
+            cell: cell.clone(),
+            seen: surface::cell::digest(&text),
+            mode: RunMode::Cell,
+            run: RunId("r_wedged".into()),
+            edited: None,
+            member_ack: None,
+            confirmed: false,
+            pressed_by: "desktop · test".into(),
+        })
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let done = loop {
+        if let Ok(Some(cur)) = cells.find_run(&r.id).await
+            && cur.ended_ms.is_some()
+            && !cells.is_live(&r.id)
+        {
+            break cur;
+        }
+        assert!(Instant::now() < deadline, "wedged run stayed queued");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(done.state, RunState::Failed);
+    assert!(
+        done.summary
+            .as_deref()
+            .is_some_and(|s| s.contains("did not start")),
+        "{:?}",
+        done.summary
+    );
+    // Resetting the wedged kernel lets the next press start a fresh kernel and succeed.
+    cells.inner.state.lock().start_timeout = None;
+    let r2 = cells
+        .run(RunRequest {
+            cell,
+            seen: surface::cell::digest(&text),
+            mode: RunMode::Cell,
+            run: RunId("r_recovered".into()),
+            edited: None,
+            member_ack: None,
+            confirmed: false,
+            pressed_by: "desktop · test".into(),
+        })
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let done2 = loop {
+        if let Ok(Some(cur)) = cells.find_run(&r2.id).await
+            && cur.ended_ms.is_some()
+            && !cells.is_live(&r2.id)
+        {
+            break cur;
+        }
+        assert!(Instant::now() < deadline, "recovered run never finished");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(done2.state, RunState::Done);
+    for k in cells.kernels_of(&scope) {
+        cells.kernel_close(k.id).await.unwrap();
+    }
+}

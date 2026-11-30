@@ -317,28 +317,29 @@ export function NoteCell({ doc, key_, cell, code, editor, editable, block, block
 
   const act = (f: () => Promise<unknown>, handled?: (e: unknown) => boolean) => {
     setNotice(ref, null)
-    f().then(
+    return f().then(
       () => refresh(scope),
       (e: unknown) => {
         if (!handled?.(e)) setNotice(ref, errorText(e))
-        void refresh(scope)
+        return refresh(scope)
       },
     )
   }
   // `confirmed` only from the presses past a warning: Run anyway, the second ►, the danger confirm (or its "Don't ask
   // again"). `text`: the cell text the press was made on (an ask's press-time text; else what is on screen now).
-  const run = (mode: CellRunMode, confirmed = false, text = code, ack = pub8) => {
+  const runWith = (mode: CellRunMode, confirmed = false, text = code, ack = pub8) => {
     const pressed = pressNote(api, ref, text, mode, ack, confirmed)
     // §6.2, §12.3: the author is unknown (`MemberAck("?")`): the press waits for the user's go.
-    act(
+    const settled = act(
       () => pressed,
       (e) => e instanceof RpcError && (e.data as { reason?: string; member?: string } | null)?.member === '?' && (setUnsure({ mode, confirmed, text }), true),
     )
-    return pressed
+    return { pressed, settled }
   }
+  const run = (mode: CellRunMode, confirmed = false, text = code, ack = pub8) => runWith(mode, confirmed, text, ack).pressed
   const [unsure, setUnsure] = useState<{ mode: CellRunMode; confirmed: boolean; text: string } | null>(null)
   const callbacks = {
-    onRun: run,
+    onRun: (mode: CellRunMode, confirmed?: boolean) => runWith(mode, confirmed).settled,
     onStop: (kill: boolean) => latest && act(() => api.cell_stop(latest.id, kill)),
     onInput: (data: string) => latest && act(() => api.cell_input(latest.id, utf8ToB64(data))),
     onAsk: () => latest && act(() => api.cell_ask(latest.id)),
