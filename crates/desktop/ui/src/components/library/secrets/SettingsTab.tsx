@@ -9,7 +9,7 @@ import { AskSwitches, ConnSettingsPanel, ExternalSettingsPanel } from './ConnSet
 import { backendLabel, statusLabel } from './labels'
 
 /**
- * 221 §8 Settings › Agent › Secrets: the harness-wide D20 keys (Send file size, Copy link needs a press), and each
+ * 221 §8 Settings › Agent › Secrets: the harness-wide D20 keys (Copy link needs a press), and each
  * connection's ask switches and Settings disclosure — the same controls as the Secrets page, which adds and removes
  * connections.
  */
