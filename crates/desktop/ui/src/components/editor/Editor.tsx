@@ -22,7 +22,8 @@ import {
 import { BlockNoteView } from '@blocknote/shadcn'
 import '@blocknote/shadcn/style.css'
 import { FRAGMENT, createDocumentSchema, links } from '@theuth/documents/schema'
-import { GripVertical, Sparkles, SquareTerminal, Workflow } from 'lucide-react'
+import { GripVertical, SquareTerminal, Workflow } from 'lucide-react'
+import { ThetaGlyph } from '@/components/Mark'
 import { type SyntheticEvent, useEffect, useMemo, useState } from 'react'
 import { cellOf } from '@/components/cells/grammar'
 import { NoteHost } from '@/components/cells/note-context'
@@ -245,7 +246,7 @@ export function Editor({
               subtext: 'Chat about this block',
               group: 'theuth',
               aliases: ['ask', 'theuth', 'ai'],
-              icon: <Sparkles className="size-4" />,
+              icon: <ThetaGlyph className="size-4" />,
               onItemClick: () => onAsk(editor.getTextCursorPosition().block.id),
             },
           ]

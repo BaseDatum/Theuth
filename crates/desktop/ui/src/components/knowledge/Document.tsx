@@ -4,7 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { FRAGMENT } from '@theuth/documents/schema'
-import { Copy, FileCode, History as HistoryIcon, MessageSquarePlus, PanelRight, Sparkles, Trash2, Undo2 } from 'lucide-react'
+import { Copy, FileCode, History as HistoryIcon, MessageSquarePlus, PanelRight, Trash2, Undo2 } from 'lucide-react'
+import { ThetaGlyph } from '@/components/Mark'
 import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { type Components, Streamdown } from 'streamdown'
@@ -433,7 +434,7 @@ function Actions({
   const cited = concept.cited_by.length
   return (
     <>
-      <Action label="Ask theuth…" icon={Sparkles} onClick={onAsk} />
+      <Action label="Ask theuth…" icon={ThetaGlyph} onClick={onAsk} />
       <Action label="Attach to chat…" icon={MessageSquarePlus} onClick={onAttach} />
       <UndoAgentAction provider={provider} />
       <Action label="Open raw" icon={FileCode} onClick={onRaw} />

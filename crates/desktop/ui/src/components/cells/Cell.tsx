@@ -2,7 +2,8 @@ import { useQuerySupport } from '@/rpc/capabilities'
 // Owner: U1
 import { useQuery } from '@tanstack/react-query'
 import { openPath } from '@tauri-apps/plugin-opener'
-import { AlertTriangle, Check, ChevronDown, Circle, Copy, Eye, EyeOff, FileText, History, Loader2, MessageSquare, Play, Square, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, Circle, Copy, Eye, EyeOff, FileText, History, Loader2, Play, Square, X } from 'lucide-react'
+import { ThetaGlyph } from '@/components/Mark'
 import { createContext, lazy, type ReactNode, Suspense, useContext, useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -595,7 +596,7 @@ export function Cell({ cellRef, cell, code, runnable, view, state, latest, host,
       <span className="ml-auto flex items-center gap-0.5">
         {!readOnly && view !== 'guest' && (
           <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs pointer-coarse:h-12" onClick={callbacks.onAsk}>
-            <MessageSquare className="size-3.5" aria-hidden />
+            <ThetaGlyph className="size-3.5" />
             Ask theuth
           </Button>
         )}

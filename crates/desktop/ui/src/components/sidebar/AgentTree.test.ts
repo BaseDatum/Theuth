@@ -103,3 +103,29 @@ test('a replicated spawn refetches the tree, merging: snapshot rows update, a li
   expect(children.child!.state.state).toBe('idle')
   expect(document.body.textContent).toContain('win-probe2')
 })
+
+test('theuth subagents show animated ThetaGlyph while running and frozen when idle; external harnesses keep their own pulsing mark', async () => {
+  rows = [
+    { ...row, id: 'th-run', name: 'th-run', agent: null, state: { state: 'running' } as AgentInfo['state'] },
+    { ...row, id: 'th-idle', name: 'th-idle', agent: null, state: { state: 'idle' } as AgentInfo['state'] },
+    { ...row, id: 'ext-run', name: 'ext-run', agent: 'claude-acp', state: { state: 'running' } as AgentInfo['state'] },
+  ]
+  await mount()
+  const link = (id: string) => document.querySelector<HTMLAnchorElement>(`a[href="/c/${id}"]`)!
+
+  const thRun = link('th-run')
+  expect(thRun.querySelector('.theta-glyph-eclipse')).not.toBeNull()
+  expect(thRun.querySelector('.theta-glyph-eclipse-disc')).not.toBeNull()
+  expect(thRun.querySelector('.lucide-bot')).toBeNull()
+  expect(thRun.querySelector('.text-success')?.className).not.toContain('animate-pulse')
+
+  const thIdle = link('th-idle')
+  expect(thIdle.querySelector('.theta-glyph-rest')).not.toBeNull()
+  expect(thIdle.querySelector('.theta-glyph-eclipse')).toBeNull()
+  expect(thIdle.querySelector('.lucide-bot')).toBeNull()
+
+  const extRun = link('ext-run')
+  expect(extRun.querySelector('.theta-glyph-eclipse')).toBeNull()
+  expect(extRun.querySelector('.theta-glyph-rest')).toBeNull()
+  expect(extRun.querySelector('.text-success')?.className).toContain('animate-pulse')
+})

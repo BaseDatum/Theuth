@@ -1,5 +1,6 @@
 import { Link } from '@tanstack/react-router'
-import { AppWindow, BellRing, Bot, ChevronRight, Trash2, UserRound } from 'lucide-react'
+import { AppWindow, BellRing, ChevronRight, Trash2, UserRound } from 'lucide-react'
+import { HarnessGlyph } from '@/components/sidebar/harnessGlyph'
 import { memo, type ReactNode } from 'react'
 import { type AppInput, parseAppInput } from '@/components/apps/lifecycle'
 import { ENGINE_NOTICES, parseBroadcast, parseFileNotice } from '@/lib/injected'
@@ -331,7 +332,7 @@ function FromChild({ from, children }: { from: AgentInfo; children: ReactNode })
   return (
     <div className="mt-2 [&>*:last-child]:mt-0">
       <div className="flex items-center gap-2 text-xs text-fg-secondary">
-        <Bot className="size-3.5 shrink-0" aria-hidden="true" />
+        <HarnessGlyph agent={from.agent} className="size-3.5 shrink-0" />
         <span>
           subagent <span className="font-medium text-fg">{from.name}</span> is waiting on you
         </span>

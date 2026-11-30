@@ -115,7 +115,7 @@ export const NodeBody = memo(function NodeBody({ node, lod, attention, highlight
       {strip}
       <div className="flex min-w-0 items-center gap-1.5">
         <StatusChip glyph={st.glyph} tone={st.tone} className="size-4" />
-        {node.agent && <HarnessGlyph agent={node.agent} className="size-3.5 shrink-0 text-fg-secondary" />}
+        {node.agent && <HarnessGlyph agent={node.agent} animate={statusOf(node) === 'working'} className="size-3.5 shrink-0 text-fg-secondary" />}
         {node.observed && <EyeMark />}
         <span className={cn('min-w-0 flex-1 truncate text-[13px] leading-[18px] tracking-[-0.005em]', top ? 'font-semibold' : 'font-medium')}>{label}</span>
         {ring && <Badge n={attention} />}

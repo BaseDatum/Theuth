@@ -19,7 +19,7 @@ import type { AgentState } from "@/rpc/bindings/method.agent.output"
 import { useSessionField, useSessions } from '@/store/sessions'
 import { SidebarPopoutButton } from './SidebarPopoutButton'
 import type { Ticks } from '@/lib/selection'
-import { HarnessGlyph, shortModel } from './harnessGlyph'
+import { HarnessGlyph, harnessKey, shortModel } from './harnessGlyph'
 import { MachineChip } from './SessionItem'
 
 export const GLYPH: Record<AgentState['state'], ReactNode> = {
@@ -60,9 +60,11 @@ export function ago(iso: string | null, now = Date.now()): string {
 
 /** The sidebar's state colour (shared with the Attention graph, 208 §8.5): running pulsing in malachite, approval and
  * awaiting in the approval tone, errors in danger, everything else muted. */
-export function stateTone(state: AgentState): string {
+export function stateTone(state: AgentState, selfAnimated = false): string {
   return state.state === 'running'
-    ? 'animate-pulse text-success'
+    ? selfAnimated
+      ? 'text-success'
+      : 'animate-pulse text-success'
     : state.state === 'approval' || state.state === 'awaiting'
       ? backgroundColors.approval.text
       : state.state === 'error'
@@ -71,7 +73,7 @@ export function stateTone(state: AgentState): string {
 }
 
 /** One subtree row: harness glyph · name · cap badge · cost · jobs · model · age, a link to the session's chat. Shared with
- * the Agents page (100). The glyph says which harness runs the child (`harnessGlyph`; theuth's own is the bot), tinted
+ * the Agents page (100). The glyph says which harness runs the child (`harnessGlyph`; theuth's own is `ThetaGlyph`, animated while running), tinted
  * while it runs, warns on approval and errors, muted otherwise; its title is `<harness> · <model>`. The short model sits
  * right, muted, and is the first thing to give way: it truncates before the name and hides under the hover pop-out button.
  * A watch-only child (141 §9.2a) leads with its harness-state dot and an eye, carries its source tag after the name, and
@@ -128,10 +130,10 @@ export const SubagentRow = memo(function SubagentRow({
         </>
       ) : (
         <span
-          className={cn('flex w-4 shrink-0 justify-center', stateTone(row.state))}
+          className={cn('flex w-4 shrink-0 justify-center', stateTone(row.state, harnessKey(row.agent) === 'theuth'))}
           title={`${row.agent || 'theuth'} · ${row.model || 'model unknown'}`}
         >
-          <HarnessGlyph agent={row.agent} className="size-3.5" />
+          <HarnessGlyph agent={row.agent} animate={row.state.state === 'running'} className="size-3.5" />
         </span>
       )}
       <span className="min-w-0 flex-1 truncate">{row.name}</span>
