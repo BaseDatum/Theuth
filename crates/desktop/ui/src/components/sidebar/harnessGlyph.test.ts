@@ -16,6 +16,8 @@ test('harness keys resolve case-insensitively by prefix, ignore an @node suffix,
   expect(harnessKey('claude-acp')).toBe('claude')
   expect(harnessKey('Claude-ACP@xeus')).toBe('claude')
   expect(harnessKey('opencode')).toBe('opencode')
+  expect(harnessKey('opencode@studio')).toBe('opencode')
+  expect(harnessKey('OpenCode@xeus')).toBe('opencode')
   expect(harnessKey('opencode-v2')).toBe('opencode')
   expect(harnessKey('opencode_ext')).toBe('opencode')
   expect(harnessKey('opencode_task')).toBe('opencode')
@@ -57,6 +59,23 @@ test('every external harness glyph is a single-colour line drawing (currentColor
     expect(svg).toContain('fill="none"')
     expect(svg).toContain('size-3.5')
     expect(svg).not.toContain('theta-glyph')
+  }
+})
+
+test('opencode renders its squared-off O mark rather than the terminal fallback', () => {
+  const fallback = renderToStaticMarkup(createElement(HarnessGlyph, { agent: 'mystery', className: 'size-3.5' }))
+  expect(fallback).toContain('lucide-terminal')
+
+  for (const agent of ['opencode', 'opencode@studio', 'OpenCode-v2']) {
+    const svg = renderToStaticMarkup(createElement(HarnessGlyph, { agent, className: 'size-3.5' }))
+    expect(svg).toMatch(/^<svg/)
+    expect(svg).toContain('viewBox="0 0 24 24"')
+    expect(svg).toContain('stroke="currentColor"')
+    expect(svg).toContain('fill="none"')
+    expect(svg).toContain('stroke-linejoin="miter"')
+    expect(svg).toContain('<rect ')
+    expect(svg).not.toContain('lucide-terminal')
+    expect(svg).not.toBe(fallback)
   }
 })
 

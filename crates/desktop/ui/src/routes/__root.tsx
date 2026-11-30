@@ -22,7 +22,7 @@ import { useHotkeys } from '@/lib/hotkeys'
 import { CostsPrefetch } from '@/lib/costs/queries'
 import { PendingSettingsRetry } from '@/components/settings/copy/PendingRetry'
 import { CostsResident, ResidentCtx } from '@/components/costs/Resident'
-import type { SearchRequest } from '@/lib/search'
+import { type SearchRequest, isAppliedSearchEvent, useSearchState } from '@/lib/search'
 import { pageTitle } from '@/lib/nav'
 import { remeasureViewport } from '@/lib/viewport'
 import { POPOUT, isPopout } from '@/lib/popout'
@@ -190,15 +190,17 @@ function SearchHost() {
   const isMobile = useSidebarIsMobile()
   const { setOpenMobile } = useSidebarActions()
   const [open, setOpen] = useState(false)
-  const [request, setRequest] = useState<SearchRequest>()
   useEffect(() => {
     const show = (e: Event) => {
       if (isMobile) setOpenMobile(false)
-      setRequest({ ...((e as CustomEvent<SearchRequest | undefined>).detail ?? {}) })
+      const detail = (e as CustomEvent<SearchRequest | undefined>).detail
+      if (detail && !isAppliedSearchEvent(e)) {
+        useSearchState.getState().applyRequest(detail)
+      }
       setOpen(true)
     }
     window.addEventListener('theuth:search', show)
     return () => window.removeEventListener('theuth:search', show)
   }, [isMobile, setOpenMobile])
-  return <SearchDialog open={open} onOpenChange={setOpen} request={request} />
+  return <SearchDialog open={open} onOpenChange={setOpen} />
 }

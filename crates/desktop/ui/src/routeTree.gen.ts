@@ -23,6 +23,7 @@ import { Route as NewRouteImport } from './routes/new'
 import { Route as NotebooksRouteImport } from './routes/notebooks'
 import { Route as NotesRouteImport } from './routes/notes'
 import { Route as OverlayRouteImport } from './routes/overlay'
+import { Route as SearchRouteImport } from './routes/search'
 import { Route as SecretsRouteImport } from './routes/secrets'
 import { Route as ToolsRouteImport } from './routes/tools'
 import { Route as WhiteboardsRouteImport } from './routes/whiteboards'
@@ -141,6 +142,11 @@ const NotesRoute = NotesRouteImport.update({
 const OverlayRoute = OverlayRouteImport.update({
   id: '/overlay',
   path: '/overlay',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SearchRoute = SearchRouteImport.update({
+  id: '/search',
+  path: '/search',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SecretsRoute = SecretsRouteImport.update({
@@ -404,6 +410,7 @@ export interface FileRoutesByFullPath {
   '/notebooks': typeof NotebooksRoute
   '/notes': typeof NotesRoute
   '/overlay': typeof OverlayRoute
+  '/search': typeof SearchRoute
   '/secrets': typeof SecretsRoute
   '/tools': typeof ToolsRoute
   '/whiteboards': typeof WhiteboardsRoute
@@ -468,6 +475,7 @@ export interface FileRoutesByTo {
   '/notebooks': typeof NotebooksRoute
   '/notes': typeof NotesRoute
   '/overlay': typeof OverlayRoute
+  '/search': typeof SearchRoute
   '/secrets': typeof SecretsRoute
   '/tools': typeof ToolsRoute
   '/whiteboards': typeof WhiteboardsRoute
@@ -534,6 +542,7 @@ export interface FileRoutesById {
   '/notebooks': typeof NotebooksRoute
   '/notes': typeof NotesRoute
   '/overlay': typeof OverlayRoute
+  '/search': typeof SearchRoute
   '/secrets': typeof SecretsRoute
   '/tools': typeof ToolsRoute
   '/whiteboards': typeof WhiteboardsRoute
@@ -601,6 +610,7 @@ export interface FileRouteTypes {
     | '/notebooks'
     | '/notes'
     | '/overlay'
+    | '/search'
     | '/secrets'
     | '/tools'
     | '/whiteboards'
@@ -665,6 +675,7 @@ export interface FileRouteTypes {
     | '/notebooks'
     | '/notes'
     | '/overlay'
+    | '/search'
     | '/secrets'
     | '/tools'
     | '/whiteboards'
@@ -730,6 +741,7 @@ export interface FileRouteTypes {
     | '/notebooks'
     | '/notes'
     | '/overlay'
+    | '/search'
     | '/secrets'
     | '/tools'
     | '/whiteboards'
@@ -796,6 +808,7 @@ export interface RootRouteChildren {
   NotebooksRoute: typeof NotebooksRoute
   NotesRoute: typeof NotesRoute
   OverlayRoute: typeof OverlayRoute
+  SearchRoute: typeof SearchRoute
   SecretsRoute: typeof SecretsRoute
   ToolsRoute: typeof ToolsRoute
   WhiteboardsRoute: typeof WhiteboardsRoute
@@ -939,6 +952,13 @@ declare module '@tanstack/react-router' {
       path: '/overlay'
       fullPath: '/overlay'
       preLoaderRoute: typeof OverlayRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/search': {
+      id: '/search'
+      path: '/search'
+      fullPath: '/search'
+      preLoaderRoute: typeof SearchRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/secrets': {
@@ -1354,6 +1374,7 @@ const rootRouteChildren: RootRouteChildren = {
   NotebooksRoute: NotebooksRoute,
   NotesRoute: NotesRoute,
   OverlayRoute: OverlayRoute,
+  SearchRoute: SearchRoute,
   SecretsRoute: SecretsRoute,
   ToolsRoute: ToolsRoute,
   WhiteboardsRoute: WhiteboardsRoute,
