@@ -42,6 +42,9 @@ import type { RpcClient } from '@/rpc/client'
 import type { TerminalSummary } from "@/rpc/bindings/method.agent.output"
 import { useConnection } from '@/store/connection'
 import { useSessionField } from '@/store/sessions'
+import { CELL_MIN_ROWS, CELL_ROWS, estimateCellCols } from './cell-size'
+
+export { estimateCellCols }
 
 // Fixed soot canvas so the 16-colour palette reads on either app theme.
 const BG = '#12100e'
@@ -53,11 +56,6 @@ const FG = '#e8dcc8'
  */
 /** How long a run of box resizes must pause before the terminal refits (and resizes its PTY). */
 const REFIT_MS = 64
-/** A kernel PTY's fixed grid (171 §7.4): the cell viewer starts there and never resizes it. */
-const CELL_ROWS = 30
-const CELL_COLS = 100
-/** 171F B12: a cell terminal opens at this many rows and grows with the rows its program used, up to `CELL_ROWS`. */
-const CELL_MIN_ROWS = 12
 
 /** The rows a cell terminal shows: the rows in use, at least `min`, at most the `grid`. */
 export const liveRows = (used: number, min: number, grid: number) => Math.min(grid, Math.max(min, used))
@@ -109,7 +107,7 @@ export function attachSource(
   /** 183 §4.3: the attach was refused `-32014 RunsElsewhere` — the live output stays on `owner`; nothing is attached or sent. */
   onElsewhere?: (owner: string) => void,
   /** Called once a `reset` replay finishes writing, so a live PTY viewer can refit to its current box. */
-  onReset?: () => void,
+  onReset?: (rows: number, cols: number) => void,
   /** Called if a standalone shell stream drops or fails to attach. */
   onDisconnect?: (reason: string) => void,
 ) {
@@ -142,7 +140,7 @@ export function attachSource(
       case 'reset':
         term.reset()
         if (term.rows !== c.rows || term.cols !== c.cols) term.resize(c.cols, c.rows)
-        if (onReset) term.write(decode(c.data), onReset)
+        if (onReset) term.write(decode(c.data), () => onReset(c.rows, c.cols))
         else term.write(decode(c.data))
         break
       case 'data':
@@ -166,7 +164,7 @@ export function attachSource(
       ? client.stream<PtyChunk>('subscribe_pty', [src.session, src.job, term.rows, term.cols, ...onEngine(src.engine)], 'unsubscribe_pty', chunk)
       : src.kind === 'shell'
         ? client.stream<StreamChunk>('subscribe_shell', [src.shell, term.rows, term.cols, ...onEngine(src.engine)], 'unsubscribe_shell', chunk)
-        : client.stream<PtyChunk>('cell_attach', [src.run], 'cell_detach', chunk)
+        : client.stream<PtyChunk>('cell_attach', [src.run, term.rows, term.cols], 'cell_detach', chunk)
   ).catch((e: unknown) => {
     const r = runsElsewhere(e)
     if (r) {
@@ -417,7 +415,8 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
     if (!el || !client) return
     const ptyRef = src.kind === 'pty' ? src : null
     const shellRef = src.kind === 'shell' ? src : null
-    const resizable = ptyRef !== null || shellRef !== null
+    const cellRef = src.kind === 'cell' ? src : null
+    const fullBox = ptyRef !== null || shellRef !== null
     setExit(null)
     setElsewhere(null)
     setDisconnected(null)
@@ -428,17 +427,34 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
       fontSize: 12,
       scrollback: 5000,
       cursorBlink: true,
-      ...(resizable ? {} : { rows: CELL_ROWS, cols: CELL_COLS }),
+      ...(cellRef ? { rows: CELL_ROWS, cols: estimateCellCols(el.clientWidth) } : {}),
     })
-    // Only a pty or shell source's grid follows the box; a cell's is the kernel's fixed grid (the box scrolls or clips).
-    const fit = resizable ? new FitAddon() : null
-    if (fit) term.loadAddon(fit)
+    const fit = new FitAddon()
+    term.loadAddon(fit)
     term.open(el)
     termRef.current = term
     const fitNow = () => {
-      if (!fit || el.clientWidth === 0 || el.clientHeight === 0) return
+      if (el.clientWidth === 0) return
+      if (fullBox) {
+        if (el.clientHeight === 0) return
+        try {
+          fit.fit()
+        } catch {
+          // xterm throws if fit runs before renderer metrics are ready
+        }
+        return
+      }
+      // Cell source: fit columns to the container width while keeping the 30-row grid (the box
+      // grows vertically 12→30 rows, max-h-[60vh]) so ResizeObserver never enters a height feedback loop.
       try {
-        fit.fit()
+        const proposed = fit.proposeDimensions()
+        const nextCols =
+          proposed && Number.isFinite(proposed.cols) && proposed.cols > 0
+            ? Math.min(400, Math.max(10, proposed.cols))
+            : null
+        if (nextCols !== null && (nextCols !== term.cols || term.rows !== CELL_ROWS)) {
+          term.resize(nextCols, CELL_ROWS)
+        }
       } catch {
         // xterm throws if fit runs before renderer metrics are ready
       }
@@ -472,10 +488,11 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
     el.addEventListener('touchmove', drag, { passive: false })
     let fitFrame = 0
     const scheduleFit = () => {
-      if (!fit) return
       cancelAnimationFrame(fitFrame)
       fitFrame = requestAnimationFrame(fitNow)
     }
+    let lastSentRows = term.rows
+    let lastSentCols = term.cols
     const wire = attachSource(
       src,
       term,
@@ -489,42 +506,51 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
         setElsewhere(owner)
         onElsewhereRef.current?.(owner)
       },
-      resizable ? scheduleFit : undefined,
+      (r, c) => {
+        lastSentRows = r
+        lastSentCols = c
+        scheduleFit()
+      },
       (reason) => {
         setDisconnected(reason)
         onDisconnectRef.current?.(reason)
       },
     )
     sendRef.current = wire.send
-    // pty and shell sources: refit xterm smoothly on every frame during a resize, while debouncing resize RPC (SIGWINCH)
-    // until the drag settles; both keep their real current size when the viewer closes.
+    // Refit xterm smoothly on every frame during a resize, while debouncing resize RPC (SIGWINCH)
+    // until the drag settles; pty and shell keep their real current size when the viewer closes.
     let resizeSend: ReturnType<typeof setTimeout> | undefined
-    const resized = resizable
-      ? term.onResize(({ rows, cols }) => {
-          setSize(`${cols}×${rows}`)
-          clearTimeout(resizeSend)
-          if (wire.ended() || rows < 2 || cols < 10) return
-          const r = Math.min(200, rows)
-          const c = Math.min(400, cols)
-          resizeSend = setTimeout(() => {
-            if (wire.ended()) return
-            if (ptyRef) void api.pty_resize(ptyRef.session, ptyRef.job, r, c, ...onEngine(ptyRef.engine)).catch(() => undefined)
-            else if (shellRef) void api.shell_resize(shellRef.shell, r, c, ...onEngine(shellRef.engine)).catch(() => undefined)
-          }, REFIT_MS)
-        })
-      : null
-    if (resizable) setSize(`${term.cols}×${term.rows}`)
+    const resized = term.onResize(({ rows: nextRows, cols: nextCols }) => {
+      if (fullBox) setSize(`${nextCols}×${nextRows}`)
+      clearTimeout(resizeSend)
+      if (wire.ended() || nextRows < 2 || nextCols < 10) return
+      const r = Math.min(200, nextRows)
+      const c = Math.min(400, nextCols)
+      resizeSend = setTimeout(() => {
+        if (wire.ended()) return
+        if (cellRef) {
+          if (r === lastSentRows && c === lastSentCols) return
+          lastSentRows = r
+          lastSentCols = c
+          void api.cell_resize?.(cellRef.run, r, c)?.catch(() => undefined)
+        } else if (ptyRef) {
+          void api.pty_resize(ptyRef.session, ptyRef.job, r, c, ...onEngine(ptyRef.engine)).catch(() => undefined)
+        } else if (shellRef) {
+          void api.shell_resize(shellRef.shell, r, c, ...onEngine(shellRef.engine)).catch(() => undefined)
+        }
+      }, REFIT_MS)
+    })
+    if (fullBox) setSize(`${term.cols}×${term.rows}`)
     let disposed = false
-    const ro = fit ? new ResizeObserver(scheduleFit) : null
-    ro?.observe(el)
+    const ro = new ResizeObserver(scheduleFit)
+    ro.observe(el)
     scheduleFit()
-    if (fit && typeof document !== 'undefined' && document.fonts?.ready) {
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
       void document.fonts.ready.then(() => {
         if (!disposed) scheduleFit()
       })
     }
-    // Cell source: grow to the rows in use (a full-screen program or scrolled output takes the whole grid); the
-    // kernel PTY itself is never resized.
+    // Cell source: grow vertically to the rows in use (12→30 rows) while columns track container width.
     const grow = () => {
       const b = term.buffer.active
       const used = b.type === 'alternate' || b.baseY > 0 ? CELL_ROWS : b.cursorY + 1
@@ -532,8 +558,8 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
       const screen = el.querySelector('.xterm-screen')?.getBoundingClientRect().height ?? 0
       if (screen > 0) setRowH(screen / term.rows)
     }
-    const parsed = resizable ? null : term.onWriteParsed(grow)
-    if (!resizable) grow()
+    const parsed = cellRef ? term.onWriteParsed(grow) : null
+    if (cellRef) grow()
     if (ptyRef && popped) setPopoutMark(ptyRef)
     // Leaving: release the popout window ownership mark without forcibly resizing the live terminal.
     const leave = () => {
@@ -578,13 +604,11 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
   return (
     <>
       <div
-        // A cell box (a block child: WebKit grows only those by their own scrollbar) sizes to its rows plus its own
-        // horizontal scrollbar (a 100-col grid is wider than a narrow box), so the bottom row — the cursor row, where a
-        // prompt waits — is never under the bar. Past the caller's max-height it scrolls, and `flex-col-reverse` keeps
-        // it at the bottom unless the user scrolls up.
+        // A cell box fills the card width (columns track the container) and grows vertically with the rows in use
+        // up to the caller's max-height, with `flex-col-reverse` keeping the bottom cursor row in view.
         className={cn(
           'relative min-h-0 min-w-0 flex-1 rounded-md',
-          src.kind === 'cell' ? 'flex flex-col-reverse overflow-auto p-1' : 'overflow-hidden',
+          src.kind === 'cell' ? 'flex flex-col-reverse overflow-y-auto overflow-x-hidden p-1' : 'overflow-hidden',
           className,
         )}
         // `colorScheme`: the box's scrollbars match the soot canvas on a light app theme too.
@@ -592,7 +616,7 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
       >
         <div
           ref={host}
-          className={src.kind === 'cell' ? 'w-max shrink-0 overflow-hidden' : 'absolute inset-1 overflow-hidden'}
+          className={src.kind === 'cell' ? 'w-full min-w-0 shrink-0 overflow-hidden' : 'absolute inset-1 overflow-hidden'}
           // The rows in use of the 30-row grid; ~15 px a 12 px row until xterm has measured one.
           style={src.kind === 'cell' ? { height: rows * (rowH || 15) } : undefined}
         />

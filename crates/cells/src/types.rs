@@ -492,6 +492,13 @@ wire! {
         pub run: CellRun,
         /// nbformat outputs.
         pub outputs: Vec<CellOutput>,
+        /// Total lines in `out.ansi` before any tail slice (stream-only runs).
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+        pub total_lines: Option<u64>,
+        /// True when `outputs` was tail-sliced by `cell_run_get`.
+        #[serde(default)]
+        pub truncated: bool,
     }
 }
 
@@ -575,6 +582,12 @@ pub struct RunRequest {
     pub confirmed: bool,
     /// Device id + client kind, filled by the RPC layer.
     pub pressed_by: String,
+    /// Optional initial PTY rows requested by the client.
+    #[serde(default)]
+    pub rows: Option<u16>,
+    /// Optional initial PTY columns requested by the client.
+    #[serde(default)]
+    pub cols: Option<u16>,
 }
 
 /// `cell_run_all` parameters plus the pressing device (internal: RPC → actor).

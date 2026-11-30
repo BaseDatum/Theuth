@@ -23,7 +23,8 @@ import type { Scope as CellScope } from "@/rpc/bindings/method.cells.output"
 import type { Cell as CellSpec } from '@/rpc/bindings/auxiliary.surface.output'
 import type { DocId } from "@/rpc/bindings/method.agent.output"
 import type { NoteKey } from "@/rpc/bindings/method.cells.output"
-import { Cell, CellExtras, Chip, Notice } from './Cell'
+import { Cell, CellExtras, Chip, Notice, cellDomId } from './Cell'
+import { CELL_ROWS, estimateCellCols } from '../chat/cell-size'
 import { CodeTokens } from './CodeTokens'
 import { AnsiText } from './Outputs'
 import { digest } from './grammar'
@@ -70,9 +71,21 @@ export function mountedCells(doc: DocId): { ref: CellRef; text: string }[] {
  * reported a member edit (invariant 6, "Run Alice's edit"), and `confirmed` = the press past a warning (Run anyway,
  * a danger cell's second ►).
  */
-export async function pressNote(api: Pick<Api, 'cell_run'>, ref: CellRef, text: string, mode: CellRunMode, memberAck: string | null, confirmed = false) {
+export async function pressNote(
+  api: Pick<Api, 'cell_run'>,
+  ref: CellRef,
+  text: string,
+  mode: CellRunMode,
+  memberAck: string | null,
+  confirmed = false,
+  size?: { rows: number; cols: number } | null,
+) {
   const seen = await digest(text)
-  return press(mintId('r_'), (id) => api.cell_run(ref, seen, mode, id, null, memberAck, confirmed))
+  return press(mintId('r_'), (id) =>
+    size
+      ? api.cell_run(ref, seen, mode, id, null, memberAck, confirmed, size.rows, size.cols)
+      : api.cell_run(ref, seen, mode, id, null, memberAck, confirmed),
+  )
 }
 
 /**
@@ -328,7 +341,11 @@ export function NoteCell({ doc, key_, cell, code, editor, editable, block, block
   // `confirmed` only from the presses past a warning: Run anyway, the second ►, the danger confirm (or its "Don't ask
   // again"). `text`: the cell text the press was made on (an ask's press-time text; else what is on screen now).
   const runWith = (mode: CellRunMode, confirmed = false, text = code, ack = pub8) => {
-    const pressed = pressNote(api, ref, text, mode, ack, confirmed)
+    const width =
+      (slot.current?.closest<HTMLElement>('[data-cell]') ?? slot.current)?.clientWidth ??
+      (typeof document !== 'undefined' ? (document.getElementById(cellDomId(ref))?.clientWidth ?? 0) : 0)
+    const size = width > 0 ? { rows: CELL_ROWS, cols: estimateCellCols(width) } : null
+    const pressed = pressNote(api, ref, text, mode, ack, confirmed, size)
     // §6.2, §12.3: the author is unknown (`MemberAck("?")`): the press waits for the user's go.
     const settled = act(
       () => pressed,

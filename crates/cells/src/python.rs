@@ -440,6 +440,7 @@ mod tests {
             config: Arc::default(),
             jobs: None,
             root: dir.to_path_buf(),
+            initial_size: None,
         };
         Some(start(&spec, ctx).await.expect("python kernel starts"))
     }

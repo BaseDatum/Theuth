@@ -21,6 +21,7 @@ import type { RunMode as CellRunMode } from "@/rpc/bindings/method.cells.output"
 import { useScope as useEngineScope } from '@/store/engine-scope'
 import { type Entry, useSessionField } from '@/store/sessions'
 import { Cell, CellExtras, cellDomId } from './Cell'
+import { CELL_ROWS, estimateCellCols } from '../chat/cell-size'
 import { CellEditor } from './CellEditor'
 import { setEdit, useEdit } from './edits'
 import { bodyKey, cellAt, firstOfName, type PlainFence, plainFences, type ReplyCell, replyCells, restated } from './fences'
@@ -441,7 +442,13 @@ function ChatCell({ code, language, isIncomplete, ordinals, ordinal }: CustomRen
     // replacement shown here is pressed as the engine presented it (its `digest`), at its own ref.
     const pressed = (async () => {
       const seen = replacement ? replacement.digest : await digest(code)
-      return press(mintId('r_'), (id) => api.cell_run(liveRef, seen, mode, id, text, null, confirmed))
+      const width = typeof document !== 'undefined' ? (document.getElementById(cellDomId(liveRef))?.clientWidth ?? 0) : 0
+      const size = width > 0 ? { rows: CELL_ROWS, cols: estimateCellCols(width) } : null
+      return press(mintId('r_'), (id) =>
+        size
+          ? api.cell_run(liveRef, seen, mode, id, text, null, confirmed, size.rows, size.cols)
+          : api.cell_run(liveRef, seen, mode, id, text, null, confirmed),
+      )
     })()
     const settled = act(() => pressed)
     if (next) {

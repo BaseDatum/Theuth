@@ -19,7 +19,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
 use tools::jobs::{JobExit, JobId, Jobs};
-use tools::pty::{CellForeground, CellKill, Key, PtyAttach, PtyInput, PtyOut, StartArgs, StartPty};
+use tools::pty::{
+    CellForeground, CellKill, Key, PtyAttach, PtyInput, PtyOut, PtyResize, StartArgs, StartPty,
+};
 
 use crate::error::{CellsError, Result};
 use crate::kernel::{ExecuteRequest, Kernel, KernelCtx, KernelEvent, KernelSink};
@@ -136,8 +138,11 @@ pub(crate) async fn launch(
         .map(PathBuf::from)
         .ok_or_else(|| CellsError::Failed("the kernel job has no log".into()))?;
     let session = ctx.owner;
-    // Attaching with a size fixes the grid at `pty_cols × pty_rows` (§5.10).
-    let size = (ctx.config.pty_rows, ctx.config.pty_cols);
+    // Attaching with a size sets the initial PTY grid (clamped; fallback to config defaults).
+    let size = ctx
+        .initial_size
+        .map(|(r, c)| crate::kernel::clamp_pty_size(r, c))
+        .unwrap_or_else(|| crate::kernel::clamp_pty_size(ctx.config.pty_rows, ctx.config.pty_cols));
     let attached = jobs
         .ask(PtyAttach {
             session,
@@ -189,6 +194,7 @@ pub(crate) async fn launch(
         phase: Mutex::new(KernelPhase::Ready),
         cwd: Mutex::new(None),
         run: Mutex::new(None),
+        size: Mutex::new(size),
     });
     let kernel = ShellKernel {
         spec: spec.clone(),
@@ -464,6 +470,7 @@ struct Shared {
     phase: Mutex<KernelPhase>,
     cwd: Mutex<Option<String>>,
     run: Mutex<Option<Current>>,
+    size: Mutex<(u16, u16)>,
 }
 
 struct ShellKernel {
@@ -592,6 +599,25 @@ impl Kernel for ShellKernel {
 
     fn live_cwd(&self) -> Option<String> {
         self.shared.cwd.lock().clone()
+    }
+
+    async fn resize(&self, rows: u16, cols: u16) -> Result<()> {
+        let (rows, cols) = crate::kernel::clamp_pty_size(rows, cols);
+        self.jobs
+            .ask(PtyResize {
+                session: self.session,
+                id: self.job.clone(),
+                rows,
+                cols,
+            })
+            .await
+            .map_err(|e| CellsError::Failed(format!("resize the kernel: {e}")))?;
+        *self.shared.size.lock() = (rows, cols);
+        Ok(())
+    }
+
+    fn size(&self) -> Option<(u16, u16)> {
+        Some(*self.shared.size.lock())
     }
 }
 
@@ -1076,6 +1102,7 @@ mod tests {
                     stopping: None,
                     run_file: dir.path().join("run.sh"),
                 })),
+                size: Mutex::new((30, 100)),
             });
             let (mark_tx, marks) = mpsc::channel(8);
             let (out_tx, stream) = broadcast::channel(16);
@@ -1205,6 +1232,7 @@ mod tests {
                 stopping: None,
                 run_file: dir.path().join("run.sh"),
             })),
+            size: Mutex::new((30, 100)),
         });
         let (mark_tx, marks) = mpsc::channel(8);
         let (_out_tx, stream) = broadcast::channel(16);

@@ -4,7 +4,7 @@ import { disclosureKey, useToolRuns } from '@/lib/tool-runs'
 import type { Cell as CellSpec } from '@/rpc/bindings/auxiliary.surface.output'
 import type { CellState } from "@/rpc/bindings/method.cells.output"
 import type { Interpreter } from "@/rpc/bindings/method.cells.output"
-import { announce, Cell, CellExtras, ensureLiveRegion, trimBlankTail } from './Cell'
+import { announce, Cell, CellExtras, ensureLiveRegion, StaticText, trimBlankTail } from './Cell'
 import { gutterMark, keyRun } from './CellEditor'
 import { cellOf, shortLabel } from './grammar'
 import { hoverAfter } from './line-run'
@@ -322,4 +322,36 @@ test('171F B13: what the reader toggled lives in the store, so a remounted cell 
   expect(html).toContain('>fold</button>')
   useToolRuns.setState({ disclosed: {} })
   expect(cell(1, done).html).not.toContain('#| name: preview-ir-prod1')
+})
+
+test('StaticText shows "Showing last 200 of M lines — Show all" when RunGet.truncated=true and uses taller default/expanded caps', () => {
+  const lines200 = Array.from({ length: 200 }, (_, i) => `row-${i + 200}`).join('\n')
+  const r = run({ id: 'r_trunc_1', output_bytes: 320_000 })
+  useToolRuns.setState({ disclosed: {} })
+  const compact = render(h(StaticText, { run: r, text: lines200, at: 'k', totalLines: 450, truncated: true }))
+  expect(compact).toContain('Showing last 200 of 450 lines')
+  expect(compact).toContain('>Show all</button>')
+  expect(compact).toContain('max-h-[40rem]')
+  expect(compact).not.toContain('max-h-[28rem]')
+
+  // Expanded state gets max-h-[80vh] and a "Show less" button.
+  useToolRuns.setState({ disclosed: { [disclosureKey('k', r.id, 'all')]: true } })
+  const expanded = render(h(StaticText, { run: r, text: lines200, at: 'k', totalLines: 450, truncated: true }))
+  expect(expanded).toContain('max-h-[80vh]')
+  expect(expanded).toContain('>Show less</button>')
+
+  // Untruncated 250-line output (out.ansi <= 256 KiB) renders all lines without a truncation banner and offers height toggle.
+  useToolRuns.setState({ disclosed: {} })
+  const lines250 = Array.from({ length: 250 }, (_, i) => `ok-${i}`).join('\n')
+  const full = render(h(StaticText, { run: run({ id: 'r_full_1' }), text: lines250, at: 'k', totalLines: 250, truncated: false }))
+  expect(full).toContain('ok-0')
+  expect(full).toContain('ok-249')
+  expect(full).not.toContain('>Show all</button>')
+  expect(full).toContain('>Expand height</button>')
+
+  // Old-engine fallback (truncated/totalLines omitted): 200 lines with larger output_bytes still offers Show all.
+  const old = render(h(StaticText, { run: run({ id: 'r_old_1', output_bytes: 99_999 }), text: lines200, at: 'k' }))
+  expect(old).toContain('Showing last 200 lines')
+  expect(old).toContain('>Show all</button>')
+  useToolRuns.setState({ disclosed: {} })
 })

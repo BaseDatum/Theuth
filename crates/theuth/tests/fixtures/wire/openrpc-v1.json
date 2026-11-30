@@ -87024,11 +87024,28 @@
               }
             ],
             "description": "The record."
+          },
+          "total_lines": {
+            "default": null,
+            "description": "Total lines in `out.ansi` before any tail slice (stream-only runs).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "truncated": {
+            "default": false,
+            "description": "True when `outputs` was tail-sliced by `cell_run_get`.",
+            "type": "boolean"
           }
         },
         "required": [
           "run",
-          "outputs"
+          "outputs",
+          "total_lines",
+          "truncated"
         ],
         "type": "object"
       },
@@ -88654,6 +88671,21 @@
               }
             ],
             "description": "The record."
+          },
+          "total_lines": {
+            "default": null,
+            "description": "Total lines in `out.ansi` before any tail slice (stream-only runs).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "truncated": {
+            "default": false,
+            "description": "True when `outputs` was tail-sliced by `cell_run_get`.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -156049,6 +156081,34 @@
             "$ref": "#/components/schemas/method.cells.input.RunId"
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "rows",
+          "required": false,
+          "schema": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "cols",
+          "required": false,
+          "schema": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
         }
       ],
       "result": {
@@ -156531,6 +156591,54 @@
       "x-theuth-owner": "cells"
     },
     {
+      "name": "cell_resize",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "run",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.cells.input.RunId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "rows",
+          "required": true,
+          "schema": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "cols",
+          "required": true,
+          "schema": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "cells"
+    },
+    {
       "name": "cell_run",
       "paramStructure": "by-position",
       "params": [
@@ -156596,6 +156704,34 @@
           "schema": {
             "type": [
               "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "rows",
+          "required": false,
+          "schema": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "cols",
+          "required": false,
+          "schema": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -182733,6 +182869,34 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/method.cells.input.RunId"
+            },
+            "x-theuth-aliases": []
+          },
+          {
+            "name": "rows",
+            "required": false,
+            "schema": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "x-theuth-aliases": []
+          },
+          {
+            "name": "cols",
+            "required": false,
+            "schema": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "x-theuth-aliases": []
           }

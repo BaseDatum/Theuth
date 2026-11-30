@@ -10,7 +10,7 @@ import { FenceContext } from '@/components/chat/surface/JsonRenderFence'
 import { useConnection } from '@/store/connection'
 import { active } from '@/store/engine-scope'
 import type { Entry } from '@/store/sessions'
-import { cellDomId } from './Cell'
+import { cellDomId, StaticText } from './Cell'
 import { CELL_LANGUAGES, CellFence, CellOrdinals, cellOrdinals } from './CellFence'
 import { cells, refKey, scopeKey } from './store'
 import { REPLY, SESSION, chatRef, fakeApi, run, state } from './test-fixtures'
@@ -155,4 +155,47 @@ test('failed after predecessor -> press danger cell -> repeated confirm sends ce
   await act(async () => root.unmount())
   host.remove()
   cells.setState({ scopes: {} })
+})
+
+test('StaticText Show all pages full out.ansi through cell_output and expands to max-h-[80vh]', async () => {
+  const lines200 = Array.from({ length: 200 }, (_, i) => `row-${i + 250}`).join('\n')
+  const r = run({ id: 'r_page_all', output_bytes: 350_000 })
+  const outputCalls: unknown[][] = []
+  const { api } = fakeApi({
+    cell_output: (id, offset, limit, ansi) => {
+      outputCalls.push([id, offset, limit, ansi])
+      if (offset === 0) return { text: 'row-0\nrow-1\n', offset: 0, total: 24, next: 12 }
+      return { text: 'row-448\nrow-449', offset: 12, total: 24, next: null }
+    },
+  })
+  useConnection.setState({ api } as never)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () =>
+    root.render(
+      h(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        h(StaticText, { run: r, text: lines200, at: 'page-test', totalLines: 450, truncated: true }),
+      ),
+    ),
+  )
+
+  expect(host.textContent).toContain('Showing last 200 of 450 lines')
+  const btn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Show all') as HTMLButtonElement
+  expect(btn).toBeDefined()
+  await act(async () => btn.click())
+
+  await vi.waitFor(() => expect(host.textContent).toContain('row-0'))
+  expect(host.textContent).toContain('row-449')
+  expect(host.textContent).toContain('Show less')
+  expect(host.innerHTML).toContain('max-h-[80vh]')
+  expect(outputCalls).toEqual([
+    ['r_page_all', 0, 256 * 1024, true],
+    ['r_page_all', 12, 256 * 1024, true],
+  ])
+
+  await act(async () => root.unmount())
+  host.remove()
 })

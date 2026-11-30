@@ -102,6 +102,10 @@ test('a press sends the Note ref, the digest of the text on screen, no edit, mem
   expect(first?.[5]).toBe('AbCdEf12')
   expect(second?.[5]).toBeNull()
   expect([first?.[6], second?.[6], third?.[6]]).toEqual([true, false, false])
+
+  await pressNote(api, ref, TEXT, { type: 'cell' }, null, false, { rows: 30, cols: 164 })
+  const fourth = calls[3]?.[1]
+  expect([fourth?.[7], fourth?.[8]]).toEqual([30, 164])
 })
 
 test('member edit since the last run: the member by name, Review diff, the button reads "Run Alice\'s edit"', () => {

@@ -158,14 +158,42 @@ export function Notice({ tone, children }: { tone: 'danger' | 'warning' | 'succe
  */
 export const trimBlankTail = (text: string) => text.replace(/(?:\r?\n(?:[ \t]|\x1b\[[0-9;]*m)*)+$/, (tail) => tail.replace(/[\r\n \t]/g, ''))
 
-/** The finished run's text: the last `TAIL_LINES` lines, "show all N lines" pages the rest through `cell_output`. */
-function StaticText({ run, text, at }: { run: CellRun; text: string; at: string }) {
-  const canQuery1 = useQuerySupport(["cell_output"])
+/**
+ * The finished run's text: uses `RunGet.truncated`/`total_lines` (with a fallback for older engines) to offer
+ * "Showing last N of M lines — Show all" paging full `out.ansi` via `cell_output`, plus a taller height toggle.
+ */
+export function StaticText({
+  run,
+  text,
+  at,
+  totalLines,
+  truncated,
+}: {
+  run: CellRun
+  text: string
+  at: string
+  totalLines?: number | null
+  truncated?: boolean
+}) {
+  const canQuery1 = useQuerySupport(['cell_output'])
   const api = useApi()
   const [showAll, setShowAll] = useDisclosure(disclosureKey(at, run.id, 'all'))
+  const [tall, setTall] = useDisclosure(disclosureKey(at, run.id, 'tall'))
+  const trimmed = trimBlankTail(text)
+  const lines = trimmed ? trimmed.split('\n') : []
+  const serverTruncated =
+    truncated === true ||
+    (totalLines != null && totalLines > lines.length) ||
+    (truncated === undefined &&
+      totalLines === undefined &&
+      run.output_bytes != null &&
+      lines.length >= TAIL_LINES &&
+      run.output_bytes > trimmed.length)
+  const localTruncated = truncated === undefined && !serverTruncated && lines.length > TAIL_LINES
+  const isTruncated = serverTruncated || localTruncated
   const all = useQuery({
     queryKey: ['cells', 'output', run.id, 'all'],
-    enabled: canQuery1 && (showAll),
+    enabled: canQuery1 && showAll && serverTruncated,
     staleTime: Infinity,
     queryFn: async () => {
       let out = ''
@@ -177,18 +205,53 @@ function StaticText({ run, text, at }: { run: CellRun; text: string; at: string 
       return trimBlankTail(out)
     },
   })
-  const trimmed = trimBlankTail(text)
-  const lines = trimmed.split('\n')
-  const shown = (showAll && all.data) || (lines.length > TAIL_LINES ? lines.slice(-TAIL_LINES).join('\n') : trimmed)
+  const shown =
+    showAll && serverTruncated
+      ? (all.data ?? trimmed)
+      : showAll
+        ? trimmed
+        : localTruncated
+          ? lines.slice(-TAIL_LINES).join('\n')
+          : trimmed
+  const shownLineCount = localTruncated && !showAll ? TAIL_LINES : lines.length
+  const totalCount = totalLines != null && totalLines > shownLineCount ? totalLines : lines.length
+  const expanded = showAll || tall
+  const canExpandHeight = !isTruncated && lines.length > 30
   return (
     <>
-      {!showAll && lines.length > TAIL_LINES && (
-        <Button variant="link" size="sm" className="h-6 px-0 text-xs" onClick={() => setShowAll(true)}>
-          show all {lines.length.toLocaleString()} lines
-        </Button>
+      {isTruncated && !showAll && (
+        <div className="flex flex-wrap items-center gap-1.5 pb-1 text-xs text-fg-secondary">
+          <span>
+            Showing last {shownLineCount.toLocaleString()}
+            {totalLines != null || localTruncated ? ` of ${totalCount.toLocaleString()}` : ''} lines
+          </span>
+          <span aria-hidden>—</span>
+          <Button variant="link" size="sm" className="h-6 px-0 text-xs" onClick={() => setShowAll(true)}>
+            Show all
+          </Button>
+        </div>
+      )}
+      {isTruncated && showAll && (
+        <div className="flex flex-wrap items-center gap-1.5 pb-1 text-xs text-fg-secondary">
+          <span>{all.isPending ? 'Loading full output…' : `Showing all ${totalCount.toLocaleString()} lines`}</span>
+          <span aria-hidden>—</span>
+          <Button variant="link" size="sm" className="h-6 px-0 text-xs" onClick={() => setShowAll(false)}>
+            Show less
+          </Button>
+        </div>
+      )}
+      {canExpandHeight && (
+        <div className="flex items-center justify-end pb-1">
+          <Button variant="link" size="sm" className="h-5 px-0 text-xs text-fg-secondary" onClick={() => setTall(!tall)}>
+            {tall ? 'Show less' : 'Expand height'}
+          </Button>
+        </div>
       )}
       {all.error && <p className="text-xs text-danger">{errorText(all.error)}</p>}
-      <AnsiText text={shown} className="max-h-[28rem] overflow-auto whitespace-pre pl-2 text-xs" />
+      <AnsiText
+        text={shown}
+        className={cn(expanded ? 'max-h-[80vh]' : 'max-h-[40rem]', 'overflow-auto whitespace-pre pl-2 text-xs')}
+      />
     </>
   )
 }
@@ -202,7 +265,17 @@ function RunOutput({ run, at }: { run: CellRun; at: string }) {
   if (!q.data) return <p className="text-xs text-fg-tertiary">loading output…</p>
   const outputs = q.data.outputs
   if (outputs.length === 0) return <p className="text-xs text-fg-tertiary">no output</p>
-  if (outputs.every((o) => o.output_type === 'stream')) return <StaticText run={run} text={outputs.map((o) => o.text).join('')} at={at} />
+  if (outputs.every((o) => o.output_type === 'stream')) {
+    return (
+      <StaticText
+        run={run}
+        text={outputs.map((o) => o.text).join('')}
+        at={at}
+        totalLines={q.data.total_lines}
+        truncated={q.data.truncated}
+      />
+    )
+  }
   return (
     <OutputDisclosure value={disclosureKey(at, run.id)}>
       <CellOutputs run={run.id} outputs={outputs} />

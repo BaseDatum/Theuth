@@ -134,6 +134,14 @@ pub struct KernelCtx {
     pub jobs: Option<ActorRef<tools::jobs::Jobs>>,
     /// The session's resource root for job logs (`SessionResources::root`).
     pub root: PathBuf,
+    /// Optional initial PTY dimensions `(rows, cols)` requested by the caller.
+    pub initial_size: Option<(u16, u16)>,
+}
+
+/// Clamp PTY dimensions to the valid bounds shared with `tools::pty` (`rows ∈ 2..=200`,
+/// `cols ∈ 10..=400`).
+pub(crate) fn clamp_pty_size(rows: u16, cols: u16) -> (u16, u16) {
+    (rows.clamp(2, 200), cols.clamp(10, 400))
 }
 
 /// A live kernel (§5.2–5.3). All methods take `&self`: Stop/Kill travel on their own lane and
@@ -158,6 +166,14 @@ pub trait Kernel: Send + Sync {
     async fn shutdown(&self) -> Result<()>;
     /// Live cwd (OSC 7 / the shim), for the strip.
     fn live_cwd(&self) -> Option<String>;
+    /// Resize the kernel's PTY grid (shells); a no-op for non-PTY kernels.
+    async fn resize(&self, _rows: u16, _cols: u16) -> Result<()> {
+        Ok(())
+    }
+    /// Current PTY dimensions `(rows, cols)` if this kernel owns a PTY.
+    fn size(&self) -> Option<(u16, u16)> {
+        None
+    }
 }
 
 /// Start the kernel for `spec` — one marked arm per implementer.

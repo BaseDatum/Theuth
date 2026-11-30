@@ -117,6 +117,9 @@ struct Meta {
     edited_code: Option<String>,
     /// The cell's `expect` items, checked at the end on the cleaned text (§7.5).
     expect: Vec<crate::types::Expect>,
+    /// Widest PTY column count used during the run (for `settle()` crash recovery).
+    #[serde(default)]
+    pty_cols: Option<u16>,
 }
 
 /// How a run was stopped.
@@ -151,6 +154,10 @@ struct Live {
     /// Live bytes since mark C (capped tail) for a late `cell_attach`.
     buf: Vec<u8>,
     tx: broadcast::Sender<Arc<[u8]>>,
+    /// Current PTY size `(rows, cols)` for this run.
+    pty_size: (u16, u16),
+    /// Widest column count seen during this run (used by `finish()` when rendering `term.log`).
+    widest_cols: u16,
     /// Told the final record once its files and finished row are written (171F4 T2-1).
     done: oneshot::Sender<CellRun>,
 }
@@ -998,6 +1005,8 @@ impl Cells {
             req.edited,
             req.seen,
             req.pressed_by,
+            req.rows,
+            req.cols,
             p,
         )
         .await
@@ -1030,6 +1039,8 @@ impl Cells {
         edited: Option<String>,
         seen: String,
         pressed_by: String,
+        rows: Option<u16>,
+        cols: Option<u16>,
         p: Prepared,
     ) -> Result<(CellRun, oneshot::Receiver<CellRun>)> {
         let scope = cell.scope();
@@ -1041,6 +1052,12 @@ impl Cells {
             None => label.clone(),
         };
         let cwd = p.inspected.cwd.clone().unwrap_or_default();
+        let pty_size = match (rows, cols) {
+            (Some(r), Some(c)) => crate::kernel::clamp_pty_size(r, c),
+            (Some(r), None) => crate::kernel::clamp_pty_size(r, self.inner.config.pty_cols),
+            (None, Some(c)) => crate::kernel::clamp_pty_size(self.inner.config.pty_rows, c),
+            (None, None) => (self.inner.config.pty_rows, self.inner.config.pty_cols),
+        };
         let meta = Meta {
             name: c.options.name.clone(),
             label: c.options.label.clone(),
@@ -1048,6 +1065,7 @@ impl Cells {
             review: c.options.review,
             edited_code: edited.clone(),
             expect: c.options.expect.clone(),
+            pty_cols: Some(pty_size.1),
         };
         // Files first: `code` keeps placeholders (they only ever live in `env`).
         let dir = self.inner.paths.run_dir(&id);
@@ -1144,6 +1162,8 @@ impl Cells {
                         stop: None,
                         buf: Vec::new(),
                         tx: broadcast::channel(256).0,
+                        pty_size,
+                        widest_cols: pty_size.1,
                         done,
                     },
                 );
@@ -1332,14 +1352,15 @@ impl Cells {
                 l.cwd.clone(),
                 l.env.clone(),
                 l.timeout,
+                l.pty_size,
             );
             if let Some(slot) = s.kernels.get_mut(key) {
                 slot.busy = true;
             }
             job
         };
-        let (cell, mode, code, cwd, env, timeout) = job;
-        let (kernel, mut prev) = match self.ensure_kernel(key).await {
+        let (cell, mode, code, cwd, env, timeout, pty_size) = job;
+        let (kernel, mut prev) = match self.ensure_kernel(key, Some(pty_size)).await {
             Ok(k) => k,
             Err(e) => {
                 self.idle(key, None, false).await;
@@ -1398,6 +1419,19 @@ impl Cells {
             self.idle(key, None, false).await;
             self.end_unstarted(&id, RunState::Cancelled, None).await;
             return;
+        }
+        // Resize a reused shell kernel (or apply any resize that arrived while starting)
+        // before running so commands observe the real terminal width from byte 0.
+        let desired_size = self
+            .inner
+            .state
+            .lock()
+            .runs
+            .get(&id)
+            .map(|l| l.pty_size)
+            .unwrap_or(pty_size);
+        if kernel.size().is_some_and(|cur| cur != desired_size) {
+            let _ = kernel.resize(desired_size.0, desired_size.1).await;
         }
         let (sink, mut events) = mpsc::channel::<KernelEvent>(1024);
         let req = ExecuteRequest {
@@ -1517,7 +1551,11 @@ impl Cells {
     }
 
     /// The slot's kernel, started when absent or dead (§5.3), and the previous run's cell.
-    async fn ensure_kernel(&self, key: &str) -> Result<(Arc<dyn Kernel>, Option<CellRef>)> {
+    async fn ensure_kernel(
+        &self,
+        key: &str,
+        initial_size: Option<(u16, u16)>,
+    ) -> Result<(Arc<dyn Kernel>, Option<CellRef>)> {
         let (id, existing) = {
             let s = self.inner.state.lock();
             let slot = s
@@ -1548,6 +1586,7 @@ impl Cells {
                 .ok()
                 .flatten(),
             root: self.inner.rt.data_dir.clone(),
+            initial_size,
         };
         let (kernel, log): (Box<dyn Kernel>, Option<PathBuf>) = match &id.spec {
             KernelSpec::Shell { .. } => {
@@ -1767,10 +1806,15 @@ impl Cells {
         if self.inner.shutting_down.load(Ordering::SeqCst) {
             return None; // the next start settles it `lost` (109 R1)
         }
-        let (mut rec, expect, stop) = {
+        let (mut rec, expect, stop, render_cols) = {
             let s = self.inner.state.lock();
             let l = s.runs.get(id)?;
-            (l.record.clone(), l.meta.expect.clone(), l.stop)
+            (
+                l.record.clone(),
+                l.meta.expect.clone(),
+                l.stop,
+                l.widest_cols,
+            )
         };
         let dir = self.inner.paths.run_dir(id);
         let cfg = &self.inner.config;
@@ -1780,8 +1824,7 @@ impl Cells {
                 _ => Vec::new(),
             };
             let _ = std::fs::write(dir.join("term.log"), &bytes);
-            let r =
-                crate::render::render(&bytes, cfg.pty_cols, cfg.pty_rows, cfg.render_scrollback);
+            let r = crate::render::render(&bytes, render_cols, cfg.pty_rows, cfg.render_scrollback);
             (r.ansi, r.text)
         } else {
             let _ = std::fs::write(dir.join("outputs.json"), json(&outputs));
@@ -1965,8 +2008,8 @@ impl Cells {
                 _ => Vec::new(),
             };
             let cfg = &self.inner.config;
-            let r =
-                crate::render::render(&bytes, cfg.pty_cols, cfg.pty_rows, cfg.render_scrollback);
+            let render_cols = self.meta(&rec.id).pty_cols.unwrap_or(cfg.pty_cols);
+            let r = crate::render::render(&bytes, render_cols, cfg.pty_rows, cfg.render_scrollback);
             let text = tools::secrets::redact(&r.text).into_owned();
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(dir.join("term.log"), &bytes);
@@ -2147,6 +2190,8 @@ impl Cells {
                     None,
                     seen.clone(),
                     req.pressed_by.clone(),
+                    None,
+                    None,
                     p,
                 )
                 .await
@@ -2232,6 +2277,47 @@ impl Cells {
         } else {
             kernel.interrupt().await
         }
+    }
+
+    /// `cell_resize`: resize a live run's PTY grid (clamped to `2..=200` rows, `10..=400` cols).
+    pub async fn resize(&self, run: RunId, rows: u16, cols: u16) -> Result<(), CellsError> {
+        let (rows, cols) = crate::kernel::clamp_pty_size(rows, cols);
+        let live = {
+            let mut s = self.inner.state.lock();
+            if let Some(l) = s.runs.get_mut(&run) {
+                l.pty_size = (rows, cols);
+                let grew = cols > l.widest_cols;
+                l.widest_cols = l.widest_cols.max(cols);
+                let meta = grew.then(|| {
+                    l.meta.pty_cols = Some(l.widest_cols);
+                    l.meta.clone()
+                });
+                let kernel = if l.executing {
+                    let key = l.key.clone();
+                    s.kernels.get(&key).and_then(|k| k.kernel.clone())
+                } else {
+                    None
+                };
+                Some((kernel, meta))
+            } else {
+                None
+            }
+        };
+        let Some((kernel, meta)) = live else {
+            return match self.find_run(&run).await? {
+                Some(_) => Ok(()), // already finished: benign no-op
+                None => Err(CellsError::NotFound(run.0)),
+            };
+        };
+        if let Some(meta) = meta {
+            let _ = std::fs::write(self.inner.paths.run_dir(&run).join("meta.json"), json(&meta));
+        }
+        if let Some(kernel) = kernel
+            && kernel.size().is_some_and(|cur| cur != (rows, cols))
+        {
+            kernel.resize(rows, cols).await?;
+        }
+        Ok(())
     }
 
     /// `cell_input`: bytes typed into the run's live terminal / its `input()` answer.
@@ -2397,30 +2483,52 @@ impl Cells {
             .collect()
     }
 
-    /// `cell_run_get`: the record and its outputs (text capped).
+    /// `cell_run_get`: the record and its outputs (full when `out.ansi <= 256 KiB`, else
+    /// tail-sliced to `ui_tail_lines` with `truncated: true` and `total_lines` set).
     pub async fn run_get(&self, run: RunId) -> Result<RunGet, CellsError> {
+        /// Return the full `out.ansi` inline up to this byte size before falling back to
+        /// `ui_tail_lines` tail-slicing (which sets `truncated: true`).
+        const UI_FULL_BYTES: usize = 256 * 1024;
         // 171:E2 note runs read the same store; nothing note-specific expected here.
         let rec = self
             .find_run(&run)
             .await?
             .ok_or_else(|| CellsError::NotFound(run.0.clone()))?;
         let dir = self.inner.paths.run_dir(&run);
-        let outputs = match std::fs::read_to_string(dir.join("outputs.json")) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+        let (outputs, total_lines, truncated) = match std::fs::read_to_string(dir.join("outputs.json")) {
+            Ok(s) => (serde_json::from_str(&s).unwrap_or_default(), None, false),
             Err(_) => match std::fs::read_to_string(dir.join("out.ansi")) {
                 Ok(text) => {
                     let lines: Vec<&str> = text.split("\r\n").collect();
+                    let total = if text.is_empty() {
+                        0
+                    } else {
+                        lines.len() as u64
+                    };
                     let keep = self.inner.config.ui_tail_lines as usize;
-                    let tail = lines[lines.len().saturating_sub(keep)..].join("\r\n");
-                    vec![CellOutput::Stream {
-                        name: "stdout".into(),
-                        text: tail,
-                    }]
+                    let (shown, truncated) = if text.len() <= UI_FULL_BYTES || lines.len() <= keep {
+                        (text, false)
+                    } else {
+                        (lines[lines.len().saturating_sub(keep)..].join("\r\n"), true)
+                    };
+                    (
+                        vec![CellOutput::Stream {
+                            name: "stdout".into(),
+                            text: shown,
+                        }],
+                        Some(total),
+                        truncated,
+                    )
                 }
-                Err(_) => Vec::new(),
+                Err(_) => (Vec::new(), None, false),
             },
         };
-        Ok(RunGet { run: rec, outputs })
+        Ok(RunGet {
+            run: rec,
+            outputs,
+            total_lines,
+            truncated,
+        })
     }
 
     /// `cell_output`: a page of the cleaned (or ANSI) text. `ansi: false` is the agent-safe
@@ -2566,17 +2674,31 @@ impl Cells {
     }
 
     /// `cell_attach`: the run's live terminal from mark C: a `reset` chunk, then `data`, then
-    /// `exit`.
-    pub async fn attach(&self, run: RunId) -> Result<mpsc::Receiver<PtyChunk>, CellsError> {
-        let (rows, cols) = (self.inner.config.pty_rows, self.inner.config.pty_cols);
+    /// `exit`. When `size` is provided for a live run, resizes the PTY first and emits the live
+    /// dimensions in `Reset`.
+    pub async fn attach(
+        &self,
+        run: RunId,
+        size: Option<(u16, u16)>,
+    ) -> Result<mpsc::Receiver<PtyChunk>, CellsError> {
+        if let Some((r, c)) = size
+            && self.is_live(&run)
+        {
+            let _ = self.resize(run.clone(), r, c).await;
+        }
+        let default_size = size
+            .map(|(r, c)| crate::kernel::clamp_pty_size(r, c))
+            .unwrap_or((self.inner.config.pty_rows, self.inner.config.pty_cols));
         let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
         let (tx, rx) = mpsc::channel(256);
         let live = {
             let s = self.inner.state.lock();
-            s.runs.get(&run).map(|l| (l.buf.clone(), l.tx.subscribe()))
+            s.runs
+                .get(&run)
+                .map(|l| (l.buf.clone(), l.tx.subscribe(), l.pty_size))
         };
         match live {
-            Some((buf, mut brx)) => {
+            Some((buf, mut brx, (rows, cols))) => {
                 let _ = tx
                     .send(PtyChunk::Reset {
                         data: b64(&buf),
@@ -2613,6 +2735,7 @@ impl Cells {
                 let bytes = std::fs::read(self.inner.paths.run_dir(&run).join("out.ansi"))
                     .unwrap_or_default();
                 let tail = &bytes[bytes.len().saturating_sub(ATTACH_BUF)..];
+                let (rows, cols) = default_size;
                 let _ = tx
                     .send(PtyChunk::Reset {
                         data: b64(tail),

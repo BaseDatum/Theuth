@@ -25,6 +25,8 @@ pub trait KernelsApi {
         edited: Option<String>,
         member_ack: Option<String>,
         confirmed: Option<bool>,
+        rows: Option<u16>,
+        cols: Option<u16>,
     ) -> RpcResult<cells::CellRun>;
     /// 171: Run all as an engine pass (§7.2); returns the pass id.
     #[method(name = "cell_run_all", with_extensions)]
@@ -40,12 +42,20 @@ pub trait KernelsApi {
     /// 171: bytes (base64) typed into a run's live terminal / its `input()` answer.
     #[method(name = "cell_input", with_extensions)]
     async fn cell_input(&self, run: cells::RunId, data: String) -> RpcResult<()>;
+    /// 171: resize a live run's PTY grid (rows 2–200, cols 10–400).
+    #[method(name = "cell_resize", with_extensions)]
+    async fn cell_resize(&self, run: cells::RunId, rows: u16, cols: u16) -> RpcResult<()>;
     /// 171: Ask theuth — wake the session with that run's result.
     #[method(name = "cell_ask", with_extensions)]
     async fn cell_ask(&self, run: cells::RunId) -> RpcResult<()>;
     /// 171: a run's live terminal from mark C (`reset`, `data`…, `exit`).
     #[subscription(name = "cell_attach", unsubscribe = "cell_detach", item = PtyChunk, with_extensions)]
-    async fn cell_attach(&self, run: cells::RunId) -> SubscriptionResult;
+    async fn cell_attach(
+        &self,
+        run: cells::RunId,
+        rows: Option<u16>,
+        cols: Option<u16>,
+    ) -> SubscriptionResult;
     /// 171: problems, chips, armed/superseded/stale per cell and the scope's kernels.
     #[method(name = "cell_state", with_extensions)]
     async fn cell_state(
@@ -114,6 +124,7 @@ pub trait KernelsApi {
 impl KernelsApiServer for Server {
 
     // 171:C cells (design 171 §15.2): one delegating line per method.
+    #[allow(clippy::too_many_arguments)]
     async fn cell_run(
         &self,
         ext: &Extensions,
@@ -124,9 +135,11 @@ impl KernelsApiServer for Server {
         edited: Option<String>,
         member_ack: Option<String>,
         confirmed: Option<bool>,
+        rows: Option<u16>,
+        cols: Option<u16>,
     ) -> RpcResult<cells::CellRun> {
         kernel_rpc::run(
-            self, ext, cell, seen, mode, run, edited, member_ack, confirmed,
+            self, ext, cell, seen, mode, run, edited, member_ack, confirmed, rows, cols,
         )
         .await
     }
@@ -149,6 +162,16 @@ impl KernelsApiServer for Server {
         kernel_rpc::input(self, ext, run, data).await
     }
 
+    async fn cell_resize(
+        &self,
+        ext: &Extensions,
+        run: cells::RunId,
+        rows: u16,
+        cols: u16,
+    ) -> RpcResult<()> {
+        kernel_rpc::resize(self, ext, run, rows, cols).await
+    }
+
     async fn cell_ask(&self, ext: &Extensions, run: cells::RunId) -> RpcResult<()> {
         kernel_rpc::ask(self, ext, run).await
     }
@@ -158,8 +181,10 @@ impl KernelsApiServer for Server {
         pending: PendingSubscriptionSink,
         ext: &Extensions,
         run: cells::RunId,
+        rows: Option<u16>,
+        cols: Option<u16>,
     ) -> SubscriptionResult {
-        kernel_rpc::attach(self, pending, ext, run).await
+        kernel_rpc::attach(self, pending, ext, run, rows, cols).await
     }
 
     async fn cell_state(

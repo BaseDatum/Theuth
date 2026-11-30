@@ -102,6 +102,7 @@
   "cell_promote",
   "cell_reply_note_get",
   "cell_reply_note_set",
+  "cell_resize",
   "cell_run",
   "cell_run_all",
   "cell_run_get",

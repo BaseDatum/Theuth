@@ -502,6 +502,8 @@ async fn run_anyway_skips_only_the_after_gate() {
             None,
             seen,
             "desktop · test".into(),
+            None,
+            None,
             p,
         )
         .await
@@ -612,6 +614,8 @@ async fn input_prompt_is_shown_until_answered() {
                 stop: None,
                 buf: Vec::new(),
                 tx: broadcast::channel(4).0,
+                pty_size: (30, 100),
+                widest_cols: 100,
                 done: oneshot::channel().0,
             },
         );
@@ -711,6 +715,8 @@ async fn idempotent_run_ids() {
         member_ack: None,
         confirmed: false,
         pressed_by: "desktop · t".into(),
+        rows: None,
+        cols: None,
     };
     let again = cells.run(req(chat(s, 1, 1), "digest-1")).await.unwrap();
     assert_eq!(again.id, r.id);
@@ -832,6 +838,8 @@ impl Bench {
                 None,
                 seen,
                 "desktop · test".into(),
+                None,
+                None,
                 p,
             )
             .await
@@ -1007,7 +1015,7 @@ async fn e2e_real_shells() {
     assert_eq!((r9.state, r9.kernel.instance), (RunState::Done, 1));
     assert!(b.out("r_9").contains("nine"));
     b.until("r_8", |r| r.state == RunState::Running).await;
-    let mut live8 = cells.attach(RunId("r_8".into())).await.unwrap();
+    let mut live8 = cells.attach(RunId("r_8".into()), None).await.unwrap();
     cells.stop(RunId("r_8".into()), false).await.unwrap();
     assert_eq!(b.done("r_8").await.state, RunState::Stopped);
     // 171F B14: theuth's own echoed probe / D-mark printf never reaches the record.
@@ -1738,6 +1746,8 @@ async fn member_edit_needs_the_members_ack() {
         member_ack: ack.map(Into::into),
         confirmed: false,
         pressed_by: "desktop · t".into(),
+        rows: None,
+        cols: None,
     };
     let alice = CellsError::MemberAck("QUxJQ0VL".into());
     assert_eq!(
@@ -1802,6 +1812,8 @@ async fn an_unknown_author_asks_to_confirm_and_the_servers_defaults_apply() {
         member_ack: ack.map(Into::into),
         confirmed: false,
         pressed_by: "desktop · t".into(),
+        rows: None,
+        cols: None,
     };
     assert_eq!(
         cells.run(req("r_1", None)).await.unwrap_err(),
@@ -1875,6 +1887,8 @@ async fn failed_predecessor_and_double_confirm_runs_dependent_danger_cell_once()
         member_ack: None,
         confirmed,
         pressed_by: "desktop · test".into(),
+        rows: None,
+        cols: None,
     };
     let wait_done = |id: RunId| {
         let cells = cells.clone();
@@ -1989,6 +2003,8 @@ async fn failed_shell_exiting_kernel_releases_queue_for_confirmed_after_cell() {
         member_ack: None,
         confirmed,
         pressed_by: "desktop · test".into(),
+        rows: None,
+        cols: None,
     };
     let wait_done = |id: RunId| {
         let cells = cells.clone();
@@ -2088,6 +2104,8 @@ async fn dead_worker_channel_respawns_and_dispatches_queued_run() {
             member_ack: None,
             confirmed: false,
             pressed_by: "desktop · test".into(),
+            rows: None,
+            cols: None,
         })
         .await
         .unwrap();
@@ -2205,6 +2223,8 @@ async fn wedged_kernel_that_never_starts_does_not_stay_queued_forever() {
             member_ack: None,
             confirmed: false,
             pressed_by: "desktop · test".into(),
+            rows: None,
+            cols: None,
         })
         .await
         .unwrap();
@@ -2239,6 +2259,8 @@ async fn wedged_kernel_that_never_starts_does_not_stay_queued_forever() {
             member_ack: None,
             confirmed: false,
             pressed_by: "desktop · test".into(),
+            rows: None,
+            cols: None,
         })
         .await
         .unwrap();
@@ -2255,6 +2277,211 @@ async fn wedged_kernel_that_never_starts_does_not_stay_queued_forever() {
     };
     assert_eq!(done2.state, RunState::Done);
     for k in cells.kernels_of(&scope) {
+        cells.kernel_close(k.id).await.unwrap();
+    }
+}
+
+/// `cell_run_get` returns full `out.ansi` when `<= 256 KiB` (`truncated: false`), and tail-slices
+/// to `ui_tail_lines` with `truncated: true` + `total_lines` when `> 256 KiB`, while `cell_output`
+/// continues to page the complete `out.ansi`.
+#[tokio::test]
+async fn run_get_reports_total_lines_and_truncated_above_256kib() {
+    let dir = tempfile::tempdir().unwrap();
+    let cells = cells_in(dir.path()).await;
+    let store = cells.store().unwrap().clone();
+    let s = SessionId(uuid::Uuid::new_v4());
+
+    // Case 1: > 200 lines but <= 256 KiB -> returned in full, truncated = false.
+    let small_id = RunId("r_small".into());
+    let small_rec = finished("r_small", chat(s, 1, 1), "d1", now_ms(), RunState::Done);
+    store
+        .insert(&small_rec, &Scope::Session(s).key(), None)
+        .await
+        .unwrap();
+    store.finish(&small_rec, None, None).await.unwrap();
+    let small_lines: Vec<String> = (0..250).map(|i| format!("line-{i:04}")).collect();
+    let small_ansi = small_lines.join("\r\n");
+    assert!(small_ansi.len() <= 256 * 1024);
+    let small_dir = cells.paths().run_dir(&small_id);
+    std::fs::create_dir_all(&small_dir).unwrap();
+    std::fs::write(small_dir.join("out.ansi"), &small_ansi).unwrap();
+
+    let got_small = cells.run_get(small_id).await.unwrap();
+    assert_eq!(got_small.total_lines, Some(250));
+    assert!(!got_small.truncated);
+    match &got_small.outputs[0] {
+        CellOutput::Stream { text, .. } => {
+            assert!(text.starts_with("line-0000"));
+            assert!(text.ends_with("line-0249"));
+            assert_eq!(text.split("\r\n").count(), 250);
+        }
+        other => panic!("expected stream output, got {other:?}"),
+    }
+
+    // Case 2: > 256 KiB -> tail-sliced to ui_tail_lines (200), truncated = true, total_lines = 400.
+    let big_id = RunId("r_big".into());
+    let big_rec = finished("r_big", chat(s, 1, 2), "d2", now_ms(), RunState::Done);
+    store
+        .insert(&big_rec, &Scope::Session(s).key(), None)
+        .await
+        .unwrap();
+    store.finish(&big_rec, None, None).await.unwrap();
+    let pad = "x".repeat(800);
+    let big_lines: Vec<String> = (0..400).map(|i| format!("big-{i:04}-{pad}")).collect();
+    let big_ansi = big_lines.join("\r\n");
+    assert!(big_ansi.len() > 256 * 1024);
+    let big_dir = cells.paths().run_dir(&big_id);
+    std::fs::create_dir_all(&big_dir).unwrap();
+    std::fs::write(big_dir.join("out.ansi"), &big_ansi).unwrap();
+
+    let got_big = cells.run_get(big_id.clone()).await.unwrap();
+    assert_eq!(got_big.total_lines, Some(400));
+    assert!(got_big.truncated);
+    match &got_big.outputs[0] {
+        CellOutput::Stream { text, .. } => {
+            assert!(text.starts_with("big-0200-"));
+            assert!(text.ends_with(&format!("big-0399-{pad}")));
+            assert_eq!(text.split("\r\n").count(), 200);
+        }
+        other => panic!("expected stream output, got {other:?}"),
+    }
+
+    // Confirm `cell_output` pages the entire untruncated `out.ansi`.
+    let page = cells
+        .output(big_id, 0, (big_ansi.len() + 1024) as u32, true)
+        .await
+        .unwrap();
+    assert_eq!(page.total as usize, big_ansi.len());
+    assert_eq!(page.next, None);
+    assert!(page.text.starts_with("big-0000-"));
+    assert!(page.text.ends_with(&format!("big-0399-{pad}")));
+}
+
+/// Real shell kernel resize: initial `(rows, cols)` on `cell_run`, resizing a reused kernel on a
+/// subsequent run, `cell_attach` with `(rows, cols)` updating the live grid and reporting real
+/// dimensions in `Reset`, live `cell_resize` delivering SIGWINCH, and `finish` rendering at the
+/// run's actual width rather than fixed 100 cols.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shell_kernel_initial_size_attach_resize_and_render_cols() {
+    if !Path::new("/bin/bash").is_file() {
+        return;
+    }
+    let _one = note::DOCS_TEST.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let rt = Runtime::new(figment::Figment::new(), dir.join("data"));
+    let _jobs = jobs_actor(&rt);
+    let cells = start(&rt, CellsConfig::default()).await;
+    *cells.inner.env.lock().await = Some(env_with(&dir));
+
+    let d = dir.display().to_string();
+    let cwd = format!("cwd: {d}");
+    let text = [
+        fence("bash", &[&cwd], "stty size"),
+        fence("bash", &[&cwd], "printf '%0130d\\n' 0; stty size"),
+        fence("bash", &[&cwd], "read -r _; stty size"),
+    ]
+    .concat();
+    let session = SessionId(uuid::Uuid::new_v4());
+    let b = Bench {
+        cells: cells.clone(),
+        session,
+        text: text.clone(),
+        dir: dir.clone(),
+    };
+    let press_sized = |ordinal: u32, id: &str, rows: Option<u16>, cols: Option<u16>| {
+        let cells = cells.clone();
+        let text = text.clone();
+        let id = id.to_owned();
+        async move {
+            let t = Transcript {
+                messages: vec![(1, text)],
+                edited: Vec::new(),
+            };
+            let cell = chat(session, 1, ordinal);
+            let env = cells.login_env().await;
+            let home = env.vars.get("HOME").cloned();
+            let i = Cells::inspect(&t, &cell, home.as_deref()).expect("cell");
+            let seen = i.presented.digest.clone();
+            let p = cells
+                .prepare_from(i, &cell.scope(), &seen, &RunMode::Cell, None, &env, false)
+                .await
+                .unwrap();
+            cells
+                .enqueue(
+                    RunId(id),
+                    cell,
+                    RunMode::Cell,
+                    None,
+                    None,
+                    seen,
+                    "desktop · test".into(),
+                    rows,
+                    cols,
+                    p,
+                )
+                .await
+                .unwrap()
+                .0
+        }
+    };
+
+    // 1. Fresh shell kernel opens at the requested initial size (24x160).
+    press_sized(1, "r_sz1", Some(24), Some(160)).await;
+    let r1 = b.done("r_sz1").await;
+    assert_eq!(r1.state, RunState::Done);
+    let out1 = b.out("r_sz1");
+    assert!(out1.contains("24 160"), "expected 24 160, got {out1:?}");
+
+    // 2. Reused shell kernel is resized to the next run's size (28x140) before execute,
+    // and finish() renders at 140 cols so a 130-char line stays intact without wrapping at 100.
+    press_sized(2, "r_sz2", Some(28), Some(140)).await;
+    let r2 = b.done("r_sz2").await;
+    assert_eq!(r2.state, RunState::Done);
+    let out2 = b.out("r_sz2");
+    assert!(out2.contains("28 140"), "expected 28 140, got {out2:?}");
+    let zeros = "0".repeat(130);
+    assert!(
+        out2.lines().any(|line| line.trim() == zeros),
+        "expected unbroken 130-char line in {out2:?}"
+    );
+
+    // 3. Live attach with size resizes PTY and emits real dimensions in Reset; live cell_resize
+    // updates the PTY grid before the command queries `stty size`.
+    press_sized(3, "r_sz3", None, None).await;
+    b.until("r_sz3", |r| r.state == RunState::Running).await;
+    let mut rx = cells
+        .attach(RunId("r_sz3".into()), Some((25, 170)))
+        .await
+        .unwrap();
+    match rx.recv().await {
+        Some(PtyChunk::Reset { rows, cols, .. }) => assert_eq!((rows, cols), (25, 170)),
+        other => panic!("expected Reset(25, 170), got {other:?}"),
+    }
+    cells
+        .resize(RunId("r_sz3".into()), 26, 180)
+        .await
+        .unwrap();
+    cells
+        .input(RunId("r_sz3".into()), b"\n".to_vec())
+        .await
+        .unwrap();
+    let r3 = b.done("r_sz3").await;
+    assert_eq!(r3.state, RunState::Done);
+    let out3 = b.out("r_sz3");
+    assert!(out3.contains("26 180"), "expected 26 180, got {out3:?}");
+
+    // Finished run resize is a benign no-op; unknown run returns NotFound.
+    cells
+        .resize(RunId("r_sz3".into()), 20, 100)
+        .await
+        .unwrap();
+    assert!(matches!(
+        cells.resize(RunId("r_missing".into()), 20, 100).await,
+        Err(CellsError::NotFound(_))
+    ));
+
+    for k in cells.kernels_of(&Scope::Session(session)) {
         cells.kernel_close(k.id).await.unwrap();
     }
 }

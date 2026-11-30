@@ -84,6 +84,7 @@ vi.mock('react', async (original) => {
 
 const api = {
   cell_input: vi.fn(async () => null),
+  cell_resize: vi.fn(async () => null),
   pty_input: vi.fn(async () => null),
   pty_resize: vi.fn(async () => null),
   shell_input: vi.fn(async () => null),
@@ -112,18 +113,28 @@ const { xtermSpies, MockXterm, MockFitAddon } = vi.hoisted(() => {
     open: vi.fn(),
     focus: vi.fn(),
     dispose: vi.fn(),
+    loadAddon: vi.fn(),
+    resize: vi.fn(),
+    lastTerm: null as null | { rows: number; cols: number; triggerResize: (cols: number, rows: number) => void },
+    proposed: { cols: 100, rows: 30 } as { cols: number; rows: number } | undefined,
   }
   class MockXterm {
-    rows = 30
-    cols = 100
+    rows: number
+    cols: number
     textarea = { addEventListener: vi.fn(), removeEventListener: vi.fn() }
     modes = { applicationCursorKeysMode: false }
     buffer = { active: { type: 'normal', baseY: 0, cursorY: 0 } }
     parser = { registerCsiHandler: vi.fn(), registerOscHandler: vi.fn() }
-    constructor() {
-      xtermSpies.constructed()
+    private resizeListeners: Array<(size: { rows: number; cols: number }) => void> = []
+    constructor(opts?: { rows?: number; cols?: number }) {
+      this.rows = opts?.rows ?? 30
+      this.cols = opts?.cols ?? 100
+      xtermSpies.constructed(opts)
+      xtermSpies.lastTerm = this
     }
-    loadAddon() {}
+    loadAddon(addon: unknown) {
+      xtermSpies.loadAddon(addon)
+    }
     open(el: unknown) {
       xtermSpies.open(el)
     }
@@ -132,14 +143,29 @@ const { xtermSpies, MockXterm, MockFitAddon } = vi.hoisted(() => {
     }
     blur() {}
     reset() {}
-    resize() {}
-    write() {}
+    resize(cols: number, rows: number) {
+      this.cols = cols
+      this.rows = rows
+      xtermSpies.resize(cols, rows)
+      for (const cb of this.resizeListeners) cb({ rows, cols })
+    }
+    triggerResize(cols: number, rows: number) {
+      this.resize(cols, rows)
+    }
+    write(_data: unknown, cb?: () => void) {
+      cb?.()
+    }
     scrollLines() {}
     onData() {
       return { dispose: vi.fn() }
     }
-    onResize() {
-      return { dispose: vi.fn() }
+    onResize(cb: (size: { rows: number; cols: number }) => void) {
+      this.resizeListeners.push(cb)
+      return {
+        dispose: vi.fn(() => {
+          this.resizeListeners = this.resizeListeners.filter((f) => f !== cb)
+        }),
+      }
     }
     onWriteParsed() {
       return { dispose: vi.fn() }
@@ -151,6 +177,9 @@ const { xtermSpies, MockXterm, MockFitAddon } = vi.hoisted(() => {
   }
   class MockFitAddon {
     fit() {}
+    proposeDimensions() {
+      return xtermSpies.proposed
+    }
   }
   return { xtermSpies, MockXterm, MockFitAddon }
 })
@@ -189,7 +218,7 @@ vi.mock('@/lib/tauri', () => ({
 vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => mockMobile() }))
 
 import { _resetHardwareKeyboardForTest, initHardwareKeyboard } from '@/lib/mobile'
-import { attachSource, CELL_KEYS, clearPopoutMark, liveRows, PoppedTerminal, setPopoutMark, Terminal, type TerminalProps } from './TerminalViewer'
+import { attachSource, CELL_KEYS, clearPopoutMark, estimateCellCols, liveRows, PoppedTerminal, setPopoutMark, Terminal, type TerminalProps } from './TerminalViewer'
 
 /** The slice of xterm `attachSource` touches. */
 const fakeTerm = () => {
@@ -223,7 +252,12 @@ const flush = () => {
 
 const onItem = () => client.stream.mock.calls[0]![3] as (c: PtyChunk) => void
 
+let roCallback: (() => void) | null = null
+let rafQueue: Array<() => void> = []
+
 function installClientGlobals() {
+  roCallback = null
+  rafQueue = []
   const mql = () => ({
     get matches() {
       return touch()
@@ -245,6 +279,9 @@ function installClientGlobals() {
     configurable: true,
     writable: true,
     value: class {
+      constructor(cb: () => void) {
+        roCallback = cb
+      }
       observe() {}
       disconnect() {}
     },
@@ -252,7 +289,10 @@ function installClientGlobals() {
   Object.defineProperty(globalThis, 'requestAnimationFrame', {
     configurable: true,
     writable: true,
-    value: () => 1,
+    value: (cb: () => void) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    },
   })
   Object.defineProperty(globalThis, 'cancelAnimationFrame', {
     configurable: true,
@@ -336,6 +376,8 @@ function mountTerminal(props: TerminalProps) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  xtermSpies.proposed = { cols: 100, rows: 30 }
+  xtermSpies.lastTerm = null
   _resetHardwareKeyboardForTest()
   touch.mockReturnValue(false)
   mockDesktop.mockReturnValue(false)
@@ -356,7 +398,7 @@ test('a cell source attaches with cell_attach/cell_detach and types through cell
   const onExit = vi.fn()
   const wire = attachSource({ kind: 'cell', run: 'run-1' }, term as unknown as Term, api, client, onExit)
   expect(client.stream).toHaveBeenCalledTimes(1)
-  expect(client.stream.mock.calls[0]!.slice(0, 3)).toEqual(['cell_attach', ['run-1'], 'cell_detach'])
+  expect(client.stream.mock.calls[0]!.slice(0, 3)).toEqual(['cell_attach', ['run-1', 30, 100], 'cell_detach'])
   expect(term.parser.registerCsiHandler).toHaveBeenCalled()
 
   term.data!('é')
@@ -547,16 +589,57 @@ test('171F B12: a cell terminal opens at 12 rows and grows with the rows in use 
   expect(renderToStaticMarkup(createElement(Terminal, { session: 's', job: 'j', label: 'sh' }))).not.toContain('height:')
 })
 
-test('the cursor row of a waiting cell stays in view: the box grows by its scrollbar and scrolls from the bottom', () => {
+test('cell terminal fills width without horizontal overflow and keeps cursor row scrolled from the bottom', () => {
   const cell = renderToStaticMarkup(createElement(Terminal, { source: { kind: 'cell', run: 'run-1' }, label: 'bash' }))
   const box = cell.match(/^<div class="(?<cls>[^"]*)" style="(?<style>[^"]*)">/)?.groups
   expect(box, cell).toBeDefined()
   const { cls = '', style = '' } = box ?? {}
-  // No fixed height: a horizontal scrollbar (100 cols in a narrow box) adds to the box instead of covering the last row.
   expect(style).not.toContain('height')
-  // Clipped by the host's max-height it scrolls, starting at — and staying on — the bottom row (where a prompt waits).
-  expect(cls.split(' ')).toEqual(expect.arrayContaining(['overflow-auto', 'flex', 'flex-col-reverse']))
-  expect(cls).not.toContain('overflow-hidden')
+  expect(cls.split(' ')).toEqual(expect.arrayContaining(['overflow-y-auto', 'overflow-x-hidden', 'flex', 'flex-col-reverse']))
+  expect(cell).toContain('w-full min-w-0 shrink-0 overflow-hidden')
+  expect(cell).not.toContain('w-max')
+})
+
+test('cell terminal loads FitAddon, fits columns on ResizeObserver, and calls debounced cell_resize only when size changes', async () => {
+  vi.useFakeTimers()
+  try {
+    xtermSpies.proposed = { cols: 132, rows: 30 }
+    const mounted = mountTerminal({ source: { kind: 'cell', run: 'run-resize' }, label: 'bash' })
+    expect(xtermSpies.loadAddon).toHaveBeenCalledTimes(1)
+    expect(client.stream).toHaveBeenCalledTimes(1)
+    expect(client.stream.mock.calls[0]!.slice(0, 3)).toEqual(['cell_attach', ['run-resize', 30, 132], 'cell_detach'])
+    // Initial mount already sent 30x132 on cell_attach -> no redundant cell_resize.
+    for (const fn of rafQueue.splice(0)) fn()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(api.cell_resize).not.toHaveBeenCalled()
+
+    // Container widens -> ResizeObserver refits columns to 168 and debounces cell_resize(run, 30, 168).
+    xtermSpies.proposed = { cols: 168, rows: 30 }
+    roCallback?.()
+    for (const fn of rafQueue.splice(0)) fn()
+    expect(xtermSpies.resize).toHaveBeenLastCalledWith(168, 30)
+    expect(api.cell_resize).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(64)
+    expect(api.cell_resize).toHaveBeenCalledTimes(1)
+    expect(api.cell_resize).toHaveBeenCalledWith('run-resize', 30, 168)
+
+    // Same width observed again -> no duplicate resize RPC.
+    roCallback?.()
+    for (const fn of rafQueue.splice(0)) fn()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(api.cell_resize).toHaveBeenCalledTimes(1)
+
+    // Estimate helper clamps width into 10..=400 and falls back to 100 on non-positive width.
+    expect(estimateCellCols(0)).toBe(100)
+    expect(estimateCellCols(40)).toBe(10)
+    expect(estimateCellCols(768)).toBeGreaterThan(100)
+    expect(estimateCellCols(1229)).toBeGreaterThan(150)
+    expect(estimateCellCols(99999)).toBe(400)
+
+    mounted.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('CELLHIST: a cell terminal (inside a note editor) has no live region; a pty terminal keeps its polite status line', () => {

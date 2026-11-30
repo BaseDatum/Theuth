@@ -157,6 +157,8 @@ pub(crate) async fn run(
     edited: Option<String>,
     member_ack: Option<String>,
     confirmed: Option<bool>,
+    rows: Option<u16>,
+    cols: Option<u16>,
 ) -> RpcResult<CellRun> {
     let p = cells_guard::press(ext)?;
     let scope = cell.scope();
@@ -165,7 +167,17 @@ pub(crate) async fn run(
         ext,
         &scope,
         "cell_run",
-        (&cell, &seen, &mode, &run, &edited, &member_ack, &confirmed),
+        (
+            &cell,
+            &seen,
+            &mode,
+            &run,
+            &edited,
+            &member_ack,
+            &confirmed,
+            &rows,
+            &cols,
+        ),
     )
     .await?
     {
@@ -183,6 +195,8 @@ pub(crate) async fn run(
             member_ack,
             confirmed: confirmed.unwrap_or(false),
             pressed_by: cells_guard::pressed_by(ext, &p),
+            rows,
+            cols,
         })
         .await
         .map_err(cells_err)
@@ -277,6 +291,29 @@ pub(crate) async fn input(
     cells.input(run, bytes).await.map_err(cells_err)
 }
 
+/// `cell_resize`.
+pub(crate) async fn resize(
+    server: &Server,
+    ext: &Extensions,
+    run: RunId,
+    rows: u16,
+    cols: u16,
+) -> RpcResult<()> {
+    cells_guard::press(ext)?;
+    let cells = match locate(server, ext, &run).await? {
+        Ok(cells) => cells,
+        Err(scope) => {
+            if let Some(()) =
+                route_scope(server, ext, &scope, "cell_resize", (&run, rows, cols)).await?
+            {
+                return Ok(());
+            }
+            handle().await?
+        }
+    };
+    cells.resize(run, rows, cols).await.map_err(cells_err)
+}
+
 /// `cell_ask`.
 pub(crate) async fn ask(server: &Server, ext: &Extensions, run: RunId) -> RpcResult<()> {
     cells_guard::press(ext)?;
@@ -299,7 +336,13 @@ pub(crate) async fn attach(
     pending: PendingSubscriptionSink,
     ext: &Extensions,
     run: RunId,
+    rows: Option<u16>,
+    cols: Option<u16>,
 ) -> SubscriptionResult {
+    let size = match (rows, cols) {
+        (Some(r), Some(c)) => Some((r, c)),
+        _ => None,
+    };
     let admit = async {
         cells_guard::read(ext)?;
         let cells = handle().await?;
@@ -314,7 +357,7 @@ pub(crate) async fn attach(
         if let Scope::Session(s) = scope {
             server.authorize(ext, s).await?;
         }
-        let rx = cells.attach(run.clone()).await.map_err(cells_err)?;
+        let rx = cells.attach(run.clone(), size).await.map_err(cells_err)?;
         Ok((cells, rx))
     };
     let (cells, mut rx) = match admit.await {
@@ -691,6 +734,8 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
+                    None,
                 )
                 .await
                 .map(drop),
@@ -708,6 +753,7 @@ mod tests {
             ),
             code(stop(server, ext, r.clone(), false).await),
             code(input(server, ext, r.clone(), String::new()).await),
+            code(resize(server, ext, r.clone(), 30, 120).await),
             code(ask(server, ext, r).await),
             code(kernel_restart(server, ext, kernel()).await),
             code(kernel_close(server, ext, kernel()).await),
@@ -773,7 +819,7 @@ mod tests {
     async fn internal_peer_is_refused_for_every_press_method() {
         let server = server();
         let ext = with(rpc_core::RpcPeer::internal());
-        assert_eq!(press_codes(&server, &ext).await, [UNAUTHORIZED; 9]);
+        assert_eq!(press_codes(&server, &ext).await, [UNAUTHORIZED; 10]);
     }
 
     /// §12.1 invariant 1: a guest is not a press.
@@ -782,7 +828,7 @@ mod tests {
         let server = server();
         let (peer, _g) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
         let ext = with(peer);
-        assert_eq!(press_codes(&server, &ext).await, [UNAUTHORIZED; 9]);
+        assert_eq!(press_codes(&server, &ext).await, [UNAUTHORIZED; 10]);
     }
 
     /// A forwarded request (the forwarder already applied the guard) passes as internal.
@@ -813,7 +859,7 @@ mod tests {
     async fn no_peer_is_unauthorized() {
         let server = server();
         let ext = Extensions::new();
-        assert_eq!(press_codes(&server, &ext).await, [UNAUTHORIZED; 9]);
+        assert_eq!(press_codes(&server, &ext).await, [UNAUTHORIZED; 10]);
         assert_eq!(read_codes(&server, &ext).await, [UNAUTHORIZED; 8]);
     }
 
@@ -879,6 +925,34 @@ mod tests {
         );
         assert_ne!(six, jsonrpsee::types::error::INVALID_PARAMS_CODE);
         assert_eq!((six, null), (unconfirmed, unconfirmed));
+        let sized = code(
+            methods
+                .call(
+                    "cell_run",
+                    (
+                        &cell,
+                        "d",
+                        RunMode::Cell,
+                        &run,
+                        &none,
+                        &none,
+                        false,
+                        Some(30u16),
+                        Some(140u16),
+                    ),
+                )
+                .await,
+        );
+        assert_eq!(sized, unconfirmed);
+        let resize_res: Result<(), MethodsError> =
+            methods.call("cell_resize", (&run, 24u16, 160u16)).await;
+        match resize_res {
+            Err(MethodsError::JsonRpc(e)) => {
+                assert_ne!(e.code(), jsonrpsee::types::error::INVALID_PARAMS_CODE);
+                assert_eq!(e.code(), NOT_RUNNING);
+            }
+            other => panic!("expected NOT_RUNNING, got {other:?}"),
+        }
     }
 
     /// 181: the chat view's cell reads on an engine that does not own the chat ask the owner
