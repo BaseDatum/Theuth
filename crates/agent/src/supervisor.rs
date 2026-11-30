@@ -1487,16 +1487,16 @@ impl Agents {
                                     harness = %engine,
                                     "failed to extract antigravity plugin: {e}"
                                 );
-                            } else if let Some(home) = std::env::home_dir() {
-                                if let Err(e) = crate::harness_plugins::install_antigravity_plugin(
+                            } else if let Some(home) = std::env::home_dir()
+                                && let Err(e) = crate::harness_plugins::install_antigravity_plugin(
                                     &plugin_root,
                                     &home,
-                                ) {
-                                    tracing::warn!(
-                                        harness = %engine,
-                                        "failed to install antigravity plugin: {e}"
-                                    );
-                                }
+                                )
+                            {
+                                tracing::warn!(
+                                    harness = %engine,
+                                    "failed to install antigravity plugin: {e}"
+                                );
                             }
                         }
                     }
@@ -3959,6 +3959,13 @@ impl Agents {
                         ..
                     },
             } => {
+                if self.closing.contains(&session)
+                    || (!self.sessions.contains_key(&session)
+                        && !matches!(self.store.session(session).await, Ok(Some(_))))
+                {
+                    tracing::info!(%session, %id, "terminal idle wake for unknown or deleted session dropped");
+                    return;
+                }
                 if name
                     .as_deref()
                     .is_some_and(|n| n.starts_with(CELL_JOB_PREFIX))
@@ -3966,6 +3973,9 @@ impl Agents {
                 {
                     return;
                 }
+                let output = tools::secrets::redact(&self.redact(&output)).into_owned();
+                let command = tools::secrets::redact(&self.redact(&command)).into_owned();
+                let name = name.map(|n| tools::secrets::redact(&self.redact(&n)).into_owned());
                 let text = spill::cap(
                     session,
                     &format!("job-{id}-idle"),
@@ -4002,6 +4012,15 @@ impl Agents {
                         ..
                     },
             } => {
+                if self.closing.contains(&session)
+                    || (!self.sessions.contains_key(&session)
+                        && !matches!(self.store.session(session).await, Ok(Some(_))))
+                {
+                    tracing::info!(%session, %id, "terminal result wake for unknown or deleted session dropped");
+                    return;
+                }
+                let output = tools::secrets::redact(&self.redact(&output)).into_owned();
+                let command = tools::secrets::redact(&self.redact(&command)).into_owned();
                 let text = spill::cap(
                     session,
                     &format!("job-{id}"),
@@ -11116,6 +11135,11 @@ impl Message<DeleteSession> for Agents {
             // with its tree's scratch root).
             crate::loop_::endless_tools::forget(&self.rt.data_dir.join("zoom"), *id);
         }
+        if let Ok(Some(jobs)) = ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
+            && jobs.is_alive()
+        {
+            let _ = jobs.tell(tools::DetachWatchers(ids.clone())).await;
+        }
         self.communication_changed(Some(m.session)).await;
         let removed = self
             .store
@@ -14443,7 +14467,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         let shutdown = rt.shutdown.clone();
         tokio::spawn(async move {
             tokio::select! {
-                () = shutdown.cancelled() => return,
+                () = shutdown.cancelled() => (),
                 res = endless.resume_all() => match res {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(pumps = n, "endless: resumed"),
@@ -14500,17 +14524,21 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         {
             Ok(()) => {
                 // 109: journal seam — installed before anything can be resumed.
-                if let Ok(store) = agents.ask(DurableStore).await {
+                let local_store_engine = if let Ok(store) = agents.ask(DurableStore).await {
+                    let eng = store.engine().to_owned();
                     let _ = reg
                         .ask(tools::InstallJournal(Arc::new(
                             crate::durability::journal::StoreJournal(Arc::new(store)),
                         )))
                         .await;
-                }
+                    Some(eng)
+                } else {
+                    None
+                };
                 if let Some(jobs) = rt.lookup_when::<tools::Jobs>(tools::JOBS_ACTOR).await
                     && let Err(e) = jobs
                         .ask(tools::InstallTerminalMesh(
-                            crate::shells::AgentTerminalMesh::production(),
+                            crate::shells::AgentTerminalMesh::production(local_store_engine),
                         ))
                         .await
                 {
@@ -20398,6 +20426,161 @@ pub(crate) mod tests {
             ],
             "both idle and exit wake-ups delivered to the attached session"
         );
+    }
+
+    /// Regression (review #3): a deleted or unknown session must never be
+    /// resurrected as a brand-new chat when a terminal idle/result wake arrives.
+    #[tokio::test]
+    async fn deleted_session_not_resurrected_by_terminal_wake() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let deleted = SessionId::new();
+        a.store
+            .create_session(deleted, "openai/textonly", None, None, None)
+            .await
+            .unwrap();
+        assert!(a.store.session(deleted).await.unwrap().is_some());
+        a.store.delete_session(deleted).await.unwrap();
+        assert!(a.store.session(deleted).await.unwrap().is_none());
+
+        a.notice(Notice::TerminalIdle {
+            session: deleted,
+            event: JobEvent::Idle {
+                session: deleted,
+                id: JobId("main".into()),
+                command: "/bin/zsh".into(),
+                name: Some("main".into()),
+                quiet_secs: 60,
+                secs: 120,
+                nudge: 1,
+                user_typed_secs: None,
+                output: "$ \n".into(),
+                why: String::new(),
+            },
+        })
+        .await;
+        a.notice(Notice::TerminalResult {
+            session: deleted,
+            event: JobEvent::Finished {
+                session: deleted,
+                id: JobId("main".into()),
+                command: "/bin/zsh".into(),
+                exit: JobExit::Exited(0),
+                secs: 125,
+                output: "done\n".into(),
+                inline: false,
+                pty: true,
+                kind: JobKind::Pty,
+            },
+        })
+        .await;
+
+        assert!(
+            !a.sessions.contains_key(&deleted),
+            "deleted session must not be spawned in memory"
+        );
+        assert!(
+            a.store.session(deleted).await.unwrap().is_none(),
+            "deleted session must not be resurrected in SQLite"
+        );
+        assert_eq!(a.ledger.activity(deleted), None);
+    }
+
+    /// Regression (review #5): incoming remote terminal wake-ups (`TerminalIdle`
+    /// and `TerminalResult`) are redacted against the local vault before
+    /// spilling, wrapping, or injecting into the watching session.
+    #[tokio::test]
+    async fn remote_terminal_wake_is_redacted_against_local_vault() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let vault = Arc::new(
+            secrets::Vault::open(&a.rt.data_dir, secrets::KeyStore::File)
+                .await
+                .unwrap(),
+        );
+        let secret_val = "sk-local-vault-secret-9876543210";
+        vault
+            .set("local_api_key", secret_val, None, "test")
+            .await
+            .unwrap();
+        a.auth.vault = Some(vault);
+
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = Sink::spawn_with_mailbox(Sink(Arc::clone(&seen)), runtime::subscriber_mailbox());
+        a.rt.subscribe::<Sink, AgentEvent>(&sink).await;
+        let (p, t) = in_turn(&mut a).await;
+
+        a.notice(Notice::TerminalIdle {
+            session: p,
+            event: JobEvent::Idle {
+                session: p,
+                id: JobId("peer-1:main".into()),
+                command: format!("export TOKEN={secret_val} && bash"),
+                name: Some("main".into()),
+                quiet_secs: 60,
+                secs: 120,
+                nudge: 1,
+                user_typed_secs: None,
+                output: format!("leaked={secret_val}\ncursor: row 2 col 1"),
+                why: String::new(),
+            },
+        })
+        .await;
+        let why_idle = a.ledger.activity(p).unwrap();
+        a.ledger.consumed(InputConsumed {
+            session: p,
+            id: pending_ticket(&why_idle),
+            turn: t,
+        });
+
+        a.notice(Notice::TerminalResult {
+            session: p,
+            event: JobEvent::Finished {
+                session: p,
+                id: JobId("peer-1:main".into()),
+                command: format!("curl -H 'Authorization: {secret_val}'"),
+                exit: JobExit::Exited(0),
+                secs: 125,
+                output: format!("response had {secret_val}"),
+                inline: false,
+                pty: true,
+                kind: JobKind::Pty,
+            },
+        })
+        .await;
+        let why_done = a.ledger.activity(p).unwrap();
+        a.ledger.consumed(InputConsumed {
+            session: p,
+            id: pending_ticket(&why_done),
+            turn: t,
+        });
+
+        let _ = sink
+            .ask(AgentEvent::TitleChanged {
+                session: p,
+                title: String::new(),
+                tags: Vec::new(),
+            })
+            .await;
+        let delivered: Vec<String> = seen
+            .lock()
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::MessageDelivered { session, text, .. } if *session == p => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(delivered.len(), 2, "{delivered:?}");
+        for text in &delivered {
+            assert!(
+                !text.contains(secret_val),
+                "local vault secret leaked in terminal wake: {text}"
+            );
+            assert!(
+                text.contains("local_api_key") || text.contains("[REDACTED"),
+                "expected redacted marker in wake text: {text}"
+            );
+        }
     }
 
     /// An input no runner ever held (rejected attachment) leaves nothing pending.
@@ -26657,7 +26840,7 @@ done
                 priv_child,
                 "m",
                 Some(priv_open.root),
-                Some("priv-kid".into()),
+                Some("priv-kid"),
                 None,
             )
             .await
@@ -26909,7 +27092,7 @@ done
                 .unwrap();
             let child = SessionId::new();
             a.store
-                .create_session(child, "m", Some(parent), Some("worker".into()), None)
+                .create_session(child, "m", Some(parent), Some("worker"), None)
                 .await
                 .unwrap();
             let far = Utc::now().timestamp() + 600;
@@ -26991,7 +27174,7 @@ done
         // 1. Local AcpChild (warm/idle): `force: true` sends Shutdown immediately.
         let local_id = SessionId::new();
         store
-            .create_session(local_id, "omp", Some(p), Some("local-acp".into()), None)
+            .create_session(local_id, "omp", Some(p), Some("local-acp"), None)
             .await
             .unwrap();
         let entries: std::collections::BTreeMap<String, acp::Entry> =

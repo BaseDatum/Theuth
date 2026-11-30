@@ -5256,6 +5256,20 @@ impl Turn {
             // the `tool_use` row) → per-call rule, then the message; present
             // (the kill fell after it) → the next round.
             LastStep::ToolBatch { .. } => {
+                // Preserve the resumed batch's status-nudge count across a
+                // restart so the next round matches an uninterrupted turn.
+                if plan.calls.iter().any(|c| c.name == status::NAME) {
+                    self.state.tool_calls_since_status = 0;
+                    self.state.status_quiet = false;
+                } else {
+                    self.state.tool_calls_since_status += plan
+                        .calls
+                        .iter()
+                        .filter(|c| {
+                            ![todo::NAME, status::NAME, repl::NAME].contains(&c.name.as_str())
+                        })
+                        .count() as u32;
+                }
                 let dangling = self.dangling_calls();
                 if dangling.is_empty() || !same_calls(&dangling, &plan.calls) {
                     self.report(plan, Vec::new(), Vec::new()).await;
@@ -6719,6 +6733,51 @@ impl Turn {
         for name in names {
             self.note_skill(name).await;
         }
+        // Unified terminals (review #12): any `[attached terminal <id> …]`
+        // marker on an owner-authored turn input (opener, coalesced, or
+        // steered mid-turn) attaches this session as a wake-up watcher on that
+        // terminal (local or remote), without creating a blocking Activity
+        // operation guard. Non-owner inputs (peers, contacts/scoped, channels,
+        // subagents, capped turns, advisories, replays) are never allowed to
+        // subscribe a session to terminal wake-ups.
+        let owner_terminal_ids = if self.turn.is_some()
+            && self.shared.depth == 0
+            && self.scope.cap.is_none()
+            && input.peer.is_none()
+            && input.scope.is_none()
+            && input.channel.is_none()
+            && input.advisory.is_none()
+            && input.replay.is_none()
+        {
+            crate::attach::terminal_ids(&input.text)
+        } else {
+            Vec::new()
+        };
+        if !owner_terminal_ids.is_empty()
+            && let Some(jobs) = kameo::actor::ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
+                .ok()
+                .flatten()
+            && jobs.is_alive()
+        {
+            for id in owner_terminal_ids {
+                if let Err(e) = jobs
+                    .ask(tools::AttachWatcher {
+                        id: id.clone(),
+                        engine: None,
+                        session: self.shared.id,
+                        session_engine: None,
+                        arm_idle: true,
+                    })
+                    .await
+                {
+                    tracing::debug!(
+                        session = %self.shared.id,
+                        terminal = %id,
+                        "attached terminal watcher registration skipped: {e}"
+                    );
+                }
+            }
+        }
         let ticket = input.ticket;
         let peer = input.peer.take();
         let replayed = input.replay.is_some();
@@ -7161,13 +7220,6 @@ impl Turn {
             }
             Some(registry) => {
                 self.rebase(registry).await;
-                // 109 §4.1: a resumed turn's journal replaces `repair_dangling`
-                // (a fresh turn settled what an earlier process left open in
-                // `run` / `start_turn`, before its inputs).
-                let mut first = match &plan {
-                    Some(plan) => self.resume_prelude(registry, turn, plan).await,
-                    None => None,
-                };
                 self.state.todo_touched_round = 0;
                 self.state.status = None;
                 self.state.tool_calls_since_status = 0;
@@ -7175,6 +7227,13 @@ impl Turn {
                 self.state.knowledge_hinted_round = 0;
                 self.state.surface_rounds = 0;
                 self.state.cell_rounds = 0;
+                // 109 §4.1: a resumed turn's journal replaces `repair_dangling`
+                // (a fresh turn settled what an earlier process left open in
+                // `run` / `start_turn`, before its inputs).
+                let mut first = match &plan {
+                    Some(plan) => self.resume_prelude(registry, turn, plan).await,
+                    None => None,
+                };
                 let mut rounds = 0u32;
                 self.landing = false;
                 loop {
@@ -8034,37 +8093,6 @@ impl Turn {
             && let Some(text) = crate::task_graph::inject(self.shared.id)
         {
             self.persist(ChatMessage::user(text)).await;
-        }
-        // Unified terminals: any `[attached terminal <id> …]` marker on the user's
-        // message attaches this session as a wake-up watcher on that terminal
-        // (local or remote), without creating a blocking Activity operation guard.
-        if chat && round == 0 {
-            let terminal_ids = crate::attach::terminal_ids(&self.input_text);
-            if !terminal_ids.is_empty()
-                && let Some(jobs) =
-                    kameo::actor::ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
-                        .ok()
-                        .flatten()
-            {
-                for id in terminal_ids {
-                    if let Err(e) = jobs
-                        .ask(tools::AttachWatcher {
-                            id: id.clone(),
-                            engine: None,
-                            session: self.shared.id,
-                            session_engine: None,
-                            arm_idle: true,
-                        })
-                        .await
-                    {
-                        tracing::debug!(
-                            session = %self.shared.id,
-                            terminal = %id,
-                            "attached terminal watcher registration skipped: {e}"
-                        );
-                    }
-                }
-            }
         }
         // 10 §4.2: hints at turn start against the input, then every `hint_rounds`
         // rounds against what was appended since; each id once per epoch. 06 §1.5:

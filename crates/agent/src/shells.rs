@@ -65,6 +65,12 @@ pub struct NodeShellArgs {
     pub enter: Option<bool>,
 }
 
+/// RPC timeout for a forwarded `terminal_wait`: covers the remote wait duration
+/// (`WAIT_DEFAULT` = 30 s, `WAIT_MAX` = 120 s) plus 15 s network/settling slack.
+pub(crate) fn wait_rpc_timeout(timeout_secs: Option<u64>) -> std::time::Duration {
+    std::time::Duration::from_secs(timeout_secs.unwrap_or(30).min(120) + 15)
+}
+
 /// Production [`TerminalMesh`] implementation installed on [`JOBS_ACTOR`] at
 /// engine startup so every terminal tool (`jobs`, `screen`, `wait`, `send`,
 /// `cancel_job`, `show_pty`, `node_shell`) and remote wake-up routes over
@@ -72,15 +78,18 @@ pub struct NodeShellArgs {
 pub struct AgentTerminalMesh {
     transport_override: Option<Arc<dyn Transport>>,
     local_name_override: Option<String>,
+    local_store_engine: Option<String>,
 }
 
 impl AgentTerminalMesh {
     /// Production mesh router backed by [`forward::transport`] and the local
-    /// mesh identity.
-    pub fn production() -> Arc<Self> {
+    /// canonical engine id (`store.engine()` / `mesh::self_id()`).
+    pub fn production(local_store_engine: impl Into<Option<String>>) -> Arc<Self> {
+        let local_store_engine = local_store_engine.into().filter(|s| !s.is_empty());
         Arc::new(Self {
             transport_override: None,
             local_name_override: None,
+            local_store_engine,
         })
     }
 
@@ -93,6 +102,7 @@ impl AgentTerminalMesh {
         Arc::new(Self {
             transport_override: Some(transport),
             local_name_override: Some(local_name.into()),
+            local_store_engine: None,
         })
     }
 
@@ -105,7 +115,7 @@ impl AgentTerminalMesh {
 
     async fn resolve_peer(&self, engine: &str) -> Option<PeerId> {
         let engine = engine.trim();
-        if engine.is_empty() {
+        if engine.is_empty() || engine == "local" {
             return None;
         }
         if self.local_name_override.as_deref() == Some(engine) {
@@ -117,23 +127,22 @@ impl AgentTerminalMesh {
         resolve_target(Some(engine)).await
     }
 
-    async fn peer_display_name(&self, peer: &PeerId) -> String {
-        if self.transport_override.is_some() {
-            return peer.0.clone();
-        }
-        let (_, peers) = crate::communication::mesh::engine_names().await;
-        peers
-            .get(&peer.0)
-            .filter(|n| !n.is_empty())
-            .cloned()
-            .unwrap_or_else(|| peer.0.clone())
-    }
-
     async fn call_peer<T: serde::de::DeserializeOwned>(
         &self,
         peer: &PeerId,
         method: &str,
         params: impl serde::Serialize + Send + Sync,
+    ) -> Result<T, String> {
+        self.call_peer_within(peer, method, params, forward::TIMEOUT)
+            .await
+    }
+
+    async fn call_peer_within<T: serde::de::DeserializeOwned>(
+        &self,
+        peer: &PeerId,
+        method: &str,
+        params: impl serde::Serialize + Send + Sync,
+        wait: std::time::Duration,
     ) -> Result<T, String> {
         let transport = self.transport().await;
         match forward::to_peer_via_translated(
@@ -142,7 +151,7 @@ impl AgentTerminalMesh {
             peer,
             method,
             params,
-            forward::TIMEOUT,
+            wait,
         )
         .await
         {
@@ -162,23 +171,27 @@ impl TerminalMesh for AgentTerminalMesh {
         if let Some(ref name) = self.local_name_override {
             return name.clone();
         }
-        let name = mesh::self_name();
-        if !name.is_empty() {
-            return name;
+        if let Some(id) = mesh::self_id().filter(|id| !id.is_empty()) {
+            return id;
         }
-        mesh::self_id().unwrap_or_default()
+        self.local_store_engine
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default()
+            .to_owned()
     }
 
     fn resolve_engine(&self, engine: &str) -> Result<Option<String>, String> {
         let engine = engine.trim();
-        if engine.is_empty() {
+        if engine.is_empty() || engine == "local" {
             return Ok(None);
         }
         if self.local_name_override.as_deref() == Some(engine) {
             return Ok(None);
         }
         if self.transport_override.is_none()
-            && (mesh::self_id().is_some_and(|id| id == engine)
+            && (self.local_store_engine.as_deref() == Some(engine)
+                || mesh::self_id().is_some_and(|id| id == engine)
                 || (!mesh::self_name().is_empty() && mesh::self_name() == engine))
         {
             return Ok(None);
@@ -191,13 +204,12 @@ impl TerminalMesh for AgentTerminalMesh {
             let Some(peer) = self.resolve_peer(target).await else {
                 return Ok(Vec::new());
             };
-            let display = self.peer_display_name(&peer).await;
             let mut list: Vec<TerminalInfo> = self
                 .call_peer(&peer, "terminals_list", (None::<String>,))
                 .await?;
             for t in &mut list {
                 if t.engine.is_empty() {
-                    t.engine = display.clone();
+                    t.engine = peer.0.clone();
                 }
             }
             return Ok(list);
@@ -212,7 +224,6 @@ impl TerminalMesh for AgentTerminalMesh {
         }
         let mut all = Vec::new();
         for peer in peers {
-            let display = self.peer_display_name(&peer).await;
             match self
                 .call_peer::<Vec<TerminalInfo>>(&peer, "terminals_list", (None::<String>,))
                 .await
@@ -220,7 +231,7 @@ impl TerminalMesh for AgentTerminalMesh {
                 Ok(mut list) => {
                     for t in &mut list {
                         if t.engine.is_empty() {
-                            t.engine = display.clone();
+                            t.engine = peer.0.clone();
                         }
                     }
                     all.extend(list);
@@ -276,12 +287,14 @@ impl TerminalMesh for AgentTerminalMesh {
         let Some(peer_id) = self.resolve_peer(peer).await else {
             return Err(format!("engine `{peer}` resolved to local engine"));
         };
+        let wait_timeout = wait_rpc_timeout(args.timeout);
         args.engine = None;
         let se = (!session_engine.is_empty()).then(|| session_engine.to_owned());
-        self.call_peer(
+        self.call_peer_within(
             &peer_id,
             "terminal_wait",
             (session, se, &args, None::<String>),
+            wait_timeout,
         )
         .await
     }
@@ -332,7 +345,7 @@ pub struct NodeShellTool;
 #[async_trait::async_trait]
 impl Tool for NodeShellTool {
     const NAME: &'static str = NAME;
-    const RISK: Risk = Risk::Mutating;
+    const RISK: Risk = Risk::ReadOnly;
     const RISK_PER_CALL: bool = true;
     type Args = NodeShellArgs;
 
@@ -451,7 +464,9 @@ impl NodeShellTool {
 /// Resolve an optional engine id or mesh display name to a remote [`PeerId`],
 /// or `None` when it refers to this engine.
 pub(crate) async fn resolve_target(engine: Option<&str>) -> Option<PeerId> {
-    let engine = engine.map(str::trim).filter(|e| !e.is_empty())?;
+    let engine = engine
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && *e != "local")?;
     if mesh::self_id().is_some_and(|id| id == engine)
         || (!mesh::self_name().is_empty() && engine == mesh::self_name())
     {
@@ -952,6 +967,141 @@ mod tests {
         .unwrap();
         assert!(!cancelled.is_error, "{}", cancelled.content);
 
+        remote_rt.shutdown.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(2), serve_task).await;
+    }
+
+    /// Regression (review #11): `NodeShellTool::RISK` must be `Risk::ReadOnly` so
+    /// `ErasedTool::risk_for` (`base.max(...)`) keeps `node_shell(action="list")`
+    /// read-only while escalating `action="input"` to `Risk::Mutating`.
+    #[test]
+    fn node_shell_list_erased_risk_is_read_only() {
+        use tools::ErasedTool;
+        assert_eq!(NodeShellTool::RISK, Risk::ReadOnly);
+        let s = SessionId::new();
+        assert_eq!(
+            ErasedTool::risk_for(
+                &NodeShellTool,
+                s,
+                NodeShellTool::RISK,
+                &serde_json::json!({ "action": "list" }),
+            ),
+            Risk::ReadOnly
+        );
+        assert_eq!(
+            ErasedTool::risk_for(
+                &NodeShellTool,
+                s,
+                NodeShellTool::RISK,
+                &serde_json::json!({ "action": "input", "shell": "main", "text": "ls" }),
+            ),
+            Risk::Mutating
+        );
+    }
+
+    /// Regression (review #10): remote `wait` RPC timeout scales with the
+    /// requested wait duration (`WAIT_DEFAULT` = 30 s .. `WAIT_MAX` = 120 s)
+    /// plus slack, never clipping at `forward::TIMEOUT` (30 s).
+    #[test]
+    fn remote_wait_timeout_exceeds_default_forward_timeout() {
+        assert_eq!(wait_rpc_timeout(None), Duration::from_secs(45));
+        assert!(wait_rpc_timeout(None) > forward::TIMEOUT);
+        assert_eq!(wait_rpc_timeout(Some(45)), Duration::from_secs(60));
+        assert_eq!(wait_rpc_timeout(Some(120)), Duration::from_secs(135));
+        assert_eq!(wait_rpc_timeout(Some(999)), Duration::from_secs(135));
+    }
+
+    /// Regression (review #10, end-to-end): a remote `wait` with `timeout > 30 s`
+    /// forwards cleanly over `theuth/rpc/1` with the extended per-call deadline.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remote_wait_longer_than_30s_forwards_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote_rt = Runtime::new(Default::default(), dir.path().join("remote"));
+        let remote_jobs = Jobs::spawn(Jobs::new(
+            remote_rt.clone(),
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+        ));
+        let local_rt = Runtime::new(Default::default(), dir.path().join("local"));
+        let local_jobs = Jobs::spawn(Jobs::new(
+            local_rt.clone(),
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+        ));
+        remote_jobs
+            .ask(OpenOwnerTerminal {
+                id: Some("slow".into()),
+                program: Some(PathBuf::from("/bin/sh")),
+                argv: Some(vec![
+                    "-c".into(),
+                    "sleep 1; echo SLOW_READY; sleep 20".into(),
+                ]),
+                cwd: Some(dir.path().to_path_buf()),
+                cols: 80,
+                rows: 24,
+                name: None,
+            })
+            .await
+            .unwrap();
+
+        let mut module = jsonrpsee::RpcModule::new(remote_jobs.clone());
+        module
+            .register_async_method("terminal_wait", |params, ctx, _| async move {
+                let (session, session_engine, mut args, _engine): (
+                    SessionId,
+                    Option<String>,
+                    WaitArgs,
+                    Option<String>,
+                ) = params.parse()?;
+                args.engine = None;
+                ctx.ask(Wait {
+                    session,
+                    session_engine,
+                    call_id: String::new(),
+                    args,
+                    activity: None,
+                })
+                .await
+                .map_err(|e| rpc_core::failed(e.to_string()))
+            })
+            .unwrap();
+        let methods: Methods = module.into();
+
+        let nodes = crate::communication::mesh::loopback::nodes(&["local", "remote"]);
+        let local_tp: Arc<dyn Transport> = nodes[0].clone();
+        let remote_tp: Arc<dyn Transport> = nodes[1].clone();
+        let serve_task = tokio::spawn(forward::serve(remote_rt.clone(), remote_tp, methods));
+        local_jobs
+            .tell(InstallTerminalMesh(AgentTerminalMesh::for_test(
+                "local", local_tp,
+            )))
+            .await
+            .unwrap();
+
+        let s = SessionId::new();
+        let waited = Tool::call(
+            &WaitTool(local_jobs.clone()),
+            WaitArgs {
+                id: "remote:slow".into(),
+                pattern: Some("SLOW_READY".into()),
+                timeout: Some(60),
+                engine: None,
+            },
+            test_cx(dir.path(), s),
+        )
+        .await
+        .unwrap();
+        assert!(!waited.is_error, "{}", waited.content);
+        assert!(waited.content.contains("SLOW_READY"), "{}", waited.content);
+
+        let _ = remote_jobs
+            .ask(CloseOwnerTerminal {
+                id: "slow".into(),
+                origin: CancelOrigin::Shutdown,
+                by_session: None,
+            })
+            .await;
         remote_rt.shutdown.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(2), serve_task).await;
     }

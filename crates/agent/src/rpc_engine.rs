@@ -360,9 +360,14 @@ impl EngineApiServer for Server {
         let Ok(Some(jobs)) = ActorRef::<Jobs>::lookup(JOBS_ACTOR) else {
             return Ok(Vec::new());
         };
-        jobs.ask(ListRunningOwnerTerminals)
-            .await
-            .map_err(|e| failed(e.to_string()))
+        if !jobs.is_alive() {
+            return Ok(Vec::new());
+        }
+        match jobs.ask(ListRunningOwnerTerminals).await {
+            Ok(list) => Ok(list),
+            Err(kameo::error::SendError::ActorNotRunning(_)) => Ok(Vec::new()),
+            Err(e) => Err(failed(e.to_string())),
+        }
     }
 
     async fn shell_input(
@@ -444,9 +449,14 @@ impl EngineApiServer for Server {
         let Ok(Some(jobs)) = ActorRef::<Jobs>::lookup(JOBS_ACTOR) else {
             return Ok(None);
         };
-        jobs.ask(OwnerTerminalCwd(shell))
-            .await
-            .map_err(|e| failed(e.to_string()))
+        if !jobs.is_alive() {
+            return Ok(None);
+        }
+        match jobs.ask(OwnerTerminalCwd(shell)).await {
+            Ok(cwd) => Ok(cwd),
+            Err(kameo::error::SendError::ActorNotRunning(_)) => Ok(None),
+            Err(e) => Err(failed(e.to_string())),
+        }
     }
 
     async fn subscribe_shell(
@@ -644,12 +654,14 @@ impl EngineApiServer for Server {
     ) -> RpcResult<ToolOutput> {
         rpc_core::owner(ext)?;
         if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
+            let wait_timeout = crate::shells::wait_rpc_timeout(args.timeout);
             args.engine = None;
-            return forward::call_peer(
+            return forward::call_peer_within(
                 ext,
                 &peer,
                 "terminal_wait",
                 (session, &session_engine, &args, None::<String>),
+                wait_timeout,
             )
             .await;
         }
@@ -724,8 +736,28 @@ impl EngineApiServer for Server {
             .map_err(map_jobs_err)
     }
 
-    async fn terminal_wake(&self, ext: &Extensions, wake: TerminalWake) -> RpcResult<()> {
+    async fn terminal_wake(&self, ext: &Extensions, mut wake: TerminalWake) -> RpcResult<()> {
         rpc_core::owner(ext)?;
+        if let Some(forward::Forwarded(sender)) = ext.get::<forward::Forwarded>()
+            && !sender.0.is_empty()
+        {
+            let ev_id = match &mut wake {
+                TerminalWake::Idle {
+                    event: tools::JobEvent::Idle { id, .. },
+                    ..
+                }
+                | TerminalWake::Result {
+                    event: tools::JobEvent::Finished { id, .. },
+                    ..
+                } => Some(id),
+                _ => None,
+            };
+            if let Some(id) = ev_id
+                && !id.0.contains(':')
+            {
+                id.0 = format!("{}:{}", sender.0, id.0);
+            }
+        }
         let notice = match wake {
             TerminalWake::Idle { session, event } => Notice::TerminalIdle { session, event },
             TerminalWake::Result { session, event } => Notice::TerminalResult { session, event },
