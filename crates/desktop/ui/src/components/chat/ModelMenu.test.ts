@@ -12,7 +12,9 @@ import { empty } from '@/store/reduce'
 import { dispatch, useSessions } from '@/store/sessions'
 import { AdvisorCommand, dialogPlacement, HarnessPicker, harnessCurrent, harnessGroups, KnowledgeHarvesterCommand, ComposerModel, type Model, slashTarget } from './ModelMenu'
 import { useDrafts } from '@/lib/drafts'
+import { getCachedHarnessOptions, rememberHarnessOptions, useHarnessOptionsCache } from '@/lib/harness-options-cache'
 import { usePanes } from '@/lib/panes'
+import { createOptions, PLAIN_DRAFT } from './Composer'
 import { modelRequirements } from './requirements'
 import { openSurface } from './slash'
 
@@ -30,6 +32,7 @@ afterEach(async () => {
     await act(async () => r.unmount())
   }
   document.body.innerHTML = ''
+  useHarnessOptionsCache.getState().clear()
 })
 
 const opt = (id: string, category: string | null, current: string, values: [string, string][]): ConfigOption => ({
@@ -184,7 +187,7 @@ test('harness picker: a model pick keeps it open on the thought_level chips, foc
 /** 215 C1: `ComposerModel` hides without the model methods — an engine whose discovery document lists them, the
  * knowledge harvester's, and the event topic. */
 function engine() {
-  const methods = [...modelRequirements.methods, 'session_knowledge_harvester', 'set_session_knowledge_harvester', 'knowledge_harvester_model', 'subscribe_topics', 'unsubscribe_topics']
+  const methods = [...modelRequirements.methods, 'harness_options', 'set_harness_option', 'session_knowledge_harvester', 'set_session_knowledge_harvester', 'knowledge_harvester_model', 'subscribe_topics', 'unsubscribe_topics']
   const document = {
     methods: methods.map((name) => ({ name, params: [], result: {} })),
     'x-theuth': { subscriptions: [{ subscribe: 'subscribe_topics', unsubscribe: 'unsubscribe_topics', notification: 'subscribe_topics' }], events: [{ topic: 'agent.events', version: 1 }] },
@@ -400,4 +403,91 @@ test('before a harness session opens, ComposerModel shows "harness default" (or 
   } finally {
     useDrafts.setState({ pick: { model: null, effort: null }, settings: {} })
   }
+})
+
+test('live harness session caches harness_options under the harness name; a draft with that harness lists cached models and writes picks without calling set_harness_option', async () => {
+  engine()
+  useSessions.setState((s) => ({
+    sessions: { ...s.sessions, h1: { ...empty('h1'), agent: 'omp', harnessModel: 'Claude Opus 4.8' } as never },
+  }))
+  const harness_options = vi.fn(async () => omp)
+  const set_harness_option = vi.fn(async () => ({ options: omp, pending: false }))
+  rpc.api = {
+    list_sessions: async () => [],
+    list_models: async () => catalog,
+    harness_options,
+    set_harness_option,
+  }
+  const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+  try {
+    // (a) Live harness session populates the persisted harness-options cache.
+    const live = await mount(createElement(QueryClientProvider, { client: qc }, createElement(ComposerModel, { session: 'h1' })))
+    await vi.waitFor(() => expect(getCachedHarnessOptions('omp')).toEqual(omp))
+    await vi.waitFor(() => expect(live.host.querySelector('[data-tour="chat-model"]')?.textContent).toContain('omp · Claude Opus 4.8'))
+
+    // (b) A draft with that harness renders the picker trigger using the cached options.
+    // A leaked native catalog model in the draft pick is ignored in favour of the cached current value.
+    useDrafts.setState({ pick: { model: 'google/gemini-2.5-pro', effort: 'bogus' }, settings: { create: { harness: 'omp' } } })
+    const draft = await mount(createElement(QueryClientProvider, { client: qc }, createElement(ComposerModel, { session: null })))
+    const trigger = draft.host.querySelector('button')!
+    expect(trigger).not.toBeNull()
+    expect(trigger.textContent).toContain('omp · Claude Opus 4.8')
+    expect(trigger.textContent).toContain('High')
+
+    const at = (sel: string) => document.querySelector<HTMLElement>(sel)!
+    await draft.click(trigger)
+    expect([...document.querySelectorAll('[cmdk-item]')].map((e) => e.getAttribute('data-value'))).toEqual(['provider:anthropic', 'provider:openai'])
+
+    // (c) Picking a model and effort in a draft updates useDrafts.pick and never calls set_harness_option.
+    await draft.click(at('[data-value="provider:openai"]'))
+    await draft.click(at('[data-value="model:openai/gpt-5.4"]'))
+    expect(useDrafts.getState().pick).toEqual({ model: 'openai/gpt-5.4', effort: null })
+    expect(set_harness_option).not.toHaveBeenCalled()
+    expect(trigger.textContent).toContain('omp · GPT-5.4')
+
+    await draft.click(at('[aria-label="Effort"] [data-value="effort:xhigh"]'))
+    expect(useDrafts.getState().pick).toEqual({ model: 'openai/gpt-5.4', effort: 'xhigh' })
+    expect(set_harness_option).not.toHaveBeenCalled()
+    expect(trigger.textContent).toContain('Extra high')
+  } finally {
+    useDrafts.setState({ pick: { model: null, effort: null }, settings: {} })
+  }
+})
+
+test('HarnessPicker with no cached options (harness: null) renders a single stub row and ignores clicks', async () => {
+  const m = { ...harnessM([]), harness: null } as unknown as Model & { setHarnessOption: Mock }
+  const p = await mount(createElement(HarnessPicker, { m }))
+  const items = [...p.host.querySelectorAll('[cmdk-item]')].map((e) => e.getAttribute('data-value'))
+  expect(items).toEqual(['model:omp'])
+  await p.click(p.host.querySelector('[data-value="model:omp"]')!)
+  expect(m.setHarnessOption).not.toHaveBeenCalled()
+})
+
+test('createOptions forwards cached harness model/effort picks and drops models or efforts not in the cached harness options', () => {
+  // No cache -> model/effort dropped.
+  expect(createOptions({ ...PLAIN_DRAFT, harness: 'omp' }, { model: 'openai/gpt-5.4', effort: 'high' })).toMatchObject({
+    harness: 'omp',
+    model: null,
+    effort: null,
+  })
+
+  rememberHarnessOptions('omp', omp)
+  // Valid cached harness values pass through to create_session.
+  expect(createOptions({ ...PLAIN_DRAFT, harness: 'omp' }, { model: 'openai/gpt-5.4', effort: 'xhigh' })).toMatchObject({
+    harness: 'omp',
+    model: 'openai/gpt-5.4',
+    effort: 'xhigh',
+  })
+  // Native catalog model ID not in cached harness options is dropped; valid cached effort passes.
+  expect(createOptions({ ...PLAIN_DRAFT, harness: 'omp' }, { model: 'anthropic/claude-opus-4-1', effort: 'high' })).toMatchObject({
+    harness: 'omp',
+    model: null,
+    effort: 'high',
+  })
+  // Unsupported effort is dropped; valid cached model passes.
+  expect(createOptions({ ...PLAIN_DRAFT, harness: 'omp' }, { model: 'openai/gpt-5.4', effort: 'max' })).toMatchObject({
+    harness: 'omp',
+    model: 'openai/gpt-5.4',
+    effort: null,
+  })
 })

@@ -61,6 +61,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { useMesh } from '@/components/tasks/queries'
 import type { CreateSessionOptions } from '@/rpc/bindings/method.sessionsync.input'
 import { EMPTY, PLAIN_OPTIONS, sendFirst, useDraftTarget, useDrafts, useSkillDraft } from '@/lib/drafts'
+import { sanitizeHarnessPick } from '@/lib/harness-options-cache'
 import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
 import { sendParked } from '@/lib/send-parked'
 import { type Suffix, activeFor, activeSuffix, useSuffixes, withSuffix } from '@/lib/suffixes'
@@ -143,13 +144,14 @@ export function createOptions(draft: DraftCreate, pick: { model: string | null; 
   const harness = isHarnessSession(draft.harness) ? draft.harness.trim() : null
   const priv = !harness && draft.private
   const endless = !harness && draft.endless
+  const effectivePick = harness ? sanitizeHarnessPick(harness, pick) : pick
   return {
     ...PLAIN_OPTIONS,
     retention: priv ? 'private' : 'durable',
     project: draft.project,
     view: priv ? VIEW : null,
-    model: harness ? null : pick.model,
-    effort: harness ? null : pick.effort,
+    model: effectivePick.model,
+    effort: effectivePick.effort,
     ...(harness ? { harness } : {}),
     memory: endless ? 'endless' : undefined,
     ...(draft.meshId !== undefined ? { mesh_id: draft.meshId } : {}),

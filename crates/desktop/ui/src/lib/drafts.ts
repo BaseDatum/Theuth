@@ -18,7 +18,8 @@ import { create } from 'zustand'
 import type { AttachRef } from '@/lib/attach'
 import type { Paste, Pastes } from '@/lib/pastes'
 import { isNoSuchSession } from '@/lib/no-such-session'
-import { harnessGroups, resolveHarnessOptionValue } from '@/lib/harness-options'
+import { harnessGroups, matchHarnessOptionValue } from '@/lib/harness-options'
+import { getCachedHarnessOptions, rememberHarnessOptions, sanitizeHarnessPick } from '@/lib/harness-options-cache'
 import { isHarnessSession } from '@/lib/sessionCaps'
 import { untilLive, useRemoteStart } from '@/lib/remote-start'
 import type { Api } from '@/rpc/bindings/client'
@@ -301,6 +302,12 @@ export async function openDraftSession(
   const pending = Object.keys(settings).length > 0
   const base = options ?? (pending || pick.model || pick.effort || target.engine || target.cwd ? { ...PLAIN_OPTIONS, ...pick } : null)
   const rawWanted = !again && base && { ...base, ...settings.create, ...(target.engine ? { engine: target.engine } : {}), ...(target.cwd ? { cwd: target.cwd } : {}) }
+  const cachedOptions = harness ? getCachedHarnessOptions(harness) : null
+  const requestedPick: DraftPick = {
+    model: (rawWanted ? rawWanted.model : pick.model) ?? null,
+    effort: (rawWanted ? rawWanted.effort : pick.effort) ?? null,
+  }
+  const sanitizedPick = harness ? sanitizeHarnessPick(harness, requestedPick, cachedOptions) : pick
   // External harnesses refuse private retention, advisor and endless memory at create time; strip them here.
   const wanted = rawWanted && harness
     ? (() => {
@@ -309,8 +316,8 @@ export async function openDraftSession(
           ...rest,
           retention: 'durable' as const,
           view: null,
-          model: null,
-          effort: null,
+          model: sanitizedPick.model,
+          effort: sanitizedPick.effort,
           harness,
         }
       })()
@@ -328,20 +335,38 @@ export async function openDraftSession(
   }
   // A retry may have edited the create-time choices while the empty chat was retained.
   if (again && settings.create?.project !== undefined) await apply('project', () => api.set_session_project(id, settings.create!.project ?? null))
+  let effectivePick: DraftPick = harness ? sanitizedPick : pick
   if (harness) {
     // External harness sessions reject native model/effort/memory/compactor/harvester setters (NOT_NATIVE).
-    // Apply any draft model/effort choice through the harness's config options instead.
-    if ((pick.model || pick.effort) && typeof api.harness_options === 'function') {
+    // If cached options existed on a fresh create, `create_session` already received the sanitized model/effort.
+    // Otherwise (uncached harness or retry on an existing empty chat), query live options, cache them, and apply
+    // only values that match the harness's options so native catalog IDs never leak.
+    const needFallback = cachedOptions === null ? Boolean(pick.model || pick.effort) : Boolean(again && (sanitizedPick.model || sanitizedPick.effort))
+    if (needFallback && typeof api.harness_options === 'function') {
       const configOpts = await apply('harness options', () => api.harness_options(id))
+      rememberHarnessOptions(harness, configOpts)
       const { model: modelOpt, effort: effortOpt } = harnessGroups(configOpts ?? [])
-      if (pick.model && modelOpt) {
-        const val = resolveHarnessOptionValue(modelOpt, pick.model)
-        await apply('model', () => api.set_harness_option(id, modelOpt.id, val))
+      let appliedModel = sanitizedPick.model
+      let appliedEffort = sanitizedPick.effort
+      const wantModel = cachedOptions === null ? pick.model : sanitizedPick.model
+      const wantEffort = cachedOptions === null ? pick.effort : sanitizedPick.effort
+      if (wantModel && modelOpt) {
+        const val = matchHarnessOptionValue(modelOpt, wantModel)
+        if (val) {
+          const res = await apply('model', () => api.set_harness_option(id, modelOpt.id, val))
+          rememberHarnessOptions(harness, res?.options)
+          appliedModel = val
+        }
       }
-      if (pick.effort && effortOpt) {
-        const val = resolveHarnessOptionValue(effortOpt, pick.effort)
-        await apply('effort', () => api.set_harness_option(id, effortOpt.id, val))
+      if (wantEffort && effortOpt) {
+        const val = matchHarnessOptionValue(effortOpt, wantEffort)
+        if (val) {
+          const res = await apply('effort', () => api.set_harness_option(id, effortOpt.id, val))
+          rememberHarnessOptions(harness, res?.options)
+          appliedEffort = val
+        }
       }
+      effectivePick = { model: appliedModel, effort: appliedEffort }
     }
   } else {
     if (again && settings.create?.memory) await apply('memory', () => api.set_session_memory(id, settings.create!.memory!))
@@ -371,7 +396,7 @@ export async function openDraftSession(
     useDraftTarget.getState().set({ engine: null, cwd: null, reuse: null })
   }
   if (!opts?.deferSpend) spend()
-  return { id, open, pick, spend }
+  return { id, open, pick: effectivePick, spend }
 }
 
 /**

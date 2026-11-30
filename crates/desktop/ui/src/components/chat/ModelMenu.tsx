@@ -10,6 +10,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useDraftTarget, useDrafts } from '@/lib/drafts'
 import { harnessCurrent, harnessGroups, harnessOptionsKey } from '@/lib/harness-options'
+import { rememberHarnessOptions, useHarnessOptionsCache } from '@/lib/harness-options-cache'
 import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
 import { usePanes } from '@/lib/panes'
 import { touch } from '@/lib/platform'
@@ -139,12 +140,33 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
   const models = useModels(session, !agent && !watching, targetEngine)
   const current = models.find((m) => m.id === model)
   const acp = !!agent && !!session && !watching
-  const { data: harness, isError } = useQuery({
+  const draftAcp = !session && isHarnessSession(agent)
+  const cachedHarness = useHarnessOptionsCache((s) => (draftAcp ? (s.by[agent.trim()] ?? null) : null))
+  const { data: liveHarness, isError } = useQuery({
     queryKey: harnessOptionsKey(session ?? ''),
-    queryFn: () => api.harness_options(session ?? ''),
+    queryFn: async () => {
+      const options = await api.harness_options(session ?? '')
+      if (agent) rememberHarnessOptions(agent, options)
+      return options
+    },
     enabled: canQuery2 && (acp),
     retry: false,
   })
+  useEffect(() => {
+    if (acp && agent && liveHarness && liveHarness.length > 0) rememberHarnessOptions(agent, liveHarness)
+  }, [acp, agent, liveHarness])
+  const draftHarnessOptions = useMemo(() => {
+    if (!draftAcp || !cachedHarness) return null
+    const { model: modelOpt, effort: effortOpt } = harnessGroups(cachedHarness)
+    const pickedModel = pick.model && modelOpt?.options.some((v) => v.value === pick.model) ? pick.model : null
+    const pickedEffort = pick.effort && effortOpt?.options.some((v) => v.value === pick.effort) ? pick.effort : null
+    if (!pickedModel && !pickedEffort) return cachedHarness
+    return cachedHarness.map((opt) => {
+      if (modelOpt && opt.id === modelOpt.id && pickedModel) return { ...opt, current: pickedModel }
+      if (effortOpt && opt.id === effortOpt.id && pickedEffort) return { ...opt, current: pickedEffort }
+      return opt
+    })
+  }, [draftAcp, cachedHarness, pick.model, pick.effort])
   const [pending, setPending] = useState<Record<string, string>>({})
   useEffect(() => {
     if (!acp) return
@@ -187,10 +209,22 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
     }
   }
   const setHarnessOption = async (configId: string, value: string) => {
-    if (!session) return
+    if (!session) {
+      if (!cachedHarness) return
+      const { model: modelOpt, effort: effortOpt } = harnessGroups(cachedHarness)
+      if (modelOpt && configId === modelOpt.id) {
+        const currentEffort = useDrafts.getState().pick.effort
+        const nextEffort = currentEffort && effortOpt?.options.some((v) => v.value === currentEffort) ? currentEffort : null
+        useDrafts.getState().setPick({ model: value, effort: nextEffort })
+      } else if (effortOpt && configId === effortOpt.id) {
+        useDrafts.getState().setPick({ effort: value })
+      }
+      return
+    }
     try {
       const r = await api.set_harness_option(session, configId, value)
       qc.setQueryData(harnessOptionsKey(session), r.options)
+      if (agent) rememberHarnessOptions(agent, r.options)
       if (r.pending) {
         setPending((p) => ({ ...p, [configId]: value }))
         toast(`${configId} → ${value} after this turn`)
@@ -224,7 +258,7 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
     setModel,
     setEffort,
     name: current?.name ?? model ?? 'Model',
-    harness: isError ? null : harness,
+    harness: draftAcp ? draftHarnessOptions : (isError ? null : liveHarness),
     pending,
     setHarnessOption,
     resume: acp && !running ? resume : null,
@@ -531,7 +565,7 @@ function ComposerModelBody(props: Props) {
       </span>
     )
   }
-  if (!props.session && isHarnessSession(m.agent)) {
+  if (!props.session && isHarnessSession(m.agent) && !m.harness) {
     const modelText = draftPick.model ?? 'harness default'
     const labelText = draftPick.effort ? `${m.agent} · ${modelText} · ${draftPick.effort}` : `${m.agent} · ${modelText}`
     return (

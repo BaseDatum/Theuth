@@ -20,6 +20,7 @@ import type { AlwaysAskState } from '@/rpc/bindings/method.agent.output'
 import { setAlwaysAsk } from '@/lib/always-ask'
 import { EMPTY, openDraftSession, useDrafts, useSkillDraft } from '@/lib/drafts'
 import { harnessGroups, harnessOptionsKey, resolveHarnessOptionValue } from '@/lib/harness-options'
+import { rememberHarnessOptions } from '@/lib/harness-options-cache'
 import { isHarnessSession, type NativeOnlyAction, sessionCap } from '@/lib/sessionCaps'
 import { useSuffixes } from '@/lib/suffixes'
 import { notebookKeys } from '@/lib/notebooks-rpc'
@@ -924,7 +925,9 @@ function requireNative(session: string | null, action: NativeOnlyAction): void {
 }
 
 async function setHarnessSlashOption(api: Api, session: string, kind: 'model' | 'effort', arg: string): Promise<void> {
+  const agent = sessionAgent(session)
   const options = await api.harness_options(session)
+  rememberHarnessOptions(agent, options)
   const groups = harnessGroups(options)
   const opt = kind === 'model' ? groups.model : groups.effort
   if (!opt) {
@@ -932,7 +935,10 @@ async function setHarnessSlashOption(api: Api, session: string, kind: 'model' | 
   }
   const value = resolveHarnessOptionValue(opt, arg)
   const res = await api.set_harness_option(session, opt.id, value)
-  if (res.options.length > 0) active().qc.setQueryData(harnessOptionsKey(session), res.options)
+  if (res.options.length > 0) {
+    active().qc.setQueryData(harnessOptionsKey(session), res.options)
+    rememberHarnessOptions(agent, res.options)
+  }
   if (res.pending) {
     toast(`${opt.name}: → ${value} (after this turn)`)
   } else {

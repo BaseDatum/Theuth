@@ -1,6 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { Api } from '@/rpc/bindings/client'
 import { EMPTY, NO_PICK, PLAIN_OPTIONS, load, openDraftSession, sendFirst, useDraftTarget, useDrafts } from './drafts'
+import { rememberHarnessOptions, useHarnessOptionsCache } from './harness-options-cache'
 import { attach, attachRef } from './pastes'
 
 // No DOM in the test runner: the smallest `Storage` the store needs (the module's own `load()` ran without one and
@@ -19,6 +20,7 @@ beforeEach(() => {
   localStorage.clear()
   useDrafts.setState({ by: {}, edits: {}, pick: NO_PICK, settings: {}, opening: null })
   useDraftTarget.getState().set({ engine: null, cwd: null, reuse: null })
+  useHarnessOptionsCache.setState({ by: {} })
 })
 
 test('draft → edit → cancel leaves the composer draft intact (text, pastes, attachments)', () => {
@@ -403,4 +405,59 @@ test('openDraftSession with a harness sends harness, strips native-only create o
     ['set_peer_scope', ['s-new', 'owner', 'research']],
   ])
   expect(calls.some(([m]) => m === 'set_model' || m === 'set_effort' || m === 'set_session_memory' || m === 'set_session_compactor_model' || m === 'set_session_compactor_effort' || m === 'set_session_knowledge_harvester' || m === 'set_session_view_bytes')).toBe(false)
+})
+
+test('openDraftSession with cached harness options passes valid cached model/effort to create_session and drops native catalog values', async () => {
+  const options = [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      current: 'claude-sonnet',
+      options: [
+        { value: 'claude-sonnet', name: 'Claude Sonnet', description: null },
+        { value: 'claude-opus', name: 'Claude Opus', description: null },
+      ],
+    },
+    {
+      id: 'thinking',
+      name: 'Thinking',
+      category: 'thought_level',
+      current: 'low',
+      options: [
+        { value: 'low', name: 'Low', description: null },
+        { value: 'high', name: 'High', description: null },
+      ],
+    },
+  ]
+  rememberHarnessOptions('claude-acp', options)
+
+  const calls: [string, unknown[]][] = []
+  const api = new Proxy({} as Api, {
+    get: (_, name: string) => async (...args: unknown[]) => {
+      calls.push([name, args])
+      if (name === 'create_session') return opened
+      if (name === 'harness_options') return options
+      return undefined
+    },
+  })
+
+  // Valid cached harness pick flows directly into create_session (no redundant set_harness_option).
+  useDrafts.getState().setPick({ model: 'claude-opus', effort: 'high' })
+  useDrafts.getState().setSettings({ create: { harness: 'claude-acp' } })
+  const valid = await openDraftSession(api)
+  expect(valid.pick).toEqual({ model: 'claude-opus', effort: 'high' })
+  expect(calls).toEqual([
+    ['create_session', [{ ...PLAIN_OPTIONS, harness: 'claude-acp', model: 'claude-opus', effort: 'high' }]],
+  ])
+
+  // Native catalog model ID / unsupported effort are stripped so they never leak to the harness.
+  calls.length = 0
+  useDrafts.getState().setPick({ model: 'openai/gpt-5.4', effort: 'max' })
+  useDrafts.getState().setSettings({ create: { harness: 'claude-acp' } })
+  const sanitized = await openDraftSession(api)
+  expect(sanitized.pick).toEqual({ model: null, effort: null })
+  expect(calls).toEqual([
+    ['create_session', [{ ...PLAIN_OPTIONS, harness: 'claude-acp', model: null, effort: null }]],
+  ])
 })

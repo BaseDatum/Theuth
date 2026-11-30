@@ -22,11 +22,12 @@ export function harnessCurrent(option: ConfigOption | undefined, pending: string
 }
 
 /**
- * Resolve a user-typed value against `option.options`: exact value, case-insensitive value, exact name, then
- * case-insensitive name. Falls back to `arg` verbatim so the harness itself can accept aliases or report an error.
+ * Match a user-typed value against `option.options`: exact value, case-insensitive value, exact name, then
+ * case-insensitive name. Returns `null` when nothing in `option.options` matches.
  */
-export function resolveHarnessOptionValue(option: ConfigOption, arg: string): string {
+export function matchHarnessOptionValue(option: ConfigOption, arg: string): string | null {
   const trimmed = arg.trim()
+  if (!trimmed) return null
   const lower = trimmed.toLowerCase()
   const exactVal = option.options.find((v) => v.value === trimmed)
   if (exactVal) return exactVal.value
@@ -36,5 +37,13 @@ export function resolveHarnessOptionValue(option: ConfigOption, arg: string): st
   if (exactName) return exactName.value
   const ciName = option.options.find((v) => v.name.toLowerCase() === lower)
   if (ciName) return ciName.value
-  return trimmed
+  return null
+}
+
+/**
+ * Resolve a user-typed value against `option.options`: exact value, case-insensitive value, exact name, then
+ * case-insensitive name. Falls back to `arg` verbatim so the harness itself can accept aliases or report an error.
+ */
+export function resolveHarnessOptionValue(option: ConfigOption, arg: string): string {
+  return matchHarnessOptionValue(option, arg) ?? arg.trim()
 }
