@@ -124,6 +124,13 @@ export const onQuitProgress = (cb: (p: QuitProgress) => void) => on<QuitProgress
 /** 39 §3.3: the app downloaded and verified a newer bundle; it installs at quit. */
 export const onUpdateReady = (cb: (p: { version: string }) => void) =>
   on<{ version: string }>('update-ready', cb)
+/** `crates/desktop/src/update.rs`: progress of an in-flight desktop update check. */
+export type UpdateCheckState =
+  | { phase: 'checking' }
+  | { phase: 'downloading'; version: string }
+  | { phase: 'idle' }
+export const onUpdateCheckState = (cb: (p: UpdateCheckState) => void) =>
+  on<UpdateCheckState>('update-check-state', cb)
 /** Settings › General › App: check now; the parked version, or `null` when current. */
 export const checkUpdate = (): Promise<string | null> =>
   isTauri() ? invoke<string | null>('check_update') : Promise.resolve(null)
