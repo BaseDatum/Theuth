@@ -99,6 +99,12 @@ pub const MAX_SECTION_DATA_KEY_BYTES: usize = 128;
 /// Maximum section history summary bytes.
 pub const MAX_SECTION_SUMMARY_BYTES: usize = 512;
 
+/// Minimum explicit section height in pixels.
+pub const MIN_SECTION_HEIGHT: u32 = 80;
+
+/// Maximum explicit section height in pixels.
+pub const MAX_SECTION_HEIGHT: u32 = 2000;
+
 /// Maximum valid section revision counter (fits cleanly in Yjs signed 64-bit integer without overflow).
 pub const MAX_SECTION_REV: u64 = i64::MAX as u64;
 
@@ -206,6 +212,9 @@ pub struct DeckSection {
     pub content: String,
     /// Grid column span (1..=12).
     pub col_span: u32,
+    /// Optional explicit height cap in pixels (`80..=2000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
     /// Optional data binding key into the Deck's live snapshot/frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_key: Option<String>,
@@ -458,6 +467,18 @@ fn normalize_data_key(raw: Option<String>) -> Result<Option<String>, DeckDocErro
     Ok(Some(trimmed.to_owned()))
 }
 
+fn normalize_height(raw: Option<u32>) -> Result<Option<u32>, DeckDocError> {
+    let Some(h) = raw else {
+        return Ok(None);
+    };
+    if !(MIN_SECTION_HEIGHT..=MAX_SECTION_HEIGHT).contains(&h) {
+        return Err(DeckDocError::Invalid(format!(
+            "section height {h} must be between {MIN_SECTION_HEIGHT} and {MAX_SECTION_HEIGHT} px"
+        )));
+    }
+    Ok(Some(h))
+}
+
 fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_owned();
@@ -572,6 +593,8 @@ fn read_section<T: ReadTxn>(
         col_span: any_u64(sec_map.get(txn, "col_span"))
             .unwrap_or(6)
             .clamp(1, 12) as u32,
+        height: any_u64(sec_map.get(txn, "height"))
+            .map(|h| h.clamp(u64::from(MIN_SECTION_HEIGHT), u64::from(MAX_SECTION_HEIGHT)) as u32),
         data_key: any_str(sec_map.get(txn, "data_key"))
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty()),
@@ -1129,6 +1152,15 @@ where
     Option::<String>::deserialize(deserializer).map(Some)
 }
 
+fn deserialize_optional_nullable_u32<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<u32>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u32>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum DeckOp {
     Read,
@@ -1137,6 +1169,8 @@ pub enum DeckOp {
         title: String,
         content: String,
         col_span: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
         data_key: Option<String>,
         index: Option<usize>,
     },
@@ -1146,6 +1180,8 @@ pub enum DeckOp {
         title: Option<String>,
         content: Option<String>,
         col_span: Option<u32>,
+        #[serde(default, deserialize_with = "deserialize_optional_nullable_u32")]
+        height: Option<Option<u32>>,
         #[serde(default, deserialize_with = "deserialize_optional_nullable")]
         data_key: Option<Option<String>>,
         summary: Option<String>,
@@ -1159,6 +1195,12 @@ pub enum DeckOp {
         archived: bool,
         expected_rev: Option<u64>,
     },
+    /// Permanently delete an already-archived section (refuses active sections).
+    SectionDelete {
+        section_id: String,
+    },
+    /// Permanently delete all archived sections in this Deck.
+    ArchivedPurge,
     SectionHistory {
         section_id: String,
     },
@@ -1185,6 +1227,7 @@ pub enum DeckCallReply {
     Section(DeckSection),
     Order(Vec<String>),
     History(Vec<SectionRevision>),
+    Deleted(Vec<String>),
     Ok,
 }
 
@@ -1425,6 +1468,7 @@ impl DocumentActor {
                 title,
                 content,
                 col_span,
+                height,
                 data_key,
                 index,
             } => {
@@ -1446,6 +1490,7 @@ impl DocumentActor {
                     )));
                 }
                 let normalized_dk = normalize_data_key(data_key)?;
+                let normalized_height = normalize_height(height)?;
                 let span = col_span.unwrap_or(kind.default_col_span()).clamp(1, 12);
 
                 let sec = self
@@ -1476,6 +1521,9 @@ impl DocumentActor {
                         sec_map.insert(txn, "title", Any::String(title.clone().into()));
                         sec_map.insert(txn, "content", Any::String(content.clone().into()));
                         sec_map.insert(txn, "col_span", any_int(i64::from(span)));
+                        if let Some(h) = normalized_height {
+                            sec_map.insert(txn, "height", any_int(i64::from(h)));
+                        }
                         if let Some(dk) = normalized_dk.as_deref() {
                             sec_map.insert(txn, "data_key", Any::String(dk.into()));
                         }
@@ -1513,6 +1561,7 @@ impl DocumentActor {
                 title,
                 content,
                 col_span,
+                height,
                 data_key,
                 summary,
             } => {
@@ -1532,6 +1581,10 @@ impl DocumentActor {
                 }
                 let normalized_dk = match data_key {
                     Some(dk_opt) => Some(normalize_data_key(dk_opt)?),
+                    None => None,
+                };
+                let normalized_height = match height {
+                    Some(h_opt) => Some(normalize_height(h_opt)?),
                     None => None,
                 };
                 let sec = self
@@ -1599,6 +1652,19 @@ impl DocumentActor {
                                 sec_map.insert(txn, "col_span", any_int(i64::from(span)));
                                 changed.push("col_span");
                             }
+                        }
+                        if let Some(normalized_h) = normalized_height
+                            && normalized_h != cur.height
+                        {
+                            match normalized_h {
+                                Some(h) => {
+                                    sec_map.insert(txn, "height", any_int(i64::from(h)));
+                                }
+                                None => {
+                                    sec_map.remove(txn, "height");
+                                }
+                            }
+                            changed.push("height");
                         }
                         if let Some(normalized) = normalized_dk
                             && normalized != cur.data_key
@@ -1742,6 +1808,68 @@ impl DocumentActor {
                     })
                     .await?;
                 Ok(DeckCallReply::Section(sec))
+            }
+            DeckOp::SectionDelete { section_id } => {
+                let deleted_id = self
+                    .deck_write(&m.doc, m.by, |maps, txn, _who, _now| {
+                        let id = resolve_section_id(maps, txn, &section_id).ok_or_else(|| {
+                            DeckDocError::NotFound(format!("section {section_id}"))
+                        })?;
+                        let Some(Out::YMap(sec_map)) = maps.sections.get(txn, &id) else {
+                            return Err(DeckDocError::NotFound(format!("section {section_id}")));
+                        };
+                        let cur = read_section(maps, txn, &id, &sec_map).ok_or_else(|| {
+                            DeckDocError::NotFound(format!("section {section_id}"))
+                        })?;
+                        if !cur.archived {
+                            return Err(DeckDocError::Invalid(format!(
+                                "section {id} is active; archive it before deleting permanently"
+                            )));
+                        }
+                        maps.sections.remove(txn, &id);
+                        maps.order.remove(txn, &id);
+                        maps.aliases.remove(txn, &id);
+                        if let Some(Out::Any(any)) = maps.meta.get(txn, "focus")
+                            && map_str(&any, "section").as_deref() == Some(id.as_str())
+                        {
+                            maps.meta.remove(txn, "focus");
+                        }
+                        Ok((id, true))
+                    })
+                    .await?;
+                Ok(DeckCallReply::Deleted(vec![deleted_id]))
+            }
+            DeckOp::ArchivedPurge => {
+                let deleted_ids = self
+                    .deck_write(&m.doc, m.by, |maps, txn, _who, _now| {
+                        let mut to_delete = Vec::new();
+                        for (sid, out) in maps.sections.iter(txn) {
+                            if let Out::YMap(sec_map) = out
+                                && any_bool(sec_map.get(txn, "archived")).unwrap_or(false)
+                            {
+                                to_delete.push(sid.to_owned());
+                            }
+                        }
+                        to_delete.sort();
+                        if to_delete.is_empty() {
+                            return Ok((to_delete, false));
+                        }
+                        let focused = match maps.meta.get(txn, "focus") {
+                            Some(Out::Any(any)) => map_str(&any, "section"),
+                            _ => None,
+                        };
+                        for id in &to_delete {
+                            maps.sections.remove(txn, id);
+                            maps.order.remove(txn, id);
+                            maps.aliases.remove(txn, id);
+                            if focused.as_deref() == Some(id.as_str()) {
+                                maps.meta.remove(txn, "focus");
+                            }
+                        }
+                        Ok((to_delete, true))
+                    })
+                    .await?;
+                Ok(DeckCallReply::Deleted(deleted_ids))
             }
             DeckOp::Focus { section_id } => {
                 self.deck_write(&m.doc, m.by, |maps, txn, who, now| {
@@ -2125,6 +2253,7 @@ mod tests {
                     title: "Owner Notes".into(),
                     content: "Initial owner note".into(),
                     col_span: Some(6),
+                    height: None,
                     data_key: None,
                     index: None,
                 },
@@ -2144,6 +2273,7 @@ mod tests {
                     title: "Live KPIs".into(),
                     content: r#"{"root":"c","elements":{"c":{"type":"Card","props":{"title":"KPIs"},"children":[]}}}"#.into(),
                     col_span: Some(6),
+                    height: None,
                     data_key: Some("kpis".into()),
                     index: None,
                 },
@@ -2170,6 +2300,7 @@ mod tests {
                     title: None,
                     content: Some("Updated by owner".into()),
                     col_span: None,
+                    height: None,
                     data_key: None,
                     summary: Some("owner edit".into()),
                 },
@@ -2183,6 +2314,7 @@ mod tests {
                     title: Some("Live KPIs v2".into()),
                     content: None,
                     col_span: None,
+                    height: None,
                     data_key: None,
                     summary: Some("agent edit".into()),
                 },
@@ -2210,6 +2342,7 @@ mod tests {
                     title: None,
                     content: Some("Stale clobber attempt".into()),
                     col_span: None,
+                    height: None,
                     data_key: None,
                     summary: None,
                 },
@@ -2467,6 +2600,7 @@ mod tests {
                     title: "S1".into(),
                     content: "hello".into(),
                     col_span: None,
+                    height: None,
                     data_key: None,
                     index: None,
                 },
@@ -2542,6 +2676,7 @@ mod tests {
                 title: "Nope".into(),
                 content: "x".into(),
                 col_span: None,
+                height: None,
                 data_key: None,
                 index: None,
             },
@@ -2551,6 +2686,7 @@ mod tests {
                 title: Some("Nope".into()),
                 content: None,
                 col_span: None,
+                height: None,
                 data_key: None,
                 summary: None,
             },
@@ -2606,6 +2742,7 @@ mod tests {
                     title: Some("Edited by member".into()),
                     content: None,
                     col_span: None,
+                    height: None,
                     data_key: None,
                     summary: None,
                 },
@@ -2750,6 +2887,7 @@ mod tests {
                     title: "First".into(),
                     content: "0".into(),
                     col_span: None,
+                    height: None,
                     data_key: None,
                     index: None,
                 },
@@ -2769,6 +2907,7 @@ mod tests {
                     title: "Last".into(),
                     content: "end".into(),
                     col_span: None,
+                    height: None,
                     data_key: None,
                     index: None,
                 },
@@ -2792,6 +2931,7 @@ mod tests {
                         title: format!("Mid {i}"),
                         content: format!("{i}"),
                         col_span: None,
+                        height: None,
                         data_key: None,
                         index: Some(1),
                     },
@@ -2914,6 +3054,7 @@ mod tests {
                     title: "Big Section".into(),
                     content: "a".repeat(200 * 1024),
                     col_span: None,
+                    height: None,
                     data_key: None,
                     index: None,
                 },
@@ -2937,6 +3078,7 @@ mod tests {
                         title: None,
                         content: Some(body),
                         col_span: None,
+                        height: None,
                         data_key: None,
                         summary: Some(format!("rev {i}")),
                     },
@@ -3016,6 +3158,7 @@ mod tests {
                         title: "Bloated".into(),
                         content: "seed".into(),
                         col_span: None,
+                        height: None,
                         data_key: None,
                         index: None,
                     },
@@ -3073,6 +3216,7 @@ mod tests {
                     title: Some("Recovered".into()),
                     content: Some("compact now".into()),
                     col_span: None,
+                    height: None,
                     data_key: None,
                     summary: Some("recover".into()),
                 }
@@ -3177,6 +3321,7 @@ mod tests {
                     title: "Bad Key".into(),
                     content: "{}".into(),
                     col_span: None,
+                    height: None,
                     data_key: Some("bad\nkey".into()),
                     index: None,
                 },
@@ -3200,6 +3345,7 @@ mod tests {
                     title: "Blank DK".into(),
                     content: "{}".into(),
                     col_span: None,
+                    height: None,
                     data_key: Some("   ".into()),
                     index: None,
                 },
@@ -3221,6 +3367,7 @@ mod tests {
                     title: "Metrics".into(),
                     content: "{}".into(),
                     col_span: None,
+                    height: None,
                     data_key: Some("  kpis  ".into()),
                     index: None,
                 },
@@ -3244,6 +3391,7 @@ mod tests {
                     title: None,
                     content: None,
                     col_span: None,
+                    height: None,
                     data_key: Some(Some("  metrics_v2  ".into())),
                     summary: None,
                 },
@@ -3266,6 +3414,7 @@ mod tests {
                     title: None,
                     content: None,
                     col_span: None,
+                    height: None,
                     data_key: Some(Some("   ".into())),
                     summary: None,
                 },
@@ -3332,6 +3481,7 @@ mod tests {
                 title: Some("Should Fail".into()),
                 content: None,
                 col_span: None,
+                height: None,
                 data_key: None,
                 summary: None,
             },
@@ -3431,6 +3581,7 @@ mod tests {
                     title: "S1".into(),
                     content: "safe".into(),
                     col_span: None,
+                    height: None,
                     data_key: None,
                     index: None,
                 },
@@ -3581,6 +3732,7 @@ mod tests {
                     title: Some("Saturated OK".into()),
                     content: None,
                     col_span: None,
+                    height: None,
                     data_key: None,
                     summary: None,
                 },
@@ -3614,6 +3766,7 @@ mod tests {
                     title: "Summary".into(),
                     content: "All systems green.".into(),
                     col_span: Some(12),
+                    height: None,
                     data_key: None,
                     index: None,
                 },
@@ -3629,6 +3782,7 @@ mod tests {
                     title: "Latency".into(),
                     content: "{}".into(),
                     col_span: Some(6),
+                    height: None,
                     data_key: Some("latency_ms".into()),
                     index: None,
                 },
@@ -3799,6 +3953,7 @@ mod tests {
                     title: "Controls".into(),
                     content: "root = Card([TextContent(\"hi\")])".into(),
                     col_span: None,
+                    height: None,
                     data_key: Some("metrics".into()),
                     index: None,
                 },
@@ -3824,6 +3979,7 @@ mod tests {
                     title: "Too Big".into(),
                     content: over_64k.clone(),
                     col_span: None,
+                    height: None,
                     data_key: None,
                     index: None,
                 },
@@ -3845,6 +4001,7 @@ mod tests {
                     title: "Large Note".into(),
                     content: over_64k.clone(),
                     col_span: None,
+                    height: None,
                     data_key: None,
                     index: None,
                 },
@@ -3868,6 +4025,7 @@ mod tests {
                     title: None,
                     content: Some(over_64k.clone()),
                     col_span: None,
+                    height: None,
                     data_key: None,
                     summary: None,
                 },
@@ -3964,5 +4122,226 @@ mod tests {
             let err = validate_raw_update(&state_doc, &diff, &owner()).unwrap_err();
             assert!(err.contains("invalid_deck_kind"), "got {err}");
         }
+    }
+
+    #[tokio::test]
+    async fn section_height_validation_and_archived_delete_purge() {
+        let (_dir, actor) = test_actor().await;
+        let created = actor
+            .ask(CreateDeck {
+                title: Some("Height & Delete Deck".into()),
+                description: None,
+                by: owner(),
+            })
+            .await
+            .unwrap();
+
+        // Out-of-bounds height on add (< 80 or > 2000) fails.
+        for bad_h in [0, 79, 2001, 5000] {
+            let err = actor
+                .ask(DeckCall {
+                    doc: created.doc.clone(),
+                    by: owner(),
+                    op: DeckOp::SectionAdd {
+                        kind: SectionKind::Html,
+                        title: "Bad Height".into(),
+                        content: "<div>hi</div>".into(),
+                        col_span: Some(6),
+                        height: Some(bad_h),
+                        data_key: None,
+                        index: None,
+                    },
+                })
+                .await;
+            assert!(matches!(
+                err,
+                Err(kameo::error::SendError::HandlerError(DeckDocError::Invalid(_)))
+            ));
+        }
+
+        // Valid height (80..=2000) succeeds and persists.
+        let DeckCallReply::Section(s1) = actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: owner(),
+                op: DeckOp::SectionAdd {
+                    kind: SectionKind::Html,
+                    title: "Custom Height".into(),
+                    content: "<div>chart</div>".into(),
+                    col_span: Some(6),
+                    height: Some(420),
+                    data_key: None,
+                    index: None,
+                },
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected section");
+        };
+        assert_eq!(s1.height, Some(420));
+
+        // Patch height -> new value, then clear to None.
+        let DeckCallReply::Section(s1) = actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: owner(),
+                op: DeckOp::SectionPatch {
+                    section_id: s1.id.clone(),
+                    expected_rev: Some(s1.rev),
+                    title: None,
+                    content: None,
+                    col_span: None,
+                    height: Some(Some(800)),
+                    data_key: None,
+                    summary: None,
+                },
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected section");
+        };
+        assert_eq!(s1.height, Some(800));
+
+        let DeckCallReply::Section(s1) = actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: owner(),
+                op: DeckOp::SectionPatch {
+                    section_id: s1.id.clone(),
+                    expected_rev: Some(s1.rev),
+                    title: None,
+                    content: None,
+                    col_span: None,
+                    height: Some(None),
+                    data_key: None,
+                    summary: None,
+                },
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected section");
+        };
+        assert_eq!(s1.height, None);
+
+        // Add two more sections to test SectionDelete & ArchivedPurge.
+        let DeckCallReply::Section(s2) = actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: owner(),
+                op: DeckOp::SectionAdd {
+                    kind: SectionKind::Note,
+                    title: "S2".into(),
+                    content: "two".into(),
+                    col_span: None,
+                    height: Some(80),
+                    data_key: None,
+                    index: None,
+                },
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected section");
+        };
+        let DeckCallReply::Section(s3) = actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: owner(),
+                op: DeckOp::SectionAdd {
+                    kind: SectionKind::Note,
+                    title: "S3".into(),
+                    content: "three".into(),
+                    col_span: None,
+                    height: Some(2000),
+                    data_key: None,
+                    index: None,
+                },
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected section");
+        };
+
+        // SectionDelete refuses an active (non-archived) section.
+        let live_del = actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: owner(),
+                op: DeckOp::SectionDelete {
+                    section_id: s1.id.clone(),
+                },
+            })
+            .await;
+        assert!(matches!(
+            live_del,
+            Err(kameo::error::SendError::HandlerError(DeckDocError::Invalid(ref m)))
+            if m.contains("active")
+        ));
+
+        // Archive s1 and s2, keep s3 active.
+        for sid in [&s1.id, &s2.id] {
+            actor
+                .ask(DeckCall {
+                    doc: created.doc.clone(),
+                    by: owner(),
+                    op: DeckOp::SectionArchive {
+                        section_id: sid.clone(),
+                        archived: true,
+                        expected_rev: None,
+                    },
+                })
+                .await
+                .unwrap();
+        }
+
+        // Delete archived s1 permanently.
+        let DeckCallReply::Deleted(del1) = actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: owner(),
+                op: DeckOp::SectionDelete {
+                    section_id: s1.id.clone(),
+                },
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected Deleted reply");
+        };
+        assert_eq!(del1, vec![s1.id.clone()]);
+
+        // Purge remaining archived sections (s2), keeping active s3 intact.
+        let DeckCallReply::Deleted(purged) = actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: owner(),
+                op: DeckOp::ArchivedPurge,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected Deleted reply");
+        };
+        assert_eq!(purged, vec![s2.id.clone()]);
+
+        let DeckCallReply::Snapshot(snap) = actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: owner(),
+                op: DeckOp::Read,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(snap.sections.len(), 1);
+        assert_eq!(snap.sections[0].id, s3.id);
+        assert_eq!(snap.sections[0].height, Some(2000));
+        assert!(snap.archived_sections.is_empty());
     }
 }

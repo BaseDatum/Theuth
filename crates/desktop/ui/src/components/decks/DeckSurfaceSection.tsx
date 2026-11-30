@@ -1,8 +1,10 @@
 import { jsonrepair } from 'jsonrepair'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { BareSurface } from '@/components/chat/surface/bare'
 import { DeckInteractContext, type DeckInteractContextValue } from '@/components/chat/surface/deck-context'
 import { JsonRenderFence, type JsonRenderFenceProps } from '@/components/chat/surface/JsonRenderFence'
+import { parseSpec } from '@/components/chat/surface/parse'
+import { applyDeckBindings, isFullJsonRenderSpec, resolveBindPath } from './deck-bind'
 
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
 const PLACEHOLDER_RE = /\{\{([^}|]+?)(?:\|([^}]*))?\}\}/g
@@ -142,49 +144,83 @@ function interpolateActionButtonProps(
   return out
 }
 
-/**
- * Interpolate `{{path|default}}` placeholders inside a Deck `json-render` template.
- * Parses the template as a JSON AST first (including nested `ActionButton.props.args_json`)
- * so untrusted live data can never inject JSON structure or arbitrary action parameters,
- * returns prototype-sanitized structured JSON (arrays/objects/numbers/booleans) for exact
- * whole-string placeholders while keeping embedded placeholders string-safe, and safely
- * guards against prototype lookups and non-JSON values.
- */
-export function interpolateDeckJsonTemplate(template: string, data: unknown): string {
+function tryParseObject(template: string): Record<string, unknown> | null {
   try {
     const parsed = JSON.parse(template)
-    return JSON.stringify(interpolateJsonAst(parsed, data))
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
   } catch {
     try {
       const repaired = JSON.parse(jsonrepair(template))
-      return JSON.stringify(interpolateJsonAst(repaired, data))
+      return repaired !== null && typeof repaired === 'object' && !Array.isArray(repaired)
+        ? (repaired as Record<string, unknown>)
+        : null
     } catch {
-      // Fallback for severely malformed/in-progress JSON templates: escape per-placeholder safely without crashing.
-      return template.replace(PLACEHOLDER_RE, (_m, rawPath: string, fallback?: string) => {
-        const val = lookupPath(data, rawPath.trim())
-        const text = formatPlaceholderValue(val, fallback)
-        const encoded = JSON.stringify(text)
-        return encoded === undefined ? '' : encoded.slice(1, -1)
-      })
+      return null
     }
   }
+}
+
+/**
+ * Resolve Deck `json_render` bindings AND interpolate `{{path|default}}` placeholders:
+ * 1. If `dataKey` resolves to a full json-render spec (`{ root, elements }`), it replaces the authored spec.
+ * 2. Otherwise applies element-level `"bind"` resolution via `applyDeckBindings(parsed, frame, dataKey)`
+ *    (stripping `"bind"` keys so the shared renderer stays unchanged).
+ * 3. Interpolates `{{path|default}}` placeholders against the selected slice (AST-safe, including `ActionButton.args_json`).
+ */
+export function interpolateDeckJsonTemplate(
+  template: string,
+  data: unknown,
+  dataKey?: string | null,
+): string {
+  const trimmedKey = typeof dataKey === 'string' && dataKey.trim() ? dataKey.trim() : null
+  const sliceRes = resolveBindPath(data, trimmedKey)
+  const sliceData = sliceRes.found ? sliceRes.value : trimmedKey ? null : data
+
+  // Full-spec replacement even when the authored template is empty or minimal.
+  if (trimmedKey && sliceRes.found && isFullJsonRenderSpec(sliceRes.value)) {
+    const bound = applyDeckBindings({}, data, trimmedKey)
+    return JSON.stringify(bound.spec)
+  }
+
+  const parsed = tryParseObject(template)
+  if (parsed) {
+    const bound = applyDeckBindings(parsed, data, trimmedKey)
+    return JSON.stringify(interpolateJsonAst(bound.spec, sliceData))
+  }
+
+  // Fallback for severely malformed/in-progress JSON templates: escape per-placeholder safely without crashing.
+  return template.replace(PLACEHOLDER_RE, (_m, rawPath: string, fallback?: string) => {
+    const val = lookupPath(sliceData, rawPath.trim())
+    const text = formatPlaceholderValue(val, fallback)
+    const encoded = JSON.stringify(text)
+    return encoded === undefined ? '' : encoded.slice(1, -1)
+  })
 }
 
 type Props = {
   sectionId?: string
   template: string
+  /** Full section frame when `dataKey` is provided, or already-sliced data when `dataKey` is omitted. */
   data: unknown
+  dataKey?: string | null
   context: DeckInteractContextValue
   bare?: boolean
 }
 
 /**
- * Renders a Deck's native `json-render` section with live snapshot/frame interpolation
- * inside `DeckInteractContext.Provider` so Deck interactive components (`ActionButton`,
- * `StreamControls`, `ResultBanner`) are live here while remaining inert in ordinary chat fences.
+ * Renders a Deck's native `json-render` section with full-spec `data_key` replacement,
+ * element-level `bind` resolution, and live snapshot/frame interpolation inside
+ * `DeckInteractContext.Provider`. Validation errors render inline as a readable error card.
  */
-export function DeckSurfaceSection({ sectionId, template, data, context, bare }: Props) {
-  const code = useMemo(() => interpolateDeckJsonTemplate(template, data), [template, data])
+export function DeckSurfaceSection({ sectionId, template, data, dataKey, context, bare }: Props) {
+  const [showSource, setShowSource] = useState(false)
+  const code = useMemo(
+    () => interpolateDeckJsonTemplate(template, data, dataKey),
+    [template, data, dataKey],
+  )
+  const validation = useMemo(() => parseSpec(code), [code])
   const disclosureScope = sectionId ? `deck-section:${sectionId}` : undefined
   const fenceProps = useMemo(
     () =>
@@ -196,6 +232,35 @@ export function DeckSurfaceSection({ sectionId, template, data, context, bare }:
       }) as unknown as JsonRenderFenceProps,
     [code, disclosureScope],
   )
+
+  if ('error' in validation) {
+    return (
+      <div
+        role="alert"
+        data-deck-json-render-error
+        data-deck-section-error
+        className="space-y-1.5 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger"
+      >
+        <div className="flex items-center justify-between gap-2 font-medium">
+          <span>Unable to render view</span>
+          <button
+            type="button"
+            className="text-[11px] font-normal underline opacity-80 hover:opacity-100"
+            onClick={() => setShowSource((v) => !v)}
+          >
+            {showSource ? 'Hide spec' : 'Show spec'}
+          </button>
+        </div>
+        <p className="font-mono text-[11px] break-words text-danger/90">{validation.error}</p>
+        {showSource && (
+          <pre className="max-h-40 overflow-auto rounded bg-background/80 p-2 font-mono text-[11px] text-fg-secondary">
+            {code}
+          </pre>
+        )}
+      </div>
+    )
+  }
+
   return (
     <DeckInteractContext.Provider value={context}>
       {bare ? (

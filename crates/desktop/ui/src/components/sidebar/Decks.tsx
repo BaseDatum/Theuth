@@ -46,7 +46,13 @@ function DeckMenuItem({ d, active, onPick }: { d: DeckSummary; active?: string; 
       >
         <span className="min-w-0 flex-1 truncate">{title}</span>
         {d.state === 'streaming' && (
-          <span className="size-1.5 shrink-0 rounded-full bg-success" aria-label="streaming" />
+          <span className="size-1.5 shrink-0 rounded-full bg-success" aria-label="live" />
+        )}
+        {d.state === 'error' && (
+          <span className="size-1.5 shrink-0 rounded-full bg-danger" aria-label="error" />
+        )}
+        {(d.state === 'waiting_approval' || (d.pending_rev && !d.active_rev)) && d.state !== 'error' && (
+          <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-label="awaiting approval" />
         )}
         {iso && <span className="shrink-0 text-[11px] text-fg-tertiary">{ago(iso)}</span>}
       </Link>

@@ -24,6 +24,7 @@ import { isHarnessSession, type NativeOnlyAction, sessionCap } from '@/lib/sessi
 import { useSuffixes } from '@/lib/suffixes'
 import { notebookKeys } from '@/lib/notebooks-rpc'
 import { openContextPicker } from './ContextPicker'
+import { requestFollowBottom } from './follow'
 import { SHAKE_USAGE, SHAKE_WORDS } from './shake'
 import { openBroadcastDialog } from './broadcast'
 import { useToolsSheet } from './tools-sheet'
@@ -241,6 +242,7 @@ export function slashMenu(word: string, harness: HarnessMenu | null | undefined,
 export async function sendRaw(api: Api, session: string, text: string): Promise<void> {
   const st = useSessions.getState()
   const id = crypto.randomUUID()
+  requestFollowBottom(session)
   if (st.sessions[session]?.running) {
     st.applyEvents([{ type: 'InputQueued', session, id, text, defer: false }])
     await api.steer(session, text, id, [])
