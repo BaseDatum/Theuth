@@ -11,7 +11,7 @@ Tasks are theuth's unit of delegated work: a title, a markdown brief, one owner 
 - For an agent to actually work a task you need at least one roster agent with a desk. See [Agents](/docs/automation/agents). Tasks owned by **you** are tracking only; nothing runs on them.
 - No config is required. The `tasks:` section of `config.yaml` tunes timers, caps and ordering (table below); the escalation wait is `roster.decision_wait_secs`.
 - Every task write the model makes (`task_create`, `task_update`, `task_move`, …) is a **mutating** tool call and is subject to `tools.policy.mutating` (default `ask`). `task_draft`, `task_inbox` and `task_waiting_on_user` are read-only. See [Tools and permissions](/docs/reference/tools-permissions).
-- The task tools can be switched off as a group: **Settings › Tools › Builtins**, category **Tasks** (every `task_*` tool plus `escalate`), either **Off here** (this chat and its subagents) or **Off always** (`tools.builtins.disabled` in `config.yaml`).
+- The task tools can be switched off as a group: **Settings › Tools › Builtins**, group **Tasks** (every `task_*` tool plus `escalate`; high-level **Agents** category in **Settings › Tools › Categories**), either **Off here** (this chat and its subagents) or **Off always** (`tools.builtins.disabled` in `config.yaml`).
 
 ## How it works
 
@@ -33,22 +33,24 @@ There is **no draft or approved state**. Proposed tasks exist only as cards in c
 
 ### Who may move what
 
-The ledger enforces one transition table for every surface (chat tools, desktop, Inbox, CLI, MCP, routines). "You" means the user, who may act for anyone; an agent may act only for itself.
+**You (the user)** may move a task to **any state** — drag any card to any column on the board, skip intermediate states, or reopen a `done` or `cancelled` task. Moving a `doing` task yourself clears its checkout. The only guard on user moves is moving out of `blocked` to `todo` or `doing`: your move strips system blockers (`no continuation`, `engine:*`, `sandbox:*`, `person:*`, `left:*`), but refuses if an unanswered `decision:*` or open task-id blocker still remains (`still blocked on …; a decision needs its answer`).
 
-| From → to | Who | Notes |
+**Agents** must follow the strict ledger transition table on every surface (chat tools, desks, routines) and may act only for themselves:
+
+| From → to | Agent rule | Notes |
 |---|---|---|
-| `backlog` ↔ `todo` | anyone | The only drag on the board. `backlog → todo` wakes the owner. |
+| `backlog` ↔ `todo` | allowed | `backlog → todo` wakes the owner. |
 | `backlog` → anything else | refused | `a backlog task is started first (todo), then checked out` |
-| `todo` → `doing` | the owner, via `task_checkout` only | `todo → doing is task_checkout` |
+| `todo` → `doing` | owner, via `task_checkout` only | `todo → doing is task_checkout` |
 | `doing` → `review` | owner only | Clears the checkout; wakes the reviewer. |
-| `doing` / `todo` → `blocked` | anyone | Needs at least one blocker: `blocked needs a blockers entry`. |
-| `blocked` → `doing` / `todo` | owner, once `blockers` is empty | `task_checkout` also takes a `blocked` task with no blockers left. Your move first strips system blockers (`no continuation`, and anything of the form `prefix:value` except `decision:`, such as `engine:*`, `sandbox:*`, `person:*`, `left:*`); `decision:*` and task-id blockers stay and the refusal names them (`still blocked on …; a decision needs its answer`). |
-| `review` → `doing` / `todo` (send back) | reviewer only | Wakes the owner with your notes. |
+| `doing` / `todo` → `blocked` | allowed | Needs at least one blocker: `blocked needs a blockers entry`. |
+| `blocked` → `doing` / `todo` | owner, once `blockers` is empty | `task_checkout` also takes a `blocked` task with no blockers left. |
+| `review` → `doing` / `todo` (send back) | reviewer only | Wakes the owner with notes. |
 | `review` → `done` | reviewer only | An agent that is its own reviewer may close only when the task has a `done_when`; otherwise: `done needs a reviewer other than the owner (self-review is only allowed against an explicit done_when)`. |
-| any open state → `cancelled` | anyone | |
-| `done` / `cancelled` → anything | refused | `task is done` / `task is cancelled` |
+| any open state → `cancelled` | allowed | |
+| `done` / `cancelled` → anything | refused for agents | `task is done` / `task is cancelled` (you may reopen them) |
 
-Anything not in the table answers `X → Y is not a transition`, and `task_move` wraps every refusal as `<from> → <to> is not allowed (<reason>); from <from> you may move to: a, b`.
+Anything outside the table answers `X → Y is not a transition` for an agent, and `task_move` wraps every refusal as `<from> → <to> is not allowed (<reason>); from <from> you may move to: a, b`.
 
 The reviewer defaults to the owner's manager (`reports_to` in the agent file); an agent whose line ends at theuth, and every task you own, is reviewed by you. If an agent sends a task with no `done_when` to review and the reviewer would be itself, the reviewer is rewritten to its manager. Reassigning a task to its own reviewer moves the reviewer up to the new owner's manager.
 
@@ -96,9 +98,18 @@ In a [mesh](/docs/automation/mesh) the board shows every machine's tasks, but a 
 - **After a restart.** A machine with paired peers does no task work until its first sync with them is done (or no peer connects within `mesh.lapse_secs`): no wakes, no sweeps, and its desks' task writes answer `this machine is still catching up with the others (first sync after a restart); try again in a minute`. A desk turn that was running when it stopped waits too; it then resumes or, when its task moved meanwhile, ends. So the old machine never continues a moved task: it delivers no wake for it, its checkout is refused (`task <id> lives on <machine>`, followed by `move it here first`) and its desk's task writes are refused (`task <id> moved to <machine>; stop, it is worked there`).
 - **Versions.** Every machine must run the same theuth version: an older one ignores homes and dispatches every task to its own desks. Upgrading one machine after the other is fine: on connect each machine sends its homes again.
 
-### Dependencies
+### Dependencies and live project task graph
 
-`blocked_by` holds what a task waits on: other task ids, `decision:<id>`, `person:<name>`, or a system phrase. `blocks` is the computed inverse and is never stored. Blocker lists are cycle-checked (`blockers would form a cycle: …`). When a task closes (`done` or `cancelled`) its id is removed from every other task's blockers; a blocked task left with nothing to wait on is unblocked automatically (back to `doing` if it still has a live checkout, else `todo`) and its owner is woken `blockers_resolved`. Tasks created with `parent` form a delegation tree; when the last child closes the parent's owner is woken `children_completed`.
+`blocked_by` (`blockers`) holds what a task waits on: other task ids, `decision:<id>`, `person:<name>`, or a system phrase. `blocks` is the computed inverse and is never stored. You or a planning agent can set `blockers` directly on `task_create` (validated against existing task ids, cycle-checked, and refusing self-blockers with `a task cannot block itself`). When a blocker task closes (`done` or `cancelled`), its id moves from `blockers` to `resolved_blockers` so finished dependencies stay recorded; a blocked task left with no open blockers unblocks automatically (back to `doing` if it still has a live checkout, else `todo`) and its owner is woken `blockers_resolved`. Tasks can also form a parent-child hierarchy via `parent` (settable at `task_create` or updated/cleared via `task_update`, cycle-checked); when the last child closes, the parent's owner is woken `children_completed`. Tasks also support an optional `accent` palette colour for visual grouping.
+
+To visualize and plan dependencies live, open the **project task graph** (`/tasks/graph?project=<name>`) from the **Graph** toggle in the board header:
+
+- **Live updates:** the graph and board refresh automatically as you or an agent create, update, move, or link tasks.
+- **Pop-out or side tile:** pop the graph out into its own OS window or open it as a tile beside a chat so you can plan a project with an agent and watch the DAG grow in real time.
+- **Edges and layout:** open `blockers` render as solid left-to-right edges, `resolved_blockers` stay visible as faded edges (so finishing a task never shifts layout), `parent` relationships render as optional dashed edges, and non-task blockers (`decision:*`, `person:*`) appear as pill nodes.
+- **Inline editing and composer:** click any task node to open the right-hand inline editor (title, brief, `done_when`, priority, state, owner, blockers, project, plus **Open full page**), use **+ task** to add a task (optionally blocked by the selected node), or use the docked floating chat composer at the bottom-right to work with an agent directly over the graph.
+
+You can also place **live task cards** onto a [Whiteboard](/docs/workspace/whiteboards), where blocker edges sync as canvas links and clicking a task card opens the task in a pane. Tasks grouped by `project` also appear in the top-level [Projects](/docs/workspace/projects) view.
 
 ### Escalations
 
@@ -124,7 +135,7 @@ In the Inbox the review screen shows the board, **Acceptance** (the `done_when` 
 
 ### Attachments
 
-A task can carry references of kind `note`, `knowledge`, `artifact`, `session` or `meeting`. Attachments you add to a chat message (`+` in the composer, `/attach` in the terminal) are copied onto the drafts the agent proposes. The board card shows a count; the detail page has an **Attachments** editor; tools replace the whole list with `task_update {attachments}`, and each added or removed reference is an `attached` / `detached` event. There are no separate attach/detach tools.
+A task can carry both workspace references (`note`, `knowledge`, `artifact`, `session`, `meeting`) and arbitrary uploaded files. Attachments you add to a chat message (`+` in the composer, `/attach` in the terminal) are copied onto the drafts the agent proposes. On the desktop, you can attach any file in the centered task modal or on the task detail page — or paste files directly anywhere on a task card, modal, or detail view. The board card shows an attachment count; tools replace the list with `task_update {attachments}`, and each added or removed reference is logged as an `attached` / `detached` event. There are no separate attach/detach tools.
 
 ## Walkthrough: from a chat request to done
 
@@ -159,7 +170,7 @@ If the escalating agent reports to another agent, that manager gets the wake ins
 
 ## Walkthrough: creating a task by hand
 
-**Tasks › New task** opens a sheet: *Title*, *Brief* (markdown; put links here), *Attachments*, *Project* (combobox; typing a new name offers **New project ‹name›**), *Owner*, *Reviewer* (hint `the owner's manager` while unset), *Where* (a node, or `theuth decides`), *Harness* (`native`, `omp`, `opencode`, `claude`, or `theuth decides`), *Blocked by*, *Blocks*. The only submit is **Create in backlog**: nothing runs until you start it.
+Click **Task** (or **+ Task**) in the sidebar, or **New task** on the Tasks board, to open the centered **Task modal**: *Title*, *Brief* (markdown), *Attachments* (pick or paste any file), *Project* (combobox synced with [Projects](/docs/workspace/projects); typing a new name offers **New project ‹name›**), *Owner*, *Reviewer* (hint `the owner's manager` while unset), *Parent*, *Accent*, *Where* (a node, or `theuth decides`), *Harness* (`native`, `omp`, `opencode`, `claude`, or `theuth decides`), *Blocked by*, and *Blocks*. Existing tasks open with the same editing controls, and on the task detail page you can click the title or brief directly to edit in place.
 
 In the terminal, `/tasks` lists this project's tasks as `id · state · owner · title`; it does not create or move them. Ask in chat for that. From a shell:
 
@@ -197,11 +208,11 @@ Config is read at startup; edits need a restart.
 | Tool | Arguments | Notes |
 |---|---|---|
 | `task_draft` | `tasks: [{title, brief, owner?, project?, where?, blocks[], blocked_by[], done_when?, attachments[]}]` | Read-only. Renders approval cards; persists nothing. |
-| `task_create` | `title, brief, state?: backlog\|todo, owner?, reviewer?, parent?, project?, where?, harness?, external?[], done_when?, attachments?[], priority?` | Default state `backlog`; owner defaults to the caller; project to the session's. Other states: `state is backlog or todo, not <state>`. `priority` is refused from an agent. |
-| `task_inbox` | `state?: [..], project?` | Read-only. Caller's own tasks homed on this machine, default `todo, doing, blocked`, grouped by project, oldest first; hides tasks in back-off; shows the write-cap budget once used. |
+| `task_create` | `title, brief, state?: backlog\|todo, owner?, reviewer?, parent?, project?, blockers?[], accent?, where?, harness?, external?[], done_when?, attachments?[], priority?` | Default state `backlog`; owner defaults to the caller; project to the session's. `blockers` is validated and cycle-checked on create. Other states: `state is backlog or todo, not <state>`. `priority` is refused from an agent. |
+| `task_inbox` | `state?: [..], project?` | Read-only. Caller's own tasks homed on this machine, default `todo, doing, blocked`, grouped by project, oldest first; hides tasks in back-off; shows parent id/title, child counts, accent, and the write-cap budget once used. |
 | `task_waiting_on_user` | `project?` | Read-only. Decisions and reviews of the caller's line that already wait on you, oldest first. |
 | `task_checkout` | `id` | `todo` (or `blocked` with no blockers) → `doing`; returns the record, attachment markers and the thread. |
-| `task_update` | `id, disposition?: done\|review{reviewer}\|blocked{on}\|delegated{to}\|continuing{by}, state?: cancelled\|doing, owner?, reviewer?, blockers?[], title?, brief?, external?[], done_when?, attachments?[], done_because?, priority?`, plus the review packet with `disposition: review`: `summary?, board?, pointers?[], checks?[], options?[], recommended?, if_wrong?` | The owner's own-work path. Other `state` values answer `state <state> goes through disposition`. `delegated` needs an existing child and adds it as a blocker. |
+| `task_update` | `id, disposition?: done\|review{reviewer}\|blocked{on}\|delegated{to}\|continuing{by}, state?: cancelled\|doing, owner?, reviewer?, parent?, accent?, blockers?[], title?, brief?, external?[], done_when?, attachments?[], done_because?, priority?`, plus the review packet with `disposition: review`: `summary?, board?, pointers?[], checks?[], options?[], recommended?, if_wrong?` | The owner's own-work path. `parent` (`""`/`none` clears) is cycle-checked; `blockers` replaces the whole list and refuses self-blockers. Other `state` values answer `state <state> goes through disposition`. `delegated` needs an existing child and adds it as a blocker. |
 | `task_move` | `task, state, note?, done_because?, next?`, plus the review packet with `state: review` | User-intent moves; refusals list the allowed targets. `next` picks a reviewed task's next move when approving it. |
 | `task_reassign` | `task, to, why` | Owner or user; from `todo`, `doing`, `blocked`. Releases the checkout (`doing → todo`); wakes the new owner `reassigned` unless blocked. |
 | `task_move_home` | `task, to` | The task's home becomes machine `to` (name or id): online, has the owner agent, task not done/cancelled; only from the machine the task lives on. A work session it had stays (the board's **Move to** moves it). |
@@ -216,10 +227,11 @@ All are mutating except `task_draft`, `task_inbox` and `task_waiting_on_user`.
 
 | Where | What |
 |---|---|
-| **Agents › Tasks** (`/tasks`) | One board per project: the **Project** select starts on the first project and ends with **All projects**. Columns `backlog, todo, doing, review, blocked, done`, with `cancelled` behind the **Cancelled** switch. Filters **Agent** (`Any owner`, `you`, each agent), **Machine** (`Any machine`, by home), **Work session on** (by placement node), **State** (`Any state`), kept in the URL. The device remembers your last filters and scroll position, and coming back from a task scrolls to its card and rings it briefly. Drag only between backlog and todo; backlog cards have **Start**; a card's **⋯** offers **Move to ▸**. |
+| **Tasks** (`/tasks`) | One board per project: the **Project** select starts on the first project and ends with **All projects**. Columns `backlog, todo, doing, review, blocked, done`, with `cancelled` behind the **Cancelled** switch. Filters **Agent** (`Any owner`, `you`, each agent), **Machine** (`Any machine`, by home), **Work session on** (by placement node), **State** (`Any state`), kept in the URL. The device remembers your last filters and scroll position, and coming back from a task scrolls to its card and rings it briefly. Drag cards to **any column** (reopening closed tasks included); backlog cards have **Start**; a card's **⋯** offers **Move to ▸**; the header **Graph** toggle switches to `/tasks/graph`. |
+| **Task graph** (`/tasks/graph`) | Live-updating project dependency DAG (open blockers solid, `resolved_blockers` faded, optional dashed `parent` edges). Pop-out window or side tile beside a chat, inline right-hand editor on node click, **+ task**, and docked floating chat composer. |
 | Queue bar | Above the columns, collapsed by default (the choice is kept per device): `N need you · 2 decisions · 1 review · 1 proposed agent`. Open, it lists tasks blocked on a decision or a person, reviews you own and `Approve <title>` for proposed hires. Empty: hidden. |
-| **New task** | Sheet described above; always creates in `backlog`. |
-| Task detail | Home line and offline callout; sections **Brief**, **Attachments**, **Blocked by** / **Blocks** (editable task chips; decision and person blockers as text), **Placement** (node, harness, `checked out on <machine> (epoch N)` with the progress age), **Thread** (comment box `Comment`, naming who it wakes; on your own task `owner is you`, no wake), **Events**; aside **Actions**, **Sessions** (each with its cost), **Cost**, **Record** (id, created, parent, schedule, no-progress count). The **⋯** menu has **Reassign…**, **Move to ▸**, **Copy task id** and **Cancel task**. |
+| **Task modal** | Centered create/edit dialog opened from **+ Task** in the sidebar or **New task** on the board, with full field parity, parent/accent, and unrestricted file attachments (paste anywhere). |
+| Task detail | Home line and offline callout; click-to-edit **Title** and **Brief**, **Attachments** (any file, paste anywhere), **Blocked by** / **Blocks** (editable task chips; decision and person blockers as text), **Placement** (node, harness, `checked out on <machine> (epoch N)` with the progress age), **Thread** (comment box `Comment`, naming who it wakes; on your own task `owner is you`, no wake), **Events**; aside **Actions**, **Sessions** (each with its cost), **Cost**, **Record** (id, created, parent, schedule, no-progress count). The **⋯** menu has **Reassign…**, **Move to ▸**, **Copy task id** and **Cancel task**. |
 | Actions | Owner picker with **Assign** / **Reassign**; **Start** (backlog, names the desk it queues for); **Back to backlog** (todo); **Unblock** (blocked, names whom it wakes; hidden while a `decision:` blocker is pending); **Send back** + **Mark done** (review; Mark done only when you are the reviewer, or own the task and no reviewer is named); project picker with **Move**; **Cancel task** (confirm dialog; not offered in review). |
 | **Inbox** | One scored list of everything that needs you. Task items: decisions (*Your decision…* box and **Answer**; **Leave to agent**), reviews (**Move done** / **Send back** on the card; the full review screen with **Approve → ‹move›**), blocked tasks (**Unblock**), hires (**Hire** / **Decline**), paused budgets (**Un-pause**), offline homes (**Move them to ‹this machine›** / **Keep waiting**) and misplaced tasks (**Open task**). Review and decision screens carry the **Priority** select. Every item except an offline home (whose **Keep waiting** is its snooze) also has **Snooze** and **Dismiss**. |
 | Agent page | The agent's open tasks, and a link to the board filtered to it. |
@@ -272,7 +284,7 @@ Routine-created tasks: each fire of a routine with an `agent:` line files a `tod
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `backlog → done is not allowed (a backlog task is started first (todo), then checked out); from backlog you may move to: todo, cancelled` | Trying to skip states. | Start it (`todo`), let the owner check it out, review, then done. |
+| `backlog → done is not allowed (a backlog task is started first (todo), then checked out); from backlog you may move to: todo, cancelled` | An agent tried to skip states (users can drag or move to any state). | Start it (`todo`), let the owner check it out, review, then done — or move it yourself on the board. |
 | `todo → doing is task_checkout` | `task_move`/`task_update` cannot start work. | The owner calls `task_checkout {id}`. |
 | `done needs a reviewer other than the owner (self-review is only allowed against an explicit done_when)` | Agent is its own reviewer and the task has no `done_when`. | Set criteria via chat (`task_update {done_when}`) or name another reviewer; or mark done yourself. |
 | `a self-reviewed task is done only because its done_when criteria are met` | Self-reviewer passed `intent_met` / `follow_ups_filed`. | Use `criteria_met`, or have the manager close it. |
@@ -302,6 +314,8 @@ Routine-created tasks: each fire of a routine with an `agent:` line files a `tod
 ## Related
 
 - [Automation overview](/docs/automation)
+- [Projects](/docs/workspace/projects): top-level project records grouping tasks, sessions, notes, boards, notebooks, and meetings
+- [Whiteboards](/docs/workspace/whiteboards): live task cards with synced blocker links on an infinite canvas
 - [Agents](/docs/automation/agents): desks, `reports_to`, hires, budgets, pausing
 - [Delegation](/docs/automation/delegation): subagents and child tasks
 - [Schedules](/docs/automation/schedules): `agent:` routines that file tasks

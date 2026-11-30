@@ -13,7 +13,7 @@ Watchers are **polling only**. There is no filesystem-event trigger, no webhook 
 - An engine that stays up: the terminal UI (`t`), the desktop app or `t --headless`. In a mesh a watcher polls on one machine only; see [In a mesh](#in-a-mesh).
 - Sensors live in `~/.theuth/sensors/*.py` (top level only; dotfiles are ignored). The three built-ins, `fs_exists.py`, `pr_watch.py` and `rss.py`, are written there at start. Your own sensors go in the same directory.
 - Sensors run inside theuth's embedded Python sandbox (Monty) and need nothing installed. A sensor whose header says `# needs: cpython` instead runs under a `python3` (or `python`) found on the engine's PATH; without one the routine is refused with `when: needs cpython, none found`.
-- `pr_watch.py` needs a GitHub token stored in the vault (`t --secret-set gh_token`, `/secrets` in the terminal, or Library › **Secrets** in the desktop). The sensor is given the vault *name*; the value never reaches Python. See [Secrets](/docs/reference/secrets).
+- `pr_watch.py` needs a GitHub token stored in the vault (`t --secret-set gh_token`, `/secrets` in the terminal, or **Secrets** in the desktop sidebar). The sensor is given the vault *name*; the value never reaches Python. See [Secrets](/docs/reference/secrets).
 - Creating a routine is a `schedule` tool call (risk `mutating`), so it follows your approval policy like any other mutating call. See [Tools and permissions](/docs/reference/tools-permissions).
 
 ## How it works
@@ -154,7 +154,7 @@ The first check seeds every current entry silently (`fire: false`, `seeded N ent
 ## Testing a watcher without firing it
 
 - Terminal: `/schedules test <name>` prints the verdict line. On a paused watcher this is the way to see whether it would fire the moment you resume. A routine without `when:` answers `not a watcher`.
-- Desktop: the **Test** (flask) button on a watcher's Routines row (hidden on narrow windows) or in its detail header; the verdict appears as a toast titled `Test <name>`. The detail's Trigger fact shows `last check HH:MM:SS · <outcome> · N.N s`, with the payload hash in the row's tooltip.
+- Desktop: the **Test** (flask) button on a watcher's Routines row (hidden on narrow windows) or in its detail header; the verdict appears in the status bar (`Test <name>`). The detail's Trigger fact shows `last check HH:MM:SS · <outcome> · N.N s`, with the payload hash in the row's tooltip.
 - Form: **Test now** in the Trigger section dry-runs the sensor of the unsaved form (nothing is saved, bound or reconciled) and shows a verdict card: `would fire now` or `would not fire now`, `payload stable` or `payload flaps`, `probe: …`, and `needs approvals off (the body mutates)` when it applies.
 - `/schedules run <name>` or **Run now** fires regardless of the sensor's verdict: the sensor still runs to produce the payload, and its state commits as usual. A disabled routine answers `disabled`, one already running `busy`, and a sensor that fails `check broken: <error>`.
 

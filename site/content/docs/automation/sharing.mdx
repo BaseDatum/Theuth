@@ -93,7 +93,7 @@ What a source may not be:
 - "Only you can answer this, in person: not the agent, your double, an app or another chat user."
 - **Deny** and **Publish for 8 hours** (or the chosen expiry).
 
-Who can answer: you, on a surface you control: the desktop, web or iOS client, the terminal UI, or your own Slack, Telegram or Signal account. Who cannot: another user in a chat thread (on Slack and Telegram only the owner's click counts; Signal's `/approve` is owner-only), your double (the local model that can answer routine approvals for you never answers or learns from these), an app's button press, a policy switch, and the agent itself. While such a card is pending, the agent's `computer_*` input into theuth's own windows, `applescript` and `shortcuts`, and acting `browser_*` calls on theuth's own web-client origins are refused with `refused: theuth's own window can't be driven while your approval is pending`.
+Who can answer: you, on a surface you control: the desktop, web or iOS client, the terminal UI, or your own Slack, Telegram or Signal account. Who cannot: another user in a chat thread (on Slack and Telegram only the owner's click counts; Signal's `/approve` is owner-only), [your double](/docs/automation/double) (the local model that can answer routine approvals for you never answers or learns from these), an app's button press, a policy switch, and the agent itself. While such a card is pending, the agent's `computer_*` input into theuth's own windows, `applescript` and `shortcuts`, and acting `browser_*` calls on theuth's own web-client origins are refused with `refused: theuth's own window can't be driven while your approval is pending`.
 
 An unanswered card is denied after `tools.approval_timeout_secs` (300 s). A card's preview stays usable for 30 minutes; a call approved later is refused with `the approval card for this call has expired; publish again`.
 
@@ -105,7 +105,7 @@ Settings › Sharing › Public shares › **Publish**: type a port (`5173`) or 
 
 ### Terms
 
-The edge's terms must be accepted once per revision before any name is claimed or certificate ordered. Settings › Sharing › Public shares › **Terms** shows the link, the revision and **Accept** (then `Accepted revision …`). If the agent publishes first, its card in the chat becomes **Accept the edge's terms to publish** with an **I accept** checkbox; after accepting, ask the agent to publish again. No approval card is raised while the terms are unaccepted, so you never approve something that then fails on terms.
+The edge's terms must be accepted once per revision before any name is claimed or certificate ordered. Settings › Sharing › Domains › **Terms** shows the link, the revision and **Accept** (then `Accepted revision …`). If the agent publishes first, its card in the chat becomes **Accept the edge's terms to publish** with an **I accept** checkbox; after accepting, ask the agent to publish again. No approval card is raised while the terms are unaccepted, so you never approve something that then fails on terms.
 
 ### Passwords
 
@@ -153,8 +153,8 @@ Settings › Sharing is the one place for everything you share. Tabs:
 | Contacts | Your contacts, what each may reach, waiting first messages ([Contacts](/docs/automation/contacts)). |
 | Chats and agents | Every chat or agent you export to contacts, with the contacts granted each: pause, resume, stop sharing with one contact, remove the export. |
 | Notes and notebooks | Documents with members or links: remove a member, revoke a link, or revoke a link and remove the members who joined through it ([Notebooks](/docs/workspace/notebooks)). |
-| Public shares | The switch **Allow public sharing on this machine**, the warning when approvals are off, **Publish**, **Live shares** with Stop and Stop all, **Defaults**, **Terms**, **History (30 days)**, and **What the edge sees**. |
-| Domains | **Edge** (default or a custom ticket, connection state, a warning when this machine's clock is off the edge's), **Your name**, **Your machines** (what each serves publicly; which one is the hub), **Certificates**. |
+| Public shares | The switch **Allow public sharing on this machine**, the warning when approvals are off, **Publish**, **Live shares** with Stop and Stop all, **Defaults**, **History (30 days)**, and **What the edge sees**. |
+| Domains | **Edge** (default or a custom ticket, connection state, a warning when this machine's clock is off the edge's), **Terms**, **Your name**, **Your machines** (what each serves publicly; which one is the hub), **Certificates**. |
 
 **Your name** (Domains tab): type a name to **Reserve a name** (checked live against the edge as you type); held names show `Reserved` or `Random`, their certificate state (`Getting a certificate…`, `Waiting for a certificate slot`, `Ready`) and a `primary` badge. Per name:
 
