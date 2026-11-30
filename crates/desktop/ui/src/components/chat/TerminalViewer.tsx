@@ -38,13 +38,10 @@ import { useSessionField } from '@/store/sessions'
 const BG = '#12100e'
 const FG = '#e8dcc8'
 /**
- * The grid a job starts with (pty.rs `ROWS`/`COLS`); restored when the viewer leaves so the model's `screen` is not left phone-sized.
- * Two viewers on one PTY would fight over it, so exactly one sizes it: while a job's popped window is open (its
- * `mark` in the shared localStorage) the panel shows a stub instead of an xterm and does not restore the grid when
- * it leaves; the popped window sizes the PTY to itself and restores the default on close (`pagehide`).
+ * Two viewers on one PTY would fight over it, so while a job's popped window is open (its
+ * `mark` in the shared localStorage) the panel shows a stub instead of an xterm; the terminal
+ * keeps its real current size when any viewer leaves.
  */
-const DEFAULT_ROWS = 40
-const DEFAULT_COLS = 120
 /** How long a run of box resizes must pause before the terminal refits (and resizes its PTY). */
 const REFIT_MS = 64
 /** A kernel PTY's fixed grid (171 §7.4): the cell viewer starts there and never resizes it. */
@@ -438,7 +435,7 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
     )
     sendRef.current = wire.send
     // pty and shell sources: refit xterm smoothly on every frame during a resize, while debouncing resize RPC (SIGWINCH)
-    // until the drag settles; pty sources also restore the default grid on leaving.
+    // until the drag settles; both keep their real current size when the viewer closes.
     let resizeSend: ReturnType<typeof setTimeout> | undefined
     const resized = resizable
       ? term.onResize(({ rows, cols }) => {
@@ -476,12 +473,9 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
     const parsed = resizable ? null : term.onWriteParsed(grow)
     if (!resizable) grow()
     if (ptyRef && popped) setPopoutMark(ptyRef)
-    // Leaving (pty only): the popped window gives the grid back; the panel only when no popped window owns it.
+    // Leaving: release the popout window ownership mark without forcibly resizing the live terminal.
     const leave = () => {
-      if (!ptyRef) return
-      if (popped) clearPopoutMark(ptyRef)
-      if (!wire.ended() && (popped || !marked(ptyRef)))
-        void api.pty_resize(ptyRef.session, ptyRef.job, DEFAULT_ROWS, DEFAULT_COLS, ...onEngine(ptyRef.engine)).catch(() => undefined)
+      if (ptyRef && popped) clearPopoutMark(ptyRef)
     }
     window.addEventListener('pagehide', leave)
     window.addEventListener('beforeunload', leave)
@@ -515,6 +509,10 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
   }, [popped, src.kind, status])
 
   const resizable = src.kind === 'pty' || src.kind === 'shell'
+  const sendToolbarKey = (k: Key) => {
+    if (src.kind === 'pty') void api.pty_input(src.session, src.job, null, [k], ...onEngine(src.engine)).catch(() => undefined)
+    else if (src.kind === 'shell') void api.shell_input(src.shell, null, [k], ...onEngine(src.engine)).catch(() => undefined)
+  }
   return (
     <>
       <div
@@ -552,7 +550,7 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
           >
             <Keyboard />
           </Button>
-          {src.kind === 'pty'
+          {resizable
             ? TOOLBAR.map(([text, k]) => (
                 <Button
                   key={text}
@@ -562,40 +560,25 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
                   className="h-11 min-w-11 touch-manipulation font-mono"
                   onPointerDown={(e) => e.preventDefault()}
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => void api.pty_input(src.session, src.job, null, [k], ...onEngine(src.engine)).catch(() => undefined)}
+                  onClick={() => sendToolbarKey(k)}
                 >
                   {text}
                 </Button>
               ))
-            : src.kind === 'shell'
-              ? TOOLBAR.map(([text, k]) => (
-                  <Button
-                    key={text}
-                    variant="outline"
-                    size="sm"
-                    tabIndex={-1}
-                    className="h-11 min-w-11 touch-manipulation font-mono"
-                    onPointerDown={(e) => e.preventDefault()}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => void api.shell_input(src.shell, null, [k], ...onEngine(src.engine)).catch(() => undefined)}
-                  >
-                    {text}
-                  </Button>
-                ))
-              : CELL_KEYS.map(([text, seq]) => (
-                  <Button
-                    key={text}
-                    variant="outline"
-                    size="sm"
-                    tabIndex={-1}
-                    className="h-12 min-w-12 touch-manipulation font-mono"
-                    onPointerDown={(e) => e.preventDefault()}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => sendRef.current?.(seq(termRef.current?.modes.applicationCursorKeysMode ?? false))}
-                  >
-                    {text}
-                  </Button>
-                ))}
+            : CELL_KEYS.map(([text, seq]) => (
+                <Button
+                  key={text}
+                  variant="outline"
+                  size="sm"
+                  tabIndex={-1}
+                  className="h-12 min-w-12 touch-manipulation font-mono"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => sendRef.current?.(seq(termRef.current?.modes.applicationCursorKeysMode ?? false))}
+                >
+                  {text}
+                </Button>
+              ))}
         </div>
       )}
       {/* A cell's terminal lives in a note's editor: no live region there (the cell announces its run, CELLHIST). */}

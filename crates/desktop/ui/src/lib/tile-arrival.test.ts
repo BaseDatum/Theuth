@@ -49,6 +49,18 @@ test('a visible chat gets the job terminal tile beside it, keyed by session/job 
   expect(tile(id)).toMatchObject({ kind: 'job-terminal', session: 's1', props: { session: 's1', job: 'j3', label: 'Dev server' } })
 })
 
+test('an owner or remote terminal PtyViewOpened forwards engine and ownerTerminal and keys by engine:job', () => {
+  onScreen('s1')
+  ptyViewOpened({ ...pty, job: 'main', title: 'Build shell', engine: 'xeus', owner_terminal: true }, true)
+  const id = tileId('job-terminal', 's1', 'xeus:main')
+  expect(tree()).toEqual(['s1', tileLeaf(id)])
+  expect(tile(id)).toMatchObject({
+    kind: 'job-terminal',
+    session: 's1',
+    props: { session: 's1', job: 'main', label: 'Build shell', engine: 'xeus', ownerTerminal: true },
+  })
+})
+
 test('a background job (pty: false) gets its read-only log tile instead, under the same key', () => {
   onScreen('s1')
   ptyViewOpened({ ...pty, job: 'j4', pty: false, title: 'cargo build' }, true)

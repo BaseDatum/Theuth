@@ -113,6 +113,7 @@ export function AttachPicker({
   const canQuery1_5 = useQuerySupport(["meeting_list"])
   const canQuery1_6 = useQuerySupport(["search"])
   const canQuery1_7 = useQuerySupport(["search"])
+  const canQueryTerminals = useQuerySupport(["terminals_list"])
   const api = useApi()
   const engine = useEngines((s) => s.active)
   const isMobile = useIsMobile()
@@ -168,6 +169,28 @@ export function AttachPicker({
   // ---- Browse sources (§7.4), fetched in parallel, shown as they arrive.
   const browsing = open && debounced === ''
   const userTerminals = useUserTerminals((s) => s.terminals)
+  const liveTerminals = useQuery({
+    queryKey: ['terminals_list', 'attach'],
+    queryFn: () => api.terminals_list(null),
+    enabled: canQueryTerminals && open && tab === 'all',
+  })
+  const attachableTerminals = useMemo(() => {
+    const merged = [...userTerminals]
+    const seen = new Set(userTerminals.map((t) => `${t.engine}:${t.shell}`))
+    for (const t of liveTerminals.data ?? []) {
+      const eng = t.engine || engine
+      const k = `${eng}:${t.id}`
+      if (seen.has(k)) continue
+      seen.add(k)
+      merged.push({
+        engine: eng,
+        shell: t.id,
+        name: t.name || t.command || t.id,
+        node: t.engine || '',
+      })
+    }
+    return merged
+  }, [userTerminals, liveTerminals.data, engine])
   const notes = useNotes()
   const knowledge = useQuery({
     queryKey: [...queryKeys.knowledgeList, 'attach'],
@@ -390,18 +413,18 @@ export function AttachPicker({
           break
       }
     }
-    if (tab === 'all' && userTerminals.length > 0) {
+    if (tab === 'all' && attachableTerminals.length > 0) {
       groups.push({
         id: 'terminal',
         heading: KIND_LABEL.terminal,
-        rows: userTerminals.map((t) => row({ kind: 'terminal', terminal: t }, now)),
+        rows: attachableTerminals.map((t) => row({ kind: 'terminal', terminal: t }, now)),
       })
     }
   } else if (open) {
     for (const c of cats) searchGroup(c)
-    if (tab === 'all' && userTerminals.length > 0) {
+    if (tab === 'all' && attachableTerminals.length > 0) {
       const q = debounced.toLowerCase()
-      const matching = userTerminals
+      const matching = attachableTerminals
         .filter((t) =>
           `${t.name} ${t.node} ${t.engine} ${t.shell}`.toLowerCase().includes(q),
         )

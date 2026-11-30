@@ -81,16 +81,27 @@ export type TerminalsProps = { job?: JobRef }
 /** The terminals beside the chat in leaf `host`; one per chat. */
 export const openTerminalsTile = (host: string): string | null => openTile({ kind: 'terminals', host, props: {} satisfies TerminalsProps })
 
-/** A `job-terminal` tile: one job's PTY (`JobCard`'s Open terminal, a `show_pty` call) and its label. */
-export type JobTerminalProps = JobRef & { label: string }
+/** A `job-terminal` tile: one terminal (`JobCard`'s Open terminal, a `show_pty` call for an agent or owner terminal) and its label. */
+export type JobTerminalProps = JobRef & { label: string; engine?: string; ownerTerminal?: boolean }
 /** `job`'s terminal beside the chat in leaf `host`, labelled `label` (its name, command or `show_pty` title); each
  * job its own tile, so the same job again retargets the open one. */
-export const openJobTerminalTile = (host: string, job: JobRef, label: string): string | null =>
+export const openJobTerminalTile = (
+  host: string,
+  job: JobRef,
+  label: string,
+  opts?: { engine?: string; ownerTerminal?: boolean },
+): string | null =>
   openTile({
     kind: 'job-terminal',
     host,
-    key: `${job.session}/${job.job}`,
-    props: { session: job.session, job: job.job, label } satisfies JobTerminalProps,
+    key: opts?.engine ? `${opts.engine}:${job.job}` : `${job.session}/${job.job}`,
+    props: {
+      session: job.session,
+      job: job.job,
+      label,
+      ...(opts?.engine ? { engine: opts.engine } : {}),
+      ...(opts?.ownerTerminal ? { ownerTerminal: true } : {}),
+    } satisfies JobTerminalProps,
   })
 
 /** A `job-log` tile (211 §5): a background (`shell()`) job's live output, read-only, and its label. */
