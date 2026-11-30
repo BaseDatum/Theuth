@@ -156,6 +156,8 @@ overwritten, everything else in `skills/` is never touched:
 | `routines.md` | designing or editing a routine (clock, sensor or loop) and proposing it as a draft card |
 | `apps.md` | OpenUI Lang, the component catalog and examples for the `app` tool |
 | `board.md` | drawing a board: a long-form, scrollable explanation of code with diagrams, code links and a read-back |
+| `whiteboard.md` | collaborating on a [Whiteboard](/docs/workspace/whiteboards): frames, versioned cards, ink marks and the `wb_*` tools |
+| `decks.md` | creating and updating live [Decks](/docs/workspace/decks): CRDT sections, review-gated Monty scripts and the `deck_*` tools |
 | `decide.md` | classifying many items with the local decision model (`decide_many`) |
 | `double.md` | reading and respecting the owner's double: its chip, the L0 to L3 ladder, the `double_*` functions |
 | `native-apps.md` | driving apps by script (`applescript`, `shortcuts`, `powershell`) with recipes and verify steps |
@@ -196,14 +198,28 @@ tunes skills, within bounds:
 
 ## External harnesses
 
-When a task is delegated to an ACP harness (`spawn_subagent{agent}`), the
-`always` skills plus any named in the call's `skills` list are written for it
-under `<cwd>/<skills_dir>/<name>/SKILL.md` (default `.agents/skills`, which
-omp, OpenCode, Codex and Gemini read; set `.claude/skills` for Claude Code). A
-directory that already exists is yours and is skipped; inside a git repo each
-new directory is added to `info/exclude`. The child also gets an MCP shim,
-`t mcp --session <id>`, with `list_skills`, `load_skill`, `send_message`
-and the text tools `read_file`, `edit`, `move_text`, `copy_text`, `indent`
-and `clip`. `acp/agents.yaml` controls this per agent with
-`skills: true|false`, `skills_dir:` and `mcp: true|false`. See
+When a chat runs directly on an external ACP harness or delegates a subagent to
+one (`spawn_subagent{agent}` — Claude Code, Codex, OpenCode, omp or
+Antigravity):
+
+- **Session skills:** the `always` skills plus any named in the call's `skills`
+  list are written for the harness under `<cwd>/<skills_dir>/<name>/SKILL.md`
+  (default `.agents/skills`, which omp, OpenCode, Codex and Antigravity read;
+  set `.claude/skills` for Claude Code). A directory that already exists is
+  yours and is skipped; inside a git repo each new directory is added to
+  `info/exclude`.
+- **Bundled harness plugins (`theuth-collab`):** by default (`plugin: true`),
+  theuth extracts per-harness integration plugins into
+  `<data_dir>/harness-plugins/<harness>/` (`claude-code`, `codex`, `omp`,
+  `antigravity`) containing the `theuth-collab/SKILL.md` skill (session rules
+  and coordination guidance) and lifecycle hooks routed via `t hook`. Set
+  `plugin: false` on an entry in `acp/agents.yaml` to opt out.
+- **Session MCP shim:** unless `mcp: false`, the harness receives
+  `t mcp --session <id>` (plus any `mcp_allow` globs), giving it `list_skills`,
+  `load_skill`, `send_message`, `theuth_python` and the session's permitted
+  registry tools.
+
+`acp/agents.yaml` controls these per harness with `skills: true|false`,
+`skills_dir:`, `plugin: true|false`, `mcp: true|false` and `mcp_allow: [...]`.
+See [Harnesses](/docs/automation/harnesses) and
 [Delegation](/docs/automation/delegation).

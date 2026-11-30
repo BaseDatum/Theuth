@@ -62,7 +62,9 @@ At connect time the harness expands `command`, each `args` element, each
 1. `{{secret:NAME}}` (and `{{secret:NAME:-N}}` for an older version) is
    filled from the [secrets vault](/docs/reference/secrets). An unknown name
    fails the connection with `unknown secret NAME; secret_list shows the
-   names`.
+   names`. External references (`{{secret:aws/…}}`, `{{secret:bw/…}}`) expand
+   here only when `mcp_config_refs: true` is enabled on that connection and its
+   `:read` always-ask entry has been removed.
 2. If the result still contains `$` or a backtick, it is run through your
    login shell (`/bin/sh` when none) as an unquoted heredoc, so `$VAR`,
    `${VAR:-default}`, `$(cmd)` and backticks expand; quotes stay literal and
@@ -184,10 +186,12 @@ composer's tools button beside `+` has the same per-chat checkbox for each
 server plus a switch that turns the server on or off for every chat (off
 writes the `off` gate and stops it; on clears that gate and starts it). Hides
 for one chat are saved with the chat, so they survive a restart and a move to
-another machine, and a hidden server stays hidden when it reconnects. The
-harness's own tools have the same two scopes by category on the **Builtins**
-tab of that popover and of Settings › Tools (see
-[Builtins switches](/docs/reference/tools-permissions#builtins-switches)).
+another machine, and a hidden server stays hidden when it reconnects. You can
+also assign MCP servers to high-level categories in **Settings › Tools ›
+Categories**, or mark an entire server `always ask` (`mcp:<server>`); see
+[Tools and permissions](/docs/reference/tools-permissions). [External
+plugins](/docs/reference/plugins) share `<data_dir>/mcp/config.yaml` for tool
+risk overrides under `plugin.<name>`.
 
 ## Remote servers and OAuth
 
@@ -295,8 +299,23 @@ mcp_server:
   credential, not the MCP bearer token), so it needs the engine up but not the
   HTTP listener. It exits when stdin closes, its parent goes away or the
   engine connection drops. Both transports return identical results.
-- `t mcp --session <id>` is a different server: the shim an external coding
-  agent gets from theuth (skills, `send_message` and text tools), see
+- `t mcp --session <id> [--allow <glob> ...]` is a different server: the
+  session-scoped MCP shim an external ACP coding harness gets in
+  `session/new.mcpServers` (both for top-level harness chats and delegated
+  subagents). It exposes `list_skills`, `load_skill`, `send_message`
+  (parent-aware: `to` defaults to `parent` in child sessions and is required in
+  top-level sessions), `theuth_python` (the session's persistent Monty Python
+  runtime), the six text tools (`read_file`, `edit`, `move_text`, `copy_text`,
+  `indent`, `clip`), and the majority of the session's registered tools
+  (including external MCP servers) routed through `session_call_tool` so every
+  call runs as that session with its cwd, approvals, risk ceiling, cost ledger
+  and secret placeholder policy. Harness-owned tools (`write_file`, `shell`,
+  PTY, `glob`, `grep`, `list_dir`), owner-only tools, dreaming-only tools and
+  `experiment_*` are always excluded; opt-in families (`computer_*`,
+  `applescript`, `shortcuts`, `powershell`, Home Assistant, MikroTik/RouterOS,
+  Kubernetes, ArgoCD) are excluded by default unless enabled with repeatable
+  `--allow <glob>` (or `mcp_allow` in `acp/agents.yaml`). See
+  [Harnesses](/docs/automation/harnesses) and
   [Delegation](/docs/automation/delegation).
 
 ### Tools
