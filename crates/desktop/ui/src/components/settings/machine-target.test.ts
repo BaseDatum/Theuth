@@ -146,7 +146,7 @@ test('resolveTabBinding: paired phone on LOCAL binds Network everywhere tabs to 
   const hubWithoutVms = discoveryWith(['mesh_status', 'link_status', 'a2a_status'])
 
   const machineTab = { id: 'machine', scope: 'machine' as const, required: { methods: ['mesh_status'] as const } }
-  const machinesTab = { id: 'machines', scope: 'everywhere' as const, required: { methods: ['mesh_status'] as const } }
+  const machinesTab = { id: 'mesh', scope: 'everywhere' as const, required: { methods: ['mesh_status'] as const } }
   const devicesTab = { id: 'devices', scope: 'everywhere' as const }
   const vmsTab = { id: 'vms', scope: 'machine' as const, required: { methods: ['sandbox_create'] as const } }
   const sharingTab = { id: 'shared', scope: 'everywhere' as const, required: { methods: ['mesh_status'] as const } }

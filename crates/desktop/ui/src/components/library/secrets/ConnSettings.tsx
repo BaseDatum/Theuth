@@ -112,25 +112,8 @@ export function ExternalSettingsPanel() {
   })
   const s = q.data ?? EXTERNAL_DEFAULTS
   return (
-    <>
-      <Row label="Send file size (MB)" description="The largest file a Send may carry; the server's own limit still applies (500 MB on bitwarden.com).">
-        <Input
-          key={s.send_max_file_mb}
-          type="number"
-          min={1}
-          defaultValue={s.send_max_file_mb}
-          aria-label="Send file size limit in MB"
-          className="h-8 w-24"
-          disabled={!q.data}
-          onBlur={(e) => {
-            const n = Number(e.currentTarget.value)
-            if (Number.isInteger(n) && n >= 1 && n !== s.send_max_file_mb) set.mutate({ key: 'send_max_file_mb', value: n })
-          }}
-        />
-      </Row>
-      <Row label="Copying a Send link needs your press" description="Off: any owner connection (a script, the TUI) may copy a link without a card.">
-        <Switch aria-label="Copying a Send link needs your press" checked={s.copy_link_needs_press} disabled={!q.data || set.isPending} onCheckedChange={(value) => set.mutate({ key: 'copy_link_needs_press', value })} />
-      </Row>
-    </>
+    <Row label="Copying a Send link needs your press" description="Off: any owner connection (a script, the TUI) may copy a link without a card.">
+      <Switch aria-label="Copying a Send link needs your press" checked={s.copy_link_needs_press} disabled={!q.data || set.isPending} onCheckedChange={(value) => set.mutate({ key: 'copy_link_needs_press', value })} />
+    </Row>
   )
 }

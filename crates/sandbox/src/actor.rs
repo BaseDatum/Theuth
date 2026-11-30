@@ -1729,6 +1729,8 @@ mod tests {
                 nearby: true,
                 quarantined: Vec::new(),
                 docs_homes_on: false,
+                self_hub_pref: mesh::HubPref::Eligible,
+                self_class_override: None,
             })
         }
         async fn remove_peer(&self, id: mesh::EngineId) -> anyhow::Result<()> {

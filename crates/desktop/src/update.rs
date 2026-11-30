@@ -1,6 +1,6 @@
 //! 39 §3.3: the desktop app checks, downloads and verifies in the background
 //! and installs at quit, after the sidecar is stopped. Nothing here opens a
-//! window; the webview only receives `update-ready`.
+//! window; the webview only receives `update-ready` and `update-check-state`.
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
 use std::path::Path;
@@ -23,10 +23,36 @@ const FALLBACK_URLS: &[&str] = &[
 
 /// A verified update waiting for `RunEvent::Exit` (39 §3.3: bytes stay in memory).
 /// `restart`: Settings › General asked to install now; the quit handshake relaunches instead of exiting.
+/// `check_lock`: serializes manual and background checks so they never double-download.
 #[derive(Default)]
 pub struct Pending {
     pub update: Mutex<Option<(Update, Vec<u8>)>>,
     pub restart: AtomicBool,
+    check_lock: tokio::sync::Mutex<()>,
+}
+
+/// Progress of an in-flight desktop update check, emitted on `update-check-state`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "phase", rename_all = "lowercase")]
+enum CheckState<'a> {
+    Checking,
+    Downloading { version: &'a str },
+    Idle,
+}
+
+fn emit_check_state(app: &AppHandle, state: CheckState<'_>) {
+    let _ = app.emit("update-check-state", state);
+}
+
+/// Emits `{ phase: "idle" }` on scope exit, before `check_lock` is released.
+struct IdleOnDrop<'a> {
+    app: &'a AppHandle,
+}
+
+impl Drop for IdleOnDrop<'_> {
+    fn drop(&mut self) {
+        emit_check_state(self.app, CheckState::Idle);
+    }
 }
 
 /// 39 §9: same schedule as the harness.
@@ -62,16 +88,93 @@ pub fn start(app: &AppHandle) {
     });
 }
 
-fn is_held(app: &AppHandle, version: &str) -> bool {
+fn held_version(app: &AppHandle) -> Option<String> {
     app.state::<Pending>()
         .update
         .lock()
-        .is_ok_and(|p| p.as_ref().is_some_and(|(u, _)| u.version == version))
+        .ok()
+        .and_then(|p| p.as_ref().map(|(u, _)| u.version.clone()))
 }
 
-/// One check: manifest → compare → download (minisign-verified) → park in [`Pending`].
+/// Parse `major.minor.patch` with optional leading `v`, `-prerelease`, and `+build`.
+fn parse_semver(raw: &str) -> Option<((u64, u64, u64), Option<&str>)> {
+    let trimmed = raw
+        .strip_prefix('v')
+        .or_else(|| raw.strip_prefix('V'))
+        .unwrap_or(raw);
+    let without_build = trimmed.split_once('+').map_or(trimmed, |(v, _)| v);
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) if !p.is_empty() => (c, Some(p)),
+        _ => (without_build, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(((major, minor, patch), pre))
+}
+
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ai, bi) in a.split('.').zip(b.split('.')) {
+        let ord = match (ai.parse::<u64>(), bi.parse::<u64>()) {
+            (Ok(an), Ok(bn)) => an.cmp(&bn),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(_), Err(_)) => ai.cmp(bi),
+        };
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.split('.').count().cmp(&b.split('.').count())
+}
+
+/// True when `candidate` is strictly newer than `held`.
+/// Falls back to string inequality if either string is not a `major.minor.patch` semver.
+fn is_newer_version(candidate: &str, held: &str) -> bool {
+    if candidate == held {
+        return false;
+    }
+    match (parse_semver(candidate), parse_semver(held)) {
+        (Some((c_core, c_pre)), Some((h_core, h_pre))) => match c_core.cmp(&h_core) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => match (c_pre, h_pre) {
+                (None, Some(_)) => true,
+                (Some(_), None) | (None, None) => false,
+                (Some(cp), Some(hp)) => compare_prerelease(cp, hp) == std::cmp::Ordering::Greater,
+            },
+        },
+        _ => true,
+    }
+}
+
+/// Decides whether `check()` can return immediately without downloading:
+/// - `Some(existing)` when nothing newer than `held` was found (returns `Some(held)` if staged, else `None`),
+/// - `None` when `candidate` is newer and should be downloaded.
+fn keep_staged(held: Option<String>, candidate: Option<&str>) -> Option<Option<String>> {
+    match (held, candidate) {
+        (Some(h), None) => Some(Some(h)),
+        (None, None) => Some(None),
+        (Some(h), Some(c)) if !is_newer_version(c, &h) => Some(Some(h)),
+        _ => None,
+    }
+}
+
+/// One check: serialize → manifest → compare → download (minisign-verified) → park in [`Pending`].
 /// `Some(version)` when an update is parked (now or from an earlier check), `None` when current.
 async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
+    let pending = app.state::<Pending>();
+    let _check_guard = pending.check_lock.lock().await;
+    let _idle = IdleOnDrop { app };
+    emit_check_state(app, CheckState::Checking);
+    check_locked(app).await
+}
+
+async fn check_locked(app: &AppHandle) -> anyhow::Result<Option<String>> {
     // 39 §7: `THEUTH_UPDATE_URL` points a scratch bucket; default is tauri.conf.json.
     let override_url = std::env::var("THEUTH_UPDATE_URL")
         .ok()
@@ -81,13 +184,21 @@ async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
         Some(url) => app.updater_builder().endpoints(vec![url])?,
         None => app.updater_builder(),
     };
-    let Some(mut update) = builder.build()?.check().await? else {
-        return Ok(None);
-    };
-    if is_held(app, &update.version) {
-        return Ok(Some(update.version));
+    let candidate = builder.build()?.check().await?;
+    if let Some(existing) = keep_staged(
+        held_version(app),
+        candidate.as_ref().map(|u| u.version.as_str()),
+    ) {
+        return Ok(existing);
     }
+    let mut update = candidate.expect("keep_staged returns Some when candidate is None");
     verify_install_target(&update.version)?;
+    emit_check_state(
+        app,
+        CheckState::Downloading {
+            version: &update.version,
+        },
+    );
     let bytes = match update.download(|_, _| {}, || {}).await {
         Ok(bytes) => bytes,
         Err(primary_err) => {
@@ -137,9 +248,17 @@ async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
                         continue;
                     }
                 };
-                if is_held(app, &fallback_update.version) {
-                    return Ok(Some(fallback_update.version));
+                if let Some(existing) =
+                    keep_staged(held_version(app), Some(&fallback_update.version))
+                {
+                    return Ok(existing);
                 }
+                emit_check_state(
+                    app,
+                    CheckState::Downloading {
+                        version: &fallback_update.version,
+                    },
+                );
                 match fallback_update.download(|_, _| {}, || {}).await {
                     Ok(fallback_bytes) => {
                         recovered = Some((fallback_update, fallback_bytes));
@@ -166,10 +285,10 @@ async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
     };
     let version = update.version.clone();
     tracing::info!("update: {version} verified, installs at quit");
-    app.emit("update-ready", serde_json::json!({ "version": version }))?;
     if let Ok(mut p) = app.state::<Pending>().update.lock() {
         *p = Some((update, bytes));
     }
+    app.emit("update-ready", serde_json::json!({ "version": version }))?;
     Ok(Some(version))
 }
 
@@ -562,5 +681,86 @@ mod tests {
         assert_eq!(args[2], OsStr::new("theuth-relaunch"));
         assert_eq!(args[3], OsStr::new("4242"));
         assert_eq!(args[4], bundle.as_os_str());
+    }
+
+    #[test]
+    fn check_state_serializes_expected_phase_payloads() {
+        assert_eq!(
+            serde_json::to_value(CheckState::Checking).unwrap(),
+            serde_json::json!({ "phase": "checking" })
+        );
+        assert_eq!(
+            serde_json::to_value(CheckState::Downloading { version: "2.34.0" }).unwrap(),
+            serde_json::json!({ "phase": "downloading", "version": "2.34.0" })
+        );
+        assert_eq!(
+            serde_json::to_value(CheckState::Idle).unwrap(),
+            serde_json::json!({ "phase": "idle" })
+        );
+    }
+
+    #[test]
+    fn keep_staged_keeps_pending_in_sync_unless_candidate_is_newer() {
+        // Plain stage (nothing staged)
+        assert_eq!(keep_staged(None, None), Some(None));
+        assert_eq!(keep_staged(None, Some("2.34.0")), None);
+
+        // Ready stage (v2.34.0 staged): pulled manifest, same version, or rollback keeps v2.34.0
+        assert_eq!(
+            keep_staged(Some("2.34.0".into()), None),
+            Some(Some("2.34.0".into()))
+        );
+        assert_eq!(
+            keep_staged(Some("2.34.0".into()), Some("2.34.0")),
+            Some(Some("2.34.0".into()))
+        );
+        assert_eq!(
+            keep_staged(Some("2.34.0".into()), Some("2.33.9")),
+            Some(Some("2.34.0".into()))
+        );
+        assert_eq!(
+            keep_staged(Some("2.34.0".into()), Some("2.34.0-rc.1")),
+            Some(Some("2.34.0".into()))
+        );
+
+        // Newer release triggers a download
+        assert_eq!(keep_staged(Some("2.34.0".into()), Some("2.34.1")), None);
+        assert_eq!(keep_staged(Some("2.34.0".into()), Some("2.35.0")), None);
+        assert_eq!(
+            keep_staged(Some("2.34.0-rc.1".into()), Some("2.34.0")),
+            None
+        );
+        assert_eq!(
+            keep_staged(Some("2.34.0-rc.1".into()), Some("2.34.0-rc.2")),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_check_lock_serializes_concurrent_checks() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        let pending = Arc::new(Pending::default());
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let p = Arc::clone(&pending);
+            let a = Arc::clone(&active);
+            let m = Arc::clone(&max_active);
+            handles.push(tokio::spawn(async move {
+                let _guard = p.check_lock.lock().await;
+                let now = a.fetch_add(1, SeqCst) + 1;
+                m.fetch_max(now, SeqCst);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                a.fetch_sub(1, SeqCst);
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(max_active.load(SeqCst), 1);
     }
 }

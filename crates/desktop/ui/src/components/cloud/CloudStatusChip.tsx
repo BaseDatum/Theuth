@@ -45,15 +45,15 @@ export function CloudCreatingChipInner({ mobile = false, onOpen }: { mobile?: bo
   const label = single ? `Starting ${single.name}` : `${creating.length} cloud nodes starting`
   const title = single
     ? `View provisioning status for ${single.name}`
-    : `${creating.length} cloud nodes starting — open Settings › Machines`
+    : `${creating.length} cloud nodes starting — open Settings › Mesh`
 
   const open = () => {
     onOpen?.()
     if (single) {
       if (mobile) void navigate({ to: '/cloud/new', search: { entry: 'add-to-mesh', node: single.name } })
-      else void navigate({ to: '/settings/$tab', params: { tab: 'machines' }, search: { progress: single.name } })
+      else void navigate({ to: '/settings/$tab', params: { tab: 'mesh' }, search: { progress: single.name } })
     } else {
-      void navigate({ to: '/settings/$tab', params: { tab: 'machines' } })
+      void navigate({ to: '/settings/$tab', params: { tab: 'mesh' } })
     }
   }
 

@@ -236,7 +236,7 @@ test('CloudNodesSection opens directly from ?progress=<name>, clears the search 
 
   await click(buttons('Close')[0]!)
   expect(document.querySelector('[role="dialog"]')).toBeNull()
-  expect(navigate).toHaveBeenCalledWith({ to: '/settings/$tab', params: { tab: 'machines' }, search: {}, replace: true })
+  expect(navigate).toHaveBeenCalledWith({ to: '/settings/$tab', params: { tab: 'mesh' }, search: {}, replace: true })
 
   // Phone: View status navigates to the full-page wizard with ?node=<name>.
   navigate.mockClear()
@@ -247,21 +247,21 @@ test('CloudNodesSection opens directly from ?progress=<name>, clears the search 
   expect(navigate).toHaveBeenCalledWith({ to: '/cloud/new', search: { entry: 'add-to-mesh', node: 'alpha-cloud' } })
 })
 
-test('status-bar chip links back to a single creating node or the Machines list when several are creating', async () => {
+test('status-bar chip links back to a single creating node or the Mesh tab when several are creating', async () => {
   qc.setQueryData<CloudList>(cloudKeys.list, { nodes: [node({ name: 'done-cloud', state: 'ready' })], errors: [] })
   await mount(h(CloudCreatingChipInner, {}))
   expect(document.querySelector('[data-cloud-creating]')).toBeNull()
 
-  // Single creating node on desktop -> opens /settings/machines?progress=<name>.
+  // Single creating node on desktop -> opens /settings/mesh?progress=<name>.
   await act(async () => {
     qc.setQueryData<CloudList>(cloudKeys.list, { nodes: [node({ name: 'alpha-cloud', state: 'creating' })], errors: [] })
   })
   const singleBtn = document.querySelector<HTMLButtonElement>('[data-cloud-creating="1"]')!
   expect(singleBtn.textContent?.trim()).toBe('Starting alpha-cloud')
   await click(singleBtn)
-  expect(navigate).toHaveBeenCalledWith({ to: '/settings/$tab', params: { tab: 'machines' }, search: { progress: 'alpha-cloud' } })
+  expect(navigate).toHaveBeenCalledWith({ to: '/settings/$tab', params: { tab: 'mesh' }, search: { progress: 'alpha-cloud' } })
 
-  // Several creating nodes on desktop -> count chip opens Settings › Machines.
+  // Several creating nodes on desktop -> count chip opens Settings › Mesh.
   navigate.mockClear()
   await act(async () => {
     qc.setQueryData<CloudList>(cloudKeys.list, {
@@ -272,7 +272,7 @@ test('status-bar chip links back to a single creating node or the Machines list 
   const multiBtn = document.querySelector<HTMLButtonElement>('[data-cloud-creating="2"]')!
   expect(multiBtn.textContent?.trim()).toBe('2 cloud nodes starting')
   await click(multiBtn)
-  expect(navigate).toHaveBeenCalledWith({ to: '/settings/$tab', params: { tab: 'machines' } })
+  expect(navigate).toHaveBeenCalledWith({ to: '/settings/$tab', params: { tab: 'mesh' } })
 
   // Mobile: each creating node links directly to /cloud/new?entry=add-to-mesh&node=<name>.
   navigate.mockClear()
@@ -362,6 +362,7 @@ test('CloudNodesSection queries update_status only for online ready peers, shows
   const mesh = {
     self_id: 'self-1',
     self_name: 'laptop',
+    self_hub_pref: 'eligible' as const,
     mesh_name: 'home',
     peers: [
       { id: 'peer-ready-1', name: 'box-update', addrs: [], reachable: true, last_seen_ms: Date.now(), hub_pref: 'eligible' as const, path: 'lan' as const, rtt_ms: 8 },

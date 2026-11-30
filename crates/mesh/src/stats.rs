@@ -4,7 +4,13 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::types::{Accelerator, EngineClass, EngineId, EngineStats};
+use crate::types::{Accelerator, EngineClass, EngineId, EngineStats, HubPref};
+
+/// Effective machine class for `declared`: `declared` when explicitly pinned,
+/// else auto-detected from container/battery/display signals.
+pub fn effective_class(declared: Option<EngineClass>) -> EngineClass {
+    declared.unwrap_or_else(|| detect_class(has_battery(), has_display()))
+}
 
 /// Probe everything. `workspaces` = `mesh.workspaces`; `data_dir` for
 /// `acp/agents.yaml`; `declared` = `mesh.class` (79 decision 9), which
@@ -34,6 +40,8 @@ pub fn probe(
         os_name: m.os_name.clone(),
         arch: m.arch.into(),
         host: m.host.clone(),
+        hub_pref: HubPref::default(),
+        class_pinned: declared.is_some(),
     }
 }
 

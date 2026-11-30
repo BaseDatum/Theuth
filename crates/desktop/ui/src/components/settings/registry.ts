@@ -42,7 +42,7 @@ export const TAB_IDS = [
   'voice', 'dictation', 'voice-dictionary', 'voice-key', 'voice-history',
   'meetings', 'detection', 'live', 'speakers', 'templates',
   'calendar', 'briefs', 'upcoming',
-  'machine', 'machines', 'devices', 'messaging', 'vms',
+  'machine', 'mesh', 'devices', 'messaging', 'vms',
   'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains',
   'vault',
   'signal', 'slack', 'telegram',
@@ -106,7 +106,7 @@ export function shownTab(id: string, discovery?: Discovery, hubDiscovery?: Disco
 
 /**
  * 188: ids of the old 24-tab modal that are no longer tabs, and the tab that holds most of what each one had.
- * `mesh` was already an alias of `network` (183 §12.6). Every other old id is still a tab id.
+ * `machines` moved to `mesh` when the Mesh settings tab replaced Machines. Every other old id is still a tab id.
  */
 export const MOVED_TABS: Readonly<Record<string, string>> = {
   general: 'appearance',
@@ -115,7 +115,7 @@ export const MOVED_TABS: Readonly<Record<string, string>> = {
   agents: 'harnesses',
   labs: 'decision',
   network: 'machine',
-  mesh: 'machine',
+  machines: 'mesh',
   link: 'devices',
   channels: 'signal',
   communication: 'messaging',

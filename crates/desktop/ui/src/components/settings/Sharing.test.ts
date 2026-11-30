@@ -11,7 +11,7 @@ import { RpcError } from '@/rpc/client'
 import { disconnected } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 import { usePublicShares } from '@/store/public-shares'
-import { ApprovalsOffWarning, availabilityText, CertificatesSection, certText, d22Text, DomainsTab, heldStateText, MachinesSection, MeshIdRow, NameSection, nameProblem, publishArgs, SharingTab, TermsSection } from './Sharing'
+import { ApprovalsOffWarning, availabilityText, CertificatesSection, certText, d22Text, DomainsTab, edgeModeOf, EdgeSection, edgeSummaryText, edgeTicketProblem, heldStateText, MachinesSection, MeshIdRow, NameSection, nameProblem, publishArgs, SharingTab, TermsSection } from './Sharing'
 
 vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), warning: vi.fn(), message: vi.fn() }) }))
 
@@ -365,4 +365,151 @@ test('Domains: unaccepted terms are visible before reserving, a reserve attempt 
   expect(calls.filter(([m]) => m === 'share_terms_accept')).toEqual([['share_terms_accept', ['z6mkedge', '2026-11-23']]])
   expect(document.querySelector('[data-reserve-error]')).toBeNull()
   expect(document.querySelector('[data-terms-needed]')).toBeNull()
+})
+
+test('Self-hosted edge helpers: mode mapping, client prefix check, and ticket summary formatting', () => {
+  expect(edgeModeOf(undefined)).toBe('default')
+  expect(edgeModeOf('default')).toBe('default')
+  expect(edgeModeOf('none')).toBe('none')
+  expect(edgeModeOf('theuthedgeabc123')).toBe('custom')
+
+  expect(edgeTicketProblem('')).toBe('Paste a share edge ticket starting with theuthedge')
+  expect(edgeTicketProblem('https://edge.example.com')).toBe('Edge tickets start with theuthedge')
+  expect(edgeTicketProblem('theuthedge')).toBe('Paste the full theuthedge… ticket')
+  expect(edgeTicketProblem('theuthedgeabc def')).toBe('Tickets cannot contain spaces or line breaks')
+  expect(edgeTicketProblem('  theuthedgeabc123456\n')).toBeNull()
+
+  expect(edgeSummaryText(null)).toBeNull()
+  expect(edgeSummaryText(undefined)).toBeNull()
+  expect(edgeSummaryText({ endpoint_id: '72f4d775', relay_host: 'iroh.relay.theuth.io', has_invite: false })).toBe('key 72f4d775… · relay iroh.relay.theuth.io')
+  expect(edgeSummaryText({ endpoint_id: 'a1b2c3d4', relay_host: 'relay.myhost.example', has_invite: true })).toBe('key a1b2c3d4… · relay relay.myhost.example · with invite')
+  expect(edgeSummaryText({ endpoint_id: 'a1b2c3d4', relay_host: null, has_invite: false })).toBe('key a1b2c3d4…')
+})
+
+/** Types `value` into the edge ticket textarea the way React sees it. */
+async function typeTicket(value: string) {
+  const area = document.querySelector<HTMLTextAreaElement>('[aria-label="Edge ticket"]')!
+  const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+  await act(async () => {
+    set.call(area, value)
+    area.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+test('Domains › Edge chooser: switch to self-hosted ticket, Off, and back to default; validates prefix, invalidates queries, and shows live status', async () => {
+  vi.mocked(toast.success).mockClear()
+  vi.mocked(toast.error).mockClear()
+  let currentEdge = 'default'
+  let currentSummary: { endpoint_id: string; relay_host: string | null; has_invite: boolean } | null = {
+    endpoint_id: '72f4d775',
+    relay_host: 'iroh.relay.theuth.io',
+    has_invite: false,
+  }
+  let currentDomain = 'tun.zip'
+  const CUSTOM_TICKET = 'theuthedgeabzpjv3v4geij2u6gslbt42qbetwihld3nt3fofa5yests3j3dqdqaiadvuhi5dqom5c6l3jojxwqltsmvwgc6joorugk5lunaxgs3zpaa'
+
+  const calls = client({
+    share_settings_get: () => ({
+      enabled: true,
+      edge: currentEdge,
+      configured: currentEdge !== 'none',
+      edge_summary: currentSummary,
+      mesh_id: null,
+    }),
+    share_settings_set: ([enabled, edge]) => {
+      expect(enabled).toBeNull()
+      currentEdge = String(edge)
+      if (currentEdge === 'none') {
+        currentSummary = null
+      } else if (currentEdge === 'default') {
+        currentSummary = { endpoint_id: '72f4d775', relay_host: 'iroh.relay.theuth.io', has_invite: false }
+        currentDomain = 'tun.zip'
+      } else {
+        currentSummary = { endpoint_id: 'deadbeef', relay_host: 'relay.self.example', has_invite: true }
+        currentDomain = 'share.self.example'
+      }
+      return {
+        enabled: true,
+        edge: currentEdge,
+        configured: currentEdge !== 'none',
+        edge_summary: currentSummary,
+        mesh_id: null,
+      }
+    },
+    share_terms_get: () => ({ ...TERMS, domain: currentDomain, accepted: false }),
+    share_names_list: () => [],
+  })
+  const methods = ['share_settings_get', 'share_list', 'share_settings_set'].map((name) => ({ name, params: [], result: { schema: {} } }))
+  useConnection.setState({ discovery: { phase: 'ready', capabilities: null, unavailable: new Set(), document: { methods, 'x-theuth': { events: [], subscriptions: [] } } as never } })
+  usePublicShares.getState().setStatus({ edge: '72f4d775', domain: 'tun.zip', state: { state: 'attached' }, clock_off_ms: null } as never)
+
+  await mount(DomainsTab)
+  await vi.waitFor(() => expect(document.querySelector('[data-edge-summary]')?.textContent).toBe('key 72f4d775… · relay iroh.relay.theuth.io'))
+  expect(document.querySelector('[data-edge-status]')?.textContent).toContain('tun.zip · Connected')
+  expect(button('Save')!.disabled).toBe(true)
+
+  // Choose Self-hosted edge: helper text appears, empty ticket keeps Save disabled.
+  await act(async () => button('Self-hosted edge')!.click())
+  expect(text()).toContain('theuth-share-edge --config <path> ticket')
+  expect(text()).toContain('deploy/share-edge/README.md')
+  expect(button('Save')!.disabled).toBe(true)
+
+  // Invalid prefix triggers client validation and keeps Save disabled.
+  await typeTicket('https://not-a-ticket.example')
+  expect(document.querySelector('[data-edge-problem]')?.textContent).toBe('Edge tickets start with theuthedge')
+  expect(button('Save')!.disabled).toBe(true)
+
+  // Valid ticket (with surrounding whitespace) enables Save and calls share_settings_set(null, trimmed).
+  const settingsBefore = calls.filter(([m]) => m === 'share_settings_get').length
+  const termsBefore = calls.filter(([m]) => m === 'share_terms_get').length
+  const namesBefore = calls.filter(([m]) => m === 'share_names_list').length
+  await typeTicket(`  ${CUSTOM_TICKET}\n`)
+  expect(document.querySelector('[data-edge-problem]')).toBeNull()
+  expect(button('Save')!.disabled).toBe(false)
+  await act(async () => button('Save')!.click())
+
+  await vi.waitFor(() => expect(document.querySelector('[data-edge-summary]')?.textContent).toBe('key deadbeef… · relay relay.self.example · with invite'))
+  expect(calls.filter(([m]) => m === 'share_settings_set')).toEqual([['share_settings_set', [null, CUSTOM_TICKET]]])
+  expect(calls.filter(([m]) => m === 'share_settings_get').length).toBeGreaterThan(settingsBefore)
+  expect(calls.filter(([m]) => m === 'share_terms_get').length).toBeGreaterThan(termsBefore)
+  expect(calls.filter(([m]) => m === 'share_names_list').length).toBeGreaterThan(namesBefore)
+  expect(toast.success).toHaveBeenCalledWith('Using self-hosted edge')
+
+  // Live share.status@1 update reflects immediately in the Edge section.
+  await act(async () => {
+    usePublicShares.getState().setStatus({ edge: 'deadbeef', domain: 'share.self.example', state: { state: 'attached' }, clock_off_ms: null } as never)
+  })
+  expect(document.querySelector('[data-edge-status]')?.textContent).toContain('share.self.example · Connected')
+
+  // Switch to Off -> share_settings_set(null, 'none').
+  await act(async () => button('Off')!.click())
+  expect(button('Save')!.disabled).toBe(false)
+  await act(async () => button('Save')!.click())
+  await vi.waitFor(() => expect(document.querySelector('[data-edge-summary]')).toBeNull())
+  await act(async () => {
+    usePublicShares.getState().setStatus({ edge: '', domain: null, state: { state: 'idle' }, clock_off_ms: null } as never)
+  })
+  expect(document.querySelector('[data-edge-status]')?.textContent).toContain('No sharing edge configured')
+  expect(calls.filter(([m]) => m === 'share_settings_set').at(-1)).toEqual(['share_settings_set', [null, 'none']])
+
+  // Switch back to theuth default edge -> share_settings_set(null, 'default').
+  await act(async () => button('theuth default edge')!.click())
+  await act(async () => button('Save')!.click())
+  await vi.waitFor(() => expect(document.querySelector('[data-edge-summary]')?.textContent).toBe('key 72f4d775… · relay iroh.relay.theuth.io'))
+  expect(calls.filter(([m]) => m === 'share_settings_set').at(-1)).toEqual(['share_settings_set', [null, 'default']])
+})
+
+test('Domains › Edge chooser: engine rejection shows inline alert and error notification', async () => {
+  vi.mocked(toast.error).mockClear()
+  client({
+    share_settings_set: () => {
+      throw new RpcError(-32000, 'not a share edge ticket: invalid encoding')
+    },
+  })
+  await mount(() => h(EdgeSection, { settings: { enabled: true, edge: 'default', configured: true, edge_summary: null, mesh_id: null }, loading: false }))
+  await act(async () => button('Self-hosted edge')!.click())
+  await typeTicket('theuthedgebadticket')
+  await act(async () => button('Save')!.click())
+  await vi.waitFor(() => expect(document.querySelector('[data-edge-error]')?.textContent).toBe('not a share edge ticket: invalid encoding'))
+  expect(toast.error).toHaveBeenCalledWith('not a share edge ticket: invalid encoding')
 })

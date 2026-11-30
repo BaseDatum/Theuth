@@ -346,7 +346,7 @@ export function CloudNodeWizard({ entry, onDone, onClose, initial }: { entry: Wi
     )
   }
 
-  const finish = (to: 'providers' | 'machines') => {
+  const finish = (to: 'providers' | 'mesh') => {
     onDone?.(node)
     // Phone-only: "Connect a model" / "Add my laptop" happen on the node, so it becomes the connected engine first.
     phoneLink.use()
@@ -458,13 +458,13 @@ export function CloudNodeWizard({ entry, onDone, onClose, initial }: { entry: Wi
     } else if (!node) {
       progressView = unavailableProgress(`${created} is no longer here`, 'This node was removed or destroyed elsewhere.')
     } else if (node.state === 'volume_kept') {
-      progressView = unavailableProgress(`${created} was destroyed`, 'Its disk was kept; you can manage it in Settings › Machines.')
+      progressView = unavailableProgress(`${created} was destroyed`, 'Its disk was kept; you can manage it in Settings › Mesh.')
     } else if (node.state === 'destroying') {
       progressView = unavailableProgress(`Destroying ${created}…`, 'This node is being removed.')
     } else if (node.state === 'orphan') {
-      progressView = unavailableProgress(`${created} is not on this engine`, 'Manage or destroy it from Settings › Machines.')
+      progressView = unavailableProgress(`${created} is not on this engine`, 'Manage or destroy it from Settings › Mesh.')
     } else if (node.state === 'busy') {
-      progressView = unavailableProgress(`${created} is busy`, 'Check Settings › Machines for its current status.')
+      progressView = unavailableProgress(`${created} is busy`, 'Check Settings › Mesh for its current status.')
     } else {
       progressView = (
         <>
@@ -494,7 +494,7 @@ export function CloudNodeWizard({ entry, onDone, onClose, initial }: { entry: Wi
       </div>
     ) : (
       <>
-        <DoneView name={created ?? nodeName} entry={entry} bootstrapping={nodeBootstrapping} onModel={() => finish('providers')} onLaptop={() => finish('machines')} />
+        <DoneView name={created ?? nodeName} entry={entry} bootstrapping={nodeBootstrapping} onModel={() => finish('providers')} onLaptop={() => finish('mesh')} />
         {linkState.phase === 'paired' && linkState.vault === 'unsupported' && <p className="text-[13px] text-fg-tertiary">{VAULT_LATER}</p>}
         {linkState.phase === 'paired' && linkState.vault === 'failed' && <p className="text-[13px] text-danger">{VAULT_FAILED}</p>}
       </>
@@ -601,7 +601,7 @@ export function CloudNodeWizard({ entry, onDone, onClose, initial }: { entry: Wi
     pane = (
       <>
         {progressView}
-        <DesktopFooter left={node?.state === 'creating' ? 'Closing this keeps the node starting; Settings › Machines shows it.' : null} action="Close" onAction={onClose} />
+        <DesktopFooter left={node?.state === 'creating' ? 'Closing this keeps the node starting; Settings › Mesh shows it.' : null} action="Close" onAction={onClose} />
       </>
     )
   else pane = <div className="mx-auto flex w-full max-w-sm flex-1 flex-col gap-2.5">{doneView}</div>
