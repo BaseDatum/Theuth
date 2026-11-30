@@ -19,16 +19,19 @@ export function Mark({ className }: { className?: string }) {
 }
 
 /**
- * The mark as an eclipse: GPU-composited `transform`/`opacity` eclipse breathing on the moon disc and crescent ring
- * (no CPU-repainted SVG `<mask>`). The pen never moves. `.theta-eclipse` / `.theta-eclipse-disc` (styles.css) drive it;
- * with reduced motion or animations off it holds on the logo's crescent. `duration` in seconds.
+ * The mark as an eclipse: a shadow disc (r 37) slides left → right across the full moon (r 42), passes the annular
+ * ring at mid-eclipse, rests on the logo's own crescent, then slides off. The pen never moves. `.theta-eclipse`
+ * (styles.css) drives it; with reduced motion it holds on the logo's crescent. `duration` in seconds.
  */
 export function EclipseMark({ className, duration = 8 }: { className?: string; duration?: number }) {
-  const dur = { animationDuration: `${duration}s` }
+  const mask = `theta-eclipse-${useId().replace(/:/g, '')}`
   return (
     <svg viewBox="14 14 92 92" className={cn('shrink-0', className)} aria-hidden="true">
-      <path className="theta-eclipse-disc" fill="currentColor" d={DISC} style={dur} />
-      <path className="theta-eclipse" fill="currentColor" fillRule="evenodd" d={RING} style={dur} />
+      <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="120" height="120">
+        <rect width="120" height="120" fill="#fff" />
+        <circle className="theta-eclipse" cx="60" cy="60" r="37" fill="#000" style={{ animationDuration: `${duration}s` }} />
+      </mask>
+      <path fill="currentColor" d={DISC} mask={`url(#${mask})`} />
       <path fill={PEN} d={BAR} />
     </svg>
   )

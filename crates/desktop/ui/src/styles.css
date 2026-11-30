@@ -1283,53 +1283,22 @@ html .tg-canvas .tg-edge {
   }
 }
 
-/* EclipseMark (components/Mark.tsx): GPU-composited crescent + waxing moon disc (no SVG <mask>). Rest = logo crescent. */
-.theta-eclipse,
-.theta-eclipse-disc {
-  transform-origin: 60px 60px;
-}
-.theta-eclipse-disc {
-  opacity: 0;
+/* EclipseMark (components/Mark.tsx): the shadow disc's path across the moon. Rest pose = the logo's crescent (+4). */
+.theta-eclipse {
+  transform: translateX(4px);
 }
 @media (prefers-reduced-motion: no-preference) {
   .theta-eclipse {
-    animation: theta-eclipse 8s ease-in-out infinite;
-  }
-  .theta-eclipse-disc {
-    animation: theta-eclipse-disc 8s ease-in-out infinite;
+    animation: theta-eclipse 8s infinite;
   }
 }
 @keyframes theta-eclipse {
-  0%,
-  100% {
-    opacity: 0.72;
-    transform: scale(0.97);
-  }
-  46%,
-  70% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-@keyframes theta-eclipse-disc {
-  0%,
-  100% {
-    opacity: 0.24;
-    transform: scale(0.96);
-  }
-  38% {
-    opacity: 0.1;
-    transform: scale(0.99);
-  }
-  46%,
-  70% {
-    opacity: 0;
-    transform: scale(1);
-  }
-  94% {
-    opacity: 0.22;
-    transform: scale(0.96);
-  }
+  0% { transform: translateX(-90px); animation-timing-function: cubic-bezier(0.3, 0, 0.6, 1); }
+  38% { transform: translateX(0); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  46% { transform: translateX(4px); animation-timing-function: linear; }
+  70% { transform: translateX(4px); animation-timing-function: cubic-bezier(0.4, 0, 0.7, 1); }
+  94% { transform: translateX(90px); }
+  100% { transform: translateX(90px); }
 }
 
 /* SendMark (components/Mark.tsx): at rest on the crescent; one eclipse pulse per send. Composer holds the button 1.4 s. */
