@@ -17,7 +17,7 @@ A **Deck** is a native collaborative live document combining:
 2. `deck_section_add(...)` — add sections with live bindings (`data_key`, element `bind`, `$deck_data`, `{{path}}`, or `window.theuthDeck`) and optional `height` (`80..=2000` px).
 3. `deck_script_check(deck_id, code)` — **dry-run before proposing**: runs the exact approval-time Monty/ty type check, executes `on_start` + one `on_step`/`collect` step with real tools, writes **nothing**, requires **no approval**, and returns `{ok, type_errors, exception, frame, bind_report}`. Fix any type errors, exceptions, or `missing_key`/`unsupported` entries here until `ok == true` and every live section reports `status: "bound"`.
 4. `deck_script_propose(deck_id, code, ...)` — submits the verified script revision (`pending_review` until the owner approves in the Deck UI, or auto-approved if the owner granted machine-local Deck trust). Open the Deck with `show_deck(deck_id)`.
-5. `deck_read(deck_id)` — inspect `runtime_summary` (`state`, `interval_secs`, `cron`, `next_run_at`, `last_frame_at`, `last_error`) and `bind_report` (backend source of truth per section and per `json_render` element).
+5. `deck_read(deck_id)` & `deck_render(deck_id, section_id=None, width=None, appearance=None)` — inspect `runtime_summary` (`state`, `interval_secs`, `cron`, `next_run_at`, `last_frame_at`, `last_error`), `bind_report`, and render sections offscreen to PNG images + console/render errors (json-render validation, OpenUI parse/runtime, HTML `kind:"error"`), bind status, and rendered height without borrowing the user's screen (up to 12 sections per call; `width` 240–1600, default 960; fails fast with `"no renderer connected"` if no desktop/web app is open).
 
 ## Live Data Binding Contract
 
@@ -154,6 +154,7 @@ Total processed this week: **{{total|0}}** events (status: {{status|unknown}}).
 ## Available Agent Tools
 
 - `deck_list`, `deck_create`, `deck_read` — discover, create (`example=true` for Workspace Pulse), and inspect sections, `runtime_summary`, `bind_report`, scripts, and latest snapshot/frame.
+- `deck_render` — render a Deck's sections (or one `section_id`) offscreen in the connected desktop/web app without borrowing the user's screen; attaches each section's PNG screenshot as an image and returns render/console errors, `bind_status`, rendered `height`, and `runtime_summary` (capped at 12 sections; `width` 240–1600, default 960; fails fast with `"no renderer connected"` when no app is open).
 - `deck_section_add`, `deck_section_patch`, `deck_section_move`, `deck_section_archive`, `deck_section_delete` (archived sections only), `deck_archived_purge`, `deck_section_history`, `deck_focus` — collaborative section authoring with optimistic CAS (`expected_rev`) and optional `height` (`80..=2000` px).
 - `deck_script_check` — dry-run type check + 1 collection step with real tools, no writes, no approval needed; returns `{ok, type_errors, exception, frame, bind_report}`.
 - `deck_script_propose`, `deck_script_read`, `deck_script_run` — propose Monty script revisions (with optional `declared_actions` and `triggers`), read revisions, or run one step on an **approved** revision (returns `{status..., frame, bind_report, error}`).
