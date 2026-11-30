@@ -381,7 +381,7 @@ describe('deck-render-client', () => {
       ])
 
       // Even if the pending capture later resolves, no late `done` answer is sent.
-      captureGate.release?.()
+      ;(captureGate.release as (() => void) | null)?.()
       await new Promise((r) => setTimeout(r, 40))
       expect(answers).toHaveLength(3)
     } finally {

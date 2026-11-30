@@ -18907,6 +18907,1753 @@
         ],
         "type": "object"
       },
+      "event.decks_2erender_2drequested.output.Appearance": {
+        "description": "The appearance the page is rendered under.",
+        "oneOf": [
+          {
+            "const": "dark",
+            "description": "The dark palette.",
+            "type": "string"
+          },
+          {
+            "const": "light",
+            "description": "The light palette.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.output.ApprovalId": {
+        "description": "Correlates a request with its resolution.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.output.BindStatus": {
+        "description": "Binding health status for a Deck section or `json_render` element.",
+        "enum": [
+          "bound",
+          "missing_key",
+          "unsupported",
+          "no_frame",
+          "static"
+        ],
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.output.DeckMeshStatus": {
+        "description": "Observable mesh ownership and per-source health model for a Deck.",
+        "properties": {
+          "deck_id": {
+            "type": "string"
+          },
+          "execution_paused_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "home_engine_id": {
+            "type": "string"
+          },
+          "home_epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "home_online": {
+            "type": "boolean"
+          },
+          "is_home": {
+            "type": "boolean"
+          },
+          "local_engine_id": {
+            "type": "string"
+          },
+          "sources": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.DeckSourceStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "deck_id",
+          "home_engine_id",
+          "local_engine_id",
+          "is_home",
+          "home_online",
+          "home_epoch",
+          "sources"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.output.DeckRenderId": {
+        "description": "Correlates a [`DeckRenderRequested`] event with its [`DeckRenderAnswer`] replies.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.output.DeckRenderRequested": {
+        "description": "Wire event: an agent `deck_render` tool call wants a Deck's sections rendered offscreen.",
+        "properties": {
+          "active_script": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.ScriptRevision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Approved active script revision (for OpenUI static analysis / declared actions)."
+          },
+          "appearance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.Appearance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Requested appearance (`dark` / `light`); `None` uses the client's current appearance."
+          },
+          "deck_id": {
+            "description": "Deck identifier.",
+            "type": "string"
+          },
+          "frame": {
+            "description": "Last-good frame payload (`live_frame.data` if present, else `last_snapshot.data`)."
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.DeckRenderId"
+              }
+            ],
+            "description": "Request correlation ID to pass back in `answer_deck_render`."
+          },
+          "last_frame_at": {
+            "description": "Timestamp of the latest frame/snapshot.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runtime": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.DeckRuntimeStatus"
+              }
+            ],
+            "description": "Deck runtime status for OpenUI `$deck_status` and HTML `window.theuthDeck.status`."
+          },
+          "sections": {
+            "description": "Ordered sections to render (already filtered and capped at [`MAX_SECTIONS`]).",
+            "items": {
+              "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.DeckRenderSectionInput"
+            },
+            "type": "array"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.SessionId"
+              }
+            ],
+            "description": "Owning agent session (used for mesh forwarding of `answer_deck_render`)."
+          },
+          "title": {
+            "description": "Deck title.",
+            "type": "string"
+          },
+          "type": {
+            "const": "DeckRenderRequested",
+            "type": "string"
+          },
+          "width": {
+            "description": "Offscreen container width in CSS px (`240..=1600`, default `960`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "deck_id",
+          "title",
+          "width",
+          "runtime",
+          "sections",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.output.DeckRenderSectionInput": {
+        "description": "One Deck section payload sent to the connected client for offscreen rendering.",
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "bind_status": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.BindStatus"
+          },
+          "content": {
+            "type": "string"
+          },
+          "data_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.SectionKind"
+          },
+          "section_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "section_id",
+          "alias",
+          "title",
+          "kind",
+          "content",
+          "bind_status"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.output.DeckRuntimeStatus": {
+        "description": "Observable runtime status for a Deck.",
+        "properties": {
+          "active_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "checkout_alive": {
+            "type": "boolean"
+          },
+          "consecutive_failures": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deck_id": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_ok_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_ok_snapshot_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mesh": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.DeckMeshStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Native Mesh Decks home ownership & per-source health model."
+          },
+          "pending_approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.PendingApproval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "run_epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.SessionId"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.RuntimeState"
+          },
+          "step_count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trusted": {
+            "default": false,
+            "description": "True when this machine's owner has granted permanent autonomous trust to this Deck.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deck_id",
+          "session_id",
+          "state",
+          "run_epoch",
+          "stale",
+          "consecutive_failures",
+          "step_count",
+          "checkout_alive",
+          "trusted"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.output.DeckSourceStatus": {
+        "description": "Observable runtime status of one registered source on a Deck (rendered in Deck UI).",
+        "properties": {
+          "deck_id": {
+            "type": "string"
+          },
+          "dropped_count": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "engine_id": {
+            "type": "string"
+          },
+          "health": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.SourceHealthState"
+          },
+          "label": {
+            "type": "string"
+          },
+          "lag_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_live_received_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_live_seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_observed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_received_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "replaying": {
+            "type": "boolean"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "spool_depth": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deck_id",
+          "source_id",
+          "engine_id",
+          "label",
+          "health",
+          "replaying",
+          "enabled",
+          "last_epoch",
+          "last_seq",
+          "last_live_seq",
+          "spool_depth",
+          "dropped_count"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.output.DeclaredAction": {
+        "description": "A declared interactive action accepted by a Deck script.\nOnly declared actions whose `args` validate against `schema` can enter the Monty checkout.",
+        "properties": {
+          "allow_while_paused": {
+            "default": true,
+            "description": "Whether this action may run while the stream is `Paused` (checkout retained).",
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "description": "Description of what the action does.",
+            "type": "string"
+          },
+          "mutates_state": {
+            "default": true,
+            "description": "Whether this action mutates persistent Monty state or external systems.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Unique action identifier within the Deck script (e.g. `\"triage_incident\"`).",
+            "type": "string"
+          },
+          "schema": {
+            "description": "JSON Schema object validating the action's `args` payload."
+          },
+          "title": {
+            "description": "Short user-facing title.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "description",
+          "schema",
+          "mutates_state",
+          "allow_while_paused"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.output.MetricValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "format": "double",
+            "type": "number"
+          }
+        ],
+        "description": "Typed finite metric value reported by `deck_metric(name, value, meta=None)` or used as a trigger threshold."
+      },
+      "event.decks_2erender_2drequested.output.PendingApproval": {
+        "description": "Pending tool approval surfaced when a Deck's Monty checkout invokes a gated tool.",
+        "properties": {
+          "approval_id": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.ApprovalId"
+          },
+          "args": true,
+          "risk": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.Risk"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.SessionId"
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval_id",
+          "session_id",
+          "tool",
+          "risk",
+          "args"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.output.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.output.RuntimeState": {
+        "description": "Lifecycle state of a Deck's single runtime owner.",
+        "enum": [
+          "stopped",
+          "starting",
+          "streaming",
+          "paused",
+          "scheduled_idle",
+          "waiting_approval",
+          "error"
+        ],
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.output.ScriptMode": {
+        "description": "Execution mode of a Deck script revision.",
+        "oneOf": [
+          {
+            "const": "oneshot",
+            "description": "One-shot scheduled or on-demand collection (`on_step` or `collect`).",
+            "type": "string"
+          },
+          {
+            "const": "streaming",
+            "description": "Persistent streaming (`on_start` + cooperative `on_step` loop keeping checkout alive).",
+            "type": "string"
+          },
+          {
+            "const": "hybrid",
+            "description": "Both scheduled collection / streaming and interactive declared actions (`on_action`).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.output.ScriptRevision": {
+        "description": "One immutable revision of a Deck's executable Monty script.",
+        "properties": {
+          "approved_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approved_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "auto_approved": {
+            "default": false,
+            "description": "True when this revision was automatically approved under an active machine-local Deck trust grant.",
+            "type": "boolean"
+          },
+          "change_summary": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "code_sha256": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "deck_id": {
+            "type": "string"
+          },
+          "declared_actions": {
+            "items": {
+              "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.DeclaredAction"
+            },
+            "type": "array"
+          },
+          "interval_secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.ScriptMode"
+          },
+          "proposed_by": {
+            "type": "string"
+          },
+          "rejected_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revision_sha256": {
+            "description": "Canonical SHA-256 digest over `(code, declared_actions, mode, interval_secs, schedule_cron)`\n(`v=1` when `triggers` is empty; `v=2` including `triggers` when non-empty).\nBound into `deck_script_approve(deck_id, rev, expected_digest)` to prevent mid-review swap.",
+            "type": "string"
+          },
+          "schedule_cron": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.ScriptStatus"
+          },
+          "triggers": {
+            "default": [],
+            "description": "Owner-reviewed host triggers evaluated on `deck_metric(...)` samples.",
+            "items": {
+              "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.TriggerSpec"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "deck_id",
+          "rev",
+          "code",
+          "code_sha256",
+          "revision_sha256",
+          "declared_actions",
+          "triggers",
+          "mode",
+          "status",
+          "proposed_by",
+          "auto_approved",
+          "change_summary",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.output.ScriptStatus": {
+        "description": "Review gate status of a Deck script revision.\nVisual CRDT edits can never transition a revision to `Approved`.",
+        "enum": [
+          "pending_review",
+          "approved",
+          "rejected",
+          "superseded"
+        ],
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.output.SectionKind": {
+        "description": "Kind of visual section inside a Deck.",
+        "oneOf": [
+          {
+            "const": "json_render",
+            "description": "Native `json-render` specification (bound to live snapshot/frame data).",
+            "type": "string"
+          },
+          {
+            "const": "note",
+            "description": "Collaborative markdown / text note section.",
+            "type": "string"
+          },
+          {
+            "const": "html",
+            "description": "Strictly sandboxed HTML section (zero network/forms/same-origin, Deck intent bridge only).",
+            "type": "string"
+          },
+          {
+            "const": "openui",
+            "description": "Restricted interactive OpenUI Lang section (capped at 64 KiB, Deck synthetic catalog only).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.output.SourceHealthState": {
+        "description": "Health state of a registered Deck source as tracked by the Deck's authoritative home engine.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Receiving fresh non-replay events/heartbeats within `stale_after_secs`.",
+            "type": "string"
+          },
+          {
+            "const": "stale",
+            "description": "No fresh live event/heartbeat within `stale_after_secs` (still under `offline_after_secs`).",
+            "type": "string"
+          },
+          {
+            "const": "offline",
+            "description": "No fresh live event/heartbeat within `offline_after_secs` (or never seen live).",
+            "type": "string"
+          },
+          {
+            "const": "replaying",
+            "description": "Actively replaying historical spooled events (`replay: true`).\nExplicitly NOT healthy (`is_healthy() == false`) until a fresh live event arrives.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.output.TriggerOp": {
+        "description": "Comparison operator for a host-evaluated Deck trigger.",
+        "enum": [
+          "gt",
+          "gte",
+          "lt",
+          "lte",
+          "eq",
+          "ne"
+        ],
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.output.TriggerResetMode": {
+        "description": "How a Deck trigger re-arms after firing.",
+        "oneOf": [
+          {
+            "const": "re_arm_on_clear",
+            "description": "After firing, stay latched until the metric clears (or crosses `reset_threshold`) and cooldown expires.",
+            "type": "string"
+          },
+          {
+            "const": "cooldown_only",
+            "description": "After firing, reset condition state immediately and allow re-firing once cooldown expires and condition is met again.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.output.TriggerSpec": {
+        "description": "Owner-reviewed host trigger attached to a [`ScriptRevision`].\nEvaluated strictly host-side on `deck_metric(...)` samples; dispatches only an existing routine.",
+        "properties": {
+          "cooldown_secs": {
+            "default": 0,
+            "description": "Minimum cooldown in seconds after a fire before the trigger may fire again (default `0`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "Unique trigger identifier within this script revision.",
+            "type": "string"
+          },
+          "metric": {
+            "description": "Metric name reported by `deck_metric(name, value, meta=None)`.",
+            "type": "string"
+          },
+          "min_samples": {
+            "default": 1,
+            "description": "Consecutive matching samples required (ANDed with `sustain_secs`; default `1`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "op": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.TriggerOp"
+              }
+            ],
+            "description": "Comparison operator (`gt`, `gte`, `lt`, `lte`, `eq`, `ne`)."
+          },
+          "reset_mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.TriggerResetMode"
+              }
+            ],
+            "default": "re_arm_on_clear",
+            "description": "Re-arming behavior after firing (`re_arm_on_clear` or `cooldown_only`)."
+          },
+          "reset_threshold": {
+            "description": "Optional numeric hysteresis reset threshold (numeric ops only; re-arms once metric clears past it).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "routine": {
+            "description": "Existing owner-approved routine name (`schedules/<routine>.md`) to fire.",
+            "type": "string"
+          },
+          "source_id": {
+            "description": "Optional mesh source scope (`source_id`). When set, only fresh authenticated live samples\nfrom that registered mesh source evaluate this trigger (local `deck_metric` turns ignore\nsource-scoped triggers). Multi-source `any`/`all`/`quorum`/`aggregate` scopes are a follow-up.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sustain_secs": {
+            "default": 0,
+            "description": "Minimum sustained wall-clock duration in seconds (default `0`). Requires a confirming matching sample at/after `first_match + sustain_secs`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "threshold": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.MetricValue"
+              }
+            ],
+            "description": "Threshold value (finite number or boolean)."
+          }
+        },
+        "required": [
+          "id",
+          "metric",
+          "op",
+          "threshold",
+          "min_samples",
+          "sustain_secs",
+          "cooldown_secs",
+          "reset_mode",
+          "routine"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.receiver.Appearance": {
+        "description": "The appearance the page is rendered under.",
+        "oneOf": [
+          {
+            "const": "dark",
+            "description": "The dark palette.",
+            "type": "string"
+          },
+          {
+            "const": "light",
+            "description": "The light palette.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.receiver.ApprovalId": {
+        "description": "Correlates a request with its resolution.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.receiver.BindStatus": {
+        "description": "Binding health status for a Deck section or `json_render` element.",
+        "enum": [
+          "bound",
+          "missing_key",
+          "unsupported",
+          "no_frame",
+          "static"
+        ],
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.receiver.DeckMeshStatus": {
+        "description": "Observable mesh ownership and per-source health model for a Deck.",
+        "properties": {
+          "deck_id": {
+            "type": "string"
+          },
+          "execution_paused_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "home_engine_id": {
+            "type": "string"
+          },
+          "home_epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "home_online": {
+            "type": "boolean"
+          },
+          "is_home": {
+            "type": "boolean"
+          },
+          "local_engine_id": {
+            "type": "string"
+          },
+          "sources": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.DeckSourceStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "deck_id",
+          "home_engine_id",
+          "local_engine_id",
+          "is_home",
+          "home_online",
+          "home_epoch"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.receiver.DeckRenderId": {
+        "description": "Correlates a [`DeckRenderRequested`] event with its [`DeckRenderAnswer`] replies.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.receiver.DeckRenderRequested": {
+        "description": "Wire event: an agent `deck_render` tool call wants a Deck's sections rendered offscreen.",
+        "properties": {
+          "active_script": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.ScriptRevision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Approved active script revision (for OpenUI static analysis / declared actions)."
+          },
+          "appearance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.Appearance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Requested appearance (`dark` / `light`); `None` uses the client's current appearance."
+          },
+          "deck_id": {
+            "description": "Deck identifier.",
+            "type": "string"
+          },
+          "frame": {
+            "description": "Last-good frame payload (`live_frame.data` if present, else `last_snapshot.data`)."
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.DeckRenderId"
+              }
+            ],
+            "description": "Request correlation ID to pass back in `answer_deck_render`."
+          },
+          "last_frame_at": {
+            "description": "Timestamp of the latest frame/snapshot.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runtime": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.DeckRuntimeStatus"
+              }
+            ],
+            "description": "Deck runtime status for OpenUI `$deck_status` and HTML `window.theuthDeck.status`."
+          },
+          "sections": {
+            "description": "Ordered sections to render (already filtered and capped at [`MAX_SECTIONS`]).",
+            "items": {
+              "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.DeckRenderSectionInput"
+            },
+            "type": "array"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.SessionId"
+              }
+            ],
+            "description": "Owning agent session (used for mesh forwarding of `answer_deck_render`)."
+          },
+          "title": {
+            "description": "Deck title.",
+            "type": "string"
+          },
+          "type": {
+            "const": "DeckRenderRequested",
+            "type": "string"
+          },
+          "width": {
+            "description": "Offscreen container width in CSS px (`240..=1600`, default `960`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "deck_id",
+          "title",
+          "width",
+          "runtime",
+          "sections",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.receiver.DeckRenderSectionInput": {
+        "description": "One Deck section payload sent to the connected client for offscreen rendering.",
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "bind_status": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.BindStatus"
+          },
+          "content": {
+            "type": "string"
+          },
+          "data_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.SectionKind"
+          },
+          "section_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "section_id",
+          "alias",
+          "title",
+          "kind",
+          "content",
+          "bind_status"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.receiver.DeckRuntimeStatus": {
+        "description": "Observable runtime status for a Deck.",
+        "properties": {
+          "active_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "checkout_alive": {
+            "type": "boolean"
+          },
+          "consecutive_failures": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deck_id": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_ok_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_ok_snapshot_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mesh": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.DeckMeshStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Native Mesh Decks home ownership & per-source health model."
+          },
+          "pending_approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.PendingApproval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "run_epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.SessionId"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.RuntimeState"
+          },
+          "step_count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trusted": {
+            "default": false,
+            "description": "True when this machine's owner has granted permanent autonomous trust to this Deck.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deck_id",
+          "session_id",
+          "state",
+          "run_epoch",
+          "stale",
+          "consecutive_failures",
+          "step_count",
+          "checkout_alive"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.receiver.DeckSourceStatus": {
+        "description": "Observable runtime status of one registered source on a Deck (rendered in Deck UI).",
+        "properties": {
+          "deck_id": {
+            "type": "string"
+          },
+          "dropped_count": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "engine_id": {
+            "type": "string"
+          },
+          "health": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.SourceHealthState"
+          },
+          "label": {
+            "type": "string"
+          },
+          "lag_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_live_received_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_live_seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_observed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_received_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "replaying": {
+            "type": "boolean"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "spool_depth": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deck_id",
+          "source_id",
+          "engine_id",
+          "label",
+          "health",
+          "replaying",
+          "enabled",
+          "last_epoch",
+          "last_seq",
+          "last_live_seq"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.receiver.DeclaredAction": {
+        "description": "A declared interactive action accepted by a Deck script.\nOnly declared actions whose `args` validate against `schema` can enter the Monty checkout.",
+        "properties": {
+          "allow_while_paused": {
+            "default": true,
+            "description": "Whether this action may run while the stream is `Paused` (checkout retained).",
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "description": "Description of what the action does.",
+            "type": "string"
+          },
+          "mutates_state": {
+            "default": true,
+            "description": "Whether this action mutates persistent Monty state or external systems.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Unique action identifier within the Deck script (e.g. `\"triage_incident\"`).",
+            "type": "string"
+          },
+          "schema": {
+            "description": "JSON Schema object validating the action's `args` payload."
+          },
+          "title": {
+            "description": "Short user-facing title.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "schema"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.receiver.MetricValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "format": "double",
+            "type": "number"
+          }
+        ],
+        "description": "Typed finite metric value reported by `deck_metric(name, value, meta=None)` or used as a trigger threshold."
+      },
+      "event.decks_2erender_2drequested.receiver.PendingApproval": {
+        "description": "Pending tool approval surfaced when a Deck's Monty checkout invokes a gated tool.",
+        "properties": {
+          "approval_id": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.ApprovalId"
+          },
+          "args": true,
+          "risk": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.Risk"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.SessionId"
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval_id",
+          "session_id",
+          "tool",
+          "risk",
+          "args"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.receiver.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.receiver.RuntimeState": {
+        "description": "Lifecycle state of a Deck's single runtime owner.",
+        "enum": [
+          "stopped",
+          "starting",
+          "streaming",
+          "paused",
+          "scheduled_idle",
+          "waiting_approval",
+          "error"
+        ],
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.receiver.ScriptMode": {
+        "description": "Execution mode of a Deck script revision.",
+        "oneOf": [
+          {
+            "const": "oneshot",
+            "description": "One-shot scheduled or on-demand collection (`on_step` or `collect`).",
+            "type": "string"
+          },
+          {
+            "const": "streaming",
+            "description": "Persistent streaming (`on_start` + cooperative `on_step` loop keeping checkout alive).",
+            "type": "string"
+          },
+          {
+            "const": "hybrid",
+            "description": "Both scheduled collection / streaming and interactive declared actions (`on_action`).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.receiver.ScriptRevision": {
+        "description": "One immutable revision of a Deck's executable Monty script.",
+        "properties": {
+          "approved_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approved_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "auto_approved": {
+            "default": false,
+            "description": "True when this revision was automatically approved under an active machine-local Deck trust grant.",
+            "type": "boolean"
+          },
+          "change_summary": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "code_sha256": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "deck_id": {
+            "type": "string"
+          },
+          "declared_actions": {
+            "items": {
+              "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.DeclaredAction"
+            },
+            "type": "array"
+          },
+          "interval_secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.ScriptMode"
+          },
+          "proposed_by": {
+            "type": "string"
+          },
+          "rejected_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revision_sha256": {
+            "description": "Canonical SHA-256 digest over `(code, declared_actions, mode, interval_secs, schedule_cron)`\n(`v=1` when `triggers` is empty; `v=2` including `triggers` when non-empty).\nBound into `deck_script_approve(deck_id, rev, expected_digest)` to prevent mid-review swap.",
+            "type": "string"
+          },
+          "schedule_cron": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.ScriptStatus"
+          },
+          "triggers": {
+            "default": [],
+            "description": "Owner-reviewed host triggers evaluated on `deck_metric(...)` samples.",
+            "items": {
+              "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.TriggerSpec"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "deck_id",
+          "rev",
+          "code",
+          "code_sha256",
+          "revision_sha256",
+          "declared_actions",
+          "mode",
+          "status",
+          "proposed_by",
+          "change_summary",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2drequested.receiver.ScriptStatus": {
+        "description": "Review gate status of a Deck script revision.\nVisual CRDT edits can never transition a revision to `Approved`.",
+        "enum": [
+          "pending_review",
+          "approved",
+          "rejected",
+          "superseded"
+        ],
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.receiver.SectionKind": {
+        "description": "Kind of visual section inside a Deck.",
+        "oneOf": [
+          {
+            "const": "json_render",
+            "description": "Native `json-render` specification (bound to live snapshot/frame data).",
+            "type": "string"
+          },
+          {
+            "const": "note",
+            "description": "Collaborative markdown / text note section.",
+            "type": "string"
+          },
+          {
+            "const": "html",
+            "description": "Strictly sandboxed HTML section (zero network/forms/same-origin, Deck intent bridge only).",
+            "type": "string"
+          },
+          {
+            "const": "openui",
+            "description": "Restricted interactive OpenUI Lang section (capped at 64 KiB, Deck synthetic catalog only).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.receiver.SourceHealthState": {
+        "description": "Health state of a registered Deck source as tracked by the Deck's authoritative home engine.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Receiving fresh non-replay events/heartbeats within `stale_after_secs`.",
+            "type": "string"
+          },
+          {
+            "const": "stale",
+            "description": "No fresh live event/heartbeat within `stale_after_secs` (still under `offline_after_secs`).",
+            "type": "string"
+          },
+          {
+            "const": "offline",
+            "description": "No fresh live event/heartbeat within `offline_after_secs` (or never seen live).",
+            "type": "string"
+          },
+          {
+            "const": "replaying",
+            "description": "Actively replaying historical spooled events (`replay: true`).\nExplicitly NOT healthy (`is_healthy() == false`) until a fresh live event arrives.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.receiver.TriggerOp": {
+        "description": "Comparison operator for a host-evaluated Deck trigger.",
+        "enum": [
+          "gt",
+          "gte",
+          "lt",
+          "lte",
+          "eq",
+          "ne"
+        ],
+        "type": "string"
+      },
+      "event.decks_2erender_2drequested.receiver.TriggerResetMode": {
+        "description": "How a Deck trigger re-arms after firing.",
+        "oneOf": [
+          {
+            "const": "re_arm_on_clear",
+            "description": "After firing, stay latched until the metric clears (or crosses `reset_threshold`) and cooldown expires.",
+            "type": "string"
+          },
+          {
+            "const": "cooldown_only",
+            "description": "After firing, reset condition state immediately and allow re-firing once cooldown expires and condition is met again.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.decks_2erender_2drequested.receiver.TriggerSpec": {
+        "description": "Owner-reviewed host trigger attached to a [`ScriptRevision`].\nEvaluated strictly host-side on `deck_metric(...)` samples; dispatches only an existing routine.",
+        "properties": {
+          "cooldown_secs": {
+            "default": 0,
+            "description": "Minimum cooldown in seconds after a fire before the trigger may fire again (default `0`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "Unique trigger identifier within this script revision.",
+            "type": "string"
+          },
+          "metric": {
+            "description": "Metric name reported by `deck_metric(name, value, meta=None)`.",
+            "type": "string"
+          },
+          "min_samples": {
+            "default": 1,
+            "description": "Consecutive matching samples required (ANDed with `sustain_secs`; default `1`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "op": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.TriggerOp"
+              }
+            ],
+            "description": "Comparison operator (`gt`, `gte`, `lt`, `lte`, `eq`, `ne`)."
+          },
+          "reset_mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.TriggerResetMode"
+              }
+            ],
+            "default": "re_arm_on_clear",
+            "description": "Re-arming behavior after firing (`re_arm_on_clear` or `cooldown_only`)."
+          },
+          "reset_threshold": {
+            "description": "Optional numeric hysteresis reset threshold (numeric ops only; re-arms once metric clears past it).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "routine": {
+            "description": "Existing owner-approved routine name (`schedules/<routine>.md`) to fire.",
+            "type": "string"
+          },
+          "source_id": {
+            "description": "Optional mesh source scope (`source_id`). When set, only fresh authenticated live samples\nfrom that registered mesh source evaluate this trigger (local `deck_metric` turns ignore\nsource-scoped triggers). Multi-source `any`/`all`/`quorum`/`aggregate` scopes are a follow-up.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sustain_secs": {
+            "default": 0,
+            "description": "Minimum sustained wall-clock duration in seconds (default `0`). Requires a confirming matching sample at/after `first_match + sustain_secs`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "threshold": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.MetricValue"
+              }
+            ],
+            "description": "Threshold value (finite number or boolean)."
+          }
+        },
+        "required": [
+          "id",
+          "metric",
+          "op",
+          "threshold",
+          "routine"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2dresolved.output.DeckRenderId": {
+        "description": "Correlates a [`DeckRenderRequested`] event with its [`DeckRenderAnswer`] replies.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.decks_2erender_2dresolved.output.DeckRenderResolved": {
+        "description": "Wire event: a `deck_render` request completed or timed out; late clients tear down offscreen mounts.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/event.decks_2erender_2dresolved.output.DeckRenderId"
+          },
+          "type": {
+            "const": "DeckRenderResolved",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.decks_2erender_2dresolved.receiver.DeckRenderId": {
+        "description": "Correlates a [`DeckRenderRequested`] event with its [`DeckRenderAnswer`] replies.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.decks_2erender_2dresolved.receiver.DeckRenderResolved": {
+        "description": "Wire event: a `deck_render` request completed or timed out; late clients tear down offscreen mounts.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/event.decks_2erender_2dresolved.receiver.DeckRenderId"
+          },
+          "type": {
+            "const": "DeckRenderResolved",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type"
+        ],
+        "type": "object"
+      },
       "event.document_2ecell_2dlatest.output.CellLatestChanged": {
         "description": "184 §6.4 (W-p) bus event (`subscribe_events`): a replica batch from another engine touched\n`cell_latest` rows of `doc`; an open note re-reads `cell_latest`. Wire shape\n`{ \"type\": \"CellLatestChanged\", \"doc\": … }`.",
         "properties": {
@@ -94044,6 +95791,156 @@
         ],
         "type": "object"
       },
+      "method.decks.input.BindStatus": {
+        "description": "Binding health status for a Deck section or `json_render` element.",
+        "enum": [
+          "bound",
+          "missing_key",
+          "unsupported",
+          "no_frame",
+          "static"
+        ],
+        "type": "string"
+      },
+      "method.decks.input.Client": {
+        "description": "Which kind of client rendered the page.",
+        "oneOf": [
+          {
+            "const": "desktop",
+            "description": "The Tauri desktop shell.",
+            "type": "string"
+          },
+          {
+            "const": "web",
+            "description": "A plain browser (dev server or relay-served build).",
+            "type": "string"
+          },
+          {
+            "const": "phone",
+            "description": "The iOS bundle.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.decks.input.DeckRenderAnswer": {
+        "description": "A client's answer to [`DeckRenderRequested`].",
+        "oneOf": [
+          {
+            "description": "\"I am rendering this Deck\": extends the deadline to 20 s.",
+            "properties": {
+              "client": {
+                "$ref": "#/components/schemas/method.decks.input.Client"
+              },
+              "kind": {
+                "const": "started",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "client"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Finished rendering all requested sections; first terminal answer wins.",
+            "properties": {
+              "client": {
+                "$ref": "#/components/schemas/method.decks.input.Client"
+              },
+              "kind": {
+                "const": "done",
+                "type": "string"
+              },
+              "sections": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.input.DeckRenderSectionAnswer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "sections",
+              "client"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Client could not render the Deck.",
+            "properties": {
+              "kind": {
+                "const": "failed",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.decks.input.DeckRenderId": {
+        "description": "Correlates a [`DeckRenderRequested`] event with its [`DeckRenderAnswer`] replies.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "method.decks.input.DeckRenderSectionAnswer": {
+        "description": "Per-section result returned by the connected client renderer.",
+        "properties": {
+          "bind_status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.input.BindStatus"
+              }
+            ],
+            "description": "Section bind status."
+          },
+          "errors": {
+            "default": [],
+            "description": "Render/console/validation errors observed while mounting and settling this section.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "height": {
+            "description": "Rendered section height in CSS px.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/method.decks.input.SectionKind"
+          },
+          "png_base64": {
+            "description": "Standard base64 PNG (no `data:` prefix), or `None` if capture was unavailable.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "section_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "section_id",
+          "title",
+          "kind",
+          "height",
+          "bind_status"
+        ],
+        "type": "object"
+      },
       "method.decks.input.DeckSourceEvent": {
         "description": "Wire envelope emitted by a source node to the Deck's authoritative home engine.\n\nNote: intentionally carries NO untrusted `engine_id` field for authentication — the home engine\nbinds `source_id` strictly against the transport-authenticated engine/peer identity.",
         "properties": {
@@ -94268,6 +96165,11 @@
             "type": "string"
           }
         ]
+      },
+      "method.decks.input.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
       },
       "method.decks.input.SourceEventKind": {
         "description": "Kind of event emitted by a source node to its Deck's home engine.",
@@ -150651,6 +152553,55 @@
       "x-theuth-owner": "tasks"
     },
     {
+      "name": "answer_deck_render",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.decks.input.DeckRenderId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "answer",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.decks.input.DeckRenderAnswer"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "decks"
+    },
+    {
       "name": "answer_element_form",
       "paramStructure": "by-position",
       "params": [
@@ -178430,6 +180381,28 @@
           "$ref": "#/components/schemas/event.decks_2echanged.output.DeckChanged"
         },
         "topic": "decks.changed",
+        "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.DeckRenderRequested"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.DeckRenderRequested"
+        },
+        "topic": "decks.render-requested",
+        "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.decks_2erender_2dresolved.receiver.DeckRenderResolved"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.decks_2erender_2dresolved.output.DeckRenderResolved"
+        },
+        "topic": "decks.render-resolved",
         "version": 1
       },
       {

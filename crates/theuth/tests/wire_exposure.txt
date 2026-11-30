@@ -104,6 +104,8 @@ codeindex.events#CodeMapProgress public
 codeindex.events#CodeReconciled public
 codeindex.events#CodeToolRan public
 decks.changed#DeckChanged public
+decks.render-requested internal
+decks.render-resolved internal
 document.cell-latest#CellLatestChanged public
 document.changed#DocumentChanged public
 document.sharing#DocumentSharing public

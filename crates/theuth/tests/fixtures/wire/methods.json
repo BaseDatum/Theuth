@@ -25,6 +25,7 @@
   "agent_remove",
   "agents_list",
   "answer_ask",
+  "answer_deck_render",
   "answer_element_form",
   "answer_fence_snapshot",
   "answer_layout_command",
