@@ -3,7 +3,7 @@ title: Web views and tiles
 description: Pages, terminals, notes, source files and diffs the agent opens beside the chat; the shared browser profile; the agent driving a tile; sign-in forms lifted into a chat card.
 ---
 
-An agent can put things beside the chat instead of pasting them into it: a live web page (`show_web`), a terminal (`show_pty`), a note (`show_note`), a source file (`show_file`) or a git diff (`show_diff`). Each opens as a tile next to the conversation, leaves a card in the transcript that reopens it, and pops out into its own window. Web pages share one browser profile with the agent's own browser, so a site you sign into in a tile is signed in for the agent too, on every machine in your [mesh](/docs/automation/mesh).
+An agent can put things beside the chat instead of pasting them into it: a live web page (`show_web`), a terminal (`show_pty`), a note (`show_note`), a source file (`show_file`), a git diff (`show_diff`), a [Whiteboard](/docs/workspace/whiteboards) (`show_whiteboard`), a [Deck](/docs/workspace/decks) (`show_deck`), or any app view (`show_view`). Agents can also inspect and arrange open workspace panes with `pane_list` and `pane_manage`. Each tile joins the workspace beside the conversation, leaves a card in the transcript that reopens it, and pops out into its own window. Web pages share one browser profile with the agent's own browser, so a site you sign into in a tile is signed in for the agent too, on every machine in your [mesh](/docs/automation/mesh).
 
 ## How it works
 
@@ -39,10 +39,9 @@ Your own sessions may reach the local network. A turn running for a contact with
 | Client | What you get |
 | --- | --- |
 | Desktop app (macOS, Windows, Linux) | the page in a tile beside the chat; pop it out into its own window |
+| iPhone and iPad app (TestFlight beta) | native web-view tiles on iOS and iPadOS — [join the iPhone beta](https://testflight.apple.com/join/6YFRTrNH) |
 | Web client in a browser | the tile shows the address with **Open in browser**; there is no native layer to host the page |
 | Engine on another machine, page on its `localhost` | **Open in browser** too: that loopback address is the other machine's |
-
-An iPhone and iPad app with native tiles exists in development but is not released.
 
 ## The shared browser profile
 
@@ -81,23 +80,37 @@ The call fails with `no client holds tile web:<id>` when none of your apps shows
 
 The card is a static copy: the site's scripts do not run in it, so there is no show-password toggle or live validation. A form inside a frame (a CAPTCHA, a third-party sign-in provider) cannot be shown; the agent opens the page with `show_web` and asks you to sign in there instead. A multi-step sign-in is one call per step.
 
-## Terminals, notes, files and diffs
+## Terminals, notes, files, diffs, whiteboards, and decks
 
 | Tool | Risk | Shows | Arguments |
 | --- | --- | --- | --- |
 | `show_pty` | mutating | a terminal from `start()` you can type into, or a `shell()` background job's live log; after the job ends, its final screen or log | `job` (job id like `j3`, or the name given to `start`); without `job` it starts a new terminal from `command`, `cwd`, `name`, or with no arguments your login shell; `title` |
-| `show_note` | read-only | a note, board, knowledge page or meeting note, editable beside the chat; it updates live as the agent edits it | `doc` (a document id, `knowledge:<concept id>` or `meeting:<id>`), `block` (block id to scroll to), `title` |
+| `show_note` | read-only | a note, explainer board, knowledge page or meeting note, editable beside the chat; it updates live as the agent edits it | `doc` (a document id, `knowledge:<concept id>` or `meeting:<id>`), `block` (block id to scroll to), `title` |
 | `show_file` | read-only | a source file, raw and syntax highlighted with line numbers, scrolled to and marking the given lines; follows the file as it changes on disk | `path` (absolute or relative to the working directory), `line`, `end_line` (1-based), `title` |
 | `show_diff` | read-only | a colourised diff, with a unified or split layout | default: working tree against `HEAD`, untracked files included; `staged: true`; `commit` (against its parent); `range` (`main..HEAD`, `main...HEAD`); `file_a` + `file_b` (two files, need not be in a repo); `paths` (pathspecs); `title` |
+| `show_whiteboard` | read-only | a [Whiteboard](/docs/workspace/whiteboards) beside the chat on desktop (or full-window on iPad) and binds the session to it | `whiteboard` (document id from `wb_create` or `<whiteboard>`), `title` |
+| `show_deck` | read-only | a live [Deck](/docs/workspace/decks) (`/decks/<id>`) in a workspace pane | `deck_id`, optional `placement` (`beside`, `tab`, `replace`, `right`, `left`, `top`, `bottom`) |
 
 `show_pty` is `mutating` because it can start a process; a terminal it starts is an ordinary job for `screen()`, `send()` and `cancel_job`. A finished terminal that has been evicted cannot be shown again; start it again.
 
-These four tiles fetch their content from the engine, so they work in the desktop app, the web client and other clients that connect through your engine's front door.
+These tiles fetch their content from the engine, so they work in the desktop app, the web client and other clients that connect through your engine's front door.
+
+## Universal panes: `show_view`, `pane_list`, and `pane_manage`
+
+Beyond single-purpose tiles, agents can open any app route as a workspace pane and organize open panes in the connected desktop app:
+
+| Tool | Risk | What it does | Arguments |
+| --- | --- | --- | --- |
+| `show_view` | read-only | Open any theuth route (`/tasks`, `/projects`, `/notebooks`, `/notes`, `/knowledge`, `/agents`, `/routines`, `/meetings`, `/whiteboards`, `/decks`, `/artifacts`, `/autoresearch`, `/skills`, `/attention`, `/costs`, `/settings/…`, or plugin views) in a pane; reuses an existing pane showing the same path | `path`, optional `placement` (`beside`, `left`, `right`, `top`, `bottom`, `tab`, `replace`), `target` (pane id), `title`, `focus` |
+| `pane_list` | read-only | List open workspace panes (id, kind, title, path, panel), active route, focused chat, selected pane, layout tree, and live `available_views` catalog | none |
+| `pane_manage` | read-only | Close, focus, move, or resize an open workspace pane | `action` (`close`, `focus`, `move`, `resize`), `pane` (id from `pane_list`), `target` + `edge` (`left`/`right`/`top`/`bottom`/`tab`/`center`) for `move`, `share` (`0.1..=0.9`) for `resize` |
+
+Opening a view never closes or replaces an unrelated pane unless `placement: "replace"` is passed explicitly; agents also cannot tab two chat panes together (they split them instead).
 
 ## Safety and permissions
 
-- `show_web`, `web_views`, `browser_attach`, `show_note`, `show_file` and `show_diff` are read-only; `show_pty` and `browser_show_element` are mutating. Approval policy is described in [Tools and permissions](/docs/reference/tools-permissions).
-- The `show_*` tools belong to the **Output and apps** category under Settings › Tools › **Builtins** (the `browser_*` tools to the browser category), where a category or a single tool can be turned off for one chat or always.
+- `show_web`, `web_views`, `browser_attach`, `show_note`, `show_file`, `show_diff`, `show_whiteboard`, `show_deck`, `show_view`, `pane_list`, and `pane_manage` are read-only; `show_pty` and `browser_show_element` are mutating. Approval policy is described in [Tools and permissions](/docs/reference/tools-permissions).
+- Under Settings › Tools › **Categories**, `show_web`, `show_pty`, `show_note`, `show_file`, `show_diff`, `show_whiteboard`, `show_view`, `pane_list`, `pane_manage`, and `web_views` belong to the high-level **Interface** category (`tcat:interface`, backed by the **Output and apps** builtin group under Settings › Tools › **Builtins**), `show_deck` sits under **Harness** (`tcat:harness`), and `browser_*` tools belong to the **Web** category (`tcat:web`). Any category or single tool can be turned off for one chat or always.
 - A web tile cannot reach the app's internals and keeps its own cookie store. The shared profile is a credential: it is sealed with the mesh key, replicates only to your own machines, and is never shown to the model.
 - On a tile, browser input is synthetic (`isTrusted: false`, except on Windows). A site that checks for real input ignores it; the agent then asks you to do that step.
 
@@ -113,6 +126,8 @@ See [Security](/docs/reference/security) for the full model.
 ## Related
 
 - [Desktop app](/docs/workspace/desktop)
+- [Whiteboards](/docs/workspace/whiteboards)
+- [Decks](/docs/workspace/decks)
 - [Browser and desktop](/docs/automation/browser-desktop)
 - [Mesh](/docs/automation/mesh)
 - [Documents](/docs/workspace/documents)

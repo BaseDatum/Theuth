@@ -228,7 +228,8 @@ fn verdict(held: bool, launched: Option<(bool, Duration)>) -> (bool, bool) {
 }
 
 /// One poll: the mutex, plus the launch grace of [`LAUNCH_GRACE`] for a child we spawned.
-fn observe() -> bool {
+/// Returns `(alive, still_in_launch_grace)`.
+fn observe() -> (bool, bool) {
     let held = mutex_held();
     let mut launched = LAUNCHED.lock().unwrap_or_else(|p| p.into_inner());
     let state = launched
@@ -246,24 +247,48 @@ fn observe() -> bool {
         }
         *launched = None;
     }
-    alive
+    (alive, keep)
 }
 
-/// Open the mutex on the main thread every [`POLL`] and announce changes — the first poll one [`POLL`]
-/// after start, not at once (`interval`'s immediate first tick is what read the mutex 3 ms after the
-/// launch). ponytail: a 2 s poll, as on the Mac; `WaitForSingleObject` on a process handle is the push
-/// upgrade if the overlap ever matters.
+const POLL_ALIVE_MAX: Duration = Duration::from_secs(10);
+const POLL_IDLE_MAX: Duration = Duration::from_secs(30);
+
+fn next_poll(current: Duration, is_alive: bool, launching: bool, changed: bool) -> Duration {
+    if changed || launching {
+        return POLL;
+    }
+    let cap = if is_alive {
+        POLL_ALIVE_MAX
+    } else {
+        POLL_IDLE_MAX
+    };
+    current.saturating_mul(2).min(cap)
+}
+
+/// Open the mutex off the main thread (all Win32 calls here have no thread affinity) and only hop
+/// to the main thread when the alive state actually changes. Starts one [`POLL`] after start (not
+/// immediately, avoiding reading the mutex 3 ms after launch) and backs off cleanly while steady.
 fn watch(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + POLL, POLL);
+        let mut delay = POLL;
         loop {
-            tick.tick().await;
-            let handle = app.clone();
-            let run = app.run_on_main_thread(move || set_alive(&handle, observe()));
-            if run.is_err() {
+            tokio::time::sleep(delay).await;
+            let Ok((now_alive, launching)) = tauri::async_runtime::spawn_blocking(observe).await
+            else {
                 return;
+            };
+            let changed = now_alive != alive();
+            if changed {
+                let handle = app.clone();
+                if app
+                    .run_on_main_thread(move || set_alive(&handle, now_alive))
+                    .is_err()
+                {
+                    return;
+                }
             }
+            delay = next_poll(delay, now_alive, launching, changed);
         }
     });
 }

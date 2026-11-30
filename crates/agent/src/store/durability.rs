@@ -708,9 +708,9 @@ impl Store {
     /// a replica never lists the owner's live turn as its own to act on.
     pub async fn open_turns(&self, scope: Scope) -> anyhow::Result<Vec<OpenTurnRow>> {
         let rows: Vec<(String, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT o.session_id, o.turn_id, o.last_at FROM ({NEWEST}) o \
+            "SELECT o.session_id, o.turn_id, o.last_at FROM active_turns o \
              JOIN sessions s ON s.id = o.session_id \
-             WHERE o.rn = 1 AND o.kind != 'turn_finished' AND {} ORDER BY o.last_at DESC",
+             WHERE {} ORDER BY o.last_at DESC",
             scope.sql()
         )))
         .bind(&*self.me)
@@ -727,11 +727,11 @@ impl Store {
         &self,
         session: SessionId,
     ) -> anyhow::Result<Option<(TurnId, DateTime<Utc>)>> {
-        let row: Option<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT turn_id, last_at FROM ({NEWEST}) \
-             WHERE rn = 1 AND kind != 'turn_finished' AND session_id = ? \
-             ORDER BY last_at DESC LIMIT 1"
-        )))
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT turn_id, last_at FROM active_turns \
+             WHERE session_id = ? \
+             ORDER BY last_at DESC LIMIT 1",
+        )
         .bind(session.to_string())
         .fetch_optional(&self.read)
         .await?;
@@ -773,10 +773,7 @@ impl Store {
         let row: Option<(i64,)> = sqlx::query_as(
             "WITH RECURSIVE tree(id) AS ( \
                  SELECT ?1 UNION ALL SELECT s.id FROM sessions s JOIN tree t ON s.parent = t.id) \
-             SELECT 1 FROM (SELECT kind, ROW_NUMBER() OVER (PARTITION BY session_id, turn_id \
-                 ORDER BY (kind = 'assistant_partial'), n DESC) AS rn \
-               FROM turn_steps WHERE session_id IN (SELECT id FROM tree)) \
-             WHERE rn = 1 AND kind != 'turn_finished' LIMIT 1",
+             SELECT 1 FROM active_turns WHERE session_id IN (SELECT id FROM tree) LIMIT 1",
         )
         .bind(root.to_string())
         .fetch_optional(&self.read)
@@ -1185,6 +1182,7 @@ impl Store {
         )
         .await?;
         tx.commit().await?;
+        self.bump_cost_gen();
         Ok(call)
     }
 
@@ -1685,12 +1683,12 @@ impl Store {
     pub async fn midprompt_acp_children(
         &self,
         since: DateTime<Utc>,
-    ) -> anyhow::Result<Vec<(SessionId, SessionId)>> {
-        let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    ) -> anyhow::Result<Vec<(SessionId, Option<SessionId>)>> {
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT c.id, c.parent FROM sessions c \
              JOIN messages m ON m.session_id = c.id \
                AND m.seq = (SELECT MAX(seq) FROM messages WHERE session_id = c.id) \
-             WHERE c.agent IS NOT NULL AND c.parent IS NOT NULL AND c.kind IN {DRIVEN_KINDS} \
+             WHERE c.agent IS NOT NULL AND c.kind IN {DRIVEN_KINDS} \
                AND (c.owner = '' OR c.owner = ?1) AND c.updated_at > ?2 AND {MIDPROMPT} \
                AND NOT EXISTS (SELECT 1 FROM turn_steps t WHERE t.session_id = c.id) \
              ORDER BY c.updated_at DESC"
@@ -1700,7 +1698,7 @@ impl Store {
         .fetch_all(&self.read)
         .await?;
         rows.into_iter()
-            .map(|(c, p)| Ok((parse_session(&c)?, parse_session(&p)?)))
+            .map(|(c, p)| Ok((parse_session(&c)?, p.as_deref().map(parse_session).transpose()?)))
             .collect()
     }
 
@@ -1855,53 +1853,87 @@ impl Store {
     // ---- retention (§3.6) ----------------------------------------------------
 
     /// Delete the journal of every **finished** turn whose last activity is
-    /// older than `keep_days`, and every terminal question older than that.
-    /// Open turns and pending questions are never pruned. Returns the number
-    /// of `turn_steps` rows removed. 139 §5.3 (D15): `Scope::Here` on the
-    /// owner's hourly tick — the `DELETE`s travel to every replica as log
-    /// rows; a foreign session's journal is never pruned here (the fence
-    /// would refuse the write anyway, so the scope is what keeps the tick
-    /// from failing as a whole).
+    /// older than `keep_days`, every terminal question older than that, and
+    /// every settled/lost job (plus its `pty_screens` row and any orphaned
+    /// `pty_screens`) older than that. Open turns, running jobs, and pending
+    /// questions are never pruned. Returns the number of `turn_steps` rows
+    /// removed. 139 §5.3 (D15): `Scope::Here` on the owner's hourly tick — the
+    /// `DELETE`s travel to every replica as log rows; a foreign session's
+    /// journal is never pruned here (the fence would refuse the write anyway,
+    /// so the scope is what keeps the tick from failing as a whole).
     pub async fn journal_prune(&self, scope: Scope, keep_days: u32) -> anyhow::Result<u64> {
-        let cutoff = (Utc::now() - chrono::Duration::days(i64::from(keep_days))).to_rfc3339();
+        let cutoff_dt = Utc::now() - chrono::Duration::days(i64::from(keep_days));
+        let cutoff = cutoff_dt.to_rfc3339();
+        let cutoff_ms = cutoff_dt.timestamp_millis();
         let mine = format!("SELECT s.id FROM sessions s WHERE {}", scope.sql());
-        let fin = format!(
-            "WITH fin AS (SELECT session_id, turn_id FROM ({NEWEST}) \
-             WHERE rn = 1 AND kind = 'turn_finished' AND last_at < ?2 AND session_id IN ({mine}))"
-        );
-        let mut tx = self.begin_write().await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{fin} DELETE FROM waits WHERE (session_id, tool_call_id) IN \
-             (SELECT c.session_id, c.call_id FROM tool_calls c JOIN fin USING (session_id, turn_id))"
+        // Materialize finished turns once on the read pool instead of
+        // re-evaluating the `NEWEST` window CTE four times inside the write tx.
+        let fin: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT session_id, turn_id FROM ({NEWEST}) \
+             WHERE rn = 1 AND kind = 'turn_finished' AND last_at < ?2 AND session_id IN ({mine})"
         )))
         .bind(&*self.me)
         .bind(&cutoff)
-        .execute(&mut *tx)
+        .fetch_all(&self.read)
         .await?;
-        for table in ["tool_calls", "resume_reports"] {
-            // Names are this list's, never input.
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "{fin} DELETE FROM {table} WHERE (session_id, turn_id) IN (SELECT session_id, turn_id FROM fin)"
-            )))
-            .bind(&*self.me)
-            .bind(&cutoff)
+        let mut tx = self.begin_write().await?;
+        let mut steps = 0u64;
+        for (sid, tid) in &fin {
+            sqlx::query(
+                "DELETE FROM waits WHERE session_id = ?1 AND tool_call_id IN \
+                 (SELECT call_id FROM tool_calls WHERE session_id = ?1 AND turn_id = ?2)",
+            )
+            .bind(sid)
+            .bind(tid)
             .execute(&mut *tx)
             .await?;
+            for table in ["tool_calls", "resume_reports"] {
+                // Names are this list's, never input.
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DELETE FROM {table} WHERE session_id = ?1 AND turn_id = ?2"
+                )))
+                .bind(sid)
+                .bind(tid)
+                .execute(&mut *tx)
+                .await?;
+            }
+            steps += sqlx::query(
+                "DELETE FROM turn_steps WHERE session_id = ?1 AND turn_id = ?2",
+            )
+            .bind(sid)
+            .bind(tid)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
         }
-        let steps = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{fin} DELETE FROM turn_steps WHERE (session_id, turn_id) IN (SELECT session_id, turn_id FROM fin)"
-        )))
-        .bind(&*self.me)
-        .bind(&cutoff)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM questions WHERE state != 'pending' AND COALESCE(answered_at, deadline) < ?2 \
              AND session_id IN ({mine})"
         )))
         .bind(&*self.me)
         .bind(&cutoff)
+        .execute(&mut *tx)
+        .await?;
+        // Prune `pty_screens` for aged settled/lost jobs or missing jobs, then
+        // prune the aged settled/lost `jobs` themselves (preserving `running`).
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM pty_screens WHERE session_id IN ({mine}) \
+             AND (job_id IN (SELECT id FROM jobs WHERE state != 'running' \
+                             AND COALESCE(settled_ms, started_ms) < ?2 \
+                             AND session_id IN ({mine})) \
+                  OR NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = pty_screens.job_id))"
+        )))
+        .bind(&*self.me)
+        .bind(cutoff_ms)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM jobs WHERE state != 'running' \
+             AND COALESCE(settled_ms, started_ms) < ?2 \
+             AND session_id IN ({mine})"
+        )))
+        .bind(&*self.me)
+        .bind(cutoff_ms)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -2943,5 +2975,115 @@ mod tests {
         let mut rows = b.list_sessions().await.unwrap();
         b.mark_remote_running(&mut rows, None).await.unwrap();
         assert!(!running(&rows, foreign));
+    }
+
+    #[tokio::test]
+    async fn journal_prune_prunes_old_settled_jobs_and_preserves_running() {
+        let (store, s, _dir) = fresh().await;
+        let now_ms = Utc::now().timestamp_millis();
+        let old_ms = (Utc::now() - chrono::Duration::days(10)).timestamp_millis();
+        let recent_ms = (Utc::now() - chrono::Duration::days(1)).timestamp_millis();
+
+        let screen = |job_id: &str| PtyScreenRow {
+            session: s,
+            job_id: JobId(job_id.into()),
+            revision: 1,
+            rows: 24,
+            cols: 80,
+            cursor_row: 0,
+            cursor_col: 0,
+            text: format!("screen-{job_id}"),
+            at_ms: old_ms,
+        };
+
+        // 1. Old settled job + pty_screen -> pruned.
+        store
+            .job_put(&JobRow {
+                started_ms: old_ms - 1000,
+                state: JobState::Settled,
+                exit: Some(JobExit::Killed),
+                settled_ms: Some(old_ms),
+                ..job(s, "old-settled")
+            })
+            .await
+            .unwrap();
+        store.pty_screen_put(&screen("old-settled")).await.unwrap();
+
+        // 2. Old lost job (no settled_ms, falls back to started_ms) -> pruned.
+        store
+            .job_put(&JobRow {
+                started_ms: old_ms,
+                state: JobState::Lost,
+                settled_ms: None,
+                ..job(s, "old-lost")
+            })
+            .await
+            .unwrap();
+        store.pty_screen_put(&screen("old-lost")).await.unwrap();
+
+        // 3. Old running job + pty_screen -> preserved!
+        store
+            .job_put(&JobRow {
+                started_ms: old_ms,
+                state: JobState::Running,
+                settled_ms: None,
+                ..job(s, "old-running")
+            })
+            .await
+            .unwrap();
+        store.pty_screen_put(&screen("old-running")).await.unwrap();
+
+        // 4. Recent settled job + pty_screen -> preserved!
+        store
+            .job_put(&JobRow {
+                started_ms: recent_ms - 1000,
+                state: JobState::Settled,
+                exit: Some(JobExit::Killed),
+                settled_ms: Some(now_ms),
+                ..job(s, "recent-settled")
+            })
+            .await
+            .unwrap();
+        store.pty_screen_put(&screen("recent-settled")).await.unwrap();
+
+        store.journal_prune(Scope::Here, 7).await.unwrap();
+
+        let remaining_jobs: Vec<String> = store
+            .jobs_of(s)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|j| j.id.0)
+            .collect();
+        assert_eq!(remaining_jobs, vec!["old-running", "recent-settled"]);
+
+        assert!(
+            store
+                .pty_screen(s, &JobId("old-settled".into()))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .pty_screen(s, &JobId("old-lost".into()))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .pty_screen(s, &JobId("old-running".into()))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .pty_screen(s, &JobId("recent-settled".into()))
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 }

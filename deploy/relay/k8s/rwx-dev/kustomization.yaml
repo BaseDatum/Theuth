@@ -14,7 +14,7 @@ resources:
 images:
   - name: ghcr.io/skymoore/theuth/relay
     newName: ghcr.io/basedatum/theuth/relay
-    newTag: e35c6cc9e
+    newTag: d0657ec4e
 patches:
   - target:
       kind: Deployment

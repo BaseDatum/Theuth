@@ -8,7 +8,7 @@ import { voiceKeyBind } from '@/lib/tauri'
 import { useVoiceKeySettings } from '@/lib/voice-key'
 
 const GROUPS: [string, ShortcutId[]][] = [
-  ['Keyboard shortcuts', ['new-chat', 'search', 'toggle-sidebar', 'focus-composer', 'copy-last-response', 'copy-last-code', 'shortcuts', 'dictate', 'voice-key']],
+  ['Keyboard shortcuts', ['new-chat', 'search', 'workspace-switcher', 'new-workspace', 'toggle-sidebar', 'focus-composer', 'copy-last-response', 'copy-last-code', 'shortcuts', 'dictate', 'voice-key']],
   ['Composer', ['send', 'interject', 'newline', 'withdraw', 'stop']],
   ['System-wide', ['toggle-window', 'cancel-all']],
 ]

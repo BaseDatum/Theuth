@@ -14,10 +14,15 @@ admin: {socket: /var/lib/theuth-share-edge/admin.sock, http: "[::]:9090"}
 admission: open
 # Standby key is OFFLINE (owner's vault, tunzip.edge.standby.key.b64); see deploy/share-edge/README.md.
 standby_public: 8dc34c5495d079157b02ff81ddbd47de68b60ef9f579e86bb8d5fb46c670a075
-terms_url: https://example.com/share-terms     # still a placeholder (§9.5 TBD)
-terms_rev: "2026-11-23"
-abuse_url: https://example.com/share-abuse     # TBD
-abuse_contact: abuse@example.com               # TBD
+terms_url: https://tun.zip/terms
+terms_rev: "2026-11-23"                        # unchanged so existing clients keep their acceptance
+abuse_url: https://tun.zip/abuse
+abuse_contact: abuse@tun.zip
+# Relay-only newcomers (no UDP path yet) were capped at 20/day, 1/h, burst 4 — too low for tunzip's public launch.
+limits:
+  relayed_new_meshes_day: 500
+  relayed_every: 3m
+  relayed_burst: 30
 # Production account's CAA lines are live at Porkbun (accounturi .../acct/4035598822): the migrated
 # acme/letsencrypt.json must be that account. Never `acme register` here.
 require_caa: true

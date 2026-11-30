@@ -20,7 +20,7 @@ use acp::harness::opencode::task_v1;
 use acp::omp::{self, Entry, Tailer};
 use acp::{ChildAnnounce, ChildSource, ChildState, CostRule, Harness, Permission};
 use agent_client_protocol::schema::MaybeUndefined;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ContentChunk, SessionUpdate, ToolCallStatus, Usage as AcpUsage,
 };
 use genai::chat::{ChatMessage, MessageContent};

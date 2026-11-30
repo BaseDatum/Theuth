@@ -9,7 +9,7 @@
 //! `state`.
 
 use agent_client_protocol::schema::MaybeUndefined;
-use agent_client_protocol::schema::v1::{IdleStopReason, SessionId, StateUpdate, SubagentUpdate};
+use agent_client_protocol::v1::schema::{IdleStopReason, SessionId, StateUpdate, SubagentUpdate};
 
 use super::{ChildAnnounce, ChildSource, ChildState, CostRule};
 
@@ -92,8 +92,8 @@ fn idle_stop_reason(r: IdleStopReason) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use agent_client_protocol::schema::v1::SessionNotification;
-    use agent_client_protocol::schema::v1::SessionUpdate;
+    use agent_client_protocol::v1::schema::SessionNotification;
+    use agent_client_protocol::v1::schema::SessionUpdate;
 
     use super::*;
 

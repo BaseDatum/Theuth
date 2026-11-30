@@ -175,7 +175,22 @@ pub(super) async fn sync_held(
     data_dir: &Path,
     already: &[(String, SessionId)],
 ) -> Vec<(String, SessionId)> {
-    if !mesh::has_stored_peers(data_dir).await {
+    sync_held_with_peers(store, data_dir, already, None).await
+}
+
+/// [`sync_held`] with an optional precomputed `has_peers` check from startup so
+/// boot does not open the mesh DB twice.
+pub(super) async fn sync_held_with_peers(
+    store: &Store,
+    data_dir: &Path,
+    already: &[(String, SessionId)],
+    has_peers: Option<bool>,
+) -> Vec<(String, SessionId)> {
+    let has_peers = match has_peers {
+        Some(v) => v,
+        None => mesh::has_stored_peers(data_dir).await,
+    };
+    if !has_peers {
         return Vec::new();
     }
     let open = match store.open_turns(crate::store::Scope::Here).await {
@@ -205,8 +220,17 @@ pub(super) async fn sync_held(
 /// agent's tree, which its un-pause delivers. Returns [`paused_desks`] plus
 /// (182 M2a) [`sync_held`].
 pub(super) async fn boot_accounting(store: &Store, data_dir: &Path) -> Vec<(String, SessionId)> {
+    boot_accounting_with_peers(store, data_dir, None).await
+}
+
+/// [`boot_accounting`] accepting an optional precomputed `has_peers` value.
+pub(super) async fn boot_accounting_with_peers(
+    store: &Store,
+    data_dir: &Path,
+    has_peers: Option<bool>,
+) -> Vec<(String, SessionId)> {
     let mut paused = paused_desks(store, data_dir).await;
-    for (agent, desk) in sync_held(store, data_dir, &paused).await {
+    for (agent, desk) in sync_held_with_peers(store, data_dir, &paused, has_peers).await {
         tracing::info!(%agent, %desk, "182: desk tree with an open turn held until the first sync with the mesh");
         paused.push((agent, desk));
     }

@@ -14,6 +14,7 @@ import { Route as ArtifactsRouteImport } from './routes/artifacts'
 import { Route as AttentionRouteImport } from './routes/attention'
 import { Route as AutoresearchRouteImport } from './routes/autoresearch'
 import { Route as CostsRouteImport } from './routes/costs'
+import { Route as DecksRouteImport } from './routes/decks'
 import { Route as IslandRouteImport } from './routes/island'
 import { Route as KnowledgeRouteImport } from './routes/knowledge'
 import { Route as LibraryRouteImport } from './routes/library'
@@ -25,6 +26,7 @@ import { Route as OverlayRouteImport } from './routes/overlay'
 import { Route as SecretsRouteImport } from './routes/secrets'
 import { Route as ToolsRouteImport } from './routes/tools'
 import { Route as WhiteboardsRouteImport } from './routes/whiteboards'
+import { Route as WorkspaceRouteImport } from './routes/workspace'
 import { Route as AgentsIndexRouteImport } from './routes/agents.index'
 import { Route as AgentsNewRouteImport } from './routes/agents.new'
 import { Route as ArtifactsCallIdRouteImport } from './routes/artifacts.$callId'
@@ -35,6 +37,7 @@ import { Route as AutoresearchSlugRouteImport } from './routes/autoresearch.$slu
 import { Route as AutoresearchNewRouteImport } from './routes/autoresearch.new'
 import { Route as CSessionRouteImport } from './routes/c.$session'
 import { Route as CloudNewRouteImport } from './routes/cloud.new'
+import { Route as DecksIdRouteImport } from './routes/decks_.$id'
 import { Route as DiffSessionRouteImport } from './routes/diff.$session'
 import { Route as FileSessionRouteImport } from './routes/file.$session'
 import { Route as KnowledgeSplatRouteImport } from './routes/knowledge.$'
@@ -95,6 +98,11 @@ const CostsRoute = CostsRouteImport.update({
   path: '/costs',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DecksRoute = DecksRouteImport.update({
+  id: '/decks',
+  path: '/decks',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const IslandRoute = IslandRouteImport.update({
   id: '/island',
   path: '/island',
@@ -150,6 +158,11 @@ const WhiteboardsRoute = WhiteboardsRouteImport.update({
   path: '/whiteboards',
   getParentRoute: () => rootRouteImport,
 } as any)
+const WorkspaceRoute = WorkspaceRouteImport.update({
+  id: '/workspace',
+  path: '/workspace',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AgentsIndexRoute = AgentsIndexRouteImport.update({
   id: '/agents/',
   path: '/agents/',
@@ -198,6 +211,11 @@ const CSessionRoute = CSessionRouteImport.update({
 const CloudNewRoute = CloudNewRouteImport.update({
   id: '/cloud/new',
   path: '/cloud/new',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DecksIdRoute = DecksIdRouteImport.update({
+  id: '/decks_/$id',
+  path: '/decks/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DiffSessionRoute = DiffSessionRouteImport.update({
@@ -377,6 +395,7 @@ export interface FileRoutesByFullPath {
   '/attention': typeof AttentionRouteWithChildren
   '/autoresearch': typeof AutoresearchRouteWithChildren
   '/costs': typeof CostsRoute
+  '/decks': typeof DecksRoute
   '/island': typeof IslandRoute
   '/knowledge': typeof KnowledgeRouteWithChildren
   '/library': typeof LibraryRoute
@@ -388,6 +407,7 @@ export interface FileRoutesByFullPath {
   '/secrets': typeof SecretsRoute
   '/tools': typeof ToolsRoute
   '/whiteboards': typeof WhiteboardsRoute
+  '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
   '/artifacts/$callId': typeof ArtifactsCallIdRoute
   '/ask/$session': typeof AskSessionRoute
@@ -396,6 +416,7 @@ export interface FileRoutesByFullPath {
   '/autoresearch/new': typeof AutoresearchNewRoute
   '/c/$session': typeof CSessionRoute
   '/cloud/new': typeof CloudNewRoute
+  '/decks/$id': typeof DecksIdRoute
   '/diff/$session': typeof DiffSessionRoute
   '/file/$session': typeof FileSessionRoute
   '/knowledge/$': typeof KnowledgeSplatRoute
@@ -438,6 +459,7 @@ export interface FileRoutesByTo {
   '/artifacts': typeof ArtifactsRouteWithChildren
   '/autoresearch': typeof AutoresearchRouteWithChildren
   '/costs': typeof CostsRoute
+  '/decks': typeof DecksRoute
   '/island': typeof IslandRoute
   '/knowledge': typeof KnowledgeRouteWithChildren
   '/library': typeof LibraryRoute
@@ -449,6 +471,7 @@ export interface FileRoutesByTo {
   '/secrets': typeof SecretsRoute
   '/tools': typeof ToolsRoute
   '/whiteboards': typeof WhiteboardsRoute
+  '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
   '/artifacts/$callId': typeof ArtifactsCallIdRoute
   '/ask/$session': typeof AskSessionRoute
@@ -457,6 +480,7 @@ export interface FileRoutesByTo {
   '/autoresearch/new': typeof AutoresearchNewRoute
   '/c/$session': typeof CSessionRoute
   '/cloud/new': typeof CloudNewRoute
+  '/decks/$id': typeof DecksIdRoute
   '/diff/$session': typeof DiffSessionRoute
   '/file/$session': typeof FileSessionRoute
   '/knowledge/$': typeof KnowledgeSplatRoute
@@ -501,6 +525,7 @@ export interface FileRoutesById {
   '/attention': typeof AttentionRouteWithChildren
   '/autoresearch': typeof AutoresearchRouteWithChildren
   '/costs': typeof CostsRoute
+  '/decks': typeof DecksRoute
   '/island': typeof IslandRoute
   '/knowledge': typeof KnowledgeRouteWithChildren
   '/library': typeof LibraryRoute
@@ -512,6 +537,7 @@ export interface FileRoutesById {
   '/secrets': typeof SecretsRoute
   '/tools': typeof ToolsRoute
   '/whiteboards': typeof WhiteboardsRoute
+  '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
   '/artifacts/$callId': typeof ArtifactsCallIdRoute
   '/ask_/$session': typeof AskSessionRoute
@@ -520,6 +546,7 @@ export interface FileRoutesById {
   '/autoresearch/new': typeof AutoresearchNewRoute
   '/c/$session': typeof CSessionRoute
   '/cloud/new': typeof CloudNewRoute
+  '/decks_/$id': typeof DecksIdRoute
   '/diff/$session': typeof DiffSessionRoute
   '/file/$session': typeof FileSessionRoute
   '/knowledge/$': typeof KnowledgeSplatRoute
@@ -565,6 +592,7 @@ export interface FileRouteTypes {
     | '/attention'
     | '/autoresearch'
     | '/costs'
+    | '/decks'
     | '/island'
     | '/knowledge'
     | '/library'
@@ -576,6 +604,7 @@ export interface FileRouteTypes {
     | '/secrets'
     | '/tools'
     | '/whiteboards'
+    | '/workspace'
     | '/agents/new'
     | '/artifacts/$callId'
     | '/ask/$session'
@@ -584,6 +613,7 @@ export interface FileRouteTypes {
     | '/autoresearch/new'
     | '/c/$session'
     | '/cloud/new'
+    | '/decks/$id'
     | '/diff/$session'
     | '/file/$session'
     | '/knowledge/$'
@@ -626,6 +656,7 @@ export interface FileRouteTypes {
     | '/artifacts'
     | '/autoresearch'
     | '/costs'
+    | '/decks'
     | '/island'
     | '/knowledge'
     | '/library'
@@ -637,6 +668,7 @@ export interface FileRouteTypes {
     | '/secrets'
     | '/tools'
     | '/whiteboards'
+    | '/workspace'
     | '/agents/new'
     | '/artifacts/$callId'
     | '/ask/$session'
@@ -645,6 +677,7 @@ export interface FileRouteTypes {
     | '/autoresearch/new'
     | '/c/$session'
     | '/cloud/new'
+    | '/decks/$id'
     | '/diff/$session'
     | '/file/$session'
     | '/knowledge/$'
@@ -688,6 +721,7 @@ export interface FileRouteTypes {
     | '/attention'
     | '/autoresearch'
     | '/costs'
+    | '/decks'
     | '/island'
     | '/knowledge'
     | '/library'
@@ -699,6 +733,7 @@ export interface FileRouteTypes {
     | '/secrets'
     | '/tools'
     | '/whiteboards'
+    | '/workspace'
     | '/agents/new'
     | '/artifacts/$callId'
     | '/ask_/$session'
@@ -707,6 +742,7 @@ export interface FileRouteTypes {
     | '/autoresearch/new'
     | '/c/$session'
     | '/cloud/new'
+    | '/decks_/$id'
     | '/diff/$session'
     | '/file/$session'
     | '/knowledge/$'
@@ -751,6 +787,7 @@ export interface RootRouteChildren {
   AttentionRoute: typeof AttentionRouteWithChildren
   AutoresearchRoute: typeof AutoresearchRouteWithChildren
   CostsRoute: typeof CostsRoute
+  DecksRoute: typeof DecksRoute
   IslandRoute: typeof IslandRoute
   KnowledgeRoute: typeof KnowledgeRouteWithChildren
   LibraryRoute: typeof LibraryRoute
@@ -762,10 +799,12 @@ export interface RootRouteChildren {
   SecretsRoute: typeof SecretsRoute
   ToolsRoute: typeof ToolsRoute
   WhiteboardsRoute: typeof WhiteboardsRoute
+  WorkspaceRoute: typeof WorkspaceRoute
   AgentsNewRoute: typeof AgentsNewRoute
   AskSessionRoute: typeof AskSessionRoute
   CSessionRoute: typeof CSessionRoute
   CloudNewRoute: typeof CloudNewRoute
+  DecksIdRoute: typeof DecksIdRoute
   DiffSessionRoute: typeof DiffSessionRoute
   FileSessionRoute: typeof FileSessionRoute
   MeetingsIdRoute: typeof MeetingsIdRoute
@@ -837,6 +876,13 @@ declare module '@tanstack/react-router' {
       path: '/costs'
       fullPath: '/costs'
       preLoaderRoute: typeof CostsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/decks': {
+      id: '/decks'
+      path: '/decks'
+      fullPath: '/decks'
+      preLoaderRoute: typeof DecksRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/island': {
@@ -916,6 +962,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WhiteboardsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/workspace': {
+      id: '/workspace'
+      path: '/workspace'
+      fullPath: '/workspace'
+      preLoaderRoute: typeof WorkspaceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/agents/': {
       id: '/agents/'
       path: '/agents'
@@ -984,6 +1037,13 @@ declare module '@tanstack/react-router' {
       path: '/cloud/new'
       fullPath: '/cloud/new'
       preLoaderRoute: typeof CloudNewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/decks_/$id': {
+      id: '/decks_/$id'
+      path: '/decks/$id'
+      fullPath: '/decks/$id'
+      preLoaderRoute: typeof DecksIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/diff/$session': {
@@ -1285,6 +1345,7 @@ const rootRouteChildren: RootRouteChildren = {
   AttentionRoute: AttentionRouteWithChildren,
   AutoresearchRoute: AutoresearchRouteWithChildren,
   CostsRoute: CostsRoute,
+  DecksRoute: DecksRoute,
   IslandRoute: IslandRoute,
   KnowledgeRoute: KnowledgeRouteWithChildren,
   LibraryRoute: LibraryRoute,
@@ -1296,10 +1357,12 @@ const rootRouteChildren: RootRouteChildren = {
   SecretsRoute: SecretsRoute,
   ToolsRoute: ToolsRoute,
   WhiteboardsRoute: WhiteboardsRoute,
+  WorkspaceRoute: WorkspaceRoute,
   AgentsNewRoute: AgentsNewRoute,
   AskSessionRoute: AskSessionRoute,
   CSessionRoute: CSessionRoute,
   CloudNewRoute: CloudNewRoute,
+  DecksIdRoute: DecksIdRoute,
   DiffSessionRoute: DiffSessionRoute,
   FileSessionRoute: FileSessionRoute,
   MeetingsIdRoute: MeetingsIdRoute,

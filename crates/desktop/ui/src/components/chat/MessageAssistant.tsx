@@ -13,24 +13,25 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useNotebooksApi } from '@/lib/notebooks-rpc'
 import { routed } from '@/lib/owner'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { sessionCaps } from '@/lib/sessionCaps'
 import * as speech from '@/lib/speech'
 import { cn } from '@/lib/utils'
 import type { ContextEntry } from "@/rpc/bindings/method.agent.output"
 import type { ContextTarget } from "@/rpc/bindings/method.agent.output"
 import type { DocSummary } from "@/rpc/bindings/method.agent.output"
+import { useScope } from '@/store/engine-scope'
 import { useSessionField, useSessions } from '@/store/sessions'
 import { CitationLink, CitationsProvider, References } from './Citations'
 import { openContextPicker } from './ContextPicker'
 import { MermaidFence } from './Mermaid'
 import { Reserve } from './Reserve'
 import { RemovedFence, ShakeFenceContext, pieceOf, shakeFences } from './ShakeFence'
-import { FenceContext, JsonRenderFence } from './surface/JsonRenderFence'
-import { OpenUIFence } from './surface/OpenUIFence'
+import { FenceContext, LazyJsonRenderFence as JsonRenderFence, LazyOpenUIFence as OpenUIFence } from './surface/FenceContext'
 import { hasLaterAssistant, ownTurnRunning } from './surface/fence-turn'
 import { holdFenceOpener } from './surface/streaming'
 import { MarkdownTd } from './surface/registry'
 import { Stamp, useStampToggle } from './Stamp'
-import { CELL_LANGUAGES, CellFence, CellOrdinals, cellOrdinals } from '@/components/cells/CellFence'
+import { CELL_LANGUAGES, CellFence, CellOrdinals, EMPTY_CELL_ORDINALS, cellOrdinals } from '@/components/cells/CellFence'
 import { FenceText } from './disclosure'
 
 // Module scope: a new object per render would re-initialise the highlighter.
@@ -124,6 +125,7 @@ export function lastCode(text: string): string | null {
 export function ActionButton({
   icon: Icon,
   label,
+  tooltip,
   onClick,
   done,
   disabled,
@@ -132,6 +134,7 @@ export function ActionButton({
 }: {
   icon: LucideIcon
   label: string
+  tooltip?: string
   onClick?: () => void
   done?: boolean
   disabled?: boolean
@@ -152,7 +155,7 @@ export function ActionButton({
           {text && label}
         </Button>
       </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      <TooltipContent>{tooltip ?? label}</TooltipContent>
     </Tooltip>
   )
 }
@@ -187,15 +190,19 @@ export function RemoveButton({
 }) {
   const ok = useContextEditable(session)
   const revision = useSessionField(session, 'contextRevision')
+  const agent = useSessionField(session, 'agent')
+  const caps = sessionCaps(agent)
   if (!active) return <ActionButton icon={icon} label="Already outside current context" disabled text={text} className={className} />
+  const allowRemove = caps.can('removeContext')
   return (
     <ActionButton
       icon={icon}
       label={label}
-      disabled={!ok || revision == null}
+      tooltip={allowRemove ? undefined : (caps.why('removeContext') ?? undefined)}
+      disabled={!allowRemove || !ok || revision == null}
       text={text}
       className={className}
-      onClick={() => revision != null && openContextPicker(session, undefined, [target], revision)}
+      onClick={() => allowRemove && revision != null && openContextPicker(session, undefined, [target], revision)}
     />
   )
 }
@@ -326,13 +333,24 @@ export const MessageAssistant = memo(function MessageAssistant({
 }) {
   const api = useApi()
   const running = useSessionField(session, 'running') ?? false
+  const turnSeq = useSessionField(session, 'turnSeq')
+  const lastAssistantId = useSessionField(session, 'lastAssistantId')
+  const entriesVersion = useSessionField(session, 'entriesVersion') ?? 0
+  const { sessions: sessionsStore } = useScope()
   // fence-skel D2: a fence's state follows the turn that wrote it, never a later one.
-  const ownRunning = useSessions((s) => {
-    const slice = s.sessions[session]
+  // O(1) fast-path when idle or when both `turn` and `turnSeq` are present; falls back to scanning only on structural changes.
+  const ownRunning = useMemo(() => {
+    if (!running) return false
+    if (turn !== undefined && turnSeq !== undefined) return turn === turnSeq
+    const slice = sessionsStore.getState().sessions[session]
     return !!slice && ownTurnRunning(slice.entries, id, slice.running, slice.turnSeq)
-  })
-  // ponytail: a forward scan per mounted reply per store change; index entries by id if transcripts grow past thousands.
-  const laterAssistant = useSessions((s) => hasLaterAssistant(s.sessions[session]?.entries ?? [], id))
+  }, [running, turn, turnSeq, session, id, entriesVersion, sessionsStore])
+  // O(1) fast-path via `lastAssistantId`; only scans when another assistant entry exists and `entriesVersion` changes.
+  const laterAssistant = useMemo(() => {
+    if (lastAssistantId == null || lastAssistantId === id) return false
+    const entries = sessionsStore.getState().sessions[session]?.entries
+    return entries ? hasLaterAssistant(entries, id) : false
+  }, [lastAssistantId, id, session, entriesVersion, sessionsStore])
   const fence = useMemo<FenceContext>(
     () => ({ running: ownRunning, hasLaterAssistant: laterAssistant, session: readOnly ? undefined : session, entry: id, readOnly }),
     [ownRunning, laterAssistant, readOnly, session, id],
@@ -343,10 +361,13 @@ export const MessageAssistant = memo(function MessageAssistant({
     [readOnly, open, context, session, text],
   )
   // 171 §3.4: a chat cell is `(session, stored message seq, ordinal)`; `turnRunning` holds cells of the reply whose turn runs.
-  const turnSeq = useSessionField(session, 'turnSeq')
   const stored = context?.target.kind === 'message' ? String(context.target.seq) : null
   const turnRunning = running && (turn === undefined || turnSeq === undefined || turn === turnSeq)
-  const ordinals = useMemo(() => cellOrdinals(text, stored, open || turnRunning), [text, stored, open, turnRunning])
+  const fenceText = text.includes('```') || text.includes('~~~') ? text : null
+  const ordinals = useMemo(
+    () => (fenceText === null ? EMPTY_CELL_ORDINALS : cellOrdinals(fenceText, stored, open || turnRunning)),
+    [fenceText, stored, open, turnRunning],
+  )
   const fork = useFork(session)
   const voice = speech.useVoice()
   const speaking = speech.useSpeaking()
@@ -361,6 +382,8 @@ export const MessageAssistant = memo(function MessageAssistant({
       speech.speak(api, session, id, text).catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
     }
   }
+  const agent = useSessionField(session, 'agent')
+  const caps = sessionCaps(agent)
   const stamp = useStampToggle()
   const nbc = useNotebookChat()
   // 171F B13 (T4): streamdown's static and streaming modes are different trees, so switching when the stream closes (the
@@ -371,7 +394,7 @@ export const MessageAssistant = memo(function MessageAssistant({
     <div className="group py-2" onClick={stamp.onClick}>
       <CitationsProvider text={text}>
         <FenceContext value={fence}>
-          <FenceText value={text}>
+          <FenceText value={fenceText}>
             <CellOrdinals value={ordinals}>
               <ShakeFenceContext value={shake}>
                 {/* The chat register only: every prose selector composes with `outside-openui` (styles.css), which
@@ -400,8 +423,20 @@ export const MessageAssistant = memo(function MessageAssistant({
           <CopyButton text={text} />
           {!readOnly && turn != null && !running && !context?.removed && (
             <>
-              <ActionButton icon={RefreshCw} label="Regenerate" onClick={() => rewind(session, turn, () => api.regenerate(session, turn))} />
-              <ActionButton icon={GitFork} label="Fork from here" onClick={() => void fork(turn, replyIndex(session, turn, id))} />
+              <ActionButton
+                icon={RefreshCw}
+                label="Regenerate"
+                disabled={!caps.can('regenerate')}
+                tooltip={caps.why('regenerate') ?? undefined}
+                onClick={() => rewind(session, turn, () => api.regenerate(session, turn))}
+              />
+              <ActionButton
+                icon={GitFork}
+                label="Fork from here"
+                disabled={!caps.can('fork')}
+                tooltip={caps.why('fork') ?? undefined}
+                onClick={() => void fork(turn, replyIndex(session, turn, id))}
+              />
             </>
           )}
           {!readOnly && context && !context.removed && <RemoveButton session={session} target={context.target} active={context.active} />}

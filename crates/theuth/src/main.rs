@@ -6,16 +6,18 @@ mod external_backends;
 mod k8s_cli;
 mod link_cli;
 mod logs;
+mod hook;
 mod mcp;
 mod plugin_cli;
 mod secret_cli;
 mod service;
+mod startup_dag;
 mod subsystems;
 mod tx_cli;
 mod vault_cli;
-mod worker;
 #[cfg(test)]
 mod wire_discovery_tests;
+mod worker;
 
 use std::path::{Path, PathBuf};
 
@@ -194,9 +196,26 @@ enum Cmd {
     /// catalogue — the same tools the engine serves over HTTP — for any MCP
     /// client's `mcpServers` entry. Both need a running engine.
     Mcp {
-        /// The child's theuth session id (ACP shim mode).
+        /// The session id (ACP shim mode).
         #[arg(long)]
         session: Option<String>,
+        /// Opt-in tool or MCP server globs to expose in `--session` mode (repeatable).
+        #[arg(long = "allow")]
+        allow: Vec<String>,
+    },
+    /// Ingest a lifecycle hook event from an external ACP harness (`claude`, `codex`,
+    /// `omp`, `antigravity`). Reads stdin JSON (cap 256 KiB), posts to `harness_hook`
+    /// with a 1.5 s timeout, and always exits 0 so hooks never block a harness.
+    Hook {
+        /// The theuth session id (defaults to `$THEUTH_SESSION_ID` if omitted).
+        #[arg(long)]
+        session: Option<String>,
+        /// Harness identifier (`claude` | `codex` | `omp` | `antigravity`).
+        #[arg(long)]
+        harness: String,
+        /// Harness hook event name (e.g. `SessionStart`, `PreToolUse`, `Stop`).
+        #[arg(long)]
+        event: String,
     },
     /// The owner's double (design doc 126): the Tier B training job a GPU node runs in-process
     /// (`t double train-b`), without an engine.
@@ -593,7 +612,9 @@ async fn cmd_67(data_dir: &Path, config: &Figment, cmd: Cmd) -> anyhow::Result<(
                     client.request("device_rename", rpc_params![id, name]).await
                 }
                 DevicesCmd::Claim { claim } => {
-                    client.request("device_pair_claim", rpc_params![claim.0]).await
+                    client
+                        .request("device_pair_claim", rpc_params![claim.0])
+                        .await
                 }
             },
         },
@@ -681,6 +702,7 @@ async fn cmd_67(data_dir: &Path, config: &Figment, cmd: Cmd) -> anyhow::Result<(
         },
         // Dispatched by `run` before this: stdout is its protocol channel.
         Cmd::Mcp { .. } => unreachable!("t mcp is served by mcp::run"),
+        Cmd::Hook { .. } => unreachable!("t hook is served by hook::run"),
         Cmd::Double { .. } => unreachable!("t double runs without an engine"),
         Cmd::Dreaming { .. } => unreachable!("t dreaming runs without an engine"),
         Cmd::Plugin { .. } => unreachable!("t plugin is served by plugin_cli::run"),
@@ -1465,7 +1487,8 @@ const HARNESS_SKILL: &str = include_str!("../harness.md");
 /// Creates the data-dir skeleton on first run. Existing files are never
 /// overwritten, except `skills/harness.md`, `skills/visualize.md`,
 /// `skills/pdf.md`, `skills/loops.md`, `skills/routines.md`, `skills/apps.md`,
-/// `skills/board.md`, `skills/whiteboard.md`, `skills/decide.md`, `skills/double.md`, `skills/native-apps.md` and `skills/cells.md`, which the binary owns and rewrites so
+/// `skills/board.md`, `skills/whiteboard.md`, `skills/decks.md`, `skills/decide.md`,
+/// `skills/double.md`, `skills/native-apps.md` and `skills/cells.md`, which the binary owns and rewrites so
 /// they always describe the running version. 136: `skills/dreaming.md`,
 /// `sensors/dreaming.py` (binary-owned) and `schedules/dreaming.md` (once)
 /// are written by `dreaming::DreamingPlugin::start`, which reads
@@ -1483,7 +1506,11 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
         ("routines.md", schedule::tools::ROUTINES_SKILL.to_owned()),
         ("apps.md", app::skill()),
         ("board.md", document::tools::BOARD_SKILL.to_owned()),
-        ("whiteboard.md", document::tools::WHITEBOARD_SKILL.to_owned()), // 218:A3
+        (
+            "whiteboard.md",
+            document::tools::WHITEBOARD_SKILL.to_owned(),
+        ), // 218:A3
+        ("decks.md", decks::DECKS_SKILL.to_owned()), // 229
         ("decide.md", decision::tool::DECIDE_SKILL.to_owned()),
         ("double.md", double::tool::DOUBLE_SKILL.to_owned()),
         ("native-apps.md", computer::NATIVE_APPS_SKILL.to_owned()),
@@ -1713,6 +1740,17 @@ async fn run() -> anyhow::Result<()> {
         .or_else(|| dirs::home_dir().map(|h| h.join(".theuth")))
         .ok_or_else(|| anyhow::anyhow!("cannot determine data dir; pass --data-dir"))?;
 
+    // P4a: `t hook` must never write to disk, block past 1.5 s, or exit non-zero.
+    if let Some(Cmd::Hook {
+        session,
+        harness,
+        event,
+    }) = cli.cmd
+    {
+        hook::run(&data_dir, session, harness, event).await;
+        return Ok(());
+    }
+
     // 136: the dry run reads a (copied) data dir and must write nothing — not
     // even `first_run`'s config.yaml / prompt.md.
     if let Some(Cmd::Dreaming {
@@ -1738,8 +1776,8 @@ async fn run() -> anyhow::Result<()> {
         .merge(Yaml::file(&config_path))
         .merge(Env::prefixed("THEUTH_").split("__"));
     match cli.cmd {
-        Some(Cmd::Mcp { session }) => {
-            return mcp::run(&data_dir, &listen(&data_dir, &config), session).await;
+        Some(Cmd::Mcp { session, allow }) => {
+            return mcp::run(&data_dir, &listen(&data_dir, &config), session, allow).await;
         }
         Some(Cmd::Double {
             cmd:
@@ -2003,7 +2041,10 @@ async fn run() -> anyhow::Result<()> {
     let plugins: Vec<Box<dyn Plugin>> = if let Some((ws, running)) = attached {
         // A client of the running engine: no engine plugins here (63 §2.3).
         if cli.acp {
-            vec![Box::new(rpc_compose::AcpPlugin { remote: Some(ws), module: rpc_module })]
+            vec![Box::new(rpc_compose::AcpPlugin {
+                remote: Some(ws),
+                module: rpc_module,
+            })]
         } else {
             let prompt = match cli.prompt {
                 Some(p) if p.is_empty() => Some(std::io::read_to_string(std::io::stdin())?),
@@ -2044,6 +2085,7 @@ async fn run() -> anyhow::Result<()> {
             Box::new(secrets::SecretsPlugin),
             Box::new(external_backends::ExternalBackendsPlugin), // 221
             Box::new(document::DocumentPlugin),
+            Box::new(decks::DecksPlugin),
             Box::new(knowledge::KnowledgePlugin),
             Box::new(web::WebPlugin),
             Box::new(browser::BrowserPlugin),
@@ -2064,14 +2106,20 @@ async fn run() -> anyhow::Result<()> {
             // The `search` tool (49 §4.4): registration only.
             Box::new(rpc_compose::SearchToolsPlugin),
             // 63 §6.4: attachable, on a loopback port; stdout untouched.
-            Box::new(rpc_compose::RpcPlugin { implicit: true, module: rpc_module }),
+            Box::new(rpc_compose::RpcPlugin {
+                implicit: true,
+                module: rpc_module,
+            }),
             Box::new(signal::SignalPlugin {
                 channel: false,
                 link: None,
             }),
             Box::new(slack::SlackPlugin { channel: false }),
             Box::new(telegram::TelegramPlugin { channel: false }),
-            Box::new(rpc_compose::AcpPlugin { remote: None, module: rpc_module }),
+            Box::new(rpc_compose::AcpPlugin {
+                remote: None,
+                module: rpc_module,
+            }),
         ]
     } else {
         let mut plugins = engine_plugins(cli.headless, cli.serve || cli.headless);
@@ -2172,12 +2220,24 @@ async fn sigterm() {
     std::future::pending().await
 }
 
+#[derive(Clone, Default)]
+struct CachedRpcMethods(std::sync::Arc<std::sync::OnceLock<jsonrpsee::Methods>>);
+
 fn rpc_module(server: rpc_core::Server) -> jsonrpsee::RpcModule<rpc_core::Server> {
+    if let Some(methods) = server.rt.extension(CachedRpcMethods::default).0.get() {
+        let mut module = jsonrpsee::RpcModule::new(server);
+        module
+            .merge(methods.clone())
+            .expect("cached production RPC methods");
+        return module;
+    }
     rpc_composition(server).0
 }
 
 /// Assemble dispatch and inert discovery from the production owner list.
-fn rpc_composition(server: rpc_core::Server) -> (jsonrpsee::RpcModule<rpc_core::Server>, rpc_core::Discovery) {
+fn rpc_composition(
+    server: rpc_core::Server,
+) -> (jsonrpsee::RpcModule<rpc_core::Server>, rpc_core::Discovery) {
     use wire::RuntimeWire as _;
     let rt = server.rt.clone();
     rpc_compose::prepare(&server.rt);
@@ -2190,6 +2250,7 @@ fn rpc_composition(server: rpc_core::Server) -> (jsonrpsee::RpcModule<rpc_core::
         artifact::rpc_module(server.clone()),
         browser::rpc_module(server.clone()),
         document::rpc_module(server.clone()),
+        decks::rpc_module(server.clone()),
         knowledge::rpc_module(server.clone()),
         link::rpc_module(server.clone()),
         roster::rpc_module(server.clone()),
@@ -2218,11 +2279,17 @@ fn rpc_composition(server: rpc_core::Server) -> (jsonrpsee::RpcModule<rpc_core::
         share::rpc_module(server.clone()),
         cloudnodes::rpc_module(server.clone()),
         sandbox::rpc_module(server),
-    ]).expect("production RPC descriptors");
+    ])
+    .expect("production RPC descriptors");
     let discovery = rpc_core::Discovery {
         descriptors: composition.descriptors,
         events: rt.wire_schema(),
-        plugins: rt.extension(DeclaredPlugins::default).0.get().cloned().unwrap_or_default(),
+        plugins: rt
+            .extension(DeclaredPlugins::default)
+            .0
+            .get()
+            .cloned()
+            .unwrap_or_default(),
     };
     (composition.module, discovery)
 }
@@ -2231,19 +2298,35 @@ fn rpc_composition(server: rpc_core::Server) -> (jsonrpsee::RpcModule<rpc_core::
 struct DeclaredPlugins(std::sync::Arc<std::sync::OnceLock<Vec<String>>>);
 
 /// The same selected plugins declare before any start hook can open a service.
-async fn declare_plugins(rt: &Runtime, plugins: &mut [Box<dyn Plugin>]) -> anyhow::Result<jsonrpsee::RpcModule<rpc_core::Server>> {
+async fn declare_plugins(
+    rt: &Runtime,
+    plugins: &mut [Box<dyn Plugin>],
+) -> anyhow::Result<jsonrpsee::Methods> {
     use wire::RuntimeWire as _;
-    let names = plugins.iter().map(|plugin| plugin.name().to_owned()).collect();
-    anyhow::ensure!(rt.extension(DeclaredPlugins::default).0.set(names).is_ok(), "plugin declarations are frozen");
+    let names = plugins
+        .iter()
+        .map(|plugin| plugin.name().to_owned())
+        .collect();
+    anyhow::ensure!(
+        rt.extension(DeclaredPlugins::default).0.set(names).is_ok(),
+        "plugin declarations are frozen"
+    );
     for plugin in plugins {
         let name = plugin.name();
-        plugin.declare_wire(rt).await
+        plugin
+            .declare_wire(rt)
+            .await
             .map_err(|e| anyhow::anyhow!("plugin {name} failed to declare: {e:#}"))?;
     }
     rt.freeze_wire().await?;
     let (module, discovery) = rpc_composition(rpc_core::Server::new(rt.clone()));
     rpc_core::freeze_discovery(rt, &discovery, env!("CARGO_PKG_VERSION"))?;
-    Ok(module)
+    let methods: jsonrpsee::Methods = module.into();
+    let _ = rt
+        .extension(CachedRpcMethods::default)
+        .0
+        .set(methods.clone());
+    Ok(methods)
 }
 
 /// Export uses precisely the production plugin/owner lists, without start hooks.
@@ -2256,15 +2339,30 @@ async fn export_wire_contract(out: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(out)?;
     let cached = rpc_core::discovery_document(&rt, rpc_core::DiscoveryView::Mesh)?;
     let document: serde_json::Value = serde_json::from_str(cached.document.0.get())?;
-    std::fs::write(out.join("openrpc.json"), serde_json::to_string_pretty(&document)? + "\n")?;
-    std::fs::write(out.join("methods.json"), serde_json::to_string_pretty(&names)?)?;
-    std::fs::write(out.join("surface-catalog.json"), serde_json::to_string_pretty(&surface::catalog_schema())?)?;
-    std::fs::write(out.join("surface-catalog-compact.txt"), surface::catalog_compact())?;
+    std::fs::write(
+        out.join("openrpc.json"),
+        serde_json::to_string_pretty(&document)? + "\n",
+    )?;
+    std::fs::write(
+        out.join("methods.json"),
+        serde_json::to_string_pretty(&names)?,
+    )?;
+    std::fs::write(
+        out.join("surface-catalog.json"),
+        serde_json::to_string_pretty(&surface::catalog_schema())?,
+    )?;
+    std::fs::write(
+        out.join("surface-catalog-compact.txt"),
+        surface::catalog_compact(),
+    )?;
     let auxiliary = serde_json::json!({
         "agent": agent::rpc_forward::client_error_schema(),
         "surface": surface::client_schema(),
     });
-    std::fs::write(out.join("client-auxiliary.json"), serde_json::to_string_pretty(&auxiliary)?)?;
+    std::fs::write(
+        out.join("client-auxiliary.json"),
+        serde_json::to_string_pretty(&auxiliary)?,
+    )?;
     Ok(())
 }
 
@@ -2283,9 +2381,14 @@ mod wire_contract_tests {
     #[tokio::test]
     async fn real_composition_descriptors_match_served_methods() {
         let rt = Runtime::new(Figment::new(), std::env::temp_dir());
-        declare_plugins(&rt, &mut engine_plugins(true, true)).await.unwrap();
+        declare_plugins(&rt, &mut engine_plugins(true, true))
+            .await
+            .unwrap();
         let (module, discovery) = rpc_composition(rpc_core::Server::new(rt));
-        discovery.descriptors.validate_methods(module.method_names()).unwrap();
+        discovery
+            .descriptors
+            .validate_methods(module.method_names())
+            .unwrap();
         // 194's source-scan uniqueness check belongs at the real composition:
         // validate_methods rejects duplicate names, including aliases and unsubscribers.
         for (name, owner) in [
@@ -2306,19 +2409,31 @@ mod wire_contract_tests {
             ("set_theuth_agent_effort", "roster"),
             ("autoresearch.settings.set", "autoresearch"),
         ] {
-            let method = discovery.descriptors.methods.iter()
+            let method = discovery
+                .descriptors
+                .methods
+                .iter()
                 .find(|method| method.name == name)
                 .unwrap_or_else(|| panic!("missing RPC method: {name}"));
             assert_eq!(method.owner, owner, "{name}");
         }
         let document = discovery.document().unwrap();
-        let described: BTreeSet<_> = document["methods"].as_array().unwrap().iter()
-            .map(|method| method["name"].as_str().unwrap()).collect();
+        let described: BTreeSet<_> = document["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|method| method["name"].as_str().unwrap())
+            .collect();
         let served: BTreeSet<_> = module.method_names().collect();
         assert_eq!(described, served);
         assert!(described.contains("new_session"));
-        assert!(document["x-theuth"]["events"].as_array().unwrap().iter()
-            .any(|event| event["topic"] == "agent.events"));
+        assert!(
+            document["x-theuth"]["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["topic"] == "agent.events")
+        );
     }
 }
 
@@ -2331,6 +2446,7 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(secrets::SecretsPlugin),
         Box::new(external_backends::ExternalBackendsPlugin), // 221
         Box::new(document::DocumentPlugin),
+        Box::new(decks::DecksPlugin),
         Box::new(knowledge::KnowledgePlugin),
         Box::new(web::WebPlugin),
         Box::new(browser::BrowserPlugin),
@@ -2390,7 +2506,10 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
     ];
     // 58 §6.1: capture backends per OS; `MeetingStatus.supported` says what this host can do.
     plugins.push(Box::new(meeting::MeetingPlugin));
-    plugins.push(Box::new(rpc_compose::RpcPlugin { implicit: !serve, module: rpc_module }));
+    plugins.push(Box::new(rpc_compose::RpcPlugin {
+        implicit: !serve,
+        module: rpc_module,
+    }));
     plugins
 }
 
@@ -2485,23 +2604,11 @@ async fn start_plugins(
             }
         })
         .collect();
-    let count = plugins.len() as u64;
-    for (i, plugin) in plugins.into_iter().enumerate() {
-        let name = plugin.name();
-        platform::startup::phase(
-            &format!("plugin:{name}"),
-            &format!("Starting {name}"),
-            Some((i as u64 + 1, count)),
-        );
-        plugin
-            .start(rt)
-            .await
-            .map_err(|e| anyhow::anyhow!("plugin {name} failed to start: {e:#}"))?;
-        tracing::info!(plugin = name, "started");
-    }
+    startup_dag::start(rt, plugins).await?;
     // 182: a table still unattached now has no plugin here — its parked changes no
     // longer hold the first sync. Here, so the TUI takeover's `start_engine` gets it too.
     replica::plugins_started();
+    rt.mark_plugins_started();
     tokio::spawn(subsystems::follow_hub(
         rt.clone(),
         hub_only,
@@ -2518,7 +2625,9 @@ async fn start_plugins(
 /// a channel listens on the hub (in daemon mode) and is control-only elsewhere.
 fn hub_subsystem(name: &'static str, daemon: bool) -> Option<subsystems::HubSubsystem> {
     let make: subsystems::MakePlugin = match name {
-        "dreaming" => Box::new(|hub| hub.then(|| Box::new(dreaming::DreamingPlugin) as Box<dyn Plugin>)),
+        "dreaming" => {
+            Box::new(|hub| hub.then(|| Box::new(dreaming::DreamingPlugin) as Box<dyn Plugin>))
+        }
         "signal" => Box::new(move |hub| {
             Some(Box::new(signal::SignalPlugin {
                 channel: daemon && hub,
@@ -2695,5 +2804,66 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn first_run_installs_and_registers_decks_builtin_skill() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "theuth-decks-skill-smoke-{}-{unique}",
+            std::process::id(),
+        ));
+        let cfg = dir.join("config.yaml");
+        first_run(&dir, &cfg).expect("first_run installs built-in skills");
+
+        let skills_dir = agent::skills::dir(&dir);
+        let decks_path = skills_dir.join("decks.md");
+        assert!(decks_path.is_file(), "skills/decks.md must be installed");
+        assert_eq!(
+            std::fs::read_to_string(&decks_path).unwrap(),
+            decks::DECKS_SKILL
+        );
+
+        let indexed = agent::skills::index(&skills_dir);
+        let meta = indexed
+            .iter()
+            .find(|s| s.name == "decks")
+            .expect("decks skill must be discoverable in agent::skills::index");
+        assert!(
+            meta.path.ends_with("skills/decks.md") || meta.path.ends_with("skills\\decks.md"),
+            "unexpected decks skill path: {}",
+            meta.path
+        );
+        assert!(
+            !meta.description.trim().is_empty(),
+            "decks skill description must be populated from front matter"
+        );
+
+        let loaded = agent::skills::body(&skills_dir, meta).expect("load decks skill body");
+        assert_eq!(loaded.name, "decks");
+        assert!(loaded.body.contains("deck_script_propose"));
+        assert!(loaded.body.contains("Trust this Deck"));
+        assert!(loaded.body.contains("human_only"));
+        assert!(loaded.body.contains("openui"));
+        assert!(loaded.body.contains("deck_metric"));
+        assert!(loaded.body.contains("deck_move_home"));
+        assert!(loaded.body.contains("any`, `all`, `quorum`, `aggregate`"));
+        assert!(
+            !loaded.body.contains("not yet available on this branch"),
+            "temporary branch availability markers must be removed from decks.md"
+        );
+
+        // Binary-owned overwrite semantics: stale skills/decks.md is refreshed on startup.
+        std::fs::write(&decks_path, "---\nname: decks\n---\nstale copy\n").unwrap();
+        first_run(&dir, &cfg).expect("second first_run refreshes stale decks.md");
+        assert_eq!(
+            std::fs::read_to_string(&decks_path).unwrap(),
+            decks::DECKS_SKILL
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

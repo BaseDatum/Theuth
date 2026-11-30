@@ -1,5 +1,12 @@
 import { expect, test } from 'vitest'
-import { GROUPS, groupOf, pageTitle, sectionOf, tabOf } from './nav'
+import { GROUPS, groupOf, pageTitle, projectsLandingTab, sectionOf, tabOf } from './nav'
+
+test('the sidebar Projects entry lands on Tasks, falling back to the first supported tab', () => {
+  expect(projectsLandingTab(() => true)?.to).toBe('/tasks')
+  expect(projectsLandingTab((t) => t.required === GROUPS.projects[0]?.required)?.to).toBe('/projects')
+  expect(projectsLandingTab(() => false)).toBeUndefined()
+  expect(projectsLandingTab((t) => t.required !== GROUPS.projects[0]?.required)?.to).toBe('/tasks')
+})
 
 test('tabOf matches the route exactly or as a prefix at a / boundary', () => {
   expect(tabOf('agents', '/agents')).toBe('/agents')
@@ -58,7 +65,8 @@ test('sectionOf lights the right sidebar row', () => {
   expect(sectionOf('/skills')).toBe('library')
   expect(sectionOf('/skills/pdf')).toBe('library')
   expect(sectionOf('/tools')).toBeNull()
-  expect(sectionOf('/secrets')).toBe('library')
+  expect(sectionOf('/secrets')).toBe('secrets')
+  expect(sectionOf('/secrets/item')).toBe('secrets')
   expect(sectionOf('/whiteboards')).toBe('whiteboards')
   expect(sectionOf('/whiteboards/abc')).toBe('whiteboards')
   expect(sectionOf('/meetings/new')).toBe('meeting')

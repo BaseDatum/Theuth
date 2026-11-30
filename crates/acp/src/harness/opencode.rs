@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 
 use agent_client_protocol::UntypedMessage;
-use agent_client_protocol::schema::v1::{SessionUpdate, ToolCallStatus};
+use agent_client_protocol::v1::schema::{SessionUpdate, ToolCallStatus};
 
 use super::{ChildAnnounce, ChildSource, ChildState, CostRule, Update};
 

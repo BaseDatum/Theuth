@@ -8,7 +8,7 @@
 
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { type LayoutDocument, type LayoutNode, type PanelNode, type Placement, sanitize, type SplitNode, type ViewInfo, type ViewRecord, type WorkspaceHandle } from '@danfessler/trellis'
+import { emptyDocument, type LayoutDocument, type LayoutNode, type PanelNode, type Placement, sanitize, type SplitNode, type ViewInfo, type ViewRecord, type WorkspaceHandle } from '@danfessler/trellis'
 import { useEngines } from '@/link/engines'
 import { openPopout, POPOUT } from '@/lib/popout'
 import { availableViews, normalizeViewPath, validateViewPath, type ViewCatalogEntry, viewTitle } from '@/lib/view-title'
@@ -25,17 +25,28 @@ export type DragPayload =
   | { kind: 'view'; path: string; title: string }
   /** `session`: the chat the tile belongs to (an artifact, a terminal, …: `openTile`'s owner); none for a sidebar tile. */
   | { kind: 'tile'; tileKind: string; props: unknown; key?: string; title: string; session?: string }
+/** A pane drop target and edge returned by a deferred-creation drag (`startDeferredDrag`/`endDeferredDrag`). */
+export type DropPlacement = { target: string; edge: Edge }
 /** The pane under the pointer and which of its edges (or its panel's tabs) the drop snaps to. */
 export type Target = { session: string; edge: Edge; rect: DOMRect }
 /** A sidebar row (a session, a draft for New chat, an app view or a tile) dragged onto the panes. */
 export type Drag = { session: string; payload?: DragPayload; title: string; x: number; y: number; target: Target | null }
+
+let randomIdSeq = 0
+/** UUID/random-id generator that works over plain LAN HTTP (e.g. iPad) where `crypto.randomUUID` may be absent. */
+export function safeRandomId(): string {
+  if (typeof globalThis !== 'undefined' && typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+  return `${Date.now().toString(36)}-${(++randomIdSeq).toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
 
 const DRAFT = 'draft:'
 /** A pane id for a not-yet-created chat; `leaves` lists it beside real sessions, so check before an RPC. */
 export const isDraft = (id: string | null | undefined): id is string => id?.startsWith(DRAFT) ?? false
 /** A fresh draft id; `project` (the project header's "New chat in <project>") rides along for `draftProject`. */
 export const newDraft = (project?: string | null): string =>
-  `${DRAFT}${crypto.randomUUID()}${project ? `?project=${encodeURIComponent(project)}` : ''}`
+  `${DRAFT}${safeRandomId()}${project ? `?project=${encodeURIComponent(project)}` : ''}`
 /** The picker preset a draft id carries, if any. */
 export function draftProject(id: string): string | undefined {
   const q = id.indexOf('?')
@@ -87,6 +98,162 @@ export const STORAGE_KEY = 'theuth.panes'
 /** A pop-out window shows the one chat it was opened for: it neither reads nor writes the main window's layout. */
 export const PERSIST = !POPOUT
 export const VERSION = 1
+/** Named workspaces persisted per machine (`localStorage`): order is the ⌘1…⌘9 numbering; legacy `theuth.panes` migrates into "Main". */
+export const WORKSPACES_STORAGE_KEY = 'theuth.workspaces'
+export const DEFAULT_WORKSPACE_ID = 'main'
+export const DEFAULT_WORKSPACE_NAME = 'Main'
+export const WORKSPACE_COLORS = ['#8f2f1f', '#2563eb', '#16a34a', '#b7791f', '#6b7280'] as const
+
+export type WorkspaceRecord = {
+  id: string
+  name: string
+  color?: string
+  /** Saved Trellis layout document; `null` means an empty workspace (no panes). */
+  layout: LayoutDocument | null
+}
+
+type PersistedWorkspaces = {
+  version: number
+  activeId: string
+  workspaces: WorkspaceRecord[]
+}
+
+function safeGetItem(key: string): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null
+  } catch {
+    return null
+  }
+}
+
+function safeSetItem(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value)
+  } catch {
+    // Storage full or unavailable.
+  }
+}
+
+function safeRemoveItem(key: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(key)
+  } catch {
+    // Storage unavailable.
+  }
+}
+
+function normalizeDoc(raw: unknown): LayoutDocument | null {
+  if (!raw || typeof raw !== 'object') return null
+  const candidate = raw as Partial<LayoutDocument> & { version?: number }
+  if (candidate.schema !== 1) return null
+  if (candidate.version !== undefined && candidate.version !== VERSION) return null
+  try {
+    const clean = sanitize(candidate as LayoutDocument)
+    return Object.keys(clean.views).length > 0 ? clean : null
+  } catch {
+    return null
+  }
+}
+
+function parseLegacyLayout(): LayoutDocument | null {
+  const raw = safeGetItem(STORAGE_KEY)
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<LayoutDocument> & { version?: number }
+    if (parsed?.schema !== 1 || parsed.version !== VERSION) return null
+    return normalizeDoc(parsed)
+  } catch {
+    return null
+  }
+}
+
+function defaultWorkspaceState(layout: LayoutDocument | null = null): { workspaces: WorkspaceRecord[]; activeId: string } {
+  return {
+    workspaces: [{ id: DEFAULT_WORKSPACE_ID, name: DEFAULT_WORKSPACE_NAME, layout }],
+    activeId: DEFAULT_WORKSPACE_ID,
+  }
+}
+
+function persistWorkspaces(workspaces: readonly WorkspaceRecord[], activeId: string): void {
+  if (!PERSIST) return
+  const payload: PersistedWorkspaces = { version: VERSION, activeId, workspaces: [...workspaces] }
+  safeSetItem(WORKSPACES_STORAGE_KEY, JSON.stringify(payload))
+}
+
+function syncLegacyStorage(layout: LayoutDocument | null): void {
+  if (!PERSIST) return
+  if (layout && Object.keys(layout.views).length > 0) {
+    safeSetItem(STORAGE_KEY, JSON.stringify({ ...layout, version: VERSION }))
+  } else {
+    safeRemoveItem(STORAGE_KEY)
+  }
+}
+
+function loadWorkspaces(): { workspaces: WorkspaceRecord[]; activeId: string } {
+  if (!PERSIST) return defaultWorkspaceState(null)
+  const raw = safeGetItem(WORKSPACES_STORAGE_KEY)
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<PersistedWorkspaces>
+      if (parsed?.version === VERSION && Array.isArray(parsed.workspaces) && parsed.workspaces.length > 0) {
+        const seen = new Set<string>()
+        const workspaces: WorkspaceRecord[] = []
+        for (const item of parsed.workspaces) {
+          if (!item || typeof item !== 'object') continue
+          const id = typeof item.id === 'string' && item.id.trim() ? item.id : safeRandomId()
+          if (seen.has(id)) continue
+          seen.add(id)
+          const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : DEFAULT_WORKSPACE_NAME
+          const color = typeof item.color === 'string' && item.color.trim() ? item.color.trim() : undefined
+          const layout = normalizeDoc(item.layout)
+          workspaces.push({ id, name, ...(color ? { color } : {}), layout })
+        }
+        if (workspaces.length > 0) {
+          const activeId =
+            typeof parsed.activeId === 'string' && workspaces.some((w) => w.id === parsed.activeId)
+              ? parsed.activeId
+              : workspaces[0]!.id
+          return { workspaces, activeId }
+        }
+      }
+    } catch {
+      // Corrupt workspace store: fall through to migrate from legacy storage or start fresh.
+    }
+  }
+  const migrated = defaultWorkspaceState(parseLegacyLayout())
+  persistWorkspaces(migrated.workspaces, migrated.activeId)
+  return migrated
+}
+
+/** Next default name for a new workspace (`Workspace N`), avoiding collisions with existing names. */
+export function nextWorkspaceName(workspaces: readonly Pick<WorkspaceRecord, 'name'>[]): string {
+  const taken = new Set(workspaces.map((w) => w.name.trim().toLowerCase()))
+  let n = workspaces.length + 1
+  while (taken.has(`workspace ${n}`)) n++
+  return `Workspace ${n}`
+}
+
+/** Number of panes in workspace `record` (uses the live Trellis document when `record` is active and mounted). */
+export function workspacePaneCount(
+  record: WorkspaceRecord,
+  liveWs?: WorkspaceHandle | null,
+  activeWorkspaceId?: string,
+): number {
+  if (liveWs && activeWorkspaceId === record.id) {
+    return Object.keys(liveWs.getDocument().views).length
+  }
+  return record.layout ? Object.keys(record.layout.views).length : 0
+}
+
+/** Real (non-draft) chat leaves inside a workspace document, in layout order. */
+export function workspaceChatLeaves(record: WorkspaceRecord): string[] {
+  if (!record.layout) return []
+  return chatLeaves(order(record.layout)).filter((id) => !isDraft(id))
+}
+
+const initialWorkspaces = loadWorkspaces()
+/** True while `switchWorkspace` is swapping Trellis's document so `sync` does not double-save mid-transition. */
+let switchingWorkspace = false
 
 type PanesStore = {
   /** The mounted workspace, `null` while none is (a phone, another page, tests that do not tile). */
@@ -128,9 +295,30 @@ type PanesStore = {
   close(session: string): string | null
   startDrag(session: string, title: string, x: number, y: number): void
   startPayloadDrag(payload: DragPayload, title: string, x: number, y: number): void
+  startDeferredDrag(title: string, x: number, y: number): void
   moveDrag(x: number, y: number): void
   /** Drop (or cancel with `drop = false`); returns the dropped leaf id when a pane (or pending inset drop) took it. */
   endDrag(drop: boolean): string | null
+  /** End a deferred-creation drag; returns the drop placement when dropped over a pane or inset, else `null`. */
+  endDeferredDrag(drop: boolean): DropPlacement | null
+  /** Named workspaces in ⌘1…⌘9 order. */
+  workspaces: WorkspaceRecord[]
+  /** Currently active workspace id. */
+  activeWorkspaceId: string
+  /** Create a new EMPTY workspace (no panes); activates it by default and persists. */
+  createWorkspace(name?: string, opts?: { color?: string; activate?: boolean }): WorkspaceRecord
+  /** Save the outgoing workspace's layout and swap to workspace `id`. Returns the target record or `null` if unknown. */
+  switchWorkspace(id: string): WorkspaceRecord | null
+  /** Switch by 0-based index (⌘1 = 0 … ⌘9 = 8). Returns the target record or `null` if out of range. */
+  switchWorkspaceByIndex(index: number): WorkspaceRecord | null
+  /** Rename workspace `id`; blank names are rejected. */
+  renameWorkspace(id: string, name: string): boolean
+  /** Set or clear the optional colour dot on workspace `id`. */
+  setWorkspaceColor(id: string, color?: string): boolean
+  /** Delete workspace `id`; deleting the last remaining workspace is disallowed (returns `false`). */
+  deleteWorkspace(id: string): boolean
+  /** Reorder a workspace in the list (updates ⌘1…⌘9 numbering). */
+  reorderWorkspace(fromIndex: number, toIndex: number): boolean
 }
 
 /** Nested calls into the workspace made by this facade: Trellis's own focus events are not user picks then. */
@@ -149,8 +337,11 @@ let wanted: string | null = null
 /** Moves the URL to a chat the user picked or closed into (`Panes` wires the router). */
 let go: ((session: string) => void) | null = null
 /** A drag dropped onto the main inset while `ws === null`: flushed as soon as `attachWorkspace` mounts. */
-let pendingDrop: { payload: DragPayload; edge: Edge } | null = null
+let pendingDrop: { payload: DragPayload; edge: Edge; select?: boolean } | null = null
 export const hasPendingDrop = (): boolean => pendingDrop !== null
+export function clearPendingDrop(): void {
+  pendingDrop = null
+}
 
 /** Resolve a `DragPayload` into its Trellis leaf id and `ViewSpec`. */
 export function payloadLeafAndSpec(payload: DragPayload): { leaf: string; spec: ViewSpec } {
@@ -178,6 +369,45 @@ export function placePayload(target: string, payload: DragPayload, edge: Edge): 
     ws.setParams(leaf, { props: spec.params.props })
   }
   return placeView(target, leaf, edge, spec)
+}
+
+/** Place `payload` at `placement` immediately when a workspace is mounted on a concrete target, or queue `pendingDrop`
+ * for the next `attachWorkspace` when `ws === null` or `placement.target === INSET_TARGET`. */
+export function placeOrQueuePayload(
+  payload: DragPayload,
+  placement: DropPlacement,
+  opts?: { select?: boolean },
+): { placed: boolean; leaf: string } {
+  const { leaf } = payloadLeafAndSpec(payload)
+  const { ws } = usePanes.getState()
+  if (!ws || placement.target === INSET_TARGET) {
+    pendingDrop = { payload, edge: placement.edge, select: opts?.select }
+    return { placed: false, leaf }
+  }
+  const placed = placePayload(placement.target, payload, placement.edge)
+  if (placed && opts?.select) usePanes.getState().select(leaf)
+  return { placed, leaf }
+}
+
+/** Open a standalone payload (view or tile) in the mounted workspace: reveal if already open, else group as a sibling
+ * tab with an existing panel of the same type (`groupView`), else tab onto the selected frame, else split right of
+ * the focused/first pane. Selects the leaf unless `opts?.select === false`. Returns `null` when `ws === null`. */
+export function openStandalonePayload(payload: DragPayload, opts?: { select?: boolean }): string | null {
+  const { ws, leaves, focused, selected } = usePanes.getState()
+  if (!ws) return null
+  const { leaf, spec } = payloadLeafAndSpec(payload)
+  if (leaves.includes(leaf)) {
+    if (isTile(leaf)) ws.setParams(leaf, { props: spec.params.props })
+    revealView(leaf)
+  } else if (!groupView(leaf, spec)) {
+    if (selected && isFrame(selected) && leaves.includes(selected)) {
+      placeView(selected, leaf, 'tab', spec)
+    } else {
+      placeView(focused ?? leaves[0] ?? '', leaf, 'right', spec)
+    }
+  }
+  if (opts?.select !== false) usePanes.getState().select(leaf)
+  return leaf
 }
 
 function panelOf(root: LayoutNode | null | undefined, leaf: string): PanelNode | null {
@@ -468,6 +698,10 @@ export const usePanes = create<PanesStore>()((set, get) => ({
     const { leaf } = payloadLeafAndSpec(payload)
     set({ drag: { session: leaf, payload, title, x, y, target: null } })
   },
+  startDeferredDrag(title, x, y) {
+    document.body.classList.add('select-none')
+    set({ drag: { session: '', title, x, y, target: null } })
+  },
   moveDrag(x, y) {
     const { drag } = get()
     if (drag) set({ drag: { ...drag, x, y, target: targetAt(x, y) } })
@@ -478,12 +712,152 @@ export const usePanes = create<PanesStore>()((set, get) => ({
     set({ drag: null })
     if (!drop || !drag?.target) return null
     const payload: DragPayload = drag.payload ?? { kind: 'chat', session: drag.session }
-    if (!ws || drag.target.session === INSET_TARGET) {
+    if (!ws) {
       pendingDrop = { payload, edge: drag.target.edge }
+      return drag.session
+    }
+    if (drag.target.session === INSET_TARGET) {
+      placePayload('', payload, drag.target.edge)
       return drag.session
     }
     placePayload(drag.target.session, payload, drag.target.edge)
     return drag.session
+  },
+  endDeferredDrag(drop) {
+    document.body.classList.remove('select-none')
+    const { drag } = get()
+    set({ drag: null })
+    if (!drop || !drag?.target) return null
+    return { target: drag.target.session, edge: drag.target.edge }
+  },
+  workspaces: initialWorkspaces.workspaces,
+  activeWorkspaceId: initialWorkspaces.activeId,
+  createWorkspace(name, opts) {
+    const { workspaces } = get()
+    const trimmed = name?.trim() ?? ''
+    const record: WorkspaceRecord = {
+      id: safeRandomId(),
+      name: trimmed || nextWorkspaceName(workspaces),
+      ...(opts?.color ? { color: opts.color } : {}),
+      layout: null,
+    }
+    const next = [...workspaces, record]
+    set({ workspaces: next })
+    persistWorkspaces(next, get().activeWorkspaceId)
+    if (opts?.activate !== false) {
+      get().switchWorkspace(record.id)
+    }
+    return get().workspaces.find((w) => w.id === record.id) ?? record
+  },
+  switchWorkspace(id) {
+    const state = get()
+    const target = state.workspaces.find((w) => w.id === id)
+    if (!target) return null
+    if (id === state.activeWorkspaceId) return target
+
+    const { ws } = state
+    const outgoingLayout = ws ? normalizeDoc(ws.getDocument()) : state.workspaces.find((w) => w.id === state.activeWorkspaceId)?.layout ?? null
+    const updatedWorkspaces = state.workspaces.map((w) =>
+      w.id === state.activeWorkspaceId ? { ...w, layout: outgoingLayout } : w,
+    )
+    const nextRecord = updatedWorkspaces.find((w) => w.id === id)!
+    const nextLayout = nextRecord.layout ? normalizeDoc(nextRecord.layout) : null
+    const nextDoc = nextLayout ?? emptyDocument()
+
+    wanted = null
+    used.clear()
+    unrecorded.clear()
+
+    const nextLeaves = order(nextDoc)
+    const nextChats = chatLeaves(nextLeaves)
+    const nextFocused = nextChats.find((l) => !isDraft(l)) ?? nextChats[0] ?? null
+    const nextSelected = nextFocused ?? nextLeaves[0] ?? null
+
+    switchingWorkspace = true
+    try {
+      set({
+        workspaces: updatedWorkspaces,
+        activeWorkspaceId: id,
+        closed: [],
+        drag: null,
+        focused: nextFocused,
+        selected: nextSelected,
+      })
+      persistWorkspaces(updatedWorkspaces, id)
+      syncLegacyStorage(nextLayout)
+      if (ws) {
+        op(() => ws.setDocument(nextDoc, { animate: false }))
+        mirror(ws.getDocument())
+      } else {
+        mirror(nextDoc)
+      }
+      set({ focused: nextFocused, selected: nextSelected })
+    } finally {
+      switchingWorkspace = false
+    }
+    return nextRecord
+  },
+  switchWorkspaceByIndex(index) {
+    if (!Number.isInteger(index) || index < 0) return null
+    const target = get().workspaces[index]
+    return target ? get().switchWorkspace(target.id) : null
+  },
+  renameWorkspace(id, name) {
+    const trimmed = name.trim()
+    if (!trimmed) return false
+    const { workspaces, activeWorkspaceId } = get()
+    if (!workspaces.some((w) => w.id === id)) return false
+    const next = workspaces.map((w) => (w.id === id ? { ...w, name: trimmed } : w))
+    set({ workspaces: next })
+    persistWorkspaces(next, activeWorkspaceId)
+    return true
+  },
+  setWorkspaceColor(id, color) {
+    const { workspaces, activeWorkspaceId } = get()
+    if (!workspaces.some((w) => w.id === id)) return false
+    const clean = color?.trim() || undefined
+    const next = workspaces.map((w) => {
+      if (w.id !== id) return w
+      if (clean) return { ...w, color: clean }
+      const { color: _removed, ...rest } = w
+      return rest
+    })
+    set({ workspaces: next })
+    persistWorkspaces(next, activeWorkspaceId)
+    return true
+  },
+  deleteWorkspace(id) {
+    const { workspaces, activeWorkspaceId } = get()
+    if (workspaces.length <= 1) return false
+    const idx = workspaces.findIndex((w) => w.id === id)
+    if (idx < 0) return false
+    if (id === activeWorkspaceId) {
+      const fallback = workspaces[idx > 0 ? idx - 1 : 1]!
+      get().switchWorkspace(fallback.id)
+    }
+    const latest = get()
+    const next = latest.workspaces.filter((w) => w.id !== id)
+    set({ workspaces: next })
+    persistWorkspaces(next, latest.activeWorkspaceId)
+    return true
+  },
+  reorderWorkspace(fromIndex, toIndex) {
+    const { workspaces, activeWorkspaceId } = get()
+    if (
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= workspaces.length ||
+      toIndex >= workspaces.length ||
+      fromIndex === toIndex
+    ) {
+      return false
+    }
+    const next = workspaces.slice()
+    const [moved] = next.splice(fromIndex, 1)
+    next.splice(toIndex, 0, moved!)
+    set({ workspaces: next })
+    persistWorkspaces(next, activeWorkspaceId)
+    return true
   },
 }))
 
@@ -591,11 +965,15 @@ export function targetAt(x: number, y: number): Target | null {
     const edge: Edge = fx < BAND ? 'left' : fx > 1 - BAND ? 'right' : fy < BAND ? 'top' : fy > 1 - BAND ? 'bottom' : 'tab'
     return { session, edge, rect: edge === 'tab' ? (panelElement(session)?.getBoundingClientRect() ?? rect) : rect }
   }
-  if (usePanes.getState().ws === null) {
-    const inset = hit?.closest<HTMLElement>('[data-slot="sidebar-inset"], main')
+  const { ws: liveWs, leaves: liveLeaves } = usePanes.getState()
+  if (liveWs === null || liveLeaves.length === 0) {
+    const inset = hit?.closest<HTMLElement>('[data-slot="sidebar-inset"], main, .trellis')
     if (inset) {
       const rect = inset.getBoundingClientRect()
       if (rect.width > 0 && rect.height > 0) {
+        if (liveWs !== null && liveLeaves.length === 0) {
+          return { session: INSET_TARGET, edge: 'center', rect }
+        }
         const fx = (x - rect.left) / rect.width
         const fy = (y - rect.top) / rect.height
         const edge: Edge = fx < BAND ? 'left' : fx > 1 - BAND ? 'right' : fy < BAND ? 'top' : fy > 1 - BAND ? 'bottom' : 'tab'
@@ -657,6 +1035,9 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
     }
     const { closed } = usePanes.getState()
     if (closed.some((c) => snap.document.views[c.leaf])) usePanes.setState({ closed: closed.filter((c) => !snap.document.views[c.leaf]) })
+    if (!switchingWorkspace && !snap.dragging) {
+      saveActiveWorkspaceLayout(normalizeDoc(snap.document))
+    }
   }
   const down = (e: Event) => {
     pressing = e.target instanceof Element ? e.target : null
@@ -715,11 +1096,14 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
   sync()
   if (wanted) usePanes.getState().show(wanted)
   if (pendingDrop) {
-    const { payload, edge } = pendingDrop
+    const { payload, edge, select } = pendingDrop
     pendingDrop = null
     const { focused, leaves } = usePanes.getState()
     const anchor = focused ?? leaves[0] ?? ''
-    placePayload(anchor, payload, edge)
+    if (placePayload(anchor, payload, edge) && select) {
+      const { leaf } = payloadLeafAndSpec(payload)
+      usePanes.getState().select(leaf)
+    }
   }
   return () => {
     for (const off of offs) off()
@@ -730,12 +1114,39 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
     try {
       const doc = ws.getDocument()
       mirror(doc)
-      if (PERSIST) localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...doc, version: VERSION }))
+      const normalized = normalizeDoc(doc)
+      if (PERSIST) {
+        syncLegacyStorage(normalized)
+        saveActiveWorkspaceLayout(normalized)
+      }
     } catch {
       // Storage full or unavailable: Trellis's own debounced save is all there is.
     }
     usePanes.setState({ ws: null, dragging: false, zooming: false })
   }
+}
+
+/** Save `layout` onto the active workspace in store + `WORKSPACES_STORAGE_KEY`. */
+function saveActiveWorkspaceLayout(layout: LayoutDocument | null): void {
+  const { workspaces, activeWorkspaceId } = usePanes.getState()
+  const idx = workspaces.findIndex((w) => w.id === activeWorkspaceId)
+  if (idx < 0) return
+  const next = workspaces.map((w, i) => (i === idx ? { ...w, layout } : w))
+  usePanes.setState({ workspaces: next })
+  persistWorkspaces(next, activeWorkspaceId)
+}
+
+/** Reload workspaces from `localStorage` (migrating legacy `theuth.panes` into "Main" when absent). */
+export function hydrateWorkspaces(): { workspaces: WorkspaceRecord[]; activeId: string } {
+  const loaded = loadWorkspaces()
+  const active = loaded.workspaces.find((w) => w.id === loaded.activeId)
+  const doc = active?.layout ?? null
+  usePanes.setState({ workspaces: loaded.workspaces, activeWorkspaceId: loaded.activeId })
+  if (usePanes.getState().ws === null) {
+    if (doc) mirror(doc)
+    else usePanes.setState({ leaves: [], views: {}, first: null })
+  }
+  return loaded
 }
 
 /** The engine was switched or the app forgot its panes: nothing focused, nothing selected, no drag. */
@@ -757,8 +1168,9 @@ function editStored(fn: (doc: LayoutDocument) => LayoutDocument): void {
     if (parsed?.schema !== 1 || parsed.version !== VERSION) throw new Error('stale panes document')
     const next = sanitize(fn(sanitize(parsed)))
     // Nothing left: the workspace starts from its default (the route's chat), not from an empty layout.
-    if (Object.keys(next.views).length === 0) localStorage.removeItem(STORAGE_KEY)
-    else localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, version: VERSION }))
+    const normalized = Object.keys(next.views).length === 0 ? null : next
+    syncLegacyStorage(normalized)
+    saveActiveWorkspaceLayout(normalized)
   } catch {
     try {
       localStorage.removeItem(STORAGE_KEY)
@@ -829,7 +1241,18 @@ export async function popOutWeb(view: Pick<WebView, 'id' | 'session' | 'url' | '
  * while the URL stayed (the chat closed beside a web tile, so a sidebar click on that same URL changes nothing else). */
 export function useRoutedPane(session: string): void {
   const stranded = usePanes((s) => s.ws !== null && s.leaves.every((l) => isFrame(l)))
-  useEffect(() => usePanes.getState().show(session), [session, stranded])
+  useEffect(() => {
+    usePanes.getState().show(session)
+  }, [session])
+  useEffect(() => {
+    if (!stranded) return
+    const { leaves, activeWorkspaceId } = usePanes.getState()
+    // Only re-show when this workspace previously held the routed session (closing the last chat beside a web tile),
+    // never right after switching to an empty or view-only workspace while navigating to `/workspace`.
+    if (wanted === session && !leaves.includes(session) && activeWorkspaceId) {
+      usePanes.getState().show(session)
+    }
+  }, [stranded, session])
 }
 
 /** Agent layout control wire types (matching `/tmp/universal-panes-contract.md` and `crates/artifact/src/layout.rs`). */
@@ -1091,9 +1514,14 @@ export function applyLayoutOp(
   }
 }
 
-/** Chat leaves persisted in localStorage (`theuth.panes`), for routing back to the workspace when `ws === null`. */
+/** Chat leaves persisted for the active workspace (or legacy `theuth.panes`), for routing back when `ws === null`. */
 export function storedChatLeaves(): string[] {
   if (!PERSIST) return []
+  const { workspaces, activeWorkspaceId } = usePanes.getState()
+  const active = workspaces.find((w) => w.id === activeWorkspaceId)
+  if (active?.layout) {
+    return Object.entries(active.layout.views).flatMap(([id, v]) => (v?.type === CHAT ? [id] : []))
+  }
   try {
     const doc = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as { views?: Record<string, { type?: string }> } | null
     return Object.entries(doc?.views ?? {}).flatMap(([id, v]) => (v?.type === CHAT ? [id] : []))

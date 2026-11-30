@@ -9,6 +9,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useDraftTarget, useDrafts } from '@/lib/drafts'
+import { harnessCurrent, harnessGroups, harnessOptionsKey } from '@/lib/harness-options'
+import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
 import { usePanes } from '@/lib/panes'
 import { touch } from '@/lib/platform'
 import { cn } from '@/lib/utils'
@@ -24,23 +26,7 @@ import { LABEL_CHROME, modelLabels, modelStep, textWidth } from './model-label'
 import { modelRequirements } from './requirements'
 import { surfaceOf } from './slash'
 
-/** `harness_options(session)` (75 §8); refetched on `HarnessModelChanged` and at every turn end (a queued change lands then). */
-const harnessOptionsKey = (session: string) => ['harness-options', session] as const
-
-/** The two options the harness picker shows (75 §8): the `model` select (the rows) and the `thought_level` one (the chips), when offered. */
-export function harnessGroups(options: readonly ConfigOption[]): { model?: ConfigOption; effort?: ConfigOption } {
-  return {
-    model: options.find((o) => o.category === 'model') ?? options.find((o) => /model/i.test(o.id) || /model/i.test(o.name)),
-    effort: options.find((o) => o.category === 'thought_level'),
-  }
-}
-
-/** The label of `option`'s current value (its name, else the raw value); `pending` overrides it as `→ value (after this turn)`. */
-export function harnessCurrent(option: ConfigOption | undefined, pending: string | undefined): string | undefined {
-  if (!option) return undefined
-  if (pending !== undefined) return `→ ${pending} (after this turn)`
-  return option.options.find((v) => v.value === option.current)?.name ?? option.current
-}
+export { harnessCurrent, harnessGroups } from '@/lib/harness-options'
 
 /**
  * 127 §6: a phone's keyboard hides the lower half of a centred dialog (the search input focuses on open), so on
@@ -79,14 +65,14 @@ export function useFavorites(): { favorites: string[]; toggleFavorite(id: string
 
 /** 183 §12.2 / §5.6: the catalog of the engine that would run this chat — a remote session's owner, or the new chat's
  * machine — via `list_models(engine)`; this engine's own list otherwise (the shared `queryKeys.models` entry). */
-export function useModels(session: string | null, enabled = true): ModelInfo[] {
+export function useModels(session: string | null, enabled = true, targetEngine?: string | null): ModelInfo[] {
   const canQuery1 = useQuerySupport(["list_sessions"])
   const canQuery1_2 = useQuerySupport(["list_models"])
   const api = useApi()
   const { data: rows } = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canQuery1 && (!!session) })
   const row = session ? rows?.find((r) => r.id === session) : undefined
   const draft = useDraftTarget((s) => s.engine)
-  const engine = session ? (row && !row.here ? row.owner : null) : draft
+  const engine = session ? (row && !row.here ? row.owner : null) : (targetEngine !== undefined ? targetEngine : draft)
   const { data = [] } = useQuery({ queryKey: engine ? [...queryKeys.models, engine] : queryKeys.models, queryFn: () => api.list_models(engine), enabled: canQuery1_2 && (enabled) })
   return data
 }
@@ -99,6 +85,8 @@ type Props = {
   slash?: boolean
   /** The px the composer bar leaves the label (its slot, measured); the label shortens in steps to fit. Unset: full. */
   room?: number
+  /** Explicit target engine for a draft (`session === null`), overriding `useDraftTarget` (e.g. a node terminal composer). */
+  targetEngine?: string | null
 }
 
 /** The picker's state shared by the composer's label, its popover and its touch dialog. */
@@ -130,14 +118,16 @@ export type Model = {
 }
 
 /** `done` closes whichever surface showed the picker; the picker calls it once the choice is complete. */
-function useModel({ session }: Props, done: () => void): Model {
+function useModel({ session, targetEngine }: Props, done: () => void): Model {
   const canQuery2 = useQuerySupport(["harness_options"])
   const api = useApi()
   const qc = useQueryClient()
   const info = useConnection((s) => s.info)
   const sessionModel = useSessionField(session ?? '', 'model')
   const sessionEffort = useSessionField(session ?? '', 'effort')
-  const agent = useSessionField(session ?? '', 'agent')
+  const sliceAgent = useSessionField(session ?? '', 'agent')
+  const draftHarness = useDrafts((s) => s.settings.create?.harness ?? null)
+  const agent = session ? sliceAgent : draftHarness
   const harnessModel = useSessionField(session ?? '', 'harnessModel')
   const running = useSessionField(session ?? '', 'running')
   // 141 §9.2(d): a watch-only child is the harness's — its model is shown, never picked; no `harness_options`/`resume_child` calls.
@@ -146,7 +136,7 @@ function useModel({ session }: Props, done: () => void): Model {
   const pick = useDrafts((s) => s.pick)
   const model = (session ? sessionModel : pick.model) ?? info?.default_model
   const effort = session ? sessionEffort : (pick.effort ?? info?.default_effort)
-  const models = useModels(session, !agent && !watching)
+  const models = useModels(session, !agent && !watching, targetEngine)
   const current = models.find((m) => m.id === model)
   const acp = !!agent && !!session && !watching
   const { data: harness, isError } = useQuery({
@@ -362,8 +352,10 @@ export function AdvisorCommand({ session, m, onBack, className, listClassName }:
 function AdvisorRow({ session, models, onOpen, className }: { session: string; models: ModelInfo[]; onOpen(): void; className?: string }) {
   const status = useAdvisor(session)
   const pending = useDrafts((s) => s.settings.create?.advisor)
+  const draftHarness = useDrafts((s) => s.settings.create?.harness ?? null)
   const locked = useDrafts((s) => s.opening !== null || s.settings.create?.retention === 'private')
   if (session && !status) return null
+  if (!session && !sessionCaps(draftHarness).can('advisor')) return null
   const model = session ? (status?.state === 'off' ? null : status?.model) : pending?.[0]
   const name = model ? models.find((x) => x.id === model)?.name ?? model : 'Off'
   return (
@@ -517,6 +509,7 @@ function ComposerModelBody(props: Props) {
   const [open, setOpen] = useState(false)
   // 125 §8.2: opened from the pill → the Advisor level first; a normal open starts on the models level.
   const [advisor, setAdvisor] = useState(false)
+  const draftPick = useDrafts((s) => s.pick)
   const m = useModel(props, () => setOpen(false))
   useOpenOnSlash(props, () => setOpen(true))
   useOpenAdvisor(props.session, () => (setAdvisor(true), setOpen(true)))
@@ -535,6 +528,19 @@ function ComposerModelBody(props: Props) {
     return (
       <span className={cn(QUIET, 'flex items-center px-2 text-[13px] text-fg-tertiary')} title="the harness runs this subagent; its model is not yours to pick" aria-disabled>
         <span className="min-w-0 truncate">{m.harnessModel ?? '—'}</span>
+      </span>
+    )
+  }
+  if (!props.session && isHarnessSession(m.agent)) {
+    const modelText = draftPick.model ?? 'harness default'
+    const labelText = draftPick.effort ? `${m.agent} · ${modelText} · ${draftPick.effort}` : `${m.agent} · ${modelText}`
+    return (
+      <span
+        data-tour="chat-model"
+        className={cn(QUIET, 'flex items-center gap-1 px-2 text-[13px] text-fg-tertiary')}
+        title="Harness default — model and effort options load once the session opens"
+      >
+        <span className="min-w-0 truncate">{labelText}</span>
       </span>
     )
   }

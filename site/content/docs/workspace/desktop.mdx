@@ -1,6 +1,6 @@
 ---
 title: Desktop app
-description: The menubar app. Launching, the tray and global shortcut, navigation, the pane workspace, the Inbox and agent graph, the chat view, every Settings category, keyboard shortcuts and platform notes.
+description: The desktop app. Launching, first-run onboarding, tray and shortcuts, navigation, universal panes and workspaces, the status bar, the Inbox and agent graph, the chat view and composer bar, per-machine Settings, and platform notes.
 ---
 
 ## Launching
@@ -13,56 +13,80 @@ On start the app looks for an engine before starting one:
 2. Otherwise it tries the address in `config.yaml` under `rpc.listen`, or `127.0.0.1:7777`.
 3. If nothing answers, it starts its own daemon: `t --headless --data-dir ~/.theuth` on a free local port. On macOS and Linux the daemon is launched through your login shell (`$SHELL -l -i -c 'exec t --headless …'`) so it inherits the same `PATH` and environment a terminal tab would; on Windows `t.exe --headless` is started directly as a hidden child process that is terminated with the app.
 
-The `t` binary used is the one bundled with the app (`THEUTH_BIN` overrides it, then `t` on the shell's `PATH`). Data lives in `~/.theuth` (or `THEUTH_DATA_DIR`), shared with the terminal. While the daemon starts, the window shows `Starting…` and the daemon's own output; a daemon the app started is shut down when you quit, a reused one is left running.
+The `t` binary used is the one bundled with the app (`THEUTH_BIN` overrides it, then `t` on the shell's `PATH`). Data lives in `~/.theuth` (or `THEUTH_DATA_DIR`), shared with the terminal. While the daemon starts, the window tails `~/.theuth/startup.json` and streams live startup phases and daemon output — there is no fixed short timeout while the engine is making progress. A daemon the app started is shut down when you quit; a reused one is left running.
 
-### Tray and the global shortcut
+### First-run onboarding
+
+On a fresh desktop install with no models configured yet (`onboarding.completed: false`), the app opens an optional four-step setup wizard (**Welcome → Connect a model → Pick your default model → Your first chat**), followed by an interactive guided tour and a compact **Get started** checklist in the sidebar footer. Every step is skippable, the checklist hides once completed or dismissed, and you can run the welcome tour again at any time from **Settings › General › App › Onboarding**. See [Your first session](/docs/getting-started/first-session).
+
+### Tray and global shortcuts
 
 The tray icon toggles the window on a left click. Its menu has **Open**, **New chat**, **Knowledge**, **Start meeting…** (macOS only), **Settings** and **Quit**. The tray title shows `●N` while N tool approvals are waiting.
 
-`⌥Space` (`Alt+Space` on Windows and Linux) shows or hides the window from anywhere, and `⌥Esc` cancels every running session. Both are system-wide shortcuts and can be rebound under Settings › General › Shortcuts › System-wide; if another app already owns the chord the app says `Could not register …; another app holds it`.
+`⌥Space` (`Alt+Space` on Windows and Linux) shows or hides the window from anywhere, and `⌥Esc` cancels every running session. Both are system-wide shortcuts and can be rebound under **Settings › General › Shortcuts**; if another app already owns the chord the app reports `Could not register …; another app holds it`.
 
-Settings › General › App › **Open at login** registers the app as a login item.
+**Settings › General › App › Open at login** registers the app as a login item.
 
 ## Navigation
 
-The sidebar has, from top to bottom:
+The sidebar header holds the **Engine switcher** (which node you are looking at), **Search** (`⌘K`), **Broadcast…** (one message to many sessions), and the sidebar toggle (`⇧⌘S`).
 
-- **New chat** (`⇧⌘O`). The app opens on a new chat; the old THEUTH overview page is retired.
-- **Inbox**, with a count: everything that needs you, as one list (see [Inbox](#inbox)).
-- **Talk** (opens or rejoins a spoken session; see [Voice](/docs/workspace/voice)), **Note** (a new note) and **Meeting**.
-- **Agents**: **Agents**, **Tasks**, **Routines** and **Autoresearch**. See [Agents](/docs/automation/agents), [Tasks](/docs/automation/tasks), [Schedules](/docs/automation/schedules) and [Autoresearch](/docs/automation/autoresearch).
-- **Library**: **Artifacts**, **Knowledge**, **Skills**, **Notes**, **Notebooks**, **Meetings**, **Secrets**. See [Notebooks](/docs/workspace/notebooks). The MCP servers theuth uses are under Settings › Tools › **MCP** and its own tools under Settings › Tools › **Builtins**; to turn a server or a single tool off for one chat, open that chat's ⋯ menu › **Tools…** (or type `/tools`).
-- **Costs**: what your sessions spent.
-- The chat list: **Active** (chats running now or recently active; how long they stay is set under Settings › General › Appearance), **Pinned**, then the date groups; project groups when you use `/project`; **Archived (N)** at the bottom, collapsed. While an agent works its row shows the agent's own one-line status (see [Status line](#status-line)).
-- **Settings**, with the app version beside it and a small dot when an update is waiting to install.
+Below the header, the sidebar lists (top to bottom):
+
+- **Inbox**, with a count badge: everything that needs you in one list (see [Inbox](#inbox)).
+- **Workspace**: returns to the active named pane workspace (`/workspace`). Hover its chevron or right-click to open the workspace switcher (`` ⌘` ``).
+- **Chat** (`⇧⌘O`): opens a new chat. When paired with other machines, a `▸` menu (**New chat on…**) starts a chat on another machine.
+- **Task**: opens a new task pane (or modal).
+- **Projects**: opens the Projects area, with a top tab band switching between **Projects** (`/projects`) and **Tasks** (`/tasks`). See [Projects](/docs/workspace/projects) and [Tasks](/docs/automation/tasks).
+- **Agents**: opens the Agents area, with tabs for **Agents** (`/agents`), **Routines** (`/routines`), and **Autoresearch** (`/autoresearch`). See [Agents](/docs/automation/agents), [Schedules](/docs/automation/schedules), and [Autoresearch](/docs/automation/autoresearch).
+- **Terminals**: opens and manages standalone interactive shells on your local or remote mesh nodes (`/terminal/$engine/$shell`). See [Cloud nodes](/docs/automation/cloud-nodes).
+- **Note**: creates a new collaborative note and opens it in a workspace pane (or pops it out into its own window).
+- **Meeting**: opens the start-meeting form (`/meetings/new`) on engines that can record. See [Meetings](/docs/workspace/meetings).
+- **Boards**: quick menu and list for **Whiteboards** (`/whiteboards`) — infinite spatial canvases for cards, frames, links, and ink. See [Whiteboards](/docs/workspace/whiteboards). (Code-explainer `board` notes live under **Library › Notes**; see [Documents, notes and boards](/docs/workspace/documents).)
+- **Decks**: quick menu and list for live collaborative **Decks** (`/decks`). See [Decks](/docs/workspace/decks).
+- **Secrets**: opens the encrypted secrets vault (`/secrets`). See [Secrets](/docs/reference/secrets).
+- **Library**: opens the Library tab band — **Artifacts**, **Knowledge**, **Skills**, **Notes**, **Whiteboards**, **Decks**, **Notebooks**, **Meetings**, and **Secrets**.
+- **Costs**: spend dashboard, subscription usage limits, and the **Subscription value** card (`/costs`).
+- **Desks**: your persistent agents' desks.
+- **Plugin items**: sidebar entries contributed by enabled external plugins. See [Plugins](/docs/reference/plugins).
+- **The chat list**: **Active** (chats running now or recently active; how long they linger is set under **Settings › General › Appearance**), **Pinned**, then date groups (or collapsible project groups once any session carries a project label), and **Archived (N)** collapsed at the bottom. While an agent works its row shows its one-line status (see [Status line](#status-line)).
+- **Get started checklist** (while active) and **Settings** in the footer, with the app version beside it and a small dot when an update is waiting to install.
 
 The sidebar collapses to an icon rail (`⇧⌘S`) with the same entries as icons. On touch screens a swipe from the left edge opens the sidebar, and a swipe on a chat row archives or deletes it.
 
-The sidebar header holds the engine switcher (which node you are looking at), **Search** (`⌘K`), **Broadcast…** (one message to many sessions) and the sidebar toggle (`⇧⌘S`).
+Each chat row has a `…` menu: **Rename**, **Open in new window**, **Pin**/**Unpin**, **Archive**/**Unarchive**, **Continue here** (take over a session owned by another node), **Move to project**, **Remove from project**, **Select**, **Attach to chat…**, **Copy id**, and **Delete** (which also removes the chat's subagents after confirmation). `⌘`-click selects several rows, `⇧`-click extends the selection, and a bulk bar below the list offers **Archive**/**Unarchive** and **Delete**. See [Sessions](/docs/workspace/sessions).
 
-Each chat row has a `…` menu: **Rename**, **Open in new window**, **Pin**/**Unpin**, **Archive**/**Unarchive**, **Continue here** (take over a session owned by another node), **Move to project**, **Remove from project**, **Select**, **Attach to chat…**, **Copy id** and **Delete** (which also removes the chat's subagents, after a confirmation). `⌘`-click selects several rows, `⇧`-click extends the selection; a bar below the list offers **Archive**/**Unarchive** and **Delete** for the selection. See [Sessions](/docs/workspace/sessions) for what sessions, forks and projects mean.
+## Universal panes and workspaces
 
-## The pane workspace
+Every surface in theuth — chats, notes, tasks, terminals, artifacts, web views, whiteboards, decks, Inbox, Library, and Settings — can live as a pane or tab inside a persisted **Workspace** (`/workspace`):
 
-Chats, tiles and pages are panes in one workspace:
+- **Drag to split or tab:** drag any chat row, sidebar item, or tray tile onto the workspace. Dropping on a pane's edge splits it there; dropping on its middle or tab bar adds it as a tab. Clicking a chat row shows it in the focused pane.
+- **Named workspaces:** keep separate layouts for different projects or tasks (persisted across restarts). Press `` ⌘` `` (`` Ctrl+` ``) to open the workspace switcher, `⌘1`–`⌘9` (`Ctrl+1`–`Ctrl+9`) to jump directly, and `⇧⌘N` (`Ctrl+Shift+N`) to create a new workspace.
+- **Reopen, maximize, and pop out:** `⇧⌘T` reopens the last closed pane; double-clicking a tab bar or pressing `⌘⌥↩` maximizes one pane (`⌘⌥↑` shows everything again, `⌘⌥←` / `⌘⌥→` step back and forth, `Esc` steps out); **Open in new window** pops any pane out into its own window.
+- **Activity indicator:** a tab shows a dot while its session's turn is running.
+- **Agent-driven panes:** agents can open tiles and app views beside the chat and arrange your layout using `show_web`, `show_pty`, `show_note`, `show_file`, `show_diff`, `show_whiteboard`, `show_deck`, `show_view`, `pane_list`, and `pane_manage`. See [Web views and tiles](/docs/workspace/web-views).
 
-- Drag a chat row (or **New chat**) onto the panes. Dropping on a pane's edge splits it there; dropping on its middle or its tab bar adds the chat to that panel as a tab. A click on a row shows the chat in the focused pane.
-- A tab shows a dot while its turn runs.
-- Every pane and tile header has **Open in new window**, which pops a chat, terminal, artifact, meeting, sandbox desktop or tile out into its own window.
-- Double-click a tab bar or header, use the panel menu's **Maximize**, or press `⌘⌥↩` to frame one pane to the whole workspace; `⌘⌥↑` shows everything again, `⌘⌥←` and `⌘⌥→` step back and forth, `Esc` steps out.
+## Status bar
 
-Agents can open tiles of their own beside the chat: a live web page, a terminal, a note, a source file or a git diff. See [Web views and tiles](/docs/workspace/web-views).
+A quiet bottom **status bar** replaces floating toasts so notifications never cover the interface.
+
+- **Desktop & iPad:** a 22 px bar across the bottom of the window showing, left to right:
+  1. **Connection dot and engine name** — green when connected (pulsing softly while events flow), amber when items need you, red with `<engine> disconnected` and a `Reconnecting in Ns · attempt k · Retry now` slot if no frame has arrived while disconnected.
+  2. **Notice slot** — shows the latest status, progress, warning, or error notice (with any inline action button) for a few seconds before filing into history. Click it to open the **Recent** history popover (up to 50 rows with timestamps, clickable actions, and **Clear**).
+  3. **Needs-you badge** (`N need you`) — total pending approvals, questions, and secret requests on the active engine; click to jump to **Inbox**.
+  4. **Unread errors chip** (`● N`) — appears when an error arrived since you last opened **Recent**; clicking opens history and marks errors read.
+  5. **Event rate** — a 30-second sparkline and live `ev/s` counter for the active engine.
+- **Phone:** a compact centered status line sits under the composer above the home indicator; tap it to open the notice history sheet.
 
 ## Inbox
 
-The Inbox (formerly Attention) is one flat list of everything that needs you: agents' questions and what they show you, tool approvals, decisions agents escalate, hires, blocked or review tasks, budgets at 80 %, unreachable nodes, desktop hand-offs, secret requests, web pages agents opened, stopped sessions and turns a restart could not finish cleanly. When it is empty it says `Nothing needs you.`
+The **Inbox** (`/attention`) is one flat list of everything that needs you: agents' questions and what they show you, tool approvals, escalated decisions, hires, blocked or review tasks, budgets at 80 %, unreachable nodes, desktop hand-offs, secret requests, web pages agents opened, stopped sessions, and turns a restart could not finish cleanly.
 
-- **Order**: the engine scores each item; a question that stops an agent ranks above a mesh notice, which ranks above your to-dos. Live items, items that block others, deadlines, risk and age raise the score.
-- **Answer on the card**: approvals, questions, decisions and secret requests are answered in place; a finished session shows its full final response.
-- **Session stopped** cards: one per stop, with the outcome, the error when the turn failed or timed out, a summary, the agent's next steps and a reply box that starts the next turn. They expire after 45 minutes.
-- **Leave to agent**: dismissing an approval, question, decision, secret request or hand-off never refuses it and never wakes the session; it is left to the agent. Other items are only hidden. Slack, Signal and Telegram word it the same way.
-- **Snooze**: for an hour, until tomorrow 09:00, or for a week.
-- **Find**: search, kind chips, a project filter and sort; multi-select with a bulk bar for **Dismiss** and **Snooze**. On touch, swipe right to dismiss and left to snooze.
+- **Order:** the engine scores each item so a question blocking an agent ranks above a mesh notice, which ranks above routine to-dos. Live items, blockers, deadlines, risk, and age raise the score.
+- **Answer on the card:** approvals, questions, decisions, and secret requests are answered in place; a finished session shows its final response.
+- **Session stopped cards:** one per stop, with outcome, error (on failure/timeout), summary, next-step chips, and an inline reply box to start the next turn. They expire after 45 minutes.
+- **Leave to agent:** dismissing an approval, question, decision, secret request, or hand-off never refuses it and never wakes the session; it is left to the agent. Other items are simply hidden.
+- **Snooze and filter:** snooze for an hour, until tomorrow 09:00, or for a week; filter by search, kind chips, project, and sort, with multi-select bulk **Dismiss** and **Snooze**.
 
 | Key | Action |
 | --- | --- |
@@ -77,139 +101,171 @@ The Inbox (formerly Attention) is one flat list of everything that needs you: ag
 
 ### Agent graph
 
-Above the list sits a live map of your agents: sessions, subagents, external harness children, desks, and boundary nodes for mesh peers and contacts. Solid lines join parents to children; dashed animated lines are messages between sessions, merged per pair with a count. A node with an open Inbox item carries a ring, and **Show in graph** on a card points at its source. Nodes leave the map a while after their last event (by default a child after 10 minutes, a message after 5, a root or routine after 4 hours, a desk after 24 hours). `G` collapses or expands the graph; **Fit everything** frames every node.
+Above the Inbox list sits a live map of your agents: sessions, subagents, external harness children, desks, and boundary nodes for mesh peers and contacts. Solid lines join parents to children; dashed animated lines show messages between sessions, merged per pair with a count. A node with an open Inbox item carries a ring, and **Show in graph** on a card points at its source. `G` collapses or expands the graph; **Fit everything** frames every node.
 
 ## The chat view
 
 ### Header
 
-Left to right: the model picker (`<model> · <effort> ▾` — click to search models, pick an effort level or `clear` it; for an ACP child it shows the harness options instead and a **Resume** button restarts the harness in the session's stored context), the chat title, `↳ parent` when the chat is a subagent, an `on <node>` chip when another node owns it, the context meter, the **Cost** pill, **Terminals**, **Live browser** (a globe that lights up while the agent's browser is busy; click to watch the page live), **Artifacts** as `▣ N` (newest first; pick one to open it in the side panel), **CodeMap** when a code index exists for the session, an `approvals off` badge when prompts are disabled, `●N` **Pending approvals**, **Open in new window** and the **Session menu**. In a narrow pane the less-used controls fold behind a chevron.
+The chat header stays minimal so controls live within reach of the composer:
 
-The **Session menu** (`…`) has **Rename**, **Copy id**, **Open parent**, **Open meeting**, **Continue here**, **Move to ▸** (another paired engine; only on a session this node owns, see [Mesh](/docs/automation/mesh)), **Compact** (summary / cut / snap), **Clear**, **Shake context…**, **Undo**, **Redo**, **Harvest knowledge**, **Show prompt**, **Jobs** (background jobs with a **Kill** button each) and **Communication & peers…**.
+- **Title**, prefixed by a harness icon for top-level [external harness](/docs/automation/harnesses) chats or an eye icon for watch-only subagents.
+- **Fractal context badge (`∞`)** when the session uses Fractal context (click to open the Context panel).
+- **`↳ parent`** chip on subagents, **`on <node>`** chip when another machine owns the session, and a **Shared** badge when shared with a contact.
+- **`●N` Pending approvals** button when approvals are waiting across chats.
+- **Open in new window**, **Session menu (`…`)**, and **Close pane** (when split).
 
-### Composer
+The **Session menu (`…`)** offers **Rename**, **Copy id**, **Open parent**, **Open meeting**, **Continue here**, **Move to ▸** (another paired engine; see [Mesh](/docs/automation/mesh)), **Tools…** (`/tools`), **Compact**, **Clear**, **Shake context…**, **Undo**, **Redo**, **Harvest knowledge**, **Show prompt**, **Jobs** (with **Kill** per job), **Share with contact…**, and **Communication & peers…**.
 
-- Type and press `Enter` to send; `Shift+Enter` inserts a line. While a turn runs the placeholder changes to **Send to steer…** and `Enter` queues your message as a steer: it appears as a `◇` chip above the box until the agent reads it. Click a chip to pull it back into the box, `×` withdraws it, `⌥↑` withdraws the newest. `⌘Enter` (or holding the **Steer** button) interjects: the running turn is cancelled and your message starts the next one. The red **Stop** button cancels the turn (`Esc` while the box has focus does the same).
-- The `+` button offers **Attach…** (notes, knowledge concepts, artifacts, chats and meetings — also reachable by typing `@` in the box), **Attach file** (images and PDF), **New note** and **Send to many…**. You can also drop files onto the box or paste an image with `⌘V`. A long pasted text becomes a **Pasted text** chip rather than filling the box.
-- If the current model does not accept images, the composer says so and names the vision fallback model that will inspect them (`/vision`, or Settings › Models › Helpers).
-- `/` at the start of the box opens the slash command menu. The commands are the same as in the terminal (see the table in [Terminal](/docs/workspace/terminal)); commands that open a picker there open the matching page or Settings tab here: `/login` opens the model providers, `/approvals` opens Approvals, `/mcp` and its alias `/tools` open the chat's Tools sheet (Settings › Tools › MCP outside a chat), `/skills` opens Skills. The desktop adds `/subagent [model|off]`, `/escalate [model|off]` and `/skill:<name>` (park a skill on the next message).
-- The microphone button dictates on a tap (`Ctrl+D`) and records a voice note when held; the **Talk** button starts a spoken conversation. See [Voice](/docs/workspace/voice).
+### Activity bar and panel drawer
+
+Directly above the composer sits a centered grabber bar with live activity dashes growing out of both ends:
+
+- **Left of the grabber:** an up-to-parent button (inside subagents) and live **Subagent** dashes.
+- **Right of the grabber:** dashes for running **Jobs**, **Terminals**, live cell **Kernels**, **Browser** targets, **Whiteboards**, **Artifacts**, sandbox **Desktop**, **Code map**, pending **Reminders**, and **Links**, followed by the **Advisor** pill when an advisor is active.
+
+Clicking the grabber (or any dash) expands the drawer above the composer, holding the session's **To-dos**, panel tiles (**Terminals**, **Browser**, **Whiteboard**, **Artifacts**, **Desktop**, **Code map** — click to open or drag straight into a workspace split), and expandable cards for **Subagents**, **Jobs**, **Kernels**, **Reminders**, and **Links**.
+
+### Composer and composer bar
+
+The composer box holds:
+
+- **Top-right cost glance:** a quiet ballpark figure (`~$1`, `~$0.38`) on existing sessions; hover for exact total, click to open the full **Cost** breakdown dialog (`/cost`).
+- **Input box:** `Enter` sends (`Shift+Enter` inserts a new line). While a turn runs, `Enter` queues a steer (`◇` chip above the box; click to edit, `×` or `⌥↑` to withdraw), and `⌘Enter` (or holding **Steer**) interrupts the running turn and sends immediately. Type `@` to attach a note/knowledge/artifact/chat/meeting, `$` to park a skill, `&` to expand a saved prompt, or `/` for slash commands (matching [Terminal](/docs/workspace/terminal), plus `/subagent`, `/escalate`, `/skill:<name>`, and plugin commands). Drop or paste **any file** onto the box; long pasted text becomes a **Pasted text** chip.
+- **Toolbar row underneath (left to right):**
+  - **`+` menu:** **Attach…** (notes, knowledge, artifacts, chats, meetings), **Attach file** (any file type — images, PDFs, archives, code, text), **Terminal** (attach a running user terminal), **New note**, **Skills**, and **Prompts**.
+  - **MCP / Tools button:** open this chat's tools sheet (`/tools`) to toggle tool categories, builtins, MCP servers, or Always-Ask overrides.
+  - **Context ring button:** shows context usage as a fill ring (amber from 80 %, red from 95 %); click for exact token usage, **Compact** (`snap` / `cut` / `summary`), **Shake…** (`/shake`), and two-tap **Clear** (`/clear`).
+  - **Approval shield:** shows whether approvals are on, off, or waiting (pulsing red with a jump link to the pending card); click to switch this chat's approval level or view active **Always-Ask** rules.
+  - **Model picker:** right-aligned, adapting its label to pane width; click to search models, star favorites, set reasoning effort, or pick an advisor (and on top-level ACP harness sessions, switch harness options).
+  - **Talk button** (waveform): opens a live spoken [Talk](/docs/workspace/voice#talk) session in a pane beside the chat.
+  - **Mic button:** tap (`Ctrl+D`) for live caret dictation; press and hold to record a voice note. See [Voice](/docs/workspace/voice).
+  - **Send** (or **Steer** and **Stop** while running).
+
+On the **New chat** view (`/new`), selectors below the composer let you choose **New chat on [machine ▾]** (in a mesh), the **Harness** (native theuth or an installed external ACP harness; see [Harnesses](/docs/automation/harnesses)), **Fractal context (`∞`)**, and **Private** mode.
 
 ### Tool cards and approvals
 
-Each tool call is a card: the tool name, its arguments, and a `✓`/`✗` result line; click to expand the full output, a diff for edits, or a terminal job's tail. With Settings › General › Appearance › **Collapse tool calls by default** on, consecutive calls fold into one card with a live status line. Files the agent shows you appear as artifact cards with **Open in panel**, **Open in new window** and a **More** menu (copy, save, reveal, attach to a chat); apps the agent builds render beside the chat. Tiles an agent opens (`show_web`, `show_pty`, `show_note`, `show_file`, `show_diff`) leave a card that reopens the tile. See [Documents](/docs/workspace/documents), [Apps](/docs/workspace/apps) and [Web views and tiles](/docs/workspace/web-views).
+Each tool call renders as a card with its name, arguments, and `✓`/`✗` result; click to expand output, diffs, or job tails. With **Settings › General › Appearance › Collapse tool calls by default** on, consecutive calls fold into one card with a live status line. Artifact and tile calls leave cards that reopen the file, app, whiteboard, deck, or tile.
 
-When a tool needs your approval the card reads `approval: <tool> (<risk>)` with the arguments and two buttons, **Allow** and **Deny**. There is no "always allow" button on the card; turn prompts off for a chat or for every chat under Settings › Agent › Approvals or with `/approvals off [always]`. Pending approvals from any chat are listed behind the `●N` header button and in the Inbox. The policy that decides which tools ask is described in [Tools and permissions](/docs/reference/tools-permissions).
+When a tool needs approval, its card reads `approval: <tool> (<risk>)` with **Allow** and **Deny**. Toggle per-chat approvals from the composer's **Approval shield**, `/approvals`, or **Settings › Agent › Approvals**. Tools covered by [Always-Ask](/docs/reference/tools-permissions) or marked human-only still ask even when approvals are off.
 
-### Status line
+### Status line and next steps
 
-Agents report what they are doing with `set_status` (3 to 12 words, at most 80 characters; optionally a new 3 to 5 word session title). The line shows in the chat's footer, on the chat's row in the sidebar, in the terminal's activity row and on Slack's live card. The harness reminds the agent after a few tool calls without a status. Settings › Agent › Loop › **Memory and status** has **Status updates**, **Status reminder every N tool calls** and **Automatic titles**; a title you set yourself is never overwritten.
-
-### What's next
-
-After each turn the title model suggests two or three next messages as chips above the input; pick one to send it. Turn it off with Settings › Agent › Loop › **Next-step suggestions** (new sessions only; off makes no model call).
-
-### Header tiles
-
-- **Artifacts**: a resizable panel with a version selector; apps run here.
-- **Terminals**: the session tree's PTY jobs in a terminal emulator; pick a job, type into it, or open it in its own window.
-- **Live browser**: the agent's browser page while it works. See [Browser and desktop](/docs/automation/browser-desktop).
-- **CodeMap**: a map of the indexed codebase for the session.
+Agents report live progress with `set_status` (3–12 words, up to 80 characters, optionally updating the session title), shown above the composer and on the sidebar row. After a normal interactive turn, the title model can also propose up to three **Next:** chips above the input. Both settings live under **Settings › Agent › Loop › Memory and status**.
 
 ## Settings
 
-Open Settings from the sidebar footer, from the tray menu, or with `⌘/` (which lands on Shortcuts). Settings are grouped in categories, each with its own tabs; a tab the connected engine does not support is hidden. Settings marked *local* are stored by the app on this machine; everything else is sent to the engine you are connected to. Old addresses such as `/settings/mesh` or `/settings/connections` redirect to the tab that took their place.
+Open Settings from the sidebar footer, the tray menu, or `⌘/` (which jumps to Shortcuts). Tabs unsupported by the connected engine are hidden, and old URLs (such as `/settings/mesh`, `/settings/connections`, or `/settings/link`) redirect automatically.
+
+### Per-machine Settings
+
+When you run a [mesh](/docs/automation/mesh), a **machine selector** at the top of Settings lets you inspect and configure any online machine without switching your whole workspace:
+
+- **Scopes:** tabs are grouped into **This `<device>`** (local client preferences such as Appearance and Shortcuts) and engine categories whose tabs apply to **one machine** (banner reads `Editing <machine>`), the **mesh hub** (Dreaming, Double), or **everywhere** (Machines, Devices, Prompts, MCP servers, Browser profile). Tabs that do not apply to a headless node (for example Computer use on a node with no display) note why.
+- **Compare across machines (`differs on N`):** copyable settings show an amber **differs on N** chip when other reachable machines hold different values. Click it to compare every machine's value and pick **Use this everywhere**.
+- **Set on all machines…:** pushes a field or section across checked machines in one step, reporting per-machine status (`applied`, `offline`, `vault locked`, `skipped`, `failed`, or `restart needed`). Pending updates for offline or sealed machines stay queued in the open window and retry automatically when those machines reconnect or unseal.
+- **Security boundary:** secret values, logins, and human-press actions (such as approving a plugin or removing an Always-Ask override) are never pushed remotely; connect to that machine directly to perform them.
 
 ### General
 
-- **Appearance**: **Theme** (System, Light or Dark), **Serif prose on boards**, **Collapse tool calls by default**, **Show theuth nudges** (all *local*), and how long recently active chats stay in the sidebar's **Active** group.
-- **App**: **Open at login** and **App** (the installed version and **Check for updates**; once an update has downloaded the row reads `… installs when you quit` and the button becomes **Install and restart**), then the **Node**: the connected engine's name and version, its data directory, the **Documents** helper status, the engine's own **Update** status (`t --update` on the node applies it) and the **Connection** diagnostics with **Copy diagnostics**.
-- **Shortcuts**: every binding the app listens for, rebindable: click a chord, press the keys; `Backspace` restores the default. Conflicts within the same group are refused. The meeting **Eye hotkey** (default `⌥⇧E`) and **Push-to-talk hotkey** (default `` ⌥` ``) live here too.
+- **Appearance** (*this device*): **Theme** (System, Light, Dark), **Animations** (card/diagram/drawer motion; always respects system Reduce Motion), **Serif prose on boards**, **Collapse tool calls by default**, **Show theuth nudges**, and how many hours recently active chats linger in **Active**.
+- **App**: **Open at login**, **App** version and **Check for updates** / **Install and restart**, **Licences**, **Onboarding** (**Restart the welcome tour**), **Node** (connected engine version, data directory, **Documents** helper status, engine **Update** status), and **Connection** diagnostics with **Copy diagnostics**.
+- **Shortcuts** (*this device*): rebind any window, composer, or system-wide chord; `Backspace` restores the default.
 
 ### Models
 
-- **Defaults**: **New sessions** (model and effort every new chat starts on; a pick inside a chat changes only that chat), **Subagents** (external harnesses keep their own) and **theuth agent** (the built-in root on the Agents page). *Same as new sessions* when unset.
-- **Helpers**: **Title model**, **Vision fallback model** (image-capable models only), **Escalation model** and **Knowledge harvester model**: the same values `/title`, `/vision` and `/escalate` set.
-- **Providers**: OAuth logins, built-in provider keys (masked, written to the vault), OpenAI-compatible gateways, local model servers and the AWS Bedrock profile. See [Models](/docs/getting-started/models) and [Secrets](/docs/reference/secrets).
+- **Defaults**: **New sessions**, **Subagents**, and **theuth agent** default models and effort levels.
+- **Helpers**: **Title model**, **Vision fallback model**, **Escalation model**, and **Knowledge harvester model**.
+- **Providers**: OAuth logins (including multiple accounts per built-in login), built-in API keys (Anthropic, OpenAI, Google, OpenRouter, OpenCode — masked, stored in the vault), custom OpenAI-compatible gateways, local model servers, AWS Bedrock profile, **Refresh** / **Reset** model lists, favorite models, and copying non-secret provider definitions across mesh machines. See [Models](/docs/getting-started/models).
 
 ### Agent
 
-- **Loop**: **Model calls** (**Stream idle timeout**, **Reply recoveries per turn**, **Tool rounds per turn**, **Subagent timeout**, **Terminal idle wake**), **Routines** (**Run time limit**, minimum 30 s; a routine's own `run_timeout:` overrides it) and **Memory and status** (**Memory peeks** and their relevance threshold, **Memory hints per nudge**, **Status updates**, **Status reminder every N tool calls**, **Automatic titles**, **Next-step suggestions**). Number fields apply to new sessions.
-- **Context**: whether new chats, desks and meetings use fractal context, the **Default compact style** (Summary, Cut or Snap), view and tail sizing, the compactor model and **Daily spend per chat (USD)**. See [Sessions](/docs/workspace/sessions).
-- **Approvals**: **Ask before risky tools**, the default for every chat, saved to the config file.
-- **Advisor**: **Default advisor model**, **Notes per update**, **Immune turns**, **Catch-up**, **Consults per turn**.
-- **Autoresearch**: enable switch, models, budgets per study and per experiment, timeouts and the reviewer. See [Autoresearch](/docs/automation/autoresearch).
-- **Harnesses**: external ACP agents theuth can delegate to: **Installed** (with **Probe** and **Remove**) and the **Registry** (with **Add**). See [Delegation](/docs/automation/delegation).
+- **Loop**: **Model calls** (stream idle timeout, reply recoveries, tool rounds, subagent timeout, terminal idle wake), **Routines** (run time limit), and **Memory and status** (memory peeks & threshold, hints per nudge, status updates & reminder cadence, automatic titles, next-step suggestions).
+- **Context**: Fractal context defaults, default compaction style (Summary, Cut, Snap), view/tail sizing, compactor model, and daily spend cap per chat. See [Sessions](/docs/workspace/sessions).
+- **Approvals**: default approval prompt switch and [Always-Ask](/docs/reference/tools-permissions) management.
+- **Secrets** (`/settings/external-secrets`): connect and manage external secret backends (AWS Secrets Manager and Bitwarden + Sends). See [Secrets](/docs/reference/secrets).
+- **Advisor**: default advisor model, notes per update, immune turns, catch-up, and consults per turn.
+- **Autoresearch**: enable switch, models, budgets, timeouts, and reviewer. See [Autoresearch](/docs/automation/autoresearch).
+- **Harnesses**: external ACP harnesses — **Installed** (with **Probe**, **Log in** with auth-method selector when required, and **Remove**) and **Registry** (with **Add**). See [Harnesses](/docs/automation/harnesses).
 
-### Prompt suffixes
+### Prompt
 
-Named text you can append to prompts: a **Suffix name** and its **Suffix text**.
+- **Prompts**: named reusable prompt suffixes you can attach from the composer's `+` menu or expand inline with `&`, synced across the mesh when supported.
+- **System**: inspect, filter (`All`, `Core`, `Plugins`, `Modified`, `Disabled`), edit, enable/disable, or reset individual sections assembled into the system prompt. Changes apply on the next turn without restarting, and groups can be copied across machines.
 
 ### Learning
 
-- **Dreaming**: the nightly window and budget, models, preference promotion, the weekly digest, recent nights and proposals.
-- **Double**: the model that learns your approval and decision habits: status, classes, training and **Roll back**.
-- **Decision models**: the local decision oracle and browser System-1 modes (**Off / Shadow / Active**), and per-family **Training data** (capture locally, with secrets replaced by placeholders; **Open folder**; **Delete local data**; a separate share consent switch).
+- **Dreaming** (*hub*): nightly schedule window, budget, per-tier models, preferences/digest, **Dream now**, recent nights, and **Undo**. See [Knowledge](/docs/workspace/knowledge#dreaming).
+- **Double** (*hub*): the Owner's Double — status, classes, training, caps, and **Roll back**. See [The Owner's Double](/docs/automation/double).
+- **Decision models**: local decision oracle and browser System-1 modes (**Off / Shadow / Active**) and local training data controls.
 
 ### Voice
 
-**Microphone**, **Dictation** (speech model, polish, shaping, end phrases), **Dictionary**, **Voice key** and **History**. See [Voice](/docs/workspace/voice).
+**Microphone**, **Dictation** (speech model including Apple silicon MLX download, polish, shaping, end phrases), **Dictionary**, **Voice key**, and **History**. See [Voice](/docs/workspace/voice).
 
 ### Meetings
 
-**Defaults** (meeting model, default project), **Detection** (detect meetings, ignored apps), **Live** (live transcript, **Live speaker labels**, live tools, echo, and **Hidden from capture**: both meeting windows are excluded from screen sharing and screenshots), **Speakers** (enrolled speakers, each with **Delete**) and **Templates**. See [Meetings](/docs/workspace/meetings).
+**Defaults**, **Detection**, **Live** (including **Hidden from capture**), **Speakers**, and **Templates**. See [Meetings](/docs/workspace/meetings).
 
 ### Calendar
 
-**Calendars** (sources), **Briefs** and **Upcoming**.
+**Calendars** (sources), **Briefs**, and **Upcoming**.
 
 ### Network
 
-- **This machine**: name, id, relay and LAN status, hub preference, vault key rotation.
-- **Machines**: nearby machines to pair with a 6-digit code, the machines in this mesh (rename, unpair, **Agents can message**), pairing strings, and other meshes this app can reach. See [Mesh](/docs/automation/mesh).
-- **Devices**: **Pair a device** (a QR code and key), rename and **Revoke**; the **Relay** section (on or off, URL, **Node name**, this node's and this mesh's ids); **Legacy devices**.
-- **Messaging**: **Let sessions message each other** (node-wide and for the open chat, with the exact blocker when a chat cannot), A2A over HTTP, peers and exports. See [Delegation](/docs/automation/delegation).
-- **Sandbox VMs**: create, start, stop, snapshot and resize sandboxes. See [Sandboxes](/docs/automation/sandboxes).
+- **This machine**: node name, id, relay and LAN status, hub preference, local network access, and vault key rotation.
+- **Machines**: nearby 6-digit pairing, mesh machines (rename, unpair, **Agents can message**, remote update), cloud node provisioning (see [Cloud nodes](/docs/automation/cloud-nodes)), and pairing strings.
+- **Devices**: **Pair a device** (QR code and key), rename, **Revoke**, and **Delete** paired devices; **Relay** settings (on/off, URL, node name, node and mesh IDs); and **Other meshes this app can reach**.
+- **Messaging**: agent-to-agent communication switches, A2A over HTTP, peers, and exports.
+- **Sandbox VMs**: create, start, stop, snapshot, share folders, and resize sandboxes. See [Sandboxes](/docs/automation/sandboxes).
 
 ### Sharing
 
-One place to see and stop everything you share:
+**Overview**, **Contacts**, **Chats and agents**, **Notes and notebooks**, **Public shares**, and **Domains**. See [Contacts](/docs/automation/contacts) and [Sharing](/docs/automation/sharing).
 
-- **Overview**: what is shared now and the last changes, with feature switches.
-- **Contacts**: people you pair with and what each may reach. See [Contacts](/docs/automation/contacts).
-- **Chats and agents**: chats and agents shared with contacts, with pause, resume and stop.
-- **Notes and notebooks**: shared documents, each revocable.
-- **Public shares** and **Domains**: publishing pages to the web through a share edge, your reserved names and certificates. See [Sharing](/docs/automation/sharing).
+### Security
+
+- **Vault**: manage the sealed secrets vault per machine — seal/unseal, OS keychain, Argon2id master password, and paired-device unlock methods. See [Secrets](/docs/reference/secrets) and [Security](/docs/reference/security).
 
 ### Channels
 
-**Signal** (link this device with a QR code from Signal › Linked devices, the **Owner** number and allowed numbers), **Slack** (bot state, owner, allowed users and channels) and **Telegram** (the bot token, saved to the vault as `telegram_bot`, the owner, allowed users and groups). See [Channels](/docs/automation/channels).
+**Signal**, **Slack**, and **Telegram**. See [Channels](/docs/automation/channels).
 
 ### Tools
 
-- **MCP**: the MCP servers theuth uses. See [MCP](/docs/reference/mcp).
-- **Builtins**: theuth's own tools in fixed categories (files, shell, code, web, browser, computer, sandbox, knowledge, documents, output, agents, tasks, schedules and more). Turn a category or a single tool off for one chat or always.
-- **Web search**: providers (order, URL, timeout, key via **Set key…**, **Test**), defaults (pages read per search, read budget, render cap, recency) and status. These govern the agent's `search_web`, not `⌘K`; see [Search](/docs/workspace/search).
-- **Serve over MCP**: theuth as an MCP server for other clients: port, token, **Copy MCP config** and recent calls.
-- **Computer use**: **Enabled**, **Accessibility** and **Screen Recording** (each with **Open System Settings** on macOS) and **Displays**. See [Browser and desktop](/docs/automation/browser-desktop).
-- **Browser** (desktop app only): the shared browser profile: signed-in sites with **Forget and sign out**, and **Sign out everywhere**. See [Web views and tiles](/docs/workspace/web-views).
+- **Categories**: manage the 13 high-level tool categories (`Engineering`, `Sandbox`, `Autoresearch`, `Web`, `Computer`, `Interface`, `Documentation`, `Knowledge`, `Comms`, `Agents`, `Meetings`, `Secrets`, `Harness`) and custom categories spanning both builtins and MCP servers. See [Tools and permissions](/docs/reference/tools-permissions).
+- **MCP**: add, log in to, gate, and hide MCP servers. See [MCP](/docs/reference/mcp).
+- **Builtins**: inspect and toggle built-in tools and groups.
+- **Web search**: search providers, defaults, and health status. See [Search](/docs/workspace/search).
+- **Serve over MCP**: expose theuth over HTTP MCP (port, token, **Copy MCP config**, recent calls).
+- **Computer use**: enable switch, macOS Accessibility & Screen Recording permissions, and displays. See [Browser and desktop](/docs/automation/browser-desktop).
+- **Browser** (desktop app only): shared browser profile — signed-in sites with **Forget and sign out** and **Sign out everywhere**. See [Web views and tiles](/docs/workspace/web-views).
+
+### Plugins
+
+Manage external out-of-process plugins installed under `~/.theuth/plugins/`: inspect status, approve capability grants, enable/disable, control sidebar placement and ordering, restart, view logs, scaffold, or uninstall. See [Plugins](/docs/reference/plugins).
 
 ## Keyboard shortcuts
 
-Defaults on macOS; on Windows and Linux `⌘` is `Ctrl`.
+Defaults on macOS; on Windows and Linux `⌘` is `Ctrl`. All bindings are rebindable under **Settings › General › Shortcuts**.
 
 | Shortcut | Action |
 | --- | --- |
 | `⌘K` | Search |
 | `⇧⌘O` | New chat |
 | `⇧⌘S` | Toggle sidebar |
+| `` ⌘` `` | Switch workspace (`⌘1`–`⌘9` jump by position) |
+| `⇧⌘N` | New workspace |
+| `⇧⌘T` | Reopen closed pane (or toggle talk transcript in Talk) |
+| `⌘⌥↩` / `⌘⌥↑` | Maximize active pane / restore all panes |
 | `⇧Esc` | Focus composer |
 | `⇧⌘C` | Copy last response |
 | `⇧⌘;` | Copy last code block |
 | `⌘/` | Show shortcuts |
 | `Ctrl+D` | Dictate |
+| `⌃S` (`Ctrl+Alt+Space`) | Ask theuth about the screen (system-wide) |
 | `⌘T` | Stop the talk |
-| `⇧⌘T` | Show or hide the talk transcript |
 | `Enter` / `Shift+Enter` | Send / New line |
 | `⌘Enter` | Send and interrupt the running turn |
 | `⌥↑` | Withdraw last queued message |
@@ -217,34 +273,32 @@ Defaults on macOS; on Windows and Linux `⌘` is `Ctrl`.
 | `⌥Space` | Show or hide the window (system-wide) |
 | `⌥Esc` | Cancel every running session (system-wide) |
 
-Elsewhere: `Esc` discards a dictation or voice recording, clears a selection in the chat list and cancels an inline rename; in the talk view `Esc` cancels the reply while the model thinks or speaks, otherwise returns to the chat. On touch devices only `⌘K` with a hardware keyboard is kept.
+Elsewhere: `Esc` discards a dictation or voice recording, clears a selection in the chat list, exits Present mode on a whiteboard, and cancels an inline rename.
 
 ## Platform notes
 
-macOS is the primary platform (macOS 15 or newer): menubar-only, native menu bar, template tray icon, `.app` and `.dmg`, and the in-app updater. Windows and Linux builds exist (`.exe` installer and `.zip` on Windows; `.deb`, `.rpm` and `.AppImage` on Linux) with these verified differences:
+macOS is the primary platform (macOS 15 or newer): menubar-only, native menu bar, template tray icon, `.app` and `.dmg`. Windows (`.exe` installer and `.zip`) and Linux (`.deb`, `.rpm`, and `.AppImage`) builds share the same UI with these verified differences:
 
-- **Meetings** — the tray's **Start meeting…** entry is macOS only; the engine's meeting capture reports *partial* support (no echo cancellation; headphones recommended) on Windows and Linux, and the Linux island cannot be hidden from screen capture.
-- **Daemon** — started directly rather than through a login shell on Windows; killed with the app via a Job Object.
-- **Updates** — the in-app **Check for updates** flow swaps a `.app` bundle and is only active on macOS; on other platforms update the engine with `t --update` and reinstall the app package.
-- **Linux** — on a machine with no usable GPU render node the app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` for WebKitGTK itself so the window paints; the tray needs an app-indicator library.
-- **Windows** — a coloured tray icon, a native title bar, and the close button hides to the tray like everywhere else; `~/.theuth` is `C:\Users\<you>\.theuth`.
+- **Updates:** the in-app **Check for updates** and **Install and restart** flow works on **macOS** (swaps the `.app` bundle and relaunches), **Windows** (runs the NSIS installer with `/UPDATE`), and **Linux AppImage** (replaces `$APPIMAGE` in place when writable). Linux `.deb` and `.rpm` installs update through your package manager or by downloading the latest package.
+- **Meetings:** the tray's **Start meeting…** entry is macOS only; Windows and Linux report *partial* capture support (no echo cancellation; headphones recommended), and the Linux meeting island cannot be hidden from screen capture.
+- **Daemon:** started directly rather than through a login shell on Windows and terminated with the app via a Job Object.
+- **Linux:** on machines without a usable GPU render node, the app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` for WebKitGTK automatically; the tray requires an app-indicator library.
+- **Windows:** coloured tray icon, native title bar, close button hides to tray, and `~/.theuth` is `C:\Users\<you>\.theuth`. External plugins are macOS and Linux only in v1 (see [Plugins](/docs/reference/plugins)).
 
-Microphone access is requested the first time you dictate, record a voice note or start a meeting; system-audio recording for meetings is a separate macOS permission. Accessibility and Screen Recording are only needed for computer control (Settings › Tools › Computer use).
+Microphone access is requested the first time you dictate, record a voice note, or start a meeting; system-audio recording for meetings is a separate macOS permission. Accessibility and Screen Recording are only needed for computer control (**Settings › Tools › Computer use**).
 
 ## Troubleshooting
 
-**`no daemon on 127.0.0.1:<port> after 15 s`** — the daemon did not start listening. The startup screen shows the daemon's output; if it ends with `your shell startup is waiting for input`, something in your shell rc (`.zshrc`, `.bashrc`, …) prompts on an interactive login shell. Make it non-interactive-safe, then **Relaunch**.
+**Startup appears stalled or fails before connecting.** While launching a daemon, the startup screen displays live phases from `~/.theuth/startup.json` along with the daemon's output (marking a soft stall after 90 s without a phase change and failing after 10 minutes without a heartbeat; older engines without `startup.json` time out after 60 s). If the output ends with `your shell startup is waiting for input`, something in `.zshrc`/`.bashrc` prompts on an interactive login shell — make it non-interactive-safe and click **Relaunch**.
 
-**`daemon exited before listening (exit code N)`** — the `t` binary could not run. Check that the bundled `t` is present (or set `THEUTH_BIN`), and look at `~/.theuth/logs/theuth.log`.
+**`daemon exited before listening (exit code N)`.** The `t` binary could not run. Check that the bundled `t` is present (or set `THEUTH_BIN`) and inspect `~/.theuth/logs/theuth.log`.
 
-**The app connected to the wrong engine.** It reuses whatever `~/.theuth/engine.json` points at while that process is alive. Quit the terminal `t` or `t --headless` you do not want, then **Relaunch** from the startup screen or restart the app.
+**The app connected to the wrong engine.** It reuses whatever `~/.theuth/engine.json` points at while that process is alive. Quit the terminal `t` or `t --headless` you do not want, then **Relaunch** or restart the app.
 
-**`Could not register ⌥Space; another app holds it`**: another app owns the global chord. Pick a different one under Settings › General › Shortcuts › System-wide.
+**`Could not register ⌥Space; another app holds it`.** Rebind the chord under **Settings › General › Shortcuts**.
 
-**Notes, knowledge editing or meeting notes are missing.** The documents helper runs inside `t` itself, in a JavaScript runtime on its own thread; there is no separate file to install. When a request breaks it (too slow, out of memory, an internal error), `t` fails that request, builds a fresh runtime and reopens the open documents on its own. If notes stay unavailable, look for `documents runtime` lines in `t`'s log and restart `t`. See [Documents](/docs/workspace/documents).
+**Notes, knowledge editing, or meeting notes are missing.** The documents runtime runs inside `t` on its own thread and restarts automatically if a request fails. If notes stay unavailable, look for `documents runtime` lines in `~/.theuth/logs/theuth.log` and restart `t`. See [Documents, notes and boards](/docs/workspace/documents).
 
-**No microphone or audio prompt appears.** macOS only shows the prompt once; grant access under System Settings › Privacy & Security › Microphone (and › Screen & System Audio Recording for meetings). Settings › Tools › Computer use links to the Accessibility and Screen Recording panes for computer control.
+**Approvals keep piling up (`●N` in the tray or status bar).** Click **N need you** in the status bar, `●N` in the chat header, or **Inbox** in the sidebar to answer them; to turn off prompts for one chat, use the composer's **Approval shield**.
 
-**Approvals keep piling up in the tray (`●N`).** Open any chat and use the `●N` button, or the Inbox, to answer them; to stop asking, see Settings › Agent › Approvals.
-
-Source: `crates/desktop/src/launch.rs` (daemon probe and launch), `crates/desktop/src/lib.rs` (tray, window behaviour), `crates/desktop/ui/src/components/settings/registry.ts` (Settings categories and tabs), `crates/desktop/ui/src/lib/shortcuts.ts` (shortcuts).
+Source: `crates/desktop/src/launch.rs`, `crates/desktop/src/update.rs`, `crates/desktop/ui/src/components/sidebar/AppSidebar.tsx`, `crates/desktop/ui/src/components/settings/registry.ts`, `crates/desktop/ui/src/components/chat/Composer.tsx`, `crates/desktop/ui/src/components/status/StatusBar.tsx`, `crates/desktop/ui/src/lib/shortcuts.ts`.

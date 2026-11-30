@@ -6,6 +6,7 @@
 //! where the store and the bus are.
 
 pub mod agents;
+pub mod antigravity;
 pub mod harness;
 pub mod mesh;
 pub mod meta;
@@ -13,17 +14,19 @@ pub mod omp;
 pub mod peer;
 pub mod registry;
 pub mod render;
+pub mod steer_native;
 
 pub use agents::{
     AGENTS_FILE, AuthMethodInfo, AuthMethodKind, DEFAULT_SKILLS_DIR, DIR, Entry, EntryInfo,
-    Reports, Steer, SteerKeys, SteerMode, describe, load, path, save, unknown,
+    HarnessKind, Reports, Steer, SteerKeys, SteerMode, describe, load, path, save, unknown,
 };
 pub use harness::{
     ChildAnnounce, ChildSource, ChildState, ConfigOption, ConfigValue, Connect, CostRule, Dialer,
     Harness, LineDuplex, Permission, ProbeResult, SelectedAuth, SetOptionResult, Transport, Turn,
-    Update, current_model, login, probe,
+    Update, current_model, login, merge_claude_plugin_meta, probe,
 };
 pub use mesh::{MeshDialer, line_duplex};
 pub use meta::{META_KEY, SessionMeta};
 pub use peer::{PEER_MESSAGE_METHOD, PeerMessage};
 pub use render::{content_block_text, kind, render_content, render_diff, risk};
+pub use steer_native::{EffectiveSteer, NativeSteer, SteerDelivery, SteerOutcome};

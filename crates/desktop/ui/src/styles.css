@@ -1,10 +1,9 @@
-/* Design 46: OpenUI's layered stylesheet, imported from exactly one place (its README "Styling integration" — more
-   import sites race the layer order under code splitting). The statement below fixes the order: `openui` sits above
-   Tailwind's preflight but below our components and utilities, so a theuth utility always beats an OpenUI rule and
-   preflight never resets an OpenUI part. `vite.config.ts` aliases this specifier to packages/apps' pinned install. */
+/* Design 46: OpenUI's layered stylesheet is lazy-loaded inside `OpenUIFenceImpl.tsx` so 355 KB of OpenUI CSS is not
+   eagerly parsed on every window launch. The `@layer` declaration below still fixes the cascade order upfront: `openui`
+   sits above Tailwind's preflight and below our components/utilities, so a theuth utility always beats an OpenUI rule and
+   preflight never resets an OpenUI part. */
 @layer theme, base, openui, components, utilities;
 @import "tailwindcss";
-@import "@openuidev/react-ui/layered/styles/index.css";
 @source "../node_modules/streamdown/dist/*.js";
 @source "../node_modules/@streamdown/code/dist/*.js";
 /* Project palette classes are built from keys at runtime (project-style.ts), so the scanner never sees them. */
@@ -356,40 +355,43 @@ number-flow-react {
   margin-block: -0.17em;
 }
 
-/* Sweep on an in-flight crawl/search label (LibreChat `.shimmer`). */
+/* Pulse on an in-flight crawl/search label (GPU-composited opacity instead of CPU-repainted background-position). */
 .shimmer {
-  background-image: linear-gradient(90deg, var(--fg-tertiary) 40%, var(--fg-primary) 50%, var(--fg-tertiary) 60%);
-  background-size: 200% 100%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  color: transparent;
-  animation: shimmer 4s linear infinite;
+  animation: shimmer-opacity 2.2s ease-in-out infinite;
 }
-@keyframes shimmer {
-  from {
-    background-position: 100% 0;
+@keyframes shimmer-opacity {
+  0%,
+  100% {
+    opacity: 0.48;
   }
-  to {
-    background-position: -100% 0;
+  50% {
+    opacity: 1;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .shimmer {
     animation: none;
-    background: none;
-    color: inherit;
+    opacity: 1;
   }
 }
 
 /* 89 VOICE-HOLD: the composer's hold-to-record gesture (`components/chat/VoiceHold.tsx`). */
-/* "‹ slide to cancel": the shimmer above, run leftwards and faster. */
+/* "‹ slide to cancel": GPU-composited leftward glide + opacity pulse. */
 .voice-hint {
-  background-image: linear-gradient(90deg, var(--fg-tertiary) 40%, var(--fg-primary) 50%, var(--fg-tertiary) 60%);
-  background-size: 200% 100%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  color: transparent;
-  animation: shimmer 1.6s linear infinite reverse;
+  display: inline-block;
+  color: var(--fg-tertiary);
+  animation: voice-hint-glide 1.6s ease-in-out infinite;
+}
+@keyframes voice-hint-glide {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: translateX(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateX(-3px);
+  }
 }
 /* The orb entering: an overshoot from 0.6. */
 .voice-orb-in {
@@ -452,8 +454,8 @@ body.voice-hold {
     animation: none;
   }
   .voice-hint {
-    background: none;
-    color: inherit;
+    opacity: 1;
+    transform: none;
   }
 }
 
@@ -1255,59 +1257,146 @@ html .tg-canvas .tg-edge {
   }
 }
 
-/* EclipseMark (components/Mark.tsx): the shadow disc's path across the moon. Rest pose = the logo's crescent (+4). */
-.theta-eclipse {
-  transform: translateX(4px);
+/* EclipseMark (components/Mark.tsx): GPU-composited crescent + waxing moon disc (no SVG <mask>). Rest = logo crescent. */
+.theta-eclipse,
+.theta-eclipse-disc {
+  transform-origin: 60px 60px;
+}
+.theta-eclipse-disc {
+  opacity: 0;
 }
 @media (prefers-reduced-motion: no-preference) {
   .theta-eclipse {
-    animation: theta-eclipse 8s infinite;
+    animation: theta-eclipse 8s ease-in-out infinite;
+  }
+  .theta-eclipse-disc {
+    animation: theta-eclipse-disc 8s ease-in-out infinite;
   }
 }
 @keyframes theta-eclipse {
-  0% { transform: translateX(-90px); animation-timing-function: cubic-bezier(0.3, 0, 0.6, 1); }
-  38% { transform: translateX(0); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
-  46% { transform: translateX(4px); animation-timing-function: linear; }
-  70% { transform: translateX(4px); animation-timing-function: cubic-bezier(0.4, 0, 0.7, 1); }
-  94% { transform: translateX(90px); }
-  100% { transform: translateX(90px); }
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.97);
+  }
+  46%,
+  70% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes theta-eclipse-disc {
+  0%,
+  100% {
+    opacity: 0.24;
+    transform: scale(0.96);
+  }
+  38% {
+    opacity: 0.1;
+    transform: scale(0.99);
+  }
+  46%,
+  70% {
+    opacity: 0;
+    transform: scale(1);
+  }
+  94% {
+    opacity: 0.22;
+    transform: scale(0.96);
+  }
 }
 
-/* SendMark (components/Mark.tsx): at rest on the crescent; one eclipse per send. Composer holds the button 1.4 s. */
+/* SendMark (components/Mark.tsx): at rest on the crescent; one eclipse pulse per send. Composer holds the button 1.4 s. */
 .theta-eclipse-rest,
-.theta-eclipse-once {
-  transform: translateX(4px);
+.theta-eclipse-once,
+.theta-eclipse-once-disc {
+  transform-origin: 60px 60px;
+}
+.theta-eclipse-once-disc {
+  opacity: 0;
 }
 @media (prefers-reduced-motion: no-preference) {
   .theta-eclipse-once {
-    animation: theta-eclipse-once 1.4s both;
+    animation: theta-eclipse-once 1.4s ease-in-out both;
+  }
+  .theta-eclipse-once-disc {
+    animation: theta-eclipse-once-disc 1.4s ease-in-out both;
   }
 }
 @keyframes theta-eclipse-once {
-  0% { transform: translateX(4px); animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.6); }
-  30% { transform: translateX(90px); }
-  30.01% { transform: translateX(-90px); animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1); }
-  82% { transform: translateX(0); animation-timing-function: ease-out; }
-  100% { transform: translateX(4px); }
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  30% {
+    opacity: 0.75;
+    transform: scale(0.94);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes theta-eclipse-once-disc {
+  0% {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  30% {
+    opacity: 0.28;
+    transform: scale(1);
+  }
+  82%,
+  100% {
+    opacity: 0;
+    transform: scale(0.96);
+  }
 }
 
-/* ThetaGlyph (components/Mark.tsx): the one-colour eclipse on the 24-unit grid; rest = the logo crescent (+1.2). */
+/* ThetaGlyph (components/Mark.tsx): the one-colour eclipse on the 24-unit grid; rest = the logo crescent. */
 .theta-glyph-rest,
-.theta-glyph-eclipse {
-  transform: translateX(1.2px);
+.theta-glyph-eclipse,
+.theta-glyph-eclipse-disc {
+  transform-origin: 12px 12px;
+}
+.theta-glyph-eclipse-disc {
+  opacity: 0;
 }
 @media (prefers-reduced-motion: no-preference) {
   .theta-glyph-eclipse {
-    animation: theta-glyph-eclipse 3s infinite;
+    animation: theta-glyph-eclipse 3s ease-in-out infinite;
+  }
+  .theta-glyph-eclipse-disc {
+    animation: theta-glyph-eclipse-disc 3s ease-in-out infinite;
   }
 }
 @keyframes theta-glyph-eclipse {
-  0% { transform: translateX(-26px); animation-timing-function: cubic-bezier(0.3, 0, 0.6, 1); }
-  38% { transform: translateX(0); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
-  46% { transform: translateX(1.2px); animation-timing-function: linear; }
-  70% { transform: translateX(1.2px); animation-timing-function: cubic-bezier(0.4, 0, 0.7, 1); }
-  94% { transform: translateX(26px); }
-  100% { transform: translateX(26px); }
+  0%,
+  100% {
+    opacity: 0.65;
+    transform: scale(0.95);
+  }
+  46%,
+  70% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes theta-glyph-eclipse-disc {
+  0%,
+  100% {
+    opacity: 0.24;
+    transform: scale(0.94);
+  }
+  46%,
+  70% {
+    opacity: 0;
+    transform: scale(1);
+  }
 }
 
 /* StopButton: the square grows in from a single point, with a slight overshoot, when Stop replaces Send. */
@@ -1323,8 +1412,8 @@ html .tg-canvas .tg-edge {
 }
 
 /* Session scroll-area entrances (A · Paper & Ink, 1x): live-arriving tool cards, diagrams and UI blocks settle
-   upward with blur-to-crisp focus; SVG diagram nodes stagger in and solid edges draw along their path. History,
-   snapshots and reduced-motion stay instant. No permanent will-change (styles-layers iOS WebKit paint budget). */
+   upward with GPU-composited opacity/transform; SVG diagram nodes stagger in and solid edges draw along their path.
+   History, snapshots and reduced-motion stay instant. No permanent will-change (styles-layers iOS WebKit paint budget). */
 @media (prefers-reduced-motion: no-preference) {
   .paper-enter:not(:where([data-snapshot-light], [data-snapshot-light] *, [data-snapshot-dark], [data-snapshot-dark] *)) {
     animation: paper-settle 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -1364,9 +1453,9 @@ html .tg-canvas .tg-edge {
   .paper-surface-enter :is([data-slot="card"], li):nth-child(n+6) { animation-delay: 240ms; }
 }
 @keyframes paper-settle {
-  0% { opacity: 0; transform: translateY(14px) scale(0.985); filter: blur(4px); }
-  65% { opacity: 1; filter: blur(0); }
-  100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+  0% { opacity: 0; transform: translateY(14px) scale(0.985); }
+  65% { opacity: 1; }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes paper-hint-slide {
   from { opacity: 0; transform: translateX(-6px); }
@@ -1530,9 +1619,9 @@ html .tg-canvas .tg-edge {
   to { opacity: 1; transform: translateY(0); }
 }
 @keyframes tool-card-fan-in {
-  0% { opacity: 0; transform: translateY(-8px) scale(0.985); filter: blur(2px); }
-  65% { opacity: 1; filter: blur(0); }
-  100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+  0% { opacity: 0; transform: translateY(-8px) scale(0.985); }
+  65% { opacity: 1; }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes tool-card-fan-out {
   0% { opacity: 1; transform: translateY(0) scale(1); }
@@ -1543,8 +1632,30 @@ html .tg-canvas .tg-edge {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Global Settings › Appearance › Animations = off: disable all scroll-area, tool-fold and session-bar motion. */
+/* Global Settings › Appearance › Animations = off: disable all scroll-area, tool-fold, session-bar, pulse and decorative motion. */
 :root[data-animations="off"] :is(
+  .animate-pulse,
+  .animate-bounce,
+  .animate-ping,
+  .animate-indeterminate,
+  .shimmer,
+  .voice-hint,
+  .voice-orb-in,
+  .voice-bob,
+  .voice-bounce,
+  .voice-trash,
+  .pty-live .pty-prompt,
+  .pty-live .pty-cursor,
+  .theta-eclipse,
+  .theta-eclipse-disc,
+  .theta-eclipse-once,
+  .theta-eclipse-once-disc,
+  .theta-glyph-eclipse,
+  .theta-glyph-eclipse-disc,
+  .subagent-dot-in,
+  .subagent-blink,
+  .subagent-dash-in,
+  .stop-square-in,
   .paper-enter,
   .paper-enter [data-tool-hint],
   .paper-surface-enter,
@@ -1570,9 +1681,31 @@ html .tg-canvas .tg-edge {
 :root[data-animations="off"] :is(.tray-dash-side, [data-dash-row] .tray-grabber-pill) {
   transition: none;
 }
+@media (prefers-reduced-motion: reduce) {
+  :is(
+    .animate-pulse,
+    .animate-bounce,
+    .animate-ping,
+    .animate-indeterminate,
+    .shimmer,
+    .voice-hint,
+    .theta-eclipse,
+    .theta-eclipse-disc,
+    .theta-eclipse-once,
+    .theta-eclipse-once-disc,
+    .theta-glyph-eclipse,
+    .theta-glyph-eclipse-disc,
+    .subagent-dot-in,
+    .subagent-blink,
+    .subagent-dash-in,
+    .stop-square-in
+  ) {
+    animation: none !important;
+  }
+}
 /* SendButton (chat/Composer.tsx) `arrive`, Stop → Send after a running turn (~750 ms): the outgoing Stop's cut-out
    square (lucide Square at size-4: 13.33 px, 2 px corners) grows and rounds over the red disc until the button is the
-   page; then SendMark's crescent draws round the circle (a stroke mask) and the pen slides in from the left. Every
+   page; then SendMark's crescent rotates/scales into place and the pen slides in from the left. Every
    default below is the resting state, so with reduced motion the overlay is hidden and Send is simply there. */
 .send-arrive-fill {
   display: none;
@@ -1581,6 +1714,9 @@ html .tg-canvas .tg-edge {
   position: absolute;
   inset: -1px; /* a hair past the disc: no red fringe from anti-aliasing */
   border-radius: 50%;
+}
+.send-arrive-ring {
+  transform-origin: 60px 60px;
 }
 @media (prefers-reduced-motion: no-preference) {
   .send-arrive-fill {
@@ -1601,8 +1737,8 @@ html .tg-canvas .tg-edge {
   to { inset: -1px; border-radius: 50%; }
 }
 @keyframes send-arrive-ring {
-  from { stroke-dashoffset: 100; }
-  to { stroke-dashoffset: 0; }
+  from { opacity: 0; transform: scale(0.78) rotate(-35deg); }
+  to { opacity: 1; transform: scale(1) rotate(0deg); }
 }
 /* SendMark's viewBox is 92 wide: -92 user units (the mock's -22 on the 24 grid, plus the pen's tip) starts the pen
    wholly off the left edge. */

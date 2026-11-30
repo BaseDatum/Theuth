@@ -9,7 +9,7 @@ An agent is a standing role on your roster: a name, a title, a charter, a manage
 
 - theuth running: the desktop app, `t` in a terminal, or a `t --headless` daemon. The roster is always on; there is no switch to enable it.
 - Desks do their work in child sessions via `spawn_subagent`, which exists only while agent messaging is on. `agent.communication` unset means on once a machine is paired in a [mesh](/docs/automation/mesh) and off otherwise; an explicit `true` or `false` in `config.yaml` always wins. Change it with `/communication on always` in the terminal UI, or the **Let sessions message each other** switch in Settings › Network › Messaging. Without it an agent can still be hired, but its desk cannot delegate work.
-- The **Agents and peers** builtin category (Settings › Tools › Builtins) must not be off: it holds `spawn_subagent`, `agents_list`, `agent_draft`, `agent_put` and `agent_propose`. **Off here** in a chat removes them from that chat and its subagents; **Off always** writes `tools.builtins.disabled` and removes them everywhere.
+- The **Agents and peers** builtin group (Settings › Tools › Builtins; part of the high-level **Agents** category in Settings › Tools › **Categories**) must not be off: it holds `spawn_subagent`, `agents_list`, `agent_draft`, `agent_put` and `agent_propose`. **Off here** in a chat removes them from that chat and its subagents; **Off always** writes `tools.builtins.disabled` and removes them everywhere.
 - At least one model provider configured: see [Models and providers](/docs/getting-started/models). An agent's `model:` must be a catalog id for a configured provider.
 - Each machine runs its own agents' desks. In a [mesh](/docs/automation/mesh) an agent file lives on the machine whose `~/.theuth/agents/` holds it, and theuth is on every machine; a task is worked only by the desks of its **home** machine (see [Tasks › Machines](/docs/automation/tasks#machines)). Every machine in the mesh must run the same theuth version: an older one still dispatches every task to its own desks.
 - Hiring and removing need no special permission: the Hire, Approve hire and Remove buttons are the consent. Tool calls made at a desk follow the ordinary permission model: see [Tools and permissions](/docs/reference/tools-permissions).
@@ -147,7 +147,7 @@ Agents cannot hire. When a desk decides a role is missing it calls `agent_propos
 - the **Inbox** as a `hire` item, with **Hire** and **Decline** buttons,
 - the task board's Queue strip.
 
-Open the agent and press **Approve hire**: the proposal flags are cleared, the hire task is cancelled with the comment `approved`, the desk opens, and a toast says `Hired <name>`. **Decline** (with an optional note) deletes the file and cancels the task with `rejected: <note>`; toast `Declined <name>`. Until you decide, a proposal receives no wakes, has no desk, and is hidden from `agents_list` (unless `all: true`), from chat routing and from the org chart.
+Open the agent and press **Approve hire**: the proposal flags are cleared, the hire task is cancelled with the comment `approved`, the desk opens, and the status bar confirms `Hired <name>`. **Decline** (with an optional note) deletes the file and cancels the task with `rejected: <note>`, confirmed in the status bar (`Declined <name>`). Until you decide, a proposal receives no wakes, has no desk, and is hidden from `agents_list` (unless `all: true`), from chat routing and from the org chart.
 
 ## Walkthrough: talking to an agent
 
@@ -311,7 +311,7 @@ Lifecycle: **draft card** → (Hire) **active** ⇄ **paused** → (Remove) **de
 | `isolated memory unavailable here: …` | An isolated agent's store could not be selected; knowledge tools refuse rather than use the main memory | Retry once theuth has finished starting; check that `agents/<name>.md` still has `isolated_memory: true` |
 | Task set `blocked: no continuation` | The desk ended two turns without moving its task, or its episode closed mid-task | The manager was woken; **Unblock** on the task detail re-queues it |
 | `agents/theuth.md` ignored (warning in the log) | `theuth` is reserved | Edit `~/.theuth/prompt.md` for theuth's charter |
-| Desk opens but never delegates | Messaging is off (no machine is paired and `agent.communication` is unset, or it is explicitly `false`), or the **Agents and peers** builtins are off, so `spawn_subagent` is missing | `/communication on always`, or Settings › Network › Messaging; check Settings › Tools › Builtins |
+| Desk opens but never delegates | Messaging is off (no machine is paired and `agent.communication` is unset, or it is explicitly `false`), or the **Agents and peers** builtins / **Agents** category are off, so `spawn_subagent` is missing | `/communication on always`, or Settings › Network › Messaging; check Settings › Tools › Builtins and Settings › Tools › Categories |
 
 ## Related
 
@@ -326,3 +326,4 @@ Lifecycle: **draft card** → (Hire) **active** ⇄ **paused** → (Remove) **de
 - [Knowledge](/docs/workspace/knowledge)
 - [Tools and permissions](/docs/reference/tools-permissions)
 - [Configuration](/docs/reference/configuration)
+- [AI agent statistics: orchestration](/statistics#orchestration): sourced multi-agent and enterprise workflow findings

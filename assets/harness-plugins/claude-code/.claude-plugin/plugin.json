@@ -1,0 +1,8 @@
+{
+  "name": "theuth",
+  "version": "1.0.0",
+  "description": "theuth agent integration for Claude Code: session context injection, lifecycle telemetry hooks, and collaboration skill.",
+  "author": {
+    "name": "theuth"
+  }
+}

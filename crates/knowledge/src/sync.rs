@@ -26,9 +26,9 @@
 //! each way per exchange; the dialer speaks first at each step so neither
 //! side writes while the other is not reading.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -44,6 +44,22 @@ use crate::store::Knowledge;
 const TRANSPORT_WAIT: Duration = Duration::from_secs(120);
 /// Largest frame accepted (a manifest or a batch of files).
 const MAX_FRAME: u32 = 64 * 1024 * 1024;
+/// Bounded I/O timeout for one sync step (open, send, or receive) so a hung peer cannot stall.
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum peers synced concurrently by the periodic/event dialer.
+const MAX_CONCURRENT_DIALS: usize = 4;
+
+/// Per-(knowledge root, peer) lock so concurrent outbound dials and inbound accepts for the same
+/// peer never race on `apply()` / `save_base()`.
+fn peer_sync_lock(k: &Knowledge, peer: &PeerId) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: LazyLock<Mutex<HashMap<(PathBuf, PeerId), Arc<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let mut map = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, v| Arc::strong_count(v) > 1);
+    map.entry((k.root().to_path_buf(), peer.clone()))
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
 
 /// One path in a manifest: its blob at HEAD (`None` = deleted) and the Unix
 /// seconds of the commit that last touched it.
@@ -115,6 +131,8 @@ pub fn start(k: Arc<Knowledge>, sync_secs: u64) {
         let mut tick = tokio::time::interval(Duration::from_secs(sync_secs.max(5)));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await;
+        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_DIALS));
+        let inflight: Arc<Mutex<HashSet<PeerId>>> = Arc::new(Mutex::new(HashSet::new()));
         loop {
             let peers = tokio::select! {
                 _ = tick.tick() => t.peers(),
@@ -126,9 +144,32 @@ pub fn start(k: Arc<Knowledge>, sync_secs: u64) {
                 },
             };
             for peer in peers {
-                if let Err(e) = dial(&k, &t, &peer).await {
-                    tracing::warn!("knowledge sync with {peer}: {e:#}");
+                {
+                    let mut set = inflight.lock().unwrap_or_else(|e| e.into_inner());
+                    if !set.insert(peer.clone()) {
+                        continue;
+                    }
                 }
+                let (k, t, sem, inflight) =
+                    (k.clone(), t.clone(), sem.clone(), inflight.clone());
+                tokio::spawn(async move {
+                    struct ClearOnDrop(Arc<Mutex<HashSet<PeerId>>>, PeerId);
+                    impl Drop for ClearOnDrop {
+                        fn drop(&mut self) {
+                            self.0
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&self.1);
+                        }
+                    }
+                    let _clear = ClearOnDrop(inflight, peer.clone());
+                    let Ok(_permit) = sem.acquire_owned().await else {
+                        return;
+                    };
+                    if let Err(e) = dial(&k, &t, &peer).await {
+                        tracing::warn!("knowledge sync with {peer}: {e:#}");
+                    }
+                });
             }
         }
     });
@@ -136,7 +177,9 @@ pub fn start(k: Arc<Knowledge>, sync_secs: u64) {
 
 /// One exchange with `peer` as the dialer.
 pub async fn dial(k: &Arc<Knowledge>, t: &Arc<dyn Transport>, peer: &PeerId) -> anyhow::Result<()> {
-    let stream = t.open(peer, ALPN_KNOWLEDGE).await?;
+    let stream = tokio::time::timeout(IO_TIMEOUT, t.open(peer, ALPN_KNOWLEDGE))
+        .await
+        .context("knowledge sync open timed out")??;
     exchange(k, stream, peer, true, mesh::is_hub()).await
 }
 
@@ -150,20 +193,26 @@ pub async fn exchange(
     dialer: bool,
     hub: bool,
 ) -> anyhow::Result<()> {
+    let lock = peer_sync_lock(k, peer);
+    let _guard = lock.lock().await;
     let repo = k.repo.clone().context("no repository: sync unavailable")?;
     let mut mine = {
         let repo = repo.clone();
         tokio::task::spawn_blocking(move || manifest(&repo)).await??
     };
     mine.hub = hub;
-    let theirs = if dialer {
-        send(&mut stream, &Msg::Manifest(mine.clone())).await?;
-        recv_manifest(&mut stream).await?
-    } else {
-        let m = recv_manifest(&mut stream).await?;
-        send(&mut stream, &Msg::Manifest(mine.clone())).await?;
-        m
-    };
+    let theirs = tokio::time::timeout(IO_TIMEOUT, async {
+        if dialer {
+            send(&mut stream, &Msg::Manifest(mine.clone())).await?;
+            recv_manifest(&mut stream).await
+        } else {
+            let m = recv_manifest(&mut stream).await?;
+            send(&mut stream, &Msg::Manifest(mine.clone())).await?;
+            Ok(m)
+        }
+    })
+    .await
+    .context("knowledge sync manifest exchange timed out")??;
     let base_path = base_path(k, peer);
     let base = load_base(&base_path);
     let plan = plan(&mine, &theirs, base.as_ref());
@@ -174,15 +223,19 @@ pub async fn exchange(
         let (repo, mine, plan) = (repo.clone(), mine.clone(), plan.clone());
         tokio::task::spawn_blocking(move || files_for(&repo, &mine, &plan)).await??
     };
-    let for_me = if dialer {
-        send(&mut stream, &Msg::Files(for_them)).await?;
-        recv_files(&mut stream).await?
-    } else {
-        let f = recv_files(&mut stream).await?;
-        send(&mut stream, &Msg::Files(for_them)).await?;
-        f
-    };
-    let _ = stream.shutdown().await;
+    let for_me = tokio::time::timeout(IO_TIMEOUT, async {
+        if dialer {
+            send(&mut stream, &Msg::Files(for_them)).await?;
+            recv_files(&mut stream).await
+        } else {
+            let f = recv_files(&mut stream).await?;
+            send(&mut stream, &Msg::Files(for_them)).await?;
+            Ok(f)
+        }
+    })
+    .await
+    .context("knowledge sync file exchange timed out")??;
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.shutdown()).await;
     // 185 B6: only what this side's rule gives the peer (an older peer sends by newest-wins).
     let for_me: Vec<File> = for_me
         .into_iter()
@@ -382,12 +435,42 @@ fn save_base(path: &Path, base: &Base) -> anyhow::Result<()> {
     write_atomic(path, &serde_json::to_vec(base)?)
 }
 
+/// Per-repo cache of the most recently computed manifest keyed by HEAD OID,
+/// so periodic peer sync ticks avoid walking the full commit history when HEAD
+/// has not moved.
+static MANIFEST_CACHE: OnceLock<Mutex<HashMap<PathBuf, (String, Manifest)>>> = OnceLock::new();
+
+#[cfg(test)]
+static MANIFEST_REBUILDS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+
 /// HEAD's paths with the time of the commit that last touched each, and
 /// tombstones for paths whose last touch was a deletion.
 pub fn manifest(repo: &Repo) -> anyhow::Result<Manifest> {
     let Some(head) = repo.head_id()? else {
         return Ok(Manifest::default());
     };
+    let head_str = head.to_string();
+    let cache = MANIFEST_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = repo.root().to_path_buf();
+    if let Some((_, cached_manifest)) = cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&key)
+        .filter(|(h, _)| h == &head_str)
+    {
+        return Ok(cached_manifest.clone());
+    }
+
+    #[cfg(test)]
+    {
+        let counts = MANIFEST_REBUILDS.get_or_init(|| Mutex::new(HashMap::new()));
+        *counts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(key.clone())
+            .or_default() += 1;
+    }
+
     let mut files = BTreeMap::new();
     // Newest first: the first commit naming a path is its last touch.
     for c in repo.changes_from(head)? {
@@ -398,11 +481,19 @@ pub fn manifest(repo: &Repo) -> anyhow::Result<Manifest> {
             });
         }
     }
-    Ok(Manifest {
-        head: Some(head.to_string()),
+    let out = Manifest {
+        head: Some(head_str.clone()),
         files,
         hub: false,
-    })
+    };
+    {
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(key, (head_str, out.clone()));
+    }
+    Ok(out)
 }
 
 /// `theirs` beats `mine` for one path: newer commit, tie by blob id.
@@ -866,5 +957,42 @@ mod tests {
         let before = heads();
         sync_with(&hub, true, &node, false).await;
         assert_eq!(heads(), before, "settled");
+    }
+
+    #[tokio::test]
+    async fn manifest_is_cached_by_head_oid_and_invalidates_on_commit() {
+        let (_dir, k) = bundle().await;
+        let repo = k.repo.as_ref().unwrap();
+        let key = repo.root().to_path_buf();
+        let rebuilds = || {
+            MANIFEST_REBUILDS
+                .get()
+                .and_then(|m| m.lock().unwrap().get(&key).copied())
+                .unwrap_or(0)
+        };
+
+        // Unborn HEAD returns empty manifest without caching.
+        assert!(manifest(repo).unwrap().head.is_none());
+        assert_eq!(rebuilds(), 0);
+
+        k.put(put("facts/one", "first"), Source::User).await.unwrap();
+        let m1 = manifest(repo).unwrap();
+        assert_eq!(rebuilds(), 1);
+        assert!(m1.files.contains_key("facts/one.md"));
+
+        // Repeated calls with unchanged HEAD hit the cache.
+        let m2 = manifest(repo).unwrap();
+        assert_eq!(rebuilds(), 1, "unchanged HEAD must hit manifest cache");
+        assert_eq!(m1.head, m2.head);
+        assert_eq!(m1.files, m2.files);
+
+        // Moving HEAD recomputes the manifest once and updates the cache.
+        k.put(put("facts/two", "second"), Source::User).await.unwrap();
+        let m3 = manifest(repo).unwrap();
+        assert_eq!(rebuilds(), 2, "new HEAD must recompute manifest");
+        assert_ne!(m3.head, m1.head);
+        assert!(m3.files.contains_key("facts/two.md"));
+        let _ = manifest(repo).unwrap();
+        assert_eq!(rebuilds(), 2, "recomputed HEAD must be cached");
     }
 }

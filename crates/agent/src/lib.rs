@@ -101,6 +101,8 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
 
 #[cfg(not(target_os = "ios"))]
 pub mod acp_child;
+#[cfg(not(target_os = "ios"))]
+pub mod harness_plugins;
 pub mod activity;
 pub mod advisor;
 pub mod ask;
@@ -4136,6 +4138,17 @@ pub enum AgentEvent {
         /// The full manifest, replacing the previous one.
         commands: Vec<HarnessCommand>,
     },
+    /// An external harness lifecycle hook reported activity (`t hook` / `harness_hook`).
+    HarnessHook {
+        /// Session.
+        session: SessionId,
+        /// Harness identifier (`claude` | `codex` | `omp` | `antigravity`).
+        harness: String,
+        /// Hook event name (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, …).
+        event: String,
+        /// Concise one-line summary extracted from the hook payload.
+        summary: String,
+    },
     /// The session's reasoning effort was set or cleared (takes effect on its next turn).
     EffortChanged {
         /// Session.
@@ -4516,6 +4529,7 @@ impl AgentEvent {
             | Self::MessageDelivered { session, .. }
             | Self::ModelChanged { session, .. }
             | Self::HarnessCommandsChanged { session, .. }
+            | Self::HarnessHook { session, .. }
             | Self::HarnessModelChanged { session, .. }
             | Self::EffortChanged { session, .. }
             | Self::Compacting { session, .. }

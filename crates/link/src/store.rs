@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use sqlx::Row as _;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 use tokio::sync::mpsc;
 
 use crate::devices::Row;
@@ -92,14 +94,16 @@ impl Store {
             .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .pragma("auto_vacuum", "INCREMENTAL")
+            .pragma("temp_store", "MEMORY")
             .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(opts)
             .await
             .with_context(|| format!("open {}", path.display()))?;
-        sqlx::migrate!("./migrations")
-            .run(&pool)
+        platform::startup::migrate::run("link", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
         let (writer, mut rx) = mpsc::unbounded_channel::<Op>();

@@ -26,7 +26,11 @@ import { promoteDraft } from '@/lib/tiles'
 import { useCompactorLabel } from '@/lib/endless'
 import { newChatPopout } from '@/lib/popout'
 import { VIEW, usePrivate } from '@/lib/private'
+import { HarnessGlyph } from '@/components/sidebar/harnessGlyph'
+import { forEngine } from '@/lib/engine-call'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
+import type { EntryInfo } from '@/rpc/bindings/method.agent.output'
 import { cn } from '@/lib/utils'
 import { type Engine, LOCAL, useEngines } from '@/link/engines'
 import type { EndlessConfig } from "@/rpc/bindings/method.agent.output"
@@ -104,8 +108,141 @@ export function pickMachine(engine: string | null): void {
     const draft = useDrafts.getState()
     draft.resetPick()
     if (draft.settings.create?.advisor) draft.setCreate({ advisor: null })
+    if (draft.settings.create?.harness) draft.setCreate({ harness: null })
   }
   target.set({ engine, cwd: null })
+}
+
+/** One entry in the new-chat Harness picker: `id: null` is native theuth, otherwise an `agents.yaml` harness key. */
+export type HarnessRow = {
+  id: string | null
+  name: string
+  description: string
+  status: string | null
+}
+
+/** Native theuth first, then every ACP harness entry configured on the target engine. */
+export function harnessRows(entries: readonly EntryInfo[] | undefined): HarnessRow[] {
+  return [
+    { id: null, name: 'theuth', description: 'Native theuth session', status: null },
+    ...(entries ?? []).map((e): HarnessRow => ({
+      id: e.name,
+      name: e.name,
+      description: e.description?.trim() || [e.command, ...e.args].join(' '),
+      status: e.status ?? null,
+    })),
+  ]
+}
+
+/** Choose the draft's harness (`null` = native theuth). Selecting an external harness clears native-only create choices. */
+export function pickHarness(harness: string | null): void {
+  const next = isHarnessSession(harness) ? harness.trim() : null
+  const draft = useDrafts.getState()
+  const cur = isHarnessSession(draft.settings.create?.harness) ? draft.settings.create!.harness!.trim() : null
+  if (cur === next) return
+  draft.resetPick()
+  draft.setCreate(
+    next
+      ? { harness: next, retention: 'durable', view: null, advisor: null, memory: undefined }
+      : { harness: null },
+  )
+}
+
+/**
+ * New-chat harness picker: "theuth" (native, default) + every configured ACP harness from `list_acp` on the target
+ * engine (glyph, description, status). Hidden when the target engine has no configured ACP harnesses and none is picked.
+ */
+export function HarnessBar({
+  harness: harnessProp,
+  entries: entriesProp,
+  engine: engineProp,
+  compact = false,
+  onPick,
+}: {
+  harness?: string | null
+  entries?: readonly EntryInfo[]
+  engine?: string | null
+  compact?: boolean
+  onPick?: (harness: string | null) => void
+}) {
+  const api = useApi()
+  const canListAcp = useQuerySupport(['list_acp'])
+  const canEngineCall = useQuerySupport(['engine_call'])
+  const { data: mesh } = useMesh()
+  const draftEngine = useDraftTarget((s) => s.engine)
+  const targetEngine = engineProp !== undefined ? engineProp : draftEngine
+  const storeHarness = useDrafts((s) => s.settings.create?.harness ?? null)
+  const harness = harnessProp !== undefined ? harnessProp : storeHarness
+  const hid = useId()
+  const remote = targetEngine !== null && targetEngine !== '' && targetEngine !== mesh?.self_id
+  const query = useQuery({
+    queryKey: remote ? [...queryKeys.acp, targetEngine] : queryKeys.acp,
+    queryFn: () => (remote ? forEngine(api, targetEngine, mesh?.self_id ?? '').list_acp(false) : api.list_acp(false)),
+    enabled: entriesProp === undefined && (remote ? canEngineCall : canListAcp),
+  })
+  const entries = entriesProp ?? query.data
+  const rows = harnessRows(entries)
+  if (!entries?.length && !isHarnessSession(harness)) return null
+  const chosen = rows.find((r) => r.id === (harness ?? null)) ?? {
+    id: harness ?? null,
+    name: harness ?? 'theuth',
+    description: '',
+    status: null,
+  }
+  const select = onPick ?? pickHarness
+  const menu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        {compact ? (
+          <button
+            id={hid}
+            type="button"
+            aria-label={`Harness: ${chosen.name}`}
+            className="wb-glass flex h-8 min-w-0 max-w-[9.5rem] shrink items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold"
+          >
+            <HarnessGlyph agent={chosen.id} className="size-3.5 shrink-0" />
+            <span className="min-w-0 truncate">{chosen.name}</span>
+            <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
+          </button>
+        ) : (
+          <Button id={hid} variant="outline" size="sm" aria-label={`Harness: ${chosen.name}`}>
+            <HarnessGlyph agent={chosen.id} className="size-3.5 shrink-0" />
+            <span className="truncate">{chosen.name}</span>
+            <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
+          </Button>
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side={compact ? 'top' : 'bottom'} align="start" className="w-[min(22rem,calc(100vw-2rem))]">
+        {rows.map((r) => (
+          <DropdownMenuItem key={r.id ?? 'theuth'} onSelect={() => select(r.id)} className="items-start gap-2.5">
+            <HarnessGlyph agent={r.id} className="mt-0.5 size-4 shrink-0 text-fg-secondary" />
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium">{r.name}</span>
+              {r.description && <span className="block truncate text-xs text-fg-secondary">{r.description}</span>}
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5 text-xs text-fg-tertiary">
+              {r.status && (
+                <span className={cn('inline-flex items-center gap-1', r.status === 'ok' ? 'text-success' : 'text-warning')}>
+                  <span className={cn('size-1.5 rounded-full', r.status === 'ok' ? 'bg-success' : 'bg-warning')} aria-hidden="true" />
+                  <span className="max-w-28 truncate">{r.status}</span>
+                </span>
+              )}
+              {r.id === (harness ?? null) && <Check className="size-3.5" aria-hidden="true" />}
+            </span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+  if (compact) return menu
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <Label htmlFor={hid} className="text-fg-secondary">
+        Harness
+      </Label>
+      {menu}
+    </div>
+  )
 }
 
 /** "Browse <machine>…": the folder typed with that machine's own path completion (`path_complete(…, engine)`). */
@@ -397,7 +534,9 @@ export function NewChat({
   const engines = useEngines((s) => s.engines)
   const create = useDrafts((s) => s.settings.create)
   const setCreate = useDrafts((s) => s.setCreate)
-  const priv = create?.retention === 'private'
+  const harness = isHarnessSession(create?.harness) ? create!.harness!.trim() : null
+  const caps = sessionCaps(harness)
+  const priv = caps.can('privateRetention') && create?.retention === 'private'
   const project = create?.project ?? null
   const pairedMeshes = pairedMeshesOf(engines)
   const rawMeshId = create?.mesh_id
@@ -414,11 +553,12 @@ export function NewChat({
     lastPreset.current = preset
   }, [preset])
   const endlessSettings = useQuery({ enabled: canQuery2, queryKey: queryKeys.endlessSettings, queryFn: () => api.endless_settings_get() })
-  const endlessOn = create?.memory ? create.memory === 'endless' : canQuery2 && (endlessSettings.data?.default_chat ?? false)
+  const endlessOn = caps.can('sessionMemory') && (create?.memory ? create.memory === 'endless' : canQuery2 && (endlessSettings.data?.default_chat ?? false))
   const draft: DraftCreate = {
     private: priv,
     project: project?.trim() || null,
     endless: endlessOn,
+    harness,
     ...(meshId !== undefined ? { meshId } : {}),
     ...(needsMeshChoice ? { needsMeshChoice: true } : {}),
     ...(syncingNote ? { waitingReason: syncingNote } : {}),
@@ -443,10 +583,12 @@ export function NewChat({
           onProject={(project) => setCreate({ project })}
           endless={endlessOn}
           onEndless={(on) => setCreate({ memory: on ? 'endless' : 'epochs' })}
+          harness={harness}
           settings={endlessSettings.data}
           syncingNote={syncingNote}
           target={
             <>
+              <HarnessBar harness={harness} />
               <MachineBar priv={priv} />
               <MeshBar priv={priv} />
             </>
@@ -548,6 +690,7 @@ export function CreateOptions({
   onProject,
   endless,
   onEndless,
+  harness = null,
   settings,
   syncingNote,
   target,
@@ -558,6 +701,7 @@ export function CreateOptions({
   onProject(v: string | null): void
   endless: boolean
   onEndless(v: boolean): void
+  harness?: string | null
   settings: EndlessConfig | undefined
   syncingNote?: string | null
   target?: ReactNode
@@ -565,14 +709,17 @@ export function CreateOptions({
   const acknowledged = usePrivate((s) => s.acknowledged)
   const acknowledge = usePrivate((s) => s.acknowledge)
   const opening = useDrafts((s) => s.opening)
+  const caps = sessionCaps(harness)
+  const allowPrivate = caps.can('privateRetention')
+  const allowEndless = caps.can('sessionMemory')
   // Two draft panes may be open at once; label ids must not collide.
   const pid = useId()
   const supported = useSupported(endlessRequirements)
-  const compactor = useCompactorLabel(settings?.model, endless && supported)
+  const compactor = useCompactorLabel(settings?.model, endless && allowEndless && supported)
   return (
     <div className="mx-auto mt-1 w-full max-w-[768px] px-4 text-sm">
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-        <Capability required={privateRequirements} hide><Tooltip>
+        {allowPrivate && <Capability required={privateRequirements} hide><Tooltip>
           <TooltipTrigger asChild>
             <label className="flex items-center gap-2">
               <Switch checked={priv} disabled={opening !== null} onCheckedChange={onPriv} aria-label="Private session" />
@@ -580,8 +727,8 @@ export function CreateOptions({
             </label>
           </TooltipTrigger>
           <TooltipContent side="bottom">Private</TooltipContent>
-        </Tooltip></Capability>
-        <Capability required={endlessRequirements} hide><Tooltip>
+        </Tooltip></Capability>}
+        {allowEndless && <Capability required={endlessRequirements} hide><Tooltip>
           <TooltipTrigger asChild>
             <label className="flex items-center gap-2">
               <Switch checked={endless} onCheckedChange={onEndless} aria-label="Fractal context" />
@@ -592,7 +739,7 @@ export function CreateOptions({
             </label>
           </TooltipTrigger>
           <TooltipContent side="bottom">Fractal context</TooltipContent>
-        </Tooltip></Capability>
+        </Tooltip></Capability>}
         <div className="flex items-center gap-2">
           <Label htmlFor={pid} className="text-fg-secondary">
             Project
@@ -607,7 +754,7 @@ export function CreateOptions({
           <span>{syncingNote}</span>
         </div>
       )}
-      {endless && (
+      {allowEndless && endless && (
         <div className="mt-3 rounded-xl border border-border-subtle bg-muted/40 p-3">
           <p className="font-medium">Fractal context</p>
           <ul className="mt-1 list-disc space-y-0.5 pl-5 text-fg-secondary">
@@ -618,7 +765,7 @@ export function CreateOptions({
           <p className="mt-2 text-xs text-fg-tertiary">Compactor: {compactor}</p>
         </div>
       )}
-      {priv && (
+      {allowPrivate && priv && (
         <div className="mt-3 rounded-xl border border-warning-border/40 bg-warning-bg p-3">
           <p className="font-medium">Private session</p>
           <ul className="mt-1 list-disc space-y-0.5 pl-5 text-fg-secondary">

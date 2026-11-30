@@ -1,0 +1,110 @@
+---
+title: Why theuth
+description: An honest guide to theuth versus coding agents, single-agent CLIs and cloud sandboxes, with direct answers about orchestration, local models, machines, MCP, secrets, sharing and current limits.
+---
+
+theuth is an AI harness that does the work and runs your other agents. It can run Claude Code, Codex, OpenCode, omp and Antigravity (`agy acp`) either directly as top-level ACP chats or as orchestrated children—briefing them, steering them while they run and verifying their results before reporting back. It also connects your machines and keeps secret values out of model context.
+
+Choose a coding agent for the code you want it to write. Choose theuth when you need to coordinate that agent with other agents, tools, machines and approvals.
+
+## Choose the layer you need.
+
+| Option | Best fit | What to know |
+| --- | --- | --- |
+| Claude Code, Codex, OpenCode, omp or Antigravity | A direct coding task in that agent's own interface | Each is a coding agent. theuth can run them directly as top-level ACP chats or as children rather than replace them |
+| A single-agent CLI or several terminals | One session at a time, or manual coordination | You write the briefs, watch the sessions and check the results yourself |
+| A cloud coding sandbox | A hosted execution environment managed by a provider | Code and secrets operate inside that provider's environment and trust boundary |
+| theuth | Coordinating models, coding agents, tools and machines with one approval model | The engine runs on your machines. External agents still need their own installation and login |
+
+This is a difference in role, not a benchmark ranking. Use the agent that fits the task. Add theuth when the work needs delegation, oversight or another machine.
+
+## Run coding agents directly or as children.
+
+With an external harness configured over the Agent Client Protocol, theuth can run Claude Code, Codex, OpenCode, omp, Antigravity or another ACP-compatible harness in a chosen directory—either as a **top-level chat** picked from the new-chat harness bar (with `/model`, `/effort`, bundled harness plugins and theuth's MCP tools) or as a **child session** spawned when communication is enabled. For child sessions, the parent writes a complete brief because the child does not inherit the conversation.
+
+The parent can message a running child, wait for a result, notice a stall and inspect the final report. For code work, the parent owns the outcome and verifies the change rather than trusting a child's claim alone. Native theuth children are also available for research, review and fan-out.
+
+Read [External harnesses](/docs/automation/harnesses) and [Delegation and subagents](/docs/automation/delegation) for setup, bundled harness plugins, child pools, steering, approvals and lifecycle limits.
+
+## Connect the machines you already have.
+
+theuth pairs machines into a mesh so work can run where the code, hardware or account already lives. Contacts and paired devices extend the same operating model beyond one desktop. This is different from moving every task into a hosted worker.
+
+Replication has a scope and private sessions do not replicate. Read [Mesh](/docs/automation/mesh) for the transport, replication rules, device pairing and relay options.
+
+## Keep secret values out of model context.
+
+The vault encrypts secret values at rest. The model can see a secret's name and use its placeholder in a tool argument, but the harness substitutes the value when the tool runs. Tool output is scrubbed if it echoes the value back.
+
+This does not make every destination trustworthy. A secret still reaches the tool or service you deliberately call. Use approvals, risk gates and the smallest practical set of credentials. Read [Secrets](/docs/reference/secrets), [Security](/docs/reference/security) and [Tools and permissions](/docs/reference/tools-permissions).
+
+## Understand public sharing before publishing.
+
+TLS for a public share terminates on your machine. The sharing edge forwards the encrypted connection and does not terminate that TLS session itself. Public shares are still public to anyone who has the link unless you use the password gate.
+
+The edge sees visitor IP addresses, hostnames, byte counts and timing. Its connection log keeps visitor IPs for 30 days by default. The domain operator can mint a certificate for any name under its domain, which would be visible in Certificate Transparency. Custom domains for shares are not built. Read [Sharing](/docs/automation/sharing) for expiry, passwords, revocation and self-hosting.
+
+## Use local execution or an isolated VM.
+
+theuth is not a hosted cloud sandbox. Its engine runs on your machines. It can also create a local Linux sandbox VM when you want an isolated desktop or a safer place to install and run something.
+
+A sandbox VM joins your mesh and receives your vault like another engine. Treat it as part of your trusted system, not as a separate secrets boundary. Read [Sandboxes](/docs/automation/sandboxes) for shared folders, network policy, snapshots and resource limits.
+
+## Frequently asked questions.
+
+**What is theuth?**
+
+theuth is an AI harness that runs on your machines. It works with models and coding agents, delegates tasks and checks results before reporting back.
+
+**Is theuth a replacement for Claude Code, Codex, OpenCode, omp or Antigravity?**
+
+No. Those are coding agents. theuth is the orchestration layer that can run them directly as top-level ACP chats or as children, steer them and verify their diffs. Use the coding agent that fits the task.
+
+**Can theuth run several coding agents?**
+
+Yes. With communication enabled and each external harness configured over ACP, theuth can spawn native children and external coding agents, message running children and receive their final reports.
+
+**Does theuth support local models?**
+
+Yes. It can use local model servers and hosted providers. Prompts go to whichever provider you configure. See [Models and providers](/docs/getting-started/models).
+
+**How does theuth handle secrets?**
+
+Secret values are encrypted at rest and substituted into approved tool calls at execution time. The model sees secret names and placeholders, not values.
+
+**What can the sharing edge see?**
+
+The edge sees visitor IP addresses, hostnames, byte counts and timing. Its connection log keeps visitor IPs for 30 days by default. TLS for public shares terminates on your machine.
+
+**What can the sharing domain operator do?**
+
+Whoever operates the sharing domain can mint a certificate for any name under it. That would be visible in Certificate Transparency. Run your own edge if that residual risk matters.
+
+**Does theuth support custom domains for public shares?**
+
+Custom domains for public shares are not built. The sharing edge uses its own domain names.
+
+**Is the theuth iPhone app on TestFlight?**
+
+Yes. The iPhone and iPad app is open on TestFlight at https://testflight.apple.com/join/6YFRTrNH. Open the link on your iPhone or iPad with Apple's TestFlight app from the App Store installed to join the external test group; Apple handles sign-up and the group may fill up. You can also pair a phone or browser through the web app.
+
+**How is theuth different from a cloud coding sandbox?**
+
+Cloud sandboxes execute in a provider's environment. theuth runs its engine on your machines and can also create local Linux sandbox VMs. It is not a hosted cloud sandbox.
+
+**Can theuth use MCP?**
+
+theuth loads local and remote MCP servers, gates their tools by risk and can expose its own tools as an MCP server. See [MCP](/docs/reference/mcp).
+
+**What leaves your machine when you use theuth?**
+
+Prompts and context go to the model provider you configure. Web requests reach the sites you use. Published shares and contact messages leave by choice. Replication between paired machines is encrypted in transit.
+
+## Read the evidence and next steps.
+
+- [AI agent statistics: key takeaways](/statistics#key-takeaways): sourced adoption, productivity, trust, orchestration and deployment findings.
+- [Where major studies disagree](/statistics#where-studies-disagree): the conflicting evidence, follow-up research and methodology.
+- [Install theuth](/docs/getting-started/installation): packages, supported operating systems, updates and first-run checks.
+- [Run your first session](/docs/getting-started/first-session): the shortest path from installation to a working session.
+- [Delegation and subagents](/docs/automation/delegation): the external-harness and native-child operating model.
+- [Security](/docs/reference/security): the five communication channels and their residual risks.

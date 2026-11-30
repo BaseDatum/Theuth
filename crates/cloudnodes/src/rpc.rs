@@ -109,7 +109,7 @@ pub trait CloudNodesApi {
     async fn cloud_logs(&self, name: String, tail: Option<u32>) -> RpcResult<NodeLogs>;
     /// Watch the node's desktop: a noVNC endpoint on this engine tunnelled over the mesh to the
     /// node, and its password (RPC only, never in an event). Fails when it was created without.
-    #[method(name = "cloud_desktop")]
+    #[method(name = "cloud_desktop", with_extensions)]
     async fn cloud_desktop(&self, name: String) -> RpcResult<DesktopOpen>;
     /// Phone-only nodes (224 §16.12): the pairing string for the node's engine, built from the
     /// node's answer on the relay and the claim's PSK (RPC answer only, never in an event or the
@@ -230,7 +230,8 @@ impl CloudNodesApiServer for Server {
         cloud().await?.logs(&name, tail).await.map_err(err)
     }
 
-    async fn cloud_desktop(&self, name: String) -> RpcResult<DesktopOpen> {
+    async fn cloud_desktop(&self, ext: &Extensions, name: String) -> RpcResult<DesktopOpen> {
+        rpc_core::owner(ext)?;
         cloud().await?.desktop(&name).await.map_err(err)
     }
 

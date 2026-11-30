@@ -566,9 +566,6 @@ impl Message<AgentEvent> for EventRelay {
         if self.served.is_empty() {
             return;
         }
-        let Ok(bytes) = serde_json::to_vec(&ev) else {
-            return;
-        };
         // A spawn / watch-only row is keyed by the child, which no viewer follows
         // yet: it also goes to the parent's stream, which a viewer of the parent does.
         let parent = match &ev {
@@ -578,7 +575,23 @@ impl Message<AgentEvent> for EventRelay {
             }
             _ => None,
         };
-        if let Some(parent) = parent {
+        let session_served = self.served.contains_key(&session.to_string());
+        let parent_served = parent.is_some_and(|p| self.served.contains_key(&p.to_string()));
+        if !session_served && !parent_served {
+            return;
+        }
+        let Ok(bytes) = serde_json::to_vec(&ev) else {
+            return;
+        };
+        if let Some(parent) = parent.filter(|_| parent_served) {
+            if !session_served {
+                self.send(parent, false, |session, seq| Msg::Event {
+                    session,
+                    seq,
+                    bytes,
+                });
+                return;
+            }
             let bytes = bytes.clone();
             self.send(parent, false, |session, seq| Msg::Event {
                 session,
@@ -586,11 +599,13 @@ impl Message<AgentEvent> for EventRelay {
                 bytes,
             });
         }
-        self.send(session, false, |session, seq| Msg::Event {
-            session,
-            seq,
-            bytes,
-        });
+        if session_served {
+            self.send(session, false, |session, seq| Msg::Event {
+                session,
+                seq,
+                bytes,
+            });
+        }
     }
 }
 

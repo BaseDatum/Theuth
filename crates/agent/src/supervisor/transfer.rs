@@ -207,7 +207,12 @@ pub(crate) async fn stop_actor<A>(actor: &ActorRef<A>)
 where
     A: kameo::Actor + Message<CancelTurn>,
 {
-    let _ = actor.tell(CancelTurn { keep: None }).await;
+    let _ = actor
+        .tell(CancelTurn {
+            keep: None,
+            drain_queue: false,
+        })
+        .await;
     let _ = actor.stop_gracefully().await;
     actor.wait_for_shutdown().await;
 }

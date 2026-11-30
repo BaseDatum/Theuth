@@ -6,7 +6,7 @@
 //! wire order and each is a full snapshot, so applying them in order makes the
 //! latest win per id; the call's own `status` is never read as a child state.
 
-use agent_client_protocol::schema::v1::SessionUpdate;
+use agent_client_protocol::v1::schema::SessionUpdate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 

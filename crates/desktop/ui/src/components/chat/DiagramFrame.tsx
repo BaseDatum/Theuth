@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils'
 import { useEngines } from '@/link/engines'
 import { Reserve } from './Reserve'
 import { useScopedDisclosure } from './disclosure'
-import { FenceContext } from './surface/JsonRenderFence'
+import { FenceContext } from './surface/FenceContext'
 import { useBare } from './surface/bare'
 
 // Design 30 §8.3, 65 §3.4: the frame every diagram card shares — pan/zoom surface, hover toolbar (Copy PNG · Save PNG… ·

@@ -413,6 +413,9 @@ async fn a_late_joiner_behind_the_pruned_outbox_gets_a_snapshot() {
         row("t2", "two", "todo"),
     ];
     converge(&[&a.pool, &b.pool], &want).await;
+    // Outbox pruning runs on `Engine::maintain()` rather than every `emit_locked`; trigger it
+    // explicitly here since this loopback harness drives `Engine` without the plugin actor.
+    a.engine.prune_outbox().await.unwrap();
     // The prune ran: A's own feed no longer starts at seq 1.
     let book = SqlitePoolOptions::new()
         .max_connections(1)

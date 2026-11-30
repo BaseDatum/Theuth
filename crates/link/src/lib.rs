@@ -657,7 +657,8 @@ impl runtime::Plugin for LinkPlugin {
         } else {
             tracing::info!("link disabled by config");
         }
-        let actor: ActorRef<LinkActor> = LinkActor::spawn(actor);
+        let actor: ActorRef<LinkActor> =
+            LinkActor::spawn_with_mailbox(actor, runtime::subscriber_mailbox());
         actor.register(LINK_ACTOR)?;
         // 69 §2: the hub serves the mesh identity; the tables follow the replica.
         follow::start(rt, &actor, ctx, store).await;

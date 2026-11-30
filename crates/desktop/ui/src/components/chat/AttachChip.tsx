@@ -2,20 +2,18 @@ import { useNavigate } from '@tanstack/react-router'
 import { AppWindow, BookOpen, Copy, Download, ExternalLink, File as FileIcon, FileSearch, FileText, type LucideIcon, MessageSquare, Mic, NotebookText, Paperclip, Presentation, StickyNote, Terminal, X } from 'lucide-react'
 import { type DragEvent, useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
-import { openViewTile } from '@/components/tiles/open'
+import { openTerminalPane } from '@/components/sidebar/CreateTerminal'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { type AttachRef, DRAG_TYPE, KIND_LABEL, type Kind, attachTo } from '@/lib/attach'
 import { extOf, readBytes, resolveDocument, resolveFile, saveBlob } from '@/lib/files'
-import { tileLeaf, usePanes } from '@/lib/panes'
 import { container, touch } from '@/lib/platform'
 import { type PopoutTarget, canPopout, openPopout } from '@/lib/popout'
 import { cn } from '@/lib/utils'
 import { useEngines } from '@/link/engines'
 import type { Api } from '@/rpc/bindings/client'
 import { useConnection } from '@/store/connection'
-import { terminalPath } from '@/store/terminals'
 import { useScopedDisclosure } from './disclosure'
 
 /** §7.5 icons; an artifact chip has no record, so it takes the generic file glyph (picker rows refine by artifact kind). */
@@ -136,12 +134,8 @@ export function useOpenRef(): (ref: AttachRef) => void {
       case 'terminal': {
         const parsed = parseTerminalId(ref.id)
         if (!parsed) return
-        const id = openViewTile({ path: terminalPath({ ...parsed, name: ref.title }), title: ref.title })
-        if (id !== null) {
-          usePanes.getState().select(tileLeaf(id))
-          return
-        }
-        return void navigate({ to: '/terminal/$engine/$shell', params: parsed, search: { name: ref.title } })
+        openTerminalPane({ engine: parsed.engine, shell: parsed.shell, name: ref.title, node: ref.meta ?? '' }, navigate)
+        return
       }
     }
   }
@@ -259,7 +253,7 @@ export function AttachChip({ item: ref, again, onRemove, className }: { item: At
   const Icon = KIND_ICON[ref.kind] ?? Paperclip
   const label = KIND_LABEL[ref.kind] ?? ref.kind
   const [shown, setShown] = useScopedDisclosure(`attach|${ref.kind}|${ref.id}`)
-  const [previewOpen, setPreviewOpen] = useState(false)
+  const [previewOpen, setPreviewOpen] = useScopedDisclosure(`attach-preview|${ref.kind}|${ref.id}`)
   const previewableFile = ref.kind === 'file' && (isImageFile(ref) || isPdfFile(ref))
   const onOpenClick = () => {
     setShown(false)

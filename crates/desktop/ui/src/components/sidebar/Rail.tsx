@@ -14,8 +14,11 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { revealSection } from '@/lib/sidebar-reveal'
 import { chatLeaves, CHAT, isDraft, PERSIST, STORAGE_KEY, usePanes } from '@/lib/panes'
 import { live, notAdvisor, notStudy, rootOf } from '@/lib/session-tree'
+import { isHarnessSession } from '@/lib/sessionCaps'
+import { HarnessGlyph } from './harnessGlyph'
 import { cn } from '@/lib/utils'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
+import { useScope } from '@/store/engine-scope'
 import { type SessionSlice, useSessionField, useSessions } from '@/store/sessions'
 import { AgentTree, ago } from './AgentTree'
 import { useDeskList } from './Desks'
@@ -333,9 +336,14 @@ const POP_ROW =
   'flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg-secondary outline-hidden hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-[active=true]:font-medium data-[active=true]:text-foreground pointer-coarse:h-10'
 
 /** The running subagents of `id`, any depth: live in its slice's tree (`children`) or, before this client saw them,
- * running in `list_sessions` (`subs`). Joined inside the selector so a streamed delta does not re-render the row. */
+ * running in `list_sessions` (`subs`). Driven by O(1) `activeSessionsKey` so streamed deltas skip scanning. */
 function useRunningSubagents(id: string, subs: readonly SessionSummary[] | undefined): { id: string; name: string }[] {
-  const key = useSessions((st) => runningKey(id, subs, st.sessions))
+  const { sessions: sessionsStore } = useScope()
+  const activeSessionsKey = useSessions((st) => st.activeSessionsKey)
+  const key = useMemo(
+    () => runningKey(id, subs, sessionsStore.getState().sessions),
+    [id, subs, activeSessionsKey, sessionsStore],
+  )
   return useMemo(() => (key ? key.split('\n').map((l) => { const [sid = '', name = ''] = l.split('\t'); return { id: sid, name } }) : []), [key])
 }
 
@@ -401,6 +409,11 @@ function PopChat({
       <div className={cn('group/pop-row relative flex items-center rounded-md', recent && 'opacity-70')}>
         <Link to="/c/$session" params={{ session: s.id }} {...drag} data-rail-item data-active={active || undefined} title={title} className={cn(POP_ROW, 'min-w-0 flex-1')} onClick={pop.close}>
           {s.pinned && <PinnedGlyph />}
+          {isHarnessSession(s.agent) && (
+            <span role="img" aria-label={s.agent} title={s.agent} className="flex shrink-0 text-fg-tertiary">
+              <HarnessGlyph agent={s.agent} className="size-3.5" />
+            </span>
+          )}
           <SessionActivity id={s.id} here={s.here} running={s.running} />
           <SessionPending id={s.id} />
           <span className="min-w-0 flex-1 truncate">{title}</span>
@@ -507,7 +520,12 @@ const sectionIcon = (s: RailSection, size: string) =>
 
 /** The green dot on a section icon: anything of Active running (`running`), or any subagent running under one of its chats. */
 function SectionDot({ section, subs, running }: { section: RailSection; subs: ReadonlyMap<string, readonly SessionSummary[]>; running: boolean }) {
-  const sub = useSessions((st) => section.items.some(({ session }) => runningKey(session.id, subs.get(session.id), st.sessions) !== ''))
+  const { sessions: sessionsStore } = useScope()
+  const activeSessionsKey = useSessions((st) => st.activeSessionsKey)
+  const sub = useMemo(
+    () => !running && section.items.some(({ session }) => runningKey(session.id, subs.get(session.id), sessionsStore.getState().sessions) !== ''),
+    [running, section.items, subs, activeSessionsKey, sessionsStore],
+  )
   if (!running && !sub) return null
   return <span className={cn(ICON_MARK, 'bg-success')} aria-label="running" />
 }

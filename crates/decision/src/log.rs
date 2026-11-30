@@ -172,16 +172,57 @@ const fn off() -> Mode {
     Mode::Off
 }
 
+/// Ordered background job for [`Log::append_async`].
+#[derive(Debug)]
+enum LogJob {
+    Write(u64, Row),
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
+
+#[derive(Debug, Default)]
+struct WriterState {
+    tx: Option<tokio::sync::mpsc::UnboundedSender<LogJob>>,
+    pending: std::collections::VecDeque<(u64, Row)>,
+    next_seq: u64,
+}
+
 /// The append-only day files under one directory.
 #[derive(Clone, Debug)]
 pub struct Log {
     dir: PathBuf,
+    writer: std::sync::Arc<parking_lot::Mutex<WriterState>>,
+    io_lock: std::sync::Arc<parking_lot::Mutex<()>>,
+}
+
+fn today_path(dir: &Path) -> PathBuf {
+    dir.join(format!("{}.jsonl", chrono::Local::now().format("%Y-%m-%d")))
+}
+
+fn append_batch_sync(dir: &Path, rows: &[Row]) -> std::io::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(today_path(dir))?;
+    let mut buf = Vec::new();
+    for row in rows {
+        serde_json::to_writer(&mut buf, row)?;
+        buf.push(b'\n');
+    }
+    f.write_all(&buf)
 }
 
 impl Log {
     /// `<data_dir>/decisions`.
     pub fn new(dir: PathBuf) -> Self {
-        Log { dir }
+        Log {
+            dir,
+            writer: std::sync::Arc::new(parking_lot::Mutex::new(WriterState::default())),
+            io_lock: std::sync::Arc::new(parking_lot::Mutex::new(())),
+        }
     }
 
     /// The directory.
@@ -190,70 +231,174 @@ impl Log {
     }
 
     fn today(&self) -> PathBuf {
-        self.dir
-            .join(format!("{}.jsonl", chrono::Local::now().format("%Y-%m-%d")))
+        today_path(&self.dir)
     }
 
-    /// Append one row to today's file, creating the directory on first use.
+    /// Append one row to today's file synchronously, creating the directory on first use.
     pub fn append(&self, row: &Row) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.today())?;
-        let mut line = serde_json::to_vec(row)?;
-        line.push(b'\n');
-        f.write_all(&line)
+        let _io = self.io_lock.lock();
+        append_batch_sync(&self.dir, std::slice::from_ref(row))
+    }
+
+    /// Enqueue one row for non-blocking background append on a `spawn_blocking` worker.
+    /// Falls back to synchronous append if called outside a Tokio runtime.
+    pub fn append_async(&self, row: Row) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            if let Err(e) = self.append(&row) {
+                tracing::warn!("decision log: {e}");
+            }
+            return;
+        }
+        let mut guard = self.writer.lock();
+        let need_spawn = guard.tx.as_ref().is_none_or(|tx| tx.is_closed());
+        if need_spawn {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<LogJob>();
+            let dir = self.dir.clone();
+            let writer = std::sync::Arc::clone(&self.writer);
+            let io_lock = std::sync::Arc::clone(&self.io_lock);
+            tokio::spawn(async move {
+                while let Some(job) = rx.recv().await {
+                    let mut seqs = Vec::new();
+                    let mut rows = Vec::new();
+                    let mut flushes = Vec::new();
+                    match job {
+                        LogJob::Write(seq, row) => {
+                            seqs.push(seq);
+                            rows.push(row);
+                        }
+                        LogJob::Flush(done) => {
+                            flushes.push(done);
+                        }
+                    }
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            LogJob::Write(seq, row) => {
+                                seqs.push(seq);
+                                rows.push(row);
+                            }
+                            LogJob::Flush(done) => {
+                                flushes.push(done);
+                            }
+                        }
+                    }
+                    if !rows.is_empty() {
+                        let d = dir.clone();
+                        let w = std::sync::Arc::clone(&writer);
+                        let io = std::sync::Arc::clone(&io_lock);
+                        let max_seq = *seqs.last().unwrap();
+                        let res = tokio::task::spawn_blocking(move || {
+                            let _io_guard = io.lock();
+                            let write_res = append_batch_sync(&d, &rows);
+                            let mut st = w.lock();
+                            while st.pending.front().is_some_and(|(s, _)| *s <= max_seq) {
+                                st.pending.pop_front();
+                            }
+                            write_res
+                        })
+                        .await;
+                        match res {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => tracing::warn!("decision log: {e}"),
+                            Err(e) => tracing::warn!("decision log writer failed: {e}"),
+                        }
+                    }
+                    for done in flushes {
+                        let _ = done.send(());
+                    }
+                }
+            });
+            guard.tx = Some(tx);
+        }
+        let seq = guard.next_seq;
+        guard.next_seq += 1;
+        guard.pending.push_back((seq, row.clone()));
+        if let Some(tx) = guard.tx.as_ref()
+            && tx.send(LogJob::Write(seq, row)).is_err()
+        {
+            guard.pending.pop_back();
+        }
+    }
+
+    /// Wait until all previously enqueued [`Self::append_async`] writes have landed on disk.
+    pub async fn flush(&self) {
+        let tx = self.writer.lock().tx.clone();
+        if let Some(tx) = tx {
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            if tx.send(LogJob::Flush(done_tx)).is_ok() {
+                let _ = done_rx.await;
+            }
+        }
     }
 
     /// Fold today's file for `family`. A missing file is zero rows.
     pub fn stats(&self, family: &Family) -> std::io::Result<FamilyStats> {
-        fold(&self.today(), family)
+        let _io = self.io_lock.lock();
+        let pending: Vec<Row> = self
+            .writer
+            .lock()
+            .pending
+            .iter()
+            .map(|(_, r)| r.clone())
+            .collect();
+        fold_with_extra(&self.today(), family, &pending)
     }
 }
 
 /// Fold one day file for one family.
 pub fn fold(path: &Path, family: &Family) -> std::io::Result<FamilyStats> {
+    fold_with_extra(path, family, &[])
+}
+
+fn fold_with_extra(path: &Path, family: &Family, extra: &[Row]) -> std::io::Result<FamilyStats> {
     let mut s = FamilyStats {
         family: family.0.clone(),
         ..FamilyStats::default()
-    };
-    let file = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(s),
-        Err(e) => return Err(e),
     };
     let mut latencies = Vec::new();
     // log_id → accepted (inner disposition); only rows of this family.
     let mut accepted_by_id: HashMap<LogId, bool> = HashMap::new();
     let mut outcomes: Vec<(LogId, Outcome)> = Vec::new();
-    for line in std::io::BufReader::new(file).lines() {
-        let line = line?;
-        let Ok(row) = serde_json::from_str::<Row>(&line) else {
-            tracing::warn!("decision log: unreadable row in {}", path.display());
-            continue;
-        };
-        match row {
-            Row::Ask(a) if &a.family == family => {
-                s.asks += 1;
-                latencies.push(a.latency_ms);
-                if a.tier == 2 {
-                    s.tier2 += 1;
-                    if a.reason.is_none() {
-                        s.tier2_accepted += 1;
-                    }
+    let mut ingest = |row: Row| match row {
+        Row::Ask(a) if &a.family == family => {
+            s.asks += 1;
+            latencies.push(a.latency_ms);
+            if a.tier == 2 {
+                s.tier2 += 1;
+                if a.reason.is_none() {
+                    s.tier2_accepted += 1;
                 }
-                match &a.reason {
-                    None => s.accepted += 1,
-                    Some(r) => *s.escalations.entry(reason_key(r)).or_default() += 1,
-                }
-                accepted_by_id.insert(a.log_id, a.reason.is_none());
             }
-            Row::Ask(_) => {}
-            Row::Outcome {
-                log_id, outcome, ..
-            } => outcomes.push((log_id, outcome)),
+            match &a.reason {
+                None => s.accepted += 1,
+                Some(r) => *s.escalations.entry(reason_key(r)).or_default() += 1,
+            }
+            accepted_by_id.insert(a.log_id, a.reason.is_none());
         }
+        Row::Ask(_) => {}
+        Row::Outcome {
+            log_id, outcome, ..
+        } => outcomes.push((log_id, outcome)),
+    };
+    match std::fs::File::open(path) {
+        Ok(file) => {
+            for line in std::io::BufReader::new(file).lines() {
+                let line = line?;
+                let Ok(row) = serde_json::from_str::<Row>(&line) else {
+                    tracing::warn!("decision log: unreadable row in {}", path.display());
+                    continue;
+                };
+                ingest(row);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if extra.is_empty() {
+                return Ok(s);
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    for row in extra {
+        ingest(row.clone());
     }
     let (mut agree, mut disagree) = (0u64, 0u64);
     for (id, outcome) in outcomes {

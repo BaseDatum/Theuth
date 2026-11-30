@@ -67,8 +67,8 @@ pub trait BoardsApi {
     /// Patch a task as the user: assign, set state, blockers, placement (67 §7.2, §12).
     #[method(name = "task_update")]
     async fn task_update(&self, id: String, patch: tasks::TaskPatch) -> RpcResult<tasks::Task>;
-    /// Move a task on the user's intent (67 §7.2): backlog ↔ todo, → cancelled,
-    /// review → done | todo, blocked → todo. `Err` names the allowed targets.
+    /// Move a task on the user's intent (67 §7.2): to any other state, reopening
+    /// a done or cancelled task included. `Err` names the allowed targets.
     /// `next` (132 D3): with `done` on a review that offered next moves, the
     /// index of the pick — `**next** (n) <label>` in the thread, the owner woken `answer`.
     #[method(name = "task_move", with_extensions)]

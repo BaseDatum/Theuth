@@ -109,6 +109,12 @@ pub const NOT_OWNER: i32 = -32013;
 /// or job on another engine. `data` is [`FrontDoorError::RunsElsewhere`].
 pub const RUNS_ELSEWHERE: i32 = -32014;
 
+/// JSON-RPC error code: a forwarded call reached a connected peer whose Theuth
+/// build does not implement the requested method (`-32601` on the peer).
+/// Rewritten from `-32601` so the caller's RPC client does not mistake the
+/// remote peer's missing method for the connected hub lacking it.
+pub const PEER_UNSUPPORTED_CODE: i32 = -32015;
+
 /// How long a forwarded call waits for the owner's answer.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -459,9 +465,10 @@ pub async fn to_engine<T: DeserializeOwned>(
 
 /// One call to `peer` verbatim over `theuth/rpc/1`, never a second hop. `Ok(None)`: it cannot be
 /// sent from here (this request was itself forwarded, no mesh transport, `peer` not connected) —
-/// the caller keeps its local answer. `Err`: the peer's error verbatim, or [`OWNER_UNREACHABLE`]
-/// when it gave no usable answer within [`TIMEOUT`]. 69: the document hub-only owner calls
-/// (`doc_members`, links, `doc_create`, …) ride this to the lease holder.
+/// the caller keeps its local answer. `Err`: the peer's error (with `-32601` rewritten to
+/// [`PEER_UNSUPPORTED_CODE`] so an older peer never poisons hub capability discovery), or
+/// [`OWNER_UNREACHABLE`] when it gave no usable answer within [`TIMEOUT`]. 69: the document
+/// hub-only owner calls (`doc_members`, links, `doc_create`, …) ride this to the lease holder.
 pub async fn to_peer<T: DeserializeOwned>(
     ext: &Extensions,
     peer: &PeerId,
@@ -479,10 +486,14 @@ pub async fn to_peer_within<T: DeserializeOwned>(
     params: impl Serialize,
     wait: Duration,
 ) -> RpcResult<Option<T>> {
-    to_peer_via(ext, transport().await, peer, method, params, wait).await
+    to_peer_via_translated(ext, transport().await, peer, method, params, wait).await
 }
 
-/// [`to_peer_within`] over a given transport (`None`: no mesh).
+/// [`to_peer_within`] over a given transport (`None`: no mesh), returning the
+/// peer's raw JSON-RPC error for callers that apply their own error classifier
+/// (such as `rpc_machines::classify`, which maps `-32601` to `NOT_APPLICABLE`).
+/// Public forwarding entry points go through [`to_peer_via_translated`] so a
+/// peer's `-32601` never reaches an RPC client verbatim.
 pub(crate) async fn to_peer_via<T: DeserializeOwned>(
     ext: &Extensions,
     transport: Option<Arc<dyn Transport>>,
@@ -504,6 +515,23 @@ pub(crate) async fn to_peer_via<T: DeserializeOwned>(
             .map_err(|e| internal(e.to_string())),
         Err(Err(e)) => Err(e),
         Err(Ok(why)) => Err(unreachable(peer.0.clone(), &why).await),
+    }
+}
+
+/// [`to_peer_via`] with a remote peer's `-32601` (`Method not found`) rewritten
+/// to [`PEER_UNSUPPORTED_CODE`] so an older peer never poisons the caller's
+/// capability discovery for this hub.
+pub(crate) async fn to_peer_via_translated<T: DeserializeOwned>(
+    ext: &Extensions,
+    transport: Option<Arc<dyn Transport>>,
+    peer: &PeerId,
+    method: &str,
+    params: impl Serialize,
+    wait: Duration,
+) -> RpcResult<Option<T>> {
+    match to_peer_via(ext, transport, peer, method, params, wait).await {
+        Ok(v) => Ok(v),
+        Err(e) => Err(translate_peer_error_for(e, peer, method).await),
     }
 }
 
@@ -602,10 +630,14 @@ async fn answer(
 ) -> anyhow::Result<()> {
     let (read, mut write) = tokio::io::split(stream);
     let mut line = String::new();
-    BufReader::with_capacity(64 * 1024, read)
-        .take(MAX_LINE as u64)
-        .read_line(&mut line)
-        .await?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        BufReader::with_capacity(64 * 1024, read)
+            .take(MAX_LINE as u64)
+            .read_line(&mut line),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("forwarded request read timed out"))??;
     anyhow::ensure!(!line.trim().is_empty(), "empty request");
     let (rp, _) = methods.raw_json_request(line.trim_end(), 1).await?;
     let mut out = rp.get().to_owned();
@@ -667,4 +699,156 @@ fn internal(msg: String) -> ErrorObjectOwned {
         None::<()>,
     )
 }
+
+/// Rewrite a remote peer's `-32601` (`Method not found`) error to
+/// [`PEER_UNSUPPORTED_CODE`] so a forwarded peer lacking `method` never poisons
+/// the caller's capability discovery for this hub. Non-`-32601` errors pass
+/// through unchanged.
+pub fn translate_peer_error(
+    e: ErrorObjectOwned,
+    peer_label: &str,
+    method: &str,
+) -> ErrorObjectOwned {
+    if e.code() == jsonrpsee::types::error::METHOD_NOT_FOUND_CODE {
+        ErrorObjectOwned::owned(
+            PEER_UNSUPPORTED_CODE,
+            format!(
+                "{peer_label} is running an older version of Theuth that does not support `{method}` — update Theuth on that machine"
+            ),
+            None::<()>,
+        )
+    } else {
+        e
+    }
+}
+
+/// Resolve a human-readable label for `peer` (its mesh display name when
+/// available, else its short peer id) and apply [`translate_peer_error`].
+pub(crate) async fn translate_peer_error_for(
+    e: ErrorObjectOwned,
+    peer: &PeerId,
+    method: &str,
+) -> ErrorObjectOwned {
+    if e.code() != jsonrpsee::types::error::METHOD_NOT_FOUND_CODE {
+        return e;
+    }
+    let label = peer_label(peer).await;
+    translate_peer_error(e, &label, method)
+}
+
+async fn peer_label(peer: &PeerId) -> String {
+    let name = match kameo::actor::ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR) {
+        Ok(Some(m)) => m
+            .ask(mesh::Status)
+            .await
+            .ok()
+            .and_then(|s| {
+                s.peers
+                    .into_iter()
+                    .find(|p| p.id.0 == peer.0)
+                    .map(|p| p.name)
+            })
+            .filter(|n| !n.trim().is_empty()),
+        _ => None,
+    };
+    name.unwrap_or_else(|| peer.0.get(..8).unwrap_or(&peer.0).to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::communication::mesh::loopback::nodes;
+
+    #[test]
+    fn translate_peer_error_rewrites_method_not_found_and_preserves_other_errors() {
+        let not_found = ErrorObjectOwned::owned(
+            jsonrpsee::types::error::METHOD_NOT_FOUND_CODE,
+            "Method not found",
+            None::<()>,
+        );
+        let rewritten = translate_peer_error(not_found, "Windows-PC", "engine_shell");
+        assert_eq!(rewritten.code(), PEER_UNSUPPORTED_CODE);
+        assert_ne!(
+            rewritten.code(),
+            jsonrpsee::types::error::METHOD_NOT_FOUND_CODE
+        );
+        assert!(
+            rewritten.message().contains("Windows-PC")
+                && rewritten.message().contains("engine_shell")
+                && rewritten.message().contains("update Theuth"),
+            "unexpected message: {}",
+            rewritten.message()
+        );
+
+        let other = ErrorObjectOwned::owned(
+            rpc_core::ASK_FAILED,
+            "shell exited",
+            Some(serde_json::json!({"detail": 1})),
+        );
+        let kept = translate_peer_error(other.clone(), "Windows-PC", "engine_shell");
+        assert_eq!(kept.code(), other.code());
+        assert_eq!(kept.message(), other.message());
+        assert_eq!(
+            kept.data().map(RawValue::get),
+            other.data().map(RawValue::get)
+        );
+    }
+
+    #[tokio::test]
+    async fn to_peer_via_translated_rewrites_remote_method_not_found() {
+        let [hub, peer] = nodes(&["hub", "win-old"]).try_into().ok().unwrap();
+        let mut module = jsonrpsee::RpcModule::new(());
+        module
+            .register_method("fail_other", |_, _, _| -> RpcResult<()> {
+                Err(rpc_core::failed("custom failure"))
+            })
+            .unwrap();
+        let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
+        let server = tokio::spawn(serve(rt.clone(), peer, module.into()));
+
+        let ext = Extensions::new();
+        let target = PeerId("win-old".into());
+        let transport: Option<Arc<dyn Transport>> = Some(hub as Arc<dyn Transport>);
+
+        let missing = to_peer_via_translated::<serde_json::Value>(
+            &ext,
+            transport.clone(),
+            &target,
+            "engine_shell",
+            (None::<String>,),
+            TIMEOUT,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing.code(), PEER_UNSUPPORTED_CODE);
+        assert_ne!(
+            missing.code(),
+            jsonrpsee::types::error::METHOD_NOT_FOUND_CODE
+        );
+        assert!(
+            missing.message().contains("win-old")
+                && missing.message().contains("engine_shell")
+                && missing.message().contains("update Theuth"),
+            "unexpected message: {}",
+            missing.message()
+        );
+
+        let other = to_peer_via_translated::<()>(
+            &ext,
+            transport,
+            &target,
+            "fail_other",
+            serde_json::json!([]),
+            TIMEOUT,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(other.code(), rpc_core::ASK_FAILED);
+        assert_eq!(other.message(), "custom failure");
+
+        rt.shutdown.cancel();
+        let _ = server.await;
+    }
+}
+
 

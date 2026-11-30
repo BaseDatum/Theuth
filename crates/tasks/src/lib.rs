@@ -193,9 +193,10 @@ pub struct UpdateTask {
 }
 
 /// `ask` → `Result<Task, String>`: `task_move` — a state change on the caller's
-/// intent (backlog ↔ todo, → cancelled, review → done | todo, blocked → todo …),
-/// guarded like [`UpdateTask`]; `Err` names the allowed targets. `note` is
-/// appended to the thread as a comment.
+/// intent, guarded like [`UpdateTask`]: the user may move a task to any other
+/// state (reopening a done or cancelled one included); an agent follows the
+/// transition table (backlog ↔ todo, → cancelled, review → done | todo …) and
+/// `Err` names its allowed targets. `note` is appended to the thread as a comment.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MoveTask {
     /// Which.

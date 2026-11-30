@@ -12,15 +12,18 @@ declare const __RELEASE_VERSION__: string;
 
 const GITHUB = "https://github.com/BaseDatum/Theuth";
 const APP = "https://app.theuth.io";
+const TESTFLIGHT = "https://testflight.apple.com/join/6YFRTrNH";
+const TUNZIP = "https://tun.zip";
 const RELEASES_API = "https://api.github.com/repos/BaseDatum/Theuth/releases/latest";
 /** Release artifacts are attached to each GitHub Release tag as v<version>/theuth_<version>_<target>. */
 const artifact = (v: string, target: string) => `${GITHUB}/releases/download/v${v}/theuth_${v}_${target}`;
 
-type Os = "macos" | "windows" | "linux";
+type Os = "macos" | "windows" | "linux" | "ios";
 
 /** navigator.userAgentData.platform where Chromium ships it, the UA string elsewhere; anything unrecognised is a Mac. */
 function detectOs(): Os {
   const p = ((navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.userAgent).toLowerCase();
+  if (p.includes("iphone") || p.includes("ipad") || p.includes("ipod")) return "ios";
   if (p.includes("windows")) return "windows";
   if (p.includes("linux") || p.includes("x11") || p.includes("android")) return "linux";
   return "macos";
@@ -45,8 +48,17 @@ function Wordmark({ height = 13 }: { height?: number }) {
   );
 }
 
-/** Per OS: the install command (none for Windows: there is no script), the note, and the downloads; the first download is the primary. */
-const OSES: Record<Os, { label: string; cmd: string | null; note: string; files: [string, string][] }> = {
+/** Per OS: the install command (none for Windows or iOS), the note, and the downloads or external beta link; the first download is the primary. */
+const OSES: Record<
+  Os,
+  {
+    label: string;
+    cmd: string | null;
+    note: string;
+    files: [string, string][];
+    external?: { cta: string; href: string; docPath: string; docLabel: string };
+  }
+> = {
   macos: {
     label: "macOS",
     cmd: "brew update\nbrew install --cask basedatum/tap/theuth",
@@ -82,6 +94,18 @@ const OSES: Record<Os, { label: string; cmd: string | null; note: string; files:
       ["CLI ARM64", "linux-aarch64.tar.gz"],
     ],
   },
+  ios: {
+    label: "iPhone (TestFlight)",
+    cmd: null,
+    note: "iPhone and iPad (iOS / iPadOS 17+). Open the TestFlight link on your device with Apple's TestFlight app from the App Store installed; Apple handles sign-up and the external test group may fill up. Once installed, pair with your mesh via Settings › Network › Devices.",
+    files: [],
+    external: {
+      cta: "Join the iPhone beta",
+      href: TESTFLIGHT,
+      docPath: "getting-started/installation#iphone-and-ipad",
+      docLabel: "iPhone & iPad setup guide →",
+    },
+  },
 };
 
 function Install({ os, setOs, version }: { os: Os; setOs: (os: Os) => void; version: string }) {
@@ -104,7 +128,7 @@ function Install({ os, setOs, version }: { os: Os; setOs: (os: Os) => void; vers
       <div className="border border-well bg-raised">
         <div
           role="tablist"
-          className="grid grid-cols-3 border-b border-well bg-well text-[13px] font-medium"
+          className="grid grid-cols-2 border-b border-well bg-well text-[13px] font-medium sm:grid-cols-4"
         >
           {(Object.keys(OSES) as Os[]).map((id) => (
             <button
@@ -114,8 +138,8 @@ function Install({ os, setOs, version }: { os: Os; setOs: (os: Os) => void; vers
               onClick={() => setOs(id)}
               className={
                 id === os
-                  ? "bg-raised py-3 text-fg shadow-[inset_0_-2px_0_var(--accent)] transition-colors duration-[120ms]"
-                  : "py-3 text-fg-3 transition-colors duration-[120ms] hover:text-fg-2"
+                  ? "bg-raised px-2 py-3 text-fg shadow-[inset_0_-2px_0_var(--accent)] transition-colors duration-[120ms]"
+                  : "px-2 py-3 text-fg-3 transition-colors duration-[120ms] hover:text-fg-2"
               }
             >
               {OSES[id].label}
@@ -143,18 +167,37 @@ function Install({ os, setOs, version }: { os: Os; setOs: (os: Os) => void; vers
         )}
         <div className="p-5 font-mono text-[13px]">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <a
-              href={artifact(version, active.files[0]![1])}
-              className="btn btn-primary h-9 px-4 text-[13px]"
-            >
-              Download {active.files[0]![0]}
-            </a>
-            <a
-              href={`${GITHUB}/releases`}
-              className="text-[12px] text-fg-3 underline decoration-fg-3/60 underline-offset-4 hover:text-fg"
-            >
-              v{version} on GitHub Releases →
-            </a>
+            {active.external ? (
+              <>
+                <a
+                  href={active.external.href}
+                  className="btn btn-primary h-9 px-4 text-[13px]"
+                >
+                  {active.external.cta}
+                </a>
+                <Doc
+                  path={active.external.docPath}
+                  className="text-[12px] text-fg-3 underline decoration-fg-3/60 underline-offset-4 hover:text-fg"
+                >
+                  {active.external.docLabel}
+                </Doc>
+              </>
+            ) : (
+              <>
+                <a
+                  href={artifact(version, active.files[0]![1])}
+                  className="btn btn-primary h-9 px-4 text-[13px]"
+                >
+                  Download {active.files[0]![0]}
+                </a>
+                <a
+                  href={`${GITHUB}/releases`}
+                  className="text-[12px] text-fg-3 underline decoration-fg-3/60 underline-offset-4 hover:text-fg"
+                >
+                  v{version} on GitHub Releases →
+                </a>
+              </>
+            )}
           </div>
           {active.files.length > 1 && (
             <ul className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2.5 border-t border-well/60 pt-4">
@@ -258,6 +301,11 @@ const SURFACES: { group: string; doc: string; items: { name: string; href?: stri
     group: "Away from it",
     doc: "automation/channels",
     items: [
+      {
+        name: "iPhone & iPad (TestFlight)",
+        href: TESTFLIGHT,
+        body: "Native iOS and iPadOS app paired over the encrypted link, with web-view tiles and Apple Pencil whiteboards. Open to the public on TestFlight.",
+      },
       {
         name: "app.theuth.io",
         href: APP,
@@ -380,7 +428,7 @@ const TEAM = [
   },
 ];
 
-const SOON = ["iPhone app: paired over the encrypted link, Liquid Glass chrome, web-view tiles", "Android app"];
+const SOON = ["Android app"];
 const NOT = [
   "Discord or WhatsApp",
   "Intel Mac builds",
@@ -404,6 +452,7 @@ const DOCS_SECTIONS: { title: string; path: string; body: string; links: [string
     body: "Install, the first session, picking a model.",
     links: [
       ["Quickstart", "getting-started"],
+      ["Why theuth", "getting-started/why-theuth"],
       ["Installation", "getting-started/installation"],
       ["First session", "getting-started/first-session"],
       ["Models", "getting-started/models"],
@@ -466,8 +515,10 @@ const DOCS_SECTIONS: { title: string; path: string; body: string; links: [string
 
 export function App() {
   const [version, setVersion] = useState(__RELEASE_VERSION__);
-  const [os, setOs] = useState<Os>(detectOs);
+  // macOS is the stable prerendered default. Detect the real OS after hydration to avoid a markup mismatch.
+  const [os, setOs] = useState<Os>("macos");
   useEffect(() => {
+    setOs(detectOs());
     // Follow newer GitHub Releases at runtime when reachable; while the repo is private (404) or rate-limited, keep __RELEASE_VERSION__.
     fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } })
       .then((r) => (r.ok ? (r.json() as Promise<{ tag_name?: string }>) : null))
@@ -495,6 +546,9 @@ export function App() {
         <nav aria-label="Primary" className="flex items-center gap-3 text-[14px] text-fg-2 sm:gap-6">
           <a href={DOCS} className="nav-link">
             docs
+          </a>
+          <a href="/statistics" className="nav-link max-sm:hidden">
+            statistics
           </a>
           <a href={GITHUB} className="nav-link max-sm:hidden">
             github
@@ -526,9 +580,17 @@ export function App() {
               <a href="#install" className="btn btn-primary">
                 Install
               </a>
-              <a href={artifact(version, OSES[os].files[0]![1])} className="btn">
-                Download for {OSES[os].label}
+              <a
+                href={OSES[os].external ? OSES[os].external.href : artifact(version, OSES[os].files[0]![1])}
+                className="btn"
+              >
+                {OSES[os].external ? OSES[os].external.cta : `Download for ${OSES[os].label}`}
               </a>
+              {!OSES[os].external && (
+                <a href={TESTFLIGHT} className="btn">
+                  Join the iPhone beta
+                </a>
+              )}
             </div>
             <p className="mt-6 flex flex-wrap items-center gap-x-6 text-[14px] text-fg-3">
               <span>
@@ -852,18 +914,24 @@ export function App() {
         <section className="mx-auto max-w-[1400px] px-6 pb-36 md:px-10">
           <div className="grid gap-12 md:w-[54%] md:grid-cols-2">
             <div>
-              <h2 className="text-[18px] font-medium">Coming soon</h2>
+              <h2 className="text-[18px] font-medium">iPhone &amp; iPad beta</h2>
+              <p className="mt-5 text-[15px] leading-relaxed text-fg-2">
+                Paired over the encrypted link, Liquid Glass chrome, web-view
+                tiles and Apple Pencil whiteboards — open on TestFlight.
+              </p>
+              <a href={TESTFLIGHT} className="btn mt-6">
+                Join the iPhone beta
+              </a>
+              <p className="mt-2 text-[13px] text-fg-3">
+                Open on your iPhone or iPad with Apple's TestFlight app
+                installed; Apple handles sign-up and the group may fill up.
+              </p>
+              <h2 className="mt-10 text-[18px] font-medium">Coming soon</h2>
               <ul className="mt-5 space-y-2 text-[15px] text-fg-2">
                 {SOON.map((s) => (
                   <li key={s}>{s}</li>
                 ))}
               </ul>
-              <button disabled className="btn mt-8" title="Coming soon">
-                Join the testing group
-              </button>
-              <p className="mt-2 text-[13px] text-fg-3">
-                The group opens with the mobile betas.
-              </p>
             </div>
             <div>
               <h2 className="text-[18px] font-medium">Not here</h2>
@@ -952,7 +1020,9 @@ export function App() {
               app.theuth.io
             </a>
             <span>relay.theuth.io</span>
-            <span>tun.zip</span>
+            <a href={TUNZIP} className="nav-link">
+              tun.zip
+            </a>
           </nav>
         </div>
       </footer>

@@ -44,11 +44,30 @@ export const placeholderOf = (from: string, f: ContactFile): FileNote => ({
   ...(f.size == null ? {} : { bytes: f.size }),
 });
 
+/** Find the newest assistant entry id in `entries`, or `null` when none exists. */
+export function findLastAssistantId(entries: readonly Entry[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i]!.kind === "assistant") return entries[i]!.id;
+  }
+  return null;
+}
+
+/** Whether `entries` contains any greyed interrupted partial entry. */
+export function hasInterruptedEntry(entries: readonly Entry[]): boolean {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i]!.kind === "interrupted") return true;
+  }
+  return false;
+}
+
 /** A session we know nothing about yet. */
 export function empty(id: string): SessionSlice {
   return {
     id,
     entries: [],
+    hasInterrupted: false,
+    lastAssistantId: null,
+    entriesVersion: 0,
     running: false,
     waiting: false,
     activity: "idle",
@@ -131,24 +150,48 @@ export function settleCompacting(s: SessionSlice): SessionSlice {
     : s;
 }
 
+function parsePartialObject(args: string): Record<string, unknown> | undefined {
+  try {
+    const v: unknown = JSON.parse(jsonrepair(args));
+    return typeof v === "object" && v !== null ? (v as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function showFromObject(v: Record<string, unknown>): { name?: string; writing: boolean } {
+  const { name, path, content } = v;
+  const file =
+    typeof name === "string" && name
+      ? name
+      : typeof path === "string" && path
+        ? path.slice(path.lastIndexOf("/") + 1) || undefined
+        : undefined;
+  return { name: file, writing: content !== undefined };
+}
+
+function appFromObject(
+  v: Record<string, unknown>,
+): Partial<Pick<AppDraft, "name" | "title" | "source" | "edit" | "base">> {
+  const { name, title, source, edit, base_call_id } = v;
+  return {
+    ...(typeof name === "string" && name ? { name } : {}),
+    ...(typeof title === "string" && title ? { title } : {}),
+    ...(typeof source === "string" ? { source } : {}),
+    ...(typeof edit === "boolean" ? { edit } : {}),
+    ...(typeof base_call_id === "string" && base_call_id
+      ? { base: base_call_id }
+      : {}),
+  };
+}
+
 /** What a streaming `show` call is doing, read off its partial JSON arguments: `name` (else the base name of
  * `path`) and whether a `content` key is present (writing a file vs showing an existing one). `undefined` until it parses. */
 export function partialShow(
   args: string,
 ): { name?: string; writing: boolean } | undefined {
-  try {
-    const v: unknown = JSON.parse(jsonrepair(args));
-    if (typeof v !== "object" || v === null) return undefined;
-    const { name, path, content } = v as Record<string, unknown>;
-    const file =
-      typeof name === "string" && name
-        ? name
-        : typeof path === "string" && path
-          ? path.slice(path.lastIndexOf("/") + 1) || undefined
-          : undefined;
-    return { name: file, writing: content !== undefined };
-  } catch {}
-  return undefined;
+  const v = parsePartialObject(args);
+  return v ? showFromObject(v) : undefined;
 }
 
 /** The `app` tool's arguments read off a partial (or complete) JSON envelope: only the envelope is repaired, never the
@@ -159,28 +202,13 @@ export function partialApp(
 ):
   | Partial<Pick<AppDraft, "name" | "title" | "source" | "edit" | "base">>
   | undefined {
-  let v: unknown = args;
-  if (typeof args === "string") {
-    try {
-      v = JSON.parse(jsonrepair(args));
-    } catch {
-      return undefined;
-    }
-  }
-  if (typeof v !== "object" || v === null) return undefined;
-  const { name, title, source, edit, base_call_id } = v as Record<
-    string,
-    unknown
-  >;
-  return {
-    ...(typeof name === "string" && name ? { name } : {}),
-    ...(typeof title === "string" && title ? { title } : {}),
-    ...(typeof source === "string" ? { source } : {}),
-    ...(typeof edit === "boolean" ? { edit } : {}),
-    ...(typeof base_call_id === "string" && base_call_id
-      ? { base: base_call_id }
-      : {}),
-  };
+  const v =
+    typeof args === "string"
+      ? parsePartialObject(args)
+      : typeof args === "object" && args !== null
+        ? (args as Record<string, unknown>)
+        : undefined;
+  return v ? appFromObject(v) : undefined;
 }
 
 /** The newest tool card for `callId`. */
@@ -249,7 +277,7 @@ function interject(s: SessionSlice, entry: Entry): SessionSlice {
     (last?.kind === "assistant" && last.open) ||
     (last?.kind === "reasoning" && !last.done);
   const at = s.entries.length - (streaming ? 1 : 0);
-  return { ...s, entries: s.entries.toSpliced(at, 0, entry) };
+  return { ...s, entries: s.entries.toSpliced(at, 0, entry), entriesVersion: s.entriesVersion + 1 };
 }
 
 /** `09:00` local of an RFC 3339 instant; the raw attribute when it does not parse. */
@@ -402,7 +430,7 @@ function addAdvisory(s: SessionSlice, entry: Advisory): SessionSlice {
   if (at < 0) return interject({ ...s, live: s.live + 1 }, entry);
   const cur = s.entries[at] as Advisory;
   return cur.seq === undefined && entry.seq !== undefined
-    ? { ...s, entries: replaceAt(s.entries, at, { ...cur, seq: entry.seq }) }
+    ? { ...s, entries: replaceAt(s.entries, at, { ...cur, seq: entry.seq }), entriesVersion: s.entriesVersion + 1 }
     : s;
 }
 
@@ -714,14 +742,22 @@ function closeTail(s: SessionSlice, e: WireEvent, ctx: Ctx): SessionSlice {
           ? undefined
           : Math.max(0, ctx.now - last.startedAt);
     const { startedAt: _started, ...rest } = last;
-    return { ...s, entries: replaceAt(s.entries, at, { ...rest, done: true, ms }) };
+    return { ...s, entries: replaceAt(s.entries, at, { ...rest, done: true, ms }), entriesVersion: s.entriesVersion + 1 };
   }
   if (last?.kind === "assistant" && last.open && e.type !== "TextDelta") {
+    if (last.text.trim()) {
+      return {
+        ...s,
+        entries: replaceAt(s.entries, at, { ...last, open: false }),
+        entriesVersion: s.entriesVersion + 1,
+      };
+    }
+    const entries = s.entries.slice(0, at);
     return {
       ...s,
-      entries: last.text.trim()
-        ? replaceAt(s.entries, at, { ...last, open: false })
-        : s.entries.slice(0, at),
+      entries,
+      lastAssistantId: findLastAssistantId(entries),
+      entriesVersion: s.entriesVersion + 1,
     };
   }
   return s;
@@ -734,11 +770,16 @@ function patchTool(
   s: SessionSlice,
   pick: (t: Tool) => boolean,
   patch: (t: Tool) => Entry,
+  structural = true,
 ): SessionSlice {
   for (let at = s.entries.length - 1; at >= 0; at--) {
     const t = s.entries[at];
     if (t?.kind === "tool" && pick(t))
-      return { ...s, entries: replaceAt(s.entries, at, patch(t)) };
+      return {
+        ...s,
+        entries: replaceAt(s.entries, at, patch(t)),
+        ...(structural ? { entriesVersion: s.entriesVersion + 1 } : {}),
+      };
   }
   return s;
 }
@@ -757,6 +798,7 @@ function patchJob(
       const next = job && f(job);
       return next ? { ...rest, job: next } : rest;
     },
+    false,
   );
 }
 
@@ -1081,23 +1123,35 @@ export function apply(
     case "CodeToolRan":
       return { ...slice, codemap: codeToolRan(slice.codemap, e) };
     case "ToolCallProgress": {
-      const next = {
+      const toolName = toolOf(slice, e.call_id)?.name;
+      if (toolName === "app") {
+        // Parse/repair partial JSON once, never twice for `app`.
+        const parsed = parsePartialObject(e.args);
+        const next = {
+          ...slice,
+          progress: new Map(slice.progress).set(e.call_id, {
+            ...(parsed ? showFromObject(parsed) : undefined),
+            bytes: e.args.length,
+          }),
+        };
+        // A chunk whose envelope does not repair yet keeps the previous source; only the byte count moves.
+        return patchDraft(next, e.call_id, (d) => ({
+          source: "",
+          edit: false,
+          ...d,
+          ...(parsed ? appFromObject(parsed) : undefined),
+          bytes: e.args.length,
+          status: "streaming",
+        }));
+      }
+      const showInfo = toolName === undefined || toolName === "show" ? partialShow(e.args) : undefined;
+      return {
         ...slice,
         progress: new Map(slice.progress).set(e.call_id, {
-          ...partialShow(e.args),
+          ...showInfo,
           bytes: e.args.length,
         }),
       };
-      if (toolOf(slice, e.call_id)?.name !== "app") return next;
-      // A chunk whose envelope does not repair yet keeps the previous source; only the byte count moves.
-      return patchDraft(next, e.call_id, (d) => ({
-        source: "",
-        edit: false,
-        ...d,
-        ...partialApp(e.args),
-        bytes: e.args.length,
-        status: "streaming",
-      }));
     }
     case "ArtifactShown":
       return patchDraft(
@@ -1234,6 +1288,7 @@ function turn(
       return {
         ...s,
         entries,
+        ...(entries !== s.entries ? { entriesVersion: s.entriesVersion + 1 } : {}),
         running: true,
         waiting: true,
         activity: "thinking",
@@ -1266,48 +1321,80 @@ function turn(
         ...s,
         queued: s.queued.toSpliced(at, 1),
         entries: [...s.entries, ...(view ? [view] : []), ...rows.map((x, i): Entry => (i === you && x.kind === "user" ? { ...x, at: Date.now(), files: q.files } : { ...x, at: Date.now() }))],
+        entriesVersion: s.entriesVersion + 1,
         lastInjected: e.turn,
       };
     }
     case "TextDelta": {
       // 109 §8.2: the regenerated reply's first delta replaces the greyed partial.
-      const base = s.entries.some((x) => x.kind === "interrupted") ? s.entries.filter((x) => x.kind !== "interrupted") : s.entries;
+      const hadInterrupted = s.hasInterrupted;
+      const base = hadInterrupted ? s.entries.filter((x) => x.kind !== "interrupted") : s.entries;
       const at = base.length - 1;
       const last = base[at];
-      const entries =
-        last?.kind === "assistant" && last.open
-          ? replaceAt(base, at, { ...last, text: last.text + e.text })
-          : [
-              ...base,
-              {
-                id: nextId(),
-                kind: "assistant" as const,
-                text: e.text,
-                open: true,
-                turn: s.turnSeq,
-                at: Date.now(),
-              },
-            ];
+      if (last?.kind === "assistant" && last.open) {
+        const entries = replaceAt(base, at, { ...last, text: last.text + e.text });
+        // 146 D7: a turn-scoped event means a turn runs, whatever a late reseed said.
+        return {
+          ...s,
+          entries,
+          hasInterrupted: false,
+          ...(hadInterrupted ? { entriesVersion: s.entriesVersion + 1 } : {}),
+          running: true,
+          waiting: false,
+          activity: "streaming",
+        };
+      }
+      const id = nextId();
+      const entries = [
+        ...base,
+        {
+          id,
+          kind: "assistant" as const,
+          text: e.text,
+          open: true,
+          turn: s.turnSeq,
+          at: Date.now(),
+        },
+      ];
       // 146 D7: a turn-scoped event means a turn runs, whatever a late reseed said.
-      return { ...s, entries, running: true, waiting: false, activity: "streaming" };
+      return {
+        ...s,
+        entries,
+        hasInterrupted: false,
+        lastAssistantId: id,
+        entriesVersion: s.entriesVersion + 1,
+        running: true,
+        waiting: false,
+        activity: "streaming",
+      };
     }
     case "ReasoningDelta": {
       const at = s.entries.length - 1;
       const last = s.entries[at];
-      const entries =
-        last?.kind === "reasoning" && !last.done
-          ? replaceAt(s.entries, at, { ...last, text: last.text + e.text })
-          : [
-              ...s.entries,
-              {
-                id: nextId(),
-                kind: "reasoning" as const,
-                text: e.text,
-                done: false,
-                startedAt: ctx.now,
-              },
-            ];
-      return { ...s, entries, waiting: false, activity: "reasoning" };
+      if (last?.kind === "reasoning" && !last.done) {
+        return {
+          ...s,
+          entries: replaceAt(s.entries, at, { ...last, text: last.text + e.text }),
+          waiting: false,
+          activity: "reasoning",
+        };
+      }
+      return {
+        ...s,
+        entries: [
+          ...s.entries,
+          {
+            id: nextId(),
+            kind: "reasoning" as const,
+            text: e.text,
+            done: false,
+            startedAt: ctx.now,
+          },
+        ],
+        entriesVersion: s.entriesVersion + 1,
+        waiting: false,
+        activity: "reasoning",
+      };
     }
     case "ToolCallPending":
       return {
@@ -1329,6 +1416,7 @@ function turn(
             ...(s.turnBy ? { by: s.turnBy } : {}),
           },
         ],
+        entriesVersion: s.entriesVersion + 1,
       };
     case "ToolCallStarted": {
       const at = s.entries.findIndex(
@@ -1352,6 +1440,7 @@ function turn(
       const next = {
         ...s,
         entries,
+        entriesVersion: s.entriesVersion + 1,
         progress: without(s.progress, e.call_id),
         browser: s.browser || e.name.startsWith("browser_"),
         codemap: codeEdited(s.codemap, e.name, e.args),
@@ -1407,6 +1496,7 @@ function turn(
         {
           ...s,
           entries,
+          ...(entries !== s.entries ? { entriesVersion: s.entriesVersion + 1 } : {}),
           scrape: without(s.scrape, e.call_id),
           sandbox: without(s.sandbox, e.call_id),
           activity: streaming ? s.activity : "thinking",
@@ -1427,10 +1517,13 @@ function turn(
         if (appDrafts === s.appDrafts) appDrafts = new Map(appDrafts);
         appDrafts.set(id, { ...d, status: "cancelled" });
       }
+      const hasPending = s.entries.some((t) => t.kind === "tool" && t.pending);
+      const entries = hasPending ? s.entries.filter((t) => !(t.kind === "tool" && t.pending)) : s.entries;
       return {
         ...s,
         // A call the model abandoned mid-stream never starts; its app draft stays readable as cancelled source.
-        entries: s.entries.filter((t) => !(t.kind === "tool" && t.pending)),
+        entries,
+        ...(hasPending ? { entriesVersion: s.entriesVersion + 1 } : {}),
         progress: s.progress.size ? new Map() : s.progress,
         appDrafts,
         usage: e.usage,
@@ -1452,6 +1545,7 @@ function turn(
           ...s.entries,
           { id: nextId(), kind: "error", text: e.message },
         ],
+        entriesVersion: s.entriesVersion + 1,
       };
     case "ModelChanged":
       if (s.model === e.model) return undefined;
@@ -1462,6 +1556,7 @@ function turn(
           ...s.entries,
           { id: nextId(), kind: "info", text: `model → ${e.model}` },
         ],
+        entriesVersion: s.entriesVersion + 1,
       };
     case "EffortChanged": {
       if (s.effort === e.effort) return undefined;
@@ -1473,6 +1568,7 @@ function turn(
         ...s,
         effort: e.effort,
         entries: [...s.entries, { id: nextId(), kind: "info", text }],
+        entriesVersion: s.entriesVersion + 1,
       };
     }
     case "Compacting":
@@ -1489,6 +1585,9 @@ function turn(
             activity: idle,
             context: e.after,
             contextEstimated: true,
+            hasInterrupted: false,
+            lastAssistantId: null,
+            entriesVersion: s.entriesVersion + 1,
             entries: [
               {
                 id: nextId(),

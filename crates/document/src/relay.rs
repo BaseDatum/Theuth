@@ -259,6 +259,17 @@ pub enum CreateReq {
         /// The new document's home.
         home: Option<mesh::EngineId>,
     },
+    /// `CreateDeck` (229): a pure-Yjs collaborative Deck, never imported through the helper.
+    Deck {
+        /// Display title.
+        title: String,
+        /// Optional description.
+        description: String,
+        /// Who created it.
+        by: Principal,
+        /// The new document's home.
+        home: Option<mesh::EngineId>,
+    },
     /// `NotebookCreate`.
     Notebook {
         /// Display title.
@@ -567,6 +578,10 @@ impl DocumentActor {
     }
 }
 
+/// Bounded per-request timeout for forwarded `Edit` operations and leg stream open/send I/O,
+/// preventing a stalled remote hub from hanging callers until the 45 s QUIC idle timeout.
+const EDIT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// One leg: open the stream, `Hello`, then commands out / frames in until either side ends it.
 async fn run_leg(
     t: Arc<dyn Transport>,
@@ -577,7 +592,11 @@ async fn run_leg(
 ) {
     let peer = PeerId(hub.0.clone());
     let opened = if t.peers().contains(&peer) {
-        t.open(&peer, ALPN_DOCS).await.map_err(|e| e.to_string())
+        match tokio::time::timeout(EDIT_TIMEOUT, t.open(&peer, ALPN_DOCS)).await {
+            Ok(Ok(s)) => Ok(s),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err(format!("open timed out after {}s", EDIT_TIMEOUT.as_secs())),
+        }
     } else {
         Err("hub not connected".to_owned())
     };
@@ -588,26 +607,46 @@ async fn run_leg(
             return drain(cmds, &hub);
         }
     };
-    if send(
-        &mut wire,
-        &Msg::Hello {
-            member: client.member(),
-        },
-    )
-    .await
-    .is_err()
-    {
+    if !matches!(
+        tokio::time::timeout(
+            EDIT_TIMEOUT,
+            send(
+                &mut wire,
+                &Msg::Hello {
+                    member: client.member(),
+                },
+            ),
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
         return drain(cmds, &hub);
     }
     let id = doc.0.clone();
-    let mut pending: VecDeque<Pending> = VecDeque::new();
+    let mut pending: VecDeque<(Pending, Option<tokio::time::Instant>)> = VecDeque::new();
     let mut sub: Option<mpsc::Sender<DocEvent>> = None;
     let reason = loop {
+        let next_deadline = pending.iter().filter_map(|(_, dl)| *dl).min();
         tokio::select! {
+            _ = async {
+                if let Some(at) = next_deadline {
+                    tokio::time::sleep_until(at).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                tracing::warn!(
+                    doc = %doc,
+                    hub = %hub,
+                    timeout_secs = EDIT_TIMEOUT.as_secs(),
+                    "document forward: pending edit timed out"
+                );
+                break format!("remote document edit timed out after {}s", EDIT_TIMEOUT.as_secs());
+            }
             cmd = cmds.recv() => {
                 let Some(cmd) = cmd else { break HUB_MOVED.to_owned() };
                 let (msg, owed) = match cmd {
-                    Cmd::Open { sv, reply } => (Msg::Open { doc: id.clone(), sv }, Some(Pending::Open(reply))),
+                    Cmd::Open { sv, reply } => (Msg::Open { doc: id.clone(), sv }, Some((Pending::Open(reply), None))),
                     Cmd::Join { join, reply } => (
                         Msg::Join {
                             doc: id.clone(),
@@ -616,11 +655,14 @@ async fn run_leg(
                             proof: join.proof,
                             name: join.name,
                         },
-                        Some(Pending::Join(reply)),
+                        Some((Pending::Join(reply), None)),
                     ),
-                    Cmd::SetName { name, reply } => (Msg::SetName { doc: id.clone(), name }, Some(Pending::Unit(reply))),
+                    Cmd::SetName { name, reply } => (Msg::SetName { doc: id.clone(), name }, Some((Pending::Unit(reply), None))),
                     Cmd::Edit { edits, by, reply } => match serde_json::to_vec(&edits) {
-                        Ok(edits) => (Msg::Edit { doc: id.clone(), edits, by }, Some(Pending::Edit(reply))),
+                        Ok(edits) => (
+                            Msg::Edit { doc: id.clone(), edits, by },
+                            Some((Pending::Edit(reply), Some(tokio::time::Instant::now() + EDIT_TIMEOUT))),
+                        ),
                         Err(e) => {
                             reply.send(Err(EditError::Other(format!("bad edits: {e}"))));
                             continue;
@@ -652,24 +694,34 @@ async fn run_leg(
                     // the server.
                     Cmd::Create { req, reply } => (
                         Msg::Create { req: serde_json::to_vec(&req).unwrap_or_default() },
-                        Some(Pending::Create(reply)),
+                        Some((Pending::Create(reply), None)),
                     ),
-                    Cmd::Handback { sv, reply } => (Msg::Handback { doc: id.clone(), sv }, Some(Pending::Handback(reply))),
+                    Cmd::Handback { sv, reply } => (Msg::Handback { doc: id.clone(), sv }, Some((Pending::Handback(reply), None))),
                     Cmd::Block { key, seen, reply } => (
                         Msg::Block { doc: id.clone(), key: serde_json::to_vec(&key).unwrap_or_default(), seen },
-                        Some(Pending::Block(reply)),
+                        Some((Pending::Block(reply), None)),
                     ),
                     Cmd::Handover { meta, reply } => (
                         Msg::Handover { doc: id.clone(), meta: serde_json::to_vec(&meta).unwrap_or_default() },
-                        Some(Pending::Handover(reply)),
+                        Some((Pending::Handover(reply), None)),
                     ),
-                    Cmd::MayRead { reply } => (Msg::MayRead { doc: id.clone() }, Some(Pending::MayRead(reply))),
+                    Cmd::MayRead { reply } => (Msg::MayRead { doc: id.clone() }, Some((Pending::MayRead(reply), None))),
                 };
                 if let Some(p) = owed {
                     pending.push_back(p);
                 }
-                if send(&mut wire, &msg).await.is_err() {
-                    break HUB_MOVED.to_owned();
+                match tokio::time::timeout(EDIT_TIMEOUT, send(&mut wire, &msg)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => break HUB_MOVED.to_owned(),
+                    Err(_) => {
+                        tracing::warn!(
+                            doc = %doc,
+                            hub = %hub,
+                            timeout_secs = EDIT_TIMEOUT.as_secs(),
+                            "document forward: leg send timed out"
+                        );
+                        break format!("remote document send timed out after {}s", EDIT_TIMEOUT.as_secs());
+                    }
                 }
             }
             frame = wire.next() => {
@@ -686,7 +738,7 @@ async fn run_leg(
                             }
                         }
                         Err(_) => match pending.pop_front() {
-                            Some(p) => p.answer(&bytes),
+                            Some((p, _)) => p.answer(&bytes),
                             None => tracing::debug!(doc = %doc, "document forward: unexpected reply frame"),
                         },
                     },
@@ -713,7 +765,7 @@ async fn run_leg(
     } else {
         reason
     };
-    for p in pending {
+    for (p, _) in pending {
         p.fail(&reason);
     }
     drain(cmds, &hub);
@@ -825,6 +877,20 @@ async fn create(
         CreateReq::Whiteboard { title, by, home } => {
             let m = crate::wb::CreateWhiteboard {
                 title: Some(title),
+                by,
+                home: homing(home),
+            };
+            serde_json::to_value(actor.ask(Relayed(m)).await.map_err(reason_of)?)
+        }
+        CreateReq::Deck {
+            title,
+            description,
+            by,
+            home,
+        } => {
+            let m = crate::deck::CreateDeckHomed {
+                title: Some(title),
+                description: Some(description),
                 by,
                 home: homing(home),
             };

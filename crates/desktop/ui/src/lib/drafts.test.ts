@@ -337,3 +337,70 @@ test('sendFirst keeps pick, settings, and target intact while send is pending; s
   expect(useDrafts.getState().settings).toEqual({})
   expect(useDraftTarget.getState()).toMatchObject({ engine: null, cwd: null, reuse: null })
 })
+
+test('openDraftSession with a harness sends harness, strips native-only create options and setters, and applies model/effort via set_harness_option', async () => {
+  const calls: [string, unknown[]][] = []
+  const options = [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      current: 'claude-sonnet',
+      options: [
+        { value: 'claude-sonnet', name: 'Claude Sonnet', description: null },
+        { value: 'claude-opus', name: 'Claude Opus', description: null },
+      ],
+    },
+    {
+      id: 'thinking',
+      name: 'Thinking',
+      category: 'thought_level',
+      current: 'medium',
+      options: [
+        { value: 'low', name: 'Low', description: null },
+        { value: 'high', name: 'High', description: null },
+      ],
+    },
+  ]
+  const api = new Proxy({} as Api, {
+    get: (_, name: string) => async (...args: unknown[]) => {
+      calls.push([name, args])
+      if (name === 'create_session') return opened
+      if (name === 'harness_options') return options
+      if (name === 'set_harness_option') return { options, pending: false }
+      return undefined
+    },
+  })
+  useDrafts.getState().setPick({ model: 'Claude Opus', effort: 'high' })
+  useDrafts.getState().setSettings({
+    create: {
+      harness: 'claude-acp',
+      retention: 'private',
+      memory: 'endless',
+      project: 'lab',
+      advisor: ['summary/model', null],
+    },
+    approvals: false,
+    communication: false,
+    hidden: { read_file: true },
+    compactorModel: 'summary/model',
+    compactorEffort: 'high',
+    knowledgeHarvester: ['harvester/model', 'low'],
+    viewBytes: 128000,
+    scope: 'owner',
+    alias: 'research',
+  })
+  const res = await openDraftSession(api)
+  expect(res.id).toBe('s-new')
+  expect(calls).toEqual([
+    ['create_session', [{ ...PLAIN_OPTIONS, project: 'lab', harness: 'claude-acp' }]],
+    ['harness_options', ['s-new']],
+    ['set_harness_option', ['s-new', 'model', 'claude-opus']],
+    ['set_harness_option', ['s-new', 'thinking', 'high']],
+    ['set_approvals', ['s-new', false, false]],
+    ['set_communication', ['s-new', false]],
+    ['set_mcp_hidden', ['s-new', ['read_file'], true]],
+    ['set_peer_scope', ['s-new', 'owner', 'research']],
+  ])
+  expect(calls.some(([m]) => m === 'set_model' || m === 'set_effort' || m === 'set_session_memory' || m === 'set_session_compactor_model' || m === 'set_session_compactor_effort' || m === 'set_session_knowledge_harvester' || m === 'set_session_view_bytes')).toBe(false)
+})

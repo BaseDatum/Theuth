@@ -717,7 +717,10 @@ impl runtime::Plugin for SearchProvidersPlugin {
                 x_registered: false,
             };
             state.sync().await;
-            let actor = kameo::actor::Spawn::spawn(state);
+            let actor = kameo::actor::Spawn::spawn_with_mailbox(
+                state,
+                runtime::subscriber_mailbox(),
+            );
             if let Err(e) = actor.register(SEARCH_PROVIDERS_ACTOR) {
                 tracing::error!("search-providers: registering {SEARCH_PROVIDERS_ACTOR}: {e}");
                 return;

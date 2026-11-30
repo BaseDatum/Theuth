@@ -38,6 +38,8 @@ import { touch } from '@/lib/hotkeys'
 import { openMeeting, useMeetingForSession } from '@/lib/meeting-link'
 import { canPopout, openPopout } from '@/lib/popout'
 import { useApi, queryKeys } from '@/lib/rpc'
+import { isHarnessSession } from '@/lib/sessionCaps'
+import { HarnessGlyph } from './harnessGlyph'
 import type { SelectMode } from '@/lib/selection'
 import { useRowSwipe } from '@/lib/use-row-swipe'
 import { cn } from '@/lib/utils'
@@ -468,6 +470,7 @@ export const SessionItem = memo(function SessionItem({
   meshId,
   running,
   endless,
+  agent,
   subagents,
   active,
   selected,
@@ -493,6 +496,8 @@ export const SessionItem = memo(function SessionItem({
   running: boolean
   /** 137 §11.3: `SessionSummary.memory === 'endless'`; the ∞ glyph after the title. */
   endless: boolean
+  /** External ACP harness name (`SessionSummary.agent`), or `null`/`undefined` for native theuth sessions. */
+  agent?: string | null
   /** Its subtree from `list_sessions` (all depths); absent when it has none. */
   subagents: readonly SessionSummary[] | undefined
   active: boolean
@@ -505,6 +510,7 @@ export const SessionItem = memo(function SessionItem({
   tick?(id: string): void
 }) {
   const liveTags = useSessionField(id, 'tags') ?? tags
+  const liveAgent = useSessionField(id, 'agent') ?? agent
   const shown = useRowTitle(id, title, created)
   const tip = liveTags.length ? `${shown} · ${liveTags.join(', ')}` : shown
   const drag = useSessionDrag(id, shown)
@@ -521,6 +527,11 @@ export const SessionItem = memo(function SessionItem({
   const body = (
     <>
       {pinned && <PinnedGlyph />}
+      {isHarnessSession(liveAgent) && (
+        <span role="img" aria-label={liveAgent} title={liveAgent} className="flex shrink-0 text-fg-tertiary">
+          <HarnessGlyph agent={liveAgent} className="size-3.5" />
+        </span>
+      )}
       <SessionActivity id={id} here={here} running={running} />
       <SessionPending id={id} />
       <SessionSubagents subagents={subagents} />

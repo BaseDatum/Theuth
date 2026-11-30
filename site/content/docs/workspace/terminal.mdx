@@ -18,7 +18,7 @@ t --acp                   # Agent Client Protocol on stdio, for editors
 
 One engine runs per data directory. If an engine is already running (the desktop app's daemon, a `t --headless`, or another `t`), a new `t` attaches to it over its local WebSocket instead of starting a second one, and the status line shows `attached · pid <N> · <frontend>`, where the frontend (`tui`, `headless` or `desktop`) is the kind of process that started the engine. If the engine you attached to goes away, your `t` takes over and becomes the engine itself.
 
-Logs go to `~/.theuth/logs/theuth.log` (daily files), because the UI owns the screen. The data directory follows `--data-dir` or `THEUTH_DATA_DIR`. Subcommands such as `t mesh`, `t tasks`, `t session`, `t sandbox` and `t mcp` (an MCP server on stdio that needs a running engine) are covered in [CLI](/docs/reference/cli), with every flag.
+Logs go to `~/.theuth/logs/theuth.log` (daily files), because the UI owns the screen. The data directory follows `--data-dir` or `THEUTH_DATA_DIR`. Subcommands such as `t mesh` (including `t mesh k8s`), `t tasks`, `t session`, `t sandbox`, `t plugin`, `t vault`, `t hook`, `t double`, `t dreaming`, and `t mcp` (an MCP server on stdio that needs a running engine) are covered in [CLI](/docs/reference/cli), with every flag.
 
 ### Print mode (`-p`)
 
@@ -123,6 +123,7 @@ See [Sessions](/docs/workspace/sessions), [Search](/docs/workspace/search) and [
 | --- | --- | --- |
 | `/mcp` | `[add <url\|json>\|sync]` | MCP servers: on/off (this session or always), risk lines |
 | `/tools` | `[add <url\|json>\|sync]` | same as `/mcp` |
+| `/plugins` | | external plugins: state, content, restart, enable/disable, logs (approve in the desktop app or via `t plugin approve`) |
 | `/acp` | `[add <registry-id>\|remove <name>]` | external harnesses (ACP) and the registry |
 | `/skills` | `[add <url>\|rm <name>\|sync]` | skills picker (`⏎` hands one to the model, `s` shows it) |
 | `/approvals` | `[on\|off] [always]` | tool approval prompts; bare shows this session's and the default state; `always` persists to `config.yaml` |
@@ -133,7 +134,7 @@ See [Sessions](/docs/workspace/sessions), [Search](/docs/workspace/search) and [
 | `/sandbox` | `[desktop <name>]` | sandbox VMs on this engine; `desktop` prints the noVNC URL |
 | `/share` | `[list\|stop [id\|all]]` | public web sharing: list live shares, stop one or all (never asks) |
 
-`/approvals off` does not cover human-only tools such as `share_publish`: their approval card always needs you, in person. See [MCP](/docs/reference/mcp), [Skills](/docs/reference/skills), [Tools and permissions](/docs/reference/tools-permissions), [Secrets](/docs/reference/secrets), [Sandboxes](/docs/automation/sandboxes), [Sharing](/docs/automation/sharing), [Security](/docs/reference/security).
+Enabled external plugins can also register their own slash commands in the `/` menu. `/approvals off` does not cover human-only tools such as `share_publish` or tools marked [Always-Ask](/docs/reference/tools-permissions): their approval card always needs you, in person. See [MCP](/docs/reference/mcp), [Plugins](/docs/reference/plugins), [Skills](/docs/reference/skills), [Tools and permissions](/docs/reference/tools-permissions), [Secrets](/docs/reference/secrets), [Sandboxes](/docs/automation/sandboxes), [Sharing](/docs/automation/sharing), [Security](/docs/reference/security).
 
 ### Knowledge, artifacts and apps
 
@@ -218,7 +219,7 @@ Model favorites are stored by the engine in `agent.favorite_models` in `config.y
 
 - **Run apps.** Interactive apps the agent builds run in the desktop app and the browser; `/apps` in the terminal opens the app's source file with the OS, shows it inline or exports it. See [Apps](/docs/workspace/apps).
 - **Record meetings.** Meetings are a desktop feature; see [Meetings](/docs/workspace/meetings).
-- **Boards, notebooks and rich document editing.** The terminal renders artifacts inline (text, CSV, diffs) but notes, boards and notebooks are edited in the desktop app; see [Documents](/docs/workspace/documents) and [Notebooks](/docs/workspace/notebooks).
+- **Whiteboards, Decks, notebooks and rich document editing.** The terminal renders artifacts inline (text, CSV, diffs), but notes, explainer boards, [Whiteboards](/docs/workspace/whiteboards), [Decks](/docs/workspace/decks), and [Notebooks](/docs/workspace/notebooks) are viewed and edited in the desktop or web app; see [Documents, notes and boards](/docs/workspace/documents).
 - **Mouse interaction.** Scrolling and selection are your terminal's; there are no clickable controls.
 
 Voice *does* work here: `/talk` and `/dictate` need the speech models to be present (dictation reports `model missing` with the expected path under `~/.theuth/models` until they are). See [Voice](/docs/workspace/voice).
@@ -233,7 +234,7 @@ Voice *does* work here: `/talk` and `/dictate` need the speech models to be pres
 }
 ```
 
-`--acp` cannot be combined with `--headless`, `--serve` or `-p`. The reverse direction (theuth driving other ACP agents as subagents) is `/acp` and is covered in [Delegation](/docs/automation/delegation).
+`--acp` cannot be combined with `--headless`, `--serve` or `-p`. The reverse direction (theuth driving other ACP harnesses as top-level sessions or subagents) is `/acp` and is covered in [Harnesses](/docs/automation/harnesses) and [Delegation](/docs/automation/delegation).
 
 ## Troubleshooting
 

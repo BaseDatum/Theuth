@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import { popoutOf } from '@/components/chat/AttachChip'
 import { type AttachRef, DRAG_TYPE, addRefs, droppedRef } from '@/lib/attach'
-import { AttachmentChips, AttachmentCount, fileToAttachRef } from './Attachments'
+import { AttachmentChips, AttachmentCount, fileToAttachRef, pastedFiles } from './Attachments'
 
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }))
 
@@ -73,4 +73,13 @@ test('fileToAttachRef builds canonical file refs for arbitrary file types includ
     title: 'Makefile',
     meta: '512 B',
   })
+})
+
+test('pastedFiles: clipboard files win over text items; a text-only paste yields none (left to the field)', () => {
+  const img = new File([new Uint8Array(4)], 'shot.png', { type: 'image/png' })
+  const item = (kind: string, file: File | null) => ({ kind, getAsFile: () => file })
+  expect(pastedFiles({ items: [item('string', null), item('file', img)] })).toEqual([img])
+  expect(pastedFiles({ items: [item('string', null)] })).toEqual([])
+  expect(pastedFiles({ items: [], files: [img] })).toEqual([img])
+  expect(pastedFiles({})).toEqual([])
 })

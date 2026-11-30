@@ -11,7 +11,7 @@ Public means public: anyone with the URL can open it. It is a tunnel to your com
 
 - **Allow public sharing on this machine** switched on in Settings › Sharing › Public shares. It is off by default, per machine. While it is off, `share_publish` is refused with `Public sharing is off in Settings › Sharing`, and nothing dials the edge.
 - The edge's terms accepted once (Settings › Sharing › Domains › Terms, next to name reservation, or the card the first publish shows).
-- A sharing edge. Every install ships with the default edge, `tun.zip`, run by theuth's author. You can run your own ([Self-hosting the edge](#self-hosting-the-edge)).
+- A sharing edge. Every install ships with the default edge, [`tun.zip`](https://tun.zip), run by BaseDatum (also available standalone via the [`tunzip`](https://tun.zip) CLI and MCP server). You can run your own ([Self-hosting the edge](#self-hosting-the-edge)).
 - For a `port` source: something listening on `localhost:<port>` on the machine that publishes.
 
 ## How it works
@@ -48,7 +48,7 @@ Shares take one of two shapes:
 
 Each name has **one wildcard certificate** covering `<name>.<domain>` and `*.<name>.<domain>`, so every label and path under it is covered by the same certificate. The edge runs the ACME order with Let's Encrypt over DNS-01 and writes the DNS records for the name (two CNAMEs, and a temporary `_acme-challenge` TXT during an order). The **private key and the certificate request are made on your side**: the mesh's lease holder creates the name key in the mesh vault, and the edge only ever receives the CSR. Name keys and the mesh's share key are vault rows, replicated to every machine of your mesh like other [secrets](/docs/reference/secrets), so any of your machines can publish under the name. Renewals follow Let's Encrypt's renewal information, else happen at two thirds of the lifetime; certificates last at most 90 days.
 
-On the default edge (`tun.zip`) certificates come from Let's Encrypt's production CA.
+On the default edge ([`tun.zip`](https://tun.zip)) certificates come from Let's Encrypt's production CA.
 
 ### Timing
 
@@ -93,7 +93,7 @@ What a source may not be:
 - "Only you can answer this, in person: not the agent, your double, an app or another chat user."
 - **Deny** and **Publish for 8 hours** (or the chosen expiry).
 
-Who can answer: you, on a surface you control: the desktop, web or iOS client, the terminal UI, or your own Slack, Telegram or Signal account. Who cannot: another user in a chat thread (on Slack and Telegram only the owner's click counts; Signal's `/approve` is owner-only), your double (the local model that can answer routine approvals for you never answers or learns from these), an app's button press, a policy switch, and the agent itself. While such a card is pending, the agent's `computer_*` input into theuth's own windows, `applescript` and `shortcuts`, and acting `browser_*` calls on theuth's own web-client origins are refused with `refused: theuth's own window can't be driven while your approval is pending`.
+Who can answer: you, on a surface you control: the desktop, web or iOS client, the terminal UI, or your own Slack, Telegram or Signal account. Who cannot: another user in a chat thread (on Slack and Telegram only the owner's click counts; Signal's `/approve` is owner-only), [your double](/docs/automation/double) (the local model that can answer routine approvals for you never answers or learns from these), an app's button press, a policy switch, and the agent itself. While such a card is pending, the agent's `computer_*` input into theuth's own windows, `applescript` and `shortcuts`, and acting `browser_*` calls on theuth's own web-client origins are refused with `refused: theuth's own window can't be driven while your approval is pending`.
 
 An unanswered card is denied after `tools.approval_timeout_secs` (300 s). A card's preview stays usable for 30 minutes; a call approved later is refused with `the approval card for this call has expired; publish again`.
 
@@ -105,7 +105,7 @@ Settings › Sharing › Public shares › **Publish**: type a port (`5173`) or 
 
 ### Terms
 
-The edge's terms must be accepted once per revision before any name is claimed or certificate ordered. Settings › Sharing › Public shares › **Terms** shows the link, the revision and **Accept** (then `Accepted revision …`). If the agent publishes first, its card in the chat becomes **Accept the edge's terms to publish** with an **I accept** checkbox; after accepting, ask the agent to publish again. No approval card is raised while the terms are unaccepted, so you never approve something that then fails on terms.
+The edge's terms must be accepted once per revision before any name is claimed or certificate ordered. Settings › Sharing › Domains › **Terms** shows the link, the revision and **Accept** (then `Accepted revision …`). If the agent publishes first, its card in the chat becomes **Accept the edge's terms to publish** with an **I accept** checkbox; after accepting, ask the agent to publish again. No approval card is raised while the terms are unaccepted, so you never approve something that then fails on terms.
 
 ### Passwords
 
@@ -153,8 +153,8 @@ Settings › Sharing is the one place for everything you share. Tabs:
 | Contacts | Your contacts, what each may reach, waiting first messages ([Contacts](/docs/automation/contacts)). |
 | Chats and agents | Every chat or agent you export to contacts, with the contacts granted each: pause, resume, stop sharing with one contact, remove the export. |
 | Notes and notebooks | Documents with members or links: remove a member, revoke a link, or revoke a link and remove the members who joined through it ([Notebooks](/docs/workspace/notebooks)). |
-| Public shares | The switch **Allow public sharing on this machine**, the warning when approvals are off, **Publish**, **Live shares** with Stop and Stop all, **Defaults**, **Terms**, **History (30 days)**, and **What the edge sees**. |
-| Domains | **Edge** (default or a custom ticket, connection state, a warning when this machine's clock is off the edge's), **Your name**, **Your machines** (what each serves publicly; which one is the hub), **Certificates**. |
+| Public shares | The switch **Allow public sharing on this machine**, the warning when approvals are off, **Publish**, **Live shares** with Stop and Stop all, **Defaults**, **History (30 days)**, and **What the edge sees**. |
+| Domains | **Edge** (default or a custom ticket, connection state, a warning when this machine's clock is off the edge's), **Terms**, **Your name**, **Your machines** (what each serves publicly; which one is the hub), **Certificates**. |
 
 **Your name** (Domains tab): type a name to **Reserve a name** (checked live against the edge as you type); held names show `Reserved` or `Random`, their certificate state (`Getting a certificate…`, `Waiting for a certificate slot`, `Ready`) and a `primary` badge. Per name:
 

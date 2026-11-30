@@ -437,6 +437,7 @@ struct EventEntry {
     descriptor: Arc<EventDescriptor>,
     project: Project,
     policy: fn(&Value) -> EventPolicy,
+    stateless: bool,
 }
 
 impl EventEntry {
@@ -483,6 +484,7 @@ fn state(rt: &Runtime) -> Arc<State> {
                     feed: feed.clone(),
                     catalog: catalog.clone(),
                     frozen: false,
+                    has_stateful_events: false,
                 },
                 runtime::subscriber_mailbox(),
             );
@@ -502,36 +504,53 @@ fn subscribe<T: Send + 'static>(
     })
 }
 
+async fn register_wire_event_entry<E, F>(rt: &Runtime, stateless: bool, mut project: F) -> Result<()>
+where
+    E: WireEvent,
+    F: for<'a> FnMut(EventInput<'a, E>) -> serde_json::Result<Option<Value>> + Send + 'static,
+{
+    let descriptor = EventDescriptor::of::<E>();
+    agree(&descriptor)?;
+    let entry = Entry::Event(EventEntry {
+        descriptor: Arc::new(descriptor),
+        project: Box::new(move |input| {
+            project(match input {
+                ErasedInput::Typed(event) => {
+                    EventInput::Typed(event.downcast_ref::<E>().unwrap())
+                }
+                ErasedInput::Json(event) => EventInput::Json(event),
+            })
+        }),
+        policy: E::policy,
+        stateless,
+    });
+    state(rt)
+        .hub
+        .ask(Install {
+            type_id: TypeId::of::<E>(),
+            entry: Some(entry),
+            bus: rt.bus.clone(),
+            subscribe: subscribe::<E>,
+        })
+        .await
+        .map_err(|err| anyhow::anyhow!("wire registration failed: {err}"))
+}
+
 impl RuntimeWire for Runtime {
-    async fn register_wire_event_with<E, F>(&self, mut project: F) -> Result<()>
+    async fn register_wire_event<E: WireEvent>(&self) -> Result<()> {
+        register_wire_event_entry::<E, _>(self, true, |input| match input {
+            EventInput::Typed(event) => event.to_json().map(Some),
+            EventInput::Json(event) => Ok(Some(event.clone())),
+        })
+        .await
+    }
+
+    async fn register_wire_event_with<E, F>(&self, project: F) -> Result<()>
     where
         E: WireEvent,
         F: for<'a> FnMut(EventInput<'a, E>) -> serde_json::Result<Option<Value>> + Send + 'static,
     {
-        let descriptor = EventDescriptor::of::<E>();
-        agree(&descriptor)?;
-        let entry = Entry::Event(EventEntry {
-            descriptor: Arc::new(descriptor),
-            project: Box::new(move |input| {
-                project(match input {
-                    ErasedInput::Typed(event) => {
-                        EventInput::Typed(event.downcast_ref::<E>().unwrap())
-                    }
-                    ErasedInput::Json(event) => EventInput::Json(event),
-                })
-            }),
-            policy: E::policy,
-        });
-        state(self)
-            .hub
-            .ask(Install {
-                type_id: TypeId::of::<E>(),
-                entry: Some(entry),
-                bus: self.bus.clone(),
-                subscribe: subscribe::<E>,
-            })
-            .await
-            .map_err(|err| anyhow::anyhow!("wire registration failed: {err}"))
+        register_wire_event_entry::<E, F>(self, false, project).await
     }
 
     async fn register_wire_source<T, F>(&self, mut source: F) -> Result<()>
@@ -592,6 +611,7 @@ struct WireHub {
     feed: broadcast::Sender<Arc<WireFrame>>,
     catalog: Catalog,
     frozen: bool,
+    has_stateful_events: bool,
 }
 
 impl WireHub {
@@ -621,6 +641,9 @@ impl WireHub {
         // No registry/catalog lock is held while awaiting the bus acknowledgement.
         (install.subscribe)(install.bus.clone(), actor).await?;
         if let Entry::Event(event) = &entry {
+            if !event.stateless {
+                self.has_stateful_events = true;
+            }
             self.topics.insert(event.descriptor.topic, install.type_id);
             let mut catalog = self.catalog.write();
             catalog.push((*event.descriptor).clone());
@@ -630,7 +653,7 @@ impl WireHub {
         Ok(())
     }
 
-    fn ingress(&mut self, ingress: WireIngress) -> Result<Option<WireFrame>> {
+    fn ingress(&mut self, ingress: WireIngress, has_receivers: bool) -> Result<Option<WireFrame>> {
         match ingress {
             WireIngress::Registered { topic, event } => {
                 let Some(type_id) = self.topics.get(topic) else {
@@ -639,23 +662,44 @@ impl WireHub {
                 let Entry::Event(entry) = self.entries.get_mut(type_id).unwrap() else {
                     unreachable!()
                 };
-                Ok(entry.frame(ErasedInput::Json(&event))?)
+                if !has_receivers && entry.stateless {
+                    return Ok(None);
+                }
+                let frame = entry.frame(ErasedInput::Json(&event))?;
+                Ok(if has_receivers { frame } else { None })
             }
-            WireIngress::Legacy { event } => Ok(Some(WireFrame {
-                policy: EventPolicy::legacy_fields(&event),
-                descriptor: None,
-                event,
-            })),
+            WireIngress::Legacy { event } => {
+                if !has_receivers {
+                    return Ok(None);
+                }
+                Ok(Some(WireFrame {
+                    policy: EventPolicy::legacy_fields(&event),
+                    descriptor: None,
+                    event,
+                }))
+            }
         }
     }
 
     fn forward<M: Send + 'static>(&mut self, message: &M) -> Result<Option<WireFrame>> {
+        let has_receivers = self.feed.receiver_count() > 0;
         match self.entries.get_mut(&TypeId::of::<M>()) {
-            Some(Entry::Event(entry)) => Ok(entry.frame(ErasedInput::Typed(message))?),
-            Some(Entry::Source(source)) => match source(message)? {
-                Some(ingress) => self.ingress(ingress),
-                None => Ok(None),
-            },
+            Some(Entry::Event(entry)) => {
+                if !has_receivers && entry.stateless {
+                    return Ok(None);
+                }
+                let frame = entry.frame(ErasedInput::Typed(message))?;
+                Ok(if has_receivers { frame } else { None })
+            }
+            Some(Entry::Source(source)) => {
+                if !has_receivers && !self.has_stateful_events {
+                    return Ok(None);
+                }
+                match source(message)? {
+                    Some(ingress) => self.ingress(ingress, has_receivers),
+                    None => Ok(None),
+                }
+            }
             None => Ok(None),
         }
     }

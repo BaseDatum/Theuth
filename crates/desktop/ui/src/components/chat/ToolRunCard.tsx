@@ -1,5 +1,5 @@
 import { ChevronRight, Wrench } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { motionAllowed } from '@/lib/animations'
 import { codeDetails, resultLine } from '@/lib/describe'
 import { disclosureKey, useDisclosure } from '@/lib/tool-runs'
@@ -32,8 +32,8 @@ export type Run = Entry[]
  * `show_diff` (212) their file and diff tiles; `show_whiteboard`/`wb_create` (218) the whiteboard's tile.
  * `browser_show_element` (209 §4.10): its card is the form the user fills, so it is never folded away.
  * `share_publish` (210 §7.4 item 3): something is public on the internet; its card carries the URL and Stop.
- * `show_view` (Sky, 2026-11-26): its card focuses or reopens the view's pane. */
-const DELIVERABLE_TOOLS: Record<string, true> = { show: true, show_web: true, show_view: true, show_pty: true, show_note: true, show_whiteboard: true, wb_create: true, show_file: true, show_diff: true, app: true, agent_draft: true, task_draft: true, routine_draft: true, ask_user: true, desktop_handoff: true, send_message: true, browser_show_element: true, share_publish: true }
+ * `show_view` / `show_deck` (Sky, 2026-11-26): their card focuses or reopens the view/deck pane. */
+const DELIVERABLE_TOOLS: Record<string, true> = { show: true, show_web: true, show_view: true, show_deck: true, show_pty: true, show_note: true, show_whiteboard: true, wb_create: true, show_file: true, show_diff: true, app: true, agent_draft: true, task_draft: true, routine_draft: true, ask_user: true, desktop_handoff: true, send_message: true, browser_show_element: true, share_publish: true }
 export function isDeliverable(tool: Tool): boolean {
   return DELIVERABLE_TOOLS[tool.name] === true || isBoardCreate(tool)
 }
@@ -146,6 +146,26 @@ function adoptCellCalls(entries: Entry[]): Entry[] {
   return out
 }
 
+const cachedRuns = new WeakMap<Entry, Run>()
+
+function reuseRun(run: Run): Run {
+  const first = run[0]
+  if (!first) return run
+  const prev = cachedRuns.get(first)
+  if (prev && prev.length === run.length) {
+    let same = true
+    for (let i = 1; i < run.length; i++) {
+      if (prev[i] !== run[i]) {
+        same = false
+        break
+      }
+    }
+    if (same) return prev
+  }
+  cachedRuns.set(first, run)
+  return run
+}
+
 /** Entries with every maximal run of two or more tool cards (reasoning between them rides along; any other row,
  * including assistant text, ends the run) folded into one `Run`. A lone tool call stays a plain entry. A deliverable
  * (`isDeliverable`) is never in a run: it splits one, `[a, b] show [c, d]` → `[[a, b], show, [c, d]]`. So does a
@@ -196,7 +216,12 @@ export function foldRuns(given: Entry[], pinned: ReadonlySet<string> = NONE, fol
     out.push(e)
     i++
   }
-  return foldTools(out, pinned, fold)
+  const folded = foldTools(out, pinned, fold)
+  for (let k = 0; k < folded.length; k++) {
+    const item = folded[k]
+    if (Array.isArray(item)) folded[k] = reuseRun(item)
+  }
+  return folded
 }
 
 export type Summary = {
@@ -270,10 +295,10 @@ export function summarizeGroup(group: Run): GroupSummary {
 }
 
 /** A folded run: consecutive peer cards from one sender (`PeerGroup`), a python call with its runtime calls alone (`PythonGroup`), or tool calls, job results and python cells (`ToolRun`). */
-export function ToolRunCard({ run, prompts, session }: { run: Run; prompts: Prompt[] | null; session: string }) {
+export const ToolRunCard = memo(function ToolRunCard({ run, prompts, session }: { run: Run; prompts: Prompt[] | null; session: string }) {
   if (isPythonGroup(run)) return <PythonGroup group={run} prompts={prompts} session={session} />
   return run[0]?.kind === 'peer' && !isJob(run[0]) ? <PeerGroup run={run as Peer[]} session={session} /> : <ToolRun run={run} prompts={prompts} session={session} />
-}
+})
 
 /** One card for a run of consecutive tool calls (70 TOOL-COLLAPSE), or a fold of python cells and tool rows
  * (`foldTools`): collapsed by default to a live status line, expanded to the same cards the transcript shows

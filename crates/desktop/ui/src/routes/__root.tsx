@@ -1,6 +1,7 @@
 import { Capability } from '@/rpc/capabilities'
 import { requirements as routineRequirements } from '@/components/routines/requirements'
 import { requirements as studyRequirements } from '@/components/autoresearch/requirements'
+import { CARD_PRESS, DRAFTS_APP } from '@/components/autoresearch/setup'
 import { requirements as costsRequirements } from '@/components/costs/requirements'
 import { requirements as meetingRequirements } from '@/components/meeting/requirements'
 import { searchRequirements } from '@/components/sidebar/requirements'
@@ -8,14 +9,13 @@ import { Outlet, createRootRoute, useNavigate, useParams, useRouterState } from 
 import { useEffect, useState } from 'react'
 import { openNewChat } from '@/components/chat/NewChatPane'
 import { DragOverlay } from '@/components/chat/Panes'
-import { StudyDraftBridge } from '@/components/autoresearch/SetupPane'
 import { MeetingBar } from '@/components/meeting/MeetingBar'
 import { settings } from '@/components/chat/slash'
 import { PublicShareHost } from '@/components/public-share/PublicShareHost'
 import { PublicShareStrip } from '@/components/public-share/PublicShareStrip'
 import { UnsealHost } from '@/components/vault/UnsealHost'
-import { RoutineDraftBridge } from '@/components/routines/RoutineChat'
 import { AppSidebar } from '@/components/sidebar/AppSidebar'
+import { WorkspaceHost } from '@/components/sidebar/WorkspaceSwitcher'
 import { SearchDialog } from '@/components/sidebar/SearchDialog'
 import { SidebarInset, SidebarProvider, useSidebarActions, useSidebarIsMobile } from '@/components/ui/sidebar'
 import { useHotkeys } from '@/lib/hotkeys'
@@ -85,6 +85,13 @@ function Root() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   useEffect(remeasureViewport, [pathname])
 
+  // Mount the resident costs page and cube bridge lazily on first visit to `/costs`, keeping them resident afterwards.
+  const onCosts = pathname === '/costs'
+  const [costsVisited, setCostsVisited] = useState(onCosts)
+  useEffect(() => {
+    if (onCosts && !costsVisited) setCostsVisited(true)
+  }, [onCosts, costsVisited])
+
   useEffect(() => {
     const fresh = () => openNewChat(navigate)
     const shortcuts = () => void settings(navigate, 'shortcuts')
@@ -106,9 +113,10 @@ function Root() {
       <SidebarProvider rail className="min-h-0 flex-1">
         <AppSidebar session={session} />
         <Capability required={searchRequirements} hide><SearchHost /></Capability>
+        <WorkspaceHost />
         <Capability required={{ methods: ['task_create'] }} hide><NewTaskHost /></Capability>
         <Capability required={routineRequirements} hide><RoutineDraftBridge /></Capability>
-        <Capability required={costsRequirements} hide><CostsPrefetch /></Capability>
+        {costsVisited && <Capability required={costsRequirements} hide><CostsPrefetch visible={onCosts} /></Capability>}
         <Capability required={studyRequirements} hide><StudyDraftBridge /></Capability>
         {/* 227: this window's pending "Set on all machines" copies, retried when their machines are back. */}
         <PendingSettingsRetry />
@@ -125,7 +133,7 @@ function Root() {
           <ResidentCtx value>
             <div className="relative flex min-h-0 flex-1 flex-col">
               <Outlet />
-              <Capability required={costsRequirements} hide><CostsResident /></Capability>
+              {costsVisited && <Capability required={costsRequirements} hide><CostsResident /></Capability>}
             </div>
           </ResidentCtx>
           <Capability required={meetingRequirements} hide><MeetingBar /></Capability>
@@ -136,6 +144,40 @@ function Root() {
       <StatusBar />
     </div>
   )
+}
+
+/** 108 §6.5 D9: kept inline in `__root` so listening for `theuth:app-press` does not pull `RoutineChat` or `c.$session` into the boot bundle. */
+function RoutineDraftBridge() {
+  const navigate = useNavigate()
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  useEffect(() => {
+    const hear = (e: Event) => {
+      const d = (e as CustomEvent<{ session: string; app: string; message: string }>).detail
+      if (d.app !== 'routine-drafts' || !/^routine draft r[0-9]+(?:-[a-z0-9]{1,4})?: open in form$/m.test(d.message)) return
+      if (pathname.startsWith('/routines/')) return
+      void navigate({ to: '/routines/new', search: { chat: d.session } })
+    }
+    window.addEventListener('theuth:app-press', hear)
+    return () => window.removeEventListener('theuth:app-press', hear)
+  }, [navigate, pathname])
+  return null
+}
+
+/** 151 §4.8: kept inline in `__root` so listening for `theuth:app-press` does not pull `SetupPane` or `c.$session` into the boot bundle. */
+function StudyDraftBridge() {
+  const navigate = useNavigate()
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  useEffect(() => {
+    const hear = (e: Event) => {
+      const d = (e as CustomEvent<{ session: string; app: string; message: string }>).detail
+      if (d.app !== DRAFTS_APP || !CARD_PRESS.test(d.message)) return
+      if (pathname.startsWith('/autoresearch/new')) return
+      void navigate({ to: '/autoresearch/new', search: { chat: d.session } })
+    }
+    window.addEventListener('theuth:app-press', hear)
+    return () => window.removeEventListener('theuth:app-press', hear)
+  }, [navigate, pathname])
+  return null
 }
 
 /**

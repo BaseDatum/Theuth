@@ -85,7 +85,10 @@ impl Shipper {
                         }
                         Err(e) => node.report(&p, Phase::Open, &e, "redialing"),
                     }
-                    tokio::time::sleep(backoff).await;
+                    let ms = backoff.as_millis() as i64;
+                    let permille = (uuid::Uuid::new_v4().as_u128() % 401) as i64 - 200;
+                    let jitter = Duration::from_millis((ms + ms * permille / 1000).max(1) as u64);
+                    tokio::time::sleep(jitter).await;
                     backoff = (backoff * 2).min(BACKOFF_MAX);
                 }
             }),

@@ -82,22 +82,26 @@ impl Thread for DocThread {
     }
 
     async fn append(&self, doc: &str, markdown: &str) {
+        const APPEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
         let Some(h) = Handle::lookup() else { return };
-        if let Err(e) = h
-            .actor()
-            .ask(Edit {
-                doc: document::DocId(doc.to_owned()),
-                edits: vec![BlockEdit::Insert {
-                    markdown: markdown.to_owned(),
-                    after: None,
-                    before: None,
-                    at: Some("end".to_owned()),
-                }],
-                by: Principal::Owner { device: None },
-            })
-            .await
-        {
-            tracing::warn!(doc, "task thread not appended: {e}");
+        let req = h.actor().ask(Edit {
+            doc: document::DocId(doc.to_owned()),
+            edits: vec![BlockEdit::Insert {
+                markdown: markdown.to_owned(),
+                after: None,
+                before: None,
+                at: Some("end".to_owned()),
+            }],
+            by: Principal::Owner { device: None },
+        });
+        match tokio::time::timeout(APPEND_TIMEOUT, req).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => tracing::warn!(doc, "task thread not appended: {e}"),
+            Err(_) => tracing::warn!(
+                doc,
+                timeout_secs = APPEND_TIMEOUT.as_secs(),
+                "task thread append timed out"
+            ),
         }
     }
 

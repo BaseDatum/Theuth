@@ -158,7 +158,10 @@ pub async fn build_counted(store: &Store, origin: &PeerId) -> anyhow::Result<(Ms
             .execute(&mut *tx)
             .await?;
     }
-    drop(tx); // rollback: nothing of `main` changed
+    // End the transaction synchronously instead of `drop(tx)` (which defers a
+    // background ROLLBACK on the connection and can pin WAL read marks). All
+    // `temp` tables were dropped above and nothing in `main` was modified.
+    tx.commit().await?;
     let snapshot = Msg::Snapshot {
         origin: origin.clone(),
         current_to_seq,

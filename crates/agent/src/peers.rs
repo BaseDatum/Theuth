@@ -28,7 +28,9 @@ use crate::communication::{
     DISCOVER_DEFAULT_LIMIT, DISCOVER_MAX_LIMIT, GetPeerMessage, ListPeers, PeerMessageState,
     PeerReceipt, PeerRecord,
 };
-use crate::supervisor::{Deliver, DropWait, Resolve, SpawnChild};
+use crate::supervisor::{
+    Deliver, DropWait, Resolve, SpawnChild, StopChild, StopChildReceipt, StopChildStatus,
+};
 use crate::{AGENT_ACTOR, AgentConfig, Agents, ListModels};
 
 /// Arguments for [`SpawnSubagentTool`].
@@ -970,6 +972,108 @@ impl Tool for WaitPeerTool {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Arguments for [`StopSubagentTool`].
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct StopSubagentArgs {
+    /// Direct child name (as returned by `spawn_subagent`) or canonical `session:<uuid>`.
+    pub to: String,
+    /// When `true`, immediately terminate local ACP harness subprocesses without waiting
+    /// for the 5 s cancel grace (also shuts down an idle warm ACP harness). Default `false`.
+    #[serde(default)]
+    pub force: bool,
+    /// When `true` (default), also kill background shell jobs/PTYs and cancel pending
+    /// reminders for every session in the stopped subtree.
+    #[serde(default = "default_true")]
+    pub kill_jobs: bool,
+}
+
+/// Stop one of the caller's direct subagents (and its descendants/queued spawns).
+/// Registered beside `wait_peer` as a runtime function (not communication-gated,
+/// and exempt from risk caps so a `read_only` parent can still stop its children).
+pub struct StopSubagentTool;
+
+#[async_trait::async_trait]
+impl Tool for StopSubagentTool {
+    const NAME: &'static str = "stop_subagent";
+    const RISK: Risk = Risk::Mutating;
+    const RETURNS: &'static str = "dict";
+    type Args = StopSubagentArgs;
+
+    fn promotable(&self) -> bool {
+        false
+    }
+
+    fn description(&self) -> String {
+        "Stop one of your direct subagents (and any descendants or queued spawns). \
+         Cancels in-flight turns and discards queued follow-up inputs so nothing restarts. \
+         By default (`kill_jobs=true`), also kills background shell jobs/PTYs and cancels \
+         pending reminders across the stopped subtree. Set `force=true` to immediately \
+         terminate a local external ACP harness subprocess without waiting for the 5s cancel \
+         grace (also shuts down an idle warm ACP harness). No <subagent_result> will follow \
+         a stopped child, and filesystem edits already made by the child persist on disk \
+         (they are not rolled back)."
+            .into()
+    }
+
+    async fn call(&self, args: StopSubagentArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let agents = match supervisor() {
+            Ok(a) => a,
+            Err(out) => return Ok(ToolOutput::err(out)),
+        };
+        let receipt: StopChildReceipt = match agents
+            .ask(StopChild {
+                caller: cx.session,
+                to: args.to,
+                force: args.force,
+                kill_jobs: args.kill_jobs,
+            })
+            .await
+        {
+            Ok(r) => r,
+            Err(SendError::HandlerError(e)) => return Ok(ToolOutput::err(e)),
+            Err(e) => return Ok(ToolOutput::err(format!("agent supervisor: {e}"))),
+        };
+        let label = match &receipt.name {
+            Some(n) => format!("`{n}` ({})", receipt.child),
+            None => receipt.child.clone(),
+        };
+        let desc = match receipt.descendants_stopped {
+            0 => String::new(),
+            1 => " and 1 descendant".into(),
+            n => format!(" and {n} descendants"),
+        };
+        let jobs_note = if receipt.jobs_killed {
+            " (background jobs and reminders cleared)"
+        } else {
+            ""
+        };
+        let text = match receipt.status {
+            StopChildStatus::Stopped => format!(
+                "Stopped {label}{desc}{jobs_note}. No <subagent_result> will follow; any files already modified by the child remain on disk."
+            ),
+            StopChildStatus::QueuedDropped => format!(
+                "Dropped queued spawn for {label}{desc}{jobs_note}. No <subagent_result> will follow."
+            ),
+            StopChildStatus::AlreadyIdle => format!(
+                "{label} is already idle{jobs_note}; nothing was running."
+            ),
+            StopChildStatus::StopRequestedRemote => format!(
+                "Requested stop for remote subagent {label}{desc}{jobs_note}. Cancellation was sent to the remote node and cannot be synchronously confirmed if the node becomes unreachable; no <subagent_result> will follow once cancelled, and any files already modified remain on disk."
+            ),
+            StopChildStatus::ObservedUnsupported => format!(
+                "Cannot stop {label}: this is a watch-only observed subagent whose harness does not support per-child cancellation."
+            ),
+        };
+        let mut out = ToolOutput::ok(text);
+        out.structured = serde_json::to_value(&receipt).ok();
+        Ok(out)
+    }
+}
+
 /// Arguments for [`ListModelsTool`]: none.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ListModelsArgs {}
@@ -1190,6 +1294,8 @@ mod tests {
                 skills: None,
                 skills_dir: None,
                 mcp: None,
+                mcp_allow: Vec::new(),
+                plugin: None,
                 reports: None,
                 steering: Default::default(),
             },

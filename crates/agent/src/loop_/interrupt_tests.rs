@@ -269,7 +269,13 @@ impl Harness {
             .drain_until(|e| matches!(e, AgentEvent::ToolCallPending { .. }))
             .await;
         assert_eq!(deltas(&events), [FIRST, SECOND]);
-        self.actor.tell(CancelTurn { keep }).await.unwrap();
+        self.actor
+            .tell(CancelTurn {
+                keep,
+                drain_queue: false,
+            })
+            .await
+            .unwrap();
         events.extend(
             self.drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
                 .await,
@@ -393,7 +399,13 @@ async fn trim_scenarios() {
             .map_err(|e| e.to_string()),
         Err("turn in flight".to_owned())
     );
-    h.actor.tell(CancelTurn { keep: None }).await.unwrap();
+    h.actor
+        .tell(CancelTurn {
+            keep: None,
+            drain_queue: false,
+        })
+        .await
+        .unwrap();
     h.settled().await;
 
     // A short reply finishes streaming in full; the user heard two sentences.
@@ -475,3 +487,65 @@ async fn trim_scenarios() {
         Err("no assistant row".to_owned())
     );
 }
+
+#[test]
+fn cancel_turn_drain_queue_discards_queued_followup() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("drain-queue-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+
+        let (base_url, requests) = holding_openai().await;
+        let mut h = Harness::new(base_url).await;
+
+        h.tell("First turn.").await;
+        h.drain_until(|e| matches!(e, AgentEvent::ToolCallPending { .. }))
+            .await;
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
+        // Queue a follow-up while the first turn is genuinely in flight.
+        h.actor
+            .tell(UserInput {
+                channel: None,
+                id: Some(runtime::InputId::new()),
+                text: "Queued follow-up that must be drained.".into(),
+                files: Vec::new(),
+                ticket: None,
+                scope: None,
+                defer: false,
+            })
+            .await
+            .unwrap();
+        let queued = h.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(queued.len(), 1, "follow-up should be queued behind active turn");
+
+        h.actor
+            .tell(CancelTurn {
+                keep: None,
+                drain_queue: true,
+            })
+            .await
+            .unwrap();
+        let events = h
+            .drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+            .await;
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::TurnFinished { stop_reason, .. } if stop_reason == "cancelled"
+        )));
+
+        // Queue must now be empty and no second model request should start.
+        let queued_after = h.actor.ask(QueuedInputs).await.unwrap();
+        assert!(
+            queued_after.is_empty(),
+            "drain_queue=true must discard queued follow-up: {queued_after:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            1,
+            "drained follow-up must not trigger a second turn"
+        );
+    });
+}
+

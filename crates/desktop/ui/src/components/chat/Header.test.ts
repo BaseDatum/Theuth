@@ -4,7 +4,7 @@ import { act, createElement as h, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
-import { useTier } from './Header'
+import { headerTitle, useTier } from './Header'
 
 vi.mock('react-dom', async (original) => {
   const actual = await original<typeof ReactDom>()
@@ -21,6 +21,15 @@ afterEach(() => {
   else delete proto.offsetWidth
   globalThis.ResizeObserver = ResizeObserverBefore
   document.body.innerHTML = ''
+})
+
+test('headerTitle is empty for a new chat and resolves active session titles', () => {
+  expect(headerTitle(null)).toBe('')
+  expect(headerTitle('')).toBe('')
+  expect(headerTitle(null, 'Ignored title', { title: 'Ignored row', created_at: '2026-01-01T00:00:00Z' })).toBe('')
+  expect(headerTitle('s1', 'Live title', { title: 'Row title', created_at: '2026-01-01T00:00:00Z' })).toBe('Live title')
+  expect(headerTitle('s1', undefined, { title: 'Row title', created_at: '2026-01-01T00:00:00Z' })).toBe('Row title')
+  expect(headerTitle('s1', undefined, undefined)).toBe('Untitled chat')
 })
 
 test('a pane resize that keeps the header tier renders nothing; only a tier change is flushed', async () => {

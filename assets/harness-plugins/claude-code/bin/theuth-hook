@@ -1,0 +1,31 @@
+#!/bin/sh
+# Forward a Claude Code hook event (stdin JSON) to the running theuth engine.
+# Exits 0 quickly and is a no-op outside a theuth-managed session.
+
+[ -n "${THEUTH_SESSION_ID:-}" ] || exit 0
+[ -n "${THEUTH_BIN:-}" ] || exit 0
+[ -n "${THEUTH_DATA_DIR:-}" ] || exit 0
+[ -x "$THEUTH_BIN" ] || exit 0
+
+event="${1:-}"
+[ -n "$event" ] || exit 0
+
+case "$event" in
+  SessionStart)
+    # Pass stdout through so Claude Code receives hookSpecificOutput.additionalContext JSON.
+    "$THEUTH_BIN" --data-dir "$THEUTH_DATA_DIR" hook \
+      --session "$THEUTH_SESSION_ID" \
+      --harness claude \
+      --event "$event" \
+      2>/dev/null || true
+    ;;
+  *)
+    "$THEUTH_BIN" --data-dir "$THEUTH_DATA_DIR" hook \
+      --session "$THEUTH_SESSION_ID" \
+      --harness claude \
+      --event "$event" \
+      >/dev/null 2>&1 || true
+    ;;
+esac
+
+exit 0

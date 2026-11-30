@@ -140,16 +140,21 @@ impl Agents {
                 candidates.extend(
                     rows.into_iter()
                         .filter(|(c, _)| seen.insert(*c))
-                        .map(|(c, p)| (Some(p), c)),
+                        .map(|(c, p)| (p, c)),
                 );
             }
             Err(e) => tracing::error!("146: midprompt_acp_children: {e:#}"),
         }
         for (parent, child) in candidates {
-            let name = match self.store.session(child).await {
-                Ok(Some(row)) => row.name.unwrap_or_else(|| child.to_string()),
+            let (name, archived) = match self.store.session(child).await {
+                Ok(Some(row)) => (row.name.unwrap_or_else(|| child.to_string()), row.archived),
                 _ => continue,
             };
+            if parent.is_none() && archived {
+                self.lose(&mut boot, None, child, name, "session is archived".into())
+                    .await;
+                continue;
+            }
             match self.parent_gate(parent).await {
                 Ok(()) => boot.pending.push_back((parent, child, name)),
                 Err(why) => self.lose(&mut boot, parent, child, name, why).await,
@@ -775,7 +780,7 @@ mod tests {
         let since = chrono::Utc::now() - chrono::Duration::days(7);
         let found: Vec<_> = store.midprompt_acp_children(since).await.unwrap();
         assert_eq!(found.len(), 2, "{found:?}");
-        assert!(found.contains(&(mid, parent)) && found.contains(&(orphan, arch)));
+        assert!(found.contains(&(mid, Some(parent))) && found.contains(&(orphan, Some(arch))));
         let open = b.open_here().await;
         let (acp_open, native_open) = b.split_acp_turns(&open).await;
         assert_eq!(acp_open, vec![(Some(parent), journaled)], "{open:?}");
@@ -1006,6 +1011,127 @@ mod tests {
                 .any(|(s, f, _)| *s == parent && *f == format!("session:{taken}"))
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Lane P3b: `midprompt_acp_children` and `respawn_acp_children` handle
+    /// top-level (`parent = None`) ACP sessions — respawning active mid-prompt
+    /// and journaled roots, marking archived roots lost, and settling the boot
+    /// pass without a parent.
+    #[tokio::test]
+    async fn acp_resume_handles_top_level_sessions_with_parent_none() {
+        let scratch = crate::test_dir("acp-resume-top");
+        let dir = scratch.path().to_path_buf();
+        let mut b = agents_on(dir.clone(), Some("b"), true).await;
+        let store = b.store.clone();
+        acp::save(
+            &b.rt.data_dir,
+            &serde_yaml::from_str("omp:\n  command: /nonexistent/theuth-test-harness\n").unwrap(),
+        )
+        .unwrap();
+
+        let (top_mid, top_archived, top_journaled, top_idle) = (
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+        );
+        for (id, name) in [
+            (top_mid, "top-mid"),
+            (top_archived, "top-archived"),
+            (top_journaled, "top-journaled"),
+            (top_idle, "top-idle"),
+        ] {
+            store
+                .create_session(id, "omp", None, Some(name), None)
+                .await
+                .unwrap();
+            store.set_acp(id, "omp", Some(&dir), &[]).await.unwrap();
+        }
+        store
+            .append(top_mid, &genai::chat::ChatMessage::user("keep going"))
+            .await
+            .unwrap();
+        store
+            .append(top_archived, &genai::chat::ChatMessage::user("old"))
+            .await
+            .unwrap();
+        store.set_archived(top_archived, true).await.unwrap();
+        store
+            .append(top_idle, &genai::chat::ChatMessage::user("hi"))
+            .await
+            .unwrap();
+        store
+            .append(top_idle, &genai::chat::ChatMessage::assistant("done"))
+            .await
+            .unwrap();
+        let payload = json!({
+            "harness": "omp",
+            "agent_session_id": "s-top",
+            "cwd": dir.to_string_lossy(),
+            "model": null,
+            "prompt": "work",
+            "opened_at": 1,
+        });
+        assert!(store.acp_turn_open(top_journaled, &payload).await.unwrap().is_some());
+
+        let since = chrono::Utc::now() - chrono::Duration::days(7);
+        let found = store.midprompt_acp_children(since).await.unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.contains(&(top_mid, None)), "{found:?}");
+        assert!(found.contains(&(top_archived, None)), "{found:?}");
+
+        let open = b.open_here().await;
+        let (acp_open, native_open) = b.split_acp_turns(&open).await;
+        assert_eq!(acp_open, vec![(None, top_journaled)], "{open:?}");
+        assert!(native_open.is_empty(), "{native_open:?}");
+
+        std::sync::Arc::make_mut(&mut b.cfg).durability.resume = ResumeMode::Auto;
+        b.respawn_acp_children(0, acp_open).await;
+
+        let acp_live = |b: &Agents, id: SessionId| {
+            matches!(
+                b.sessions.get(&id),
+                Some(Live {
+                    actor: LiveActor::Acp(_),
+                    ..
+                })
+            )
+        };
+        assert!(acp_live(&b, top_mid), "mid-prompt root ACP session respawned");
+        assert!(acp_live(&b, top_journaled), "journaled root ACP session respawned");
+        assert!(!acp_live(&b, top_archived), "archived root ACP session not respawned");
+        assert!(!acp_live(&b, top_idle), "idle root ACP session not respawned");
+
+        let boot = b.boot.as_ref().expect("boot pass active");
+        assert_eq!(
+            (boot.pass.resuming, boot.pass.respawned, boot.pass.waiting),
+            (0, 0, 2)
+        );
+        assert_eq!(boot.pass.lost.len(), 1, "{:?}", boot.pass.lost);
+        assert_eq!(boot.pass.lost[0].0, top_archived);
+
+        // Archived top-level session got a system note so it won't re-trigger on next boot.
+        assert!(
+            !store
+                .midprompt_acp_children(since)
+                .await
+                .unwrap()
+                .iter()
+                .any(|(c, _)| *c == top_archived)
+        );
+
+        for id in [top_mid, top_journaled] {
+            b.boot_child_event(&AgentEvent::TurnStarted {
+                channel: None,
+                session: id,
+                turn: TurnId::new(),
+                text: "<resume_handoff>...".into(),
+                model: "omp".into(),
+                turn_seq: 0,
+            })
+            .await;
+        }
+        assert!(b.boot.is_none(), "boot pass settles cleanly for parent=None roots");
     }
 
     /// What the fixture's bus carried.

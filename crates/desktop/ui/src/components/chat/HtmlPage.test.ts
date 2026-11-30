@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
+import { MeasuredContext, remember } from '@/lib/measured'
 import { CONSOLE, OPEN_LINK, SIZE_CHANGED } from '@/lib/page-bootstrap'
 import { type Bridge, HtmlPage, capFromArgs, errorsAfter, frameHeight, handleBridge } from './HtmlPage'
 
@@ -112,4 +113,17 @@ test('shows_unable_to_load_on_failure', () => {
   expect(html).not.toContain('<iframe')
   // The toolbar still offers its actions.
   expect(html).toMatch(/group-hover:opacity-100[^>]*>.*>Open in panel<\/button>/)
+})
+
+test('recalls_persisted_height_from_MeasuredContext_and_omits_lazy_loading', () => {
+  remember('sess-html-1', 736, 'html:c-measured', 512)
+  const loading = renderToStaticMarkup(
+    createElement(
+      MeasuredContext.Provider,
+      { value: { session: 'sess-html-1', width: 736 } },
+      createElement(HtmlPage, { callId: 'c-measured', html: null, title: 'Chart' }),
+    ),
+  )
+  expect(loading).toContain('style="height:512px"')
+  expect(loading).not.toContain('loading="lazy"')
 })

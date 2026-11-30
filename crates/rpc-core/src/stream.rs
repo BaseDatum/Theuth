@@ -27,13 +27,61 @@ pub struct Stream {
     pub closed: bool,
 }
 
+enum QueuedFrame {
+    Shared(Arc<WireFrame>),
+    /// `AppendText` deltas accumulated alongside a shared base frame so we avoid
+    /// cloning the entire `serde_json::Value` tree until the frame is actually emitted
+    /// (and skip cloning completely if the base `Arc` becomes uniquely owned by then).
+    Appended {
+        base: Arc<WireFrame>,
+        extra: String,
+    },
+}
+
+impl QueuedFrame {
+    fn as_frame(&self) -> &WireFrame {
+        match self {
+            Self::Shared(frame) | Self::Appended { base: frame, .. } => frame,
+        }
+    }
+
+    fn append_text(&mut self, add: &str) {
+        match self {
+            Self::Appended { extra, .. } => extra.push_str(add),
+            Self::Shared(arc) => {
+                if let Some(frame) = Arc::get_mut(arc) {
+                    if let Some(serde_json::Value::String(acc)) = frame.event.get_mut("text") {
+                        acc.push_str(add);
+                    }
+                } else if arc.event.get("text").is_some_and(|t| t.is_string()) {
+                    let base = Arc::clone(arc);
+                    *self = Self::Appended { base, extra: add.to_owned() };
+                }
+            }
+        }
+    }
+
+    fn into_arc(self) -> Arc<WireFrame> {
+        match self {
+            Self::Shared(frame) => frame,
+            Self::Appended { base, extra } => {
+                let mut frame = Arc::try_unwrap(base).unwrap_or_else(|arc| (*arc).clone());
+                if let Some(serde_json::Value::String(acc)) = frame.event.get_mut("text") {
+                    acc.push_str(&extra);
+                }
+                Arc::new(frame)
+            }
+        }
+    }
+}
+
 /// Frames of one stream between the ring and the sink, in emit order (129 §3.1,
 /// §3.3). A delta merges into the latest frame of its key unless a non-delta
 /// event of its session came after that frame, so per-session order is exact;
 /// a delta batch waits up to `FLUSH_MS` unless a non-delta is queued behind it.
 #[derive(Default)]
 pub struct Backlog {
-    frames: std::collections::VecDeque<Arc<WireFrame>>,
+    frames: std::collections::VecDeque<QueuedFrame>,
     /// Non-delta frames in `frames`, at most `BACKLOG`.
     control: usize,
     /// Delta frames in `frames`.
@@ -62,40 +110,38 @@ impl Backlog {
         if !is_delta(&ev) {
             if self.control == BACKLOG {
                 // ponytail: O(n) scan from the front; the oldest non-delta is near it.
-                if let Some(i) = self.frames.iter().position(|f| !is_delta(f)) {
+                if let Some(i) = self.frames.iter().position(|f| !is_delta(f.as_frame())) {
                     self.frames.remove(i);
                 }
                 self.control -= 1;
                 self.lost += 1;
             }
             self.control += 1;
-            self.frames.push_back(ev);
+            self.frames.push_back(QueuedFrame::Shared(ev));
             return;
         }
         let same = |a: &serde_json::Value, b: &serde_json::Value, k: &str| a.get(k) == b.get(k);
         for f in self.frames.iter_mut().rev() {
-            if !same(&f.event, &ev.event, "session") {
+            let frame = f.as_frame();
+            if !same(&frame.event, &ev.event, "session") {
                 continue;
             }
-            if !is_delta(f) {
+            if !is_delta(frame) {
                 break;
             }
-            if f.descriptor.as_ref().map(|d| (d.topic, d.version))
+            if frame.descriptor.as_ref().map(|d| (d.topic, d.version))
                 == ev.descriptor.as_ref().map(|d| (d.topic, d.version))
-                && same(&f.event, &ev.event, "type")
-                && same(&f.event, &ev.event, "turn")
-                && same(&f.event, &ev.event, "call_id")
+                && same(&frame.event, &ev.event, "type")
+                && same(&frame.event, &ev.event, "turn")
+                && same(&frame.event, &ev.event, "call_id")
             {
                 // Text concatenates; cumulative progress keeps the latest frame.
                 if ev.policy.delta == Delta::AppendText {
-                    if let Some(add) = ev.event.get("text").and_then(|t| t.as_str())
-                        && let Some(serde_json::Value::String(acc)) =
-                            Arc::make_mut(f).event.get_mut("text")
-                    {
-                        acc.push_str(add);
+                    if let Some(add) = ev.event.get("text").and_then(|t| t.as_str()) {
+                        f.append_text(add);
                     }
                 } else {
-                    *f = ev;
+                    *f = QueuedFrame::Shared(ev);
                 }
                 return;
             }
@@ -104,7 +150,7 @@ impl Backlog {
             self.flush_at = Some(now + Duration::from_millis(FLUSH_MS));
         }
         self.deltas += 1;
-        self.frames.push_back(ev);
+        self.frames.push_back(QueuedFrame::Shared(ev));
     }
 
     /// Select the next frame or its next wake deadline.
@@ -112,7 +158,7 @@ impl Backlog {
         if self.lost > 0 {
             return Next::Lagged(std::mem::take(&mut self.lost));
         }
-        let Some(delta) = self.frames.front().map(|f| is_delta(f)) else {
+        let Some(delta) = self.frames.front().map(|f| is_delta(f.as_frame())) else {
             return Next::Wait(None);
         };
         if delta {
@@ -135,6 +181,6 @@ impl Backlog {
         } else {
             self.control -= 1;
         }
-        Next::Frame(self.frames.pop_front().expect("front exists"))
+        Next::Frame(self.frames.pop_front().expect("front exists").into_arc())
     }
 }

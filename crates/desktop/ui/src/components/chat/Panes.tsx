@@ -2,6 +2,7 @@ import { layout as L, useOptionalView, ViewType, Workspace, type Keymap, type Me
 import '@danfessler/trellis/style.css'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
+import { LayoutDashboard, Plus } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSidebarIsMobile } from '@/components/ui/sidebar'
 import { useIsMobile } from '@/hooks/use-mobile'
@@ -13,13 +14,20 @@ import {
   attachWorkspace,
   CHAT,
   chatLeaves,
+  clearPendingDrop,
   DRAFT_TYPE,
   type DragPayload,
+  type DropPlacement,
   hasPendingDrop,
+  INSET_TARGET,
   isDraft,
   isFrame,
   newDraft,
+  openStandalonePayload,
   picked,
+  placeOrQueuePayload,
+  workspaceChatLeaves,
+  type WorkspaceRecord,
   prepareStored,
   reopenClosed,
   shown,
@@ -34,7 +42,7 @@ import {
 } from '@/lib/panes'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
 import { isMacDesktop } from '@/lib/hotkeys'
-import { label, matches } from '@/lib/chord'
+import { isApple, label, matches } from '@/lib/chord'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useShortcuts } from '@/lib/shortcuts'
 import { closeAllTiles } from '@/lib/tiles'
@@ -43,8 +51,52 @@ import { crossLayout } from '@/lib/web-arrival'
 import { useWebViews } from '@/lib/web-views'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { PhoneWebView } from '@/components/chat/PhoneWebView'
+import { SidebarToggle } from '@/components/chat/SidebarToggle'
 import { talkPaneToKeep } from '@/components/tiles/open'
 import * as talk from '@/lib/talk'
+
+/** Minimal router navigate signature needed to re-enter the chat workspace when `ws === null`. */
+export type PaneNavigate = (opts: { to: '/c/$session'; params: { session: string } }) => unknown
+
+/** Minimal router navigate signature for opening a named workspace (chat route or `/workspace` when empty/view-only). */
+export type WorkspaceNavigate = (opts: { to: '/c/$session'; params: { session: string } } | { to: '/workspace' }) => unknown
+
+/** Navigate to the workspace view showing `record` (or the active workspace): `/c/<chat>` if it holds a valid chat, else `/workspace`. */
+export function navigateToWorkspace(navigate: WorkspaceNavigate, record?: WorkspaceRecord | null): void {
+  const { ws, leaves, focused, workspaces, activeWorkspaceId } = usePanes.getState()
+  const targetRecord = record ?? workspaces.find((w) => w.id === activeWorkspaceId) ?? null
+  const sessions = active().qc.getQueryData<SessionSummary[]>(queryKeys.sessions) ?? []
+  const listed = new Set(sessions.map((s) => s.id))
+  const ok = (s: string): boolean => !isDraft(s) && (listed.size === 0 || listed.has(s))
+
+  let chat: string | null = null
+  if (targetRecord && ws !== null && targetRecord.id === activeWorkspaceId) {
+    const laid = chatLeaves(leaves).filter(ok)
+    chat = (focused !== null && laid.includes(focused) ? focused : null) ?? laid[0] ?? null
+  } else if (targetRecord) {
+    chat = workspaceChatLeaves(targetRecord).find(ok) ?? null
+  }
+
+  if (chat) void navigate({ to: '/c/$session', params: { session: chat } })
+  else void navigate({ to: '/workspace' })
+}
+
+/** Best chat session id to route to when re-entering the workspace from a full-screen page (`ws === null`). */
+export function workspaceChatTarget(): string | null {
+  const { leaves, focused } = usePanes.getState()
+  const sessions = active().qc.getQueryData<SessionSummary[]>(queryKeys.sessions) ?? []
+  const listed = new Set(sessions.map((s) => s.id))
+  const ok = (s: string): boolean => !isDraft(s) && (listed.size === 0 || listed.has(s))
+  const laid = chatLeaves(leaves).filter(ok)
+  return (
+    (focused !== null && laid.includes(focused) ? focused : null) ??
+    laid[0] ??
+    storedChatLeaves().find(ok) ??
+    sessions.find((s) => s.parent === null && s.desk == null && !s.archived)?.id ??
+    sessions[0]?.id ??
+    null
+  )
+}
 
 /**
  * Drag a sidebar row onto the panes (`usePressDrag` owns the gesture and its DOM glue): a drop on a pane's edge band
@@ -56,23 +108,11 @@ import * as talk from '@/lib/talk'
  */
 function openWorkspaceForDrop(
   navigate: ReturnType<typeof useNavigate>,
-  fallbackPath?: string,
+  _fallbackPath?: string,
 ): void {
-  const { leaves, focused } = usePanes.getState()
-  const sessions = active().qc.getQueryData<SessionSummary[]>(queryKeys.sessions) ?? []
-  const listed = new Set(sessions.map((s) => s.id))
-  const ok = (s: string): boolean => !isDraft(s) && (listed.size === 0 || listed.has(s))
-  const laid = chatLeaves(leaves).filter(ok)
-  const target =
-    (focused !== null && laid.includes(focused) ? focused : null) ??
-    laid[0] ??
-    storedChatLeaves().find(ok) ??
-    sessions.find((s) => s.parent === null && s.desk == null && !s.archived)?.id ??
-    sessions[0]?.id ??
-    null
+  const target = workspaceChatTarget()
   if (target) void navigate({ to: '/c/$session', params: { session: target } })
-  else if (fallbackPath) void navigate({ href: fallbackPath })
-  else void navigate({ to: '/new' })
+  else void navigate({ to: '/workspace' })
 }
 
 export function useSessionDrag(id: string | null, title: string) {
@@ -122,6 +162,81 @@ export function useTileDrag(tileKind: string, props: unknown, title: string, key
       if (dropped && hasPendingDrop()) openWorkspaceForDrop(navigate)
     },
   }).props
+}
+
+/**
+ * Drag a sidebar creator control (New terminal, New note, New task, …) onto a pane without creating the resource
+ * until the user drops on a valid target. Desktop mouse uses 6px slop; iPad touch uses 400ms hold; phone finger disabled.
+ */
+export function useCreateDrag(
+  title: string,
+  onDrop: (placement: DropPlacement) => void | Promise<void>,
+  opts?: { disabled?: boolean },
+): PressDragProps {
+  const isMobile = useIsMobile()
+  return usePressDrag({
+    disabledForFinger: isMobile,
+    onStart: (x, y) => {
+      if (opts?.disabled) return
+      usePanes.getState().startDeferredDrag(title, x, y)
+    },
+    onMove: (x, y) => usePanes.getState().moveDrag(x, y),
+    onEnd(drop) {
+      const placement = usePanes.getState().endDeferredDrag(drop)
+      if (placement) void onDrop(placement)
+    },
+  }).props
+}
+
+/**
+ * Open a freshly created payload (terminal view, new note tile, new task tile, …) in the workspace.
+ * - With `opts.placement` (drag-drop): places immediately on concrete targets when `ws !== null`; otherwise queues
+ *   `pendingDrop` and enters the workspace if a chat target exists, or clears pending drop and runs `opts.fallback()`.
+ * - Without `opts.placement` (click): runs `opts.fallback()` on mobile; opens in the mounted workspace via
+ *   `openStandalonePayload` (grouping into existing tabs of the same kind) when `ws !== null`; or enters the
+ *   workspace with `pendingDrop` (`edge: 'right', select: true`) when a chat target exists, else runs `opts.fallback()`.
+ */
+export function openCreatedInPane(
+  payload: DragPayload,
+  navigate: PaneNavigate | undefined,
+  opts: { placement?: DropPlacement; isMobile: boolean; fallback(): void },
+): string | null {
+  const { ws } = usePanes.getState()
+  if (opts.placement) {
+    if (ws !== null) {
+      if (opts.placement.target === INSET_TARGET) {
+        const { leaf } = placeOrQueuePayload(payload, { target: '', edge: opts.placement.edge }, { select: true })
+        return leaf
+      }
+      const { placed, leaf } = placeOrQueuePayload(payload, opts.placement, { select: true })
+      return placed ? leaf : null
+    }
+    const chat = workspaceChatTarget()
+    if (chat && navigate) {
+      const { leaf } = placeOrQueuePayload(payload, { target: INSET_TARGET, edge: opts.placement.edge }, { select: true })
+      void navigate({ to: '/c/$session', params: { session: chat } })
+      return leaf
+    }
+    clearPendingDrop()
+    opts.fallback()
+    return null
+  }
+  if (opts.isMobile) {
+    opts.fallback()
+    return null
+  }
+  if (ws !== null) {
+    return openStandalonePayload(payload, { select: true })
+  }
+  const chat = workspaceChatTarget()
+  if (chat && navigate) {
+    const { leaf } = placeOrQueuePayload(payload, { target: INSET_TARGET, edge: 'right' }, { select: true })
+    void navigate({ to: '/c/$session', params: { session: chat } })
+    return leaf
+  }
+  clearPendingDrop()
+  opts.fallback()
+  return null
 }
 
 /**
@@ -253,7 +368,7 @@ const KEYMAP: Keymap = { 'frame.toggle': 'Mod+Alt+Enter' }
  * gone (`prepareStored`), so no stale chat mounts and loads. Trellis keeps each view's content mounted while it moves,
  * docks or resizes (iframes, terminals, VNC canvases and composers keep their state).
  */
-function Tiled({ session, kinds, icons, render }: { session: string; kinds: readonly string[]; icons: Icons; render: Render }) {
+function Tiled({ session, kinds, icons, render }: { session: string | null; kinds: readonly string[]; icons: Icons; render: Render }) {
   const navigate = useNavigate()
   const api = useApi()
   const canList = useQuerySupport(['list_sessions'])
@@ -273,12 +388,12 @@ function Tiled({ session, kinds, icons, render }: { session: string; kinds: read
   )
 }
 
-function Prepared(p: { session: string; types: string[]; icons: Icons; sessions: string[] | null; render: Render; navigate(session: string): void }) {
+function Prepared(p: { session: string | null; types: string[]; icons: Icons; sessions: string[] | null; render: Render; navigate(session: string): void }) {
   const { session, types, icons, sessions, render, navigate } = p
   const engine = useEngines((s) => s.active)
   // Once, before the workspace reads the persisted layout (its mount, below).
   useState(() => PERSIST && prepareStored({ engine, sessions: sessions && new Set(sessions), types: new Set(types) }))
-  const [initial] = useState(() => L.view(CHAT, { id: session, params: { engine } }))
+  const [initial] = useState(() => (session ? L.view(CHAT, { id: session, params: { engine } }) : null))
   const go = useRef(navigate)
   go.current = navigate
   // ⌘⇧T (Settings › Shortcuts): the last closed tile reopens where it was.
@@ -344,7 +459,64 @@ function CornerTabs() {
  * page belongs to its chat: a route to another chat puts it into the pill, and while it shows the chat under it is
  * `inert`.
  */
-export function Panes({ session, kinds, icons = NO_ICONS, render }: { session: string; kinds: readonly string[]; icons?: Icons; render: Render }) {
+/** Shown inside the workspace container when the active workspace has zero panes; backdrop stays drop-transparent. */
+function EmptyWorkspace() {
+  const navigate = useNavigate()
+  const workspaces = usePanes((s) => s.workspaces)
+  const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
+  const idx = workspaces.findIndex((w) => w.id === activeWorkspaceId)
+  const activeWs = idx >= 0 ? workspaces[idx] : workspaces[0]
+  const shortcutHint = idx >= 0 && idx < 9 ? `${isApple() ? '⌘' : 'Ctrl+'}${idx + 1}` : null
+  const switcherHint = isApple() ? '⌘`' : 'Ctrl+`'
+  return (
+    <div
+      data-empty-workspace=""
+      className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center"
+    >
+      <div className="pointer-events-auto absolute top-2 left-2">
+        <SidebarToggle />
+      </div>
+      <div className="pointer-events-auto flex max-w-sm flex-col items-center gap-3">
+        <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-surface-muted text-fg-secondary">
+          <LayoutDashboard className="size-5" />
+        </div>
+        <div className="flex items-center gap-2">
+          {activeWs?.color && (
+            <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: activeWs.color }} aria-hidden />
+          )}
+          <h2 className="text-sm font-medium text-fg-primary">{activeWs?.name ?? 'Workspace'}</h2>
+          {shortcutHint && (
+            <kbd className="rounded border border-border bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] text-fg-tertiary">
+              {shortcutHint}
+            </kbd>
+          )}
+        </div>
+        <p className="text-xs text-fg-secondary">
+          This workspace is empty. Drag any chat or view from the sidebar here, or start a new chat.
+        </p>
+        <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-fg-primary shadow-xs hover:bg-accent"
+            onClick={() => void navigate({ to: '/new' })}
+          >
+            <Plus className="size-3.5" /> New chat
+          </button>
+          <button
+            type="button"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-transparent px-3 text-xs text-fg-secondary hover:bg-accent hover:text-fg-primary"
+            onClick={() => window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))}
+          >
+            Switch workspace
+            <kbd className="font-mono text-[11px] text-fg-tertiary">{switcherHint}</kbd>
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function Panes({ session, kinds, icons = NO_ICONS, render }: { session: string | null; kinds: readonly string[]; icons?: Icons; render: Render }) {
   const isMobile = useSidebarIsMobile()
   const leaves = usePanes((s) => s.leaves)
   const focused = usePanes((s) => s.focused)
@@ -358,27 +530,35 @@ export function Panes({ session, kinds, icons = NO_ICONS, render }: { session: s
     const t = talk.currentTalk()
     const talking = talkPaneToKeep(t.phase === 'off' ? null : t.session)
     closeAllTiles()
-    crossLayout(true, session)
+    if (session) crossLayout(true, session)
     if (talking) void navigate({ to: '/talk/$session', params: { session: talking } })
   }, [isMobile])
   // Back to tiling: the page shown full screen becomes its tile, once the workspace is there to take it.
   useEffect(() => {
-    if (attached) crossLayout(false, session)
+    if (attached && session) crossLayout(false, session)
   }, [attached])
   // On mount too: a page left full screen when the panes unmounted (Settings) must not reappear over another chat.
   useEffect(() => {
     const { front, views, minimise } = useWebViews.getState()
     const view = front === null ? undefined : views[front]
-    if (view && view.session !== session) minimise(view.id)
+    if (view && session && view.session !== session) minimise(view.id)
   }, [session])
   if (!isMobile) {
     return (
       <div className="relative min-h-0 min-w-0 flex-1">
         <Tiled session={session} kinds={kinds} icons={icons} render={render} />
+        {attached && leaves.length === 0 && <EmptyWorkspace />}
       </div>
     )
   }
-  const leaf = shown(leaves, focused, session)
+  const leaf = session ? shown(leaves, focused, session) : (chatLeaves(leaves)[0] ?? '')
+  if (!leaf) {
+    return (
+      <div className="relative min-h-0 min-w-0 flex-1">
+        <EmptyWorkspace />
+      </div>
+    )
+  }
   return (
     <div className="relative min-h-0 min-w-0 flex-1">
       <div key={leaf} data-pane={leaf} inert={covered} className="absolute inset-0 flex min-h-0 min-w-0 flex-col">

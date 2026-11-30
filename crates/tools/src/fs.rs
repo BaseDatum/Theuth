@@ -591,9 +591,14 @@ impl Tool for WriteFile {
                         .await
                         .map_err(|e| anyhow::anyhow!("{}: {e}", parent.display()))?;
                 }
+                // 229 B2: re-check after create_dir_all so newly materialized dirs/symlinks
+                // cannot bypass write_root or protected internal state guards.
+                let path = crate::seat::writable(cx.session, &a.path)?;
+                crate::seat::refuse_internal_state(&cx.resources.root, &path)?;
                 (format!("created {shown} ({bytes} bytes)"), false)
             }
         };
+        crate::seat::refuse_internal_state(&cx.resources.root, &path)?;
         let prepared = crate::tx::prepare(&cx, Self::NAME, vec![path.clone()]).await;
         crate::edit::write_atomic(&path, a.content.as_bytes()).await?;
         crate::tx::commit(prepared, vec![(path.clone(), a.content.as_bytes().to_vec())]).await;

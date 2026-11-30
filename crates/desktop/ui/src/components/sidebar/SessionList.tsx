@@ -29,12 +29,19 @@ import { cn } from '@/lib/utils'
 import { notAdvisor, notStudy, rootOf, subtrees } from '@/lib/session-tree'
 import { nextSelection, type SelectMode, type Ticks } from '@/lib/selection'
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
-import { useSessions } from '@/store/sessions'
+import { useScope } from '@/store/engine-scope'
+import { setProtectedSessionsProvider, useSessions } from '@/store/sessions'
 import { useApprovals, useAsks, useSecretRequests } from '@/store/approvals'
 import { useElementForms } from '@/store/element-forms'
 import { AgentTree } from './AgentTree'
 import { ProjectIcon, ProjectStyleDialog } from './ProjectStyle'
 import { activeRoots, SessionItem } from './SessionItem'
+
+setProtectedSessionsProvider(() => {
+  const panes = usePanes.getState()
+  const open = chatLeaves(panes.leaves)
+  return panes.focused ? [...open, panes.focused] : open
+})
 
 export type Row =
   | { key: string; label: string }
@@ -322,8 +329,13 @@ export function useSidebarSessions() {
     () => new Set([...approvals, ...asks, ...secrets, ...Object.values(forms)].map((p) => p.session)),
     [approvals, asks, secrets, forms],
   )
-  // Joined, so the selector's result is a stable string while every streamed delta re-runs it.
-  const hot = useSessions((s) => activeRoots(roots, subs, s.sessions, prompting).join('\n'))
+  const { sessions: sessionsStore } = useScope()
+  const activeSessionsKey = useSessions((s) => s.activeSessionsKey)
+  // Driven by O(1) `activeSessionsKey` so 60 Hz streaming deltas never re-scan 1,500+ sessions.
+  const hot = useMemo(
+    () => activeRoots(roots, subs, sessionsStore.getState().sessions, prompting).join('\n'),
+    [roots, subs, prompting, activeSessionsKey, sessionsStore],
+  )
   const activeSet = useMemo(() => new Set(hot ? hot.split('\n') : []), [hot])
   // LINGER: when this client watched each root leave `active` (a job or terminal ends with no persisted turn end).
   const [seen, setSeen] = useState<ReadonlyMap<string, number>>(() => new Map())
@@ -393,14 +405,22 @@ export function SessionList({
     () => buildRows(sessions, open, collapsed, archivedOpen, activeSet, recent),
     [sessions, open, collapsed, archivedOpen, activeSet, recent],
   )
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
   const [confirming, setConfirming] = useState(false)
   // Every selected row is archived: the bar offers Unarchive instead of Archive.
-  const allArchived = selected.size > 0 && [...selected].every((id) => sessions.find((s) => s.id === id)?.archived)
+  const allArchived = useMemo(() => {
+    if (selected.size === 0) return false
+    const byId = new Map(sessions.map((s) => [s.id, s]))
+    for (const id of selected) if (!byId.get(id)?.archived) return false
+    return true
+  }, [selected, sessions])
   // Visible top-level order for ⇧-click ranges, and the range's start; refs so
   // `select` stays stable and the memoized items do not re-render per list change.
-  const order = useRef<string[]>([])
-  order.current = rows.flatMap((r) => ('session' in r ? [r.session.id] : []))
+  const orderList = useMemo(() => rows.flatMap((r) => ('session' in r ? [r.session.id] : [])), [rows])
+  const order = useRef<string[]>(orderList)
+  order.current = orderList
   const anchor = useRef<string | null>(null)
 
   const select = useCallback((id: string, mode: SelectMode) => {
@@ -456,13 +476,19 @@ export function SessionList({
     if (!scrollEl || !list.current) return
     return watchListOffset(scrollEl, list.current, setOffset)
   }, [scrollEl])
+  const getScrollElement = useCallback(() => scrollEl, [scrollEl])
+  const estimateSize = useCallback(
+    (i: number) => ('session' in (rowsRef.current[i] ?? {}) || 'tree' in (rowsRef.current[i] ?? {}) ? 40 : 36),
+    [],
+  )
+  const getItemKey = useCallback((i: number) => rowsRef.current[i]?.key ?? i, [])
   const v = useVirtualizer({
     count: rows.length,
-    getScrollElement: () => scrollEl,
+    getScrollElement,
     scrollMargin: offset,
-    estimateSize: (i) => ('session' in (rows[i] ?? {}) || 'tree' in (rows[i] ?? {}) ? 40 : 36),
+    estimateSize,
     overscan: 8,
-    getItemKey: (i) => rows[i]?.key ?? i,
+    getItemKey,
   })
   // The rail's "Show all N →" expanded the sidebar for one section: open it if collapsed (the rows rebuild and this runs
   // again), then scroll its header to the top. `p:` without a header row (no projects) is the plain list's first day.
@@ -541,6 +567,7 @@ export function SessionList({
                   meshId={row.session.mesh_id ?? null}
                   running={row.session.running}
                   endless={row.session.memory === 'endless'}
+                  agent={row.session.agent}
                   subagents={subs.get(row.session.id)}
                   active={row.session.id === active}
                   selected={selected.has(row.session.id)}

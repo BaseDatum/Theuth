@@ -145,20 +145,60 @@ fn set_alive(app: &AppHandle, alive: bool) {
     }
 }
 
-/// Poll `runningApplications(withBundleIdentifier:)` on the main thread every [`POLL`] and announce
-/// changes. ponytail: a 2 s poll; KVO on `NSWorkspace.runningApplications` (an observer class via
-/// `define_class!`) is the push upgrade if the overlap ever matters.
+/// Poll `runningApplications(withBundleIdentifier:)` off the main thread (it is thread-safe, see
+/// [`terminate`]) and only hop to the main thread when the alive state actually changes. Starts at
+/// [`POLL`] after init or any transition and backs off while steady (`POLL_ALIVE_MAX` while running,
+/// `POLL_IDLE_MAX` when stopped/absent).
+const POLL_ALIVE_MAX: Duration = Duration::from_secs(10);
+const POLL_IDLE_MAX: Duration = Duration::from_secs(30);
+
+fn next_poll(current: Duration, is_alive: bool, changed: bool) -> Duration {
+    if changed {
+        return POLL;
+    }
+    let cap = if is_alive {
+        POLL_ALIVE_MAX
+    } else {
+        POLL_IDLE_MAX
+    };
+    current.saturating_mul(2).min(cap)
+}
+
 fn watch(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut tick = tokio::time::interval(POLL);
+        let mut delay = POLL;
         loop {
-            tick.tick().await;
-            let handle = app.clone();
-            let run = app.run_on_main_thread(move || set_alive(&handle, !running().is_empty()));
-            if run.is_err() {
+            tokio::time::sleep(delay).await;
+            let Ok(now_alive) = tauri::async_runtime::spawn_blocking(|| !running().is_empty()).await
+            else {
                 return;
+            };
+            let changed = now_alive != alive();
+            if changed {
+                let handle = app.clone();
+                if app
+                    .run_on_main_thread(move || set_alive(&handle, now_alive))
+                    .is_err()
+                {
+                    return;
+                }
             }
+            delay = next_poll(delay, now_alive, changed);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poll_backs_off_when_steady_and_resets_on_change() {
+        assert_eq!(next_poll(POLL, false, false), Duration::from_secs(4));
+        assert_eq!(next_poll(Duration::from_secs(16), false, false), POLL_IDLE_MAX);
+        assert_eq!(next_poll(Duration::from_secs(8), true, false), POLL_ALIVE_MAX);
+        assert_eq!(next_poll(POLL_IDLE_MAX, true, true), POLL);
+        assert_eq!(next_poll(POLL_ALIVE_MAX, false, true), POLL);
+    }
 }

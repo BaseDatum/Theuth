@@ -11,8 +11,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1::Error;
-use agent_client_protocol::{AcpAgent, Agent, Client, ConnectTo};
+use agent_client_protocol::{AcpAgent, Agent, Client, ConnectTo, Error};
 use tokio::sync::Notify;
 
 /// How long `main` waits for the driver's exit result after the incoming

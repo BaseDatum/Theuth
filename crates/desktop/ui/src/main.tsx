@@ -1,3 +1,4 @@
+import './lib/webcrypto-fallback'
 import './openui-devtools-off'
 /* OpenUI's typography (design 46): Inter with the full variable `wght` axis, bundled — no runtime font fetch; the
    app renderer is set in it through `font-variation-settings` (`components/apps/openui-theme.tsx`). */
@@ -6,8 +7,6 @@ import '@/styles.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import { App } from '@/App'
-import { GuestApp } from '@/components/share/GuestApp'
 import { isGuest } from '@/link/guest'
 import { notify } from '@/lib/notify'
 import { installMacStrayKeyGuard } from '@/lib/mac-stray-key-text'
@@ -34,4 +33,13 @@ if (container() !== 'web') {
 const root = document.getElementById('root')
 if (!root) throw new Error('#root missing')
 // 59 §8.2: the relay serves this bundle at `/d` too; a share link boots the guest container instead of the app.
-createRoot(root).render(<StrictMode>{isGuest() ? <GuestApp /> : <App />}</StrictMode>)
+const loadApp = isGuest()
+  ? import('@/components/share/GuestApp').then((m) => m.GuestApp)
+  : import('@/App').then((m) => m.App)
+void loadApp.then((Entry) => {
+  createRoot(root).render(
+    <StrictMode>
+      <Entry />
+    </StrictMode>,
+  )
+})

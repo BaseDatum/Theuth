@@ -4,7 +4,7 @@
 import { useMutation } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ExternalLink, X } from 'lucide-react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { errorText } from '@/components/settings/shared'
 import { Badge } from '@/components/ui/badge'
@@ -162,6 +162,7 @@ function Editor({ task: t, known, onSelect }: { task: Task; known: readonly Task
   const close = useCloseDone()
   const busy = patch.isPending || patchOther.isPending || move.isPending || close.isPending
   const [closing, setClosing] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
   const title = useDraft(t.title, (v, settled) => (v.trim() ? patch.mutate({ title: v.trim() }, { onSettled: settled }) : settled()))
   const brief = useDraft(t.brief, (v, settled) => patch.mutate({ brief: v }, { onSettled: settled }))
   const doneWhen = useDraft(t.done_when ?? '', (v, settled) => patch.mutate({ done_when: v.trim() || null }, { onSettled: settled }))
@@ -194,7 +195,7 @@ function Editor({ task: t, known, onSelect }: { task: Task; known: readonly Task
   const waitedByMe = transitiveBlockers(allTasks, t.id)
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 text-sm">
+    <div ref={root} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 text-sm">
       <ParentBreadcrumb task={t} onOpen={onSelect} />
       <div className="flex flex-col gap-1.5">
         <Input
@@ -283,7 +284,7 @@ function Editor({ task: t, known, onSelect }: { task: Task; known: readonly Task
         <Conflict draft={doneWhen} />
       </Field>
       <Field label={t.attachments.length ? `Attachments ${t.attachments.length}` : 'Attachments'}>
-        <AttachmentsEditor value={t.attachments} onChange={(attachments) => patch.mutate({ attachments })} disabled={busy} />
+        <AttachmentsEditor value={t.attachments} onChange={(attachments) => patch.mutate({ attachments })} disabled={busy} pasteRoot={root} />
       </Field>
       <Field label={`Blocked by ${t.blockers.length}`}>
         <TaskChips

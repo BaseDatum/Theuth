@@ -21,18 +21,42 @@ test('harness keys resolve case-insensitively by prefix, ignore an @node suffix,
   expect(harnessKey('opencode_task')).toBe('opencode')
   expect(harnessKey('codex')).toBe('codex')
   expect(harnessKey('codex-acp')).toBe('codex')
+  expect(harnessKey('antigravity')).toBe('antigravity')
+  expect(harnessKey('antigravity-acp')).toBe('antigravity')
+  expect(harnessKey('Antigravity@xeus')).toBe('antigravity')
+  expect(harnessKey('agy')).toBe('antigravity')
+  expect(harnessKey('agy-acp')).toBe('antigravity')
+  expect(harnessKey('agy@studio')).toBe('antigravity')
   expect(harnessKey('gemini-cli')).toBe('terminal')
   expect(harnessKey('rfd')).toBe('terminal')
   expect(harnessKey('@P50')).toBe('theuth')
 })
 
-test('every glyph is a single-colour line drawing (currentColor stroke, no fill)', () => {
-  for (const agent of [null, 'omp', 'claude-acp', 'opencode', 'codex', 'mystery']) {
-    const svg = renderToStaticMarkup(createElement(HarnessGlyph, { agent, className: 'size-3.5' }))
+test('theuth uses ThetaGlyph (static by default, animated when animate=true) and never lucide Bot', () => {
+  for (const agent of [null, undefined, '', 'theuth', 'theuth@studio']) {
+    const rest = renderToStaticMarkup(createElement(HarnessGlyph, { agent, className: 'size-3.5' }))
+    expect(rest).toMatch(/^<svg/)
+    expect(rest).toContain('fill="currentColor"')
+    expect(rest).toContain('theta-glyph-rest')
+    expect(rest).not.toContain('theta-glyph-eclipse')
+    expect(rest).not.toContain('lucide-bot')
+    expect(rest).toContain('size-3.5')
+
+    const live = renderToStaticMarkup(createElement(HarnessGlyph, { agent, animate: true, className: 'size-3.5' }))
+    expect(live).toContain('theta-glyph-eclipse')
+    expect(live).toContain('theta-glyph-eclipse-disc')
+    expect(live).not.toContain('theta-glyph-rest')
+  }
+})
+
+test('every external harness glyph is a single-colour line drawing (currentColor stroke, no fill) and stays static when animate=true', () => {
+  for (const agent of ['omp', 'claude-acp', 'antigravity', 'agy', 'opencode', 'codex', 'mystery']) {
+    const svg = renderToStaticMarkup(createElement(HarnessGlyph, { agent, animate: true, className: 'size-3.5' }))
     expect(svg).toMatch(/^<svg/)
     expect(svg).toContain('stroke="currentColor"')
     expect(svg).toContain('fill="none"')
     expect(svg).toContain('size-3.5')
+    expect(svg).not.toContain('theta-glyph')
   }
 })
 

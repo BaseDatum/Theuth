@@ -371,9 +371,14 @@ pub struct RestartTurn {
 
 /// `tell`: abort the in-flight turn, if any. `keep` (76 §7): the heard prefix
 /// of the reply to persist in place of the dropped stream; `None` drops it.
+/// `drain_queue`: when `true` (`stop_subagent`), also discard queued follow-up
+/// inputs so nothing starts after the cancelled turn unwinds.
+#[derive(Default)]
 pub struct CancelTurn {
     /// See [`crate::Cancel::keep`].
     pub keep: Option<String>,
+    /// Discard queued follow-up inputs (default `false` preserves UI Stop).
+    pub drain_queue: bool,
 }
 
 /// `ask` → `Result<(), String>`: replace the last assistant row of the
@@ -2549,6 +2554,10 @@ impl Message<CancelTurn> for Session {
         if let Some(c) = &self.inflight {
             *self.shared.keep.lock() = m.keep;
             c.cancel();
+        }
+        if m.drain_queue {
+            self.drop_queued(|_| true, "stopped by parent", true).await;
+        } else if self.inflight.is_some() {
             // 125 §4.10: the user's Stop preserves queued advisor steers as
             // cards — they land passively, nothing auto-resumes (D4).
             for (_, input) in self

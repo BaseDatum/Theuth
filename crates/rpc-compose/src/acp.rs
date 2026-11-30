@@ -22,10 +22,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use agent::cost::{Coverage, NANOS_PER_UNIT, SessionCost};
 use agent::todo::{Status, Todo};
 use agent::{
-    AgentEvent, CreateSessionOptions, HistoryEntry, PeerDelivered, PeerUplink, RegisterNode,
-    UnregisterNode,
+    AgentEvent, CancelScope, CreateSessionOptions, HistoryEntry, PeerDelivered, PeerUplink,
+    RegisterNode, UnregisterNode,
 };
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, Cost,
     EmbeddedResourceResource, Implementation, InitializeRequest, InitializeResponse,
     ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
@@ -35,7 +35,8 @@ use agent_client_protocol::schema::v1::{
     SessionInfo, SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent,
     ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
 };
-use agent_client_protocol::{Agent, Client, ConnectTo, ConnectionTo, Error, Lines, Stdio};
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::{Agent, Client, ConnectTo, Error, Lines, Stdio};
 use artifact::ArtifactShown;
 use base64::Engine as _;
 use jsonrpsee::core::client::Error as ClientError;
@@ -325,7 +326,7 @@ async fn serve(
     let (api_new, api_load, api_list, api_prompt, api_cancel) =
         (api.clone(), api.clone(), api.clone(), api.clone(), api);
     let result = Agent
-        .builder()
+        .v1()
         .name("theuth")
         .on_receive_request(
             async move |req: InitializeRequest, responder, _cx| {
@@ -426,7 +427,7 @@ async fn serve(
             async move |n: CancelNotification, _cx| {
                 let session = parse_session(&n.session_id)?;
                 api_cancel
-                    .cancel(session, None, None)
+                    .cancel(session, Some(CancelScope::Tree), None)
                     .await
                     .map_err(rpc_error)
             },
@@ -945,7 +946,7 @@ impl Message<ApprovalRequested> for Relay {
 
 #[cfg(test)]
 mod tests {
-    use agent_client_protocol::schema::v1::{
+    use agent_client_protocol::v1::schema::{
         BlobResourceContents, EmbeddedResource, ImageContent, TextContent,
     };
 
@@ -1030,10 +1031,10 @@ mod tests {
             None
         );
 
-        let bad: agent_client_protocol::schema::v1::Meta =
+        let bad: agent_client_protocol::v1::schema::Meta =
             serde_json::from_str(r#"{"theuth":{"tools":"all"}}"#).unwrap();
         let e = new_session_options(&NewSessionRequest::new("/work").meta(bad)).unwrap_err();
-        assert_eq!(e.code, agent_client_protocol::ErrorCode::InvalidParams);
+        assert_eq!(e.code, agent_client_protocol::ErrorCode::INVALID_PARAMS);
     }
 
     /// 51 §8.3: cost goes out only when one currency covers everything.
@@ -1162,7 +1163,7 @@ mod tests {
     /// prove the transport).
     #[tokio::test]
     async fn child_session_over_the_mesh_loopback() {
-        use agent_client_protocol::schema::v1::NewSessionResponse;
+        use agent_client_protocol::v1::schema::NewSessionResponse;
         use replica::{PeerId, Transport};
         use std::time::Duration;
 
@@ -1222,7 +1223,7 @@ mod tests {
             let (from, stream) = c.accept(replica::ALPN_ACP).await.unwrap();
             let d = acp::line_duplex(stream);
             Agent
-                .builder()
+                .v1()
                 .on_receive_request(
                     async move |req: InitializeRequest, responder, _cx| {
                         responder.respond(InitializeResponse::new(req.protocol_version))
@@ -1280,6 +1281,8 @@ mod tests {
                 model: None,
                 effort: None,
                 mcp_servers: Vec::new(),
+                harness_key: None,
+                claude_plugin_dir: None,
             },
             tx,
         )
@@ -1322,5 +1325,89 @@ mod tests {
         child.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir_p);
         let _ = std::fs::remove_dir_all(&dir_c);
+    }
+
+    /// Incoming ACP `session/cancel` forwards `CancelScope::Tree` so cancelling
+    /// a remote mesh subagent cascades to grandchildren spawned on that node.
+    #[tokio::test]
+    async fn cancel_notification_forwards_tree_scope() {
+        use std::sync::OnceLock;
+        use std::time::Duration;
+
+        static SEEN: OnceLock<parking_lot::Mutex<Vec<(SessionId, Option<CancelScope>)>>> =
+            OnceLock::new();
+        let seen = SEEN.get_or_init(|| parking_lot::Mutex::new(Vec::new()));
+        seen.lock().clear();
+
+        fn cancel_module(server: rpc_core::Server) -> jsonrpsee::RpcModule<rpc_core::Server> {
+            let mut m = jsonrpsee::RpcModule::new(server);
+            m.register_async_method("cancel", |params, _, _| async move {
+                let (session, scope, _reason): (
+                    SessionId,
+                    Option<CancelScope>,
+                    Option<agent::CancelReason>,
+                ) = params.parse()?;
+                if let Some(slot) = SEEN.get() {
+                    slot.lock().push((session, scope));
+                }
+                Ok::<(), jsonrpsee::types::ErrorObjectOwned>(())
+            })
+            .unwrap();
+            m
+        }
+
+        let dir = std::env::temp_dir().join(format!("theuth-acp-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = Runtime::new(Default::default(), dir.clone());
+        let api = Arc::new(Engine::Local(Local::new(rt.clone(), cancel_module)));
+        let relay = Relay::spawn_with_mailbox(
+            Relay {
+                api: api.clone(),
+                connections: HashMap::new(),
+                owners: HashMap::new(),
+                waiters: HashMap::new(),
+            },
+            runtime::subscriber_mailbox(),
+        );
+
+        let (server_io, client_io) = tokio::io::duplex(16 * 1024);
+        let s_dup = acp::line_duplex(Box::new(server_io));
+        let c_dup = acp::line_duplex(Box::new(client_io));
+
+        let server = tokio::spawn(serve(
+            Lines::new(s_dup.outgoing, s_dup.incoming),
+            relay,
+            api,
+            dir.clone(),
+        ));
+
+        let target = SessionId::new();
+        Client
+            .v1()
+            .connect_with(
+                Lines::new(c_dup.outgoing, c_dup.incoming),
+                async move |cx: ConnectionTo<Agent>| {
+                    cx.send_notification(CancelNotification::new(AcpSessionId::new(
+                        target.to_string(),
+                    )))?;
+                    for _ in 0..100 {
+                        if SEEN.get().is_some_and(|s| !s.lock().is_empty()) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+
+        assert_eq!(
+            *seen.lock(),
+            vec![(target, Some(CancelScope::Tree))],
+            "ACP CancelNotification must forward CancelScope::Tree"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

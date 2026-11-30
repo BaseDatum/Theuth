@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 
 /// The store's file (`store.rs` `INDEX`).
 const FILE: &str = "index.sqlite";
@@ -142,6 +144,10 @@ impl Index {
             .filename(root.join(FILE))
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .pragma("temp_store", "MEMORY")
+            .pragma("auto_vacuum", "INCREMENTAL")
+            .pragma("journal_size_limit", "33554432")
             .busy_timeout(Duration::from_secs(5));
         let db = SqlitePoolOptions::new()
             .max_connections(2)

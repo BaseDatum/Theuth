@@ -1260,6 +1260,20 @@ impl Ledger {
     fn guard(t: &Task, to: TaskState, actor: &str, blockers: &[String]) -> R<()> {
         use TaskState::*;
         let from = t.state;
+        // The board's owner moves a task anywhere: any column to any other,
+        // reopening a closed one included; no blockers or reviewer asked of a human.
+        if is_user(actor) {
+            // Except a decision or task blocker: that still has to be answered.
+            if from == Blocked && matches!(to, Todo | Doing) && !blockers.is_empty() {
+                let hint = if blockers.iter().any(|b| b.starts_with("decision:")) {
+                    "; a decision needs its answer"
+                } else {
+                    ""
+                };
+                return Err(format!("still blocked on {}{hint}", blockers.join(", ")));
+            }
+            return Ok(());
+        }
         if matches!(from, Done | Cancelled) {
             return Err(format!("task is {}", from.as_str()));
         }
@@ -1348,7 +1362,7 @@ impl Ledger {
 
         let mut patch = patch;
         if let Some(b) = patch.blockers.take() {
-            if b.iter().any(|x| *x == id.0) {
+            if b.contains(&id.0) {
                 return Err("a task cannot block itself (a blocker cycle of one)".into());
             }
             let b = self.check_blockers(b, &t.blockers).await?;
@@ -1528,7 +1542,10 @@ impl Ledger {
                 Some(to.as_str().into()),
             ));
             t.state = to;
-            if to == TaskState::Review || to == TaskState::Cancelled {
+            if to == TaskState::Review
+                || to == TaskState::Cancelled
+                || (is_user(actor) && before.state == TaskState::Doing)
+            {
                 t.checkout = None;
             }
             // 70 DESK-PROTOCOL: without explicit criteria a desk cannot review itself;
@@ -1596,13 +1613,11 @@ impl Ledger {
                         self.wake(&t, r, WakeReason::Review, actor).await;
                     }
                 }
-                TaskState::Doing | TaskState::Todo
-                    if matches!(before.state, TaskState::Review | TaskState::Blocked) =>
-                {
-                    self.wake(&t, &t.owner, WakeReason::Resumed, actor).await;
-                }
                 TaskState::Todo if before.state == TaskState::Backlog => {
                     self.wake(&t, &t.owner, WakeReason::Assigned, actor).await;
+                }
+                TaskState::Doing | TaskState::Todo => {
+                    self.wake(&t, &t.owner, WakeReason::Resumed, actor).await;
                 }
                 TaskState::Done | TaskState::Cancelled => self.on_closed(&t).await?,
                 _ => {}
@@ -3691,7 +3706,7 @@ pub(crate) mod tests {
                 .await
                 .is_err()
         );
-        assert!(r.set_state(&id, TaskState::Done, "user").await.is_err());
+        assert!(r.set_state(&id, TaskState::Done, "agent:ops").await.is_err());
         // blocked needs a blocker
         assert!(
             r.set_state(&id, TaskState::Blocked, "agent:ops")
@@ -3779,7 +3794,7 @@ pub(crate) mod tests {
         assert_eq!(t.state, TaskState::Done);
         // terminal
         assert!(
-            r.set_state(&id, TaskState::Cancelled, "user")
+            r.set_state(&id, TaskState::Cancelled, "agent:lead")
                 .await
                 .unwrap_err()
                 .contains("is done")
@@ -3793,7 +3808,11 @@ pub(crate) mod tests {
                 .state,
             TaskState::Cancelled
         );
-        assert!(r.set_state(&t2.id, TaskState::Doing, "user").await.is_err());
+        assert!(
+            r.set_state(&t2.id, TaskState::Doing, "agent:ops")
+                .await
+                .is_err()
+        );
         // every state change is an event
         let states: Vec<_> = r
             .ledger
@@ -3809,6 +3828,45 @@ pub(crate) mod tests {
             [
                 "blocked", "todo", "doing", "review", "doing", "review", "done"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn user_moves_a_task_to_any_state() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        let id = t.id.clone();
+        // every other state is allowed to the user, whatever the state
+        let all = Ledger::allowed_moves(&t, "user");
+        assert_eq!(all.len(), 6);
+        assert!(!all.contains(&t.state));
+        // todo → done, then reopen done → todo
+        let t = r.set_state(&id, TaskState::Done, "user").await.unwrap();
+        assert_eq!(t.state, TaskState::Done);
+        let t = r.set_state(&id, TaskState::Todo, "user").await.unwrap();
+        assert_eq!(t.state, TaskState::Todo);
+        // todo → backlog → doing (no checkout), doing → backlog
+        r.set_state(&id, TaskState::Backlog, "user").await.unwrap();
+        let t = r.set_state(&id, TaskState::Doing, "user").await.unwrap();
+        assert_eq!(t.state, TaskState::Doing);
+        let t = r.set_state(&id, TaskState::Backlog, "user").await.unwrap();
+        assert_eq!(t.state, TaskState::Backlog);
+        // review → backlog drops the checkout
+        r.set_state(&id, TaskState::Todo, "user").await.unwrap();
+        r.ledger.checkout(&id, "s-ops", "agent:ops").await.unwrap();
+        let t = r.set_state(&id, TaskState::Review, "user").await.unwrap();
+        assert!(t.checkout.is_none());
+        let t = r.set_state(&id, TaskState::Backlog, "user").await.unwrap();
+        assert_eq!(t.state, TaskState::Backlog);
+        // an agent is still refused backlog → done
+        assert!(
+            r.set_state(&id, TaskState::Done, "agent:ops")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            Ledger::allowed_moves(&t, "agent:ops"),
+            [TaskState::Todo, TaskState::Cancelled]
         );
     }
 
@@ -3873,7 +3931,7 @@ pub(crate) mod tests {
         // task_move refusal names the allowed list
         let e = r
             .ledger
-            .move_to(&t.id, TaskState::Done, None, None, None, "user", None)
+            .move_to(&t.id, TaskState::Done, None, None, None, "agent:ops", None)
             .await
             .unwrap_err();
         assert!(
@@ -8301,7 +8359,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             r.ledger.blocks_of(&design.id).await.unwrap(),
-            [build.id.clone()]
+            std::slice::from_ref(&build.id)
         );
 
         let ghost = TaskId::new().0;
@@ -8384,7 +8442,7 @@ pub(crate) mod tests {
         assert_eq!(t.state, TaskState::Todo);
         // 214 A1: the finished dependency stays, as resolved.
         assert!(t.blockers.is_empty());
-        assert_eq!(t.resolved_blockers, [first.id.clone()]);
+        assert_eq!(t.resolved_blockers, std::slice::from_ref(&first.id));
         assert!(r.ledger.wakes().await.unwrap().iter().any(|w| {
             w.task.as_ref() == Some(&second.id) && w.reason == WakeReason::BlockersResolved
         }));
@@ -8401,7 +8459,7 @@ pub(crate) mod tests {
         assert!(t.blockers.is_empty());
         assert_eq!(
             r.ledger.get(&t.id).await.unwrap().resolved_blockers,
-            [first.id.clone()]
+            std::slice::from_ref(&first.id)
         );
         let mut input = planned("fourth", None, &["person:sam"]);
         input.state = TaskState::Todo;

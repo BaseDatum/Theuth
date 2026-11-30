@@ -29,7 +29,7 @@ import { diffViewOpened, fileViewOpened, noteViewOpened, ptyViewOpened, whiteboa
 import { WHITEBOARD_VIEW_OPENED } from '@/components/whiteboard/wire'
 import { closeAllTiles, closeSessionTiles } from '@/lib/tiles'
 import { AgentTileBanner } from '@/components/chat/AgentTileBanner'
-import { forgetArtifact } from '@/components/chat/ArtifactPanel'
+import { forgetArtifact } from '@/lib/artifact-cache'
 import { installFenceSnapshot } from '@/lib/fence-snapshot'
 import { installLayoutAgent } from '@/lib/layout-agent'
 import { installPagePreview } from '@/lib/page-preview'

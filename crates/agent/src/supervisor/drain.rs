@@ -210,6 +210,14 @@ impl Message<Drain> for Agents {
             if let Some(pool) = pool {
                 pool.close().await;
             }
+            // Fold the WAL into the main DB file before process exit so a large
+            // WAL does not persist across restarts; bounded so shutdown never hangs.
+            match tokio::time::timeout(Duration::from_secs(2), store.wal_checkpoint_truncate()).await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::warn!("drain: WAL checkpoint failed: {e:#}"),
+                Err(_) => tracing::warn!("drain: WAL checkpoint timed out after 2s"),
+            }
             tx.send(DrainReport {
                 suspended,
                 finished,

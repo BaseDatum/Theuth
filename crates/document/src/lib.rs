@@ -40,6 +40,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
 pub mod actor;
 pub mod cells;
 pub mod cite_check;
+pub mod deck;
 pub mod helper;
 pub mod hub;
 pub mod index;
@@ -84,8 +85,7 @@ pub use notebook::*;
 pub use relay::{CreateReq, HandbackReply};
 pub use share::{
     Join, JoinError, LinkCreate, LinkRevoke, MemberRevoke, MemberSet, MembersOf, SetName,
-    SharedDoc, SharedDocs, proof,
-    secret_hash,
+    SharedDoc, SharedDocs, proof, secret_hash,
 };
 pub use store::DocStats;
 
@@ -300,8 +300,10 @@ impl runtime::Plugin for DocumentPlugin {
         });
         let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
         let helper = helper::Helper::new(events_tx, rt.shutdown.clone());
-        let actor =
-            DocumentActor::spawn(DocumentActor::new(store.clone(), helper, cfg, rt.clone()));
+        let actor = DocumentActor::spawn_with_mailbox(
+            DocumentActor::new(store.clone(), helper, cfg, rt.clone()),
+            runtime::subscriber_mailbox(),
+        );
         actor.register(DOCUMENT_ACTOR)?;
         // 144 §4.2: the ingest job runner beside the document actor (hub-only by its writes).
         if let Err(e) = ingest::IngestActor::start(rt, store.clone(), actor.clone()) {

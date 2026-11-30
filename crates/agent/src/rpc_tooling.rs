@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+
 use crate as agent;
 use agent::rpc_forward as forward;
 use agent::rpc_support::RpcServerExt;
@@ -7,7 +10,7 @@ use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 use rpc_core::{Server, ask};
-use runtime::SessionId;
+use runtime::{SessionId, TurnId};
 use tools::{
     AlwaysAskError, AlwaysAskState, ApprovalsState, BuiltinCategory, BuiltinsSwitchError,
     DeleteToolCategory, GetAlwaysAsk, ListBuiltins, ListToolCategories, SetAlwaysAsk, SetApprovals,
@@ -16,8 +19,7 @@ use tools::{
 };
 use uuid::Uuid;
 
-/// 193 §7: the registry tools `session_call_tool` runs for an ACP child's MCP shim; the shim
-/// lists exactly these (with the registry's own specs from `list_tools`).
+/// 193 §7: the original six text tools kept for back-compat in `t mcp --session`.
 pub const SESSION_TOOLS: [&str; 6] = [
     "read_file",
     "edit",
@@ -26,6 +28,250 @@ pub const SESSION_TOOLS: [&str; 6] = [
     "indent",
     "clip",
 ];
+
+/// P2: tool name exposed by `t mcp --session` and routed through `session_call_tool`
+/// to run Python in the calling session's persistent Monty runtime.
+pub const SESSION_PYTHON_TOOL: &str = "theuth_python";
+
+/// Harness-provided tools excluded from `t mcp --session` (the six [`SESSION_TOOLS`]
+/// text tools are intentionally kept).
+const SESSION_EXCLUDED_HARNESS: &[&str] = &[
+    "write_file",
+    "shell",
+    "start",
+    "send",
+    "screen",
+    "wait",
+    "cancel_job",
+    "jobs",
+    "glob",
+    "grep",
+    "list_dir",
+];
+
+/// Owner-only tools excluded from `t mcp --session`.
+const SESSION_EXCLUDED_OWNER: &[&str] = &[
+    "agent_put",
+    "secret_delete",
+    "secret_external_delete",
+    "plugin_approve_request",
+    "plugin_enable",
+    "plugin_disable",
+    "plugin_install",
+    "plugin_uninstall",
+    "autoresearch_start",
+    "autoresearch_launch",
+    "autoresearch_launch_card",
+    "autoresearch_launch_now",
+    "sandbox_takeover",
+    "decide",
+];
+
+/// Dreaming-only tools excluded from `t mcp --session`.
+const SESSION_EXCLUDED_DREAMING: &[&str] = &[
+    "case_put",
+    "case_list",
+    "knowledge_merge",
+    "knowledge_retitle",
+    "knowledge_supersede",
+    "knowledge_verify",
+    "knowledge_archive",
+    "preferences_set",
+    "skill_learned_edit",
+    "replay_case",
+];
+
+/// Case-insensitive word/segment check splitting on non-ASCII-alphanumeric separators.
+fn has_token(s: &str, token: &str) -> bool {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part.eq_ignore_ascii_case(token))
+}
+
+/// Simple glob matcher supporting `*` (zero or more chars) and `?` (one char).
+pub fn glob_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Hard-excluded tools that `t mcp --session` and `session_call_tool` never offer:
+/// harness-owned file/shell/PTY/search tools (keeping [`SESSION_TOOLS`]), owner-only
+/// tools, dreaming-only tools, and `experiment_*` tools.
+pub fn session_tool_excluded(name: &str) -> bool {
+    if SESSION_EXCLUDED_HARNESS.contains(&name)
+        || SESSION_EXCLUDED_OWNER.contains(&name)
+        || SESSION_EXCLUDED_DREAMING.contains(&name)
+    {
+        return true;
+    }
+    if name.starts_with("dreaming_")
+        || name.starts_with("experiment_")
+        || name.starts_with("autoresearch_launch")
+    {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("approve") || has_token(&lower, "hire") {
+        return true;
+    }
+    false
+}
+
+/// Whether `name` (optionally coming from external MCP server `mcp_server`) is opt-in
+/// only: excluded by default from `t mcp --session` unless matched by `--allow <glob>`.
+pub fn session_tool_opt_in(name: &str, mcp_server: Option<&str>) -> bool {
+    if name.starts_with("computer_")
+        || matches!(name, "applescript" | "shortcuts" | "powershell")
+        || name.starts_with("Hass")
+        || matches!(name, "GetLiveContext" | "todo_get_items")
+    {
+        return true;
+    }
+
+    if let Some(server) = mcp_server {
+        let s = server.to_ascii_lowercase();
+        if s.contains("mikrotik")
+            || s.contains("routeros")
+            || s.contains("kubernetes")
+            || s.contains("kubectl")
+            || s.contains("argocd")
+            || s.contains("homeassistant")
+            || s.contains("home-assistant")
+            || s.contains("home_assistant")
+            || has_token(&s, "k8s")
+            || has_token(&s, "kube")
+            || has_token(&s, "argo")
+            || has_token(&s, "hass")
+        {
+            return true;
+        }
+    }
+
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("mikrotik")
+        || lower.contains("routeros")
+        || lower.contains("kubernetes")
+        || lower.contains("kubectl")
+        || lower.contains("argocd")
+        || has_token(&lower, "k8s")
+        || lower.starts_with("kube_")
+        || lower.starts_with("kube-")
+        || lower.starts_with("argo_")
+        || lower.starts_with("argo-")
+    {
+        return true;
+    }
+
+    false
+}
+
+/// Whether `t mcp --session` should offer `name` (optionally from `mcp_server`) given
+/// the configured `--allow <glob>` opt-in patterns.
+pub fn session_tool_allowed(
+    name: &str,
+    mcp_server: Option<&str>,
+    allow_globs: &[String],
+) -> bool {
+    if session_tool_excluded(name) {
+        return false;
+    }
+    if !session_tool_opt_in(name, mcp_server) {
+        return true;
+    }
+    allow_globs.iter().any(|pattern| {
+        glob_matches(pattern, name)
+            || mcp_server.is_some_and(|server| {
+                glob_matches(pattern, server)
+                    || glob_matches(pattern, &format!("mcp:{server}"))
+                    || glob_matches(pattern, &format!("{server}.{name}"))
+                    || glob_matches(pattern, &format!("{server}/{name}"))
+            })
+    })
+}
+
+static PYTHON_POOL: LazyLock<tokio::sync::Mutex<Option<Arc<agent::repl::MontyPool>>>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(None));
+
+static SESSION_PYTHON_LOCKS: LazyLock<
+    parking_lot::Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
+> = LazyLock::new(Default::default);
+
+async fn python_pool() -> Option<Arc<agent::repl::MontyPool>> {
+    let mut guard = PYTHON_POOL.lock().await;
+    if let Some(pool) = guard.as_ref() {
+        return Some(Arc::clone(pool));
+    }
+    let pool = agent::repl::open_default_pool(agent::repl::REPL_POOL_MAX).await?;
+    *guard = Some(Arc::clone(&pool));
+    Some(pool)
+}
+
+fn session_python_lock(session: SessionId) -> Arc<tokio::sync::Mutex<()>> {
+    SESSION_PYTHON_LOCKS
+        .lock()
+        .entry(session)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// Run Python in `session`'s persistent Monty runtime (the same on-disk dump and
+/// approval/cwd/registry context the native `python` tool uses).
+async fn run_session_python(
+    rt: &runtime::Runtime,
+    session: SessionId,
+    code: String,
+) -> RpcResult<tools::ToolOutput> {
+    let registry = rpc_core::lookup::<ToolRegistry>(tools::REGISTRY_ACTOR)?;
+    let Some(pool) = python_pool().await else {
+        return Ok(tools::ToolOutput::err(
+            "python runtime is off (worker pool failed to start)",
+        ));
+    };
+    let lock = session_python_lock(session);
+    let _guard = lock.lock().await;
+    let cwd = tools::seat::seat_of(session)
+        .cwd
+        .unwrap_or_else(|| rt.data_dir.clone());
+    let cx = agent::repl::RunCx {
+        session,
+        turn: TurnId::new(),
+        rt: rt.clone(),
+        registry,
+        spill_dir: rt.data_dir.join("spill"),
+        cwd,
+        permit: None,
+        local: Vec::new(),
+        endless: None,
+    };
+    let mut repl = agent::repl::Repl::open(&pool, session, &rt.data_dir, cx).await;
+    let call_id = format!("mcp-py-{}", Uuid::now_v7());
+    let out = repl.run(&call_id, &code).await;
+    repl.close().await;
+    Ok(out)
+}
 
 /// Tooling RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "agent", descriptors = rpc_descriptors, audience = "owner")]
@@ -148,7 +394,7 @@ impl AgentToolingApiServer for Server {
         name: String,
         args: serde_json::Value,
     ) -> RpcResult<tools::ToolOutput> {
-        if !SESSION_TOOLS.contains(&name.as_str()) {
+        if session_tool_excluded(&name) {
             return Err(ErrorObjectOwned::owned(
                 jsonrpsee::types::error::INVALID_PARAMS_CODE,
                 format!("`{name}` is not offered to a session's MCP shim"),
@@ -156,6 +402,16 @@ impl AgentToolingApiServer for Server {
             ));
         }
         self.authorize(ext, session).await?;
+        if name == SESSION_PYTHON_TOOL {
+            let py: agent::repl::PythonArgs = serde_json::from_value(args).map_err(|e| {
+                ErrorObjectOwned::owned(
+                    jsonrpsee::types::error::INVALID_PARAMS_CODE,
+                    format!("invalid `{SESSION_PYTHON_TOOL}` arguments: {e}"),
+                    None::<()>,
+                )
+            })?;
+            return run_session_python(&self.rt, session, py.code).await;
+        }
         ask::<ToolRegistry, _>(
             tools::REGISTRY_ACTOR,
             tools::Invoke(tools::ToolCall {
@@ -551,5 +807,218 @@ mod tests {
                     .is_empty()
             );
         });
+    }
+
+    #[test]
+    fn glob_matcher_handles_wildcards_and_literals() {
+        assert!(glob_matches("computer_*", "computer_click"));
+        assert!(glob_matches("computer_*", "computer_"));
+        assert!(!glob_matches("computer_*", "compute_click"));
+        assert!(glob_matches("Hass*", "HassTurnOn"));
+        assert!(glob_matches("?oo", "foo"));
+        assert!(!glob_matches("?oo", "fooo"));
+        assert!(glob_matches("a*b*c", "axxxbyyyc"));
+        assert!(glob_matches("*", "anything"));
+        assert!(glob_matches("applescript", "applescript"));
+        assert!(!glob_matches("applescript", "applescript2"));
+    }
+
+    #[test]
+    fn session_tool_filter_excludes_harness_owner_dreaming_and_experiments() {
+        let excluded = [
+            // Harness-owned
+            "write_file",
+            "shell",
+            "start",
+            "send",
+            "screen",
+            "wait",
+            "cancel_job",
+            "jobs",
+            "glob",
+            "grep",
+            "list_dir",
+            // Owner-only
+            "agent_put",
+            "secret_delete",
+            "secret_external_delete",
+            "plugin_approve_request",
+            "plugin_enable",
+            "plugin_disable",
+            "plugin_install",
+            "plugin_uninstall",
+            "autoresearch_start",
+            "autoresearch_launch",
+            "autoresearch_launch_card",
+            "autoresearch_launch_now",
+            "sandbox_takeover",
+            "decide",
+            "hire_agent",
+            "custom_approve_step",
+            // Dreaming-only
+            "case_put",
+            "case_list",
+            "knowledge_merge",
+            "knowledge_retitle",
+            "knowledge_supersede",
+            "knowledge_verify",
+            "knowledge_archive",
+            "dreaming_run",
+            "dreaming_state",
+            "dreaming_ledger",
+            "preferences_set",
+            "skill_learned_edit",
+            "replay_case",
+            // Experiments
+            "experiment_begin",
+            "experiment_run",
+            "experiment_log",
+            "experiment_notes",
+        ];
+        for name in excluded {
+            assert!(session_tool_excluded(name), "{name} should be excluded");
+            // Hard-excluded tools stay excluded even with `--allow '*'`.
+            assert!(
+                !session_tool_allowed(name, None, &["*".to_owned()]),
+                "{name} must not be unlocked by --allow"
+            );
+        }
+    }
+
+    #[test]
+    fn session_tool_filter_includes_core_theuth_and_external_mcp_tools() {
+        let included = [
+            // Existing six text tools
+            "read_file",
+            "edit",
+            "move_text",
+            "copy_text",
+            "indent",
+            "clip",
+            // Peers & subagents
+            "discover_peers",
+            "spawn_subagent",
+            "stop_subagent",
+            "wait_peer",
+            // Tasks
+            "task_draft",
+            "task_create",
+            "task_move",
+            "task_update",
+            "task_note",
+            "task_inbox",
+            "task_checkout",
+            // Knowledge & search
+            "knowledge_search",
+            "knowledge_get",
+            "knowledge_put",
+            "knowledge_list",
+            "knowledge_history",
+            "search",
+            "peek_memory",
+            // Docs & notebooks
+            "doc_create",
+            "doc_read",
+            "doc_insert",
+            "doc_replace",
+            "doc_delete",
+            "doc_move",
+            "doc_export",
+            "notebook_create",
+            "notebook_list",
+            "notebook_get",
+            "nb_search",
+            "source_add",
+            "source_list",
+            // UI / output / user comms
+            "show",
+            "app",
+            "show_web",
+            "show_note",
+            "show_file",
+            "show_diff",
+            "show_pty",
+            "show_view",
+            "message_user",
+            "ask_user",
+            // Secrets (safe)
+            "secret_request",
+            "secret_list",
+            // Web / scrape
+            "search_web",
+            "read_url",
+            "scrape_url",
+            "crawl",
+            "map_site",
+            "search_x",
+            // Schedules
+            "schedule",
+            "schedule_status",
+            "routine_draft",
+            "remind_me_in",
+            // Code index
+            "code_find",
+            "code_outline",
+            "code_refs",
+            "code_symbol",
+            "code_map",
+            "code_impact",
+            "code_overview",
+            "project_profile",
+            // Meetings, briefs, decks, artifacts, sessions, decide_many
+            "meeting_list",
+            "meeting_read",
+            "meeting_search",
+            "brief_search",
+            "deck_read",
+            "deck_list",
+            "artifact_read",
+            "session_read",
+            "decide_many",
+            // Non-false-positive names
+            "share_list",
+            "cargo_check",
+            "theuth_python",
+        ];
+        for name in included {
+            assert!(
+                session_tool_allowed(name, None, &[]),
+                "{name} should be allowed by default"
+            );
+        }
+        // Regular external MCP server tools are allowed by default.
+        assert!(session_tool_allowed("qartez_find", Some("qartez"), &[]));
+        assert!(session_tool_allowed("list_issues", Some("linear"), &[]));
+        assert!(session_tool_allowed("get_pull_request", Some("github"), &[]));
+    }
+
+    #[test]
+    fn session_tool_filter_gates_opt_in_tools_until_allowed() {
+        let opt_in_cases: &[(&str, Option<&str>, &str)] = &[
+            ("computer_click", None, "computer_*"),
+            ("computer_screenshot", None, "computer_*"),
+            ("applescript", None, "applescript"),
+            ("shortcuts", None, "shortcuts"),
+            ("powershell", None, "powershell"),
+            ("HassTurnOn", Some("home-assistant"), "Hass*"),
+            ("GetLiveContext", Some("home-assistant"), "GetLiveContext"),
+            ("todo_get_items", Some("hass"), "todo_*"),
+            ("list_routes", Some("mikrotik"), "mikrotik"),
+            ("routeros_interfaces", Some("router"), "routeros_*"),
+            ("list_pods", Some("k8s-prod"), "mcp:k8s*"),
+            ("kubectl_get", None, "kubectl_*"),
+            ("list_applications", Some("argocd_prod"), "argocd*"),
+            ("argo_sync", None, "argo_*"),
+        ];
+        for (name, server, pattern) in opt_in_cases {
+            assert!(
+                !session_tool_allowed(name, *server, &[]),
+                "{name} (server={server:?}) must be excluded by default"
+            );
+            assert!(
+                session_tool_allowed(name, *server, &[(*pattern).to_owned()]),
+                "{name} (server={server:?}) should be allowed by --allow {pattern}"
+            );
+        }
     }
 }

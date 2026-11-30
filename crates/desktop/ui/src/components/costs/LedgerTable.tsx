@@ -9,7 +9,7 @@ import { compact, usd } from '@/lib/costs/format'
 import { useCostCalls } from '@/lib/costs/queries'
 import { cn } from '@/lib/utils'
 import type { CostBasis } from "@/rpc/bindings/method.agent.output"
-import { Panel, Swatch, Tag } from './ui'
+import { Panel, Swatch, Tag, useCostsVisible } from './ui'
 
 const ROW = 33
 const PAGE = 200
@@ -26,8 +26,10 @@ function time(ms: number, now: number): string {
   return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${hm}`
 }
 
-export const LedgerTable = memo(function LedgerTable({ ix, range, filters, now }: { ix: Index; range: Range; filters: Filters; now: number }) {
+export const LedgerTable = memo(function LedgerTable({ ix, range, filters, now, visible }: { ix: Index; range: Range; filters: Filters; now: number; visible?: boolean }) {
   const navigate = useNavigate()
+  const ctxVisible = useCostsVisible()
+  const isVisible = visible ?? ctxVisible
   const query = useMemo(() => {
     const or = (a?: string[]) => (a?.length ? a : null)
     const names = new Set(filters.model)
@@ -59,7 +61,7 @@ export const LedgerTable = memo(function LedgerTable({ ix, range, filters, now }
       limit: PAGE,
     }
   }, [ix, range.from, range.to, filters, now])
-  const r = useCostCalls(query)
+  const r = useCostCalls(query, isVisible)
   const calls = useMemo(() => r.data?.pages.flatMap((p) => p.calls) ?? [], [r.data])
   const titles = useMemo(() => new Map(ix.roots.flatMap((root) => (root ? [[root.id, sessionLabel(root)] as const] : []))), [ix])
 
@@ -69,8 +71,8 @@ export const LedgerTable = memo(function LedgerTable({ ix, range, filters, now }
   const lastIndex = items[items.length - 1]?.index ?? -1
   const { hasNextPage, isFetchingNextPage, fetchNextPage, isFetching } = r
   useEffect(() => {
-    if (lastIndex >= calls.length - 20 && hasNextPage && !isFetchingNextPage) void fetchNextPage()
-  }, [lastIndex, calls.length, hasNextPage, isFetchingNextPage, fetchNextPage])
+    if (isVisible && lastIndex >= calls.length - 20 && hasNextPage && !isFetchingNextPage) void fetchNextPage()
+  }, [isVisible, lastIndex, calls.length, hasNextPage, isFetchingNextPage, fetchNextPage])
 
   // §6.4: the hairline shows only when a fetch outlives 150 ms.
   const [slow, setSlow] = useState(false)

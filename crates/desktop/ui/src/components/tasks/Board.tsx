@@ -23,7 +23,7 @@ import { recallBoardScroll, rememberBoard, rememberBoardScroll, takeOpenedTask }
 import { QueueBar, QueueList, useQueue, useQueueOpen } from './Queue'
 import { CardMenu } from './MoveHome'
 import { engines, homeEngine, isMuted, mutedTitle, onMachine } from './home'
-import { DRAG_STATES, STATES, age, canDrag, columns, nodesOf, ownerLabel, parseBlocker, stateChip } from './helpers'
+import { STATES, age, canDrag, columns, nodesOf, ownerLabel, parseBlocker, stateChip } from './helpers'
 import { useAgents, useBoardProjects, useLiveTasks, useMesh, useMoveTask, useTasks } from './queries'
 import { accentColor, type ChildStats, childStats, isAccent, waitingOnChildren } from './hierarchy'
 
@@ -68,8 +68,8 @@ function useCardDrag(task: Task, drag?: DragProps) {
 
 /**
  * `/tasks` (67 §12, 69): one board per project — the palette picks it, "All projects" is the extra click at the bottom —
- * columns by state (Backlog first), filters by agent, node and state. Backlog ↔ Todo moves by drag or the card's Start
- * button; every other state change happens on the detail page.
+ * columns by state (Backlog first), filters by agent, node and state. Cards move to any column by drag; Backlog → Todo
+ * is also the card's Start button.
  */
 export function Board() {
   const search = route.useSearch()
@@ -310,7 +310,7 @@ export function Board() {
                             task={t}
                             returned={t.id === returned}
                             hierarchy={{ parentTitle: t.parent ? (hierarchy.titles.get(t.parent) ?? null) : null, children: hierarchy.kids.get(t.id) ?? null }}
-                            drag={DRAG_STATES.includes(t.state) ? { ref: dragRef, set: setDrag, onDrop: (to) => move.mutate({ id: t.id, state: to }) } : undefined}
+                            drag={{ ref: dragRef, set: setDrag, onDrop: (to) => move.mutate({ id: t.id, state: to }) }}
                             onStart={t.state === 'backlog' ? () => move.mutate({ id: t.id, state: 'todo' }) : undefined}
                           />
                         ))}

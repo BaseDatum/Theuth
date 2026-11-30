@@ -1,13 +1,19 @@
-import { RotateCcw, WifiOff } from 'lucide-react'
+import { useNavigate, useRouter } from '@tanstack/react-router'
+import { RotateCcw, WifiOff, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { SidebarToggle } from '@/components/chat/SidebarToggle'
 import { Terminal } from '@/components/chat/TerminalViewer'
+import { useInsideTile, useTileClose } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
+import { useOptionalSidebar } from '@/components/ui/sidebar'
 import { useEngineLabel } from '@/lib/owner'
-import { closePopout, popoutLabel, registerNodeTerminalPopout } from '@/lib/popout'
+import { closePopout, isPopout, popoutLabel, registerNodeTerminalPopout } from '@/lib/popout'
 import { useApi } from '@/lib/rpc'
+import { headerToggle } from '@/lib/sidebar-corner'
 import { isTauri } from '@/lib/tauri'
 import type { Requirements } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
+import { TerminalComposer } from './TerminalComposer'
 
 export const nodeTerminalRequirements = {
   methods: ['engine_shell', 'shell_close', 'shell_input', 'shell_resize', 'subscribe_shell', 'unsubscribe_shell'],
@@ -16,8 +22,9 @@ export const nodeTerminalRequirements = {
 
 /**
  * `/terminal/$engine/$shell`: a standalone login shell on a mesh/cloud node in its own OS window
- * (no session, no job, no sidebar, no composer). Closing the window ends the remote shell
- * (`shell_close`, SIGHUPing its process group). A mid-stream drop stays inside this window as a
+ * (popout: frameless, full height), inside a Trellis tile pane, or full-page on a phone (with a
+ * header to navigate back while keeping the shell alive). Closing a popout window ends the remote
+ * shell (`shell_close`, SIGHUPing its process group). A mid-stream drop stays inside this view as a
  * disconnected state with a Reconnect action.
  */
 export function NodeTerminal({ engine, shell, name }: { engine: string; shell: string; name?: string }) {
@@ -25,6 +32,12 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
   const connState = useConnection((s) => s.state)
   const engineLabel = useEngineLabel(engine)
   const title = name?.trim() || engineLabel || engine
+  const popped = isPopout()
+  const inTile = useInsideTile()
+  const tileClose = useTileClose()
+  const sidebar = useOptionalSidebar()
+  const router = useRouter()
+  const navigate = useNavigate()
 
   const [attempt, setAttempt] = useState(0)
   const [exited, setExited] = useState(false)
@@ -33,12 +46,13 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
   const closedRef = useRef(false)
 
   useEffect(() => {
-    document.title = title
-  }, [title])
+    if (!inTile) document.title = title
+  }, [inTile, title])
 
   // Record this window for the main window's `popout-closed` handler (Tauri desktop), and also
   // close the remote shell on `pagehide`/`beforeunload` when running in a browser tab/window.
   useEffect(() => {
+    if (!popped) return
     closedRef.current = false
     const label = popoutLabel({ kind: 'node-terminal', engine, shell })
     registerNodeTerminalPopout(label, { engine, shell })
@@ -54,7 +68,23 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
       window.removeEventListener('pagehide', end)
       window.removeEventListener('beforeunload', end)
     }
-  }, [api, engine, shell])
+  }, [api, engine, popped, shell])
+
+  const handleClose = () => {
+    if (popped) {
+      closePopout()
+      return
+    }
+    if (tileClose) {
+      tileClose()
+      return
+    }
+    if (window.history.length > 1) {
+      router.history.back()
+    } else {
+      void navigate({ to: '/new' })
+    }
+  }
 
   const reconnect = async () => {
     setReconnecting(true)
@@ -75,6 +105,19 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-[#12100e]">
+      {!popped && !inTile && (
+        <header data-terminal-header="" className="flex h-[52px] shrink-0 items-center gap-1 border-b bg-background px-2 text-foreground">
+          {sidebar && headerToggle(sidebar) && <SidebarToggle />}
+          <div className="flex min-w-0 flex-1 flex-col justify-center px-1">
+            <span className="truncate text-sm font-medium" title={title}>
+              {title}
+            </span>
+          </div>
+          <Button variant="ghost" size="icon-sm" className="shrink-0 rounded-lg text-fg-secondary" aria-label="Close terminal" onClick={handleClose}>
+            <X className="size-5" />
+          </Button>
+        </header>
+      )}
       {banner && (
         <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-danger-border/40 bg-danger-bg px-3 py-2 text-xs text-danger">
           <WifiOff className="size-3.5 shrink-0" />
@@ -92,21 +135,22 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
             <RotateCcw className={reconnecting ? 'animate-spin' : undefined} />
             Restart
           </Button>
-          <Button size="xs" variant="ghost" onClick={closePopout}>
+          <Button size="xs" variant="ghost" onClick={handleClose}>
             Close
           </Button>
         </div>
       )}
-      <div className="flex min-h-0 flex-1 flex-col gap-1 p-1">
+      <div className="relative flex min-h-0 flex-1 flex-col gap-1 p-1">
         <Terminal
           key={attempt}
           source={{ kind: 'shell', shell, engine }}
           label={title}
-          popped
+          popped={popped}
           onExit={() => setExited(true)}
           onDisconnect={(reason) => setDisconnected(reason)}
           className="rounded-none"
         />
+        <TerminalComposer engine={engine} shell={shell} title={title} popped={popped} inTile={inTile} />
       </div>
     </div>
   )

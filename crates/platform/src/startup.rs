@@ -61,15 +61,23 @@ pub fn phase(id: &str, label: &str, step: Option<(u64, u64)>) {
     }
 }
 
-/// Set the current phase's step `n` of `of`.
+/// Set the current phase's (or active scope's) step `n` of `of`.
 pub fn step(n: u64, of: u64) {
     if let Some(r) = REPORTER.get() {
         r.step(n, of);
     }
 }
 
-/// A nested phase (a migration inside `plugin:<name>`): the current phase resumes
-/// when the returned guard drops.
+/// Set the base phase's step `n` of `of` without modifying any open concurrent scopes.
+pub fn phase_step(n: u64, of: u64) {
+    if let Some(r) = REPORTER.get() {
+        r.phase_step(n, of);
+    }
+}
+
+/// A nested or concurrent phase (a plugin in the boot DAG or a migration inside
+/// `plugin:<name>`): its exact wall-clock duration is recorded into `done` when
+/// the returned guard drops, without clobbering other concurrent scopes.
 pub fn scope(id: &str, label: &str) -> Scope<'static> {
     match REPORTER.get() {
         Some(r) => r.scope(id, label),
@@ -130,6 +138,12 @@ impl Active {
     }
 }
 
+#[derive(Clone, Debug)]
+struct ActiveScope {
+    token: u64,
+    active: Active,
+}
+
 struct Done {
     phase: String,
     label: String,
@@ -142,8 +156,10 @@ struct Inner {
     pid: u32,
     started_ms: u64,
     seq: u64,
+    next_scope: u64,
     state: State,
     active: Active,
+    scopes: Vec<ActiveScope>,
     done: VecDeque<Done>,
     error: Option<String>,
 }
@@ -153,29 +169,28 @@ pub struct Reporter {
     inner: Mutex<Inner>,
 }
 
-/// Guard of [`scope`]: on drop, the nested phase moves to `done` and the phase it
-/// interrupted resumes — unless another phase replaced it meanwhile.
+/// Guard of [`scope`]: on drop, this scope's exact duration moves to `done` and
+/// any remaining active scope (or the interrupted base phase) continues — unless
+/// a phase transition or terminal state already retired it.
 #[must_use = "the nested phase ends when the guard drops"]
 pub struct Scope<'a> {
     reporter: Option<&'a Reporter>,
-    id: String,
-    prev: Option<Active>,
+    token: u64,
 }
 
 impl Scope<'_> {
     fn none() -> Self {
         Scope {
             reporter: None,
-            id: String::new(),
-            prev: None,
+            token: 0,
         }
     }
 }
 
 impl Drop for Scope<'_> {
     fn drop(&mut self) {
-        if let (Some(r), Some(prev)) = (self.reporter, self.prev.take()) {
-            r.end_scope(&self.id, prev);
+        if let Some(r) = self.reporter.take() {
+            r.end_scope(self.token);
         }
     }
 }
@@ -196,6 +211,7 @@ impl Reporter {
             pid,
             started_ms,
             seq: 0,
+            next_scope: 1,
             state: State::Running,
             active: Active {
                 id: id.to_owned(),
@@ -204,6 +220,7 @@ impl Reporter {
                 since,
                 since_ms: started_ms,
             },
+            scopes: Vec::new(),
             done: VecDeque::new(),
             error: None,
         };
@@ -226,6 +243,7 @@ impl Reporter {
         if g.state != State::Running {
             return;
         }
+        g.finish_scopes();
         g.finish_active();
         g.active = Active::now(id, label, step);
         g.seq += 1;
@@ -233,6 +251,23 @@ impl Reporter {
     }
 
     fn step(&self, n: u64, of: u64) {
+        let mut g = self.lock();
+        if g.state != State::Running {
+            return;
+        }
+        let target = match g.scopes.last_mut() {
+            Some(scope) => &mut scope.active,
+            None => &mut g.active,
+        };
+        if target.step == Some((n, of)) {
+            return;
+        }
+        target.step = Some((n, of));
+        g.seq += 1;
+        g.write();
+    }
+
+    fn phase_step(&self, n: u64, of: u64) {
         let mut g = self.lock();
         if g.state != State::Running || g.active.step == Some((n, of)) {
             return;
@@ -247,25 +282,31 @@ impl Reporter {
         if g.state != State::Running {
             return Scope::none();
         }
-        // The interrupted phase is not done: it resumes, with its own start, on drop.
-        let prev = std::mem::replace(&mut g.active, Active::now(id, label, None));
+        let token = g.next_scope;
+        g.next_scope += 1;
+        g.scopes.push(ActiveScope {
+            token,
+            active: Active::now(id, label, None),
+        });
         g.seq += 1;
         g.write();
         drop(g);
         Scope {
             reporter: Some(self),
-            id: id.to_owned(),
-            prev: Some(prev),
+            token,
         }
     }
 
-    fn end_scope(&self, id: &str, prev: Active) {
+    fn end_scope(&self, token: u64) {
         let mut g = self.lock();
-        if g.state != State::Running || g.active.id != id {
+        if g.state != State::Running {
             return;
         }
-        g.finish_active();
-        g.active = prev;
+        let Some(pos) = g.scopes.iter().position(|s| s.token == token) else {
+            return;
+        };
+        let finished = g.scopes.remove(pos);
+        g.record_done(&finished.active);
         g.seq += 1;
         g.write();
     }
@@ -285,6 +326,7 @@ impl Reporter {
         if g.state != State::Running {
             return;
         }
+        g.finish_scopes();
         g.finish_active();
         g.active = Active::now("ready", "Ready", None);
         g.state = State::Ready;
@@ -304,18 +346,32 @@ impl Reporter {
 }
 
 impl Inner {
-    fn finish_active(&mut self) {
+    fn record_done(&mut self, active: &Active) {
         if self.done.len() == DONE_CAP {
             self.done.pop_front();
         }
         self.done.push_back(Done {
-            phase: self.active.id.clone(),
-            label: self.active.label.clone(),
-            ms: self.active.since.elapsed().as_millis() as u64,
+            phase: active.id.clone(),
+            label: active.label.clone(),
+            ms: active.since.elapsed().as_millis() as u64,
         });
     }
 
+    fn finish_scopes(&mut self) {
+        let open = std::mem::take(&mut self.scopes);
+        for scope in open {
+            self.record_done(&scope.active);
+        }
+    }
+
+    fn finish_active(&mut self) {
+        let active = self.active.clone();
+        self.record_done(&active);
+    }
+
     fn json(&self) -> serde_json::Value {
+        let shown = self.scopes.last().map_or(&self.active, |s| &s.active);
+        let step = shown.step.or(self.active.step);
         json!({
             "v": 1,
             "pid": self.pid,
@@ -323,10 +379,10 @@ impl Inner {
             "seq": self.seq,
             "hb_ms": now_ms(),
             "state": self.state.as_str(),
-            "phase": self.active.id,
-            "phase_ms": self.active.since_ms,
-            "label": self.active.label,
-            "step": self.active.step.map(|(n, of)| json!({"n": n, "of": of})),
+            "phase": shown.id,
+            "phase_ms": shown.since_ms,
+            "label": shown.label,
+            "step": step.map(|(n, of)| json!({"n": n, "of": of})),
             "done": self.done.iter().map(|d| json!({"phase": d.phase, "label": d.label, "ms": d.ms})).collect::<Vec<_>>(),
             "error": self.error,
         })
@@ -579,10 +635,83 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_scopes_record_accurate_durations_without_clobbering() {
+        let d = dir();
+        let r = Reporter::new(&d, Instant::now(), "lock", "Lock");
+        r.phase("plugins", "Starting plugins", Some((0, 3)));
+        let base_ms = read(&d)["phase_ms"].clone();
+
+        let s_a = r.scope("plugin:a", "Starting a");
+        let s_b = r.scope("plugin:b", "Starting b");
+        let s_c = r.scope("plugin:c", "Starting c");
+
+        // Drop out of LIFO order: b (~20 ms), then a (~45 ms), then c (~70 ms).
+        std::thread::sleep(Duration::from_millis(20));
+        drop(s_b);
+        r.phase_step(1, 3);
+        let mid = read(&d);
+        assert_eq!(mid["step"], json!({"n": 1, "of": 3}));
+        assert!(
+            mid["phase"] == "plugin:c" || mid["phase"] == "plugin:a",
+            "active phase must show a still-running scope: {}",
+            mid["phase"]
+        );
+
+        std::thread::sleep(Duration::from_millis(25));
+        drop(s_a);
+        r.phase_step(2, 3);
+
+        std::thread::sleep(Duration::from_millis(25));
+        drop(s_c);
+        r.phase_step(3, 3);
+
+        let v = read(&d);
+        assert_eq!(v["phase"], "plugins");
+        assert_eq!(v["phase_ms"], base_ms);
+        assert_eq!(v["step"], json!({"n": 3, "of": 3}));
+
+        let done = v["done"].as_array().unwrap();
+        let phases: Vec<&str> = done
+            .iter()
+            .map(|entry| entry["phase"].as_str().unwrap())
+            .collect();
+        assert_eq!(phases, vec!["lock", "plugin:b", "plugin:a", "plugin:c"]);
+        assert!(done[1]["ms"].as_u64().unwrap() >= 15);
+        assert!(done[2]["ms"].as_u64().unwrap() >= 40);
+        assert!(done[3]["ms"].as_u64().unwrap() >= 65);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn nested_migration_scope_during_concurrent_scopes_keeps_phase_step() {
+        let d = dir();
+        let r = Reporter::new(&d, Instant::now(), "lock", "Lock");
+        r.phase("plugins", "Starting plugins", Some((5, 10)));
+
+        let _p1 = r.scope("plugin:tasks", "Starting tasks");
+        let _p2 = r.scope("plugin:roster", "Starting roster");
+        assert_eq!(read(&d)["step"], json!({"n": 5, "of": 10}));
+
+        {
+            let _mig = r.scope("migrate:tasks", "Migrating the tasks database");
+            r.step(1, 2);
+            let v = read(&d);
+            assert_eq!(v["phase"], "migrate:tasks");
+            assert_eq!(v["step"], json!({"n": 1, "of": 2}));
+        }
+
+        let after_mig = read(&d);
+        assert_eq!(after_mig["phase"], "plugin:roster");
+        assert_eq!(after_mig["step"], json!({"n": 5, "of": 10}));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn free_functions_are_noops_uninitialised() {
         // Tests never call `init`: the global stays unset.
         phase("config", "Reading config", None);
         step(1, 2);
+        phase_step(1, 2);
         drop(scope("migrate:x", "Migrating x.db"));
         ready();
         failed("x");

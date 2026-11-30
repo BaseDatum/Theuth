@@ -76,7 +76,7 @@ use crate::loop_::{
 };
 use crate::peers::{
     DiscoverPeersTool, ListModelsTool, Nodes, PeerMessageTool, SendMessageTool, SpawnSubagentTool,
-    WaitPeerTool, node_lines,
+    StopSubagentTool, WaitPeerTool, node_lines,
 };
 use crate::private::Scratch;
 #[cfg(not(target_os = "ios"))]
@@ -305,6 +305,10 @@ pub struct Agents {
     undelivered: HashMap<SessionId, Vec<Undelivered>>,
     /// Children whose current turn was cancelled by the runtime cap.
     timed_out: HashSet<SessionId>,
+    /// Children whose active turn was stopped via `stop_subagent`: when their
+    /// `TurnFinished` lands as `"cancelled"`, `hand_off` suppresses the
+    /// redundant `<subagent_result>` wake to the parent.
+    stopped_by_parent: HashSet<SessionId>,
     /// 178 F2: arms handed out so far ([`ChildTurn::arm`]).
     arms: u64,
     /// 178 W6: the last `AgentEvent::Error` of a child turn, for the
@@ -461,13 +465,21 @@ impl LiveActor {
     }
 
     async fn tell_cancel(&self, keep: Option<String>) {
+        self.tell_cancel_with(keep, false).await;
+    }
+
+    async fn tell_cancel_drain(&self, keep: Option<String>) {
+        self.tell_cancel_with(keep, true).await;
+    }
+
+    async fn tell_cancel_with(&self, keep: Option<String>, drain_queue: bool) {
         match self {
             Self::Native(a) => {
-                let _ = a.tell(CancelTurn { keep }).await;
+                let _ = a.tell(CancelTurn { keep, drain_queue }).await;
             }
             #[cfg(not(target_os = "ios"))]
             Self::Acp(a) => {
-                let _ = a.tell(CancelTurn { keep }).await;
+                let _ = a.tell(CancelTurn { keep, drain_queue }).await;
             }
         }
     }
@@ -1376,12 +1388,135 @@ impl Agents {
             .unwrap_or_else(|p| p.into_inner())
             .get(engine)
             .map(|(_, d)| d.clone());
-        let (transport, fallback_model, meta, model, effort, harness_skills, mcp, steer) =
-            match (harness, entries.get(engine), node) {
-                // A local harness: `model` and `effort` through its options
-                // after `session/new` (67 §8, 75 §8).
-                (None, Some(entry), _) => (
-                    acp::Transport::Process(entry.config()),
+        let abs_data_dir = if self.rt.data_dir.is_absolute() {
+            self.rt.data_dir.clone()
+        } else {
+            std::env::current_dir()
+                .map(|d| d.join(&self.rt.data_dir))
+                .unwrap_or_else(|_| self.rt.data_dir.clone())
+        };
+        let parent_env = row
+            .as_ref()
+            .and_then(|r| r.parent)
+            .or_else(|| parent.map(|(p, _)| p))
+            .map_or_else(String::new, |p| p.to_string());
+        let (
+            transport,
+            fallback_model,
+            meta,
+            model,
+            effort,
+            harness_skills,
+            mcp,
+            mcp_allow,
+            steer,
+            plugin_wire,
+        ) = match (harness, entries.get(engine), node) {
+            // A local harness: `model` and `effort` through its options
+            // after `session/new` (67 §8, 75 §8).
+            (None, Some(entry), _) => {
+                let mut entry_cfg = entry.clone();
+                let mut claude_plugin_dir = None;
+                if entry_cfg.plugin_enabled() {
+                    let plugin_root = crate::harness_plugins::plugin_root(&abs_data_dir);
+                    let detected = acp::HarnessKind::detect(
+                        Some(engine),
+                        Some(&entry_cfg.command),
+                        &entry_cfg.args,
+                        None,
+                    );
+                    match detected {
+                        Some(acp::HarnessKind::Claude) | None => {
+                            match crate::harness_plugins::extract_plugin(
+                                &abs_data_dir,
+                                acp::HarnessKind::Claude.plugin_dir_name(),
+                            ) {
+                                Ok(dir) => claude_plugin_dir = Some(dir),
+                                Err(e) => tracing::warn!(
+                                    harness = %engine,
+                                    "failed to extract claude-code plugin: {e}"
+                                ),
+                            }
+                        }
+                        Some(acp::HarnessKind::Codex) => {
+                            if let Err(e) = crate::harness_plugins::extract_plugin(
+                                &abs_data_dir,
+                                acp::HarnessKind::Codex.plugin_dir_name(),
+                            ) {
+                                tracing::warn!(harness = %engine, "failed to extract codex plugin: {e}");
+                            } else {
+                                let existing =
+                                    entry_cfg.env.get("CODEX_CONFIG").map(String::as_str);
+                                match crate::harness_plugins::build_codex_config(
+                                    &plugin_root,
+                                    existing,
+                                ) {
+                                    Ok(json) => {
+                                        entry_cfg.env.insert("CODEX_CONFIG".to_owned(), json);
+                                    }
+                                    Err(e) => tracing::warn!(
+                                        harness = %engine,
+                                        "failed to build CODEX_CONFIG: {e}"
+                                    ),
+                                }
+                            }
+                        }
+                        Some(acp::HarnessKind::Omp) => {
+                            match crate::harness_plugins::extract_plugin(
+                                &abs_data_dir,
+                                acp::HarnessKind::Omp.plugin_dir_name(),
+                            ) {
+                                Ok(dir) => crate::harness_plugins::append_omp_args(
+                                    &mut entry_cfg.args,
+                                    &dir.join("theuth.ts"),
+                                ),
+                                Err(e) => tracing::warn!(
+                                    harness = %engine,
+                                    "failed to extract omp plugin: {e}"
+                                ),
+                            }
+                        }
+                        Some(acp::HarnessKind::Antigravity) => {
+                            if let Err(e) = crate::harness_plugins::extract_plugin(
+                                &abs_data_dir,
+                                acp::HarnessKind::Antigravity.plugin_dir_name(),
+                            ) {
+                                tracing::warn!(
+                                    harness = %engine,
+                                    "failed to extract antigravity plugin: {e}"
+                                );
+                            } else if let Some(home) = std::env::home_dir() {
+                                if let Err(e) = crate::harness_plugins::install_antigravity_plugin(
+                                    &plugin_root,
+                                    &home,
+                                ) {
+                                    tracing::warn!(
+                                        harness = %engine,
+                                        "failed to install antigravity plugin: {e}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                let theuth_bin = std::env::current_exe()
+                    .ok()
+                    .map(|p| {
+                        std::fs::canonicalize(&p)
+                            .unwrap_or(p)
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .unwrap_or_default();
+                let proc_cfg = entry_cfg
+                    .config()
+                    .env("THEUTH_SESSION_ID", id.to_string())
+                    .env("THEUTH_DATA_DIR", abs_data_dir.to_string_lossy().into_owned())
+                    .env("THEUTH_BIN", theuth_bin)
+                    .env("THEUTH_HARNESS", engine.to_owned())
+                    .env("THEUTH_PARENT", parent_env);
+                (
+                    acp::Transport::Process(proc_cfg),
                     entry.model.clone(),
                     None,
                     pick.0.map(str::to_owned),
@@ -1394,35 +1529,40 @@ impl Agents {
                             .unwrap_or_else(|| acp::DEFAULT_SKILLS_DIR.into()),
                     )),
                     entry.mcp_enabled(),
-                    entry.steer(),
-                ),
-                // A node: native there, or its own `harness`; either way the
-                // instructions ride in `session/new` `_meta`.
-                (_, _, Some(dialer)) => {
-                    let meta = acp::SessionMeta {
-                        model: pick.0.map(str::to_owned),
-                        effort: pick.1.map(str::to_owned),
-                        tools: cap,
-                        parent: parent.map(|p| p.0.to_string()),
-                        parent_engine: dialer.caller_id(),
-                        harness: harness.map(str::to_owned),
-                    };
-                    (
-                        acp::Transport::Dial(dialer),
-                        None,
-                        Some(meta),
-                        None,
-                        None,
-                        None,
-                        false,
-                        acp::Steer::default(),
-                    )
-                }
-                _ => anyhow::bail!(
-                    "{}",
-                    crate::peers::unknown(engine, &entries, &node_lines(&self.nodes))
-                ),
-            };
+                    entry.mcp_allow.clone(),
+                    entry.steer_for(Some(engine)),
+                    Some((engine.to_owned(), claude_plugin_dir)),
+                )
+            }
+            // A node: native there, or its own `harness`; either way the
+            // instructions ride in `session/new` `_meta`.
+            (_, _, Some(dialer)) => {
+                let meta = acp::SessionMeta {
+                    model: pick.0.map(str::to_owned),
+                    effort: pick.1.map(str::to_owned),
+                    tools: cap,
+                    parent: parent.map(|p| p.0.to_string()),
+                    parent_engine: dialer.caller_id(),
+                    harness: harness.map(str::to_owned),
+                };
+                (
+                    acp::Transport::Dial(dialer),
+                    None,
+                    Some(meta),
+                    None,
+                    None,
+                    None,
+                    false,
+                    Vec::new(),
+                    acp::Steer::default(),
+                    None,
+                )
+            }
+            _ => anyhow::bail!(
+                "{}",
+                crate::peers::unknown(engine, &entries, &node_lines(&self.nodes))
+            ),
+        };
         let cwd_path = cwd
             .clone()
             .or_else(|| {
@@ -1472,7 +1612,7 @@ impl Agents {
             _ => Default::default(),
         };
         let mcp_servers = if mcp {
-            vec![mcp_shim(&self.rt.data_dir, id)?]
+            vec![mcp_shim(&self.rt.data_dir, id, &mcp_allow)?]
         } else {
             Vec::new()
         };
@@ -1540,6 +1680,10 @@ impl Agents {
         )
         .with_activity(self.cfg.activity)
         .with_steer(steer);
+        let child = match plugin_wire {
+            Some((key, claude_dir)) => child.with_plugin(key, claude_dir),
+            None => child,
+        };
         let actor = LiveActor::Acp(AcpChild::spawn_with_mailbox(
             child,
             runtime::subscriber_mailbox(),
@@ -2714,8 +2858,13 @@ impl Agents {
         let request = self.bound.remove(&(child, turn));
         let answered = self.delivered.remove(&(child, turn));
         let timed_out = self.timed_out.remove(&child);
+        let stopped_by_parent = self.stopped_by_parent.remove(&child);
         let error = self.child_errors.remove(&(child, turn));
-        let Some(mut text) = self.turn_text.remove(&(child, turn)) else {
+        let text = self.turn_text.remove(&(child, turn));
+        if stopped_by_parent && stop_reason == "cancelled" {
+            return;
+        }
+        let Some(mut text) = text else {
             tracing::error!(session = %child, %turn, "child turn finished without its PeerTurnFinished result");
             self.error(
                 parent,
@@ -3064,19 +3213,48 @@ impl Agents {
 fn mcp_shim(
     data_dir: &Path,
     session: SessionId,
-) -> anyhow::Result<agent_client_protocol::schema::v1::McpServer> {
-    use agent_client_protocol::schema::v1::{McpServer, McpServerStdio};
+    mcp_allow: &[String],
+) -> anyhow::Result<agent_client_protocol::v1::schema::McpServer> {
+    use agent_client_protocol::v1::schema::{McpServer, McpServerStdio};
     let exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("cannot locate own executable: {e}"))?;
-    Ok(McpServer::Stdio(McpServerStdio::new("theuth", exe).args(
-        vec![
-            "--data-dir".to_owned(),
-            data_dir.to_string_lossy().into_owned(),
-            "mcp".to_owned(),
-            "--session".to_owned(),
-            session.to_string(),
-        ],
-    )))
+    let mut args = vec![
+        "--data-dir".to_owned(),
+        data_dir.to_string_lossy().into_owned(),
+        "mcp".to_owned(),
+        "--session".to_owned(),
+        session.to_string(),
+    ];
+    for glob in mcp_allow {
+        let glob = glob.trim();
+        if !glob.is_empty() {
+            args.push("--allow".to_owned());
+            args.push(glob.to_owned());
+        }
+    }
+    Ok(McpServer::Stdio(McpServerStdio::new("theuth", exe).args(args)))
+}
+
+#[cfg(all(test, not(target_os = "ios")))]
+#[test]
+fn mcp_shim_only_passes_allow_flags_when_non_empty() {
+    use agent_client_protocol::v1::schema::McpServer;
+    let id = SessionId::new();
+    let dir = Path::new("/tmp/theuth-test-data");
+
+    let McpServer::Stdio(plain) = mcp_shim(dir, id, &[]).unwrap() else {
+        panic!("expected stdio");
+    };
+    assert!(!plain.args.iter().any(|a| a == "--allow"), "{:?}", plain.args);
+
+    let allow = vec!["knowledge_*".to_owned(), "  ".to_owned(), "task_*".to_owned()];
+    let McpServer::Stdio(with_allow) = mcp_shim(dir, id, &allow).unwrap() else {
+        panic!("expected stdio");
+    };
+    assert_eq!(
+        &with_allow.args[with_allow.args.len() - 4..],
+        &["--allow", "knowledge_*", "--allow", "task_*"]
+    );
 }
 
 /// Where a peer address points after [`Agents::resolve`].
@@ -4110,11 +4288,11 @@ impl Message<Withdraw> for Agents {
             return Err("not queued".into());
         };
         // `SendError::HandlerError` displays as the inner `String`.
-        let r = actor
-            .native()?
-            .ask(WithdrawInput(m.id))
-            .await
-            .map_err(|e| e.to_string());
+        let r = match actor {
+            LiveActor::Native(a) => a.ask(WithdrawInput(m.id)).await.map_err(|e| e.to_string()),
+            #[cfg(not(target_os = "ios"))]
+            LiveActor::Acp(a) => a.ask(WithdrawInput(m.id)).await.map_err(|e| e.to_string()),
+        };
         if r.is_ok() {
             // The queued input left the loop with its ticket: nothing is owed.
             self.ledger.withdrawn(m.session, m.id);
@@ -4193,8 +4371,10 @@ impl Message<ListQueued> for Agents {
     type Reply = Vec<QueuedInput>;
 
     async fn handle(&mut self, m: ListQueued, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        match self.live(m.session).and_then(|a| a.native().ok()) {
-            Some(actor) => actor.ask(QueuedInputs).await.unwrap_or_default(),
+        match self.live(m.session) {
+            Some(LiveActor::Native(actor)) => actor.ask(QueuedInputs).await.unwrap_or_default(),
+            #[cfg(not(target_os = "ios"))]
+            Some(LiveActor::Acp(actor)) => actor.ask(QueuedInputs).await.unwrap_or_default(),
             None => Vec::new(),
         }
     }
@@ -4481,6 +4661,229 @@ impl Agents {
         // expire explicitly (50 §5.3), never left for a late reply.
         self.expire_waits("cancelled", |w| ids.contains(&w.session));
         self.bound.retain(|(s, _), _| !ids.contains(s));
+    }
+}
+
+/// `ask` → `Result<StopChildReceipt, String>`: stop one of `caller`'s direct
+/// subagents (and its descendants / queued spawns), cancel in-flight turns,
+/// drain queued follow-ups, optionally kill background jobs/PTYs and reminders,
+/// and suppress the redundant `<subagent_result stop="cancelled">` echo.
+#[derive(Clone, Debug)]
+pub struct StopChild {
+    /// Session invoking `stop_subagent`.
+    pub caller: SessionId,
+    /// Direct child name or canonical `session:<uuid>`.
+    pub to: String,
+    /// When `true`, immediately terminate local ACP harness subprocesses via
+    /// `AcpChild::Shutdown` instead of waiting for the 5 s cancel grace (also
+    /// shuts down an idle warm ACP harness).
+    pub force: bool,
+    /// When `true`, also kill background jobs/PTYs (`Jobs::KillSession`) and
+    /// cancel pending reminders (`CancelReminders`) for every stopped session.
+    pub kill_jobs: bool,
+}
+
+/// Outcome status of [`StopChild`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopChildStatus {
+    /// Active child (and any descendants) were cancelled or shut down.
+    Stopped,
+    /// Queued child spawn was dropped before starting.
+    QueuedDropped,
+    /// Child was already idle (no active turn or queued spawn).
+    AlreadyIdle,
+    /// Cancel was forwarded to a remote mesh node (asynchronous).
+    StopRequestedRemote,
+    /// Child is an observed (watch-only) session that cannot be cancelled.
+    ObservedUnsupported,
+}
+
+/// Structured receipt returned by [`StopChild`] and `stop_subagent`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StopChildReceipt {
+    /// Canonical `session:<uuid>` of the targeted child.
+    pub child: String,
+    /// Child's name (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Terminal or dispatch status.
+    pub status: StopChildStatus,
+    /// Whether `force` was requested.
+    pub force: bool,
+    /// Number of descendants (excluding the child itself) that were stopped or dropped.
+    pub descendants_stopped: usize,
+    /// Whether background jobs/PTYs and reminders were killed for the stopped subtree.
+    pub jobs_killed: bool,
+}
+
+impl Message<StopChild> for Agents {
+    type Reply = Result<StopChildReceipt, String>;
+
+    async fn handle(
+        &mut self,
+        m: StopChild,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<StopChildReceipt, String> {
+        self.stop_child(m).await
+    }
+}
+
+impl Agents {
+    /// [`StopChild`].
+    pub(crate) async fn stop_child(&mut self, m: StopChild) -> Result<StopChildReceipt, String> {
+        let (child, _resolved_name) = self.resolve_child(m.caller, &m.to).await?;
+        let store = self.store_for(m.caller);
+        let child_row = store
+            .session(child)
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| format!("{} is not one of your children", m.to))?;
+        let child_addr = format!("session:{child}");
+
+        // Watch-only observed child whose harness does not support per-child cancel.
+        if let Some(obs) = &child_row.observed
+            && !obs.can_cancel
+        {
+            return Ok(StopChildReceipt {
+                child: child_addr,
+                name: child_row.name,
+                status: StopChildStatus::ObservedUnsupported,
+                force: m.force,
+                descendants_stopped: 0,
+                jobs_killed: false,
+            });
+        }
+
+        let tree = store.descendants(child).await.unwrap_or_default();
+        let observed_descendants: Vec<SessionSummary> = tree
+            .iter()
+            .filter(|(_, s)| s.observed.as_ref().is_some_and(|o| o.can_cancel))
+            .map(|(_, s)| s.clone())
+            .collect();
+        let targets: Vec<SessionId> = std::iter::once(child)
+            .chain(tree.into_iter().map(|(_, s)| s.id))
+            .collect();
+
+        let child_was_queued = self.queued.contains_key(&child);
+        #[cfg(not(target_os = "ios"))]
+        let child_is_remote_acp = match self.live(child) {
+            Some(LiveActor::Acp(a)) => a.ask(crate::acp_child::IsRemote).await.unwrap_or(false),
+            _ => false,
+        };
+        #[cfg(target_os = "ios")]
+        let child_is_remote_acp = false;
+
+        let mut quiet = targets.clone();
+        quiet.push(m.caller);
+
+        let mut child_stopped = false;
+        let mut descendants_stopped = 0usize;
+
+        for &id in &targets {
+            self.ledger.bump(id);
+            if self.queued.contains_key(&id) {
+                self.drop_queued_quiet(id, &quiet).await;
+                if id != child {
+                    descendants_stopped += 1;
+                }
+                continue;
+            }
+            if let Some(actor) = self.live(id).cloned() {
+                let active = self.running.contains(&id)
+                    || self.child_turns.contains_key(&id)
+                    || actor.is_running().await;
+
+                #[cfg(not(target_os = "ios"))]
+                let local_acp = match &actor {
+                    LiveActor::Acp(a) => {
+                        let remote = if id == child {
+                            child_is_remote_acp
+                        } else {
+                            a.ask(crate::acp_child::IsRemote).await.unwrap_or(false)
+                        };
+                        (!remote).then_some(a.clone())
+                    }
+                    LiveActor::Native(_) => None,
+                };
+
+                #[cfg(not(target_os = "ios"))]
+                if m.force
+                    && let Some(a) = local_acp
+                {
+                    if active {
+                        self.stopped_by_parent.insert(id);
+                    }
+                    let _ = a.tell(crate::acp_child::ClearQueue).await;
+                    let _ = a.tell(crate::acp_child::Shutdown).await;
+                    if id == child {
+                        child_stopped = true;
+                    } else {
+                        descendants_stopped += 1;
+                    }
+                    continue;
+                }
+
+                if active {
+                    self.stopped_by_parent.insert(id);
+                    if id == child {
+                        child_stopped = true;
+                    } else {
+                        descendants_stopped += 1;
+                    }
+                }
+                actor.tell_cancel_drain(None).await;
+            }
+        }
+
+        if child_row.observed.as_ref().is_some_and(|o| o.can_cancel) && self.live(child).is_none()
+        {
+            self.cancel_observed(child_row.clone()).await;
+            child_stopped = true;
+        }
+        for row in observed_descendants {
+            self.cancel_observed(row).await;
+            descendants_stopped += 1;
+        }
+
+        let target_addrs: Vec<String> = targets.iter().map(|id| format!("session:{id}")).collect();
+        self.expire_waits("cancelled", |w| {
+            targets.contains(&w.session) || target_addrs.iter().any(|a| a == &w.to)
+        });
+        self.bound.retain(|(s, _), _| !targets.contains(s));
+        child_waits::child_gone(self, &targets, "was stopped", &quiet).await;
+        self.clear_peer_waits_for(&targets).await;
+
+        if m.kill_jobs
+            && let Ok(Some(jobs)) = ActorRef::<tools::jobs::Jobs>::lookup(tools::jobs::JOBS_ACTOR)
+        {
+            for &id in &targets {
+                if let Err(e) = jobs.ask(tools::jobs::KillSession { session: id }).await {
+                    tracing::warn!(session = %id, "stop_subagent: KillSession: {e}");
+                }
+                let _ = jobs.tell(tools::CancelReminders { session: id }).await;
+            }
+        }
+
+        let status = if child_was_queued {
+            StopChildStatus::QueuedDropped
+        } else if child_is_remote_acp && child_stopped {
+            StopChildStatus::StopRequestedRemote
+        } else if child_stopped || descendants_stopped > 0 {
+            StopChildStatus::Stopped
+        } else {
+            StopChildStatus::AlreadyIdle
+        };
+
+        Ok(StopChildReceipt {
+            child: child_addr,
+            name: child_row.name,
+            status,
+            force: m.force,
+            descendants_stopped,
+            jobs_killed: m.kill_jobs,
+        })
     }
 }
 
@@ -6410,6 +6813,10 @@ impl Agents {
     /// settled as [`Self::claim_child_turn`] does, and every held input
     /// dropped. The child hears why as an `AgentEvent::Error`.
     async fn drop_queued(&mut self, child: SessionId) {
+        self.drop_queued_quiet(child, &[]).await;
+    }
+
+    async fn drop_queued_quiet(&mut self, child: SessionId, quiet: &[SessionId]) {
         let Some(q) = self.queued.remove(&child) else {
             return;
         };
@@ -6426,7 +6833,7 @@ impl Agents {
             self,
             &[child],
             "was dropped: its spawn was cancelled before it started",
-            &[],
+            quiet,
         )
         .await;
         for h in q.held {
@@ -9328,9 +9735,10 @@ async fn load_session(
         Some(actor) => (
             actor.is_running().await,
             actor.resumed_turn().await,
-            match actor.native() {
-                Ok(a) => a.ask(QueuedInputs).await.unwrap_or_default(),
-                Err(_) => Vec::new(),
+            match actor {
+                LiveActor::Native(a) => a.ask(QueuedInputs).await.unwrap_or_default(),
+                #[cfg(not(target_os = "ios"))]
+                LiveActor::Acp(a) => a.ask(QueuedInputs).await.unwrap_or_default(),
             },
         ),
         None => (false, None, Vec::new()),
@@ -11129,6 +11537,58 @@ impl Agents {
 const NOT_NATIVE_OPTION: &str =
     "an external harness picks from its own options; use harness_options / set_harness_option";
 
+/// `ask` → `Result<(), String>`: ingest a lifecycle hook event from an
+/// external ACP harness (`t hook`), recording activity for stall/nudge
+/// detection and publishing [`AgentEvent::HarnessHook`].
+#[cfg(not(target_os = "ios"))]
+#[derive(Clone, Debug)]
+pub struct HarnessHook {
+    /// Target ACP session.
+    pub session: SessionId,
+    /// Harness identifier (`claude` | `codex` | `omp` | `antigravity`).
+    pub harness: String,
+    /// Hook event name.
+    pub event: String,
+    /// Raw hook JSON payload from stdin.
+    pub payload: serde_json::Value,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<HarnessHook> for Agents {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: HarnessHook,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let row = self.stored(m.session).await?;
+        if row.agent.is_none() {
+            return Err("not an external harness session".into());
+        }
+        let summary = crate::harness_plugins::summarize_hook_payload(&m.payload);
+        if let Some(LiveActor::Acp(a)) = self.live(m.session) {
+            a.ask(crate::acp_child::HookActivity {
+                harness: m.harness,
+                event: m.event,
+                summary,
+            })
+            .await
+            .map_err(|e| e.to_string())
+        } else {
+            self.rt
+                .publish(AgentEvent::HarnessHook {
+                    session: m.session,
+                    harness: m.harness,
+                    event: m.event,
+                    summary,
+                })
+                .await;
+            Ok(())
+        }
+    }
+}
+
 /// `ask` → `Result<Vec<acp::ConfigOption>, String>` (75 §8): the config
 /// options of `session`'s live harness process; `Err` when the session is
 /// not an ACP child or its process is gone.
@@ -12523,10 +12983,13 @@ impl Message<ListAcp> for Agents {
                 tracing::warn!("acp/agents.yaml: {e:#}");
                 Default::default()
             });
+            let migrations = acp::registry::suggest_migration(&entries);
+            let migrations = &migrations;
             let logs = data_dir.join("logs");
             let logs = &logs;
             let probes = entries.iter().map(|(name, e)| async move {
                 let mut info = acp_info(name.clone(), e);
+                acp::registry::apply_migration_hint(&mut info, migrations);
                 if m.probe {
                     let r = acp::probe(
                         acp::Transport::Process(e.config()),
@@ -12555,16 +13018,21 @@ impl Message<AddAcp> for Agents {
         // Network + download: off the mailbox.
         tokio::spawn(async move {
             let result = async {
-                let agents = acp::registry::fetch(&data_dir)
-                    .await
-                    .map_err(|e| format!("registry: {e:#}"))?;
-                let agent = agents
-                    .iter()
-                    .find(|a| a.id == m.id)
-                    .ok_or_else(|| format!("unknown registry id `{}`", m.id))?;
-                let entry = acp::registry::install(&data_dir, agent)
-                    .await
-                    .map_err(|e| format!("install {}: {e:#}", m.id))?;
+                let entry = if m.id == "agy" {
+                    acp::registry::install_agy_cli()
+                        .map_err(|e| format!("install {}: {e:#}", m.id))?
+                } else {
+                    let agents = acp::registry::fetch(&data_dir)
+                        .await
+                        .map_err(|e| format!("registry: {e:#}"))?;
+                    let agent = agents
+                        .iter()
+                        .find(|a| a.id == m.id)
+                        .ok_or_else(|| format!("unknown registry id `{}`", m.id))?;
+                    acp::registry::install(&data_dir, agent)
+                        .await
+                        .map_err(|e| format!("install {}: {e:#}", m.id))?
+                };
                 let mut entries = acp::load(&data_dir).map_err(|e| format!("{e:#}"))?;
                 entries.insert(m.id.clone(), entry.clone());
                 acp::save(&data_dir, &entries).map_err(|e| format!("{e:#}"))?;
@@ -13470,10 +13938,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         });
     }
     // 51 §4.5: scratch dirs of dead processes, proven free by their lock.
-    let swept = crate::private::sweep_stale();
-    if swept > 0 {
-        tracing::info!("private: {swept} stale scratch dir(s) removed");
-    }
+    tokio::task::spawn_blocking(|| {
+        let swept = crate::private::sweep_stale();
+        if swept > 0 {
+            tracing::info!("private: {swept} stale scratch dir(s) removed");
+        }
+    });
     // Plugins start in order and `secrets` precedes `agent`, so the actor is
     // registered by now or never (its vault failed to open).
     let vault = match ActorRef::<secrets::SecretsActor>::lookup(secrets::SECRETS_ACTOR) {
@@ -13516,10 +13986,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             None
         }
     };
-    spill::sweep(
-        &rt.data_dir.join("spill"),
-        Duration::from_secs(7 * 24 * 3600),
-    );
+    {
+        let spill_dir = rt.data_dir.join("spill");
+        tokio::task::spawn_blocking(move || {
+            spill::sweep(&spill_dir, Duration::from_secs(7 * 24 * 3600));
+        });
+    }
     let catalog = Arc::new(load_catalog(&rt.data_dir, &auth));
     let configured = configured(auth.clone());
     // Unresolvable → warn and fall back to the session model rather than fail every title.
@@ -13622,6 +14094,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     };
     // 183 §6.1 (D3, D6): absent → on once this engine has a paired machine (source `mesh`),
     // re-evaluated on mesh events ([`Agents::mesh_default`]); an explicit value wins.
+    let mut has_peers = None;
     let (enabled, source) = match cfg.communication {
         Some(on) => (on, source),
         None => {
@@ -13629,6 +14102,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
                 Some(n) => n > 0,
                 None => mesh::has_stored_peers(&rt.data_dir).await,
             };
+            has_peers = Some(paired);
             (paired, if paired { "mesh" } else { source })
         }
     };
@@ -13637,7 +14111,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     // 179 D8: paused agents' trees are held from the start — before the
     // reminders re-arm and spared results go — and what was sent to them
     // stays `accepted` for the un-pause (the restart accounting spares it).
-    let boot_paused = pause::boot_accounting(&store, &rt.data_dir).await;
+    let boot_paused = pause::boot_accounting_with_peers(&store, &rt.data_dir, has_peers).await;
     // 199: this engine's file service, after the restart accounting (its first pass fails
     // the files of the exchanges that failed there); it registers the offers the a2a file
     // route serves through.
@@ -13666,7 +14140,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         let keep_days = cfg.durability.journal_keep_days;
         let shutdown = rt.shutdown.clone();
         tokio::spawn(async move {
+            let mut wait = Duration::from_secs(45);
             loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    () = tokio::time::sleep(wait) => {}
+                }
                 match store.journal_prune(store::Scope::Here, keep_days).await {
                     Ok(n) if n > 0 => {
                         tracing::info!(
@@ -13676,10 +14155,25 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
                     Ok(_) => {}
                     Err(e) => tracing::warn!("109: journal prune: {e:#}"),
                 }
+                wait = Duration::from_secs(3600);
+            }
+        });
+    }
+    // Periodic SQLite WAL checkpoint, incremental vacuum, and PRAGMA optimize.
+    {
+        let store = store.clone();
+        let shutdown = rt.shutdown.clone();
+        tokio::spawn(async move {
+            let mut wait = Duration::from_secs(120);
+            loop {
                 tokio::select! {
                     () = shutdown.cancelled() => return,
-                    () = tokio::time::sleep(Duration::from_secs(3600)) => {}
+                    () = tokio::time::sleep(wait) => {}
                 }
+                if let Err(e) = store.maintenance_tick().await {
+                    tracing::warn!("store maintenance tick: {e:#}");
+                }
+                wait = Duration::from_secs(600);
             }
         });
     }
@@ -13773,6 +14267,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             queued: HashMap::new(),
             undelivered: HashMap::new(),
             timed_out: HashSet::new(),
+            stopped_by_parent: HashSet::new(),
             arms: 0,
             child_errors: HashMap::new(),
             caps: HashMap::new(),
@@ -13844,13 +14339,23 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             }
         });
     }
-    // 137 §8.7: pumps for every endless session with unbuilt nodes.
-    match endless.resume_all().await {
-        Ok(0) => {}
-        Ok(n) => tracing::info!(pumps = n, "endless: resumed"),
-        Err(e) => tracing::warn!("endless resume_all: {e:#}"),
+    // 137 §8.7: pumps for every endless session with unbuilt nodes — spawned
+    // off the boot critical path so startup doesn't wait for session hydration.
+    {
+        let endless = endless.clone();
+        let shutdown = rt.shutdown.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                res = endless.resume_all() => match res {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(pumps = n, "endless: resumed"),
+                    Err(e) => tracing::warn!("endless resume_all: {e:#}"),
+                }
+            }
+        });
     }
-    crate::advisor::Advisors::start(
+    crate::advisor::Advisors::start_async(
         advisor_store,
         rt.clone(),
         cfg.advisor.clone(),
@@ -13991,6 +14496,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         let _ = reg.ask(RegisterTool(Arc::new(PeerMessageTool))).await;
         // 155 §5.2: the state wait, beside the directory and the record.
         let _ = reg.ask(RegisterTool(Arc::new(WaitPeerTool))).await;
+        let _ = reg.ask(RegisterTool(Arc::new(StopSubagentTool))).await;
         let _ = reg.ask(RegisterTool(Arc::new(MessageUserTool))).await;
         let _ = reg.ask(RegisterTool(Arc::new(ListModelsTool))).await;
         let _ = reg
@@ -14022,24 +14528,25 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
 /// row is missing is skipped and logged: that session routes nothing until
 /// its topology is repaired.
 async fn load_topology(store: &Store, communication: &SharedPolicy) {
-    let (roots, rows) = match (store.roots().await, store.list_sessions().await) {
+    let (roots, rows) = match (store.roots().await, store.list_session_parents().await) {
         (Ok(r), Ok(s)) => (r, s),
         (Err(e), _) | (_, Err(e)) => {
             tracing::error!("communication topology not loaded; every route fails closed: {e:#}");
             return;
         }
     };
-    // 125 §4.2: advisor children are absent from `list_sessions`; the policy
-    // learns them as hidden so no route ever reaches one.
-    let hidden: Vec<SessionId> = match store.advisor_links().await {
+    // 125 §4.2: advisor children are hidden from routing; the policy learns
+    // them as hidden so no route ever reaches one, and we exclude them from
+    // parent mirroring.
+    let hidden: HashSet<SessionId> = match store.advisor_links().await {
         Ok(links) => links.into_iter().map(|l| l.advisor).collect(),
         Err(e) => {
             tracing::warn!("advisor links not loaded: {e:#}");
-            Vec::new()
+            HashSet::new()
         }
     };
     let mut p = communication.0.write();
-    for id in hidden {
+    for &id in &hidden {
         p.record_hidden(id);
     }
     for (id, scope, alias) in roots {
@@ -14051,7 +14558,7 @@ async fn load_topology(store: &Store, communication: &SharedPolicy) {
     }
     let mut pending: Vec<(SessionId, SessionId)> = rows
         .into_iter()
-        .filter_map(|r| Some((r.id, r.parent?)))
+        .filter_map(|(id, parent)| (!hidden.contains(&id)).then_some((id, parent?)))
         .collect();
     // Parents first: repeat until a pass records nothing new.
     loop {
@@ -14466,27 +14973,51 @@ impl Message<CreateSession> for Agents {
                 if m.options.retention != Retention::Durable {
                     return Err("an external harness cannot open a private session".into());
                 }
+                if m.options.memory == Some(MemoryMode::Endless) {
+                    return Err("endless memory is not supported for external harnesses".into());
+                }
                 // Ours only: a node's harness never chains on to another node.
                 let entries = acp::load(&self.rt.data_dir).map_err(|e| format!("{e:#}"))?;
                 if !entries.contains_key(harness) {
                     return Err(acp::unknown(harness, &entries));
                 }
                 let cwd = m.options.cwd.as_deref().map(PathBuf::from);
+                let effort = m
+                    .options
+                    .effort
+                    .as_deref()
+                    .filter(|e| *e != "default" && !e.is_empty());
                 let (id, _) = self
                     .session(
                         None,
                         None,
-                        Some((harness.clone(), cwd, None, Vec::new())),
-                        (m.options.model.as_deref(), None),
+                        Some((harness.clone(), cwd, None, m.options.skills.clone())),
+                        (m.options.model.as_deref(), effort),
                     )
                     .await
                     .map_err(|e| format!("{e:#}"))?;
+                self.store
+                    .set_root_scope(id, PeerScope::Owner, None)
+                    .await
+                    .map_err(comm_err)?;
+                self.communication
+                    .0
+                    .write()
+                    .set_scope(id, PeerScope::Owner, None)
+                    .map_err(|e| e.to_string())?;
+                self.communication_changed(Some(id)).await;
                 if project.is_some() {
                     self.store
                         .set_project(id, project.as_deref())
                         .await
                         .map_err(|e| e.to_string())?;
                     self.search.invalidate();
+                }
+                if let Some(nb) = m.options.notebook.as_deref().filter(|n| !n.is_empty()) {
+                    self.store
+                        .set_notebook(id, Some(nb))
+                        .await
+                        .map_err(|e| e.to_string())?;
                 }
                 if let Some(mesh_id) = m.options.mesh_id.as_deref().filter(|s| !s.is_empty()) {
                     self.store
@@ -14963,6 +15494,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         queued: HashMap::new(),
         undelivered: HashMap::new(),
         timed_out: HashSet::new(),
+        stopped_by_parent: HashSet::new(),
         arms: 0,
         child_errors: HashMap::new(),
         caps: HashMap::new(),
@@ -25369,7 +25901,7 @@ done
         }
         fake.respond(
             &option,
-            agent_client_protocol::schema::v1::SetSessionConfigOptionResponse::new(options(
+            agent_client_protocol::v1::schema::SetSessionConfigOptionResponse::new(options(
                 "openai/gpt-5.4",
             )),
         );
@@ -25836,5 +26368,901 @@ done
         r.added.clear();
         r.removed.clear();
         assert_eq!(r.line(), "rwx: 14 models, no change");
+    }
+
+    /// Ownership and private-tree resolution for `stop_subagent`:
+    /// rejects unknown IDs, siblings, parents, and unrelated roots with an
+    /// opaque error; accepts direct children by name or `session:<uuid>`,
+    /// including children inside a private tree (`store_for`).
+    #[tokio::test]
+    async fn stop_subagent_ownership_and_private_tree() {
+        let (_scratch, a) = agents_with(true).await;
+        let agents = Agents::spawn(a);
+        let root_a = new_root(&agents).await;
+        let root_b = new_root(&agents).await;
+
+        let (_, c1, _) = agents.ask(spawn(root_a, "worker1", "t1")).await.unwrap();
+        let (_, c2, _) = agents.ask(spawn(root_a, "worker2", "t2")).await.unwrap();
+        let (_, other, _) = agents.ask(spawn(root_b, "other", "t3")).await.unwrap();
+
+        let stop = |caller, to: String| {
+            agents.ask(StopChild {
+                caller,
+                to,
+                force: false,
+                kill_jobs: false,
+            })
+        };
+
+        // Fail closed on unknown, sibling, parent, and unrelated root/child.
+        assert_eq!(
+            refused(stop(root_a, "nobody".into()).await),
+            "nobody is not one of your children"
+        );
+        assert_eq!(
+            refused(stop(c1, "worker2".into()).await),
+            "worker2 is not one of your children"
+        );
+        assert_eq!(
+            refused(stop(c1, format!("session:{root_a}")).await),
+            format!("session:{root_a} is not one of your children")
+        );
+        assert_eq!(
+            refused(stop(root_a, format!("session:{other}")).await),
+            format!("session:{other} is not one of your children")
+        );
+        assert_eq!(
+            refused(stop(root_a, format!("session:{root_b}")).await),
+            format!("session:{root_b} is not one of your children")
+        );
+
+        // Direct child resolves by name and by canonical session:<uuid>.
+        let r1 = stop(root_a, "worker1".into()).await.unwrap();
+        assert_eq!(r1.child, format!("session:{c1}"));
+        assert_eq!(r1.name.as_deref(), Some("worker1"));
+        let r2 = stop(root_a, format!("session:{c2}")).await.unwrap();
+        assert_eq!(r2.child, format!("session:{c2}"));
+        assert_eq!(r2.name.as_deref(), Some("worker2"));
+
+        // Private tree: resolved through `store_for(caller)`, not durable store.
+        let priv_open = open_private(&agents, 42, CancellationToken::new()).await;
+        let priv_child = SessionId::new();
+        let priv_store = agents
+            .ask(With(move |a: &mut Agents| a.store_for(priv_open.root).clone()))
+            .await
+            .unwrap();
+        priv_store
+            .create_session(
+                priv_child,
+                "m",
+                Some(priv_open.root),
+                Some("priv-kid".into()),
+                None,
+            )
+            .await
+            .unwrap();
+        let rp = stop(priv_open.root, "priv-kid".into()).await.unwrap();
+        assert_eq!(rp.child, format!("session:{priv_child}"));
+        assert_eq!(rp.name.as_deref(), Some("priv-kid"));
+        assert_eq!(rp.status, StopChildStatus::AlreadyIdle);
+        let rp_id = stop(priv_open.root, format!("session:{priv_child}"))
+            .await
+            .unwrap();
+        assert_eq!(rp_id.child, format!("session:{priv_child}"));
+    }
+
+    /// Stopping a queued spawn drops it cleanly (`queued_dropped`) without
+    /// injecting a redundant wake into the parent; stopping an already-idle
+    /// child is idempotent (`already_idle`) and never leaks `stopped_by_parent`.
+    #[tokio::test]
+    async fn stop_subagent_queued_dropped_and_already_idle() {
+        let (_scratch, a) = agents_with(true).await;
+        let mut rx = tap(&a.rt).await;
+        let (agents, p) = rooted(a).await;
+
+        let (_, x, _) = agents.ask(spawn(p, "x", "first")).await.unwrap();
+        assert_eq!(next_turn(&mut rx, x).await, "first");
+        let (_, y, queued) = agents.ask(spawn(p, "y", "second")).await.unwrap();
+        assert!(queued.is_some(), "y should wait behind x's single permit");
+
+        let r_queued = agents
+            .ask(StopChild {
+                caller: p,
+                to: "y".into(),
+                force: false,
+                kill_jobs: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_queued.status, StopChildStatus::QueuedDropped);
+        assert_eq!(r_queued.child, format!("session:{y}"));
+        assert_eq!(r_queued.name.as_deref(), Some("y"));
+        assert_eq!(r_queued.descendants_stopped, 0);
+        assert!(r_queued.jobs_killed);
+
+        let (still_queued, leaked) = agents
+            .ask(With(move |a: &mut Agents| {
+                (
+                    a.queued.contains_key(&y),
+                    a.stopped_by_parent.contains(&y),
+                )
+            }))
+            .await
+            .unwrap();
+        assert!(!still_queued);
+        assert!(!leaked, "dropped queued spawn must not linger in stopped_by_parent");
+
+        // Let x finish normally so it becomes idle, then stop it.
+        agents.tell(finished(x)).await.unwrap();
+        // Wait for x's underlying Session actor to finish winding down its
+        // async turn so `stop_child` deterministically observes it as idle.
+        let mut x_idle = false;
+        for _ in 0..200 {
+            let (tracked, actor) = agents
+                .ask(With(move |a: &mut Agents| {
+                    (
+                        a.running.contains(&x) || a.child_turns.contains_key(&x),
+                        a.live(x).cloned(),
+                    )
+                }))
+                .await
+                .unwrap();
+            let actor_running = match actor {
+                Some(actor) => actor.is_running().await,
+                None => false,
+            };
+            if !tracked && !actor_running {
+                x_idle = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(x_idle, "x did not become idle within 2s");
+        let r_idle = agents
+            .ask(StopChild {
+                caller: p,
+                to: "x".into(),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_idle.status, StopChildStatus::AlreadyIdle);
+        assert!(!r_idle.jobs_killed);
+
+        let leaked_x = agents
+            .ask(With(move |a: &mut Agents| a.stopped_by_parent.contains(&x)))
+            .await
+            .unwrap();
+        assert!(
+            !leaked_x,
+            "already-idle child must not be left in stopped_by_parent"
+        );
+    }
+
+    /// Stopping a running native child cancels it, cascades to its grandchild,
+    /// drains queued follow-up input, suppresses the redundant
+    /// `<subagent_result stop="cancelled">` echo back to the parent, and clears
+    /// any registered `wait_peer`.
+    #[tokio::test]
+    async fn stop_subagent_running_native_suppresses_echo_drains_queue_and_cascades() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 2;
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let (agents, p) = rooted(a).await;
+        let mut rx = tap(&rt).await;
+
+        let (_, x, _) = agents.ask(spawn(p, "x", "work")).await.unwrap();
+        assert_eq!(next_turn(&mut rx, x).await, "work");
+
+        // Spawn a queued grandchild under x and queue a follow-up input onto x.
+        let (_, g, g_queued) = agents.ask(spawn(x, "g", "grandwork")).await.unwrap();
+        assert!(g_queued.is_some(), "grandchild waits on tree's single permit");
+
+        agents
+            .ask(Deliver {
+                from: p,
+                to: "x".into(),
+                text: "follow-up that must be drained".into(),
+                await_reply: false,
+                reply_to: None,
+                request_id: None,
+                admitted: CancellationToken::new(),
+            })
+            .await
+            .unwrap();
+
+        // Register a wait_peer from p on x (while x is running).
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.running.insert(x);
+            }))
+            .await
+            .unwrap();
+        agents
+            .ask(crate::activity::WaitPeer {
+                session: p,
+                call_id: "wp-1".into(),
+                to: "x".into(),
+                until: vec![crate::activity::PeerStateWord::Idle],
+                timeout_secs: None,
+            })
+            .await
+            .unwrap();
+
+        let receipt = agents
+            .ask(StopChild {
+                caller: p,
+                to: "x".into(),
+                force: false,
+                kill_jobs: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(receipt.status, StopChildStatus::Stopped);
+        assert_eq!(receipt.descendants_stopped, 1);
+        assert!(receipt.jobs_killed);
+
+        // Grandchild queued spawn dropped, wait_peer cleared, x tracked in stopped_by_parent.
+        let (g_queued_now, has_wait, x_marked) = agents
+            .ask(With(move |a: &mut Agents| {
+                (
+                    a.queued.contains_key(&g),
+                    a.activity.waits.contains_key(&(p, x)),
+                    a.stopped_by_parent.contains(&x),
+                )
+            }))
+            .await
+            .unwrap();
+        assert!(!g_queued_now, "grandchild should have been dropped");
+        assert!(!has_wait, "parent's wait_peer on stopped child should be cleared");
+        assert!(x_marked, "active child must be marked in stopped_by_parent");
+
+        // Queued follow-up on x is drained (0 queued inputs on x's actor).
+        let x_queued = agents.ask(ListQueued { session: x }).await.unwrap();
+        assert!(
+            x_queued.is_empty(),
+            "queued follow-up input on x must be drained: {x_queued:?}"
+        );
+
+        // Simulate x's cancelled TurnFinished reaching hand_off: no result
+        // exchange is created for the parent, and stopped_by_parent is cleared.
+        let turn_id = TurnId::new();
+        let before_pending = store.pending_exchanges(p, 10).await.unwrap().len();
+        let before_consumed = store.consumed_exchanges(p).await.unwrap().len();
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.turn_text
+                    .insert((x, turn_id), "partial cancelled output".into());
+            }))
+            .await
+            .unwrap();
+        agents
+            .tell(AgentEvent::TurnFinished {
+                session: x,
+                turn: turn_id,
+                stop_reason: "cancelled".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+        // Sync mailbox: wait until Agents processes TurnFinished.
+        let still_marked = agents
+            .ask(With(move |a: &mut Agents| a.stopped_by_parent.contains(&x)))
+            .await
+            .unwrap();
+        assert!(
+            !still_marked,
+            "stopped_by_parent entry must be removed when TurnFinished arrives"
+        );
+        assert_eq!(
+            store.pending_exchanges(p, 10).await.unwrap().len(),
+            before_pending,
+            "cancelled child stopped by parent must not queue <subagent_result>"
+        );
+        assert_eq!(
+            store.consumed_exchanges(p).await.unwrap().len(),
+            before_consumed,
+            "cancelled child stopped by parent must not deliver <subagent_result>"
+        );
+    }
+
+    /// `kill_jobs: false` preserves a child's reminders/jobs; `kill_jobs: true`
+    /// cancels reminders and kills jobs for the stopped subtree.
+    #[test]
+    fn stop_subagent_kill_jobs_flag() {
+        crate::with_test_registry(async {
+            let (_scratch, mut a) = agents_with(true).await;
+            let jobs = jobs_on(&a.rt);
+            let parent = a.new_root(None, PeerScope::Owner, None, None).await.unwrap();
+            let child = SessionId::new();
+            a.store
+                .create_session(child, "m", Some(parent), Some("worker".into()), None)
+                .await
+                .unwrap();
+            let far = Utc::now().timestamp() + 600;
+            a.store
+                .insert_reminder(&crate::store::ReminderRow {
+                    id: "rem-stop".into(),
+                    session: child,
+                    message: "ping".into(),
+                    set_at: far - 600,
+                    fires_at: far,
+                    seconds: 600,
+                })
+                .await
+                .unwrap();
+            a.rearm_reminders_for(Some(child)).await;
+            for _ in 0..50 {
+                if !armed_of(&jobs, child).await.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(armed_of(&jobs, child).await.len(), 1);
+
+            let agents = Agents::spawn(a);
+            let r_keep = agents
+                .ask(StopChild {
+                    caller: parent,
+                    to: "worker".into(),
+                    force: false,
+                    kill_jobs: false,
+                })
+                .await
+                .unwrap();
+            assert!(!r_keep.jobs_killed);
+            assert_eq!(
+                armed_of(&jobs, child).await.len(),
+                1,
+                "kill_jobs: false must preserve child reminders"
+            );
+
+            let r_kill = agents
+                .ask(StopChild {
+                    caller: parent,
+                    to: "worker".into(),
+                    force: false,
+                    kill_jobs: true,
+                })
+                .await
+                .unwrap();
+            assert!(r_kill.jobs_killed);
+            for _ in 0..50 {
+                if armed_of(&jobs, child).await.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                armed_of(&jobs, child).await.is_empty(),
+                "kill_jobs: true must cancel child reminders"
+            );
+        });
+    }
+
+    /// `force: true` immediately shuts down a local `AcpChild` (even when idle/warm);
+    /// a running remote `AcpChild` returns `stop_requested_remote`; a watch-only
+    /// observed child with `can_cancel == false` returns `observed_unsupported`.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn stop_subagent_force_acp_remote_and_observed_unsupported() {
+        let (_scratch, a) = agents_with(true).await;
+        let mut fake = node(&a, "box");
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let dir = a.rt.data_dir.clone();
+        let (agents, p) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        let mut rx = tap(&rt).await;
+
+        // 1. Local AcpChild (warm/idle): `force: true` sends Shutdown immediately.
+        let local_id = SessionId::new();
+        store
+            .create_session(local_id, "omp", Some(p), Some("local-acp".into()), None)
+            .await
+            .unwrap();
+        let entries: std::collections::BTreeMap<String, acp::Entry> =
+            serde_yaml::from_str("omp:\n  command: /nonexistent/theuth-test-harness\n").unwrap();
+        let local_actor = AcpChild::spawn(AcpChild::new(
+            local_id,
+            "omp".into(),
+            acp::Transport::Process(entries["omp"].config()),
+            dir.clone(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Duration::from_secs(60),
+            store.clone(),
+            rt.clone(),
+            Default::default(),
+            Vec::new(),
+        ));
+        let local_ref = local_actor.clone();
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.sessions.insert(
+                    local_id,
+                    Live {
+                        actor: LiveActor::Acp(local_ref),
+                        parent: Some((p, "local-acp".into())),
+                    },
+                );
+            }))
+            .await
+            .unwrap();
+        let r_force = agents
+            .ask(StopChild {
+                caller: p,
+                to: "local-acp".into(),
+                force: true,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_force.status, StopChildStatus::Stopped);
+        assert!(r_force.force);
+        tokio::time::timeout(Duration::from_secs(5), local_actor.wait_for_shutdown())
+            .await
+            .expect("force: true should shut down local AcpChild immediately");
+
+        // 2. Remote AcpChild (running): returns `stop_requested_remote` and sends session/cancel.
+        let (_, remote_id, _) = agents.ask(spawn_on(p, "box", "rem", "go")).await.unwrap();
+        fake.handshake(Vec::new(), None).await;
+        let (_prompt_id, _) = fake.prompt().await;
+        let r_remote = agents
+            .ask(StopChild {
+                caller: p,
+                to: "rem".into(),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_remote.status, StopChildStatus::StopRequestedRemote);
+        let cancel_msg = fake.next().await;
+        assert_eq!(cancel_msg["method"], "session/cancel", "{cancel_msg}");
+
+        // 3. Watch-only observed child with `can_cancel == false`: `observed_unsupported`.
+        let remote_actor = agents
+            .ask(With(move |a: &mut Agents| match &a.sessions[&remote_id].actor {
+                LiveActor::Acp(a) => a.clone(),
+                LiveActor::Native(_) => unreachable!(),
+            }))
+            .await
+            .unwrap();
+        let mut ann = acp::ChildAnnounce::new(acp::ChildSource::Rfd, "sess_obs_nocancel");
+        ann.title = Some("Watcher".into());
+        ann.can_cancel = Some(false);
+        ann.state = Some(acp::ChildState::Running);
+        remote_actor
+            .tell(acp::Update::Subagent(ann))
+            .await
+            .unwrap();
+        let ev = next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::ObservedChildChanged { parent, .. } if *parent == remote_id),
+        )
+        .await;
+        let AgentEvent::ObservedChildChanged { child: obs_id, .. } = ev else {
+            unreachable!()
+        };
+        let r_obs = agents
+            .ask(StopChild {
+                caller: remote_id,
+                to: format!("session:{obs_id}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_obs.status, StopChildStatus::ObservedUnsupported);
+        assert!(!r_obs.jobs_killed);
+    }
+
+    /// Write a tiny stdio Python3 fake ACP harness and register it in
+    /// `<data_dir>/acp/agents.yaml` as `pyfake`. Returns the JSONL log path
+    /// where every received JSON-RPC frame is appended.
+    #[cfg(not(target_os = "ios"))]
+    fn install_py_fake_harness(data_dir: &Path) -> PathBuf {
+        let script = data_dir.join("pyfake_acp.py");
+        let log = data_dir.join("pyfake_acp.jsonl");
+        std::fs::write(
+            &script,
+            r#"import json, sys
+
+log_path = sys.argv[1]
+options = [
+    {
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "m1",
+        "options": [
+            {"value": "m1", "name": "m1"},
+            {"value": "m2", "name": "m2"},
+        ],
+    },
+    {
+        "id": "effort",
+        "name": "Effort",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": "low",
+        "options": [
+            {"value": "low", "name": "Low"},
+            {"value": "high", "name": "High"},
+        ],
+    },
+]
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    with open(log_path, "a", encoding="utf-8") as lf:
+        lf.write(json.dumps(msg) + "\n")
+        lf.flush()
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "promptCapabilities": {"image": True, "embeddedContext": True}
+                },
+            },
+        })
+    elif method == "session/new":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {"sessionId": "s-pyfake", "configOptions": options},
+        })
+    elif method == "session/set_config_option":
+        cid = msg["params"]["configId"]
+        val = msg["params"]["value"]
+        for opt in options:
+            if opt["id"] == cid:
+                opt["currentValue"] = val
+        send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": options}})
+    elif method == "session/prompt":
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-pyfake",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "ack"},
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+"#,
+        )
+        .unwrap();
+        let yaml = format!(
+            "pyfake:\n  command: python3\n  args:\n    - \"-u\"\n    - {:?}\n    - {:?}\n  mcp: false\n",
+            script.display().to_string(),
+            log.display().to_string(),
+        );
+        acp::save(data_dir, &serde_yaml::from_str(&yaml).unwrap()).unwrap();
+        log
+    }
+
+    /// Lane P3b: `CreateSession` with `harness` rejects unsupported options
+    /// (`memory=endless`, `advisor`, `private`) before creating a session,
+    /// forwards `model`, `effort`, and `skills`, attaches `notebook`, and
+    /// sets `PeerScope::Owner` like `create_durable`.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn create_session_acp_harness_forwards_options_attaches_notebook_sets_owner_scope_and_rejects_unsupported()
+    {
+        let (_scratch, a) = agents().await;
+        let store = a.store.clone();
+        let rt = a.rt.clone();
+        let data_dir = rt.data_dir.clone();
+        let log = install_py_fake_harness(&data_dir);
+
+        // Stage one skill under `<data_dir>/skills/demo-skill/SKILL.md`.
+        let skill_dir = data_dir.join("skills").join("demo-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: demo-skill\ndescription: demo\n---\nDemo body\n",
+        )
+        .unwrap();
+        let work_dir = crate::test_dir("acp-top-cwd");
+
+        let agents = Agents::spawn(a);
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        let mut rx = tap(&rt).await;
+
+        // 1. Unsupported options fail cleanly before creating any session row.
+        let err = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    memory: Some(MemoryMode::Endless),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await;
+        assert!(
+            refused(err).contains("endless memory"),
+            "memory=endless must error clearly"
+        );
+        let err = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    advisor: Some(("m".into(), None)),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await;
+        assert!(
+            refused(err).contains("advisor"),
+            "advisor must error clearly"
+        );
+        let err = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    retention: Retention::Private,
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await;
+        assert!(
+            refused(err).contains("private"),
+            "private retention must error clearly"
+        );
+        assert!(
+            store.list_sessions().await.unwrap().is_empty(),
+            "rejected creates must not leave rows behind"
+        );
+
+        // 2. Valid top-level ACP harness session forwards everything and sets Owner scope.
+        let open = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    model: Some("m2".into()),
+                    effort: Some("high".into()),
+                    skills: vec!["demo-skill".into()],
+                    notebook: Some("notes-1".into()),
+                    project: Some("proj-a".into()),
+                    cwd: Some(work_dir.path().display().to_string()),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(open.session, open.root);
+        let id = open.session;
+
+        let row = store.session(id).await.unwrap().unwrap();
+        assert_eq!(row.parent, None);
+        assert_eq!(row.agent.as_deref(), Some("pyfake"));
+        assert_eq!(row.notebook.as_deref(), Some("notes-1"));
+        assert_eq!(row.project.as_deref(), Some("proj-a"));
+        assert_eq!(
+            store.acp_skills(id).await.unwrap(),
+            vec!["demo-skill".to_owned()]
+        );
+        assert_eq!(
+            store.root_scope(id).await.unwrap(),
+            Some((PeerScope::Owner, None))
+        );
+        let policy_is_owner = agents
+            .ask(With(move |a: &mut Agents| {
+                a.communication.0.read().state(Some(id)).unwrap().scope == PeerScope::Owner
+            }))
+            .await
+            .unwrap();
+        assert!(policy_is_owner);
+
+        // Wait for the fake harness handshake (model + effort options applied).
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::HarnessModelChanged { session, model } if *session == id && model == "m2"),
+        )
+        .await;
+
+        let logged: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let set_opts: Vec<(&str, &str)> = logged
+            .iter()
+            .filter(|m| m["method"] == "session/set_config_option")
+            .map(|m| {
+                (
+                    m["params"]["configId"].as_str().unwrap(),
+                    m["params"]["value"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert!(
+            set_opts.contains(&("model", "m2")),
+            "model forwarded: {set_opts:?}"
+        );
+        assert!(
+            set_opts.contains(&("effort", "high")),
+            "effort forwarded: {set_opts:?}"
+        );
+        assert!(
+            work_dir
+                .path()
+                .join(".agents")
+                .join("skills")
+                .join("demo-skill")
+                .join("SKILL.md")
+                .exists(),
+            "requested skill materialised into cwd"
+        );
+    }
+
+    /// Lane P3b: a top-level ACP harness session created with `PeerScope::Owner`
+    /// can be addressed by `send_message` (`Deliver`) from another Owner root.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn acp_root_session_with_owner_scope_can_be_addressed_by_send_message() {
+        let (_scratch, a) = agents_with(true).await;
+        let rt = a.rt.clone();
+        let log = install_py_fake_harness(&rt.data_dir);
+        let work_dir = crate::test_dir("acp-peer-cwd");
+        let (agents, isolated_root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        let mut rx = tap(&rt).await;
+
+        let native_root = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        let acp_root = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    cwd: Some(work_dir.path().display().to_string()),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+
+        // An Isolated root cannot reach the Owner ACP root, while an Owner root can.
+        assert!(
+            agents
+                .ask(Deliver {
+                    from: isolated_root,
+                    to: format!("session:{acp_root}"),
+                    text: "should be refused".into(),
+                    await_reply: false,
+                    reply_to: None,
+                    request_id: None,
+                    admitted: CancellationToken::new(),
+                })
+                .await
+                .is_err(),
+            "isolated root must not address owner ACP root"
+        );
+
+        agents
+            .ask(Deliver {
+                from: native_root,
+                to: format!("session:{acp_root}"),
+                text: "hello top-level acp root".into(),
+                await_reply: false,
+                reply_to: None,
+                request_id: None,
+                admitted: CancellationToken::new(),
+            })
+            .await
+            .unwrap();
+
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::TurnFinished { session, stop_reason, .. } if *session == acp_root && stop_reason == "end_turn"),
+        )
+        .await;
+
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            logged.contains("hello top-level acp root"),
+            "peer message reached top-level ACP harness: {logged}"
+        );
+    }
+
+    /// Lane P3b: supervisor `ListQueued` and `Withdraw` work on live ACP
+    /// sessions over the `AcpChild` queue and release the ledger entry.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn acp_supervisor_withdraw_and_list_queued() {
+        let (_scratch, a) = agents().await;
+        let mut fake = node(&a, "box");
+        let rt = a.rt.clone();
+        let (agents, p) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        let mut rx = tap(&rt).await;
+
+        let (_, e1, _) = agents.ask(spawn_on(p, "box", "e1", "first")).await.unwrap();
+        fake.handshake(Vec::new(), None).await;
+        let (p1, _) = fake.prompt().await;
+
+        let qid = InputId::new();
+        agents
+            .ask(SendInput {
+                channel: None,
+                session: Some(e1),
+                text: "never send this".into(),
+                files: Vec::new(),
+                delivery: Delivery::NextTurn,
+                id: Some(qid),
+            })
+            .await
+            .unwrap();
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::InputQueued { session, id, .. } if *session == e1 && *id == qid),
+        )
+        .await;
+
+        let listed = agents.ask(ListQueued { session: e1 }).await.unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].id, qid);
+        assert_eq!(listed[0].text, "never send this");
+
+        let withdrawn = agents
+            .ask(Withdraw {
+                session: e1,
+                id: qid,
+            })
+            .await
+            .unwrap();
+        assert_eq!(withdrawn, "never send this");
+
+        let after = agents.ask(ListQueued { session: e1 }).await.unwrap();
+        assert!(after.is_empty(), "{after:?}");
+
+        fake.end_turn(&p1);
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::TurnFinished { session, .. } if *session == e1),
+        )
+        .await;
+        // No second prompt arrives for the withdrawn input.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), fake.next())
+                .await
+                .is_err(),
+            "withdrawn input must not be prompted"
+        );
     }
 }

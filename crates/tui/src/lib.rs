@@ -857,6 +857,7 @@ fn print_event(out: &mut impl Write, model: &Model, ev: &UiEvent) {
         UiEvent::Agent(AgentEvent::HarnessCommandsChanged { commands, .. }) => {
             writeln!(out, "harness commands → {}", commands.len())
         }
+        UiEvent::Agent(AgentEvent::HarnessHook { .. }) => Ok(()),
         UiEvent::Agent(AgentEvent::Compacted { epoch, style, .. }) => {
             writeln!(out, "context compacted (epoch {epoch} · {style})")
         }

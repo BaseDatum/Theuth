@@ -47,14 +47,18 @@ pub fn companion_alive() -> bool {
 /// 134 D12: on Windows the companion owns the Run key and mirrors it to `companion.json`
 /// (`enabled` · `not_registered`).
 #[tauri::command]
-pub fn companion_login_item_status() -> String {
+pub async fn companion_login_item_status() -> String {
     #[cfg(target_os = "macos")]
     {
-        login_item::status().as_str().into()
+        tauri::async_runtime::spawn_blocking(|| login_item::status().as_str().to_owned())
+            .await
+            .unwrap_or_else(|_| "unavailable".into())
     }
     #[cfg(target_os = "windows")]
     {
-        login_item_status().into()
+        tauri::async_runtime::spawn_blocking(|| login_item_status().to_owned())
+            .await
+            .unwrap_or_else(|_| "unavailable".into())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

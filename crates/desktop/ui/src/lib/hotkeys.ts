@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { container } from '@/lib/platform'
-import { matches } from '@/lib/chord'
+import { isApple, type Key, matches } from '@/lib/chord'
 import { DEFS, IDS, type ShortcutId, useShortcuts } from '@/lib/shortcuts'
 
 /** Window `CustomEvent` names the shell dispatches; consumers `addEventListener` on `window`. */
@@ -15,6 +15,9 @@ export type Hotkey =
   | 'theuth:dictate'
   | 'theuth:talk'
   | 'theuth:talk-transcript'
+  | 'theuth:workspace-switcher'
+  | 'theuth:new-workspace'
+  | 'theuth:switch-workspace'
 
 /** Window-scope shortcuts and the event each dispatches (Settings › Shortcuts owns the chords). */
 const EVENTS = {
@@ -28,6 +31,8 @@ const EVENTS = {
   dictate: 'theuth:dictate',
   talk: 'theuth:talk',
   'talk-transcript': 'theuth:talk-transcript',
+  'workspace-switcher': 'theuth:workspace-switcher',
+  'new-workspace': 'theuth:new-workspace',
 } satisfies Partial<Record<ShortcutId, Hotkey>>
 
 const WINDOW_IDS = IDS.filter((id): id is keyof typeof EVENTS => id in EVENTS)
@@ -48,6 +53,14 @@ export function useHotkeys(): void {
   useEffect(() => {
     const ids = touch() ? WINDOW_IDS.filter((id) => id === 'search') : WINDOW_IDS
     const onKey = (e: KeyboardEvent) => {
+      if (!touch()) {
+        const wsIdx = workspaceIndexFromKey(e)
+        if (wsIdx !== null) {
+          e.preventDefault()
+          window.dispatchEvent(new CustomEvent('theuth:switch-workspace', { detail: { index: wsIdx } }))
+          return
+        }
+      }
       const target = e.target
       const editable =
         target instanceof HTMLElement &&
@@ -62,4 +75,13 @@ export function useHotkeys(): void {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [chords])
+}
+
+/** `⌘1`…`⌘9` (Apple) / `Ctrl+1`…`Ctrl+9` (non-Apple) → 0-based workspace index `0..8`; `null` otherwise. */
+export function workspaceIndexFromKey(e: Key): number | null {
+  if (e.altKey || e.shiftKey) return null
+  const apple = isApple()
+  if (apple ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return null
+  const m = /^Digit([1-9])$/.exec(e.code) ?? (!e.code ? /^([1-9])$/.exec(e.key) : null)
+  return m ? Number(m[1]) - 1 : null
 }

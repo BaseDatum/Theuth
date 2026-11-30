@@ -12,6 +12,7 @@ export const baseOptions: BaseLayoutProps = {
   links: [
     { text: 'Home', url: '/', active: 'url' },
     { text: 'Docs', url: '/docs', active: 'nested-url' },
+    { text: 'Statistics', url: '/statistics', active: 'url' },
   ],
   // Theme follows the OS (styles.css tokens are `prefers-color-scheme` driven); no manual toggle anywhere on the site.
   themeSwitch: { enabled: false },

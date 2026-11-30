@@ -4677,6 +4677,17 @@ fn resumable(m: &Manifest) -> bool {
         || (m.state == MeetingState::Stopping && m.ended_at.is_some())
 }
 
+struct ResumePost(Manifest);
+
+impl Message<ResumePost> for Meeting {
+    type Reply = ();
+
+    async fn handle(&mut self, ResumePost(m): ResumePost, _: &mut Context<Self, Self::Reply>) {
+        tracing::info!(meeting = %m.id, "meeting: resuming the post pipeline");
+        let _ = self.start_post(m);
+    }
+}
+
 /// The plugin: opens the store, spawns and registers [`Meeting`].
 pub struct MeetingPlugin;
 
@@ -4707,14 +4718,6 @@ impl runtime::Plugin for MeetingPlugin {
                 return Ok(());
             }
         };
-        let mut manifests = store.manifests();
-        finalise_interrupted(&store, &mut manifests).await;
-        // 04 §2: a restart mid-pipeline resumes it; a `Summarizing` manifest is
-        // re-queued once the actor hears agent events (`Resummarize`, below).
-        let (resume, settle): (Vec<Manifest>, Vec<Manifest>) = manifests
-            .into_iter()
-            .filter(resumable)
-            .partition(|m| m.state != MeetingState::Summarizing);
         // 05 §0.1: the brief cache is its own file; a broken one costs the hot path, not the meeting.
         let cache = match Cache::open(&rt.data_dir).await {
             Ok(c) => Some(Arc::new(c)),
@@ -4726,7 +4729,7 @@ impl runtime::Plugin for MeetingPlugin {
         // 137 R1-D6: the meeting's memory port is the agent actor (kameo messages).
         endless_agent::install();
         let detect_cfg = cfg.detect.clone();
-        let mut meeting = Meeting {
+        let meeting = Meeting {
             rt: rt.clone(),
             detect: detect::Detector::new(&cfg.detect),
             cfg,
@@ -4739,10 +4742,6 @@ impl runtime::Plugin for MeetingPlugin {
             post: Vec::new(),
             summarizing: HashMap::new(),
         };
-        for m in resume {
-            tracing::info!(meeting = %m.id, "meeting: resuming the post pipeline");
-            let _ = meeting.start_post(m);
-        }
         let actor = Meeting::spawn_with_mailbox(meeting, runtime::subscriber_mailbox());
         actor.register(MEETING_ACTOR)?;
         // 158 §7.3 (W2): ICS subscriptions poll from boot, not from the first calendar RPC.
@@ -4760,9 +4759,31 @@ impl runtime::Plugin for MeetingPlugin {
         rt.subscribe::<Meeting, voice::VoiceEvent>(&actor).await;
         rt.subscribe::<Meeting, talk::TalkEvent>(&actor).await;
         let _ = actor.tell(detect::Configure(detect_cfg)).await;
-        for m in settle {
-            let _ = actor.tell(Resummarize(m)).await;
-        }
+        // Scan manifests and finalise/resume interrupted meetings off synchronous startup
+        // now that the actor is registered and subscribed to agent events.
+        let recovery_store = store.clone();
+        let recovery_actor = actor.clone();
+        tokio::spawn(async move {
+            let mut manifests = tokio::task::spawn_blocking({
+                let s = recovery_store.clone();
+                move || s.manifests()
+            })
+            .await
+            .unwrap_or_default();
+            finalise_interrupted(&recovery_store, &mut manifests).await;
+            // 04 §2: a restart mid-pipeline resumes it; a `Summarizing` manifest is
+            // re-queued once the actor hears agent events (`Resummarize`, above).
+            let (resume, settle): (Vec<Manifest>, Vec<Manifest>) = manifests
+                .into_iter()
+                .filter(resumable)
+                .partition(|m| m.state != MeetingState::Summarizing);
+            for m in resume {
+                let _ = recovery_actor.tell(ResumePost(m)).await;
+            }
+            for m in settle {
+                let _ = recovery_actor.tell(Resummarize(m)).await;
+            }
+        });
         // 57 §3.4: the oracle switch position, resolved the way the decision plugin will
         // (it starts after us, so this reads the config, not the actor).
         let dcfg: decision::DecisionConfig = rt.section("decision").unwrap_or_default();

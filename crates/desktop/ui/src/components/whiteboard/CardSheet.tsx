@@ -9,8 +9,7 @@ import { useText } from '@/components/chat/ArtifactCard'
 import { HtmlPage } from '@/components/chat/HtmlPage'
 import { MermaidFence } from '@/components/chat/Mermaid'
 import { Excerpt } from '@/components/chat/surface/Excerpt'
-import { JsonRenderFence } from '@/components/chat/surface/JsonRenderFence'
-import { OpenUIFence } from '@/components/chat/surface/OpenUIFence'
+import { LazyJsonRenderFence as JsonRenderFence, LazyOpenUIFence as OpenUIFence } from '@/components/chat/surface/FenceContext'
 import { Terminal } from '@/components/chat/TerminalViewer'
 import { DiffBody } from '@/components/code/DiffBody'
 import { NoteView } from '@/components/notes/NotePage'
@@ -26,6 +25,7 @@ import { taskPath } from './task-cards'
 
 // Lazy: it pulls the route tree, which holds the whiteboard route itself.
 const ViewCard = lazy(() => import('./canvas/cards/ViewCard'))
+const DeckSheetView = lazy(() => import('@/components/decks/DeckView').then((m) => ({ default: m.DeckView })))
 
 function PageBody({ session, callId, title }: { session: string; callId: string; title: string }) {
   const api = useApi()
@@ -115,6 +115,14 @@ function Body({ card, source, blobUrl, onSession }: { card: Card; source: Source
         <div className="relative h-full">
           <Suspense fallback={null}>
             <ViewCard path={taskPath(source.task)} interactive />
+          </Suspense>
+        </div>
+      )
+    case 'deck':
+      return (
+        <div className="relative h-full">
+          <Suspense fallback={null}>
+            <DeckSheetView deckId={source.deck} section={source.section} snapshotId={source.snapshot_id} hideHeader />
           </Suspense>
         </div>
       )

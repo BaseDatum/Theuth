@@ -69,8 +69,15 @@ const SPAN: &str = "actor.handle_message";
 pub struct SlowHandlers;
 
 /// Kept in the span's extensions from open to close.
+///
+/// Duration is measured from `first_enter` to `last_exit` rather than from `on_new_span` to
+/// `on_close`: kameo clones `Span::current()` as `caller_span` into downstream mailboxes, keeping
+/// a fast publisher's span (e.g. `MessageBus::Publish`) alive until every subscriber finishes.
+/// Using `first_enter..last_exit` captures real async mailbox stalls (including `.await` time)
+/// without blaming the publisher for downstream queue/handler latency.
 struct Started {
-    at: Instant,
+    first_enter: Option<Instant>,
+    last_exit: Option<Instant>,
     actor: Name,
     message: Name,
 }
@@ -123,12 +130,37 @@ where
             return;
         };
         let mut started = Started {
-            at: Instant::now(),
+            first_enter: None,
+            last_exit: None,
             actor: Name::EMPTY,
             message: Name::EMPTY,
         };
         attrs.record(&mut started);
         span.extensions_mut().insert(started);
+    }
+
+    fn on_enter(&self, id: &Id, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(id) else {
+            return;
+        };
+        if span.name() != SPAN {
+            return;
+        }
+        if let Some(s) = span.extensions_mut().get_mut::<Started>() {
+            s.first_enter.get_or_insert_with(Instant::now);
+        }
+    }
+
+    fn on_exit(&self, id: &Id, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(id) else {
+            return;
+        };
+        if span.name() != SPAN {
+            return;
+        }
+        if let Some(s) = span.extensions_mut().get_mut::<Started>() {
+            s.last_exit = Some(Instant::now());
+        }
     }
 
     fn on_close(&self, id: Id, ctx: Context<'_, S>) {
@@ -141,7 +173,13 @@ where
         let Some(s) = span.extensions_mut().remove::<Started>() else {
             return;
         };
-        let took = s.at.elapsed();
+        let Some(took) = s
+            .first_enter
+            .zip(s.last_exit)
+            .map(|(start, end)| end.saturating_duration_since(start))
+        else {
+            return;
+        };
         if took >= SLOW {
             tracing::warn!(
                 target: "actor",
@@ -308,6 +346,48 @@ mod tests {
                 "slow handler actor=agent::supervisor::Agents message=agent::ListActivity took="
             ) && msg.ends_with("ms"),
             "{msg}"
+        );
+    }
+
+    #[test]
+    fn cloned_caller_span_does_not_blame_publisher() {
+        let seen = Seen::default();
+        let sub = tracing_subscriber::registry()
+            .with(engine_filter(""))
+            .with(SlowHandlers)
+            .with(seen.clone());
+        tracing::subscriber::with_default(sub, || {
+            let bus_span = tracing::info_span!(
+                "actor.handle_message",
+                actor.name = "kameo_actors::message_bus::MessageBus",
+                actor.id = %1,
+                message = "Publish<AgentEvent>",
+            );
+            // Fast publisher enters, clones its span into a subscriber's queue, and exits.
+            let caller_span = bus_span.in_scope(|| tracing::Span::current());
+            drop(bus_span);
+            // Slow subscriber runs later with `caller_span` as its parent, keeping the
+            // publisher's span open until the subscriber drops `caller_span`.
+            let sub_span = tracing::info_span!(
+                parent: &caller_span,
+                "actor.handle_message",
+                actor.name = "roster::attention::Attention",
+                actor.id = %2,
+                message = "agent::AgentEvent",
+            );
+            sub_span.in_scope(|| std::thread::sleep(SLOW + Duration::from_millis(20)));
+            drop(sub_span);
+            drop(caller_span);
+        });
+        let seen = seen.0.lock().unwrap();
+        let warns: Vec<_> = seen.iter().filter(|(t, ..)| t == "actor").collect();
+        assert_eq!(warns.len(), 1, "{seen:?}");
+        assert!(
+            warns[0]
+                .2
+                .starts_with("slow handler actor=roster::attention::Attention message=agent::AgentEvent took="),
+            "{:?}",
+            warns[0]
         );
     }
 

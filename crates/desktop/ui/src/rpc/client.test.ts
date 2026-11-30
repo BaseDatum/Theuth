@@ -266,3 +266,85 @@ test('probe() on a silent socket resets it, which fails the call parked on it', 
   expect(t.resets).toBe(1)
   await send
 })
+
+async function makeDiscoveryTransport(methods: string[]): Promise<Fake> {
+  const doc = {
+    openrpc: '1.3.2' as const,
+    info: { title: 'theuth', version: '1.0.0' },
+    methods: methods.map((name) => ({
+      name,
+      params: [],
+      result: { schema: true, 'x-theuth-receiverSchema': true },
+    })),
+    components: { schemas: {} },
+    'x-theuth': {
+      protocolVersion: { major: 1, minor: 0 },
+      plugins: [],
+      events: [],
+      subscriptions: [],
+    },
+  }
+  const raw = JSON.stringify(doc)
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))
+  const schemaHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+  const capabilities = {
+    serverVersion: '1.0.0',
+    protocolVersion: { major: 1, minor: 0 },
+    schemaHash,
+    plugins: [],
+  }
+  class ReadyFake extends Fake {
+    override send(text: string): void {
+      this.sent.push(text)
+      const req = JSON.parse(text) as Request
+      if (req.method === 'rpc.capabilities') {
+        reply(this, { id: req.id, result: capabilities })
+      } else if (req.method === 'rpc.discover') {
+        reply(this, { id: req.id, result: doc })
+      }
+    }
+  }
+  return new ReadyFake()
+}
+
+test('a -32601 error for a method advertised in rpc.discover does not poison hub availability', async () => {
+  const t = await makeDiscoveryTransport(['engine_shell'])
+  const c = new RpcClient(t)
+  t.state('open')
+  await vi.waitFor(() => expect(c.discovery.phase).toBe('ready'))
+
+  const first = c.call('engine_shell', ['old-peer', 'main'])
+  const firstReq = await vi.waitFor(() => {
+    const req = requests(t).find((r) => r.method === 'engine_shell')
+    expect(req).toBeDefined()
+    return req!
+  })
+  reply(t, { id: firstReq.id, error: { code: -32601, message: 'Method not found' } })
+  await expect(first).rejects.toMatchObject({ code: -32601 })
+  expect(c.discovery.unavailable.has('engine_shell')).toBe(false)
+
+  const second = c.call('engine_shell', ['mac-hub', 'main'])
+  const secondReq = await vi.waitFor(() => {
+    const reqs = requests(t).filter((r) => r.method === 'engine_shell')
+    expect(reqs).toHaveLength(2)
+    return reqs[1]!
+  })
+  reply(t, { id: secondReq.id, result: { ok: true } })
+  await expect(second).resolves.toEqual({ ok: true })
+  c.close()
+})
+
+test('a -32601 error for a method NOT advertised in rpc.discover still marks it unavailable', async () => {
+  const t = await makeDiscoveryTransport(['engine_shell'])
+  const c = new RpcClient(t)
+  t.state('open')
+  await vi.waitFor(() => expect(c.discovery.phase).toBe('ready'))
+
+  c.probe()
+  const pingReq = requests(t).find((r) => r.method === 'ping')
+  expect(pingReq).toBeDefined()
+  reply(t, { id: pingReq!.id, error: { code: -32601, message: 'Method not found' } })
+  expect(c.discovery.unavailable.has('ping')).toBe(true)
+  c.close()
+})
+

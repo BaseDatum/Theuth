@@ -91,12 +91,13 @@ fn parse(line: &[u8]) -> Result<PairFrame, String> {
 }
 
 /// The frames of `r`, one per line, on a channel (reading a line is not cancel-safe).
-fn frames(mut r: tokio::io::ReadHalf<Box<dyn ByteStream>>) -> mpsc::Receiver<PairFrame> {
+fn frames(r: tokio::io::ReadHalf<Box<dyn ByteStream>>) -> mpsc::Receiver<PairFrame> {
     let (tx, rx) = mpsc::channel(4);
     tokio::spawn(async move {
+        let mut reader = tokio::io::BufReader::with_capacity(4096, r);
         while let Ok(Ok(line)) = tokio::time::timeout(
             Duration::from_secs(CEREMONY_SECS + 30),
-            reach::read_line(&mut r),
+            reach::read_line_buf(&mut reader),
         )
         .await
         {

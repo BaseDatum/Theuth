@@ -1,6 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Link } from '@tanstack/react-router'
+import { CornerLeftUp } from 'lucide-react'
+import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useSessionDrag } from '@/components/chat/Panes'
 import { motionAllowed } from '@/lib/animations'
+import { chatName } from '@/lib/attach'
 import { cn } from '@/lib/utils'
 import { notify as toast } from '@/lib/notify'
 import { liveRows, modelLabel } from '@/components/agents/sessions'
@@ -45,11 +50,21 @@ export function countdown(firesAt: number, now: number): string {
 /**
  * One grabber, fixed against the composer; every populated category opens above it: the to-dos, the tiles (terminals,
  * kernels, browser, artifacts, subagents, jobs, desktop, CodeMap — the panels moved out of the header), then the cards.
- * The activity dashes grow out of the bar's ends on its row (subagents left; jobs · terminals · kernels · browsers ·
- * artifacts · desktop · reminders · links right), the `trailing` Advisor pill last.
+ * The activity dashes grow out of the bar's ends on its row (subagents left, preceded by a subagent's up-to-parent
+ * circle; jobs · terminals · kernels · browsers · artifacts · desktop · reminders · links right), the `trailing`
+ * Advisor pill last.
  */
-export function BackgroundArea({ session, trailing }: { session: string; trailing?: ReactNode }) {
+export const BackgroundArea = memo(function BackgroundArea({ session, trailing }: { session: string; trailing?: ReactNode }) {
   const { sessions: store } = useScope()
+  const api = useApi()
+  const canListSessions = useQuerySupport(['list_sessions'])
+  const { data: sessions } = useQuery({
+    enabled: canListSessions,
+    queryKey: queryKeys.sessions,
+    queryFn: () => api.list_sessions(),
+  })
+  const parent = useSessionField(session, 'parent')
+  const observed = useSessionField(session, 'observed')
   const shown = useSessionField(session, 'todosShown') ?? false
   const todos = useSessionField(session, 'todos')
   const stale = useSessionField(session, 'todosStale')
@@ -66,9 +81,30 @@ export function BackgroundArea({ session, trailing }: { session: string; trailin
   const remindersExpanded = useSessionField(session, 'remindersExpanded') ?? false
   const kernelsExpanded = useSessionField(session, 'kernelsExpanded') ?? false
   const kernels = useSessionKernels(session)
-  const now = useClock(shown)
   const tray = useTray(session)
-  const { mounted, phase, shellRef, stageRef, pillRef } = useHorizonWarp(session, shown)
+
+  const hasTodos = !!todos && (!!todos.items.length || stale)
+  const terminalCount = useMemo(() => {
+    if (!terminals?.size && !ptys?.size) return 0
+    if (!ptys?.size) return terminals!.size
+    if (!terminals?.size) return ptys.size
+    return new Set([...terminals, ...ptys]).size
+  }, [terminals, ptys])
+  const jobCount = jobs?.size ?? 0
+  const reminderCount = reminders?.size ?? 0
+  const busyKernels = kernels.filter((k) => k.phase !== 'ready').length
+  // `agents` (liveRows) is the uncapped stripRows, so every dash the row could show keeps the bar visible; so does any
+  // panel (`trayHasItems`), the bar being its only way in.
+  const hasActivity = hasTodos || !!agents.length || jobCount > 0 || terminalCount > 0 || kernels.length > 0 || reminderCount > 0 || links.length > 0 || trayHasItems(tray)
+  const sessionRow = useMemo(() => sessions?.find((s) => s.id === session), [sessions, session])
+  const parentId = parent ?? sessionRow?.parent ?? null
+  const isObserved = Boolean(observed ?? sessionRow?.observed)
+  const parentRow = useMemo(() => (parentId ? sessions?.find((s) => s.id === parentId) : undefined), [sessions, parentId])
+  const parentName = parentRow ? (parentRow.name ?? chatName(parentRow)) : 'Untitled chat'
+  const showParent = Boolean(parentId) && !isObserved
+
+  const now = useClock(hasActivity && shown)
+  const { mounted, phase, shellRef, stageRef, pillRef } = useHorizonWarp(session, hasActivity && shown)
   const focused = usePanes((s) => s.focused === session)
   useEffect(() => {
     if (!focused) return
@@ -79,14 +115,7 @@ export function BackgroundArea({ session, trailing }: { session: string; trailin
     return () => window.removeEventListener('theuth:open', on)
   }, [session, store, focused])
 
-  const hasTodos = !!todos && (!!todos.items.length || stale)
-  const terminalCount = new Set([...(terminals ?? []), ...(ptys ?? [])]).size
-  const jobCount = jobs?.size ?? 0
-  const reminderCount = reminders?.size ?? 0
-  const busyKernels = kernels.filter((k) => k.phase !== 'ready').length
-  // `agents` (liveRows) is the uncapped stripRows, so every dash the row could show keeps the bar visible; so does any
-  // panel (`trayHasItems`), the bar being its only way in.
-  if (!hasTodos && !agents.length && !jobCount && !terminalCount && !kernels.length && !reminderCount && !links.length && !trayHasItems(tray)) {
+  if (!hasActivity && !showParent) {
     return trailing ? <div className="mx-auto flex min-h-7 w-full shrink-0 select-none items-center justify-center px-4 text-xs text-fg-tertiary md:max-w-[768px]">{trailing}</div> : null
   }
   const waiting = agents.filter((a) => a.state.state === 'approval').length
@@ -102,7 +131,7 @@ export function BackgroundArea({ session, trailing }: { session: string; trailin
           through to the transcript (`pointer-events-none`); only the cards themselves take them. The shell reaches 20px
           below the anchor and the stage pads that back (`pb-6` = the old `pb-1` + 20px), with `pt-3` on top: room for the
           cards' drop shadow inside the shell's clip, the cards themselves where they were. */}
-      {mounted && (
+      {hasActivity && mounted && (
         <div className="relative z-20 h-0 w-full shrink-0">
           <div
             id={blockId}
@@ -165,28 +194,61 @@ export function BackgroundArea({ session, trailing }: { session: string; trailin
       )}
       {/* 1fr auto 1fr keeps the bar centred whatever each side holds. A side that runs out of width wraps upward
           (`flex-wrap-reverse`): the first dashes stay on the bottom row, level with the bar (`items-end`), the rest
-          stack above in the same order; nothing overflows the pane sideways. Their -m-3 lets the dashes reach into the
-          button's padding so they sit a dash-gap from the bar's ends. */}
-      <div data-dash-row="" data-open={shown ? 'true' : undefined} className="mx-auto grid min-h-6 w-full max-w-[768px] shrink-0 select-none grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end px-4 text-xs text-fg-tertiary">
-        <div className="tray-dash-side tray-dash-left pointer-events-none relative z-10 -mr-3 flex min-w-0 items-end justify-end py-1 [&>*]:pointer-events-auto">
-          <SubagentDashes session={session} />
+          stack above in the same order; nothing overflows the pane sideways. Their -m-3 lets the dashes (and the
+          subagent's up-to-parent circle) reach into the button's padding so they sit a dash-gap from the bar's ends. */}
+      <div data-dash-row="" data-open={hasActivity && shown ? 'true' : undefined} className="mx-auto grid min-h-6 w-full max-w-[768px] shrink-0 select-none grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end px-4 text-xs text-fg-tertiary">
+        <div className="pointer-events-none -mr-3 flex min-w-0 items-end justify-end gap-1.5">
+          {showParent && <ParentUpButton id={parentId!} name={parentName} />}
+          {hasActivity && agents.length > 0 && (
+            <div className="tray-dash-side tray-dash-left pointer-events-none relative z-10 flex min-w-0 items-end justify-end py-1 [&>*]:pointer-events-auto">
+              <SubagentDashes session={session} />
+            </div>
+          )}
         </div>
-        <button type="button" aria-expanded={shown} aria-controls={blockId} aria-label={label} title={label} onClick={() => {
-          // The grabber opens the area with the Links card folded to its header; only the links dash opens it expanded.
-          if (!shown) store.getState().setBackgroundExpanded(session, 'links', false)
-          store.getState().setTodosShown(session, !shown)
-        }} className="group flex h-6 w-20 shrink-0 cursor-pointer touch-manipulation select-none items-center justify-center rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
-          <span ref={pillRef} className="tray-grabber-pill h-[5px] w-12 rounded-full bg-fg-tertiary/40 group-hover:bg-fg-secondary group-active:bg-fg-secondary" />
-        </button>
+        {hasActivity ? (
+          <button type="button" aria-expanded={shown} aria-controls={blockId} aria-label={label} title={label} onClick={() => {
+            // The grabber opens the area with the Links card folded to its header; only the links dash opens it expanded.
+            if (!shown) store.getState().setBackgroundExpanded(session, 'links', false)
+            store.getState().setTodosShown(session, !shown)
+          }} className="group flex h-6 w-20 shrink-0 cursor-pointer touch-manipulation select-none items-center justify-center rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+            <span ref={pillRef} className="tray-grabber-pill h-[5px] w-12 rounded-full bg-fg-tertiary/40 group-hover:bg-fg-secondary group-active:bg-fg-secondary" />
+          </button>
+        ) : (
+          <div className="h-6 w-20 shrink-0" aria-hidden="true" />
+        )}
         <div className="tray-dash-side tray-dash-right pointer-events-none relative z-10 -ml-3 flex min-w-0 items-end gap-3 [&>*]:pointer-events-auto">
-          <div className="flex min-w-0 flex-wrap-reverse items-end justify-start gap-x-[7px] py-1">
-            <BackgroundDashes session={session} tray={tray} />
-            <LinksDash session={session} links={links} />
-          </div>
+          {hasActivity && (
+            <div className="flex min-w-0 flex-wrap-reverse items-end justify-start gap-x-[7px] py-1">
+              <BackgroundDashes session={session} tray={tray} />
+              <LinksDash session={session} links={links} />
+            </div>
+          )}
           {trailing && <div className="flex shrink-0 items-center">{trailing}</div>}
         </div>
       </div>
     </>
+  )
+})
+
+/** Compact circular up-to-parent control for a subagent view; lives in the same left-side slot as `<SubagentDashes />`. */
+function ParentUpButton({ id, name }: { id: string; name: string }) {
+  const drag = useSessionDrag(id, name)
+  const label = `Open parent: ${name}`
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Link
+          to="/c/$session"
+          params={{ session: id }}
+          {...drag}
+          aria-label={label}
+          className="pointer-events-auto relative z-10 flex size-6 shrink-0 items-center justify-center rounded-full border border-border-subtle bg-layer-1 text-fg-secondary shadow-xs transition-colors hover:bg-surface-hover hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring touch-manipulation after:absolute after:-inset-2"
+        >
+          <CornerLeftUp className="size-3.5" />
+        </Link>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   )
 }
 

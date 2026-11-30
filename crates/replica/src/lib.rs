@@ -197,6 +197,23 @@ impl runtime::Plugin for ReplicaPlugin {
                 return Ok(());
             }
         };
+        let maint_engine = engine.clone();
+        let shutdown = rt.shutdown.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await;
+            loop {
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    _ = tick.tick() => {
+                        if let Err(e) = maint_engine.maintain().await {
+                            tracing::warn!("replica: maintenance: {e:#}");
+                        }
+                    }
+                }
+            }
+        });
         let actor = Replica::spawn(Replica {
             rt: rt.clone(),
             engine,

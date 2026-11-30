@@ -52,6 +52,14 @@ pub struct Entry {
     /// without it (`Harness::connect`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<bool>,
+    /// Extra `--allow <glob>` patterns passed to `t mcp --session` for this
+    /// harness; empty by default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_allow: Vec<String>,
+    /// Load the bundled per-harness theuth plugin/extension/hooks; default
+    /// true (`plugin: false` opts out). Read via [`Entry::plugin_enabled`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<bool>,
     /// 155 §8: which states this harness reports reliably. Unset = the
     /// built-in table by command ([`Reports::for_command`]); read via
     /// [`Entry::reports`].
@@ -68,11 +76,17 @@ pub struct Entry {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SteerMode {
+    /// Deliver the steer through a harness-native mechanism (`_session/steering`
+    /// or concurrent `session/prompt`) when supported by `initialize`, falling
+    /// back to [`Self::Interrupt`] when unsupported. This is the default when
+    /// `steer:` is omitted (except Antigravity legacy, which defaults to
+    /// [`Self::Queue`]).
+    #[default]
+    Native,
     /// `session/cancel` the turn in flight, then prompt again at once with
     /// the message(s) and a note to resume (what the user's Stop does,
     /// minus the stop). ACP makes `session/cancel` baseline, so every
-    /// harness takes it; this is the default.
-    #[default]
+    /// harness takes it.
     Interrupt,
     /// Queue the message until the turn's prompt returns (the pre-06 §8.6
     /// behaviour), for a harness that mishandles `session/cancel`.
@@ -129,11 +143,18 @@ impl Default for Steer {
 }
 
 impl SteerKeys {
-    /// Every unset key at its default.
+    /// Every unset key at its default (`SteerMode::Native`).
     #[must_use]
     pub fn resolve(&self) -> Steer {
+        self.resolve_with_default(SteerMode::default())
+    }
+
+    /// Every unset key at its default, using `default_mode` when `steer` is
+    /// unset (an explicit `steer:` in YAML always wins).
+    #[must_use]
+    pub fn resolve_with_default(&self, default_mode: SteerMode) -> Steer {
         Steer {
-            mode: self.steer.unwrap_or_default(),
+            mode: self.steer.unwrap_or(default_mode),
             window: self
                 .steer_window_ms
                 .map_or(Steer::DEFAULT_WINDOW, Duration::from_millis),
@@ -144,6 +165,154 @@ impl SteerKeys {
             },
             max_nudges: self.max_nudges.unwrap_or(Steer::DEFAULT_MAX_NUDGES),
         }
+    }
+}
+
+/// Known external ACP harnesses with first-class plugin/default support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HarnessKind {
+    /// Claude Code (`@agentclientprotocol/claude-agent-acp`).
+    Claude,
+    /// OpenAI Codex (`@agentclientprotocol/codex-acp`).
+    Codex,
+    /// Oh My Pi (`omp acp`).
+    Omp,
+    /// Google Antigravity (`antigravity-acp`, `agy_acp_server`, `agy`).
+    Antigravity,
+}
+
+impl HarnessKind {
+    /// Lowercase harness identifier used in `t hook --harness <h>` and wire events.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Omp => "omp",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    /// Directory name under `assets/harness-plugins/` and `<data_dir>/harness-plugins/`.
+    #[must_use]
+    pub const fn plugin_dir_name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude-code",
+            Self::Codex => "codex",
+            Self::Omp => "omp",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    /// Detect a known harness from any combination of: `agents.yaml` key,
+    /// command path/name, command args, and ACP `initialize.agentInfo.name`.
+    #[must_use]
+    pub fn detect(
+        key: Option<&str>,
+        command: Option<&str>,
+        args: &[String],
+        agent_name: Option<&str>,
+    ) -> Option<Self> {
+        if let Some(cmd) = command {
+            if let Some(k) = Self::from_token(command_id(cmd, args)) {
+                return Some(k);
+            }
+            for a in args {
+                if !a.starts_with('-')
+                    && let Some(k) = Self::from_token(strip_pkg_version(a))
+                {
+                    return Some(k);
+                }
+            }
+            if crate::antigravity::variant_for_command(cmd, args).is_some() {
+                return Some(Self::Antigravity);
+            }
+        }
+        if let Some(name) = agent_name {
+            if let Some(k) = Self::from_token(name) {
+                return Some(k);
+            }
+            if crate::antigravity::variant_for_agent_info(name, None).is_some() {
+                return Some(Self::Antigravity);
+            }
+        }
+        if let Some(key) = key {
+            if let Some(k) = Self::from_token(key) {
+                return Some(k);
+            }
+            if crate::antigravity::variant_for_key(key).is_some() {
+                return Some(Self::Antigravity);
+            }
+        }
+        None
+    }
+
+    fn from_token(raw: &str) -> Option<Self> {
+        let t = raw.trim().to_ascii_lowercase();
+        if t.is_empty() {
+            return None;
+        }
+        let t = t
+            .strip_suffix(".exe")
+            .or_else(|| t.strip_suffix(".par"))
+            .unwrap_or(&t);
+        if matches!(
+            t,
+            "claude"
+                | "claude-acp"
+                | "claude-code"
+                | "claude-agent-acp"
+                | "claude-code-acp"
+                | "@agentclientprotocol/claude-agent-acp"
+        ) || t.contains("claude-agent-acp")
+            || t.contains("claude-code-acp")
+            || t.starts_with("claude-")
+            || t.starts_with("claude_")
+        {
+            return Some(Self::Claude);
+        }
+        if matches!(
+            t,
+            "codex" | "codex-acp" | "@agentclientprotocol/codex-acp"
+        ) || t.contains("codex-acp")
+            || t.starts_with("codex-")
+            || t.starts_with("codex_")
+        {
+            return Some(Self::Codex);
+        }
+        if matches!(t, "omp" | "oh-my-pi")
+            || t.starts_with("omp-")
+            || t.starts_with("omp_")
+        {
+            return Some(Self::Omp);
+        }
+        None
+    }
+}
+
+fn strip_pkg_version(pkg: &str) -> &str {
+    match pkg.rfind('@') {
+        Some(i) if i > 0 => &pkg[..i],
+        _ => pkg,
+    }
+}
+
+fn command_id<'a>(command: &'a str, args: &'a [String]) -> &'a str {
+    let base = std::path::Path::new(command)
+        .file_name()
+        .and_then(|b| b.to_str())
+        .unwrap_or(command);
+    let base = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".par"))
+        .unwrap_or(base);
+    if matches!(base, "npx" | "bunx" | "pnpx") {
+        // The package: the first non-flag argument, its `@version` cut.
+        args.iter()
+            .find(|a| !a.starts_with('-'))
+            .map_or("", |pkg| strip_pkg_version(pkg))
+    } else {
+        base
     }
 }
 
@@ -168,23 +337,10 @@ impl Reports {
     /// The §8.1 table by command basename / npx package. Unknown → default.
     #[must_use]
     pub fn for_command(command: &str, args: &[String]) -> Self {
-        let base = std::path::Path::new(command)
-            .file_name()
-            .and_then(|b| b.to_str())
-            .unwrap_or(command);
-        let base = base.strip_suffix(".exe").unwrap_or(base);
-        let name = if matches!(base, "npx" | "bunx" | "pnpx") {
-            // The package: the first non-flag argument, its `@version` cut.
-            args.iter()
-                .find(|a| !a.starts_with('-'))
-                .map_or("", |pkg| match pkg.rfind('@') {
-                    Some(i) if i > 0 => &pkg[..i],
-                    _ => pkg,
-                })
-        } else {
-            base
-        };
-        Self::for_registry(name)
+        if let Some(variant) = crate::antigravity::variant_for_command(command, args) {
+            return variant.default_reports();
+        }
+        Self::for_registry(command_id(command, args))
     }
 
     /// The same table by public-registry id (`crates/acp/src/registry.rs`).
@@ -195,13 +351,25 @@ impl Reports {
             turn_end: true,
             session_load,
         };
+        let id = id
+            .strip_suffix(".exe")
+            .or_else(|| id.strip_suffix(".par"))
+            .unwrap_or(id);
         match id {
             // omp returns from `session/prompt` and may keep working; theuth
             // folds that into a continuation turn (§13 item 1).
             "omp" => known(true),
-            "opencode" | "opencode2" => known(false),
-            "claude-agent-acp" | "@agentclientprotocol/claude-agent-acp" => known(false),
-            "codex-acp" | "@agentclientprotocol/codex-acp" => known(false),
+            // Verified 2026-11-29: opencode 2.4.1, claude-agent-acp 0.113.0, and
+            // codex-acp 2.12.1 all advertise loadSession=true at initialize.
+            "opencode" | "opencode2" => known(true),
+            "claude-agent-acp" | "@agentclientprotocol/claude-agent-acp" => known(true),
+            "codex-acp" | "@agentclientprotocol/codex-acp" => known(true),
+            // Built-in `agy acp` CLI advertises loadSession=true; legacy
+            // `agy_acp_server.par` keeps session_load=false.
+            "agy" => crate::antigravity::Variant::Cli.default_reports(),
+            "antigravity-acp" | "agy_acp_server" => {
+                crate::antigravity::Variant::Legacy.default_reports()
+            }
             _ => Self::default(),
         }
     }
@@ -228,6 +396,13 @@ impl Entry {
         self.mcp.unwrap_or(true)
     }
 
+    /// Whether the bundled per-harness plugin/extension/hooks should be loaded —
+    /// `plugin` unset is **on**; only `plugin: false` opts out.
+    #[must_use]
+    pub fn plugin_enabled(&self) -> bool {
+        self.plugin.unwrap_or(true)
+    }
+
     /// 155 §8.1: the explicit `reports:` block, else the built-in table.
     #[must_use]
     pub fn reports(&self) -> Reports {
@@ -235,10 +410,28 @@ impl Entry {
             .unwrap_or_else(|| Reports::for_command(&self.command, &self.args))
     }
 
-    /// 06 §8.6: the steering keys resolved against their defaults.
+    /// 06 §8.6: the steering keys resolved against their per-harness defaults
+    /// (`queue` for Antigravity legacy & CLI, `native` with `interrupt`
+    /// fallback otherwise; explicit YAML always wins).
     #[must_use]
     pub fn steer(&self) -> Steer {
-        self.steering.resolve()
+        self.steer_for(None)
+    }
+
+    /// Same as [`Entry::steer`], also considering the `agents.yaml` entry key
+    /// when detecting Antigravity.
+    #[must_use]
+    pub fn steer_for(&self, key: Option<&str>) -> Steer {
+        let default_mode = match crate::antigravity::detect(crate::antigravity::Probe {
+            key,
+            command: Some(&self.command),
+            args: &self.args,
+            ..Default::default()
+        }) {
+            Some(variant) => variant.default_steer(false),
+            None => SteerMode::Native,
+        };
+        self.steering.resolve_with_default(default_mode)
     }
 }
 
@@ -391,6 +584,8 @@ mod tests {
                 skills: None,
                 skills_dir: None,
                 mcp: None,
+                mcp_allow: Vec::new(),
+                plugin: None,
                 reports: None,
                 steering: SteerKeys::default(),
             },
@@ -406,6 +601,8 @@ mod tests {
                 skills: Some(false),
                 skills_dir: Some(".claude/skills".into()),
                 mcp: None,
+                mcp_allow: vec!["knowledge_*".into()],
+                plugin: Some(false),
                 reports: Some(Reports {
                     permission: true,
                     turn_end: true,
@@ -467,24 +664,24 @@ mod tests {
         assert_eq!(Reports::for_command("/opt/bin/omp", &[]), all);
         assert_eq!(
             Reports::for_command("/usr/local/bin/opencode", &args(&["acp"])),
-            no_load
+            all
         );
-        assert_eq!(Reports::for_command("opencode2", &[]), no_load);
+        assert_eq!(Reports::for_command("opencode2", &[]), all);
         assert_eq!(
             Reports::for_command(
                 "npx",
                 &args(&["-y", "@agentclientprotocol/claude-agent-acp"])
             ),
-            no_load
+            all
         );
         assert_eq!(
             Reports::for_command(
                 "npx",
                 &args(&["-y", "@agentclientprotocol/codex-acp@1.11.0"])
             ),
-            no_load
+            all
         );
-        assert_eq!(Reports::for_command("codex-acp", &[]), no_load);
+        assert_eq!(Reports::for_command("codex-acp", &[]), all);
         assert_eq!(
             Reports::for_command("gemini", &args(&["--acp"])),
             Reports::default()
@@ -493,7 +690,8 @@ mod tests {
             Reports::for_command("npx", &args(&["-y", "some-acp"])),
             Reports::default()
         );
-        assert_eq!(Reports::for_registry("codex-acp"), no_load);
+        assert_eq!(Reports::for_registry("codex-acp"), all);
+        assert_eq!(Reports::for_registry("antigravity-acp"), no_load);
         assert_eq!(Reports::for_registry("py"), Reports::default());
 
         let entries: BTreeMap<String, Entry> = serde_yaml::from_str(
@@ -528,12 +726,27 @@ mod tests {
         assert_eq!(
             entries["omp"].steer(),
             Steer {
-                mode: SteerMode::Interrupt,
+                mode: SteerMode::Native,
                 window: Duration::from_millis(1500),
                 nudge_after: Some(Duration::from_secs(20)),
                 max_nudges: 1,
             }
         );
+        let agy: BTreeMap<String, Entry> = serde_yaml::from_str(
+            "legacy:
+  command: /x/agy_acp_server.par
+cli:
+  command: /opt/homebrew/bin/agy
+  args: [acp]
+forced:
+  command: x
+  steer: interrupt
+",
+        )
+        .unwrap();
+        assert_eq!(agy["legacy"].steer().mode, SteerMode::Queue);
+        assert_eq!(agy["cli"].steer().mode, SteerMode::Queue);
+        assert_eq!(agy["forced"].steer().mode, SteerMode::Interrupt);
         assert_eq!(
             entries["slow"].steer(),
             Steer {
@@ -558,6 +771,134 @@ mod tests {
         assert_eq!(
             describe(&entries),
             "External harnesses: claude — npx -y x; codex — ChatGPT. A send_message to a harness busy with a turn interrupts that turn (within ~2 s) and re-prompts it with the message and a note to resume its work; one with `steer: queue` takes it when the turn ends, retried while the harness is still busy."
+        );
+    }
+
+    #[test]
+    fn plugin_and_mcp_allow_defaults_and_round_trip() {
+        let entries: BTreeMap<String, Entry> = serde_yaml::from_str(
+            "default:
+  command: omp
+off:
+  command: omp
+  plugin: false
+  mcp_allow:
+    - knowledge_*
+    - task_*
+",
+        )
+        .unwrap();
+        assert_eq!(entries["default"].plugin, None);
+        assert!(entries["default"].plugin_enabled());
+        assert!(entries["default"].mcp_allow.is_empty());
+        assert_eq!(entries["off"].plugin, Some(false));
+        assert!(!entries["off"].plugin_enabled());
+        assert_eq!(entries["off"].mcp_allow, vec!["knowledge_*", "task_*"]);
+        let yaml = serde_yaml::to_string(&entries).unwrap();
+        assert_eq!(yaml.matches("plugin:").count(), 1, "{yaml}");
+        assert_eq!(yaml.matches("mcp_allow:").count(), 1, "{yaml}");
+    }
+
+    #[test]
+    fn antigravity_reports_and_default_steer() {
+        let all = Reports {
+            permission: true,
+            turn_end: true,
+            session_load: true,
+        };
+        let legacy = Reports {
+            permission: true,
+            turn_end: true,
+            session_load: false,
+        };
+        assert_eq!(Reports::for_registry("antigravity-acp"), legacy);
+        assert_eq!(Reports::for_registry("agy_acp_server"), legacy);
+        assert_eq!(Reports::for_registry("agy"), all);
+        assert_eq!(
+            Reports::for_command(
+                "/Users/sky/.theuth/acp/bin/antigravity-acp/agy_acp_server.par",
+                &[]
+            ),
+            legacy
+        );
+        assert_eq!(
+            Reports::for_command("/usr/local/bin/agy", &["acp".into()]),
+            all
+        );
+
+        let entries: BTreeMap<String, Entry> = serde_yaml::from_str(
+            "antigravity-acp:
+  command: /bin/agy_acp_server.par
+agy-cli:
+  command: /opt/homebrew/bin/agy
+  args: [acp]
+explicit:
+  command: agy
+  args: [acp]
+  steer: interrupt
+wrapper:
+  command: /usr/local/bin/custom-wrapper
+omp:
+  command: omp
+",
+        )
+        .unwrap();
+        assert_eq!(entries["antigravity-acp"].steer().mode, SteerMode::Queue);
+        assert_eq!(entries["agy-cli"].steer().mode, SteerMode::Queue);
+        assert_eq!(
+            entries["explicit"].steer().mode,
+            SteerMode::Interrupt,
+            "explicit YAML steer wins over antigravity default"
+        );
+        assert_eq!(
+            entries["wrapper"].steer_for(Some("antigravity-acp")).mode,
+            SteerMode::Queue,
+            "key-based antigravity detection sets queue default"
+        );
+        assert_eq!(entries["omp"].steer().mode, SteerMode::Native);
+    }
+
+    #[test]
+    fn harness_kind_detection_covers_key_command_args_and_agent_info() {
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            HarnessKind::detect(
+                Some("claude-acp"),
+                Some("npx"),
+                &args(&["-y", "@agentclientprotocol/claude-agent-acp@0.113.0"]),
+                None,
+            ),
+            Some(HarnessKind::Claude)
+        );
+        assert_eq!(
+            HarnessKind::detect(None, Some("/bin/custom"), &[], Some("claude-agent-acp")),
+            Some(HarnessKind::Claude)
+        );
+        assert_eq!(
+            HarnessKind::detect(
+                Some("codex"),
+                Some("npx"),
+                &args(&["-y", "@agentclientprotocol/codex-acp@2.12.1"]),
+                None,
+            ),
+            Some(HarnessKind::Codex)
+        );
+        assert_eq!(
+            HarnessKind::detect(None, Some("/opt/homebrew/bin/omp"), &args(&["acp"]), None),
+            Some(HarnessKind::Omp)
+        );
+        assert_eq!(
+            HarnessKind::detect(
+                None,
+                Some("/path/agy_acp_server.par"),
+                &[],
+                Some("antigravity-acp"),
+            ),
+            Some(HarnessKind::Antigravity)
+        );
+        assert_eq!(
+            HarnessKind::detect(Some("opencode"), Some("opencode"), &args(&["acp"]), Some("OpenCode")),
+            None
         );
     }
 }

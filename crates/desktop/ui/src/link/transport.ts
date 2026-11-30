@@ -29,6 +29,7 @@ export type SessionHello = { name: string; version: string }
 
 export class LinkTransport implements Transport {
   readonly engine: Engine
+  get linkEngine(): Engine { return this.engine }
   #opts: LinkOptions
   #ws: WebSocket | null = null
   #hs: Initiator | null = null

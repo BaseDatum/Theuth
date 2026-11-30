@@ -18,7 +18,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use data_encoding::BASE32_NOPAD;
 use iroh::endpoint::{
-    ConnectOptions, Connection, QuicTransportConfig, RecvStream, SendStream, presets,
+    ConnectOptions, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
 };
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{
@@ -471,6 +471,8 @@ pub struct Net {
     refreshing: tokio::sync::Mutex<()>,
     presence: Mutex<HashMap<EndpointId, Presence>>,
     outbound: tokio::sync::Mutex<HashMap<(EndpointId, String), Connection>>,
+    /// Per-(peer, alpn) singleflight dial locks so a slow/offline dial never blocks other peers.
+    outbound_dialing: Mutex<HashMap<(EndpointId, String), Arc<tokio::sync::Mutex<()>>>>,
     events: broadcast::Sender<PeerEvent>,
     /// Bumped on every peer-set change; the connector and the lease loop watch it.
     pub peers_gen: watch::Sender<u64>,
@@ -557,10 +559,15 @@ impl Net {
         // 183 §7.2: always registered; [`A2aGate`] refuses everyone until the a2a plugin
         // installs its handler, and then everyone but contacts and an open window's strangers.
         alpns.push(ALPN_A2A.as_bytes().to_vec());
+        let transport_config = QuicTransportConfig::builder()
+            .keep_alive_interval(Duration::from_secs(15))
+            .max_idle_timeout(Some(VarInt::from_u32(60_000).into()))
+            .build();
         let builder = Endpoint::builder(presets::Minimal)
             .secret_key(opts.secret)
             .alpns(alpns)
-            .relay_mode(relay_mode);
+            .relay_mode(relay_mode)
+            .transport_config(transport_config);
         let builder = match opts.bind_addr {
             Some(addr) => builder.bind_addr(addr)?,
             None => builder,
@@ -628,6 +635,7 @@ impl Net {
                 refreshing: tokio::sync::Mutex::new(()),
                 presence: Mutex::new(HashMap::new()),
                 outbound: tokio::sync::Mutex::new(HashMap::new()),
+            outbound_dialing: Mutex::new(HashMap::new()),
                 events,
                 peers_gen,
                 inbound,
@@ -757,7 +765,8 @@ impl Net {
 
     /// Close everything (lease release is the caller's job).
     pub async fn shutdown(&self) {
-        let _ = self.gossip.shutdown().await;
+        // `router.shutdown()` invokes `ProtocolHandler::shutdown()` on `Gated<Gossip>`,
+        // shutting down gossip exactly once without logging `Error::ActorDropped`.
         let _ = self.router.shutdown().await;
         self.endpoint.close().await;
     }
@@ -931,10 +940,18 @@ impl Net {
         let cached = Self::lock(&self.a2a_conns)
             .get(&id)
             .and_then(|l| l.iter().find(|c| c.close_reason().is_none()).cloned());
-        if let Some(conn) = cached
-            && let Ok((send, recv)) = conn.open_bi().await
-        {
-            return Ok(Box::new(tokio::io::join(recv, send)));
+        if let Some(conn) = cached {
+            match conn.open_bi().await {
+                Ok((send, recv)) => return Ok(Box::new(tokio::io::join(recv, send))),
+                Err(_) => {
+                    let mut m = Self::lock(&self.a2a_conns);
+                    if let Some(list) = m.get_mut(&id) {
+                        list.retain(|c| {
+                            c.stable_id() != conn.stable_id() && c.close_reason().is_none()
+                        });
+                    }
+                }
+            }
         }
         let stored = self
             .contacts
@@ -957,8 +974,9 @@ impl Net {
         .await
         .context("dial timed out")?
         .with_context(|| format!("dial {} on {ALPN_A2A}", id.fmt_short()))?;
-        // A dialed connection is ours: it is tracked (for reuse and Remove) whatever the cap.
-        let _ = self.track_a2a(id, &conn);
+        // A dialed connection is ours: always tracked (for reuse and Remove/Block), evicting
+        // dead or oldest entries if at capacity so `close_a2a` never misses a dialed conn.
+        self.track_a2a_outbound(id, &conn);
         if let Some(handler) = self.contacts.get().cloned() {
             tokio::spawn(serve_a2a(
                 self.paired.clone(),
@@ -1034,7 +1052,7 @@ impl Net {
 
     /// Track an inbound connection; `false` when `peer` already has [`A2A_CONNS_MAX`] live
     /// ones (a flood from one id).
-    fn track_a2a(&self, peer: EndpointId, conn: &Connection) -> bool {
+    fn track_a2a_inbound(&self, peer: EndpointId, conn: &Connection) -> bool {
         let mut m = Self::lock(&self.a2a_conns);
         let list = m.entry(peer).or_default();
         list.retain(|c| c.close_reason().is_none());
@@ -1043,6 +1061,19 @@ impl Net {
         }
         list.push(conn.clone());
         true
+    }
+
+    /// Track a locally dialed A2A connection: always inserts it (pruning dead entries and
+    /// closing/evicting the oldest if at cap) so `close_a2a` on Remove/Block never misses it.
+    fn track_a2a_outbound(&self, peer: EndpointId, conn: &Connection) {
+        let mut m = Self::lock(&self.a2a_conns);
+        let list = m.entry(peer).or_default();
+        list.retain(|c| c.close_reason().is_none());
+        while list.len() >= A2A_CONNS_MAX {
+            let evicted = list.remove(0);
+            evicted.close(0u32.into(), b"replaced");
+        }
+        list.push(conn.clone());
     }
 
     /// `peer`'s shared `theuth/a2a/1` stream budget ([`A2A_STREAMS_MAX`]); spent budgets of
@@ -2038,13 +2069,34 @@ impl Net {
     // --- streams -----------------------------------------------------------
 
     /// A connection to `peer` on `alpn`, cached per (peer, alpn).
-    async fn connection(&self, peer: EndpointId, alpn: &str) -> anyhow::Result<Connection> {
+    /// Returns `(conn, was_cached)`. Dials run under a per-`(peer, alpn)` singleflight lock
+    /// outside `self.outbound`, so an offline/slow peer never freezes dials to other peers.
+    async fn connection(&self, peer: EndpointId, alpn: &str) -> anyhow::Result<(Connection, bool)> {
         let key = (peer, alpn.to_owned());
-        let mut cache = self.outbound.lock().await;
-        if let Some(c) = cache.get(&key)
-            && c.close_reason().is_none()
         {
-            return Ok(c.clone());
+            let cache = self.outbound.lock().await;
+            if let Some(c) = cache.get(&key)
+                && c.close_reason().is_none()
+            {
+                return Ok((c.clone(), true));
+            }
+        }
+        let dial_lock = {
+            let mut locks = Self::lock(&self.outbound_dialing);
+            locks.retain(|_, v| Arc::strong_count(v) > 1);
+            locks
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _guard = dial_lock.lock().await;
+        {
+            let cache = self.outbound.lock().await;
+            if let Some(c) = cache.get(&key)
+                && c.close_reason().is_none()
+            {
+                return Ok((c.clone(), true));
+            }
         }
         let addr = self.addr_for(peer).await;
         let conn = tokio::time::timeout(
@@ -2054,8 +2106,15 @@ impl Net {
         .await
         .context("dial timed out")?
         .with_context(|| format!("dial {} on {alpn}", peer.fmt_short()))?;
-        cache.insert(key, conn.clone());
-        Ok(conn)
+        {
+            let mut cache = self.outbound.lock().await;
+            if !self.is_paired(&peer) || self.dropped(&peer) {
+                conn.close(0u32.into(), b"removed");
+                anyhow::bail!("{} is no longer a paired engine", peer.fmt_short());
+            }
+            cache.insert(key, conn.clone());
+        }
+        Ok((conn, false))
     }
 
     /// Inbound streams on `alpn` arrive here from [`Inbound`].
@@ -2116,8 +2175,27 @@ impl Transport for Net {
         let id = EndpointId::from_str(&peer.0).with_context(|| format!("bad peer id {peer}"))?;
         anyhow::ensure!(self.is_paired(&id), "{peer} is not a paired engine");
         anyhow::ensure!(!self.dropped(&id), "{peer}: traffic dropped (dev)");
-        let conn = self.connection(id, alpn).await?;
-        let (send, recv) = conn.open_bi().await.context("open stream")?;
+        let (conn, was_cached) = self.connection(id, alpn).await?;
+        let (send, recv) = match conn.open_bi().await {
+            Ok(s) => s,
+            Err(_) if was_cached => {
+                let key = (id, alpn.to_owned());
+                {
+                    let mut cache = self.outbound.lock().await;
+                    if cache
+                        .get(&key)
+                        .is_some_and(|c| c.stable_id() == conn.stable_id())
+                    {
+                        cache.remove(&key);
+                    }
+                }
+                anyhow::ensure!(self.is_paired(&id), "{peer} is not a paired engine");
+                anyhow::ensure!(!self.dropped(&id), "{peer}: traffic dropped (dev)");
+                let (fresh, _) = self.connection(id, alpn).await?;
+                fresh.open_bi().await.context("open stream")?
+            }
+            Err(e) => return Err(e).context("open stream"),
+        };
         Ok(self.count(alpn, id, Box::new(tokio::io::join(recv, send))))
     }
 
@@ -2176,7 +2254,7 @@ impl ProtocolHandler for A2aGate {
             connection.close(0u32.into(), A2A_NOT_A_CONTACT);
             return Ok(());
         }
-        if !net.track_a2a(peer, &connection) {
+        if !net.track_a2a_inbound(peer, &connection) {
             connection.close(0u32.into(), b"too many connections");
             return Ok(());
         }
@@ -3371,5 +3449,194 @@ pub(crate) mod tests {
             gap2 > Duration::from_millis(1400) && gap2 > gap1,
             "expected escalating backoff after immediate close: gap1={gap1:?}, gap2={gap2:?}"
         );
+    }
+
+    /// P0: an offline/slow peer dial must not hold the global `outbound` mutex and block
+    /// `Transport::open` to another live peer.
+    #[tokio::test]
+    async fn slow_dial_does_not_block_open_to_live_peer() {
+        let (a, c, _da, _dc) = connected_pair().await;
+        // Register an offline peer whose address drops packets (blackhole on loopback unused port).
+        let ghost_key = SecretKey::generate().public();
+        // Bind a UDP socket temporarily just to pick an unused port, then drop it; or use a
+        // non-routable TEST-NET-1 address so QUIC handshake stalls until timeout.
+        let blackhole: std::net::SocketAddr = "192.0.2.1:9".parse().unwrap();
+        a.store
+            .put_peer(&PeerEntry {
+                id: EngineId(ghost_key.to_string()),
+                name: "ghost".into(),
+                addrs: vec![TransportAddr::Ip(blackhole)],
+                hub_pref: HubPref::Eligible,
+                added_ms: now_ms(),
+                removed_ms: None,
+            })
+            .await
+            .unwrap();
+        a.refresh_paired().await.unwrap();
+
+        let a_slow = a.clone();
+        let ghost_peer = PeerId(ghost_key.to_string());
+        let slow_dial = tokio::spawn(async move {
+            let _ = Transport::open(&*a_slow, &ghost_peer, replica::ALPN_RECORDS).await;
+        });
+        // Give the slow dial time to enter `endpoint.connect`.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let started = tokio::time::Instant::now();
+        let live = tokio::time::timeout(
+            Duration::from_secs(3),
+            Transport::open(&*a, &PeerId(c.id.0.clone()), replica::ALPN_RECORDS),
+        )
+        .await
+        .expect("live peer open must not block on slow peer dial")
+        .expect("live peer open succeeded");
+        drop(live);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "live open took {:?}",
+            started.elapsed()
+        );
+
+        slow_dial.abort();
+        a.shutdown().await;
+        c.shutdown().await;
+    }
+
+    /// P0: flooding `A2A_CONNS_MAX` inbound connections must not cause a locally dialed A2A
+    /// connection to escape `a2a_conns` tracking and survive `close_a2a()` revocation.
+    #[tokio::test]
+    async fn a2a_outbound_is_always_tracked_and_closed_on_revocation() {
+        struct AdmitAll;
+        impl ContactAlpn for AdmitAll {
+            fn admit(&self, _remote: &str) -> bool {
+                true
+            }
+            fn stream(
+                &self,
+                _remote: String,
+                _stream: Box<dyn ByteStream>,
+            ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+                Box::pin(async {})
+            }
+        }
+
+        let da = tempfile::tempdir().unwrap();
+        let db = tempfile::tempdir().unwrap();
+        let a = bind_at("a", 1_000, None, da.path(), SecretKey::generate(), None).await;
+        let b = bind_at("b", 1_000, None, db.path(), SecretKey::generate(), None).await;
+        a.set_contacts(Arc::new(AdmitAll));
+        b.set_contacts(Arc::new(AdmitAll));
+
+        let b_addrs: Vec<std::net::SocketAddr> = b
+            .endpoint
+            .addr()
+            .addrs
+            .into_iter()
+            .filter_map(|t| match t {
+                TransportAddr::Ip(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        let a_addrs: Vec<std::net::SocketAddr> = a
+            .endpoint
+            .addr()
+            .addrs
+            .into_iter()
+            .filter_map(|t| match t {
+                TransportAddr::Ip(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+
+        // Contact `b` opens `A2A_CONNS_MAX` inbound connections to `a` to fill the cap.
+        let mut inbound_held = Vec::new();
+        for _ in 0..A2A_CONNS_MAX {
+            let addr = EndpointAddr {
+                id: a.endpoint.id(),
+                addrs: a_addrs.iter().map(|s| TransportAddr::Ip(*s)).collect(),
+            };
+            let c = b
+                .endpoint
+                .connect(addr, ALPN_A2A.as_bytes())
+                .await
+                .unwrap();
+            inbound_held.push(c);
+        }
+        // Wait until `a` has tracked all `A2A_CONNS_MAX` inbound connections.
+        for _ in 0..80 {
+            let n = Net::lock(&a.a2a_conns)
+                .get(&b.endpoint.id())
+                .map_or(0, Vec::len);
+            if n == A2A_CONNS_MAX {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            Net::lock(&a.a2a_conns)
+                .get(&b.endpoint.id())
+                .map_or(0, Vec::len),
+            A2A_CONNS_MAX
+        );
+
+        // Dial a fresh outbound connection directly and register via `track_a2a_outbound`.
+        let out_addr = EndpointAddr {
+            id: b.endpoint.id(),
+            addrs: b_addrs.iter().map(|s| TransportAddr::Ip(*s)).collect(),
+        };
+        let dialed = a
+            .endpoint
+            .connect(out_addr, ALPN_A2A.as_bytes())
+            .await
+            .unwrap();
+        a.track_a2a_outbound(b.endpoint.id(), &dialed);
+
+        // Revoking `b` must close the dialed connection (never bypassed).
+        a.close_a2a(&b.id.0);
+        assert!(
+            dialed.close_reason().is_some(),
+            "dialed A2A connection must be closed on close_a2a revocation"
+        );
+        drop(inbound_held);
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+
+    /// P1: `Net::open` evicts a stale cached connection when `open_bi` fails and redials once.
+    #[tokio::test]
+    async fn open_retries_once_on_stale_cached_connection() {
+        let (a, c, _da, _dc) = connected_pair().await;
+        let peer = PeerId(c.id.0.clone());
+        let s1 = Transport::open(&*a, &peer, replica::ALPN_RECORDS)
+            .await
+            .unwrap();
+        drop(s1);
+
+        // Close the cached outbound connection to simulate a silent drop/reset.
+        let old_id = {
+            let cache = a.outbound.lock().await;
+            let conn = cache
+                .get(&(c.endpoint.id(), replica::ALPN_RECORDS.to_string()))
+                .unwrap();
+            let sid = conn.stable_id();
+            conn.close(0u32.into(), b"simulated drop");
+            sid
+        };
+
+        let s2 = Transport::open(&*a, &peer, replica::ALPN_RECORDS)
+            .await
+            .expect("redial after stale cached connection");
+        drop(s2);
+        let new_id = a
+            .outbound
+            .lock()
+            .await
+            .get(&(c.endpoint.id(), replica::ALPN_RECORDS.to_string()))
+            .unwrap()
+            .stable_id();
+        assert_ne!(old_id, new_id, "must replace stale cached connection");
+
+        a.shutdown().await;
+        c.shutdown().await;
     }
 }

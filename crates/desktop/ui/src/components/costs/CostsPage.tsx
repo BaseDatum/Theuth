@@ -13,7 +13,7 @@ import { useSidebar } from '@/components/ui/sidebar'
 import { cornerPad } from '@/lib/sidebar-corner'
 import { type Dim, defaultTz, type Filters, HOUR_MS, type Index, type Metric, options, type Range, series, sessions, toCsv } from '@/lib/costs/cube'
 import { int } from '@/lib/costs/format'
-import { useCostIndex } from '@/lib/costs/queries'
+import { useCostIndex, useCostsBridge } from '@/lib/costs/queries'
 import { type CostsSearch, effectiveGran, filtersOf, PRESET_LABEL, resolveRange, validateCostsSearch } from '@/lib/costs/search'
 import { saveBlob } from '@/lib/files'
 import { isMacDesktop } from '@/lib/hotkeys'
@@ -31,7 +31,7 @@ import { RefreshButton } from './Refresh'
 import { SessionsTable } from './SessionsTable'
 import { type ChartView, SpendChart } from './SpendChart'
 import { Tokens, When } from './When'
-import { Later, useStaged } from './ui'
+import { CostsVisibleCtx, Later, useStaged } from './ui'
 
 /** `Date.now()` once a minute on the minute (ranges end now; the hour buckets move); paused while the page is hidden. */
 function useNow(running: boolean): number {
@@ -101,6 +101,8 @@ export function CostsPage({ search, visible }: { search: CostsSearch; visible: b
   const navigate = useNavigate()
   const api = useApi()
   const tz = useMemo(defaultTz, [])
+  // Ensure the cube bridge is active however Costs was mounted (full-screen, pane, or popout); ref-counted per QueryClient.
+  useCostsBridge(visible)
   // 215: the resident page mounts hidden; only being on screen counts as a visit.
   useEffect(() => {
     if (visible) useOnboarding.getState().markVisited('costs')
@@ -173,6 +175,7 @@ export function CostsPage({ search, visible }: { search: CostsSearch; visible: b
   }
 
   return (
+    <CostsVisibleCtx value={visible}>
     <article className="flex min-h-0 min-w-0 flex-1 flex-col">
       <CostsHeader>
         <h1 className="text-[15px] font-semibold tracking-[0.2px]">Costs</h1>
@@ -242,5 +245,6 @@ export function CostsPage({ search, visible }: { search: CostsSearch; visible: b
         </div>
       </div>
     </article>
+    </CostsVisibleCtx>
   )
 }

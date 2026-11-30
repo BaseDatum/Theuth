@@ -5,15 +5,21 @@ description: The three kinds of thing theuth writes for you (immutable artifacts
 
 ## Three kinds of thing
 
-theuth produces and keeps three different kinds of content. They look similar in the sidebar but behave very differently, so it helps to know which one you are looking at.
+This page covers three document-like surfaces in theuth: immutable **Artifacts**, live **Notes / documents**, and code-explainer **Board notes** (`DocKind::Board`). They look similar in the Library but behave very differently:
 
-| | Artifact | Note / document | Board |
+| | Artifact | Note / document | Explainer board (`kind: board`) |
 |---|---|---|---|
 | What it is | A file the agent handed you with the `show` tool: a report, a CSV, an image, a PDF, a live HTML page, a diagram, source code | A page you and the agent edit together, live | A long-form, interactive explanation of code, drawn by the agent |
 | Can you edit it? | No: each one is an immutable snapshot; a new `show` makes `v2` | Yes, in the desktop editor, on paired devices and by share link | Yes (it is a note with a reader mode); usually you ask the agent to change it |
 | Where it lives | `~/.theuth/artifacts/` (content-addressed) | `~/.theuth/documents/<id>/` (a Yjs document plus a derived `.md`) | Same as a note |
-| Where you see it | A card in the chat, the `▣ N` list in the header, **Library** › **Artifacts** | **Library** › **Notes**, knowledge concept pages, meeting pages, notebooks | **Library** › **Notes**, with a `board` badge |
+| Where you see it | A card in the chat, the **Artifacts** tile in the composer activity bar, **Library** › **Artifacts** | **Library** › **Notes**, knowledge concept pages, meeting pages, notebooks | **Library** › **Notes**, with a `board` badge |
 | Shareable by link? | No | Yes | Yes |
+
+> **Don't confuse explainer `board` notes with Whiteboards or Decks**
+>
+> - **Explainer boards** (covered [below](#explainer-boards-explanations-you-can-point-at)) are structured, code-anchored notes (`DocKind::Board`) under **Library › Notes**.
+> - **Whiteboards** (labelled **Boards** in the sidebar, `/whiteboards`) are infinite spatial canvases of cards, frames, links, and freehand ink (`DocKind::Whiteboard`, `wb_*` tools). See [Whiteboards](/docs/workspace/whiteboards).
+> - **Decks** (`/decks`) are live collaborative dashboards backed by review-gated Monty Python scripts (`DocKind::Deck`, `deck_*` tools). See [Decks](/docs/workspace/decks).
 
 Knowledge concepts, meeting notes and notebook notes are documents too: they open the same editor as a note. See [Knowledge](/docs/workspace/knowledge), [Meetings](/docs/workspace/meetings) and [Notebooks](/docs/workspace/notebooks) for what is specific to them. Code blocks you can run with one press live in notes and chat replies alike; they have their own page: [Cells](/docs/workspace/cells).
 
@@ -80,7 +86,7 @@ In the desktop card or panel:
 - **Open in panel**, **Open in new window**: different places to read it.
 - The `⋯` menu: **Copy** (text kinds), **Save as…** (local) or **Download** (when you are connected through the relay), **Open** (with the default app, local only), **Open in explorer**, **Attach to this chat**, **Attach to chat…**, **Copy path**.
 
-The header's `▣ N` button lists every artifact of the session, newest first; picking one opens the panel. **Library** › **Artifacts** (`/artifacts`) is the explorer across all sessions, with filters by name, title and kind. Search also finds artifacts by name, title and content.
+The composer activity bar's **Artifacts** dash and tile list every artifact of the session, newest first; picking one opens the panel (or drag it into a pane). **Library** › **Artifacts** (`/artifacts`) is the explorer across all sessions, with filters by name, title and kind. Search also finds artifacts by name, title and content.
 
 In the TUI, a `▣` card shows the name, version and size with the path as a clickable `file://` link. `/artifacts` opens a picker over the session (and its subagents): `⏎` opens the file with the OS, `s` shows it inline, `e` exports a copy to `~/Downloads/<name>`, `Esc` closes.
 
@@ -206,14 +212,14 @@ In a [mesh](/docs/automation/mesh), every machine holds a replicated copy of you
 - **A home machine.** Notes, boards, meeting notes and task threads belong to the machine that created them. Other machines edit them through it. Knowledge concepts, artifacts and other documents are served by the mesh's hub.
 - **The machine chip.** In a mesh, a note, board or meeting note shows which machine it lives on next to the title (`This note lives on <machine>; other machines edit it through it.`).
 - **Home offline.** When the home machine is unreachable you keep editing on another machine; a banner says the home is offline and your changes merge back when it returns. When two machines have the note open at once, a banner says so and edits merge within seconds.
-- **Move to.** The note bar's **Move to** menu lists your machines (`lives here`, `offline 5m`) and moves a note's home to another online machine (toast `Moved to <machine>`). Only plain notes move: boards stay on the machine whose folder they point at, meeting notes on the machine that recorded them. Moves are available once every machine runs a version that supports them.
+- **Move to.** The note bar's **Move to** menu lists your machines (`lives here`, `offline 5m`) and moves a note's home to another online machine (the status bar reports `Moved to <machine>`). Only plain notes move: explainer boards stay on the machine whose folder they point at, meeting notes on the machine that recorded them. Moves are available once every machine runs a version that supports them.
 - **Cells run where you look.** A cell in a note runs on the machine your app is connected to when you press it, with that machine's folders and interpreters; see [Cells](/docs/workspace/cells).
 
-## Boards: explanations you can point at
+## Explainer boards: explanations you can point at
 
-A board is a note of kind `board` that the agent draws when the answer to a question about code in a working tree needs a diagram and more than a paragraph: "how does X work", "walk me through this change", "what did commit N change", "explain this codebase". It has fixed sections (**What and why → Map → How it works → Decisions and trade-offs → Checks → Open questions**, any of which may be omitted), prose whose claims about code are links, `Excerpt` blocks quoting the exact lines that carry a mechanism, and one diagram per idea whose nodes and steps point at code: a `Graph` (map or flow), `Sequence` (calls over time), `StateMachine` (a lifecycle), `Entities` (a schema or key types), `Swimlane` (handoffs between owners) or `GraphDelta` (what a change added, removed and rewired).
+An explainer board is a note of kind `board` (`DocKind::Board`) that the agent draws when the answer to a question about code in a working tree needs a diagram and more than a paragraph: "how does X work", "walk me through this change", "what did commit N change", "explain this codebase". (This is separate from the **Boards** sidebar item, which opens [Whiteboards](/docs/workspace/whiteboards), and from live [Decks](/docs/workspace/decks).) It has fixed sections (**What and why → Map → How it works → Decisions and trade-offs → Checks → Open questions**, any of which may be omitted), prose whose claims about code are links, `Excerpt` blocks quoting the exact lines that carry a mechanism, and one diagram per idea whose nodes and steps point at code: a `Graph` (map or flow), `Sequence` (calls over time), `StateMachine` (a lifecycle), `Entities` (a schema or key types), `Swimlane` (handoffs between owners) or `GraphDelta` (what a change added, removed and rewired).
 
-You cannot create a board from the UI; ask the agent ("draw a board: how does the approval gate work?"). The board appears in **Notes** and draws itself progressively while you watch; a badge reads `theuth is drawing · <section>`. The agent ends with a `theuth://notes/<id>` link in chat.
+You cannot create an explainer board from the UI; ask the agent ("draw a board: how does the approval gate work?"). It appears in **Library › Notes** with a `board` badge and draws itself progressively while you watch (`theuth is drawing · <section>`). The agent ends with a `theuth://notes/<id>` link in chat.
 
 In the board's **Read** mode (toggle **Edit** / **Read** in the bar):
 
@@ -234,7 +240,7 @@ Desktop:
 - Composer `+` → **Attach…** opens a picker with tabs **All / Notes / Knowledge / Artifacts / Chats / Meetings** and a search box (`Search notes, knowledge, artifacts, chats, meetings…`). Typing `@` followed by a word in the composer opens the same picker filtered.
 - Drag a row from the notes list, the knowledge list or the artifacts explorer onto the composer.
 - From any document or artifact: **Attach to chat…** (pick a recent chat or a new one) or **Attach to this chat** in the artifact `⋯` menu. Search results offer **Attach to current chat**.
-- `+` → **Attach file** attaches images (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`) or a PDF as a binary part (the agent *sees* it rather than referencing it); this is the path for screenshots and scanned pages.
+- `+` → **Attach file** attaches **any file** (images, PDFs, archives, source code, markdown, logs, and more); images and PDFs are sent as visual/document parts the agent *sees* directly, while other files are stored under `~/.theuth/attachments/` and handed to the agent by path. You can also drop or paste any file directly onto the composer.
 - Tasks have their own **Attachments** field so the owning agent reads the same things ([Tasks](/docs/automation/tasks)).
 
 TUI: `/attach [query]` opens the search menu in pick mode (`⇥ filters · ↑↓ results · ⏎ attach · esc close`); the pick becomes a token in the input box and the attachment's marker line leads the sent message. Images and PDFs are attached by pasting or dropping a path.
@@ -275,7 +281,7 @@ The **Share** dialog lists **Links** (role, preset name, created, expiry, **Revo
 
 - **Revoke** on a link stops new joins; people who already joined keep their membership.
 - Changing a member to `viewer` demotes them immediately: their editor reopens read-only (`You can now only view this document`).
-- **Remove** asks for confirmation: the member can no longer join through any link made so far, and **Also revoke link «…»** (on by default) also revokes the link they came in on, since anyone else holding it could still join. Their connections close and they see `Your access was removed.`; your toast says `Access removed`.
+- **Remove** asks for confirmation: the member can no longer join through any link made so far, and **Also revoke link «…»** (on by default) also revokes the link they came in on, since anyone else holding it could still join. Their connections close and they see `Your access was removed.`; the status bar reports `Access removed`.
 - `documents.sharing: off` stops new links while existing members keep connecting; `documents.sharing: disabled` also refuses existing members. `documents.max_members` (default 64) caps members per document; the next join sees `This document is full.`
 
 Settings › Sharing › **Notes and notebooks** lists every shared document with its members (with **Remove**) and links, and **Open document** for each; **Overview** counts everything you share. See [Sharing](/docs/automation/sharing).

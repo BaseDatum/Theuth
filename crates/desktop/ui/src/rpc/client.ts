@@ -1,7 +1,8 @@
 import { container } from '@/lib/platform'
+import type { Engine } from '@/link/engines'
 import { SUBSCRIPTIONS, type MethodMap, type TopicEvent } from '@/rpc/bindings/client'
 import { receiveStream } from '@/rpc/bindings/receive'
-import { capabilitiesSchema, disconnected, rawResult, ready, supports, UnsupportedCapability, validateDocument, verifyHash, type Capabilities, type Discovery, type DiscoveryDocument } from '@/rpc/discovery'
+import { capabilitiesSchema, disconnected, rawResult, ready, supports, supportsTopic, UnsupportedCapability, validateDocument, verifyHash, type Capabilities, type Discovery, type DiscoveryDocument } from '@/rpc/discovery'
 import { readLegacy, readTopic } from '@/rpc/topics'
 import { type ConnState, type DropReason, type LocalEndpoint, LocalTransport, type Transport } from '@/rpc/transport'
 
@@ -95,7 +96,7 @@ export class RpcClient {
       if (this.#closed || s === this.#state) return
       const was = this.#state
       if (s === 'reconnecting' && !this.#drop && (was === 'open' || this.#resetting)) this.#drop = { at: Date.now(), why: this.#resetting ?? why ?? 'onclose' }
-      const generation = this.#invalidate('connection changed')
+      const generation = this.#invalidate('connection changed', false)
       if (this.#closed || generation !== this.#generation) return
       if (s === 'open') this.#setDiscovery({ ...this.#discovery, phase: 'discovering' })
       if (this.#closed || generation !== this.#generation) return
@@ -202,6 +203,10 @@ export class RpcClient {
   }
 
   get generation(): number { return this.#generation }
+  /** Whether the underlying transport dials loopback (true) or a remote relay (false). */
+  get loopback(): boolean { return !!this.#t.loopback }
+  /** The paired relay engine when connected over `LinkTransport`, else `null`. */
+  get linkEngine(): Engine | null { return this.#t.linkEngine ?? null }
   /** The current state, for a reader that may have missed an event (a window returning from hidden). */
   get state(): ConnState { return this.#state }
   /** `Date.now()` of the last inbound frame of any kind (`-Infinity` before the first): 217 §4's evidence of liveness. */
@@ -251,7 +256,7 @@ export class RpcClient {
       window.removeEventListener('pageshow', this.#foreground)
     }
     this.#t.close()
-    this.#invalidate('closed')
+    this.#invalidate('closed', true)
     this.#setState('closed')
   }
 
@@ -265,7 +270,7 @@ export class RpcClient {
     return promise
   }
 
-  #invalidate(why: string): number {
+  #invalidate(why: string, resetDiscovery = false): number {
     const generation = ++this.#generation
     this.#failPending(why)
     this.#bySubId.clear()
@@ -274,7 +279,18 @@ export class RpcClient {
     this.#barrier = Promise.withResolvers<void>()
     void this.#barrier.promise.catch(() => undefined)
     this.#diagnostics = 0
-    this.#setDiscovery(disconnected())
+    if (resetDiscovery) {
+      this.#setDiscovery(disconnected())
+    } else {
+      // Preserve last-known verified discovery document across transient reconnects on the same engine;
+      // `#negotiate` overwrites it once complete (or `#failDiscovery` clears it on failure).
+      this.#setDiscovery({
+        phase: 'connecting',
+        capabilities: this.#discovery.capabilities,
+        document: this.#discovery.document,
+        unavailable: this.#discovery.unavailable,
+      })
+    }
     return generation
   }
 
@@ -433,7 +449,7 @@ export class RpcClient {
       if (!Object.hasOwn(params, 'result')) { this.#malformed(); return }
       if (sub.feed) {
         const event = sub.method === 'subscribe_topics' ? readTopic(params.result, this.#malformed) : readLegacy(params.result, this.#malformed)
-        if (event && (this.#discovery.phase === 'legacy' || supports(this.#discovery, { topics: [event.key] }))) sub.onItem(event)
+        if (event && (this.#discovery.phase === 'legacy' || supportsTopic(this.#discovery, event.key))) sub.onItem(event)
       } else sub.onItem(receiveStream(sub.method, params.result))
       return
     }
@@ -444,7 +460,7 @@ export class RpcClient {
     if (f.error !== undefined && Object.hasOwn(f, 'result')) { p.reject(new Error('Ambiguous JSON-RPC result/error')); return }
     if (f.error !== undefined) {
       if (!object(f.error) || !Number.isInteger(f.error.code) || typeof f.error.code !== 'number' || typeof f.error.message !== 'string') { p.reject(new Error('Malformed JSON-RPC error')); return }
-      if (f.error.code === -32601 && this.#discovery.phase === 'ready') this.#setDiscovery({ ...this.#discovery, unavailable: new Set([...this.#discovery.unavailable, p.method]) })
+      if (f.error.code === -32601 && this.#discovery.phase === 'ready' && !this.#discovery.document?.methods.some(m => m.name === p.method)) this.#setDiscovery({ ...this.#discovery, unavailable: new Set([...this.#discovery.unavailable, p.method]) })
       p.reject(new RpcError(f.error.code, f.error.message, f.error.data))
     } else if (!Object.hasOwn(f, 'result')) p.reject(new Error('Missing JSON-RPC result'))
     else if (p.raw) {

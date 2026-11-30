@@ -17,8 +17,11 @@ export function Unavailable() {
 }
 
 export function Capability({ required, children, hide = false }: { required: Requirements; children: ReactNode; hide?: boolean }) {
+  const phase = useConnection(s => s.discovery.phase)
   const available = useSupported(required)
-  return available ? children : hide ? null : <Unavailable />
+  if (available) return children
+  if (phase === 'connecting' || phase === 'discovering') return null
+  return hide ? null : <Unavailable />
 }
 
 export function withCapability<P extends object>(Component: ComponentType<P>, required: Requirements) {

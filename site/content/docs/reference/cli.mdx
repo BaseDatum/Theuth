@@ -27,6 +27,7 @@ each other; most subcommands talk to a running engine over JSON-RPC.
 | `t --update [--stop-cells]` | one update check now; prints `up to date (<version>)`, `theuth <from> → <to>`, or asks for `sudo t --update` when the binary is not writable; exit 1 on `update: <error>`. A Homebrew install runs `brew upgrade --formula theuth`. Logs go to stderr (`RUST_LOG=debug t --update`). While user cells run on this data dir's engine it asks `wait / stop / cancel`; without a terminal it refuses unless `--stop-cells` |
 | `t --secret-set NAME [--secret-note <text>]`, `t --secret-rm NAME`, `t --secret-list` | vault management; see [Secrets](/docs/reference/secrets) |
 | `t --app-parser-hash` | print the app library hash this build embeds. Apps are validated in-process; the updater still probes a new binary with this flag, and releases ship a small `theuth-app-parser-<hash>` compatibility stub for older updaters |
+| `t --licenses` | print the embedded `NOTICE`, `LICENSE` (GPL-3.0) and `THIRD-PARTY-NOTICES` and exit |
 | `t --bench-models [--accelerator auto\|cpu\|webgpu\|directml\|cuda]` | load ONNX Runtime, run the speech encoder and the decision model once each, print the time and device of each; exit 2 naming what is missing |
 | `t --decision-export <prefix> [--since YYYY-MM-DD] [--out <file>] [--format fixture\|laya]` | fold decision training rows into a fixture |
 
@@ -44,21 +45,24 @@ turn ends.
 
 ## Subcommands
 
-`t mesh`, `t tasks`, `t session` and `t sandbox` need a running engine;
-otherwise they print `no harness on <listen>; start t --headless first` and
-exit 1. Results are pretty-printed JSON unless noted.
+Most subcommands (`t mesh`, `t tasks`, `t session`, `t sandbox`, `t mcp`, and most of `t plugin` and `t vault`) talk to a running engine; otherwise they print `no harness on <listen>; start t --headless first` and exit 1. Offline exceptions—`t mesh k8s`, `t mesh add --k8s --dry-run`, `t plugin new|logs|check`, `t vault init`, `t vault methods` (without `--engine`), `t dreaming dry-run`, `t double train-b`—run without an engine. Results are pretty-printed JSON unless noted.
 
 | Command | Does |
 |---|---|
 | `t mesh status` | this engine, its peers and who holds the hub lease |
-| `t mesh pair` | print a pairing string for another engine (it carries the vault key: treat it as a secret) |
+| `t mesh pair [--remote]` | print a pairing string for another engine (carries the vault key: treat it as a secret). With `--remote`: print a one-time 5 min remote ticket without the vault key for cloud or Kubernetes engines (the joiner receives the keyring inside the token-checked connection) |
 | `t mesh add <pairing>` | join an engine by pairing string |
 | `t mesh add --ssh <target> [--key <name> \| --system-ssh] [--name <n>]` | bring `t` up on a host over ssh and join it as an engine; `--key` names a vault secret holding the private key, `--system-ssh` uses your `ssh` binary and `~/.ssh/config` |
 | `t mesh add --docker [--name <n>] [--image <i> \| --local-t <path>]` | the same in a container (default name `engine`) |
 | `t mesh add --vm [--name <n>] [--cpus <n>] [--memory <size>] [--disk <size>] [--share HOST[:GUEST][:ro]]… [--no-desktop] [--network <policy>] [--image <i> \| --local-t <path> \| --bootstrap]` | create a sandbox VM and join it (default name `vm-1`, disk `20G`, network `public,host`); see [Sandboxes](/docs/automation/sandboxes) |
+| `t mesh add --k8s [--name <n>] [--image <i>] [--context <c>] [--namespace <ns>] [--create-namespace] [--storage-class <sc>] [--volume-size 10Gi] [--deny-cluster-network [--deny-cidr <cidr>]…] [--dry-run]` | deploy an engine (`Deployment` + two PVCs for `/data` and `/workspace`) in a Kubernetes cluster reachable by `kubectl` and join it to the mesh (`--dry-run` prints manifests without an engine); see [Cloud nodes](/docs/automation/cloud-nodes) |
+| `t mesh k8s list [--context <c>] [--namespace <ns>]` | list `t mesh add --k8s` engines (`theuth.io/managed=true`) and retained volumes (kubectl only) |
+| `t mesh k8s status <name> [--context <c>] [--namespace <ns>]` | inspect every Kubernetes object of one managed engine |
+| `t mesh k8s destroy <name> [--context <c>] [--namespace <ns>] [--delete-volume]` | delete a node's Deployment, Secret, NetworkPolicy and ServiceAccount; add `--delete-volume` to also delete its PVCs (`t mesh remove <id>` removes it from the mesh) |
+| `t mesh k8s storage-classes [--context <c>]` | list available StorageClasses (default marked) for `--storage-class` |
 | `t mesh remove <id>` | unpair an engine and rotate the vault key; see [Mesh](/docs/automation/mesh#unpair-vault-key-rotation-and-device-reset) |
 | `t mesh hub prefer\|eligible\|never` | this engine's willingness to hold the hub lease (`mesh.hub`) |
-| `t mesh devices list\|add [name]\|revoke <id>\|rename <id> <name>` | paired link devices; `add` prints the QR, the string and a pending id that expires in 5 min |
+| `t mesh devices list\|add [name]\|revoke <id>\|rename <id> <name>\|claim <claim>` | paired link devices; `add` prints the QR, string and pending id (5 min); `claim` arms a one-time `L1.…` link claim from a phone-made cloud node |
 | `t tasks list [--owner agent:<n>\|user] [--state todo,doing,…] [--engine <n>] [--project <label>]` | the task board; states `todo`, `doing`, `review`, `blocked`, `done`, `cancelled` |
 | `t session context <session>` | the context-window breakdown of a session |
 | `t sandbox ls` | recorded sandboxes (`no sandboxes` when none) |
@@ -66,7 +70,25 @@ exit 1. Results are pretty-printed JSON unless noted.
 | `t sandbox rm <name> [--keep-snapshots true\|false]` | destroy; snapshots kept by default |
 | `t sandbox desktop <name>` | print the desktop URL, password and geometry |
 | `t mcp` | theuth's own data catalogue (meetings, notes, knowledge, tasks, sessions) as an MCP server on stdio, for clients that cannot speak HTTP; the same tools the engine serves on `mcp_server.port`. Needs a running engine (`no engine on <listen>: …` otherwise); calls go to `<data_dir>/mcp/server-audit.jsonl`. See [MCP](/docs/reference/mcp) |
-| `t mcp --session <id>` | the stdio MCP shim an ACP child gets: `list_skills`, `load_skill`, `send_message`, `read_file`, `edit`, `move_text`, `copy_text`, `indent`, `clip`, run in its theuth session. Not for interactive use |
+| `t mcp --session <id> [--allow <glob>]…` | the stdio MCP shim an ACP harness session gets: `list_skills`, `load_skill`, `send_message`, `theuth_python`, the six text tools (`read_file`, `edit`, `move_text`, `copy_text`, `indent`, `clip`), and the session's registry and external MCP tools (routed through the session's approvals, cap and cost ledger); repeatable `--allow <glob>` enables opt-in tool families (`computer_*`, etc.). Not for interactive use |
+| `t hook --harness <claude\|codex\|omp\|antigravity> --event <name> [--session <id>]` | ingest a lifecycle hook event from an external ACP harness (reads stdin JSON up to 256 KiB, defaults `--session` to `$THEUTH_SESSION_ID`, posts to `harness_hook` with a 1.5 s timeout, always exits 0 so hooks never block a harness); see [External harnesses](/docs/automation/harnesses) |
+| `t plugin list [--json]` | list external plugins and their state; see [Plugins](/docs/reference/plugins) |
+| `t plugin new <name> [--lang py\|js\|sh\|go\|rb\|rs] [--raw]` | scaffold `<data_dir>/plugins/<name>/` from an SDK template (`--raw` writes the raw protocol template for `py` or `sh`; no engine needed) |
+| `t plugin install <path>` | copy a local plugin folder into `plugins/` and raise its install approval card |
+| `t plugin approve <name>` | review a plugin's pending grant card on an interactive terminal and approve on typed `y` (human press: requires a TTY and refuses agent-started PTYs) |
+| `t plugin enable <name>`, `t plugin disable <name>`, `t plugin restart <name>` | enable (starts if approved), disable (stop) or restart an external plugin |
+| `t plugin logs <name> [-n\|--tail <n>] [-f\|--follow]` | print today's redacted plugin log (default last 100 lines; no engine needed) |
+| `t plugin uninstall <name> [--keep-data]` | stop the plugin, drop its grant and move its folder to `plugins/.trash` (`--keep-data` keeps `plugin-data/<name>`) |
+| `t plugin check <path> [--sync] [--json]` | validate a plugin folder without starting it (`--sync` also runs `--theuth-manifest` and flags drift against `plugin.yaml`; works offline) |
+| `t plugin catalog [topic] [--json]` | list wire event topics external plugins can subscribe to |
+| `t vault status [--engine <id>] [--json]` | report whether the vault is sealed, by what, its unlock methods and warnings; see [Secrets](/docs/reference/secrets) |
+| `t vault seal [--engine <id>]` | lock secret reads immediately (requires a password or device unlock method); keys leave memory at restart |
+| `t vault unseal [--engine <id>] [--password-stdin]` | unseal the vault with the master password (no-echo prompt, or stdin with `--password-stdin`) |
+| `t vault methods [--engine <id>]` | list configured unlock methods (reads `vault-keys.json` offline when no local engine runs) |
+| `t vault add-password [--engine <id>] [--password-stdin]` | add a master password unlock method (typed twice, minimum 12 characters) |
+| `t vault change-password [--engine <id>] [--password-stdin]` | change the master password (`--password-stdin` reads current then new password, one per line) |
+| `t vault remove-method <id> [--engine <id>]` | remove an unlock method (`password`, `keychain`, `file` or a peer's engine id); removing the last method is refused |
+| `t vault init [--password-stdin]` | fresh data dir only, engine stopped: create a new vault key wrapped under a master password |
 | `t dreaming dry-run [--data-dir <dir>] [--json]` | the nightly dreaming routine's recall and rule-only tidy over a data dir with zero writes; prints the counts the night's journal would show. No engine needed; run it on a copy |
 | `t double train-b --bundle <dir> --out <dir> [--device auto\|metal\|cuda\|cpu]` | train a Tier B adapter for the double from a bundle, without an engine; needs a `t` built with `--features decision/train`. Exit 0 done, 2 bad input or missing checkpoint, 3 paused at the run cap (re-run to resume), 1 other failure |
 | `t subprocess` | the Python runtime worker; spawned by the engine, never run by hand |
@@ -179,7 +201,8 @@ with its name and sent as typed.
 | `/communication [on\|off] [always]`, `/peers [scope owner\|isolated [alias]]`, `/a2a [reload]` | agent-to-agent communication: status with its exact blocker; peers and pending requests (`Enter` opens, `i` inspects, `a` answers); network status, `reload` swaps `peers.yaml` |
 | `/mcp [add <url\|json>\|sync]`, `/tools` (same) | MCP servers; see [MCP](/docs/reference/mcp) |
 | `/skills [add <url>\|rm <name>\|sync]`, `/<skill> [words]` | skills; see [Skills](/docs/reference/skills) |
-| `/acp [add <registry-id>\|remove <name>]` | external ACP harnesses |
+| `/plugins` | external plugins: state, content, restart, enable/disable, logs (approve in the app or via `t plugin approve`); running plugins can also add their own slash commands. See [Plugins](/docs/reference/plugins) |
+| `/acp [add <registry-id>\|remove <name>]` | external ACP harnesses; see [External harnesses](/docs/automation/harnesses) |
 | `/secrets [add [name]\|rm <name>\|restore <name> [n]]` | the vault |
 | `/share [list\|stop [id\|all]]` | public shares of the whole mesh; `stop` alone stops all, never asks. While anything is live the status line shows `● LIVE N · <domain>`. See [Public sharing](/docs/automation/sharing) |
 | `/link [on\|off\|pair\|rm <n>\|name <n> <name>\|relay <url>]` | phone and browser pairing |

@@ -8,14 +8,16 @@ import { searchRequirements } from '@/components/sidebar/requirements'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { AppWindow, Contact, CornerLeftUp, Eye, MessageSquare, Network, Search, X } from 'lucide-react'
+import { AppWindow, Contact, Eye, MessageSquare, Network, Search, X } from 'lucide-react'
 import { Fragment, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { SearchTrigger } from '@/components/sidebar/SearchTrigger'
 import { EngineChip } from '@/components/sidebar/SessionItem'
+import { HarnessGlyph } from '@/components/sidebar/harnessGlyph'
+import { useDrafts } from '@/lib/drafts'
+import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useSidebar } from '@/components/ui/sidebar'
 import { cornerPad, headerToggle } from '@/lib/sidebar-corner'
 import { SidebarToggle } from './SidebarToggle'
@@ -59,66 +61,47 @@ const HEADER_REQUIREMENTS: Partial<Record<HeaderId, Requirements>> = {
   pending: approvalsRequirements, menu: sessionMenuRequirements,
 }
 
-/** A subagent's way to its parent: an up-arrow icon button ("Open parent: <title>"), so the subagent's own title keeps
- * the room (a phone squeezed it to "Fea…" beside `↳ <parent title>`); `row`: the compact menu's "Parent" line. A
- * watch-only child (141 §9.2d) shows the `Watching` chip and `inside <parent> · <source>` instead. */
+/** A watch-only child's (141 §9.2d) header crumb: the `Watching` chip and `inside <parent> · <source>` (or the compact
+ * menu's `Watching inside` row). Normal subagent parent navigation lives in `BackgroundArea` above the composer. */
 export function Parent({ id, mode, observed }: { id: string; mode: Mode; observed?: ObservedMeta | null }) {
   const canQuery1 = useQuerySupport(["list_sessions"])
   const row = mode === 'row'
   const api = useApi()
   const navigate = useNavigate()
-  const { data: sessions } = useQuery({ enabled: canQuery1,
+  const { data: sessions } = useQuery({ enabled: canQuery1 && !!observed,
     queryKey: queryKeys.sessions,
     queryFn: () => api.list_sessions(),
   })
+  if (!observed) return null
   const r = sessions?.find((s) => s.id === id)
   const name = r ? (r.name ?? chatName(r)) : 'Untitled chat'
   if (row) {
     return (
       <MenuRow
-        icon={observed ? Eye : CornerLeftUp}
-        label={observed ? 'Watching inside' : 'Parent'}
-        detail={observed ? `${name} · ${sourceTag(observed)}` : name}
+        icon={Eye}
+        label="Watching inside"
+        detail={`${name} · ${sourceTag(observed)}`}
         onSelect={() => void navigate({ to: '/c/$session', params: { session: id } })}
       />
     )
   }
-  if (observed) {
-    return (
-      <>
-        <Badge variant="outline" className="shrink-0 gap-1 border-fg-accent/45 text-fg-accent" title={`watching · inside ${name} · ${sourceTag(observed)}`}>
-          <Eye aria-hidden /> Watching
-        </Badge>
-        {mode === 'full' && (
-          <Link to="/c/$session" params={{ session: id }} className="truncate text-xs text-fg-secondary hover:text-foreground">
-            inside {name} · {sourceTag(observed)}
-          </Link>
-        )}
-      </>
-    )
-  }
-  const label = `Open parent: ${name}`
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="shrink-0 rounded-lg text-fg-secondary"
-          aria-label={label}
-          onClick={() => void navigate({ to: '/c/$session', params: { session: id } })}
-        >
-          <CornerLeftUp className="size-5" />
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
+    <>
+      <Badge variant="outline" className="shrink-0 gap-1 border-fg-accent/45 text-fg-accent" title={`watching · inside ${name} · ${sourceTag(observed)}`}>
+        <Eye aria-hidden /> Watching
+      </Badge>
+      {mode === 'full' && (
+        <Link to="/c/$session" params={{ session: id }} className="truncate text-xs text-fg-secondary hover:text-foreground">
+          inside {name} · {sourceTag(observed)}
+        </Link>
+      )}
+    </>
   )
 }
 
-/** The header's `parent` item: a subagent's way up (`Parent`); nothing for a top-level chat. */
+/** The header's `parent` item: only a watch-only child's `Watching` chip/crumb; nothing for normal subagents or top-level chats. */
 export function ParentItem({ parent, mode, observed }: { parent: string | null | undefined; mode: Mode; observed?: ObservedMeta | null }) {
-  return parent ? <Parent id={parent} mode={mode} observed={observed} /> : null
+  return parent && observed ? <Parent id={parent} mode={mode} observed={observed} /> : null
 }
 
 /** `name · epoch N` for the compact menu's Owner line; 183 §12.1 (the phone): `name · live · epoch N`. */
@@ -164,6 +147,15 @@ export function useTier(header: RefObject<HTMLElement | null>, row: RefObject<HT
   return tier
 }
 
+/** The title shown in the chat header bar: empty on the new-chat view, otherwise the session's formatted title. */
+export function headerTitle(
+  session: string | null,
+  liveTitle?: string | null,
+  row?: { title: string; created_at: string },
+): string {
+  return session ? chatTitle(liveTitle || (row ? chatName(row) : 'Untitled chat')) : ''
+}
+
 /**
  * 52 px bar over the column. Every control is one `HeaderItem` (`headerOrder`), rendered inline by the full bar and,
  * when the pane is too narrow for that (`useTier`), either kept in the compact bar (title · popout · chevron · ⋯) or
@@ -197,10 +189,14 @@ export function Header({
   const observed = useSessionField(session ?? '', 'observed')
   const live = useSessionField(session ?? '', 'browserLive')
   const liveTitle = useSessionField(session ?? '', 'title')
+  const sliceAgent = useSessionField(session ?? '', 'agent')
+  const draftHarness = useDrafts((s) => s.settings.create?.harness ?? null)
   const running = useSessionField(session ?? '', 'running') === true
   // `list_sessions` rows: the title until `TitleChanged` lands, and the owner chip (68 §5) — patched live by `useInvalidateOn`.
   const sessions = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canQuery2 && (!!session) })
   const row = session ? sessions.data?.find((s) => s.id === session) : undefined
+  const liveAgent = session ? (sliceAgent ?? row?.agent ?? null) : draftHarness
+  const caps = sessionCaps(liveAgent)
   // 183 §12.1: a remote chat's chip is live only while the follow stream is up (`FollowState`), offline when the owner is
   // not connected (or a routed call said so).
   const mesh = useMesh()
@@ -224,12 +220,11 @@ export function Header({
   const tier = useTier(ref, rowRef)
   const compact = tier > 0
 
-  const raw = session ? liveTitle || (row ? chatName(row) : 'Untitled chat') : 'New chat'
-  const title = chatTitle(raw)
+  const title = headerTitle(session, liveTitle, row)
   // Beside other panes the bar drags this one (`useViewDrag`) and must not be a window drag region.
   const drag = useViewDrag()
   // The pane's Trellis tab (shown while it shares a panel): the chat's title, a dot while its turn runs.
-  useViewTitle(title)
+  useViewTitle(title || 'New chat')
   useViewBadge(running || null)
   const region = (mac && drag.region) || undefined
   // A popped window has no sidebar to open and is already its own window: no toggle, no search, no popout button.
@@ -259,12 +254,21 @@ export function Header({
     // `w-0 flex-1`: takes the slack without counting towards the bar's natural width, so a long title never pushes
     // the controls out; it truncates to nothing before they move (or, in the full bar, before the tier drops).
     title: () => (
-      <span data-tauri-drag-region={region} className="flex w-0 min-w-0 flex-1 items-center gap-1.5 truncate text-sm font-medium" title={title}>
-        {observed && <EyeMark className="size-3.5" />}
-        <span className="truncate">{title}</span>
+      <span data-tauri-drag-region={region} className="flex w-0 min-w-0 flex-1 items-center gap-1.5 truncate text-sm font-medium" title={title || undefined}>
+        {observed ? (
+          <EyeMark className="size-3.5" />
+        ) : (
+          session &&
+          isHarnessSession(liveAgent) && (
+            <span role="img" aria-label={liveAgent} title={`Harness: ${liveAgent}`} className="flex shrink-0 text-fg-secondary">
+              <HarnessGlyph agent={liveAgent} className="size-3.5" />
+            </span>
+          )
+        )}
+        {title && <span className="truncate">{title}</span>}
       </span>
     ),
-    memory: (mode) => (session ? <MemoryBadge session={session} summary={row} row={mode === 'row'} open={host === null ? memory : memoryTile} onToggle={toggleMemory} /> : null),
+    memory: (mode) => (session && caps.can('sessionMemory') ? <MemoryBadge session={session} summary={row} row={mode === 'row'} open={host === null ? memory : memoryTile} onToggle={toggleMemory} /> : null),
     parent: (mode) => <ParentItem parent={parent} mode={mode} observed={observed} />,
     owner: (mode) =>
       row && !row.here ? (
@@ -326,6 +330,7 @@ export function Header({
     if (session) return
     const on = (e: Event) => {
       if (surfaceOf(e) !== 'memory') return
+      if (!sessionCaps(useDrafts.getState().settings.create?.harness).can('sessionMemory')) return
       if (host === null) setMemory(true)
       else void openMemoryTile(host)
     }
@@ -350,7 +355,7 @@ export function Header({
         ))}
       </div>
       <Capability required={approvalsRequirements} hide><ApprovalsSheet open={sheet} onOpenChange={setSheet} /></Capability>
-      {!session && <DraftMemory open={memory} onOpenChange={setMemory} />}
+      {!session && caps.can('sessionMemory') && <DraftMemory open={memory} onOpenChange={setMemory} />}
       <Capability required={messagingRequirements} hide><MessagingSheet session={session ?? ''} /></Capability>
       <Capability required={toolsRequirements} hide><ToolsSheet session={session ?? ''} /></Capability>
       {session && (

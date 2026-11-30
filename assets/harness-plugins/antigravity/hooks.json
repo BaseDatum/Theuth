@@ -1,0 +1,42 @@
+{
+  "theuth": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "sh -c '[ -n \"$THEUTH_SESSION_ID\" ] || { printf \"{}\\n\"; exit 0; }; h=\"${THEUTH_DATA_DIR:-$HOME/.theuth}/harness-plugins/antigravity/bin/theuth-hook\"; [ -x \"$h\" ] || { printf \"{}\\n\"; exit 0; }; exec \"$h\" SessionStart'",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c '[ -n \"$THEUTH_SESSION_ID\" ] || { printf \"{\\\"decision\\\":\\\"allow\\\"}\\n\"; exit 0; }; h=\"${THEUTH_DATA_DIR:-$HOME/.theuth}/harness-plugins/antigravity/bin/theuth-hook\"; [ -x \"$h\" ] || { printf \"{\\\"decision\\\":\\\"allow\\\"}\\n\"; exit 0; }; exec \"$h\" PreToolUse'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c '[ -n \"$THEUTH_SESSION_ID\" ] || { printf \"{}\\n\"; exit 0; }; h=\"${THEUTH_DATA_DIR:-$HOME/.theuth}/harness-plugins/antigravity/bin/theuth-hook\"; [ -x \"$h\" ] || { printf \"{}\\n\"; exit 0; }; exec \"$h\" PostToolUse'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "sh -c '[ -n \"$THEUTH_SESSION_ID\" ] || { printf \"{}\\n\"; exit 0; }; h=\"${THEUTH_DATA_DIR:-$HOME/.theuth}/harness-plugins/antigravity/bin/theuth-hook\"; [ -x \"$h\" ] || { printf \"{}\\n\"; exit 0; }; exec \"$h\" Stop'",
+        "timeout": 5
+      }
+    ]
+  }
+}

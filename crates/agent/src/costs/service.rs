@@ -4,6 +4,8 @@
 //! publish nothing), and publishes `CostCubeChanged` after a change. RPC
 //! answers read the latest snapshot from memory.
 
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -17,6 +19,9 @@ use super::{
 use crate::AgentEvent;
 use crate::store::Store;
 
+/// Short startup delay before the initial cube build so boot queries are not
+/// contended; cancelled immediately if a caller queries or an event wakes it.
+const INITIAL_DELAY: Duration = Duration::from_secs(3);
 /// Trailing debounce of ledger events.
 const DEBOUNCE: Duration = Duration::from_secs(1);
 /// Longest a burst of events may defer a refresh.
@@ -31,6 +36,11 @@ struct Inner {
     catalog: RwLock<(Arc<models::Catalog>, Arc<Prices>)>,
     /// The latest cube; `None` until the first build lands.
     cube: RwLock<Option<Arc<Cube>>>,
+    /// Last `store.cost_gen()` observed at the start of a completed `step()`.
+    last_gen: AtomicU64,
+    /// Set by `observe` / `set_catalog` so non-accounting metadata changes
+    /// (session titles, projects, deletions, catalog reloads) trigger a refresh.
+    dirty: AtomicBool,
     wake: Notify,
 }
 
@@ -54,6 +64,8 @@ impl CostService {
                 engine,
                 catalog: RwLock::new((catalog, prices)),
                 cube: RwLock::new(None),
+                last_gen: AtomicU64::new(0),
+                dirty: AtomicBool::new(true),
                 wake: Notify::new(),
             }),
         }
@@ -69,8 +81,25 @@ impl CostService {
         ENGINE.get()
     }
 
-    /// Start the background task: full build, then refresh on events and
-    /// ticks until `shutdown`; `publish` receives every `CostCubeChanged`.
+    /// Whether any accounting write, metadata event, or catalog price change
+    /// occurred since the last completed build/refresh.
+    fn needs_refresh(&self) -> bool {
+        if self.inner.dirty.load(Ordering::Acquire) {
+            return true;
+        }
+        if self.inner.store.cost_gen() != self.inner.last_gen.load(Ordering::Acquire) {
+            return true;
+        }
+        let current = self.inner.cube.read();
+        match current.as_ref() {
+            None => true,
+            Some(c) => c.price_table != self.inner.catalog.read().1.hash,
+        }
+    }
+
+    /// Start the background task: full build (after a short startup settle
+    /// delay unless immediately queried), then refresh on events and ticks
+    /// until `shutdown`; `publish` receives every `CostCubeChanged`.
     pub fn spawn<F, Fut>(&self, shutdown: tokio_util::sync::CancellationToken, publish: F)
     where
         F: Fn(CostCubeChanged) -> Fut + Send + 'static,
@@ -78,11 +107,18 @@ impl CostService {
     {
         let me = self.clone();
         tokio::spawn(async move {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = me.inner.wake.notified() => {}
+                () = tokio::time::sleep(INITIAL_DELAY) => {}
+            }
             loop {
-                match me.step().await {
-                    Ok(Some(ev)) => publish(ev).await,
-                    Ok(None) => {}
-                    Err(e) => tracing::warn!("cost cube: {e:#}"),
+                if me.needs_refresh() {
+                    match me.step().await {
+                        Ok(Some(ev)) => publish(ev).await,
+                        Ok(None) => {}
+                        Err(e) => tracing::warn!("cost cube: {e:#}"),
+                    }
                 }
                 tokio::select! {
                     () = shutdown.cancelled() => return,
@@ -104,6 +140,11 @@ impl CostService {
 
     /// One build or refresh; the event to publish when the cube moved.
     pub(crate) async fn step(&self) -> anyhow::Result<Option<CostCubeChanged>> {
+        // Snapshot the generation and clear `dirty` BEFORE reading the store so
+        // any write landing concurrently during `step()` leaves a newer gen/dirty
+        // state for the next tick.
+        let cost_gen = self.inner.store.cost_gen();
+        self.inner.dirty.store(false, Ordering::Release);
         let (catalog, prices) = self.inner.catalog.read().clone();
         let current = self.inner.cube.read().clone();
         let next = match current {
@@ -125,14 +166,16 @@ impl CostService {
             }
             _ => Some(Cube::build(&self.inner.store, &catalog, &prices, &self.inner.engine).await?),
         };
-        Ok(next.map(|c| {
+        let ev = next.map(|c| {
             let ev = CostCubeChanged {
                 epoch: c.epoch.clone(),
                 rev: c.rev,
             };
             *self.inner.cube.write() = Some(Arc::new(c));
             ev
-        }))
+        });
+        self.inner.last_gen.store(cost_gen, Ordering::Release);
+        Ok(ev)
     }
 
     /// Refresh soon if `ev` can move the ledger or the root dimension.
@@ -145,6 +188,7 @@ impl CostService {
                 | AgentEvent::SessionMetadataChanged { .. }
                 | AgentEvent::SubagentSpawned { .. }
         ) {
+            self.inner.dirty.store(true, Ordering::Release);
             self.inner.wake.notify_one();
         }
     }
@@ -153,6 +197,7 @@ impl CostService {
     pub fn set_catalog(&self, catalog: Arc<models::Catalog>) {
         let prices = Arc::new(Prices::new(&catalog));
         *self.inner.catalog.write() = (catalog, prices);
+        self.inner.dirty.store(true, Ordering::Release);
         self.inner.wake.notify_one();
     }
 
@@ -160,8 +205,18 @@ impl CostService {
     pub fn cube(&self, since: Option<&CostCubeCursor>) -> CostCube {
         match self.inner.cube.read().clone() {
             Some(c) => c.answer(since),
-            None => cube::empty(&self.inner.engine),
+            None => {
+                self.inner.wake.notify_one();
+                cube::empty(&self.inner.engine)
+            }
         }
+    }
+
+    /// Providers with a dispatched native call in the last 30 days, read from
+    /// the in-memory cube; `None` before the first cube build lands.
+    pub(crate) fn recent_providers(&self, now_ms: u64) -> Option<HashSet<String>> {
+        let c = self.inner.cube.read().clone()?;
+        Some(c.recent_providers(now_ms))
     }
 
     /// The reported leg's placed pieces: the cube's, else read now.
@@ -169,6 +224,7 @@ impl CostService {
         if let Some(c) = self.inner.cube.read().clone() {
             return Ok(c.pieces.clone());
         }
+        self.inner.wake.notify_one();
         let prices = self.inner.catalog.read().1.clone();
         Ok(Arc::new(cube::pieces(&self.inner.store, &prices).await?))
     }

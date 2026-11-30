@@ -61,6 +61,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { useMesh } from '@/components/tasks/queries'
 import type { CreateSessionOptions } from '@/rpc/bindings/method.sessionsync.input'
 import { EMPTY, PLAIN_OPTIONS, sendFirst, useDraftTarget, useDrafts, useSkillDraft } from '@/lib/drafts'
+import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
 import { sendParked } from '@/lib/send-parked'
 import { type Suffix, activeFor, activeSuffix, useSuffixes, withSuffix } from '@/lib/suffixes'
 import { YOUNG_MS, useRemoteStart } from '@/lib/remote-start'
@@ -120,6 +121,8 @@ export type DraftCreate = {
   private: boolean
   project: string | null
   endless: boolean
+  /** External ACP harness key (`agents.yaml`), or `null`/`undefined` for native theuth. */
+  harness?: string | null
   /** Shape A: mesh id for a local chat, `null` for device-only, or `undefined` when unscoped / not yet chosen. */
   meshId?: string | null
   /** True when the user has >1 paired mesh on the local engine and must pick a mesh (or device-only) before sending. */
@@ -128,21 +131,26 @@ export type DraftCreate = {
   waitingReason?: string | null
 }
 /** The draft with every switch off: what `new_session()` would create. */
-export const PLAIN_DRAFT: DraftCreate = { private: false, project: null, endless: false }
+export const PLAIN_DRAFT: DraftCreate = { private: false, project: null, endless: false, harness: null }
 
 /**
  * The `create_session` options for a draft; `memory` is sent only when the ∞ switch is on (the engine's default
  * otherwise). `pick` is the draft's model/effort (148 R1): this session's only, `null` = the engine's default.
+ * When `draft.harness` is set, native-only options (private retention, endless memory) are suppressed.
  */
 export function createOptions(draft: DraftCreate, pick: { model: string | null; effort: string | null } = { model: null, effort: null }): CreateSessionOptions {
+  const harness = isHarnessSession(draft.harness) ? draft.harness.trim() : null
+  const priv = !harness && draft.private
+  const endless = !harness && draft.endless
   return {
     ...PLAIN_OPTIONS,
-    retention: draft.private ? 'private' : 'durable',
+    retention: priv ? 'private' : 'durable',
     project: draft.project,
-    view: draft.private ? VIEW : null,
-    model: pick.model,
-    effort: pick.effort,
-    memory: draft.endless ? 'endless' : undefined,
+    view: priv ? VIEW : null,
+    model: harness ? null : pick.model,
+    effort: harness ? null : pick.effort,
+    ...(harness ? { harness } : {}),
+    memory: endless ? 'endless' : undefined,
     ...(draft.meshId !== undefined ? { mesh_id: draft.meshId } : {}),
   }
 }
@@ -183,12 +191,12 @@ function useWidth(ref: RefObject<HTMLElement | null>): number | undefined {
 /** 215 C2: the model's slot on the composer's bar: the room every button leaves (it is the bar's one `flex-1` item), so
  * the label picks the longest step that fits (`modelStep`) and never pushes a button. Its own component: the slot's
  * live width re-renders the picker alone, never the whole composer, on every pixel of a drag. */
-function ModelSlot({ session, own, show }: { session: string | null; own: boolean | undefined; show: boolean }) {
+function ModelSlot({ session, own, show, targetEngine }: { session: string | null; own: boolean | undefined; show: boolean; targetEngine?: string | null }) {
   const slot = useRef<HTMLDivElement>(null)
   const room = useWidth(slot)
   return (
     <div ref={slot} data-model-slot="" className="-ml-1 flex min-w-0 flex-1 justify-end">
-      {show && <ComposerModel session={session} own={own} room={room} />}
+      {show && <ComposerModel session={session} own={own} room={room} targetEngine={targetEngine} />}
     </div>
   )
 }
@@ -395,6 +403,8 @@ export function Composer({
   deliver,
   draftScope,
   carries = false,
+  autoFocus = true,
+  targetEngine,
 }: {
   session: string | null
   /** The split pane this composer sits in when it is not `session`'s (a draft pane's id); `null` = not tiled, always addressed. */
@@ -430,6 +440,10 @@ export function Composer({
   draftScope?: string
   /** 218: the host sends something besides the words (the whiteboard's fresh marks): an empty box can send. */
   carries?: boolean
+  /** When `false`, never claim focus on mount/send or via `theuth:focus-composer` (e.g. docked over a terminal). */
+  autoFocus?: boolean
+  /** Explicit target engine for a draft (`session === null`), overriding `useDraftTarget` for model listing. */
+  targetEngine?: string | null
 }) {
   const client = useConnection(s => s.client)
   const canQuery1 = useQuerySupport(["list_models"])
@@ -458,13 +472,16 @@ export function Composer({
   /** A "Next:" pick for this session (the transcript's last item, `useNextSteps`), sent here as typed. */
   const nextPick = useNextPick((s) => (session ? s.by[session] : undefined))
   const agent = useSessionField(session ?? '', 'agent')
+  const draftHarnessState = useDrafts((s) => s.settings.create?.harness ?? null)
+  const activeHarness = session ? agent : (draftCreate?.harness ?? draftHarnessState)
+  const caps = sessionCaps(activeHarness)
   const harnessCommands = useSessionField(session ?? '', 'harnessCommands')
   const defaultModel = useConnection((s) => s.info?.default_model)
   // 148 R1: a new session starts on the draft's pick, else the engine's defaults (a draft pick never sets those).
   const defaultEffort = useConnection((s) => s.info?.default_effort)
   const { data: models } = useQuery({ enabled: canQuery1,
-    queryKey: queryKeys.models,
-    queryFn: () => api.list_models(),
+    queryKey: targetEngine ? [...queryKeys.models, targetEngine] : queryKeys.models,
+    queryFn: () => api.list_models(targetEngine),
   })
   // 52 §3.2: what happens to an image the main model cannot see; the server stays authoritative when this is stale.
   const { data: visionModel } = useQuery({ enabled: canQuery1_2,
@@ -639,23 +656,23 @@ export function Composer({
   // ⇧Esc lands in the focused pane's composer (or the new-chat draft when it is not in a pane).
   const focused = usePanes((s) => pane === null || s.focused === pane)
   useEffect(() => {
-    if (!focused) return
+    if (!autoFocus || !focused) return
     const focus = () => ref.current?.focus()
     window.addEventListener('theuth:focus-composer', focus)
     return () => window.removeEventListener('theuth:focus-composer', focus)
-  }, [focused])
+  }, [autoFocus, focused])
 
   /** COMPOSER-FOCUS (2026-10-07): the caret comes back after a send on desktop so Esc (`keys.stop`) cancels the turn;
    * never on touch, never away from a dialog or another input (`lib/composer-focus`). */
   const refocus = () => {
-    if (shouldRefocus(document.activeElement, box.current, touch())) ref.current?.focus()
+    if (autoFocus && shouldRefocus(document.activeElement, box.current, touch())) ref.current?.focus()
   }
   // A new chat's send navigates to `/c/$session`, whose composer mounts fresh: it takes the caret like the one that sent.
   // Keyed on `focused`, not mount: the route's `usePanes.show(session)` runs after this child's effects, so on mount
   // this pane is not the focused one yet. The guard keeps a click into another input or a dialog where it is.
   useEffect(() => {
-    if (focused) refocus()
-  }, [focused])
+    if (autoFocus && focused) refocus()
+  }, [autoFocus, focused])
 
   // Dictation (54 §7): Ctrl+D / the Mic button toggles; we own the caret. The local daemon owns the mic; on a
   // relay-linked engine this browser's mic streams to it instead (§4.5). Both voice buttons stay while a turn
@@ -1245,9 +1262,14 @@ export function Composer({
         mode(id)
         await deadline(api.send_input(id, body, files, null, clientId))
       } else {
-        if (draftCreate?.private && (!client || !supports(client.discovery, privateRequirements))) throw new UnsupportedCapability('private sessions')
-        if (draftCreate?.endless && (!client || !supports(client.discovery, endlessRequirements))) throw new UnsupportedCapability('fractal context')
-        if (draftCreate?.private && !usePrivate.getState().acknowledged)
+        const draftHarness = isHarnessSession(draftCreate?.harness)
+          ? draftCreate!.harness!.trim()
+          : isHarnessSession(useDrafts.getState().settings.create?.harness)
+            ? useDrafts.getState().settings.create!.harness!.trim()
+            : null
+        if (!draftHarness && draftCreate?.private && (!client || !supports(client.discovery, privateRequirements))) throw new UnsupportedCapability('private sessions')
+        if (!draftHarness && draftCreate?.endless && (!client || !supports(client.discovery, endlessRequirements))) throw new UnsupportedCapability('fractal context')
+        if (!draftHarness && draftCreate?.private && !usePrivate.getState().acknowledged)
           throw new Error('Acknowledge the private session notice first')
         if (draftCreate?.needsMeshChoice)
           throw new Error('Choose a mesh (or "This device only") before sending')
@@ -1258,7 +1280,7 @@ export function Composer({
         // draft with the text (a split pane's draft leaf via `onUncreated`).
         await sendFirst({
           api,
-          options: draftCreate && (draftCreate.private || draftCreate.project || draftCreate.endless || draftCreate.meshId !== undefined) ? createOptions(draftCreate, useDrafts.getState().pick) : null,
+          options: draftCreate && (draftCreate.private || draftCreate.project || draftCreate.endless || draftCreate.harness || draftCreate.meshId !== undefined) ? createOptions(draftCreate, useDrafts.getState().pick) : null,
           input: clientId,
           deferSpend: true,
           machine: (engine) => (engine !== mesh?.self_id ? engineLabel(engine, mesh?.peers) : null),
@@ -1268,7 +1290,13 @@ export function Composer({
             if (open?.retention === 'private') usePrivate.getState().open(open)
             if (sessionTitle) await api.rename_session(id, sessionTitle)
             // Seed before sending: a fast failure can finish before the RPC reply.
-            loadHistory(id, { ...FRESH, model: pick.model ?? defaultModel ?? '', effort: pick.effort ?? defaultEffort ?? null }, 'replace')
+            loadHistory(
+              id,
+              draftHarness
+                ? { ...FRESH, agent: draftHarness, harness_model: pick.model ?? null }
+                : { ...FRESH, model: pick.model ?? defaultModel ?? '', effort: pick.effort ?? defaultEffort ?? null },
+              'replace',
+            )
             markSent(id, body, files)
             mode(id)
           },
@@ -1922,7 +1950,7 @@ export function Composer({
           {/* 215 C2: the spacer, and the model's slot at its right end: `flex-1` from a 0 basis, so its width is exactly
               the room left, whatever the label shows. `-ml-1` cancels its own gap — 4px a 280px pane needs. A HUD
               composer's chat is named on demand, so no picker; a voice note takes the row, so it goes meanwhile. */}
-          <ModelSlot session={session} own={ownModel} show={!resolveSession && stage === 'idle'} />
+          <ModelSlot session={session} own={ownModel} show={!resolveSession && stage === 'idle'} targetEngine={targetEngine} />
           {/* 76 §0.12: the former voice-note button is Talk — the live spoken conversation on this session. B3: while it
               runs here, the chat view keeps a compact indicator: tap opens the talk view, the x ends the talk. */}
           {talkHere ? (
@@ -1954,18 +1982,19 @@ export function Composer({
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
-                  className={cn('size-9 shrink-0 rounded-full', talkElsewhere && 'opacity-50')}
+                  className={cn('size-9 shrink-0 rounded-full', (talkElsewhere || !caps.can('talk')) && 'opacity-50')}
                   aria-label="Talk"
-                  aria-disabled={talkElsewhere}
+                  aria-disabled={talkElsewhere || !caps.can('talk')}
                   disabled={busy || !!note}
-                  onClick={() =>
+                  onClick={() => {
+                    if (!caps.can('talk')) return
                     void talk.open(api, session).then(showTalk, (e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
-                  }
+                  }}
                 >
                   <TalkGlyph className="size-5" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{talkElsewhere ? `Talking in ${talkTitle || 'another chat'} — open` : 'Talk'}</TooltipContent>
+              <TooltipContent>{!caps.can('talk') ? caps.why('talk') : talkElsewhere ? `Talking in ${talkTitle || 'another chat'} — open` : 'Talk'}</TooltipContent>
             </Tooltip>
           )}
           {/* 94 DICTATION-LAYOUT: while dictating the stop control lives in the voice bar under the text; nothing here. */}

@@ -95,7 +95,7 @@ export function forgetPrivate(): void {
     void (lru.get(path) ?? held.get(path))?.p.then(URL.revokeObjectURL, () => {})
     lru.delete(path)
     held.delete(path)
-    texts.delete(path)
+    deleteText(path)
   }
   owned.clear()
 }
@@ -184,16 +184,55 @@ export const readBytes = (api: Api, path: string, session?: string): Promise<Uin
 export const resolveDocument = (api: Api, path: string, session?: string): Promise<string> =>
   readBytes(api, path, session).then((bytes) => URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })))
 
-const texts = new Map<string, Promise<string>>()
+const TEXT_LRU_MAX = 64
+const TEXT_LRU_MAX_BYTES = 20 * 1024 * 1024
+type TextEntry = { p: Promise<string>; bytes: number }
+const texts = new Map<string, TextEntry>()
+let textBytes = 0
 
-/** UTF-8 text of an engine file via `get_attachment` (works locally and through the relay); cached, failures are not. */
+function deleteText(path: string): void {
+  const cur = texts.get(path)
+  if (!cur) return
+  texts.delete(path)
+  textBytes -= cur.bytes
+}
+
+function pruneTexts(): void {
+  while (texts.size > TEXT_LRU_MAX || (textBytes > TEXT_LRU_MAX_BYTES && texts.size > 0)) {
+    const oldest = texts.keys().next().value
+    if (oldest === undefined) break
+    deleteText(oldest)
+  }
+}
+
+/** UTF-8 text of an engine file via `get_attachment` (works locally and through the relay); cached (byte-budgeted LRU), failures are not. */
 export function readText(api: Api, path: string, session?: string): Promise<string> {
   const hit = texts.get(path)
-  if (hit) return hit
-  const p = readBytes(api, path, session).then((b) => new TextDecoder().decode(b))
-  p.catch(() => texts.delete(path))
-  texts.set(path, p)
-  // ponytail: unbounded by count, keyed by content-addressed path; an LRU when a session shows hundreds of documents.
+  if (hit) {
+    texts.delete(path)
+    texts.set(path, hit)
+    return hit.p
+  }
+  const entry: TextEntry = { p: null as unknown as Promise<string>, bytes: 0 }
+  const p = readBytes(api, path, session).then((b) => {
+    const text = new TextDecoder().decode(b)
+    if (texts.get(path) === entry) {
+      if (b.byteLength > TEXT_LRU_MAX_BYTES) {
+        deleteText(path)
+      } else {
+        entry.bytes = b.byteLength
+        textBytes += b.byteLength
+        pruneTexts()
+      }
+    }
+    return text
+  })
+  entry.p = p
+  p.catch(() => {
+    if (texts.get(path) === entry) deleteText(path)
+  })
+  texts.set(path, entry)
+  pruneTexts()
   return p
 }
 

@@ -19,19 +19,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AgentRequest, AuthCapabilities, AuthMethod, AuthMethodTerminal, AuthenticateRequest,
-    CancelNotification, ClientCapabilities, ContentBlock, Error, ErrorCode, Implementation,
-    InitializeRequest, InitializeResponse, LoadSessionRequest, McpServer, Meta, NewSessionRequest,
-    PermissionOption, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SessionConfigId, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOptions,
-    SessionConfigValueId, SessionId, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, StopReason, SubagentCapabilities, ToolCallUpdate, Usage,
+    CancelNotification, ClientCapabilities, ContentBlock, Implementation, InitializeRequest,
+    InitializeResponse, LoadSessionRequest, McpServer, Meta, NewSessionRequest, PermissionOption,
+    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigOptionValue, SessionConfigSelectOptions, SessionConfigValueId, SessionId,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, StopReason,
+    SubagentCapabilities, ToolCallUpdate, Usage,
 };
+use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
-    AcpAgent, AcpAgentConfig, Agent, Client, ConnectionTo, JsonRpcRequest, LineDirection, Lines,
-    Responder, UntypedMessage, is_incoming_transport_closed,
+    AcpAgent, AcpAgentConfig, Agent, Client, Error, ErrorCode, JsonRpcRequest, LineDirection,
+    Lines, UntypedMessage, is_incoming_transport_closed,
 };
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -355,6 +356,13 @@ pub struct Connect {
     /// MCP servers for `session/new` / `session/load` `mcpServers` (75 §9):
     /// the theuth shim, or nothing.
     pub mcp_servers: Vec<McpServer>,
+    /// `agents.yaml` key for harness detection in `Link::open` (alongside command,
+    /// args, and `initialize.agentInfo.name`).
+    pub harness_key: Option<String>,
+    /// Extracted Claude Code plugin directory; when the harness is detected as
+    /// Claude Code, merged into `_meta.claudeCode.options.plugins` on both
+    /// `session/new` and `session/load`.
+    pub claude_plugin_dir: Option<PathBuf>,
 }
 
 /// One selectable value of a [`ConfigOption`].
@@ -403,7 +411,7 @@ impl From<&SessionConfigOption> for ConfigOption {
     fn from(o: &SessionConfigOption) -> Self {
         let (current, options) = match &o.kind {
             SessionConfigKind::Select(s) => {
-                let flat: Vec<&agent_client_protocol::schema::v1::SessionConfigSelectOption> =
+                let flat: Vec<&agent_client_protocol::v1::schema::SessionConfigSelectOption> =
                     match &s.options {
                         SessionConfigSelectOptions::Ungrouped(v) => v.iter().collect(),
                         SessionConfigSelectOptions::Grouped(g) => {
@@ -476,6 +484,12 @@ pub struct Harness {
     resumed: bool,
     /// `initialize.agentInfo` (name/version), when the harness sent one.
     agent: Option<Implementation>,
+    /// Detected Antigravity server variant, when applicable.
+    antigravity: Option<crate::antigravity::Variant>,
+    /// Harness-native mid-turn steering capability detected at `initialize`.
+    native_steer: Option<crate::steer_native::NativeSteer>,
+    /// `initialize.agentCapabilities.promptCapabilities`.
+    prompt_capabilities: agent_client_protocol::v1::schema::PromptCapabilities,
     /// The harness's `configOptions` (75 §8): from `session/new` | `session/load`,
     /// every `config_option_update`, every `set_config_option` response.
     options: Options,
@@ -539,6 +553,12 @@ struct Opened {
     options: Vec<SessionConfigOption>,
     /// `initialize.agentInfo`.
     agent: Option<Implementation>,
+    /// Detected Antigravity variant.
+    antigravity: Option<crate::antigravity::Variant>,
+    /// Detected native steering capability.
+    native_steer: Option<crate::steer_native::NativeSteer>,
+    /// `initialize.agentCapabilities.promptCapabilities`.
+    prompt_capabilities: agent_client_protocol::v1::schema::PromptCapabilities,
 }
 
 impl Link {
@@ -562,7 +582,7 @@ impl Link {
         let children: Arc<Mutex<opencode::Children>> = Arc::default();
         let children_typed = children.clone();
         let builder = Client
-            .builder()
+            .v1()
             .on_receive_notification(
                 async move |n: SessionNotification, _cx| {
                     // 75 §8: the option list is a session fact; keep it
@@ -737,6 +757,7 @@ impl Link {
     /// theuth skills back-channel, 141 D14) is retried once without it, with
     /// a warning naming the harness. Returns the session, whether it was
     /// loaded, its `configOptions` and the agent's `agentInfo`.
+    #[allow(clippy::too_many_arguments)]
     async fn open(
         &mut self,
         config: Option<&AcpAgentConfig>,
@@ -745,11 +766,23 @@ impl Link {
         meta: Option<Meta>,
         mcp: &[McpServer],
         authenticate: bool,
+        harness_key: Option<&str>,
+        claude_plugin_dir: Option<&Path>,
     ) -> Result<Opened, Fail> {
         let init: InitializeResponse = match self.request(initialize_request()).await {
             Ok(i) => i,
             Err(e) => return Err(Fail::Other(self.explain(e).await)),
         };
+        let cmd_str = config.map(|c| c.command().to_string_lossy().into_owned());
+        let cmd_args = config.map_or(&[][..], |c| c.arguments());
+        let native_steer = crate::steer_native::detect(&init, cmd_str.as_deref(), cmd_args);
+        let antigravity = crate::antigravity::detect(crate::antigravity::Probe {
+            command: cmd_str.as_deref(),
+            args: cmd_args,
+            agent_name: init.agent_info.as_ref().map(|a| a.name.as_str()),
+            agent_version: init.agent_info.as_ref().map(|a| a.version.as_str()),
+            ..Default::default()
+        });
         self.auth_methods = init.auth_methods.clone();
         let mut load = resume.filter(|_| init.agent_capabilities.load_session);
         let mut authenticated = false;
@@ -760,12 +793,33 @@ impl Link {
             .map(|a| a.name.clone())
             .or_else(|| config.map(|c| c.command().display().to_string()))
             .unwrap_or_else(|| "dialled harness".to_owned());
+        let cmd_str = config.map(|c| c.command().to_string_lossy().into_owned());
+        let args_slice: &[String] = config.map_or(&[], |c| c.arguments());
+        let is_claude = crate::HarnessKind::detect(
+            harness_key,
+            cmd_str.as_deref(),
+            args_slice,
+            init.agent_info.as_ref().map(|a| a.name.as_str()),
+        ) == Some(crate::HarnessKind::Claude);
+        let (new_meta, load_meta) = if is_claude {
+            if let Some(plugin_dir) = claude_plugin_dir {
+                (
+                    Some(merge_claude_plugin_meta(meta, plugin_dir)),
+                    Some(merge_claude_plugin_meta(None, plugin_dir)),
+                )
+            } else {
+                (meta, None)
+            }
+        } else {
+            (meta, None)
+        };
         loop {
             let servers = if with_mcp { mcp.to_vec() } else { Vec::new() };
             let opened = match &load {
                 Some(sid) => self
                     .request(
                         LoadSessionRequest::new(SessionId::new(sid.as_str()), cwd)
+                            .meta(load_meta.clone())
                             .mcp_servers(servers),
                     )
                     .await
@@ -779,7 +833,7 @@ impl Link {
                 None => self
                     .request(
                         NewSessionRequest::new(cwd)
-                            .meta(meta.clone())
+                            .meta(new_meta.clone())
                             .mcp_servers(servers),
                     )
                     .await
@@ -792,9 +846,12 @@ impl Link {
                         resumed,
                         options,
                         agent: init.agent_info,
+                        antigravity,
+                        native_steer,
+                        prompt_capabilities: init.agent_capabilities.prompt_capabilities,
                     });
                 }
-                Err(e) if e.code == ErrorCode::AuthRequired && !authenticated => {
+                Err(e) if e.code == ErrorCode::AUTH_REQUIRED && !authenticated => {
                     let agent_method = init.auth_methods.iter().find_map(|m| match m {
                         AuthMethod::Agent(a) => Some(a),
                         _ => None,
@@ -819,7 +876,7 @@ impl Link {
                 // 141 D14: the back-channel must never cost the session.
                 Err(e)
                     if with_mcp
-                        && e.code != ErrorCode::AuthRequired
+                        && e.code != ErrorCode::AUTH_REQUIRED
                         && !is_incoming_transport_closed(&e) =>
                 {
                     tracing::warn!(
@@ -857,6 +914,8 @@ impl Harness {
             model: want,
             effort,
             mcp_servers,
+            harness_key,
+            claude_plugin_dir,
         } = c;
         let config = transport.config().cloned();
         let meta = meta.as_ref().and_then(crate::SessionMeta::to_meta);
@@ -866,8 +925,20 @@ impl Harness {
             resumed,
             mut options,
             agent,
+            antigravity,
+            native_steer,
+            prompt_capabilities,
         } = match link
-            .open(config.as_ref(), &cwd, resume, meta, &mcp_servers, true)
+            .open(
+                config.as_ref(),
+                &cwd,
+                resume,
+                meta,
+                &mcp_servers,
+                true,
+                harness_key.as_deref(),
+                claude_plugin_dir.as_deref(),
+            )
             .await
         {
             Ok(s) => s,
@@ -887,6 +958,13 @@ impl Harness {
         }
         // 06 §8.4: `session/new` `_meta` sets nothing on opencode; the model
         // and effort go through `set_config_option`, after `session/load` too.
+        let want = want.map(|w| {
+            if antigravity.is_some() {
+                crate::antigravity::normalize_model_for_options(&w, &options).to_owned()
+            } else {
+                w
+            }
+        });
         if let Some(want) = want
             && current_model(&options).as_deref() != Some(want.as_str())
         {
@@ -925,6 +1003,9 @@ impl Harness {
             session,
             resumed,
             agent,
+            antigravity,
+            native_steer,
+            prompt_capabilities,
             options: shared,
             shutdown: Arc::new(Mutex::new(Some(shutdown))),
         })
@@ -967,12 +1048,13 @@ impl Harness {
     /// Would [`Self::set_config_option`]`(key, value)` pass the local checks
     /// now (the option exists, the value is listed)? The refusal text otherwise.
     pub fn check_option(&self, key: &str, value: &str) -> Result<(), String> {
-        resolve(
-            &self.options.lock().unwrap_or_else(|p| p.into_inner()),
-            key,
-            value,
-        )
-        .map(drop)
+        let opts = self.options.lock().unwrap_or_else(|p| p.into_inner());
+        let value = if self.antigravity.is_some() && key == "model" {
+            crate::antigravity::normalize_model_for_options(value, &opts)
+        } else {
+            value
+        };
+        resolve(&opts, key, value).map(drop)
     }
 
     /// `session/set_config_option` (75 §8): `key` is an option id or the
@@ -990,6 +1072,11 @@ impl Harness {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
+        let value = if self.antigravity.is_some() && key == "model" {
+            crate::antigravity::normalize_model_for_options(value, &current)
+        } else {
+            value
+        };
         let fresh = set_option(&self.cx, &self.session, &current, key, value).await?;
         *self.options.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
         Ok(self.options())
@@ -1007,21 +1094,63 @@ impl Harness {
         self.resumed
     }
 
-    /// One `session/prompt`; the returned future resolves with the stop reason
-    /// string (`end_turn` …) and the response's token usage, or `Err(text)` on
-    /// transport failure. Await it from a task, never from inside an SDK
-    /// handler. Dropping it cancels the request.
+    /// `initialize.agentCapabilities.promptCapabilities` advertised by the harness.
+    #[must_use]
+    pub fn prompt_capabilities(&self) -> &agent_client_protocol::v1::schema::PromptCapabilities {
+        &self.prompt_capabilities
+    }
+
+    /// One `session/prompt` with a single text block; see [`Self::prompt_blocks`].
     pub fn prompt(&self, text: String) -> Turn {
+        self.prompt_blocks(vec![ContentBlock::from(text)])
+    }
+
+    /// One `session/prompt` carrying arbitrary ACP `ContentBlock`s; the returned
+    /// future resolves with the stop reason string (`end_turn` …) and the
+    /// response's token usage, or `Err(text)` on transport failure. Await it
+    /// from a task, never from inside an SDK handler. Dropping it cancels the
+    /// request.
+    pub fn prompt_blocks(&self, blocks: Vec<ContentBlock>) -> Turn {
         let cx = self.cx.clone();
         let session = self.session.clone();
         Box::pin(async move {
             let r = cx
-                .send_request(PromptRequest::new(session, vec![ContentBlock::from(text)]))
+                .send_request(PromptRequest::new(session, blocks))
                 .block_task()
                 .await
                 .map_err(|e| error_text(&e))?;
             Ok((stop_reason(r.stop_reason), r.usage))
         })
+    }
+
+    /// Harness-native mid-turn steering capability detected at `initialize`.
+    #[must_use]
+    pub fn native_steer(&self) -> Option<crate::steer_native::NativeSteer> {
+        self.native_steer
+    }
+
+    /// Deliver a mid-turn steer without `session/cancel` when supported by the
+    /// connected harness; returns `None` if the harness does not support native
+    /// steering (caller falls back to cancel + re-prompt).
+    #[must_use]
+    pub fn steer(&self, text: String) -> Option<crate::steer_native::SteerDelivery> {
+        match self.native_steer? {
+            crate::steer_native::NativeSteer::ExtensionMethod => {
+                Some(crate::steer_native::SteerDelivery::Extension(
+                    crate::steer_native::send_extension_steer(
+                        self.cx.clone(),
+                        self.session.clone(),
+                        text,
+                    ),
+                ))
+            }
+            crate::steer_native::NativeSteer::ClaudePromptQueueing
+            | crate::steer_native::NativeSteer::AntigravityConcurrentPrompt => {
+                Some(crate::steer_native::SteerDelivery::ConcurrentPrompt(
+                    self.prompt(text),
+                ))
+            }
+        }
     }
 
     /// `session/cancel` notification; the in-flight prompt then resolves `cancelled`.
@@ -1287,7 +1416,7 @@ pub async fn probe(transport: Transport, stderr_log: PathBuf) -> ProbeResult {
             Ok(l) => l,
             Err(status) => return Err((status, Vec::new())),
         };
-        let r = link.open(config.as_ref(), &cwd, None, None, &[], false).await;
+        let r = link.open(config.as_ref(), &cwd, None, None, &[], false, None, None).await;
         let auth_methods = auth_methods_info(&link.auth_methods);
         match r {
             Ok(_) => Ok(auth_methods),
@@ -1421,6 +1550,46 @@ fn login_command(config: Option<&AcpAgentConfig>, methods: &[AuthMethod]) -> Str
 }
 
 /// Serde name of a stop reason (`end_turn`, `cancelled`, …).
+/// Merge `_meta.claudeCode.options.plugins = [{"type": "local", "path": "<plugin_dir>"}]`
+/// into an existing `_meta` map, preserving all unrelated keys and any existing
+/// `claudeCode` options or plugins (idempotent on duplicate path).
+#[must_use]
+pub fn merge_claude_plugin_meta(base: Option<Meta>, plugin_dir: &Path) -> Meta {
+    let mut meta = base.unwrap_or_default();
+    let path_str = plugin_dir.to_string_lossy().into_owned();
+    let entry = serde_json::json!({
+        "type": "local",
+        "path": path_str,
+    });
+    let claude = meta
+        .entry("claudeCode".to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !claude.is_object() {
+        *claude = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let options = claude
+        .as_object_mut()
+        .expect("object")
+        .entry("options".to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !options.is_object() {
+        *options = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let plugins = options
+        .as_object_mut()
+        .expect("object")
+        .entry("plugins".to_owned())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    if !plugins.is_array() {
+        *plugins = serde_json::Value::Array(Vec::new());
+    }
+    let arr = plugins.as_array_mut().expect("array");
+    if !arr.contains(&entry) {
+        arr.push(entry);
+    }
+    meta
+}
+
 pub(crate) fn stop_reason(s: StopReason) -> String {
     serde_json::to_value(s)
         .ok()
@@ -1468,7 +1637,7 @@ fn open_log(path: &Path) -> Option<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::schema::v1::{AuthMethodAgent, AuthMethodTerminal};
+    use agent_client_protocol::v1::schema::{AuthMethodAgent, AuthMethodTerminal};
 
     #[test]
     fn stop_reasons_are_serde_names() {
@@ -1670,12 +1839,12 @@ mod tests {
         assert!(r.tool_call.tool_call_id.0.contains(':'));
         assert_eq!(
             r.tool_call.fields.kind,
-            Some(agent_client_protocol::schema::v1::ToolKind::Edit)
+            Some(agent_client_protocol::v1::schema::ToolKind::Edit)
         );
         let content = r.tool_call.fields.content.as_deref().unwrap();
         assert!(matches!(
             content[0],
-            agent_client_protocol::schema::v1::ToolCallContent::Diff { .. }
+            agent_client_protocol::v1::schema::ToolCallContent::Diff { .. }
         ));
         assert_eq!(
             r.tool_call.fields.locations.as_deref().unwrap()[0].path,
@@ -1688,7 +1857,7 @@ mod tests {
             assert_eq!(ids, ["once", "always", "reject"], "{version}");
             assert_eq!(
                 r.tool_call.fields.kind,
-                Some(agent_client_protocol::schema::v1::ToolKind::Execute)
+                Some(agent_client_protocol::v1::schema::ToolKind::Execute)
             );
         }
     }
@@ -1698,7 +1867,7 @@ mod tests {
     /// carries `used`/`size`/`cost` on both.
     #[test]
     fn usage_fixtures_deserialize() {
-        use agent_client_protocol::schema::v1::{PromptResponse, UsageUpdate};
+        use agent_client_protocol::v1::schema::{PromptResponse, UsageUpdate};
         for version in ["2.0.22", "1.18.30"] {
             let r: PromptResponse =
                 serde_json::from_value(fixture(version, "prompt.result.json")).unwrap();
@@ -1856,6 +2025,8 @@ mod tests {
                 model: None,
                 effort: None,
                 mcp_servers: Vec::new(),
+                harness_key: None,
+                claude_plugin_dir: None,
             },
             tx,
         )
@@ -1878,6 +2049,8 @@ mod tests {
             model: None,
             effort: None,
             mcp_servers,
+            harness_key: None,
+            claude_plugin_dir: None,
         }
     }
 
@@ -1989,7 +2162,7 @@ exit 3
     }
 
     fn shim() -> McpServer {
-        use agent_client_protocol::schema::v1::McpServerStdio;
+        use agent_client_protocol::v1::schema::McpServerStdio;
         McpServer::Stdio(McpServerStdio::new("theuth", "/usr/bin/true"))
     }
 
@@ -2038,6 +2211,150 @@ exit 3
             ]
         );
         h.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_plugin_meta_merges_and_preserves_existing() {
+        let dir = Path::new("/data/harness-plugins/claude-code");
+        let fresh = merge_claude_plugin_meta(None, dir);
+        assert_eq!(
+            serde_json::Value::Object(fresh.clone()),
+            serde_json::json!({
+                "claudeCode": {
+                    "options": {
+                        "plugins": [{ "type": "local", "path": "/data/harness-plugins/claude-code" }]
+                    }
+                }
+            })
+        );
+        // Idempotent when merged a second time.
+        let again = merge_claude_plugin_meta(Some(fresh), dir);
+        assert_eq!(
+            again["claudeCode"]["options"]["plugins"].as_array().unwrap().len(),
+            1
+        );
+
+        // Preserves unrelated `_meta` keys, `claudeCode.options` fields, and existing plugins.
+        let mut base: Meta = serde_json::from_value(serde_json::json!({
+            "theuth": { "model": "opus" },
+            "claudeCode": {
+                "options": {
+                    "strictMcpConfig": true,
+                    "plugins": [{ "type": "local", "path": "/other/plugin" }]
+                }
+            }
+        }))
+        .unwrap();
+        base = merge_claude_plugin_meta(Some(base), dir);
+        assert_eq!(base["theuth"]["model"], "opus");
+        assert_eq!(base["claudeCode"]["options"]["strictMcpConfig"], true);
+        let plugins = base["claudeCode"]["options"]["plugins"].as_array().unwrap();
+        assert_eq!(plugins.len(), 2);
+        assert_eq!(plugins[0]["path"], "/other/plugin");
+        assert_eq!(plugins[1]["path"], "/data/harness-plugins/claude-code");
+    }
+
+    #[derive(Debug)]
+    struct ClaudeMetaSpy {
+        seen: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Dialer for ClaudeMetaSpy {
+        async fn dial(&self) -> Result<LineDuplex, String> {
+            use futures::{SinkExt, StreamExt};
+            let (ours, theirs) = tokio::io::duplex(1 << 16);
+            let seen = self.seen.clone();
+            tokio::spawn(async move {
+                let mut d = crate::mesh::line_duplex(Box::new(theirs));
+                while let Some(Ok(line)) = d.incoming.next().await {
+                    let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else {
+                        continue;
+                    };
+                    seen.lock().unwrap_or_else(|p| p.into_inner()).push(req.clone());
+                    let Some(id) = req.get("id").cloned() else {
+                        continue;
+                    };
+                    let reply = match req["method"].as_str().unwrap_or("") {
+                        "initialize" => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": 1,
+                                "agentCapabilities": {"loadSession": true},
+                                "authMethods": [],
+                                "agentInfo": {"name": "claude-agent-acp", "version": "0.113.0"}
+                            }
+                        }),
+                        "session/new" => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {"sessionId": "claude-s1"}
+                        }),
+                        "session/load" => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {}
+                        }),
+                        _ => continue,
+                    };
+                    if d.outgoing.send(reply.to_string()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            Ok(crate::mesh::line_duplex(Box::new(ours)))
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_plugin_meta_sent_on_session_new_and_load_via_agent_info() {
+        let dir = scratch("claude-meta");
+        let plugin_dir = dir.join("harness-plugins/claude-code");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let dialer = Arc::new(ClaudeMetaSpy { seen: seen.clone() });
+
+        // session/new with existing SessionMeta
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut c = connect_to(Transport::Dial(dialer.clone()), &dir, Vec::new());
+        c.meta = Some(crate::SessionMeta {
+            model: Some("opus".into()),
+            ..Default::default()
+        });
+        c.claude_plugin_dir = Some(plugin_dir.clone());
+        let h = Harness::connect(c, tx).await.unwrap();
+        h.close();
+
+        {
+            let reqs = seen.lock().unwrap_or_else(|p| p.into_inner());
+            let new_req = reqs.iter().find(|r| r["method"] == "session/new").unwrap();
+            assert_eq!(new_req["params"]["_meta"]["theuth"]["model"], "opus");
+            assert_eq!(
+                new_req["params"]["_meta"]["claudeCode"]["options"]["plugins"][0]["path"],
+                plugin_dir.to_string_lossy().as_ref()
+            );
+        }
+
+        // session/load also carries _meta.claudeCode.options.plugins
+        seen.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut c = connect_to(Transport::Dial(dialer), &dir, Vec::new());
+        c.resume = Some("claude-s1".into());
+        c.claude_plugin_dir = Some(plugin_dir.clone());
+        let h = Harness::connect(c, tx).await.unwrap();
+        assert!(h.resumed());
+        h.close();
+
+        {
+            let reqs = seen.lock().unwrap_or_else(|p| p.into_inner());
+            let load_req = reqs.iter().find(|r| r["method"] == "session/load").unwrap();
+            assert_eq!(
+                load_req["params"]["_meta"]["claudeCode"]["options"]["plugins"][0]["path"],
+                plugin_dir.to_string_lossy().as_ref()
+            );
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

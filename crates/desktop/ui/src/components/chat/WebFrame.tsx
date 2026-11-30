@@ -1,4 +1,5 @@
-import { AppWindow, ArrowLeft, ArrowRight, Bot, ExternalLink, Globe, RotateCw, Square, X } from 'lucide-react'
+import { AppWindow, ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, Square, X } from 'lucide-react'
+import { ThetaGlyph } from '@/components/Mark'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useNativeLayer, warn } from '@/components/chat/web-native-frame'
 import { SidebarToggle } from '@/components/chat/SidebarToggle'
@@ -265,7 +266,7 @@ export function FrameFace(p: { live: boolean; occluded: boolean; remote: boolean
 export function AgentBar({ stopping, onStop }: { stopping: boolean; onStop: () => void }) {
   return (
     <div role="status" aria-label="Agent is using this page" className="flex h-9 shrink-0 items-center gap-2 border-t bg-accent px-3 text-xs">
-      <Bot className="size-4 shrink-0 text-fg-secondary" aria-hidden="true" />
+      <ThetaGlyph animate={!stopping} className="size-4 text-fg-secondary" />
       <span className="min-w-0 flex-1 truncate">{stopping ? 'Stopping…' : 'Agent is using this page'}</span>
       <Button variant="outline" size="xs" className="pointer-coarse:min-h-9" aria-label="Stop the agent on this page" disabled={stopping} onClick={onStop}>
         <Square aria-hidden="true" />

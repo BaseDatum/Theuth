@@ -82,6 +82,7 @@ const plain = (md: string) =>
  * arrived.
  */
 export function extractLinks(text: string, open = false): FoundLink[] {
+  if (!text.includes('://') && !/www\./i.test(text)) return []
   let masked = maskCode(text)
   const found: (FoundLink & { at: number })[] = []
   const take = (re: RegExp, each: (m: RegExpExecArray) => FoundLink | null) => {
@@ -148,11 +149,11 @@ function entryLinks(e: Entry & { kind: 'assistant' }): FoundLink[] {
   return links
 }
 
-/** The chat's links, newest first: deduplicated by normalized URL, each with its latest text, href and reply. */
-export function collectLinks(entries: readonly Entry[]): ChatLink[] {
+function collectLinksInternal(entries: readonly Entry[], skipOpen: boolean): ChatLink[] {
   const byKey = new Map<string, ChatLink>()
   for (const e of entries) {
     if (e.kind !== 'assistant') continue
+    if (skipOpen && e.open) continue
     for (const l of entryLinks(e)) {
       const key = normalizeUrl(l.href)
       if (key === null) continue
@@ -163,20 +164,53 @@ export function collectLinks(entries: readonly Entry[]): ChatLink[] {
   return [...byKey.values()].reverse()
 }
 
+/** The chat's links, newest first: deduplicated by normalized URL, each with its latest text, href and reply. */
+export function collectLinks(entries: readonly Entry[]): ChatLink[] {
+  return collectLinksInternal(entries, false)
+}
+
 const same = (a: readonly ChatLink[], b: readonly ChatLink[]) =>
   a.length === b.length && a.every((x, i) => { const y = b[i]!; return x.key === y.key && x.href === y.href && x.text === y.text && x.entryId === y.entryId && x.turn === y.turn })
 
 const NONE: ChatLink[] = []
 const byEntries = new WeakMap<readonly Entry[], ChatLink[]>()
+const bySettledEntries = new WeakMap<readonly Entry[], ChatLink[]>()
 
-/** `collectLinks` for `session`, re-rendering only when the list itself changes (a streaming delta mostly does not). */
+/** `collectLinks` for `session`, skipping regex + URL extraction on 60 Hz streaming deltas while `open === true`
+ * and preserving array reference equality when the extracted links have not changed. */
 export function useChatLinks(session: string): ChatLink[] {
   const prev = useRef<ChatLink[]>(NONE)
+  const lastSession = useRef(session)
+  const lastVer = useRef(-1)
+  const lastTailOpen = useRef(false)
+  if (lastSession.current !== session) {
+    lastSession.current = session
+    lastVer.current = -1
+    lastTailOpen.current = false
+  }
   return useSessions((s) => {
-    const entries = s.sessions[session]?.entries
-    if (!entries) return NONE
-    let next = byEntries.get(entries)
-    if (!next) byEntries.set(entries, (next = collectLinks(entries)))
+    const slice = s.sessions[session]
+    const entries = slice?.entries
+    if (!entries || entries.length === 0) {
+      lastVer.current = slice?.entriesVersion ?? -1
+      lastTailOpen.current = false
+      prev.current = NONE
+      return NONE
+    }
+    const ver = slice.entriesVersion
+    const tail = entries[entries.length - 1]
+    const tailOpen = tail?.kind === 'assistant' && tail.open === true
+    if (tailOpen && ver === lastVer.current && lastTailOpen.current) {
+      return prev.current
+    }
+    lastVer.current = ver
+    lastTailOpen.current = tailOpen
+    const cache = tailOpen ? bySettledEntries : byEntries
+    let next = cache.get(entries)
+    if (!next) {
+      next = collectLinksInternal(entries, tailOpen)
+      cache.set(entries, next)
+    }
     if (!same(prev.current, next)) prev.current = next
     return prev.current
   })

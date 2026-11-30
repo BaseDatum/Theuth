@@ -2,7 +2,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { useMutation, useQueries } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { MessageSquare, TriangleAlert } from 'lucide-react'
-import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Streamdown } from 'streamdown'
 import { ProjectPicker } from '@/components/chat/ProjectPicker'
@@ -32,6 +32,7 @@ import type { Task } from "@/rpc/bindings/method.roster.output"
 import type { TaskEvent } from "@/rpc/bindings/method.roster.output"
 import type { TaskPatch } from '@/rpc/bindings/method.roster.input'
 import { AttachmentsEditor } from './Attachments'
+import { InlineEdit } from './InlineEdit'
 import { rememberOpenedTask } from './boardMemory'
 import { MoveButton, TaskMenu } from './MoveHome'
 import { OwnerSelect } from './OwnerSelect'
@@ -40,7 +41,7 @@ import { TaskChips } from './TaskChips'
 import { blockersOf, dependentsOf } from './TaskModal'
 import { askSecs, engineName, homeLine } from './home'
 import { actionsFor, age, ownerLabel, ownerText, parseBlocker, parseOwner, shortId, stateChip, wakePhrase } from './helpers'
-import { doneBecause, useAgents, useCloseDone, useInvalidateTasks, useMesh, useMoveTask, useTask, useTaskEvents, useTasks } from './queries'
+import { doneBecause, useAgents, useCloseDone, useInvalidateTasks, useMesh, useMoveTask, useTask, useTaskEvents, useTaskUpdate, useTasks } from './queries'
 
 /**
  * `/tasks/$id` (67 §12, 69): brief, blocked-by and blocks (editable chips), placement, the thread document with a
@@ -53,6 +54,9 @@ export function TaskDetail({ id }: { id: string }) {
   const mesh = useMesh()
   const info = useConnection((s) => s.info)
   const [confirmCancel, setConfirmCancel] = useState(false)
+  const rename = useTaskUpdate(id)
+  // A paste of files anywhere on the page (title and brief included) attaches them to this task.
+  const page = useRef<HTMLElement | null>(document.documentElement)
   // 118: the board scrolls this card into view and rings it when the user comes back.
   useEffect(() => rememberOpenedTask(id), [id])
   if (task.isPending) {
@@ -88,7 +92,14 @@ export function TaskDetail({ id }: { id: string }) {
       title={
         <h2 className="flex min-w-0 flex-1 items-center gap-2 truncate text-sm font-semibold">
           <ProjectIcon project={t.project} className="size-4" />
-          <span className="truncate">{t.title}</span>
+          <InlineEdit
+            className="min-w-0 truncate"
+            label="title"
+            required
+            value={t.title}
+            display={<span className="truncate">{t.title}</span>}
+            onSave={(v, settled) => rename.mutate({ title: v }, { onSettled: settled })}
+          />
           <StateBadge task={t} />
         </h2>
       }
@@ -121,11 +132,23 @@ export function TaskDetail({ id }: { id: string }) {
               </div>
             )}
             <Section title="Brief">
-              <Streamdown mode="static" className="text-sm">
-                {t.brief || '_No brief._'}
-              </Streamdown>
+              <InlineEdit
+                multiline
+                label="brief"
+                value={t.brief}
+                display={
+                  t.brief ? (
+                    <Streamdown mode="static" className="text-sm">
+                      {t.brief}
+                    </Streamdown>
+                  ) : (
+                    <p className="text-sm text-fg-tertiary">Add a brief…</p>
+                  )
+                }
+                onSave={(v, settled) => rename.mutate({ brief: v }, { onSettled: settled })}
+              />
             </Section>
-            <Attachments task={t} />
+            <Attachments task={t} pasteRoot={page} />
             <Relations task={t} />
             <Hierarchy task={t} />
             <Placement task={t} events={events.data ?? []} />
@@ -212,7 +235,7 @@ function StateBadge({ task: t }: { task: Task }) {
 }
 
 /** Chips + picker over `task_update {attachments}` (replace whole); each change is an `attached`/`detached` event. */
-function Attachments({ task: t }: { task: Task }) {
+function Attachments({ task: t, pasteRoot }: { task: Task; pasteRoot: RefObject<HTMLElement | null> }) {
   const api = useApi()
   const invalidate = useInvalidateTasks()
   const patch = useMutation({
@@ -222,7 +245,7 @@ function Attachments({ task: t }: { task: Task }) {
   })
   return (
     <Section title={t.attachments.length ? `Attachments ${t.attachments.length}` : 'Attachments'}>
-      <AttachmentsEditor value={t.attachments} onChange={(next) => patch.mutate(next)} disabled={patch.isPending} />
+      <AttachmentsEditor value={t.attachments} onChange={(next) => patch.mutate(next)} disabled={patch.isPending} pasteRoot={pasteRoot} />
     </Section>
   )
 }

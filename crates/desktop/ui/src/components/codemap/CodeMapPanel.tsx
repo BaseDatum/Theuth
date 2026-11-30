@@ -309,6 +309,7 @@ export function CodeMapPanel({
 
   const keys = (e: KeyboardEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).tagName === 'INPUT') return
+    if (e.metaKey || e.ctrlKey || e.altKey) return
     if (e.key === 'Escape') {
       if (menu || snap) {
         setMenu(null)

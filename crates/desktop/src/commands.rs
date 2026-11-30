@@ -106,7 +106,7 @@ pub(crate) fn window_title(content: &str) -> Option<String> {
 /// it follows from then on; both go through [`window_title`].
 #[cfg(desktop)]
 #[tauri::command]
-pub fn open_window(
+pub async fn open_window(
     app: AppHandle,
     label: String,
     url: String,
@@ -115,45 +115,49 @@ pub fn open_window(
     if !label.starts_with(POPOUT_PREFIX) {
         return Err(format!("window label must start with `{POPOUT_PREFIX}`"));
     }
-    if let Some(win) = app.get_webview_window(&label) {
-        let _ = win.unminimize();
-        win.show().map_err(|e| e.to_string())?;
-        return win.set_focus().map_err(|e| e.to_string());
-    }
-    // Tauri's file-drop interception swallows every in-page HTML5 drop in WKWebView (BLOCKNOTE-DRAG); the main
-    // window turns it off in tauri.conf.json (`dragDropEnabled: false`), pop-outs here.
-    // Background: the page colour for the system appearance (DARK-FLASH), read off main since this window
-    // does not exist yet; `ThemeChanged` keeps it current afterwards.
-    let dark = app
-        .get_webview_window("main")
-        .and_then(|w| w.theme().ok())
-        .is_some_and(|t| t == tauri::Theme::Dark);
-    let (w, h): (f64, f64) =
-        if label.starts_with("popout-note-") || label.starts_with("popout-meeting-note-") {
-            (880.0, 1000.0)
-        } else if label.starts_with("popout-notebook-") {
-            (1100.0, 720.0) // 144 wave 2: three columns, landscape; the OS clamps to the screen
-        } else {
-            (960.0, 720.0)
-        };
-    let initial = title
-        .as_deref()
-        .and_then(window_title)
-        .unwrap_or_else(|| APP_NAME.to_owned());
-    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
-        .title(initial)
-        .background_color(crate::page_background(dark))
-        .disable_drag_drop_handler()
-        .inner_size(w, h)
-        .min_inner_size(480.0, 360.0)
-        .on_document_title_changed(|win, title| {
-            if let Some(title) = window_title(&title) {
-                let _ = win.set_title(&title);
-            }
-        })
-        .build()
-        .map(drop)
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.unminimize();
+            win.show().map_err(|e| e.to_string())?;
+            return win.set_focus().map_err(|e| e.to_string());
+        }
+        // Tauri's file-drop interception swallows every in-page HTML5 drop in WKWebView (BLOCKNOTE-DRAG); the main
+        // window turns it off in tauri.conf.json (`dragDropEnabled: false`), pop-outs here.
+        // Background: the page colour for the system appearance (DARK-FLASH), read off main since this window
+        // does not exist yet; `ThemeChanged` keeps it current afterwards.
+        let dark = app
+            .get_webview_window("main")
+            .and_then(|w| w.theme().ok())
+            .is_some_and(|t| t == tauri::Theme::Dark);
+        let (w, h): (f64, f64) =
+            if label.starts_with("popout-note-") || label.starts_with("popout-meeting-note-") {
+                (880.0, 1000.0)
+            } else if label.starts_with("popout-notebook-") {
+                (1100.0, 720.0) // 144 wave 2: three columns, landscape; the OS clamps to the screen
+            } else {
+                (960.0, 720.0)
+            };
+        let initial = title
+            .as_deref()
+            .and_then(window_title)
+            .unwrap_or_else(|| APP_NAME.to_owned());
+        WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+            .title(initial)
+            .background_color(crate::page_background(dark))
+            .disable_drag_drop_handler()
+            .inner_size(w, h)
+            .min_inner_size(480.0, 360.0)
+            .on_document_title_changed(|win, title| {
+                if let Some(title) = window_title(&title) {
+                    let _ = win.set_title(&title);
+                }
+            })
+            .build()
+            .map(drop)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Connect (probe, else spawn on a pty and wait for the port); cached after the

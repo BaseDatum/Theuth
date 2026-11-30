@@ -540,6 +540,17 @@ impl Roster {
             }
             Err(e) => tracing::warn!("open episodes not read: {e:#}"),
         }
+        // Seed `before` from the SQLite mirror so unchanged `agents/*.md` files
+        // do not trigger replicated UPSERTs on every boot.
+        if let Ok(existing) = me.store.list_agents().await
+            && !existing.is_empty()
+        {
+            let seeded: BTreeMap<String, desk::Parsed> = existing
+                .into_iter()
+                .map(|f| (f.name.as_str().to_owned(), Ok(f)))
+                .collect();
+            me.shared.set_files(seeded, me.theuth_file());
+        }
         me.reconcile().await;
         me
     }
@@ -2006,6 +2017,7 @@ impl Roster {
 
     /// Tasks the agent owns in `todo | doing | blocked | review`, and whether
     /// every one of them is blocked. `(0, false)` while the tasks plugin is not up.
+    #[cfg(test)]
     async fn open_tasks(&self, name: &str) -> (u32, bool) {
         let Some(t) = tasks::actor() else {
             return (0, false);
@@ -2029,6 +2041,7 @@ impl Roster {
         }
     }
 
+    #[cfg(test)]
     async fn summary(&self, f: AgentFile) -> AgentSummary {
         let name = f.name.as_str().to_owned();
         let desk = self.shared.desk(&name);
@@ -2078,6 +2091,7 @@ impl Roster {
 
     /// 179 D9: a paused agent's unclaimed wakes, and whether a turn of its
     /// desk tree is suspended; `(0, false)` without the actors.
+    #[cfg(test)]
     async fn paused_state(&self, name: &str, desk: Option<runtime::SessionId>) -> (u32, bool) {
         let held = match tasks::actor() {
             Some(t) => t.ask(tasks::HeldWakes(name.to_owned())).await.unwrap_or(0),
@@ -2488,15 +2502,26 @@ impl Message<DeliverWake> for Roster {
             if self.diagnosed.insert(m.wake.key.clone())
                 && let Some(t) = &m.task
             {
-                self.thread_note(
-                    t,
-                    &format!(
-                        "wake `{}` for {} held: {why}",
-                        m.wake.reason.as_str(),
-                        m.agent
-                    ),
-                )
-                .await;
+                let task_id = t.id.clone();
+                let text = format!(
+                    "wake `{}` for {} held: {why}",
+                    m.wake.reason.as_str(),
+                    m.agent
+                );
+                // Off Roster's mailbox so a slow or dead remote thread peer can never stall Roster.
+                tokio::spawn(async move {
+                    if let Some(tasks) = tasks::actor() {
+                        let _ = tasks
+                            .ask(tasks::CommentTask {
+                                id: task_id,
+                                text,
+                                progress: true,
+                                actor: "system".into(),
+                                session: None,
+                            })
+                            .await;
+                    }
+                });
             }
             // `Err` leaves the wake unclaimed and retried by the ledger (5 s → 5 min):
             // it is delivered once the gate opens; the diagnostic is written once.
@@ -2932,18 +2957,124 @@ impl Message<ListAgents> for Roster {
     type Reply = Result<Vec<AgentSummary>, String>;
 
     async fn handle(&mut self, _: ListAgents, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let mut out = Vec::new();
+        // Fetch all open tasks across all agents in a single cross-actor ask instead of N serial asks.
+        let mut task_counts: HashMap<String, (u32, bool)> = HashMap::new();
+        if let Some(t) = tasks::actor() {
+            let filter = tasks::TaskFilter {
+                state: Some(vec![
+                    tasks::TaskState::Todo,
+                    tasks::TaskState::Doing,
+                    tasks::TaskState::Blocked,
+                    tasks::TaskState::Review,
+                ]),
+                ..Default::default()
+            };
+            if let Ok(list) = t.ask(tasks::ListTasks(filter)).await {
+                for task in list {
+                    if let tasks::Owner::Agent(agent) = task.owner {
+                        let entry = task_counts.entry(agent).or_insert((0, true));
+                        entry.0 += 1;
+                        entry.1 &= task.state == tasks::TaskState::Blocked;
+                    }
+                }
+            }
+        }
+
+        let month = budget::month(now_ms());
+        let tasks_ref = tasks::actor();
+        let agents_ref = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+            .ok()
+            .flatten();
+
+        let mut slots: Vec<Option<AgentSummary>> = Vec::new();
+        let mut join_set = tokio::task::JoinSet::new();
+
+        let push_valid = |f: AgentFile,
+                              slots: &mut Vec<Option<AgentSummary>>,
+                              join_set: &mut tokio::task::JoinSet<(usize, AgentSummary)>| {
+            let idx = slots.len();
+            slots.push(None);
+            let name = f.name.as_str().to_owned();
+            let desk = self.shared.desk(&name);
+            let (open_tasks, all_blocked) = task_counts
+                .get(&name)
+                .copied()
+                .map(|(n, blk)| (n, n > 0 && blk))
+                .unwrap_or((0, false));
+            let status = if f.proposed_by.is_some() {
+                AgentStatus::Proposed
+            } else if f.paused {
+                AgentStatus::Paused
+            } else if desk.is_some_and(|d| self.working(d)) {
+                AgentStatus::Working
+            } else if all_blocked {
+                AgentStatus::Blocked
+            } else {
+                AgentStatus::Idle
+            };
+            let waiting_on = self
+                .desks
+                .get(&name)
+                .filter(|d| d.serving.is_some() && !d.working)
+                .and_then(|_| self.waiting.get(&name).cloned())
+                .unwrap_or_default();
+            let store = self.store.clone();
+            let month = month.clone();
+            let tasks_ref = tasks_ref.clone();
+            let agents_ref = agents_ref.clone();
+            join_set.spawn(async move {
+                let spend_fut = async {
+                    store.spent_month(&name, &month).await.unwrap_or(0.0)
+                };
+                let paused_fut = async {
+                    if status != AgentStatus::Paused {
+                        return (0u32, false);
+                    }
+                    let held_fut = async {
+                        match tasks_ref {
+                            Some(t) => t.ask(tasks::HeldWakes(name.clone())).await.unwrap_or(0),
+                            None => 0,
+                        }
+                    };
+                    let suspended_fut = async {
+                        match (desk, agents_ref) {
+                            (Some(d), Some(a)) => a
+                                .ask(agent::supervisor::TreeSuspended(d))
+                                .await
+                                .unwrap_or(false),
+                            _ => false,
+                        }
+                    };
+                    tokio::join!(held_fut, suspended_fut)
+                };
+                let (spent_month, (held_wakes, suspended)) = tokio::join!(spend_fut, paused_fut);
+                let summary = AgentSummary {
+                    isolated_memory: f.isolated_memory,
+                    file: f,
+                    status,
+                    desk: desk.map(|d| d.to_string()),
+                    open_tasks,
+                    spent_month,
+                    error: None,
+                    waiting_on,
+                    held_wakes,
+                    suspended,
+                };
+                (idx, summary)
+            });
+        };
+
         if let Some(t) = self.shared.theuth() {
-            out.push(self.summary(t).await);
+            push_valid(t, &mut slots, &mut join_set);
         }
         for (name, parsed) in self.shared.files() {
             match parsed {
-                Ok(f) => out.push(self.summary(f).await),
+                Ok(f) => push_valid(f, &mut slots, &mut join_set),
                 Err(e) => {
                     let Ok(agent) = AgentName::new(&name) else {
                         continue;
                     };
-                    out.push(AgentSummary {
+                    slots.push(Some(AgentSummary {
                         isolated_memory: false,
                         file: AgentFile {
                             title: name.clone(),
@@ -2979,11 +3110,16 @@ impl Message<ListAgents> for Roster {
                         waiting_on: Vec::new(),
                         held_wakes: 0,
                         suspended: false,
-                    });
+                    }));
                 }
             }
         }
-        Ok(out)
+        while let Some(res) = join_set.join_next().await {
+            if let Ok((idx, summary)) = res {
+                slots[idx] = Some(summary);
+            }
+        }
+        Ok(slots.into_iter().flatten().collect())
     }
 }
 

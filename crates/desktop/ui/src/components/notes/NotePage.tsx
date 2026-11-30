@@ -17,6 +17,7 @@ import { NoteChat } from '@/components/notes/NoteChat'
 import { titleAfter } from '@/components/notes/title'
 import { useNotes } from '@/components/notes/useNotes'
 import { ago } from '@/components/sidebar/AgentTree'
+import { useSetTileTitle, useTileClose } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
 import { DictationButton } from '@/components/ui/dictation'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -110,6 +111,9 @@ export function NoteView({
   embedded = false,
   meeting,
   hidePopout = false,
+  onNewConsumed,
+  onDeleted,
+  onTitleChange,
 }: {
   id: string
   isNew?: boolean
@@ -118,11 +122,19 @@ export function NoteView({
   meeting?: string
   /** The host draws Open in new window itself (the note tile's header). */
   hidePopout?: boolean
+  /** Called once `isNew` has selected the title in embedded mode instead of navigating the outer router. */
+  onNewConsumed?: () => void
+  /** Called after deleting the note in embedded mode instead of navigating the outer router to `/notes`. */
+  onDeleted?: () => void
+  /** Called whenever the note's live title changes (e.g. to keep the enclosing tile's tab title in sync). */
+  onTitleChange?: (title: string) => void
 }) {
   const canQuery1 = useQuerySupport(["meeting_get"])
   const api = useApi()
   const qc = useQueryClient()
   const navigate = useNavigate()
+  const closeTile = useTileClose()
+  const setTileTitle = useSetTileTitle()
   const target = useMemo(() => ({ doc: id }), [id])
   const live = useDocument(target)
   const [title, rename] = useNoteTitle(id, live.provider)
@@ -131,6 +143,8 @@ export function NoteView({
   const [attaching, setAttaching] = useState(false)
   const [snapshots, setSnapshots] = useState(false)
   const titleInput = useRef<HTMLInputElement>(null)
+  const onNewConsumedRef = useRef(onNewConsumed)
+  onNewConsumedRef.current = onNewConsumed
   // 66 §3.1: the note as a reference — the live title, the list row's facts for `meta` when the list has it.
   const summary = useNotes().data?.find((n) => n.id === id)
   const doc: AttachRef = { kind: 'note', id, title: title || 'Untitled', meta: summary ? subtitle({ kind: 'note', doc: summary }) : '' }
@@ -140,6 +154,11 @@ export function NoteView({
   useEffect(() => {
     if (!embedded) document.title = title
   }, [title, embedded])
+  useEffect(() => {
+    if (!title) return
+    onTitleChange?.(title)
+    setTileTitle?.(title)
+  }, [title, onTitleChange, setTileTitle])
   // Popped meeting note: the panel talks in the meeting's session, never a note-chat session of its own.
   useEffect(() => {
     if (meetingSession && !embedded && chat.session !== meetingSession) setChat(id, { session: meetingSession })
@@ -150,8 +169,12 @@ export function NoteView({
   useEffect(() => {
     if (!isNew || !ready) return
     titleInput.current?.select()
-    void navigate({ to: '/notes/$id', params: { id }, search: nb ? { nb } : {}, replace: true })
-  }, [isNew, ready, id, nb, navigate])
+    if (embedded) {
+      onNewConsumedRef.current?.()
+    } else {
+      void navigate({ to: '/notes/$id', params: { id }, search: nb ? { nb } : {}, replace: true })
+    }
+  }, [isNew, ready, id, nb, embedded, navigate])
   // 144 §4: back to the notebook this note was opened from (or belongs to) at every width.
   const wayBack = useNotebookBack('note', id, nb)
 
@@ -164,6 +187,8 @@ export function NoteView({
       void qc.invalidateQueries({ queryKey: queryKeys.notes })
       toast(`Deleted ${title || 'the note'}`)
       if (isSoloPopout()) closePopout()
+      else if (onDeleted) onDeleted()
+      else if (embedded) closeTile?.()
       else void navigate({ to: '/notes' })
     },
     onError: (e) => toast.error(e.message),

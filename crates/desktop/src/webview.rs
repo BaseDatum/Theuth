@@ -107,7 +107,28 @@ fn track<R: Runtime>(app: &AppHandle<R>, label: &str, window: &str) {
         .window = window.to_owned();
 }
 
-/// Update the record for `label` and emit it; a label no longer tracked (closed) is ignored.
+/// Emit `event` only to `"main"` and the tile's hosting window (when different), avoiding global
+/// fan-out to `island`, `overlay-*`, unrelated pop-outs, and `web-*` child webviews.
+fn emit_targets<R: Runtime, S: Serialize + Clone>(
+    app: &AppHandle<R>,
+    host_window: Option<&str>,
+    event: &str,
+    payload: S,
+) {
+    if let Err(e) = app.emit_to("main", event, payload.clone()) {
+        tracing::warn!("emit {event} to main: {e}");
+    }
+    if let Some(win) = host_window
+        && !win.is_empty()
+        && win != "main"
+        && let Err(e) = app.emit_to(win, event, payload)
+    {
+        tracing::warn!("emit {event} to {win}: {e}");
+    }
+}
+
+/// Update the record for `label` and emit it to `"main"` and the hosting window; a label no longer
+/// tracked (closed) is ignored.
 fn publish<R: Runtime>(app: &AppHandle<R>, label: &str, change: impl FnOnce(&mut ViewState)) {
     let state = {
         let views = app.state::<Views>();
@@ -118,15 +139,12 @@ fn publish<R: Runtime>(app: &AppHandle<R>, label: &str, change: impl FnOnce(&mut
         change(entry);
         entry.clone()
     };
-    if let Err(e) = app.emit(STATE_EVENT, state) {
-        tracing::warn!("emit {STATE_EVENT}: {e}");
-    }
+    let host = state.window.clone();
+    emit_targets(app, Some(&host), STATE_EVENT, state);
 }
 
-fn emit_closed<R: Runtime>(app: &AppHandle<R>, label: String) {
-    if let Err(e) = app.emit(CLOSED_EVENT, Closed { label }) {
-        tracing::warn!("emit {CLOSED_EVENT}: {e}");
-    }
+fn emit_closed<R: Runtime>(app: &AppHandle<R>, host_window: Option<&str>, label: String) {
+    emit_targets(app, host_window, CLOSED_EVENT, Closed { label });
 }
 
 /// `WindowEvent::Destroyed` of any window: the runtime has dropped its child webviews and the manager has
@@ -150,7 +168,7 @@ pub fn on_window_destroyed<R: Runtime>(window: &Window<R>) {
         gone
     };
     for label in gone {
-        emit_closed(app, label);
+        emit_closed(app, None, label);
     }
 }
 
@@ -382,12 +400,12 @@ pub async fn web_view_close<R: Runtime>(
     label: String,
 ) -> Result<(), String> {
     check_label(&label)?;
-    lock(&views).remove(&label);
+    let host = lock(&views).remove(&label).map(|s| s.window);
     let Some(view) = app.get_webview(&label) else {
         return Ok(());
     };
     view.close().map_err(|e| e.to_string())?;
-    emit_closed(&app, label);
+    emit_closed(&app, host.as_deref(), label);
     Ok(())
 }
 

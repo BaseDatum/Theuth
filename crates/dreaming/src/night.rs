@@ -568,6 +568,14 @@ pub struct Night {
     merge_commits: std::collections::HashSet<String>,
     /// [`ENDED_GRACE`]; tests shorten it.
     pub ended_grace: std::time::Duration,
+    /// Cached backlog count refreshed asynchronously off `Night`'s mailbox so `Status` returns in <5 ms.
+    cached_backlog: Backlog,
+    backlog_at: Option<std::time::Instant>,
+    backlog_refreshing: bool,
+    /// Cached `runs_on` host name refreshed asynchronously off `Night`'s mailbox.
+    cached_runs_on: Option<String>,
+    runs_on_at: Option<std::time::Instant>,
+    runs_on_refreshing: bool,
 }
 
 impl Night {
@@ -584,6 +592,12 @@ impl Night {
             fired: None,
             merge_commits: Default::default(),
             ended_grace: ENDED_GRACE,
+            cached_backlog: Backlog::default(),
+            backlog_at: None,
+            backlog_refreshing: false,
+            cached_runs_on: None,
+            runs_on_at: None,
+            runs_on_refreshing: false,
         }
     }
 
@@ -1353,20 +1367,101 @@ impl Message<RunNow> for Night {
     }
 }
 
+const BACKLOG_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+const RUNS_ON_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// `tell` (internal): background backlog calculation finished.
+struct BacklogRefreshed(Backlog);
+
+/// `tell` (internal): background `runs_on` lookup finished.
+struct RunsOnRefreshed(Option<String>);
+
+impl Message<BacklogRefreshed> for Night {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        BacklogRefreshed(backlog): BacklogRefreshed,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        self.cached_backlog = backlog;
+        self.backlog_at = Some(std::time::Instant::now());
+        self.backlog_refreshing = false;
+    }
+}
+
+impl Message<RunsOnRefreshed> for Night {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        RunsOnRefreshed(runs_on): RunsOnRefreshed,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        self.cached_runs_on = runs_on;
+        self.runs_on_at = Some(std::time::Instant::now());
+        self.runs_on_refreshing = false;
+    }
+}
+
 impl Message<Status> for Night {
     type Reply = DreamStatus;
 
-    async fn handle(&mut self, _: Status, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let k = self.knowledge().await;
-        let (_, backlog) = ledger::candidates(&self.data_dir, &self.cfg, k.as_deref()).await;
-        let mut s = status_with(&self.data_dir, &self.cfg, backlog);
-        s.runs_on = self.host().await.map(|(_, name)| {
-            if name.trim().is_empty() {
-                "the hub".to_owned()
-            } else {
-                name
-            }
-        });
+    async fn handle(&mut self, _: Status, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        // Never block `Night`'s mailbox on `ledger::candidates` (`uses_from_sessions`
+        // full scan over `messages.body`, 6.9–13.4 s) or mesh RPCs: serve cached
+        // values immediately and refresh asynchronously in the background when stale.
+        if !self.backlog_refreshing
+            && self
+                .backlog_at
+                .is_none_or(|t| t.elapsed() >= BACKLOG_TTL)
+        {
+            self.backlog_refreshing = true;
+            let data_dir = self.data_dir.clone();
+            let cfg = self.cfg.clone();
+            let k = self.knowledge.clone();
+            let me = ctx.actor_ref().clone();
+            tokio::spawn(async move {
+                let k = match k {
+                    Some(k) => Some(k),
+                    None => match ActorRef::<knowledge::KnowledgeActor>::lookup(
+                        knowledge::KNOWLEDGE_ACTOR,
+                    ) {
+                        Ok(Some(actor)) => actor.ask(knowledge::Handle).await.ok(),
+                        _ => None,
+                    },
+                };
+                let (_, backlog) = ledger::candidates(&data_dir, &cfg, k.as_deref()).await;
+                let _ = me.tell(BacklogRefreshed(backlog)).await;
+            });
+        }
+        if !self.runs_on_refreshing
+            && self
+                .runs_on_at
+                .is_none_or(|t| t.elapsed() >= RUNS_ON_TTL)
+        {
+            self.runs_on_refreshing = true;
+            let home_engine = self.cfg.home_engine.clone();
+            let engine = self.engine.clone();
+            let me = ctx.actor_ref().clone();
+            tokio::spawn(async move {
+                let runs_on = crate::signals::dream_host(
+                    home_engine.as_deref(),
+                    &engine,
+                    &crate::signals::hub_now().await,
+                )
+                .map(|(_, name)| {
+                    if name.trim().is_empty() {
+                        "the hub".to_owned()
+                    } else {
+                        name
+                    }
+                });
+                let _ = me.tell(RunsOnRefreshed(runs_on)).await;
+            });
+        }
+        let mut s = status_with(&self.data_dir, &self.cfg, self.cached_backlog.clone());
+        s.runs_on = self.cached_runs_on.clone();
         s
     }
 }

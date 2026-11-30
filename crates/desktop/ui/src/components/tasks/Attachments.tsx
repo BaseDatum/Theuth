@@ -1,5 +1,5 @@
 import { AlertCircle, LoaderCircle, Paperclip, Plus, RotateCw, Upload, X } from 'lucide-react'
-import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from 'react'
+import { type DragEvent, type RefObject, useEffect, useRef, useState } from 'react'
 import { AttachChip } from '@/components/chat/AttachChip'
 import { AttachPicker } from '@/components/chat/AttachPicker'
 import { uploadName } from '@/components/chat/uploads'
@@ -49,12 +49,15 @@ export function AttachmentsEditor({
   onChange,
   disabled,
   onBusyChange,
+  pasteRoot,
   className,
 }: {
   value: readonly AttachRef[]
   onChange(next: AttachRef[]): void
   disabled?: boolean
   onBusyChange?(busy: boolean): void
+  /** Element whose subtree accepts pasted files (default: this editor). Lets a whole card/page take a paste. */
+  pasteRoot?: RefObject<HTMLElement | null>
   className?: string
 }) {
   const box = useRef<HTMLDivElement>(null)
@@ -152,13 +155,22 @@ export function AttachmentsEditor({
     }
   }
 
-  const onPaste = (e: ClipboardEvent) => {
+  // A native listener on the root, so a paste from the title/brief inputs reaches it; plain text is left alone.
+  const pasteRef = useRef<(e: Event) => void>(() => {})
+  pasteRef.current = (e) => {
     if (disabled || !canUpload) return
-    const files = pastedFiles(e.clipboardData)
+    const files = pastedFiles((e as globalThis.ClipboardEvent).clipboardData ?? {})
     if (files.length === 0) return
     e.preventDefault()
     enqueueFiles(files)
   }
+  useEffect(() => {
+    const root = pasteRoot?.current ?? box.current
+    if (!root) return
+    const h = (e: Event) => pasteRef.current(e)
+    root.addEventListener('paste', h)
+    return () => root.removeEventListener('paste', h)
+  }, [pasteRoot])
 
   return (
     <div
@@ -174,7 +186,6 @@ export function AttachmentsEditor({
       }}
       onDragLeave={() => setOver(false)}
       onDrop={onDrop}
-      onPaste={onPaste}
     >
       <input
         ref={fileInput}

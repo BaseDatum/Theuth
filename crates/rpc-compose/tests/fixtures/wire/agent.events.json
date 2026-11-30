@@ -2289,6 +2289,29 @@
   },
   {
     "input": {
+      "type": "HarnessHook",
+      "session": "00000000-0000-0000-0000-000000000001",
+      "harness": "claude",
+      "event": "PreToolUse",
+      "summary": "tool=Bash"
+    },
+    "notification": {
+      "jsonrpc": "2.0",
+      "method": "subscribe_events",
+      "params": {
+        "subscription": "<subscription>",
+        "result": {
+          "type": "HarnessHook",
+          "session": "00000000-0000-0000-0000-000000000001",
+          "harness": "claude",
+          "event": "PreToolUse",
+          "summary": "tool=Bash"
+        }
+      }
+    }
+  },
+  {
+    "input": {
       "type": "HarnessCommandsChanged",
       "session": "00000000-0000-0000-0000-000000000001",
       "commands": []

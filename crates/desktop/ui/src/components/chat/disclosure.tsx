@@ -3,7 +3,7 @@
 // transcript's two arrays or leaving the virtual window, a reply's stream closing, the settled reload. The ratchet in
 // `components/disclosure.test.ts` keeps component-local open state out of the transcript.
 
-import { createContext, type ReactNode, useContext, useId, useSyncExternalStore } from 'react'
+import { createContext, memo, type ReactNode, useContext, useId, useRef, useSyncExternalStore } from 'react'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { disclosureKey, useDisclosure, useToolRuns } from '@/lib/tool-runs'
 import { cn } from '@/lib/utils'
@@ -43,12 +43,19 @@ export function useDisclosed<T extends string | number | boolean>(pick: (open: R
  * the reply does not have yet. A body still not found verbatim (a fence indented inside a list item) falls back to its
  * first 80 characters.
  */
-export function FenceScope({ code, children }: { code: string; children: ReactNode }) {
+export const FenceScope = memo(function FenceScope({ code, children }: { code: string; children: ReactNode }) {
   const text = useContext(FenceText)
   const body = code.trimEnd()
-  const at = text?.indexOf(body) ?? -1
+  const cached = useRef<{ body: string; at: number }>({ body: '', at: -1 })
+  let at: number
+  if (text !== null && cached.current.body === body && cached.current.at >= 0 && text.startsWith(body, cached.current.at)) {
+    at = cached.current.at
+  } else {
+    at = text?.indexOf(body) ?? -1
+    cached.current = { body, at }
+  }
   return <DisclosureScope value={useScopeKey(disclosureKey('fence', at >= 0 ? at : body.slice(0, 80)))}>{children}</DisclosureScope>
-}
+})
 
 /** A transcript card's fold (what an HTML details element used to be): `trigger` toggles `children`; open state under `part` in the enclosing scope.
  * The root carries `data-state`, so a `group/x` class on it styles the chevron with `group-data-[state=open]/x:`. */

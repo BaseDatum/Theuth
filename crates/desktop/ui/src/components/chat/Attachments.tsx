@@ -1,10 +1,11 @@
 import { X } from 'lucide-react'
-import { memo, type ReactNode, useEffect, useState } from 'react'
+import { memo, type ReactNode, useContext, useEffect, useState } from 'react'
 import { useTileHost } from '@/components/tiles/host'
 import { openMediaTile, refreshMediaTiles } from '@/components/tiles/open'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { pin, resolveDocument, resolveFile, unpin } from '@/lib/files'
+import { MeasuredContext, recall, remember } from '@/lib/measured'
 import { privateOwner } from '@/lib/private'
 import { useApi } from '@/lib/rpc'
 import { disclosureKey, useToolRuns } from '@/lib/tool-runs'
@@ -128,11 +129,29 @@ function Chip({ item, removed, onOpen, control }: { item: Item; removed: boolean
 /** Image thumbnail with the zoom button and the sibling corner `X`; a preview that fails to load falls back to the named chip, so the occurrence stays removable. */
 function Thumb({ item, session, onOpen, control, chipControl }: { item: Item; session?: string; onOpen: () => void; control: ReactNode; chipControl: ReactNode }) {
   const src = useFileUrl(item.path ?? '', session)
+  const measured = useContext(MeasuredContext)
+  const key = item.path ? `thumb:${item.path}` : null
+  const saved = measured && key ? recall(measured.session, measured.width, key) : undefined
+  const [loaded, setLoaded] = useState(false)
   if (src === '') return <Chip item={item} removed={false} onOpen={onOpen} control={chipControl} />
   return (
     <div className="group relative">
       <button type="button" className="cursor-zoom-in" aria-label={`Open image: ${item.name}`} onClick={onOpen}>
-        {src === null ? <div className="h-24 w-32 animate-pulse rounded-xl bg-layer-2" /> : <img src={src} alt="" className="max-h-64 rounded-xl" />}
+        {src === null ? (
+          <div style={saved ? { height: saved } : undefined} className={cn('w-32 animate-pulse rounded-xl bg-layer-2', !saved && 'h-24')} />
+        ) : (
+          <img
+            src={src}
+            alt=""
+            style={!loaded && saved ? { minHeight: saved } : undefined}
+            className="max-h-64 rounded-xl"
+            onLoad={(e) => {
+              setLoaded(true)
+              const h = Math.round(e.currentTarget.getBoundingClientRect().height)
+              if (measured && key && h > 0) remember(measured.session, measured.width, key, h)
+            }}
+          />
+        )}
       </button>
       {control}
     </div>

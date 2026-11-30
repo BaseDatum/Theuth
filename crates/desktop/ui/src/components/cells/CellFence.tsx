@@ -4,12 +4,12 @@ import { useNavigate } from '@tanstack/react-router'
 import { Copy, Loader2, TerminalSquare } from 'lucide-react'
 import { createContext, type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { CodeBlock, CodeBlockCopyButton, CodeBlockDownloadButton, type CustomRendererProps, StreamdownContext } from 'streamdown'
-import { useShallow } from 'zustand/react/shallow'
 import { useTranscriptJump } from '@/components/chat/jump'
-import { FenceContext } from '@/components/chat/surface/JsonRenderFence'
+import { FenceContext } from '@/components/chat/surface/FenceContext'
 import { Button } from '@/components/ui/button'
 import { utf8ToB64 } from '@/lib/base64'
 import { PROMOTE_METHOD, promoteFence } from '@/lib/cell-promote'
+import { sessionCap } from '@/lib/sessionCaps'
 import { copyLine, copyText, copyToClipboard } from '@/lib/code-copy'
 import { notify } from '@/lib/notify'
 import { useApi } from '@/lib/rpc'
@@ -18,7 +18,8 @@ import { cn } from '@/lib/utils'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { CellRef } from "@/rpc/bindings/method.cells.output"
 import type { RunMode as CellRunMode } from "@/rpc/bindings/method.cells.output"
-import { type Entry, useSessionField, useSessions } from '@/store/sessions'
+import { useScope as useEngineScope } from '@/store/engine-scope'
+import { type Entry, useSessionField } from '@/store/sessions'
 import { Cell, CellExtras, cellDomId } from './Cell'
 import { CellEditor } from './CellEditor'
 import { setEdit, useEdit } from './edits'
@@ -31,6 +32,9 @@ import { errorText, lastPass, mintId, press, refKey, refresh, register, register
 import { chatEditable, disarmedReason, labelOf, titleOf, viewOf } from './view'
 
 const NO_ENTRIES: Entry[] = []
+const EMPTY_REPLY_CELLS: ReplyCell[] = []
+const EMPTY_PLAIN_FENCES: PlainFence[] = []
+const NOOP_CLAIM = () => null
 
 /** 171 §4.1: the fence languages `CellFence` registers for. 220: `shellscript` too, so every fence `plainFences` counts mounts here. */
 export const CELL_LANGUAGES = ['bash', 'shellscript', 'zsh', 'sh', 'pwsh', 'powershell', 'python', 'py']
@@ -57,6 +61,17 @@ export type CellOrdinals = {
 }
 export const CellOrdinals = createContext<CellOrdinals | null>(null)
 
+/** Shared frozen empty ordinals for prose replies containing no fenced code blocks. */
+export const EMPTY_CELL_ORDINALS: CellOrdinals = Object.freeze({
+  text: '',
+  entry: null,
+  turnRunning: false,
+  cells: EMPTY_REPLY_CELLS,
+  plain: EMPTY_PLAIN_FENCES,
+  claim: NOOP_CLAIM,
+  claimPlain: NOOP_CLAIM,
+})
+
 /** A claim over `list`: a fence keeps its first answer; otherwise the first unclaimed item with the same key. */
 function claimer(list: readonly { ordinal: number; key: string }[]): (fence: string, key: string) => number | null {
   const claims = new Map<string, number>()
@@ -76,10 +91,21 @@ const plainKey = (lang: string, body: string) => `${lang}\n${body}`
 
 /** The `CellOrdinals` value for one message text. */
 export function cellOrdinals(text: string, entry: string | null, turnRunning: boolean): CellOrdinals {
-  const cells = replyCells(text)
+  if (!text.includes('```') && !text.includes('~~~')) {
+    return {
+      text,
+      entry,
+      turnRunning,
+      cells: EMPTY_REPLY_CELLS,
+      plain: EMPTY_PLAIN_FENCES,
+      claim: NOOP_CLAIM,
+      claimPlain: NOOP_CLAIM,
+    }
+  }
+  const cells = text.includes('#|') ? replyCells(text) : EMPTY_REPLY_CELLS
   const plain = plainFences(text)
-  const claimCell = claimer(cells.map((c) => ({ ordinal: c.ordinal, key: c.body })))
-  const claimPlain = claimer(plain.map((p) => ({ ordinal: p.ordinal, key: plainKey(p.lang, p.body) })))
+  const claimCell = cells.length > 0 ? claimer(cells.map((c) => ({ ordinal: c.ordinal, key: c.body }))) : NOOP_CLAIM
+  const claimPlainFn = plain.length > 0 ? claimer(plain.map((p) => ({ ordinal: p.ordinal, key: plainKey(p.lang, p.body) }))) : null
   return {
     text,
     entry,
@@ -87,10 +113,12 @@ export function cellOrdinals(text: string, entry: string | null, turnRunning: bo
     cells,
     plain,
     claim: claimCell,
-    claimPlain: (fence, info, body) => {
-      const lang = langOf(info)
-      return lang === null ? null : claimPlain(fence, plainKey(lang, body))
-    },
+    claimPlain: claimPlainFn
+      ? (fence, info, body) => {
+          const lang = langOf(info)
+          return lang === null ? null : claimPlainFn(fence, plainKey(lang, body))
+        }
+      : NOOP_CLAIM,
   }
 }
 
@@ -104,19 +132,47 @@ export const snippetLines = (code: string) => code.replace(/\n+$/, '').split('\n
  */
 function LineCopy({ code, enabled, children }: { code: string; enabled: boolean; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
+  const lastLineEl = useRef<Element | null>(null)
+  const pendingEl = useRef<Element | null>(null)
+  const rafId = useRef(0)
   const [at, setAt] = useState<{ line: number; top: number; height: number } | null>(null)
   const lines = useMemo(() => snippetLines(code), [code])
   const first = lines.findIndex((l) => l.trim() !== '')
+  useEffect(
+    () => () => {
+      if (rafId.current) cancelAnimationFrame(rafId.current)
+    },
+    [],
+  )
   const place = (line: number, el: Element | null | undefined) => {
     if (!el || !box.current) return setAt({ line, top: 0, height: 0 })
     const r = el.getBoundingClientRect()
     const top = r.top - box.current.getBoundingClientRect().top
     setAt((p) => (p?.line === line && p.top === top && p.height === r.height ? p : { line, top, height: r.height }))
   }
-  const track = (target: EventTarget) => {
+  const track = (target: EventTarget, immediate = false) => {
     const el = target instanceof Element ? target.closest('pre code > span') : null
     if (!el?.parentElement || !box.current?.contains(el)) return
-    place(Array.prototype.indexOf.call(el.parentElement.children, el), el)
+    if (!immediate && el === lastLineEl.current) return
+    lastLineEl.current = el
+    if (immediate) {
+      if (rafId.current) {
+        cancelAnimationFrame(rafId.current)
+        rafId.current = 0
+      }
+      pendingEl.current = null
+      place(Array.prototype.indexOf.call(el.parentElement.children, el), el)
+      return
+    }
+    pendingEl.current = el
+    if (rafId.current) return
+    rafId.current = requestAnimationFrame(() => {
+      rafId.current = 0
+      const cur = pendingEl.current
+      pendingEl.current = null
+      if (!cur?.parentElement || !box.current?.contains(cur)) return
+      place(Array.prototype.indexOf.call(cur.parentElement.children, cur), cur)
+    })
   }
   const step = (from: number, by: 1 | -1) => {
     for (let i = from + by; i >= 0 && i < lines.length; i += by) if ((lines[i] as string).trim() !== '') return i
@@ -130,9 +186,19 @@ function LineCopy({ code, enabled, children }: { code: string; enabled: boolean;
     <div
       ref={box}
       className="group/snippet relative"
-      onPointerMove={(e) => track(e.target)}
-      onPointerDown={(e) => track(e.target)}
-      onPointerLeave={(e) => e.pointerType === 'mouse' && !box.current?.contains(document.activeElement) && setAt(null)}
+      onPointerMove={(e) => track(e.target, false)}
+      onPointerDown={(e) => track(e.target, true)}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse' && !box.current?.contains(document.activeElement)) {
+          lastLineEl.current = null
+          pendingEl.current = null
+          if (rafId.current) {
+            cancelAnimationFrame(rafId.current)
+            rafId.current = 0
+          }
+          setAt(null)
+        }
+      }}
     >
       {children}
       <Button
@@ -165,8 +231,9 @@ function usePromotable(plain: number | null): boolean {
   const fence = useContext(FenceContext)
   const ordinals = useContext(CellOrdinals)
   const running = useSessionField(fence.session ?? '', 'running') ?? false
+  const agent = useSessionField(fence.session ?? '', 'agent')
   const supported = useQuerySupport([PROMOTE_METHOD])
-  return plain !== null && supported && !fence.readOnly && !!fence.session && !!ordinals?.entry && !ordinals.turnRunning && !running
+  return plain !== null && supported && !fence.readOnly && !!fence.session && !!ordinals?.entry && !ordinals.turnRunning && !running && sessionCap(agent, 'cellPromote').allowed
 }
 
 /** 220: the quiet "Make runnable" control: the cell-nudge side call rewrites this fence (`body`, the code as given) as a cell, in place. */
@@ -282,12 +349,25 @@ function ChatCell({ code, language, isIncomplete, ordinals, ordinal }: CustomRen
   const scope = useScope(cellRef ? scopeOf(cellRef) : { type: 'session', id: '' })
   const replyRefs = useMemo(() => (session && ordinals.entry ? ordinals.cells.map((c): CellRef => ({ type: 'chat', session, entry: ordinals.entry as string, ordinal: c.ordinal })) : []), [session, ordinals])
   const replyStates = replyRefs.map((r) => scope.states[refKey(r)] ?? null)
+  const { sessions: sessionsStore } = useEngineScope()
+  const entriesVersion = useSessionField(session ?? '', 'entriesVersion') ?? 0
   // Item (c): this reply's cells whose name an earlier reply of the loaded transcript presented (ordinal → that reply's id).
-  const restatedKey = useSessions((s) => (session && fence.entry ? JSON.stringify(restated(s.sessions[session]?.entries ?? NO_ENTRIES, fence.entry, ordinals.cells)) : '[]'))
-  const stubs = useMemo(() => new Map(JSON.parse(restatedKey) as [number, string][]), [restatedKey])
+  // Gated on `entriesVersion` so 60 Hz streaming deltas never rescan `entries`.
+  const stubs = useMemo(() => {
+    if (!session || !fence.entry || ordinals.cells.length === 0) return new Map<number, string>()
+    const entries = sessionsStore.getState().sessions[session]?.entries ?? NO_ENTRIES
+    return new Map(restated(entries, fence.entry, ordinals.cells))
+  }, [session, fence.entry, ordinals.cells, entriesVersion, sessionsStore])
   // Each shown cell a later reply replaced stands for its newest version, once read; its fence in the transcript gives the spec.
-  const replacements = replyRefs.map((r, i) => (!stubs.has(i + 1) && firstOfName(ordinals.cells, i + 1) ? replacementOf(scope.states, r) : null))
-  const newer = useSessions(useShallow((s) => replacements.map((n) => (n && session ? cellAt(s.sessions[session]?.entries ?? NO_ENTRIES, n.cell) : null))))
+  const replacements = useMemo(
+    () => replyRefs.map((r, i) => (!stubs.has(i + 1) && firstOfName(ordinals.cells, i + 1) ? replacementOf(scope.states, r) : null)),
+    [replyRefs, stubs, ordinals.cells, scope.states],
+  )
+  const newer = useMemo(() => {
+    if (!session || replacements.every((n) => n === null)) return replacements.map(() => null)
+    const entries = sessionsStore.getState().sessions[session]?.entries ?? NO_ENTRIES
+    return replacements.map((n) => (n ? cellAt(entries, n.cell) : null))
+  }, [session, replacements, entriesVersion, sessionsStore])
   const specOf = (r: CellRef) =>
     newer[replacements.findIndex((n) => n !== null && refKey(n.cell) === refKey(r))]?.spec ?? registeredCells(scopeOf(r)).find((c) => refKey(c.ref) === refKey(r))?.spec ?? null
   const replacement = replacements[ordinal - 1] ?? null

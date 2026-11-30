@@ -15,7 +15,7 @@ import type { Peer } from "@/rpc/bindings/method.nodes.output"
 import type { PeerSync } from '@/rpc/bindings/method.sessionsync.receiver'
 import { peerSyncById } from '@/lib/peer-sync'
 import { PLAIN_DRAFT, createOptions } from './Composer'
-import { CreateOptions, MeshBar, machineRows, meshChoiceRequired, pairedMeshesOf, pickMachine, syncingTargetNote, vanishedTarget } from './NewChatPane'
+import { CreateOptions, HarnessBar, MeshBar, harnessRows, machineRows, meshChoiceRequired, pairedMeshesOf, pickHarness, pickMachine, syncingTargetNote, vanishedTarget } from './NewChatPane'
 import { type Engine, LOCAL, useEngines } from '@/link/engines'
 
 vi.mock('@/lib/rpc', async (original) => ({
@@ -292,3 +292,90 @@ test('bootstrapping peers in machineRows: unready while acked === 0 / null, read
   expect(syncingTargetNote(after, 'cloud', false)).toBeNull()
 })
 
+
+test('createOptions with a harness sets harness and drops native-only private retention, fractal memory, and native model/effort', () => {
+  const withHarness = createOptions(
+    { ...PLAIN_DRAFT, harness: 'omp', private: true, endless: true, project: 'lab' },
+    { model: 'anthropic/claude-sonnet', effort: 'high' },
+  )
+  expect(withHarness).toMatchObject({
+    retention: 'durable',
+    project: 'lab',
+    view: null,
+    model: null,
+    effort: null,
+    harness: 'omp',
+  })
+  expect(withHarness.memory).toBeUndefined()
+  const native = createOptions({ ...PLAIN_DRAFT, harness: null })
+  expect(native.harness).toBeUndefined()
+})
+
+const REPORTS = { permission: true, session_load: true, turn_end: true }
+
+test('harnessRows puts native theuth first followed by list_acp entries with description and status', () => {
+  const rows = harnessRows([
+    { name: 'omp', description: 'Oh My Pi', command: 'omp', args: [], auth_methods: [], reports: REPORTS, status: 'ok' },
+    { name: 'antigravity', description: 'Antigravity ACP', command: 'antigravity-acp', args: [], auth_methods: [], reports: REPORTS, status: 'spawn failed: binary missing' },
+  ])
+  expect(rows).toEqual([
+    { id: null, name: 'theuth', description: 'Native theuth session', status: null },
+    { id: 'omp', name: 'omp', description: 'Oh My Pi', status: 'ok' },
+    { id: 'antigravity', name: 'antigravity', description: 'Antigravity ACP', status: 'spawn failed: binary missing' },
+  ])
+})
+
+test('pickHarness updates draft harness and clears native-only draft options; pickMachine resets harness', () => {
+  useDraftTarget.setState({ engine: null, cwd: null, reuse: null })
+  useDrafts.setState({
+    pick: { model: 'anthropic/claude-sonnet', effort: 'high' },
+    settings: { create: { retention: 'private', memory: 'endless', advisor: ['openai/o3', null], project: 'lab' } },
+  })
+  pickHarness('omp')
+  expect(useDrafts.getState().settings.create).toMatchObject({ project: 'lab', harness: 'omp', retention: 'durable', view: null, advisor: null })
+  expect(useDrafts.getState().settings.create?.memory).toBeUndefined()
+  expect(useDrafts.getState().pick).toEqual({ model: null, effort: null })
+
+  pickMachine('xeus')
+  expect(useDrafts.getState().settings.create?.harness).toBeNull()
+
+  pickHarness('claude-acp')
+  expect(useDrafts.getState().settings.create?.harness).toBe('claude-acp')
+  pickHarness(null)
+  expect(useDrafts.getState().settings.create?.harness).toBeNull()
+})
+
+test('CreateOptions hides Private and Fractal context controls and notices when a harness is chosen', () => {
+  const html = render({ harness: 'omp', priv: true, endless: true })
+  expect(html).not.toContain('aria-label="Private session"')
+  expect(html).not.toContain('aria-label="Fractal context"')
+  expect(html).not.toContain('Every turn starts from a compressed view')
+  expect(html).not.toContain('Not stored on this machine')
+  expect(html).toContain('Project')
+})
+
+test('HarnessBar renders the selected harness when entries exist and hides when none are configured', () => {
+  const renderBar = (props: Parameters<typeof HarnessBar>[0]) =>
+    renderToStaticMarkup(
+      createElement(QueryClientProvider, {
+        client: new QueryClient(),
+        children: createElement(HarnessBar, props) as ReactNode,
+      }),
+    )
+  expect(renderBar({ harness: null, entries: [] })).toBe('')
+  const entries = [
+    { name: 'omp', description: 'Oh My Pi', command: 'omp', args: [], auth_methods: [], reports: REPORTS, status: 'ok' },
+  ]
+  const theuthHtml = renderBar({ harness: null, entries })
+  expect(theuthHtml).toContain('aria-label="Harness: theuth"')
+  expect(theuthHtml).toContain('theta-glyph-rest')
+  expect(theuthHtml).not.toContain('theta-glyph-eclipse')
+  expect(theuthHtml).not.toContain('lucide-bot')
+  const compactTheuth = renderBar({ harness: null, entries, compact: true })
+  expect(compactTheuth).toContain('aria-label="Harness: theuth"')
+  expect(compactTheuth).toContain('theta-glyph-rest')
+  expect(compactTheuth).not.toContain('lucide-bot')
+  const ompHtml = renderBar({ harness: 'omp', entries })
+  expect(ompHtml).toContain('aria-label="Harness: omp"')
+  expect(ompHtml).not.toContain('theta-glyph')
+})
