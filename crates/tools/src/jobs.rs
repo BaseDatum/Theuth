@@ -228,14 +228,33 @@ impl CancelOrigin {
 #[derive(Debug, Default)]
 pub(crate) struct Cancel {
     origin: std::sync::OnceLock<CancelOrigin>,
+    by_session: std::sync::OnceLock<Option<SessionId>>,
     notify: Notify,
 }
 
 impl Cancel {
     /// The first origin sticks; the permit is stored when nobody waits yet.
     pub(crate) fn fire(&self, origin: CancelOrigin) {
+        self.fire_by(origin, None);
+    }
+
+    /// Record both the cancel origin and (optionally) the session that fired it.
+    pub(crate) fn fire_by(&self, origin: CancelOrigin, session: Option<SessionId>) {
         let _ = self.origin.set(origin);
+        let _ = self.by_session.set(session);
         self.notify.notify_one();
+    }
+
+    /// Session that fired this cancel, if recorded.
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn by_session(&self) -> Option<SessionId> {
+        self.by_session.get().copied().flatten()
+    }
+
+    /// Whether `fire` / `fire_by` has already been called.
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn is_fired(&self) -> bool {
+        self.origin.get().is_some()
     }
 
     pub(crate) async fn notified(&self) -> CancelOrigin {
@@ -639,6 +658,15 @@ pub struct LostJob {
 /// then on nothing spawns untracked.
 pub struct InstallActivity(pub ActivitySink);
 
+/// `ask` → `()`: install the mesh router used by unified terminal actions
+/// (`ListAllTerminals`, `Screen`, `SendInput`, `Wait`, `CancelJob`, `AttachWatcher`)
+/// and remote watcher wake-ups.
+pub struct InstallTerminalMesh(pub Arc<dyn crate::pty::TerminalMesh>);
+
+/// `tell` / `ask` → `()`: update the idle threshold for watched owner terminals.
+#[cfg(not(target_os = "ios"))]
+pub struct SetOwnerIdle(pub Duration);
+
 /// `ask` from the admission task → `Result<R, String>`: spawn an admitted
 /// job under the actor's state. Admission itself awaits the supervisor's
 /// acknowledgement, so it happens off the mailbox (47 §4.1); this second hop
@@ -679,12 +707,19 @@ pub(crate) async fn admit_job(
 /// (capped the same way). The file is held only while something still
 /// writes it: the row the actor retains after the exit keeps the tail and
 /// the path, never the descriptor (`close`, `writer_done`).
+/// In-memory rolling scrubbed wait buffer for file-less terminals (owner terminals).
+#[cfg(not(target_os = "ios"))]
+const WAIT_RING: usize = 256 * 1024;
+
 pub(crate) struct Log {
     #[cfg(any(not(target_os = "ios"), test))]
     file: Option<std::fs::File>,
     tail: VecDeque<u8>,
     #[cfg(not(target_os = "ios"))]
     pending: VecDeque<u8>,
+    /// Scrubbed rolling buffer used by `wait(pattern)` when `file` is `None` (owner terminals).
+    #[cfg(not(target_os = "ios"))]
+    ring: VecDeque<u8>,
     /// Readers still feeding `push` (one per pipe drain); the file goes
     /// with the last one.
     #[cfg(not(target_os = "ios"))]
@@ -717,12 +752,32 @@ impl Log {
             #[cfg(not(target_os = "ios"))]
             pending: VecDeque::new(),
             #[cfg(not(target_os = "ios"))]
+            ring: VecDeque::new(),
+            #[cfg(not(target_os = "ios"))]
             writers: 0,
             #[cfg(any(not(target_os = "ios"), test))]
             written: 0,
             #[cfg(any(not(target_os = "ios"), test))]
             marks: None,
         }
+    }
+
+    /// Logical byte offset of all redacted output pushed so far.
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn written(&self) -> u64 {
+        self.written
+    }
+
+    /// Read scrubbed bytes pushed since `from` from the in-memory ring, returning
+    /// `(actual_from, bytes)`.
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn read_since(&self, from: u64) -> (u64, Vec<u8>) {
+        let len = self.ring.len() as u64;
+        let base = self.written.saturating_sub(len);
+        let actual_from = from.max(base);
+        let skip = (actual_from - base) as usize;
+        let bytes = self.ring.iter().skip(skip).copied().collect();
+        (actual_from, bytes)
     }
 
     /// 171 §5.5: scan every chunk from now on for marks and send them to `tx`.
@@ -779,6 +834,9 @@ impl Log {
         };
         if let Some(file) = &mut self.file {
             let _ = file.write_all(chunk);
+        } else {
+            #[cfg(not(target_os = "ios"))]
+            keep_last_cap(&mut self.ring, chunk, WAIT_RING);
         }
         if let Some(scan) = &mut self.marks {
             for mark in scan_marks(&mut scan.carry, self.written, chunk) {
@@ -838,9 +896,13 @@ impl Message<OpenHandles> for Jobs {
 }
 
 fn keep_last(buf: &mut VecDeque<u8>, chunk: &[u8]) {
-    let over = (buf.len() + chunk.len()).saturating_sub(TAIL);
+    keep_last_cap(buf, chunk, TAIL);
+}
+
+fn keep_last_cap(buf: &mut VecDeque<u8>, chunk: &[u8], cap: usize) {
+    let over = (buf.len() + chunk.len()).saturating_sub(cap);
     buf.drain(..over.min(buf.len()));
-    buf.extend(&chunk[chunk.len().saturating_sub(TAIL)..]);
+    buf.extend(&chunk[chunk.len().saturating_sub(cap)..]);
 }
 
 /// 171 §5.5: the marks in `carry ++ chunk`, where `chunk` begins at log
@@ -1002,6 +1064,12 @@ pub(crate) struct Job {
     pub(crate) lost: Option<Lost>,
     /// The `jobs.kind` column; `Promoted` for an adopted tool call (145 §0.4).
     pub(crate) kind: JobKind,
+    /// Working directory when started (empty for pipe/promoted/reaped jobs).
+    pub(crate) cwd: PathBuf,
+    /// Extra sessions watching this PTY terminal (e.g. another session that called
+    /// `send`, `wait`, or `show_pty` on it).
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) watchers: Arc<Mutex<Vec<crate::pty::TerminalWatch>>>,
 }
 
 impl Job {
@@ -1127,30 +1195,6 @@ impl SessionJobs {
             0
         }
     }
-
-    /// 171F3 R2: the next `j<n>`, never one the session used before. After an
-    /// engine restart (or a closed tree) the counter starts past the highest
-    /// `j<n>.log` / `j<n>.cell.log` in `dir` (`<root>/jobs/<session>`), and an
-    /// id whose log still exists is skipped: a new job never truncates an old
-    /// job's log, which cell run records and lost-job screens point at.
-    // ponytail: a settled promoted job (no log file) as the session's last
-    // job before a restart can still have its id reused; seed from the
-    // `jobs` rows if that matters.
-    pub(crate) fn alloc(&mut self, dir: &Path) -> JobId {
-        if !self.seeded {
-            self.seeded = true;
-            self.next = self.next.max(highest_logged(dir));
-        }
-        loop {
-            self.next += 1;
-            let id = format!("j{}", self.next);
-            if !dir.join(format!("{id}.log")).exists()
-                && !dir.join(format!("{id}{CELL_LOG}")).exists()
-            {
-                return JobId(id);
-            }
-        }
-    }
 }
 
 /// The highest `n` of a `j<n>.log` / `j<n>.cell.log` in `dir`; 0 when none.
@@ -1172,6 +1216,46 @@ fn highest_logged(dir: &Path) -> u32 {
         .unwrap_or(0)
 }
 
+/// Synchronous ownership lookup shared with [`CancelJobTool`] so `risk_for` /
+/// `human_only_for_session` can check whether `session` opened a terminal without
+/// awaiting the `Jobs` actor.
+#[derive(Default)]
+pub(crate) struct TerminalOwnership {
+    pub(crate) owners: HashMap<String, crate::pty::TerminalOpener>,
+    pub(crate) mesh: Option<Arc<dyn crate::pty::TerminalMesh>>,
+}
+
+impl TerminalOwnership {
+    pub(crate) fn is_foreign(&self, session: SessionId, engine: Option<&str>, id: &str) -> bool {
+        let Ok((eng, term_id)) = crate::pty::parse_terminal_target(engine, id) else {
+            return false;
+        };
+        if let Some(eng) = eng {
+            if let Some(mesh) = &self.mesh {
+                if mesh.is_remote_engine_sync(&eng) {
+                    return true;
+                }
+            } else {
+                // No mesh installed: any explicit engine target is treated as foreign.
+                return true;
+            }
+        }
+        match self.owners.get(&term_id) {
+            Some(crate::pty::TerminalOpener::Owner) => true,
+            Some(crate::pty::TerminalOpener::Agent { session: owner }) => *owner != session,
+            None => false,
+        }
+    }
+}
+
+static OWNERSHIP_MAP: std::sync::LazyLock<
+    Mutex<HashMap<kameo::actor::ActorId, Arc<Mutex<TerminalOwnership>>>>,
+> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn ownership_for(id: kameo::actor::ActorId) -> Option<Arc<Mutex<TerminalOwnership>>> {
+    lock(&OWNERSHIP_MAP).get(&id).cloned()
+}
+
 /// The jobs actor. Look up with `ActorRef::<Jobs>::lookup(JOBS_ACTOR)`.
 #[derive(kameo::Actor)]
 pub struct Jobs {
@@ -1181,13 +1265,34 @@ pub struct Jobs {
     #[cfg(not(target_os = "ios"))]
     timeout: Duration,
     pub(crate) sessions: HashMap<SessionId, SessionJobs>,
+    /// Engine-wide monotonic counter for `j<n>` ids so every terminal on this
+    /// engine has one unique stable id across all sessions and owner terminals.
+    pub(crate) next_job: u32,
+    /// Sessionless owner-opened terminals (Settings › Machines, sidebar New
+    /// terminal, node-terminal popouts): `PtyHandle`-backed, never attached to
+    /// a session or `Activity` guard unless watched.
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) owner_terminals: HashMap<String, crate::pty::OwnerTerminal>,
+    /// Idle threshold for watched owner terminals (`tools.pty_idle_secs`, default 60s).
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) owner_idle: Duration,
+    /// Mesh router installed by `crates/agent` (`InstallTerminalMesh`).
+    pub(crate) mesh: Option<Arc<dyn crate::pty::TerminalMesh>>,
+    /// Shared handle to `mesh` for background terminal tasks (remote wake delivery).
+    pub(crate) mesh_cell: Arc<Mutex<Option<Arc<dyn crate::pty::TerminalMesh>>>>,
+    /// Synchronous ownership index shared with `CancelJobTool`.
+    pub(crate) ownership: Arc<Mutex<TerminalOwnership>>,
+    /// Registered actor id in [`OWNERSHIP_MAP`], cleaned up on drop.
+    pub(crate) actor_id: Option<kameo::actor::ActorId>,
     /// [`InstallActivity`]; `None` until the supervisor registers.
     pub(crate) activity: Option<ActivitySink>,
+    /// Shared handle to `activity` for background terminal tasks (owner/watcher wake delivery).
+    pub(crate) activity_cell: Arc<Mutex<Option<ActivitySink>>>,
     /// Every unsettled job's guard (rows and quiet jobs alike), by operation:
     /// the actor's clone, dropped — carrying the owed result — on [`Finished`].
     pub(crate) live: HashMap<OperationId, Activity>,
     /// Bytes charged against [`PTY_BUDGET`]: one [`crate::pty::RESERVE`]
-    /// per job whose `pty` is `Some`.
+    /// per job or owner terminal whose `pty` is retained.
     #[cfg(not(target_os = "ios"))]
     pub(crate) pty_bytes: usize,
     /// Snapshot renders admitted at once (51 §7.4).
@@ -1209,6 +1314,18 @@ pub struct Jobs {
     pub(crate) pty_thresholds: crate::PtyThresholds,
 }
 
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        if let Some(id) = self.actor_id.take() {
+            lock(&OWNERSHIP_MAP).remove(&id);
+        }
+        #[cfg(not(target_os = "ios"))]
+        for (_, term) in self.owner_terminals.drain() {
+            term.hangup_and_kill();
+        }
+    }
+}
+
 impl Jobs {
     /// Build with the runtime (log dir, bus), the inline-reply grace and the
     /// per-job deadline.
@@ -1222,7 +1339,17 @@ impl Jobs {
             #[cfg(not(target_os = "ios"))]
             timeout,
             sessions: HashMap::new(),
+            next_job: 0,
+            #[cfg(not(target_os = "ios"))]
+            owner_terminals: HashMap::new(),
+            #[cfg(not(target_os = "ios"))]
+            owner_idle: Duration::from_secs(60),
+            mesh: None,
+            mesh_cell: Arc::new(Mutex::new(None)),
+            ownership: Arc::new(Mutex::new(TerminalOwnership::default())),
+            actor_id: None,
             activity: None,
+            activity_cell: Arc::new(Mutex::new(None)),
             live: HashMap::new(),
             #[cfg(not(target_os = "ios"))]
             pty_bytes: 0,
@@ -1234,6 +1361,50 @@ impl Jobs {
             pty_snapshot: Duration::from_secs(5),
             #[cfg(not(target_os = "ios"))]
             pty_thresholds: crate::PtyThresholds::from_config(&crate::ToolsConfig::default()),
+        }
+    }
+
+    pub(crate) fn register_actor_id(&mut self, id: kameo::actor::ActorId) {
+        if self.actor_id != Some(id) {
+            if let Some(old) = self.actor_id.replace(id) {
+                lock(&OWNERSHIP_MAP).remove(&old);
+            }
+            lock(&OWNERSHIP_MAP).insert(id, Arc::clone(&self.ownership));
+        }
+    }
+
+    pub(crate) fn record_owner(&self, id: &str, opener: crate::pty::TerminalOpener) {
+        lock(&self.ownership).owners.insert(id.to_owned(), opener);
+    }
+
+    pub(crate) fn remove_owner(&self, id: &str) {
+        lock(&self.ownership).owners.remove(id);
+    }
+
+    /// Allocate the next engine-unique `j<n>` job id for `session`.
+    pub(crate) fn alloc_job_id(&mut self, session: SessionId, dir: &Path) -> JobId {
+        let sj = self.sessions.entry(session).or_default();
+        if !sj.seeded {
+            sj.seeded = true;
+            sj.next = sj.next.max(highest_logged(dir));
+        }
+        let mut n = self.next_job.max(sj.next);
+        loop {
+            n += 1;
+            let id = format!("j{n}");
+            let used_on_disk = dir.join(format!("{id}.log")).exists()
+                || dir.join(format!("{id}{CELL_LOG}")).exists();
+            #[cfg(not(target_os = "ios"))]
+            let used_by_owner = self.owner_terminals.contains_key(&id);
+            #[cfg(target_os = "ios")]
+            let used_by_owner = false;
+            if !used_on_disk && !used_by_owner {
+                self.next_job = n;
+                if let Some(sj) = self.sessions.get_mut(&session) {
+                    sj.next = n;
+                }
+                return JobId(id);
+            }
         }
     }
 
@@ -1255,6 +1426,16 @@ impl Jobs {
             .find(|j| j.id == *id)
     }
 
+    /// Find any job across all sessions by exact id.
+    pub(crate) fn find_any_job_mut(&mut self, id: &JobId) -> Option<(SessionId, &mut Job)> {
+        for (&session, sj) in &mut self.sessions {
+            if let Some(job) = sj.jobs.iter_mut().find(|j| j.id == *id) {
+                return Some((session, job));
+            }
+        }
+        None
+    }
+
     /// Record an admitted job's guard as it spawns. A supervisor installed
     /// between an untracked admission and this point adopts the guard here,
     /// in the same serialized step that spawns it: nothing runs untracked
@@ -1268,6 +1449,8 @@ impl Jobs {
 
     /// Add a row, releasing the terminal charge of whatever it evicts.
     pub(crate) fn push(&mut self, session: SessionId, job: Job) {
+        let id = job.id.0.clone();
+        self.record_owner(&id, crate::pty::TerminalOpener::Agent { session });
         let evicted = self.sessions.entry(session).or_default().push(job);
         #[cfg(not(target_os = "ios"))]
         {
@@ -1277,26 +1460,58 @@ impl Jobs {
         let _ = evicted;
     }
 
-    /// Drop exited jobs' terminals, oldest first across every session, until
-    /// `need` more bytes fit under [`PTY_BUDGET`] or none are left (51 §7.4).
+    /// Drop exited jobs' and owner terminals' retained buffers, oldest first
+    /// across every session and owner terminal, until `need` more bytes fit
+    /// under [`PTY_BUDGET`] or none are left (51 §7.4).
     /// Live scrollback is never trimmed: vt100 exposes no way to.
     #[cfg(not(target_os = "ios"))]
     pub(crate) fn make_room(&mut self, need: usize) {
         while self.pty_bytes + need > PTY_BUDGET {
-            let oldest = self
+            let oldest_job = self
                 .sessions
-                .values_mut()
-                .flat_map(|s| s.jobs.iter_mut())
-                .filter(|j| j.exit.is_some() && j.pty.is_some())
-                .min_by_key(|j| j.started);
-            match oldest {
-                Some(j) => {
-                    j.pty = None;
+                .iter()
+                .flat_map(|(&s, sj)| {
+                    sj.jobs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, j)| j.exit.is_some() && j.pty.is_some())
+                        .map(move |(i, j)| (j.started, s, i))
+                })
+                .min_by_key(|(started, _, _)| *started);
+            let oldest_owner = self
+                .owner_terminals
+                .iter()
+                .filter(|(_, t)| t.exit.is_some())
+                .min_by_key(|(_, t)| t.started)
+                .map(|(id, t)| (t.started, id.clone()));
+            match (oldest_job, oldest_owner) {
+                (Some((js, s, i)), Some((os, _))) if js <= os => {
+                    if let Some(sj) = self.sessions.get_mut(&s) {
+                        sj.jobs[i].pty = None;
+                        self.pty_bytes -= crate::pty::RESERVE;
+                    }
+                }
+                (Some((_, s, i)), None) => {
+                    if let Some(sj) = self.sessions.get_mut(&s) {
+                        sj.jobs[i].pty = None;
+                        self.pty_bytes -= crate::pty::RESERVE;
+                    }
+                }
+                (_, Some((_, id))) => {
+                    self.owner_terminals.remove(&id);
+                    self.remove_owner(&id);
                     self.pty_bytes -= crate::pty::RESERVE;
                 }
-                None => break,
+                (None, None) => break,
             }
         }
+    }
+
+    pub(crate) fn local_engine(&self) -> String {
+        self.mesh
+            .as_ref()
+            .map(|m| m.local_engine())
+            .unwrap_or_default()
     }
 }
 
@@ -1315,9 +1530,12 @@ pub fn start(rt: &Runtime, grace: Duration, timeout: Duration) -> anyhow::Result
         }
         if let Ok(cfg) = crate::registry::config(rt) {
             actor.pty_thresholds = crate::PtyThresholds::from_config(&cfg);
+            actor.owner_idle = Duration::from_secs(cfg.pty_idle_secs);
         }
     }
+    let ownership = Arc::clone(&actor.ownership);
     let jobs = Jobs::spawn_with_mailbox(actor, runtime::subscriber_mailbox());
+    lock(&OWNERSHIP_MAP).insert(jobs.id(), ownership);
     jobs.register(JOBS_ACTOR)?;
     let shutdown = rt.shutdown.clone();
     let me = jobs.clone();
@@ -1335,15 +1553,16 @@ impl Message<Start> for Jobs {
     async fn handle(&mut self, mut m: Start, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        self.register_actor_id(ctx.actor_ref().id());
         let quiet = m.quiet;
         let dir = m.root.join("jobs").join(m.session.to_string());
-        let sj = self.sessions.entry(m.session).or_default();
         // A quiet job takes no row and no id: it reuses the last number, which
         // nothing publishes or lists.
         let id = if quiet {
+            let sj = self.sessions.entry(m.session).or_default();
             JobId(format!("j{}", sj.next))
         } else {
-            sj.alloc(&dir)
+            self.alloc_job_id(m.session, &dir)
         };
         let sink = self.activity.clone();
         let me = ctx.actor_ref().clone();
@@ -1472,6 +1691,7 @@ impl Message<Launch<Start>> for Jobs {
         self.track(&activity);
         let op = activity.id();
         let call_id = m.call_id;
+        let cwd = m.shell.working_dir().to_path_buf();
         let task = tokio::spawn(run(Run {
             rt: self.rt.clone(),
             me: ctx.actor_ref().clone(),
@@ -1526,6 +1746,8 @@ impl Message<Launch<Start>> for Jobs {
                     pty: None,
                     lost: None,
                     kind: JobKind::Shell,
+                    cwd,
+                    watchers: Arc::default(),
                 },
             );
         }
@@ -1562,8 +1784,9 @@ impl Message<Adopt> for Jobs {
     async fn handle(&mut self, m: Adopt, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        self.register_actor_id(ctx.actor_ref().id());
         let dir = self.rt.data_dir.join("jobs").join(m.session.to_string());
-        let id = self.sessions.entry(m.session).or_default().alloc(&dir);
+        let id = self.alloc_job_id(m.session, &dir);
         let sink = self.activity.clone();
         let me = ctx.actor_ref().clone();
         // Admission awaits the supervisor: off the mailbox. The invocation
@@ -1639,6 +1862,9 @@ impl Message<Launch<Adopt>> for Jobs {
                 pty: None,
                 lost: None,
                 kind: JobKind::Promoted,
+                cwd: PathBuf::new(),
+                #[cfg(not(target_os = "ios"))]
+                watchers: Arc::default(),
             },
         );
         Ok(id)
@@ -1816,23 +2042,73 @@ impl Message<LiveCounts> for Jobs {
 }
 
 impl Message<CancelJob> for Jobs {
-    type Reply = Result<(), String>;
+    type Reply = DelegatedReply<Result<(), String>>;
 
-    async fn handle(&mut self, m: CancelJob, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let Some(job) = self.job_mut(m.session, &m.id) else {
-            return Err("no such job".into());
+    async fn handle(&mut self, m: CancelJob, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let (engine, term_id) = match crate::pty::parse_terminal_target(None, &m.id.0) {
+            Ok(t) => t,
+            Err(e) => {
+                tx.send(Err(e));
+                return reply;
+            }
         };
-        if job.exit.is_some() {
-            return Err(format!("{} already finished", m.id));
+        if let Some(eng) = engine {
+            match self.mesh.clone() {
+                Some(mesh) => match mesh.resolve_engine(&eng) {
+                    Ok(Some(peer)) => {
+                        tokio::spawn(async move {
+                            tx.send(mesh.cancel(&peer, m.session, &term_id).await);
+                        });
+                        return reply;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tx.send(Err(e));
+                        return reply;
+                    }
+                },
+                None => {
+                    tx.send(Err(format!("unknown engine `{eng}` (mesh not active)")));
+                    return reply;
+                }
+            }
         }
-        // 171 §9.7: only the session's closing may kill a kernel.
-        if m.origin != CancelOrigin::Shutdown && is_cell(job.name.as_deref()) {
-            return Err(CELL_REFUSED.into());
+        let target_id = JobId(term_id.clone());
+        let found = if self.job_mut(m.session, &target_id).is_some() {
+            self.job_mut(m.session, &target_id)
+        } else {
+            self.find_any_job_mut(&target_id).map(|(_, j)| j)
+        };
+        if let Some(job) = found {
+            if job.exit.is_some() {
+                tx.send(Err(format!("{term_id} already finished")));
+                return reply;
+            }
+            // 171 §9.7: only the session's closing may kill a kernel.
+            if m.origin != CancelOrigin::Shutdown && is_cell(job.name.as_deref()) {
+                tx.send(Err(CELL_REFUSED.into()));
+                return reply;
+            }
+            // The task kills the groups and finishes as `Killed`; killing here
+            // would race its normal-exit arm into `Exited(137)`.
+            job.cancel.fire_by(m.origin, Some(m.session));
+            tx.send(Ok(()));
+            return reply;
         }
-        // The task kills the groups and finishes as `Killed`; killing here
-        // would race its normal-exit arm into `Exited(137)`.
-        job.cancel.fire(m.origin);
-        Ok(())
+        #[cfg(not(target_os = "ios"))]
+        if let Some(term) = self.owner_terminals.get(&term_id) {
+            if term.exit.is_some() || term.cancel.is_fired() {
+                tx.send(Err(format!("{term_id} already finished")));
+                return reply;
+            }
+            term.cancel.fire_by(m.origin, Some(m.session));
+            tx.send(Ok(()));
+            return reply;
+        }
+        tx.send(Err("no such job".into()));
+        reply
     }
 }
 
@@ -1852,6 +2128,7 @@ impl Message<CloseSessions> for Jobs {
                 continue;
             };
             for job in sj.jobs {
+                self.remove_owner(&job.id.0);
                 if job.exit.is_none() {
                     // As `CancelJob`: the task reports `Killed` and settles;
                     // the kill here only makes sure nothing survives a task
@@ -1868,6 +2145,18 @@ impl Message<CloseSessions> for Jobs {
                     && !dirs.iter().any(|d| d == dir)
                 {
                     dirs.push(dir.to_path_buf());
+                }
+            }
+        }
+        // Detach closed sessions from any surviving owner or foreign terminals.
+        #[cfg(not(target_os = "ios"))]
+        {
+            for term in self.owner_terminals.values() {
+                lock(&term.watchers).retain(|w| !m.sessions.contains(&w.session));
+            }
+            for sj in self.sessions.values() {
+                for job in &sj.jobs {
+                    lock(&job.watchers).retain(|w| !m.sessions.contains(&w.session));
                 }
             }
         }
@@ -2017,6 +2306,15 @@ impl Jobs {
                 }
             }
         }
+        #[cfg(not(target_os = "ios"))]
+        if only.is_none() {
+            let drained: Vec<_> = self.owner_terminals.drain().collect();
+            for (id, term) in drained {
+                self.remove_owner(&id);
+                term.hangup_and_kill();
+                self.pty_bytes = self.pty_bytes.saturating_sub(crate::pty::RESERVE);
+            }
+        }
     }
 }
 
@@ -2032,7 +2330,7 @@ impl Message<Reaped> for Jobs {
             #[cfg(not(target_os = "ios"))]
             reason,
             #[cfg(target_os = "ios")]
-            reason: _,
+                reason: _,
         } in m.jobs
         {
             let session = row.session;
@@ -2044,6 +2342,7 @@ impl Message<Reaped> for Jobs {
             // keeps naming the lost job for the rest of this engine's life.
             if let Some(n) = row.id.0.strip_prefix('j').and_then(|n| n.parse().ok()) {
                 sj.next = sj.next.max(n);
+                self.next_job = self.next_job.max(n);
             }
             let secs = row.settled_ms.map_or(0, |s| {
                 u64::try_from((s - row.started_ms) / 1000).unwrap_or(0)
@@ -2092,6 +2391,9 @@ impl Message<Reaped> for Jobs {
                         screen,
                     }),
                     kind: row.kind,
+                    cwd: PathBuf::new(),
+                    #[cfg(not(target_os = "ios"))]
+                    watchers: Arc::default(),
                 },
             );
             if deliver.is_some() {
@@ -2121,7 +2423,28 @@ impl Message<InstallActivity> for Jobs {
         for a in self.live.values() {
             a.adopt(&m.0);
         }
+        *lock(&self.activity_cell) = Some(m.0.clone());
         self.activity = Some(m.0);
+    }
+}
+
+impl Message<InstallTerminalMesh> for Jobs {
+    type Reply = ();
+
+    async fn handle(&mut self, m: InstallTerminalMesh, ctx: &mut Context<Self, Self::Reply>) {
+        self.register_actor_id(ctx.actor_ref().id());
+        lock(&self.ownership).mesh = Some(Arc::clone(&m.0));
+        *lock(&self.mesh_cell) = Some(Arc::clone(&m.0));
+        self.mesh = Some(m.0);
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<SetOwnerIdle> for Jobs {
+    type Reply = ();
+
+    async fn handle(&mut self, m: SetOwnerIdle, _: &mut Context<Self, Self::Reply>) {
+        self.owner_idle = m.0;
     }
 }
 
@@ -2664,11 +2987,53 @@ pub fn table(jobs: &[JobView]) -> String {
     rows.join("\n")
 }
 
-/// Arguments for [`JobsTool`]: none.
-#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct JobsArgs {}
+/// Format unified terminal records (agent PTYs and owner terminals, local and
+/// remote) into the text lines shared by `jobs` and `node_shell(action="list")`.
+pub fn format_terminal_rows(
+    terminals: &[crate::pty::TerminalInfo],
+    session: Option<SessionId>,
+) -> Vec<String> {
+    terminals
+        .iter()
+        .map(|t| {
+            let addr = if t.engine.is_empty() {
+                t.id.clone()
+            } else {
+                format!("{}:{}", t.engine, t.id)
+            };
+            let opener = match t.opener {
+                crate::pty::TerminalOpener::Owner => "owner".to_owned(),
+                crate::pty::TerminalOpener::Agent { session: s } if session == Some(s) => {
+                    "agent(this)".to_owned()
+                }
+                crate::pty::TerminalOpener::Agent { session: s } => format!("agent({s})"),
+            };
+            let mut command = t.command.chars().take(60).collect::<String>();
+            if t.command.chars().count() > 60 {
+                command.push('…');
+            }
+            let name = t
+                .name
+                .as_deref()
+                .map_or(String::new(), |n| format!("{n}: "));
+            format!(
+                "{addr}  {:<9} {:>5}s  {}x{}  {opener:<11}  pty {name}{command}  | {}",
+                t.state, t.secs, t.cols, t.rows, t.last_line
+            )
+        })
+        .collect()
+}
 
-/// `jobs`: this session's jobs as a text table.
+/// Arguments for [`JobsTool`].
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct JobsArgs {
+    /// Optional mesh engine name to filter terminals to a single machine.
+    #[serde(default)]
+    pub engine: Option<String>,
+}
+
+/// `jobs`: this session's non-PTY jobs plus every live/retained terminal (agent
+/// PTYs and owner terminals, local and remote).
 pub struct JobsTool(pub ActorRef<Jobs>);
 
 #[async_trait::async_trait]
@@ -2683,34 +3048,103 @@ impl Tool for JobsTool {
     }
 
     fn description(&self) -> String {
-        "List this session's background jobs: id, state, seconds, command, last output line.".into()
+        "List all terminals across the mesh (agent-started and owner-opened, local and remote) plus this session's non-PTY background jobs: id (`<id>` or `<engine>:<id>`), state, age, size, who opened it (`owner` or `agent`), command, and last output line. Every listed terminal accepts `screen`, `wait`, `send`, `show_pty`, and `cancel_job`.".into()
     }
 
-    async fn call(&self, _: JobsArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+    async fn call(&self, args: JobsArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         let jobs = self
             .0
             .ask(ListJobs(cx.session))
             .await
             .map_err(|e| anyhow::anyhow!("jobs actor: {e}"))?;
-        Ok(ToolOutput::ok(table(&jobs)))
+        let terminals = match self
+            .0
+            .ask(crate::pty::ListAllTerminals {
+                engine: args.engine.clone(),
+                include_remote: true,
+            })
+            .await
+        {
+            Ok(t) => t,
+            Err(kameo::error::SendError::HandlerError(e)) => return Ok(ToolOutput::err(e)),
+            Err(e) => anyhow::bail!("jobs actor: {e}"),
+        };
+        let listed_term_ids: std::collections::HashSet<&str> = terminals
+            .iter()
+            .filter(|t| matches!(t.opener, crate::pty::TerminalOpener::Agent { session } if session == cx.session))
+            .map(|t| t.id.as_str())
+            .collect();
+        let non_pty: Vec<JobView> = if args.engine.is_some() {
+            Vec::new()
+        } else {
+            jobs.into_iter()
+                .filter(|j| !j.pty || !listed_term_ids.contains(j.id.0.as_str()))
+                .collect()
+        };
+        let mut lines = Vec::new();
+        if !non_pty.is_empty() {
+            lines.push(table(&non_pty));
+        }
+        lines.extend(format_terminal_rows(&terminals, Some(cx.session)));
+        let content = if lines.is_empty() {
+            "no jobs".to_owned()
+        } else {
+            lines.join("\n")
+        };
+        Ok(ToolOutput {
+            content,
+            is_error: false,
+            structured: Some(serde_json::json!({
+                "jobs": non_pty,
+                "terminals": terminals,
+            })),
+            files: Vec::new(),
+        })
     }
 }
 
 /// Arguments for [`CancelJobTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct CancelJobArgs {
-    /// Job id from the `shell` stub or `jobs`, e.g. `j3`.
+    /// Job or terminal id from `start`, `shell`, `jobs`, or an attached terminal
+    /// (e.g. `j3`, `default`, or `<engine>:<id>`).
     pub id: String,
+    /// Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
-/// `cancel_job`: SIGKILL a running job.
+/// `cancel_job`: kill/close a running background job or terminal.
 pub struct CancelJobTool(pub ActorRef<Jobs>);
+
+impl CancelJobTool {
+    fn is_foreign(&self, session: SessionId, args: &CancelJobArgs) -> bool {
+        let Some(ownership) = ownership_for(self.0.id()) else {
+            return false;
+        };
+        lock(&ownership).is_foreign(session, args.engine.as_deref(), &args.id)
+    }
+}
 
 #[async_trait::async_trait]
 impl Tool for CancelJobTool {
     const NAME: &'static str = "cancel_job";
     const RISK: Risk = Risk::Mutating;
+    const RISK_PER_CALL: bool = true;
+    const HUMAN_ONLY_PER_CALL: bool = true;
     type Args = CancelJobArgs;
+
+    fn risk_for(&self, session: SessionId, args: &CancelJobArgs) -> Risk {
+        if self.is_foreign(session, args) {
+            Risk::Destructive
+        } else {
+            Self::RISK
+        }
+    }
+
+    fn human_only_for_session(&self, session: Option<SessionId>, args: &CancelJobArgs) -> bool {
+        session.is_some_and(|s| self.is_foreign(s, args))
+    }
 
     /// Job-shaped already (145 §0.4).
     fn promotable(&self) -> bool {
@@ -2718,11 +3152,15 @@ impl Tool for CancelJobTool {
     }
 
     fn description(&self) -> String {
-        "Kill a running background job by id. This reply is the whole acknowledgement: no <job_result> follows a job you killed.".into()
+        "Kill or close a running background job or terminal by id (`<id>` or `<engine>:<id>`). This reply is the whole acknowledgement: no <job_result> follows a job or terminal you killed. Closing a terminal you did not open (the owner's, or another session's) asks the owner first, because it cannot be undone.".into()
     }
 
     async fn call(&self, args: CancelJobArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        let id = JobId(args.id);
+        let target = match crate::pty::parse_terminal_target(args.engine.as_deref(), &args.id) {
+            Ok((Some(eng), id)) => JobId(format!("{eng}:{id}")),
+            Ok((None, id)) => JobId(id),
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
         // kameo lifts a `Result` reply: the handler's `Err(String)` arrives as
         // `SendError::HandlerError`.
         Ok(
@@ -2730,12 +3168,12 @@ impl Tool for CancelJobTool {
                 .0
                 .ask(CancelJob {
                     session: cx.session,
-                    id: id.clone(),
+                    id: target.clone(),
                     origin: CancelOrigin::Tool,
                 })
                 .await
             {
-                Ok(()) => ToolOutput::ok(format!("killed {id}; no <job_result> will follow")),
+                Ok(()) => ToolOutput::ok(format!("killed {target}; no <job_result> will follow")),
                 Err(kameo::error::SendError::HandlerError(e)) => ToolOutput::err(e),
                 Err(e) => anyhow::bail!("jobs actor: {e}"),
             },
@@ -2798,8 +3236,10 @@ pub(crate) mod tests {
         );
         rt.subscribe::<ReminderRecorder, crate::ReminderEvent>(&rrec)
             .await;
-        let jobs =
-            Jobs::spawn_with_mailbox(Jobs::new(rt, grace, timeout), runtime::subscriber_mailbox());
+        let actor = Jobs::new(rt, grace, timeout);
+        let ownership = Arc::clone(&actor.ownership);
+        let jobs = Jobs::spawn_with_mailbox(actor, runtime::subscriber_mailbox());
+        lock(&OWNERSHIP_MAP).insert(jobs.id(), ownership);
         Fx {
             jobs,
             session: SessionId::new(),

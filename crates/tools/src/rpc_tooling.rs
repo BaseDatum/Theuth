@@ -1,8 +1,8 @@
 use crate as tools;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, ask};
 use tools::{ListTools, ToolRegistry, ToolSpec};
-use rpc_core::{ask, Server};
 
 /// Tooling RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "tools", descriptors = rpc_descriptors, audience = "owner")]

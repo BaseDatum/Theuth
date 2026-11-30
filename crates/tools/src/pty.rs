@@ -55,12 +55,12 @@ use tokio::sync::{broadcast, mpsc};
 use crate::activity::Activity;
 #[cfg(not(target_os = "ios"))]
 use crate::activity::{self, Kind, Tracked};
-use crate::jobs::{JobExit, JobId};
 #[cfg(not(target_os = "ios"))]
 use crate::jobs::{
     self, Cancel, CancelOrigin, Finished, Job, JobEvent, Jobs, Launch, Log, Lost, admit_job, lock,
     sep,
 };
+use crate::jobs::{JobExit, JobId};
 #[cfg(not(target_os = "ios"))]
 use crate::journal::{JobKind, JobRow, JobState, Journal, PtyScreenRow, WaitKind, WaitRow};
 #[cfg(not(target_os = "ios"))]
@@ -177,6 +177,187 @@ pub struct TerminalSummary {
     pub revision: u64,
     /// Daemon epoch; `None` until the harness has one.
     pub epoch: Option<String>,
+}
+
+/// Who opened a terminal in the unified terminal model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TerminalOpener {
+    /// Opened by an agent session via `start`.
+    Agent {
+        /// Owning session.
+        session: SessionId,
+    },
+    /// Opened by the owner directly (Settings › Machines, sidebar, node popout).
+    Owner,
+}
+
+/// Unified record for any terminal on any engine in the mesh (agent PTY or
+/// owner-opened terminal).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, kameo::Reply)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TerminalInfo {
+    /// Engine-unique stable terminal id (`j1`, `default`, etc.).
+    pub id: String,
+    /// Who opened this terminal.
+    pub opener: TerminalOpener,
+    /// Mesh engine name where the terminal lives (empty when no mesh is active).
+    pub engine: String,
+    /// Command line (scrubbed).
+    pub command: String,
+    /// Working directory when started (or live cwd when known).
+    pub cwd: String,
+    /// Current screen height.
+    pub rows: u16,
+    /// Current screen width.
+    pub cols: u16,
+    /// `running` | `exited <code>` | `killed` | `timeout` | `lost`.
+    pub state: String,
+    /// Process exit code when exited normally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub exit_code: Option<i32>,
+    /// Optional human/agent label (`start.name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub name: Option<String>,
+    /// Elapsed seconds while running, or total seconds once exited.
+    pub secs: u64,
+    /// Last non-blank scrubbed screen line.
+    pub last_line: String,
+    /// Screen revision counter.
+    pub revision: u64,
+}
+
+/// One session attached as a watcher of a terminal (receives `<job_idle>` and
+/// `<job_result>` wake-ups).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalWatch {
+    /// Watching session id.
+    pub session: SessionId,
+    /// Engine hosting `session`; `None` when the session is local to this engine.
+    pub session_engine: Option<String>,
+    /// Whether `<job_idle>` wake-ups are armed for this watcher.
+    pub armed_idle: bool,
+}
+
+/// Cross-engine wake-up payload delivered over mesh RPC (`terminal_wake`) to
+/// the engine hosting a watching session.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TerminalWake {
+    /// `<job_idle>` for an attached terminal.
+    Idle {
+        /// Watching session.
+        session: SessionId,
+        /// The idle event (`JobEvent::Idle`).
+        event: crate::jobs::JobEvent,
+    },
+    /// `<job_result>` for an attached terminal that exited or was killed.
+    Result {
+        /// Watching session.
+        session: SessionId,
+        /// The finished event (`JobEvent::Finished`).
+        event: crate::jobs::JobEvent,
+    },
+}
+
+/// Mesh transport seam installed on `Jobs` (`InstallTerminalMesh`) by
+/// `crates/agent` so every terminal action works identically on remote nodes.
+#[async_trait::async_trait]
+pub trait TerminalMesh: Send + Sync {
+    /// This engine's human-readable mesh name (or empty string if unnamed).
+    fn local_engine(&self) -> String;
+
+    /// Resolve an engine selector (`"studio"`, peer id, `"local"`, etc.):
+    /// - `Ok(None)` → this local engine;
+    /// - `Ok(Some(peer))` → remote peer identifier to pass to the RPC methods;
+    /// - `Err(msg)` → unknown or unreachable engine.
+    fn resolve_engine(&self, engine: &str) -> Result<Option<String>, String>;
+
+    /// Synchronous check used by `CancelJobTool`'s risk/approval hook.
+    fn is_remote_engine_sync(&self, engine: &str) -> bool {
+        matches!(self.resolve_engine(engine), Ok(Some(_)))
+    }
+
+    /// List terminals on remote mesh peers (or a single resolved `only_peer`).
+    async fn list_remote(&self, only_peer: Option<&str>) -> Result<Vec<TerminalInfo>, String>;
+
+    /// Read the screen of `id` on remote `peer`.
+    async fn screen(&self, peer: &str, session: SessionId, id: &str) -> Result<ToolOutput, String>;
+
+    /// Type / send keys / signal into `id` on remote `peer`, attaching `(session, session_engine)`.
+    async fn send(
+        &self,
+        peer: &str,
+        session: SessionId,
+        session_engine: &str,
+        args: SendArgs,
+    ) -> Result<ToolOutput, String>;
+
+    /// Wait on `id` on remote `peer`, attaching `(session, session_engine)`.
+    async fn wait(
+        &self,
+        peer: &str,
+        session: SessionId,
+        session_engine: &str,
+        args: WaitArgs,
+    ) -> Result<ToolOutput, String>;
+
+    /// Cancel / close `id` on remote `peer`.
+    async fn cancel(&self, peer: &str, session: SessionId, id: &str) -> Result<(), String>;
+
+    /// Register `(session, session_engine)` as a watcher on remote `peer`'s `id`.
+    async fn watch(
+        &self,
+        peer: &str,
+        id: &str,
+        session: SessionId,
+        session_engine: &str,
+        arm_idle: bool,
+    ) -> Result<(), String>;
+
+    /// Deliver a `<job_idle>` or `<job_result>` wake-up to the engine hosting a remote watcher.
+    async fn deliver_wake(&self, target_engine: &str, wake: TerminalWake) -> Result<(), String>;
+}
+
+/// Resolved remote mesh target `(mesh, peer_name)`.
+#[cfg(not(target_os = "ios"))]
+type RemoteTarget = (Arc<dyn TerminalMesh>, String);
+
+/// Split an optional `engine` parameter and an `id` (`<id>` or `<engine>:<id>`)
+/// into `(Option<engine>, id)`. Never splits reserved `cell:<label>` kernel names.
+pub fn parse_terminal_target(
+    engine: Option<&str>,
+    id: &str,
+) -> Result<(Option<String>, String), String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err("terminal id cannot be empty".into());
+    }
+    let explicit = engine
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(str::to_owned);
+    if crate::jobs::is_cell(Some(trimmed)) {
+        return Ok((explicit, trimmed.to_owned()));
+    }
+    if let Some((prefix, rest)) = trimmed.split_once(':') {
+        let prefix = prefix.trim();
+        let rest = rest.trim();
+        if !prefix.is_empty() && !rest.is_empty() {
+            if let Some(ref exp) = explicit
+                && !exp.eq_ignore_ascii_case(prefix)
+            {
+                return Err(format!(
+                    "conflicting engine `{exp}` and target prefix `{prefix}`"
+                ));
+            }
+            return Ok((Some(prefix.to_owned()), rest.to_owned()));
+        }
+    }
+    Ok((explicit, trimmed.to_owned()))
 }
 
 /// Which rows of the retained terminal a [`PtyScreen`] asks for.
@@ -357,10 +538,13 @@ pub struct Ready {
 }
 
 /// Arguments for [`SendTool`] (22 §2.1).
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SendArgs {
-    /// `j4` or the job's `name`.
+    /// Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).
     pub id: String,
+    /// Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.
+    #[serde(default)]
+    pub engine: Option<String>,
     /// Typed first.
     pub text: Option<String>,
     /// Append Enter after `text`; default true.
@@ -372,19 +556,25 @@ pub struct SendArgs {
 }
 
 /// Arguments for [`ScreenTool`].
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ScreenArgs {
-    /// `j4` or the job's `name`.
+    /// Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).
     pub id: String,
+    /// Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
 /// Arguments for [`WaitTool`] (22 §2.1).
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct WaitArgs {
-    /// `j4` or the job's `name`.
+    /// Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).
     pub id: String,
+    /// Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.
+    #[serde(default)]
+    pub engine: Option<String>,
     /// Rust regex (no look-around) over output since your last `send` (or
-    /// the job's start) — a prompt already on screen matches at once;
+    /// the terminal's start) — a prompt already on screen matches at once;
     /// absent → wait for exit.
     pub pattern: Option<String>,
     /// Seconds; default 30, max 120.
@@ -1139,12 +1329,14 @@ pub struct CellForeground {
     pub id: JobId,
 }
 
-/// `ask` → `Result<ToolOutput, String>`: type into a PTY job, reply with the
-/// settled screen (22 §4.5).
+/// `ask` → `Result<ToolOutput, String>`: type into a PTY job or owner terminal,
+/// reply with the settled screen (22 §4.5).
 pub struct SendInput {
-    /// Owning session.
+    /// Calling session.
     pub session: SessionId,
-    /// The tool arguments (`id` inside).
+    /// Engine hosting `session` when forwarded from a remote peer (`None` if local).
+    pub session_engine: Option<String>,
+    /// The tool arguments (`id` / `engine` inside).
     pub args: SendArgs,
     /// [`activity::current`] at the caller: the settle wait runs under it,
     /// so it counts until the screen actually settled even if the asker is gone.
@@ -1153,22 +1345,181 @@ pub struct SendInput {
 
 /// `ask` → `Result<ToolOutput, String>`: the current screen.
 pub struct Screen {
-    /// Owning session.
+    /// Calling session.
     pub session: SessionId,
-    /// `j4` or the job's `name`.
+    /// Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).
     pub id: String,
+    /// Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.
+    pub engine: Option<String>,
 }
 
 /// `ask` → `Result<ToolOutput, String>`: block for a pattern or exit (22 §4.6).
 pub struct Wait {
-    /// Owning session.
+    /// Calling session.
     pub session: SessionId,
+    /// Engine hosting `session` when forwarded from a remote peer (`None` if local).
+    pub session_engine: Option<String>,
     /// Provider call id: the `pty_wait` row's key (109 §4.4); empty = no row.
     pub call_id: String,
-    /// The tool arguments (`id` inside).
+    /// The tool arguments (`id` / `engine` inside).
     pub args: WaitArgs,
     /// [`activity::current`] at the caller: the wait runs under it.
     pub activity: Option<Activity>,
+}
+
+/// `ask` → `Result<String, String>`: open (or reuse if running) a sessionless
+/// owner terminal backed by [`PtyHandle`] inside [`Jobs`]. Never creates a
+/// session, chat, SQLite job row, or blocking `Activity` guard.
+pub struct OpenOwnerTerminal {
+    /// Optional terminal id (defaults to `"default"`).
+    pub id: Option<String>,
+    /// Optional program override (defaults to the platform login shell).
+    pub program: Option<PathBuf>,
+    /// Optional argv override (defaults to login-shell argv).
+    pub argv: Option<Vec<String>>,
+    /// Optional working directory (defaults to home / cwd).
+    pub cwd: Option<PathBuf>,
+    /// Initial columns.
+    pub cols: u16,
+    /// Initial rows.
+    pub rows: u16,
+    /// Optional human label.
+    pub name: Option<String>,
+}
+
+/// `ask` → `bool`: close and remove an owner terminal by id. Returns `true` if
+/// an entry existed and was closed.
+pub struct CloseOwnerTerminal {
+    /// Owner terminal id.
+    pub id: String,
+    /// Who asked for the close.
+    pub origin: CancelOrigin,
+    /// Optional calling session (omitted from `<job_result>` when `origin == Tool`).
+    pub by_session: Option<SessionId>,
+}
+
+/// `ask` → `Result<PtyAttached, String>`: attach a viewer (replay + broadcast
+/// stream) to an owner terminal (or any live terminal by exact id).
+pub struct OwnerTerminalAttach {
+    /// Terminal id.
+    pub id: String,
+    /// Optional `(rows, cols)` to resize to before replaying.
+    pub size: Option<(u16, u16)>,
+}
+
+/// `ask` → `Result<(), String>`: human keystrokes into an owner terminal.
+pub struct OwnerTerminalInput {
+    /// Terminal id.
+    pub id: String,
+    /// Literal UTF-8 text.
+    pub text: Option<String>,
+    /// Encoded keys after `text`.
+    pub keys: Vec<Key>,
+}
+
+/// `ask` → `Result<(), String>`: resize an owner terminal.
+pub struct OwnerTerminalResize {
+    /// Terminal id.
+    pub id: String,
+    /// New height.
+    pub rows: u16,
+    /// New width.
+    pub cols: u16,
+}
+
+/// `ask` → `Option<String>`: current working directory of a running owner terminal.
+pub struct OwnerTerminalCwd(pub String);
+
+/// Test probe: leader PID of a running owner terminal.
+#[cfg(test)]
+pub struct OwnerTerminalPid(pub String);
+
+/// `ask` → `Vec<String>`: sorted ids of currently running owner terminals
+/// (backing the legacy `shells_list` RPC).
+pub struct ListRunningOwnerTerminals;
+
+/// `ask` → `Result<Vec<TerminalInfo>, String>`: unified terminal listing across
+/// agent PTYs and owner terminals (local, plus remote mesh nodes when
+/// `include_remote` is true).
+pub struct ListAllTerminals {
+    /// Optional mesh engine filter (`None` = all reachable engines).
+    pub engine: Option<String>,
+    /// Whether to also query remote mesh peers via [`TerminalMesh`].
+    pub include_remote: bool,
+}
+
+/// `ask` → `Result<(), String>`: attach `session` as a watcher of terminal `id`
+/// (on this engine or a remote engine) so it receives `<job_idle>` and
+/// `<job_result>` wake-ups.
+pub struct AttachWatcher {
+    /// Terminal id (`<id>` or `<engine>:<id>`).
+    pub id: String,
+    /// Optional mesh engine name.
+    pub engine: Option<String>,
+    /// Session to wake.
+    pub session: SessionId,
+    /// Engine hosting `session` (`None` when local to this engine).
+    pub session_engine: Option<String>,
+    /// Whether `<job_idle>` should be armed for this watcher.
+    pub arm_idle: bool,
+}
+
+/// Internal `tell` from `run_owner` when an owner terminal exits.
+#[cfg(not(target_os = "ios"))]
+struct OwnerTerminalFinished {
+    id: String,
+    exit: JobExit,
+    secs: u64,
+}
+
+/// Sessionless owner-opened terminal stored inside [`Jobs`].
+#[cfg(not(target_os = "ios"))]
+pub(crate) struct OwnerTerminal {
+    pub(crate) id: String,
+    pub(crate) name: Option<String>,
+    pub(crate) command: String,
+    pub(crate) cwd: PathBuf,
+    pub(crate) started: Instant,
+    pub(crate) exit: Option<JobExit>,
+    pub(crate) secs: u64,
+    pub(crate) ended_ms: Option<i64>,
+    pub(crate) pty: Arc<PtyHandle>,
+    pub(crate) log: Arc<Mutex<Log>>,
+    pub(crate) cancel: Arc<Cancel>,
+    pub(crate) task: tokio::task::AbortHandle,
+    pub(crate) watchers: Arc<Mutex<Vec<TerminalWatch>>>,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl OwnerTerminal {
+    pub(crate) fn state(&self) -> String {
+        self.exit
+            .as_ref()
+            .map_or_else(|| "running".to_owned(), ToString::to_string)
+    }
+
+    pub(crate) fn secs(&self) -> u64 {
+        if self.exit.is_some() {
+            self.secs
+        } else {
+            self.started.elapsed().as_secs()
+        }
+    }
+
+    pub(crate) fn hangup_and_kill(&self) {
+        self.task.abort();
+        self.pty.release();
+        let pid = self.pty.pid;
+        let tree = self.pty.tree.clone();
+        #[cfg(unix)]
+        {
+            // SAFETY: pid is the leader of our own pty session/process group.
+            unsafe {
+                let _ = libc::kill(-(pid as libc::pid_t), libc::SIGHUP);
+            }
+        }
+        tree.kill();
+    }
 }
 
 /// `ask` → `Vec<TerminalSummary>`: every PTY job of these sessions whose
@@ -1263,23 +1614,32 @@ pub enum PtyChunk {
     Exit { exit: JobExit },
 }
 
-/// A resolved PTY job as the tool paths see it, detached from the actor.
+/// A resolved terminal (agent PTY job or owner terminal) as the tool paths see
+/// it, detached from the actor.
 #[cfg(not(target_os = "ios"))]
 struct Live {
     session: SessionId,
     id: JobId,
     name: Option<String>,
-    log_path: PathBuf,
+    /// `Some` for agent PTY jobs (disk log file); `None` for owner terminals
+    /// (in-memory scrubbed rolling wait ring on `log`).
+    log_path: Option<PathBuf>,
+    log: Arc<Mutex<Log>>,
     started: Instant,
     pty: Arc<PtyHandle>,
     /// Where the screen snapshot goes as a reply returns (109 §5.3).
     journal: Arc<dyn Journal>,
+    /// True for sessionless owner terminals: never writes `pty_screens` rows.
+    is_owner: bool,
 }
 
 #[cfg(not(target_os = "ios"))]
 impl Live {
     /// 109 §5.3: the model just saw this screen.
     async fn snapshot(&self) {
+        if self.is_owner {
+            return;
+        }
         self.pty
             .snapshot_to_store(&*self.journal, self.session, &self.id)
             .await;
@@ -1287,54 +1647,267 @@ impl Live {
 }
 
 #[cfg(not(target_os = "ios"))]
+fn register_watcher(
+    watchers: &Mutex<Vec<TerminalWatch>>,
+    session: SessionId,
+    session_engine: Option<String>,
+    arm_idle: bool,
+    pty: &PtyHandle,
+) {
+    {
+        let mut list = lock(watchers);
+        if let Some(existing) = list
+            .iter_mut()
+            .find(|w| w.session == session && w.session_engine == session_engine)
+        {
+            existing.armed_idle |= arm_idle;
+        } else {
+            list.push(TerminalWatch {
+                session,
+                session_engine,
+                armed_idle: arm_idle,
+            });
+        }
+    }
+    if arm_idle {
+        pty.touch(true);
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
 impl Jobs {
     /// 171 §9.7, 171F B23: `id` (a job id or name, live, finished or lost)
     /// is a user-cell kernel — the model neither types into nor reads one.
-    fn kernel(&self, session: SessionId, id: &str) -> bool {
+    fn kernel(&self, _session: SessionId, id: &str) -> bool {
         jobs::is_cell(Some(id))
-            || self.sessions.get(&session).is_some_and(|s| {
+            || self.sessions.values().any(|s| {
                 s.jobs
                     .iter()
                     .any(|j| j.id.0 == id && jobs::is_cell(j.name.as_deref()))
             })
     }
 
-    /// `id` resolution (22 §4.8): exact `j{n}`, else a running job named `id`,
-    /// else a finished one for the error text.
-    fn pty(&self, session: SessionId, id: &str) -> Result<Live, String> {
-        let jobs = self
+    /// Resolve a local terminal id across:
+    /// 1. `session`'s own jobs (exact id, then running named, then finished named);
+    /// 2. local `owner_terminals` (exact id, then running named, then exited named);
+    /// 3. another session's PTY job on this engine (exact id, excluding cell kernels).
+    ///
+    /// When `attach_as` is `Some(session_engine)` and the resolved terminal was
+    /// NOT opened by `session`, registers `session` as a watcher (with `arm_idle: true`).
+    fn resolve_live(
+        &self,
+        session: SessionId,
+        id: &str,
+        attach_as: Option<Option<String>>,
+    ) -> Result<Live, String> {
+        let own_jobs = self
             .sessions
             .get(&session)
             .map_or(&[][..], |s| s.jobs.as_slice());
         let named = |j: &&Job| j.name.as_deref() == Some(id);
-        let job = jobs
+        let own_job = own_jobs
             .iter()
             .find(|j| j.id.0 == id)
-            .or_else(|| jobs.iter().rev().filter(|j| j.exit.is_none()).find(named))
-            .or_else(|| jobs.iter().rev().find(named))
-            .ok_or_else(|| "no such job".to_owned())?;
-        if let Some(exit) = &job.exit {
-            return Err(format!(
-                "{} {exit} — start it again",
-                label(&job.id, job.name.as_deref())
-            ));
+            .or_else(|| {
+                own_jobs
+                    .iter()
+                    .rev()
+                    .filter(|j| j.exit.is_none())
+                    .find(named)
+            })
+            .or_else(|| own_jobs.iter().rev().find(named));
+        if let Some(job) = own_job {
+            if let Some(exit) = &job.exit {
+                return Err(format!(
+                    "{} {exit} — start it again",
+                    label(&job.id, job.name.as_deref())
+                ));
+            }
+            let Some(pty) = &job.pty else {
+                return Err(format!(
+                    "{} is a background `shell` job, not a PTY: `wait`/`send`/`screen` do not apply. \
+                     Its result arrives as <job_result id=\"{}\"> when it exits — keep working or end the turn.",
+                    job.id, job.id
+                ));
+            };
+            return Ok(Live {
+                session,
+                id: job.id.clone(),
+                name: job.name.clone(),
+                log_path: Some(job.log_path.clone()),
+                log: Arc::clone(&job.log),
+                started: job.started,
+                pty: Arc::clone(pty),
+                journal: Arc::clone(&self.journal),
+                is_owner: false,
+            });
         }
-        let Some(pty) = &job.pty else {
-            return Err(format!(
-                "{} is a background `shell` job, not a PTY: `wait`/`send`/`screen` do not apply. \
-                 Its result arrives as <job_result id=\"{}\"> when it exits — keep working or end the turn.",
-                job.id, job.id
-            ));
+
+        // Local owner terminals (exact id, then running named, then exited named).
+        let owner = self
+            .owner_terminals
+            .get(id)
+            .or_else(|| {
+                self.owner_terminals
+                    .values()
+                    .find(|t| t.exit.is_none() && t.name.as_deref() == Some(id))
+            })
+            .or_else(|| {
+                self.owner_terminals
+                    .values()
+                    .find(|t| t.name.as_deref() == Some(id))
+            });
+        if let Some(term) = owner {
+            if let Some(exit) = &term.exit {
+                return Err(format!(
+                    "{} {exit} — start it again",
+                    label(&JobId(term.id.clone()), term.name.as_deref())
+                ));
+            }
+            if let Some(session_engine) = attach_as {
+                register_watcher(&term.watchers, session, session_engine, true, &term.pty);
+            }
+            return Ok(Live {
+                session,
+                id: JobId(term.id.clone()),
+                name: term.name.clone(),
+                log_path: None,
+                log: Arc::clone(&term.log),
+                started: term.started,
+                pty: Arc::clone(&term.pty),
+                journal: Arc::clone(&self.journal),
+                is_owner: true,
+            });
+        }
+
+        // Another session's PTY job on this engine (exact id, never cell kernels).
+        for (&owner_session, sj) in &self.sessions {
+            if owner_session == session {
+                continue;
+            }
+            if let Some(job) = sj
+                .jobs
+                .iter()
+                .find(|j| j.id.0 == id && !jobs::is_cell(j.name.as_deref()))
+            {
+                if let Some(exit) = &job.exit {
+                    return Err(format!(
+                        "{} {exit} — start it again",
+                        label(&job.id, job.name.as_deref())
+                    ));
+                }
+                let Some(pty) = &job.pty else {
+                    return Err(format!(
+                        "{} is a background `shell` job, not a PTY: `wait`/`send`/`screen` do not apply.",
+                        job.id
+                    ));
+                };
+                if let Some(session_engine) = attach_as {
+                    register_watcher(&job.watchers, session, session_engine, true, pty);
+                }
+                return Ok(Live {
+                    session: owner_session,
+                    id: job.id.clone(),
+                    name: job.name.clone(),
+                    log_path: Some(job.log_path.clone()),
+                    log: Arc::clone(&job.log),
+                    started: job.started,
+                    pty: Arc::clone(pty),
+                    journal: Arc::clone(&self.journal),
+                    is_owner: false,
+                });
+            }
+        }
+
+        Err("no such job".to_owned())
+    }
+
+    fn resolve_remote(&self, engine: Option<&str>) -> Result<Option<RemoteTarget>, String> {
+        let Some(eng) = engine else {
+            return Ok(None);
         };
-        Ok(Live {
-            session,
-            id: job.id.clone(),
-            name: job.name.clone(),
-            log_path: job.log_path.clone(),
-            started: job.started,
-            pty: Arc::clone(pty),
-            journal: Arc::clone(&self.journal),
-        })
+        let Some(mesh) = self.mesh.clone() else {
+            return Err(format!("unknown engine `{eng}` (mesh not active)"));
+        };
+        match mesh.resolve_engine(eng)? {
+            Some(peer) => Ok(Some((mesh, peer))),
+            None => Ok(None),
+        }
+    }
+
+    fn local_terminals(&self) -> Vec<TerminalInfo> {
+        let engine = self.local_engine();
+        let mut out = Vec::new();
+        for (&session, sj) in &self.sessions {
+            for j in &sj.jobs {
+                if jobs::is_cell(j.name.as_deref()) {
+                    continue;
+                }
+                let Some(pty) = &j.pty else {
+                    continue;
+                };
+                let (rows, cols) = pty.size();
+                let (screen_rows, _) = pty.screen();
+                let last_line = screen_rows
+                    .iter()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .cloned()
+                    .unwrap_or_default();
+                out.push(TerminalInfo {
+                    id: j.id.0.clone(),
+                    opener: TerminalOpener::Agent { session },
+                    engine: engine.clone(),
+                    command: j.command.clone(),
+                    cwd: j.cwd.to_string_lossy().into_owned(),
+                    rows,
+                    cols,
+                    state: j.state(),
+                    exit_code: match j.exit {
+                        Some(JobExit::Exited(code)) => Some(i32::from(code)),
+                        _ => None,
+                    },
+                    name: j.name.clone(),
+                    secs: if j.exit.is_some() {
+                        j.secs
+                    } else {
+                        j.started.elapsed().as_secs()
+                    },
+                    last_line,
+                    revision: pty.revision(),
+                });
+            }
+        }
+        for term in self.owner_terminals.values() {
+            let (rows, cols) = term.pty.size();
+            let (screen_rows, _) = term.pty.screen();
+            let last_line = screen_rows
+                .iter()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .cloned()
+                .unwrap_or_default();
+            out.push(TerminalInfo {
+                id: term.id.clone(),
+                opener: TerminalOpener::Owner,
+                engine: engine.clone(),
+                command: term.command.clone(),
+                cwd: term.cwd.to_string_lossy().into_owned(),
+                rows,
+                cols,
+                state: term.state(),
+                exit_code: match term.exit {
+                    Some(JobExit::Exited(code)) => Some(i32::from(code)),
+                    _ => None,
+                },
+                name: term.name.clone(),
+                secs: term.secs(),
+                last_line,
+                revision: term.pty.revision(),
+            });
+        }
+        out.sort_by(|a, b| a.engine.cmp(&b.engine).then_with(|| a.id.cmp(&b.id)));
+        out
     }
 
     /// 109 §5.3: the `screen` / `send` reply for a PTY job a previous engine
@@ -1400,6 +1973,7 @@ pub(crate) struct Running {
     claimable: Arc<AtomicBool>,
     pty: Arc<PtyHandle>,
     log_path: PathBuf,
+    log: Arc<Mutex<Log>>,
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -1413,6 +1987,7 @@ impl Message<StartPty> for Jobs {
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        self.register_actor_id(ctx.actor_ref().id());
         let re = match m
             .args
             .ready
@@ -1442,7 +2017,7 @@ impl Message<StartPty> for Jobs {
             return reply;
         }
         let dir = m.root.join("jobs").join(m.session.to_string());
-        let id = self.sessions.entry(m.session).or_default().alloc(&dir);
+        let id = self.alloc_job_id(m.session, &dir);
         let sink = self.activity.clone();
         let me = ctx.actor_ref().clone();
         let grace = self.grace;
@@ -1468,6 +2043,7 @@ impl Message<StartPty> for Jobs {
                 claimable,
                 pty,
                 log_path,
+                log,
             } = match me
                 .ask(Launch {
                     m,
@@ -1495,7 +2071,7 @@ impl Message<StartPty> for Jobs {
                     let port = r.port.map(|p| (host, p));
                     tokio::select! {
                         r = &mut done => (String::new(), Some(r)),
-                        o = await_output(&pty, &log_path, 0, re.as_ref(), port, deadline) => match o {
+                        o = await_output(&pty, Some(log_path.as_path()), &log, 0, re.as_ref(), port, deadline) => match o {
                             Outcome::Exited => (String::new(), Some((&mut done).await)),
                             Outcome::Ready(matched) => {
                                 let mut parts = Vec::new();
@@ -1524,8 +2100,9 @@ impl Message<StartPty> for Jobs {
                 Some(out) => out,
                 None => {
                     let (rows, cursor) = pty.screen();
+                    let (grid_rows, grid_cols) = pty.size();
                     let mut content = format!(
-                        "job {} · running · pid {}{note}\nlog: {}\n",
+                        "job {} · running · pid {} · {grid_cols}×{grid_rows}{note}\nlog: {}\n",
                         label(&id, name.as_deref()),
                         pty.pid,
                         log_path.display()
@@ -1538,6 +2115,7 @@ impl Message<StartPty> for Jobs {
                         is_error: false,
                         structured: Some(serde_json::json!({
                             "job": id, "log": log_path, "pid": pty.pid, "rows": rows, "cursor": cursor,
+                            "size": [grid_rows, grid_cols],
                         })),
                         files: Vec::new(),
                     }
@@ -1634,6 +2212,7 @@ impl Message<Launch<StartPty>> for Jobs {
         }
         let log = Arc::new(Mutex::new(log));
         let cancel = Arc::new(Cancel::default());
+        let watchers: Arc<Mutex<Vec<TerminalWatch>>> = Arc::default();
         let (done_tx, done) = oneshot::channel();
         // Same claim protocol as the pipes path (14): first swap owns the result.
         let claimable = Arc::new(AtomicBool::new(true));
@@ -1672,6 +2251,9 @@ impl Message<Launch<StartPty>> for Jobs {
             journal: Arc::clone(&self.journal),
             snapshot_every: self.pty_snapshot,
             thresholds: self.pty_thresholds,
+            watchers: Arc::clone(&watchers),
+            activity_cell: Arc::clone(&self.activity_cell),
+            mesh_cell: Arc::clone(&self.mesh_cell),
         }))
         .abort_handle();
         self.push(
@@ -1687,7 +2269,7 @@ impl Message<Launch<StartPty>> for Jobs {
                 exit: None,
                 secs: 0,
                 log_path: log_path.clone(),
-                log,
+                log: Arc::clone(&log),
                 pgids: Arc::new(Mutex::new(vec![pty.tree.clone()])),
                 cancel,
                 task,
@@ -1696,6 +2278,8 @@ impl Message<Launch<StartPty>> for Jobs {
                 pty: Some(Arc::clone(&pty)),
                 lost: None,
                 kind: JobKind::Pty,
+                cwd: m.cwd,
+                watchers,
             },
         );
         Ok(Running {
@@ -1703,6 +2287,7 @@ impl Message<Launch<StartPty>> for Jobs {
             claimable,
             pty,
             log_path,
+            log,
         })
     }
 }
@@ -1714,14 +2299,42 @@ impl Message<SendInput> for Jobs {
     async fn handle(&mut self, m: SendInput, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        let (engine, term_id) = match parse_terminal_target(m.args.engine.as_deref(), &m.args.id) {
+            Ok(t) => t,
+            Err(e) => {
+                tx.send(Err(e));
+                return reply;
+            }
+        };
+        match self.resolve_remote(engine.as_deref()) {
+            Ok(Some((mesh, peer))) => {
+                let mut args = m.args;
+                args.id = term_id;
+                args.engine = None;
+                let session_engine = m.session_engine.unwrap_or_else(|| self.local_engine());
+                let tracked = Tracked {
+                    message: args,
+                    activity: m.activity,
+                };
+                tokio::spawn(tracked.scope(move |args| async move {
+                    tx.send(mesh.send(&peer, m.session, &session_engine, args).await);
+                }));
+                return reply;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tx.send(Err(e));
+                return reply;
+            }
+        }
         // 171 §9.7: the model never types into a kernel (nor reads a lost
         // one's last screen).
-        if self.kernel(m.session, &m.args.id) {
+        if self.kernel(m.session, &term_id) {
             tx.send(Err(jobs::CELL_REFUSED.to_owned()));
             return reply;
         }
         // 109 §5.3: typing into a terminal a previous engine lost.
-        if let Some(out) = self.lost(m.session, &m.args.id).and_then(|j| {
+        if let Some(out) = self.lost(m.session, &term_id).and_then(|j| {
             let lost = j.lost.as_ref()?;
             let at = hhmmss(&lost.restarted_at);
             let why = match &lost.reason {
@@ -1732,7 +2345,7 @@ impl Message<SendInput> for Jobs {
             };
             self.lost_page(
                 m.session,
-                &m.args.id,
+                &term_id,
                 Some(&format!(
                     "the terminal is gone ({why}); last screen follows"
                 )),
@@ -1741,7 +2354,7 @@ impl Message<SendInput> for Jobs {
             tx.send(Ok(out));
             return reply;
         }
-        match self.pty(m.session, &m.args.id) {
+        match self.resolve_live(m.session, &term_id, Some(m.session_engine)) {
             Ok(live) => {
                 // Under the caller's guard: the settle wait is its work until
                 // it ends, whether or not the asker is still there (47 §3.2).
@@ -1763,20 +2376,49 @@ impl Message<SendInput> for Jobs {
 
 #[cfg(not(target_os = "ios"))]
 impl Message<Screen> for Jobs {
-    type Reply = Result<ToolOutput, String>;
+    type Reply = DelegatedReply<Result<ToolOutput, String>>;
 
-    async fn handle(&mut self, m: Screen, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        if self.kernel(m.session, &m.id) {
-            return Err(jobs::CELL_REFUSED.to_owned());
+    async fn handle(&mut self, m: Screen, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let (reply_handle, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply_handle };
+        let (engine, term_id) = match parse_terminal_target(m.engine.as_deref(), &m.id) {
+            Ok(t) => t,
+            Err(e) => {
+                tx.send(Err(e));
+                return reply_handle;
+            }
+        };
+        match self.resolve_remote(engine.as_deref()) {
+            Ok(Some((mesh, peer))) => {
+                tokio::spawn(async move {
+                    tx.send(mesh.screen(&peer, m.session, &term_id).await);
+                });
+                return reply_handle;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tx.send(Err(e));
+                return reply_handle;
+            }
         }
-        if let Some(out) = self.lost_page(m.session, &m.id, None) {
-            return Ok(out);
+        if self.kernel(m.session, &term_id) {
+            tx.send(Err(jobs::CELL_REFUSED.to_owned()));
+            return reply_handle;
         }
-        let live = self.pty(m.session, &m.id)?;
-        let out = reply(&live, None, None);
-        // Off the mailbox: the row is a store write.
-        tokio::spawn(async move { live.snapshot().await });
-        Ok(out)
+        if let Some(out) = self.lost_page(m.session, &term_id, None) {
+            tx.send(Ok(out));
+            return reply_handle;
+        }
+        match self.resolve_live(m.session, &term_id, None) {
+            Ok(live) => {
+                let out = reply(&live, None, None);
+                // Off the mailbox: the row is a store write.
+                tokio::spawn(async move { live.snapshot().await });
+                tx.send(Ok(out));
+            }
+            Err(e) => tx.send(Err(e)),
+        }
+        reply_handle
     }
 }
 
@@ -1785,20 +2427,49 @@ impl Message<Wait> for Jobs {
     type Reply = DelegatedReply<Result<ToolOutput, String>>;
 
     async fn handle(&mut self, m: Wait, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let (reply, tx) = ctx.reply_sender();
-        let Some(tx) = tx else { return reply };
-        if self.kernel(m.session, &m.args.id) {
-            tx.send(Err(jobs::CELL_REFUSED.to_owned()));
-            return reply;
+        let (reply_handle, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply_handle };
+        let (engine, term_id) = match parse_terminal_target(m.args.engine.as_deref(), &m.args.id) {
+            Ok(t) => t,
+            Err(e) => {
+                tx.send(Err(e));
+                return reply_handle;
+            }
+        };
+        match self.resolve_remote(engine.as_deref()) {
+            Ok(Some((mesh, peer))) => {
+                let mut args = m.args;
+                args.id = term_id;
+                args.engine = None;
+                let session_engine = m.session_engine.unwrap_or_else(|| self.local_engine());
+                let tracked = Tracked {
+                    message: args,
+                    activity: m.activity,
+                };
+                tokio::spawn(tracked.scope(move |args| async move {
+                    tx.send(mesh.wait(&peer, m.session, &session_engine, args).await);
+                }));
+                return reply_handle;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tx.send(Err(e));
+                return reply_handle;
+            }
         }
-        match self.pty(m.session, &m.args.id) {
+        if self.kernel(m.session, &term_id) {
+            tx.send(Err(jobs::CELL_REFUSED.to_owned()));
+            return reply_handle;
+        }
+        let caller_session = m.session;
+        match self.resolve_live(m.session, &term_id, Some(m.session_engine)) {
             Ok(live) => {
                 let tracked = Tracked {
                     message: m.args,
                     activity: m.activity,
                 };
                 let call_id = m.call_id;
-                tokio::spawn(tracked.scope(|args| async move {
+                tokio::spawn(tracked.scope(move |args| async move {
                     // 109 §4.4: a `pty_wait` row while the call blocks.
                     let waits = !call_id.is_empty();
                     if waits {
@@ -1806,7 +2477,7 @@ impl Message<Wait> for Jobs {
                         live.journal
                             .wait(
                                 Some(WaitRow {
-                                    session: live.session,
+                                    session: caller_session,
                                     tool_call_id: call_id.clone(),
                                     kind: WaitKind::PtyWait,
                                     target: live.id.0.clone(),
@@ -1816,14 +2487,14 @@ impl Message<Wait> for Jobs {
                                         "cursor": live.pty.cursor.load(SeqCst),
                                     }),
                                 }),
-                                live.session,
+                                caller_session,
                                 &call_id,
                             )
                             .await;
                     }
                     let out = wait(&live, args).await;
                     if waits {
-                        live.journal.wait(None, live.session, &call_id).await;
+                        live.journal.wait(None, caller_session, &call_id).await;
                     }
                     live.snapshot().await;
                     tx.send(out);
@@ -1831,6 +2502,481 @@ impl Message<Wait> for Jobs {
             }
             Err(e) => tx.send(Err(e)),
         }
+        reply_handle
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<OpenOwnerTerminal> for Jobs {
+    type Reply = Result<String, String>;
+
+    async fn handle(
+        &mut self,
+        m: OpenOwnerTerminal,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.register_actor_id(ctx.actor_ref().id());
+        let id =
+            m.id.unwrap_or_else(|| crate::shell_registry::DEFAULT_SHELL_ID.to_owned());
+        crate::shell_registry::validate_id(&id)?;
+        if !(2..=ROWS_MAX).contains(&m.rows) || !(10..=COLS_MAX).contains(&m.cols) {
+            return Err(format!(
+                "size {}x{} out of range (10..={COLS_MAX} x 2..={ROWS_MAX})",
+                m.cols, m.rows
+            ));
+        }
+        if let Some(existing) = self.owner_terminals.get(&id) {
+            if existing.exit.is_none() && !existing.cancel.is_fired() {
+                return Ok(id);
+            }
+            // Previous owner terminal with this id already exited: replace it.
+            self.owner_terminals.remove(&id);
+            self.remove_owner(&id);
+            self.pty_bytes = self.pty_bytes.saturating_sub(RESERVE);
+        }
+        self.make_room(RESERVE);
+        if self.pty_bytes + RESERVE > jobs::PTY_BUDGET {
+            return Err(format!(
+                "terminal capacity exhausted ({} MiB retained-terminal budget)",
+                jobs::PTY_BUDGET >> 20
+            ));
+        }
+        let program = m.program.unwrap_or_else(|| {
+            crate::shell_registry::login_shell(
+                std::env::var_os("SHELL").map(PathBuf::from),
+                Path::exists,
+            )
+        });
+        let argv = m
+            .argv
+            .unwrap_or_else(|| crate::shell_registry::login_shell_argv(&program));
+        let cwd = m
+            .cwd
+            .unwrap_or_else(|| crate::shell_registry::shell_cwd(&self.rt.data_dir));
+        let command = if argv.is_empty() {
+            program.display().to_string()
+        } else {
+            format!("{} {}", program.display(), argv.join(" "))
+        };
+        let command = crate::secrets::redact(&command).into_owned();
+        let s = spawn_owner(&program, &argv, &cwd, m.rows, m.cols)
+            .map_err(|e| format!("open terminal: {e:#}"))?;
+        self.pty_bytes += RESERVE;
+        let pty = Arc::new(PtyHandle {
+            writer: Mutex::new(Some(s.writer)),
+            parser: Mutex::new(vt100::Parser::new(nz(m.rows), nz(m.cols), HISTORY)),
+            revision: AtomicU64::new(0),
+            output: Notify::new(),
+            stream: broadcast::channel(STREAM_CHUNKS).0,
+            master: Mutex::new(Some(s.master)),
+            pid: s.pid,
+            tree: s.tree,
+            exit: Mutex::new(None),
+            user_input: Mutex::new(None),
+            touched: Mutex::new(Instant::now()),
+            idle_wake: Notify::new(),
+            waiting: AtomicUsize::new(0),
+            interacted: AtomicBool::new(false),
+            cursor: AtomicU64::new(0),
+            snapshotted: AtomicU64::new(u64::MAX),
+            sent_at: Mutex::new(None),
+            cell: false,
+        });
+        let log = Arc::new(Mutex::new(Log::new(None)));
+        let cancel = Arc::new(Cancel::default());
+        let watchers: Arc<Mutex<Vec<TerminalWatch>>> = Arc::default();
+        let started = Instant::now();
+        let (chunk_tx, rx) = mpsc::channel(64);
+        std::thread::spawn(move || read_loop(s.reader, &chunk_tx));
+        let idle_after = (!self.owner_idle.is_zero()).then_some(self.owner_idle);
+        let task = tokio::spawn(run_owner(OwnerRun {
+            me: ctx.actor_ref().clone(),
+            id: id.clone(),
+            command: command.clone(),
+            name: m.name.clone(),
+            pty: Arc::clone(&pty),
+            log: Arc::clone(&log),
+            child: s.child,
+            rx,
+            cancel: Arc::clone(&cancel),
+            started,
+            idle_after,
+            thresholds: self.pty_thresholds,
+            watchers: Arc::clone(&watchers),
+            activity_cell: Arc::clone(&self.activity_cell),
+            mesh_cell: Arc::clone(&self.mesh_cell),
+        }))
+        .abort_handle();
+        self.owner_terminals.insert(
+            id.clone(),
+            OwnerTerminal {
+                id: id.clone(),
+                name: m.name,
+                command,
+                cwd,
+                started,
+                exit: None,
+                secs: 0,
+                ended_ms: None,
+                pty,
+                log,
+                cancel,
+                task,
+                watchers,
+            },
+        );
+        self.record_owner(&id, TerminalOpener::Owner);
+        Ok(id)
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<OwnerTerminalFinished> for Jobs {
+    type Reply = ();
+
+    async fn handle(&mut self, m: OwnerTerminalFinished, _: &mut Context<Self, Self::Reply>) {
+        if let Some(term) = self.owner_terminals.get_mut(&m.id) {
+            term.exit = Some(m.exit);
+            term.secs = m.secs;
+            term.ended_ms = Some(chrono::Utc::now().timestamp_millis());
+        }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<CloseOwnerTerminal> for Jobs {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        m: CloseOwnerTerminal,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let Some(term) = self.owner_terminals.remove(&m.id) else {
+            return false;
+        };
+        self.remove_owner(&m.id);
+        self.pty_bytes = self.pty_bytes.saturating_sub(RESERVE);
+        term.cancel.fire_by(m.origin, m.by_session);
+        true
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<OwnerTerminalAttach> for Jobs {
+    type Reply = DelegatedReply<Result<PtyAttached, String>>;
+
+    async fn handle(
+        &mut self,
+        m: OwnerTerminalAttach,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let pty = if let Some(term) = self.owner_terminals.get(&m.id) {
+            Arc::clone(&term.pty)
+        } else if let Some(pty) = self.sessions.values().find_map(|sj| {
+            sj.jobs
+                .iter()
+                .find(|j| j.id.0 == m.id && !jobs::is_cell(j.name.as_deref()))
+                .and_then(|j| j.pty.clone())
+        }) {
+            pty
+        } else {
+            tx.send(Err(format!("no live terminal `{}`", m.id)));
+            return reply;
+        };
+        if let Some((rows, cols)) = m.size
+            && pty.exit().is_none()
+            && let Err(e) = pty.resize(rows, cols)
+        {
+            tx.send(Err(e));
+            return reply;
+        }
+        tokio::task::spawn_blocking(move || {
+            let (replay, (rows, cols), rx, exit) = pty.attach();
+            tx.send(Ok(PtyAttached {
+                replay,
+                rows,
+                cols,
+                rx,
+                exit,
+            }));
+        });
+        reply
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<OwnerTerminalInput> for Jobs {
+    type Reply = DelegatedReply<Result<(), String>>;
+
+    async fn handle(
+        &mut self,
+        m: OwnerTerminalInput,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let pty = match self.owner_terminals.get(&m.id) {
+            Some(term) if term.exit.is_none() && !term.cancel.is_fired() => Arc::clone(&term.pty),
+            Some(term) => {
+                tx.send(Err(format!("{} {}", m.id, term.state())));
+                return reply;
+            }
+            None => match self.sessions.values().find_map(|sj| {
+                sj.jobs
+                    .iter()
+                    .find(|j| j.id.0 == m.id && !jobs::is_cell(j.name.as_deref()))
+            }) {
+                Some(j) if j.exit.is_none() => match &j.pty {
+                    Some(p) => Arc::clone(p),
+                    None => {
+                        tx.send(Err(format!("{} is not a PTY job", m.id)));
+                        return reply;
+                    }
+                },
+                Some(j) => {
+                    tx.send(Err(format!("{} {}", m.id, j.state())));
+                    return reply;
+                }
+                None => {
+                    tx.send(Err(format!("no live terminal `{}`", m.id)));
+                    return reply;
+                }
+            },
+        };
+        tokio::spawn(async move {
+            tx.send(write(&pty, m.text.as_deref(), &m.keys, true).await);
+        });
+        reply
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<OwnerTerminalResize> for Jobs {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: OwnerTerminalResize,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let pty = if let Some(term) = self.owner_terminals.get(&m.id) {
+            if term.exit.is_some() || term.cancel.is_fired() {
+                return Err(format!("{} {}", m.id, term.state()));
+            }
+            Arc::clone(&term.pty)
+        } else if let Some(j) = self.sessions.values().find_map(|sj| {
+            sj.jobs
+                .iter()
+                .find(|j| j.id.0 == m.id && !jobs::is_cell(j.name.as_deref()))
+        }) {
+            if j.exit.is_some() {
+                return Err(format!("{} {}", m.id, j.state()));
+            }
+            j.pty
+                .clone()
+                .ok_or_else(|| format!("{} is not a PTY job", m.id))?
+        } else {
+            return Err(format!("no live terminal `{}`", m.id));
+        };
+        pty.resize(m.rows, m.cols)
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<OwnerTerminalCwd> for Jobs {
+    type Reply = DelegatedReply<Option<String>>;
+
+    async fn handle(
+        &mut self,
+        m: OwnerTerminalCwd,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let Some(term) = self
+            .owner_terminals
+            .get(&m.0)
+            .filter(|t| t.exit.is_none() && !t.cancel.is_fired())
+        else {
+            tx.send(None);
+            return reply;
+        };
+        let pid = term.pty.pid;
+        let fallback = term.cwd.to_string_lossy().into_owned();
+        tokio::task::spawn_blocking(move || {
+            let cwd = crate::shell_registry::process_cwd(pid).unwrap_or(fallback);
+            tx.send(Some(cwd));
+        });
+        reply
+    }
+}
+
+#[cfg(all(test, not(target_os = "ios")))]
+impl Message<OwnerTerminalPid> for Jobs {
+    type Reply = Option<u32>;
+
+    async fn handle(
+        &mut self,
+        m: OwnerTerminalPid,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.owner_terminals
+            .get(&m.0)
+            .filter(|t| t.exit.is_none() && !t.cancel.is_fired())
+            .map(|t| t.pty.pid)
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<ListRunningOwnerTerminals> for Jobs {
+    type Reply = Vec<String>;
+
+    async fn handle(
+        &mut self,
+        _: ListRunningOwnerTerminals,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let mut ids: Vec<String> = self
+            .owner_terminals
+            .values()
+            .filter(|t| t.exit.is_none() && !t.cancel.is_fired())
+            .map(|t| t.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<ListAllTerminals> for Jobs {
+    type Reply = DelegatedReply<Result<Vec<TerminalInfo>, String>>;
+
+    async fn handle(
+        &mut self,
+        m: ListAllTerminals,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        if let Some(eng) = m.engine.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            match self.resolve_remote(Some(eng)) {
+                Ok(Some((mesh, peer))) => {
+                    if !m.include_remote {
+                        tx.send(Ok(Vec::new()));
+                        return reply;
+                    }
+                    tokio::spawn(async move {
+                        let res = mesh.list_remote(Some(&peer)).await.map(|mut v| {
+                            v.sort_by(|a, b| a.engine.cmp(&b.engine).then_with(|| a.id.cmp(&b.id)));
+                            v
+                        });
+                        tx.send(res);
+                    });
+                    return reply;
+                }
+                Ok(None) => {
+                    tx.send(Ok(self.local_terminals()));
+                    return reply;
+                }
+                Err(e) => {
+                    tx.send(Err(e));
+                    return reply;
+                }
+            }
+        }
+        let mut local = self.local_terminals();
+        if m.include_remote
+            && let Some(mesh) = self.mesh.clone()
+        {
+            tokio::spawn(async move {
+                match mesh.list_remote(None).await {
+                    Ok(remote) => {
+                        local.extend(remote);
+                        local.sort_by(|a, b| a.engine.cmp(&b.engine).then_with(|| a.id.cmp(&b.id)));
+                        tx.send(Ok(local));
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "remote terminal listing failed");
+                        tx.send(Ok(local));
+                    }
+                }
+            });
+            return reply;
+        }
+        tx.send(Ok(local));
+        reply
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<AttachWatcher> for Jobs {
+    type Reply = DelegatedReply<Result<(), String>>;
+
+    async fn handle(
+        &mut self,
+        m: AttachWatcher,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let (engine, term_id) = match parse_terminal_target(m.engine.as_deref(), &m.id) {
+            Ok(t) => t,
+            Err(e) => {
+                tx.send(Err(e));
+                return reply;
+            }
+        };
+        match self.resolve_remote(engine.as_deref()) {
+            Ok(Some((mesh, peer))) => {
+                let session_engine = m.session_engine.unwrap_or_else(|| self.local_engine());
+                tokio::spawn(async move {
+                    tx.send(
+                        mesh.watch(&peer, &term_id, m.session, &session_engine, m.arm_idle)
+                            .await,
+                    );
+                });
+                return reply;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tx.send(Err(e));
+                return reply;
+            }
+        }
+        if let Some(term) = self.owner_terminals.get(&term_id).or_else(|| {
+            self.owner_terminals
+                .values()
+                .find(|t| t.exit.is_none() && t.name.as_deref() == Some(term_id.as_str()))
+        }) {
+            register_watcher(
+                &term.watchers,
+                m.session,
+                m.session_engine,
+                m.arm_idle,
+                &term.pty,
+            );
+            tx.send(Ok(()));
+            return reply;
+        }
+        for (&owner_session, sj) in &self.sessions {
+            if let Some(job) = sj
+                .jobs
+                .iter()
+                .find(|j| j.id.0 == term_id && !jobs::is_cell(j.name.as_deref()))
+            {
+                if owner_session != m.session
+                    && let Some(pty) = &job.pty
+                {
+                    register_watcher(&job.watchers, m.session, m.session_engine, m.arm_idle, pty);
+                }
+                tx.send(Ok(()));
+                return reply;
+            }
+        }
+        tx.send(Err(format!("no such terminal `{term_id}`")));
         reply
     }
 }
@@ -2139,6 +3285,58 @@ fn spawn(
     })
 }
 
+/// What [`spawn_owner`] hands the owner terminal task and handle.
+#[cfg(not(target_os = "ios"))]
+struct SpawnedOwner {
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    pid: u32,
+    tree: ProcessTree,
+}
+
+/// Spawn an owner-opened interactive terminal at its requested dimensions.
+/// Crucially removes [`AGENT_PTY_ENV`] so owner shells are never flagged as
+/// agent PTYs.
+#[cfg(not(target_os = "ios"))]
+fn spawn_owner(
+    program: &Path,
+    argv: &[String],
+    cwd: &Path,
+    rows: u16,
+    cols: u16,
+) -> anyhow::Result<SpawnedOwner> {
+    let pair = native_pty_system().openpty(PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    })?;
+    let mut cmd = CommandBuilder::new(program);
+    cmd.args(argv);
+    cmd.cwd(cwd);
+    cmd.env_remove(AGENT_PTY_ENV);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    let child = pair.slave.spawn_command(cmd)?;
+    drop(pair.slave);
+    let pid = child
+        .process_id()
+        .ok_or_else(|| anyhow::anyhow!("pty child has no pid"))?;
+    let tree = ProcessTree::adopt(pid)?;
+    let reader = pair.master.try_clone_reader()?;
+    let writer = pair.master.take_writer()?;
+    Ok(SpawnedOwner {
+        master: pair.master,
+        child,
+        reader,
+        writer,
+        pid,
+        tree,
+    })
+}
+
 /// Reader thread (22 §4.2): master → bounded channel; back-pressure lands in
 /// the kernel's pty buffer. Ends on EOF/EIO (every slave closed) or when the
 /// job task is gone.
@@ -2198,6 +3396,12 @@ struct Run {
     snapshot_every: Duration,
     /// 155 §6.6: `tools.pty_reaction_secs` / `pty_tree_cpu_pct`.
     thresholds: PtyThresholds,
+    /// Extra sessions attached to this terminal (other than `session`).
+    watchers: Arc<Mutex<Vec<TerminalWatch>>>,
+    /// Shared activity sink for delivering wake-ups to extra local watchers.
+    activity_cell: Arc<Mutex<Option<crate::ActivitySink>>>,
+    /// Shared mesh transport for delivering wake-ups to remote watchers.
+    mesh_cell: Arc<Mutex<Option<Arc<dyn TerminalMesh>>>>,
 }
 
 /// The reader still draining a lingering slave, and the log its bytes reach.
@@ -2507,25 +3711,364 @@ impl Message<CellForeground> for Jobs {
     }
 }
 
+/// Deliver an idle or exit wake-up to every attached watcher session (skipping
+/// `exclude`, e.g. the owning session or the session that explicitly cancelled
+/// the terminal via `cancel_job`). Local sessions receive [`Notice::TerminalIdle`]
+/// or [`Notice::TerminalResult`] directly via the [`ActivitySink`]; remote
+/// sessions receive [`TerminalWake`] over [`TerminalMesh::wake`].
+#[cfg(not(target_os = "ios"))]
+async fn deliver_wake_to_watchers(
+    watchers: &Mutex<Vec<TerminalWatch>>,
+    activity_cell: &Mutex<Option<crate::ActivitySink>>,
+    mesh_cell: &Mutex<Option<Arc<dyn TerminalMesh>>>,
+    exclude: &[SessionId],
+    is_idle: bool,
+    make_event: impl Fn(SessionId) -> JobEvent,
+) {
+    let targets: Vec<TerminalWatch> = {
+        let list = lock(watchers);
+        list.iter()
+            .filter(|w| !exclude.contains(&w.session) && (!is_idle || w.armed_idle))
+            .cloned()
+            .collect()
+    };
+    if targets.is_empty() {
+        return;
+    }
+    let sink = lock(activity_cell).clone();
+    let mesh = lock(mesh_cell).clone();
+    let local_engine = mesh.as_ref().map(|m| m.local_engine()).unwrap_or_default();
+    for w in targets {
+        let event = make_event(w.session);
+        let remote_peer = w
+            .session_engine
+            .as_deref()
+            .filter(|e| !e.is_empty() && *e != local_engine.as_str());
+        if let Some(peer) = remote_peer {
+            if let Some(m) = &mesh {
+                let wake = if is_idle {
+                    TerminalWake::Idle {
+                        session: w.session,
+                        event,
+                    }
+                } else {
+                    TerminalWake::Result {
+                        session: w.session,
+                        event,
+                    }
+                };
+                if let Err(e) = m.deliver_wake(peer, wake).await {
+                    tracing::warn!(
+                        peer,
+                        session = %w.session,
+                        "remote terminal wake failed: {e}"
+                    );
+                }
+            }
+        } else if let Some(s) = &sink {
+            let notice = if is_idle {
+                crate::Notice::TerminalIdle {
+                    session: w.session,
+                    event,
+                }
+            } else {
+                crate::Notice::TerminalResult {
+                    session: w.session,
+                    event,
+                }
+            };
+            s.notify(notice);
+        }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn has_armed_watcher(watchers: &Mutex<Vec<TerminalWatch>>) -> bool {
+    lock(watchers).iter().any(|w| w.armed_idle)
+}
+
+/// Everything one owner-opened terminal task owns. Unlike [`Run`], an owner
+/// terminal holds NO [`Activity`] guard and writes NO session job row (standing
+/// order: opening a terminal in the app must never create a session, a chat, or
+/// block turn settlement).
+#[cfg(not(target_os = "ios"))]
+struct OwnerRun {
+    me: ActorRef<Jobs>,
+    id: String,
+    command: String,
+    name: Option<String>,
+    pty: Arc<PtyHandle>,
+    log: Arc<Mutex<Log>>,
+    child: Box<dyn Child + Send + Sync>,
+    rx: mpsc::Receiver<Vec<u8>>,
+    cancel: Arc<Cancel>,
+    started: Instant,
+    idle_after: Option<Duration>,
+    thresholds: PtyThresholds,
+    watchers: Arc<Mutex<Vec<TerminalWatch>>>,
+    activity_cell: Arc<Mutex<Option<crate::ActivitySink>>>,
+    mesh_cell: Arc<Mutex<Option<Arc<dyn TerminalMesh>>>>,
+}
+
+/// Graceful shutdown for an owner terminal: SIGHUP (200ms) → SIGTERM (500ms) →
+/// SIGKILL, so interactive shells flush history cleanly before dying.
+#[cfg(not(target_os = "ios"))]
+async fn terminate_owner_gracefully(
+    tree: &ProcessTree,
+    waited: &mut tokio::task::JoinHandle<std::io::Result<portable_pty::ExitStatus>>,
+) {
+    #[cfg(unix)]
+    {
+        let _ = tree.signal(platform::process::Signal::Hup);
+        if tokio::time::timeout(Duration::from_millis(200), &mut *waited)
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        let _ = tree.signal(platform::process::Signal::Term);
+        if tokio::time::timeout(Duration::from_millis(500), &mut *waited)
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    tree.kill();
+    let _ = waited.await;
+}
+
+/// Lifecycle task for an owner-opened terminal: ingests chunks into the shared
+/// `vt100` emulator + scrubbed rolling ring buffer, runs the exact same idle /
+/// reaction detector when at least one session is attached (waking nobody when
+/// unattached), and delivers `<job_result>` to attached sessions on exit.
+#[cfg(not(target_os = "ios"))]
+async fn run_owner(mut o: OwnerRun) {
+    let mut child = o.child;
+    let mut waited = tokio::task::spawn_blocking(move || child.wait());
+    let tree = o.pty.tree.clone();
+    let mut carry = Vec::new();
+    let mut dirty = false;
+    let mut tick = tokio::time::interval(jobs::OUTPUT_EVERY);
+    let mut idle = o.idle_after.map(|base| Idle::new(base, o.started));
+    let mut quiet = TreeQuiet::new(o.thresholds);
+    let mut tree_tick = tokio::time::interval(Duration::from_secs(1));
+    tree_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let (exit, origin) = loop {
+        let watched = has_armed_watcher(&o.watchers);
+        if watched
+            && let Some(i) = &idle
+            && let Some((nudge, quiet_secs)) =
+                reaction_due(i, &quiet, &o.pty, o.thresholds.reaction, Instant::now())
+        {
+            let (rows, cursor) = o.pty.screen();
+            let output = screen_body(&rows, cursor);
+            let secs = o.started.elapsed().as_secs();
+            let user_typed_secs = attached_for(*lock(&o.pty.user_input)).map(|d| d.as_secs());
+            let id = JobId(o.id.clone());
+            let command = o.command.clone();
+            let name = o.name.clone();
+            deliver_wake_to_watchers(
+                &o.watchers,
+                &o.activity_cell,
+                &o.mesh_cell,
+                &[],
+                true,
+                move |session| JobEvent::Idle {
+                    session,
+                    id: id.clone(),
+                    command: command.clone(),
+                    name: name.clone(),
+                    quiet_secs,
+                    secs,
+                    nudge,
+                    user_typed_secs,
+                    output: output.clone(),
+                    why: "no reaction to input".to_owned(),
+                },
+            )
+            .await;
+        }
+        let due = if watched {
+            idle.as_ref().and_then(|i| i.deadline(&o.pty))
+        } else {
+            None
+        };
+        tokio::select! {
+            biased;
+            origin = o.cancel.notified() => {
+                terminate_owner_gracefully(&tree, &mut waited).await;
+                break (JobExit::Killed, Some(origin));
+            }
+            r = &mut waited => break (exit_of(r), None),
+            chunk = o.rx.recv() => match chunk {
+                Some(c) => {
+                    ingest(&o.pty, &o.log, &mut carry, &c);
+                    dirty = true;
+                }
+                None => break match tokio::time::timeout(Duration::from_secs(1), &mut waited).await {
+                    Ok(r) => (exit_of(r), None),
+                    Err(_) => {
+                        tree.kill();
+                        (exit_of(waited.await), None)
+                    }
+                },
+            },
+            () = o.pty.idle_wake.notified(), if idle.is_some() => {}
+            _ = tick.tick(), if dirty => {
+                let (rows, _) = o.pty.screen();
+                if let Some(i) = &mut idle {
+                    i.saw(&rows);
+                }
+                dirty = false;
+            }
+            _ = tree_tick.tick(), if watched && idle.is_some() && !dirty => {
+                quiet.saw(Instant::now(), tree.sample(), foreground_is_leader(&o.pty));
+            }
+            () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                let now = Instant::now();
+                quiet.saw(now, tree.sample(), foreground_is_leader(&o.pty));
+                if has_armed_watcher(&o.watchers)
+                    && let Some(i) = &mut idle
+                    && let Some((nudge, quiet_secs, why)) = idle_due(i, &quiet, &o.pty, now)
+                {
+                    let (rows, cursor) = o.pty.screen();
+                    let output = screen_body(&rows, cursor);
+                    let secs = o.started.elapsed().as_secs();
+                    let user_typed_secs =
+                        attached_for(*lock(&o.pty.user_input)).map(|d| d.as_secs());
+                    let id = JobId(o.id.clone());
+                    let command = o.command.clone();
+                    let name = o.name.clone();
+                    deliver_wake_to_watchers(
+                        &o.watchers,
+                        &o.activity_cell,
+                        &o.mesh_cell,
+                        &[],
+                        true,
+                        move |session| JobEvent::Idle {
+                            session,
+                            id: id.clone(),
+                            command: command.clone(),
+                            name: name.clone(),
+                            quiet_secs,
+                            secs,
+                            nudge,
+                            user_typed_secs,
+                            output: output.clone(),
+                            why: why.clone(),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+    };
+
+    // Drain any trailing bytes before releasing the handle.
+    while let Ok(Some(c)) = tokio::time::timeout(Duration::from_millis(200), o.rx.recv()).await {
+        ingest(&o.pty, &o.log, &mut carry, &c);
+    }
+    o.pty.release();
+    lock(&o.log).close();
+
+    let (rows, _cursor) = o.pty.screen();
+    let screen = rows.join("\n");
+    let secs = o.started.elapsed().as_secs();
+    *lock(&o.pty.exit) = Some(exit.clone());
+    {
+        let _p = lock(&o.pty.parser);
+        o.pty.revision.fetch_add(1, SeqCst);
+        let _ = o.pty.stream.send(PtyOut::Exit(exit.clone()));
+    }
+    o.pty.output.notify_waiters();
+
+    let _ =
+        o.me.tell(OwnerTerminalFinished {
+            id: o.id.clone(),
+            exit: exit.clone(),
+            secs,
+        })
+        .await;
+
+    // Deliver `<job_result>` to attached sessions (excluding a session that
+    // explicitly cancelled this terminal via `cancel_job` and got the tool reply).
+    let mut exclude = Vec::new();
+    if origin == Some(CancelOrigin::Tool)
+        && let Some(by) = o.cancel.by_session()
+    {
+        exclude.push(by);
+    }
+    let output = origin.map_or(screen, |orig| orig.notice().to_owned());
+    let id = JobId(o.id);
+    let command = o.command;
+    deliver_wake_to_watchers(
+        &o.watchers,
+        &o.activity_cell,
+        &o.mesh_cell,
+        &exclude,
+        false,
+        move |session| JobEvent::Finished {
+            session,
+            id: id.clone(),
+            command: command.clone(),
+            exit: exit.clone(),
+            secs,
+            output: output.clone(),
+            inline: false,
+            pty: true,
+            kind: JobKind::Pty,
+        },
+    )
+    .await;
+}
+
 /// One `<job_idle>` (61 §1.8 / 155 §6.5): the wake rides the guard, the bus
-/// copy is for UIs.
+/// copy is for UIs, and any extra attached sessions receive it too.
 #[cfg(not(target_os = "ios"))]
 async fn nudge_model(j: &Run, nudge: u32, quiet_secs: u64, why: String) {
     let (rows, cursor) = j.pty.screen();
+    let output = screen_body(&rows, cursor);
+    let secs = j.started.elapsed().as_secs();
+    let user_typed_secs = attached_for(*lock(&j.pty.user_input)).map(|d| d.as_secs());
     let event = JobEvent::Idle {
         session: j.session,
         id: j.id.clone(),
         command: j.command.clone(),
         name: j.name.clone(),
         quiet_secs,
-        secs: j.started.elapsed().as_secs(),
+        secs,
         nudge,
-        user_typed_secs: attached_for(*lock(&j.pty.user_input)).map(|d| d.as_secs()),
-        output: screen_body(&rows, cursor),
-        why,
+        user_typed_secs,
+        output: output.clone(),
+        why: why.clone(),
     };
     j.activity.notify(event.clone());
     j.rt.publish(event).await;
+    let id = j.id.clone();
+    let command = j.command.clone();
+    let name = j.name.clone();
+    deliver_wake_to_watchers(
+        &j.watchers,
+        &j.activity_cell,
+        &j.mesh_cell,
+        &[j.session],
+        true,
+        move |session| JobEvent::Idle {
+            session,
+            id: id.clone(),
+            command: command.clone(),
+            name: name.clone(),
+            quiet_secs,
+            secs,
+            nudge,
+            user_typed_secs,
+            output: output.clone(),
+            why: why.clone(),
+        },
+    )
+    .await;
 }
 
 /// The job task (22 §4.2): ingest chunks, coalesce `Screen` events, wake the
@@ -2718,14 +4261,17 @@ async fn run(mut j: Run) {
     // from anywhere else carries the one-line notice, never the screen
     // (14 §1.2 as-built). The `Screen` event above still has the last frame.
     // A kernel's exit is the cells actor's business (171 §12.1 inv. 3).
-    let inline = j.claimable.swap(false, SeqCst) || origin == Some(CancelOrigin::Tool) || j.cell;
+    let cancelled_by_owner =
+        origin == Some(CancelOrigin::Tool) && j.cancel.by_session().is_none_or(|s| s == j.session);
+    let inline = j.claimable.swap(false, SeqCst) || cancelled_by_owner || j.cell;
+    let output_text = origin.map_or(screen, |o| o.notice().to_owned());
     let event = JobEvent::Finished {
         session: j.session,
         id: j.id.clone(),
-        command: j.command,
+        command: j.command.clone(),
         exit: exit.clone(),
         secs,
-        output: origin.map_or(screen, |o| o.notice().to_owned()),
+        output: output_text.clone(),
         inline,
         pty: true,
         kind: JobKind::Pty,
@@ -2735,11 +4281,40 @@ async fn run(mut j: Run) {
     let _ =
         j.me.tell(Finished {
             op: j.activity.id(),
-            row: Some((j.session, j.id, exit, secs)),
+            row: Some((j.session, j.id.clone(), exit.clone(), secs)),
             result: (!inline).then(|| event.clone()),
         })
         .await;
     j.rt.publish(event).await;
+    if !j.cell {
+        let mut exclude = vec![j.session];
+        if origin == Some(CancelOrigin::Tool)
+            && let Some(by) = j.cancel.by_session()
+        {
+            exclude.push(by);
+        }
+        let id = j.id;
+        let command = j.command;
+        deliver_wake_to_watchers(
+            &j.watchers,
+            &j.activity_cell,
+            &j.mesh_cell,
+            &exclude,
+            false,
+            move |session| JobEvent::Finished {
+                session,
+                id: id.clone(),
+                command: command.clone(),
+                exit: exit.clone(),
+                secs,
+                output: output_text.clone(),
+                inline: false,
+                pty: true,
+                kind: JobKind::Pty,
+            },
+        )
+        .await;
+    }
     let _ = j.done.send(out);
 }
 
@@ -2912,21 +4487,46 @@ fn raw_end(bytes: &[u8], kept: usize) -> usize {
 }
 
 #[cfg(not(target_os = "ios"))]
-fn log_len(path: &Path) -> u64 {
-    std::fs::metadata(path).map_or(0, |m| m.len())
+fn live_log_len(log_path: Option<&Path>, log: &Mutex<Log>) -> u64 {
+    match log_path {
+        Some(path) => std::fs::metadata(path).map_or_else(|_| lock(log).written(), |m| m.len()),
+        None => lock(log).written(),
+    }
 }
 
 /// First `re` match in the log bytes appended since offset `from`, with the
-/// log offset just past it.
+/// log offset just past it. Both disk logs (agent PTY) and in-memory ring
+/// buffers (owner terminals) are scrubbed before regex matching so vault
+/// values never leak through `wait` match text even across ANSI escape codes.
 #[cfg(not(target_os = "ios"))]
-fn find_since(path: &Path, from: u64, re: &Regex) -> Option<(String, u64)> {
-    let mut f = std::fs::File::open(path).ok()?;
-    f.seek(SeekFrom::Start(from)).ok()?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    let text = strip(&buf);
+fn find_since_live(
+    log_path: Option<&Path>,
+    log: &Mutex<Log>,
+    from: u64,
+    re: &Regex,
+) -> Option<(String, u64)> {
+    let (buf, base) = match log_path {
+        Some(path) => {
+            let mut f = std::fs::File::open(path).ok()?;
+            f.seek(SeekFrom::Start(from)).ok()?;
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf).ok()?;
+            (buf, from)
+        }
+        None => {
+            let (base, buf) = lock(log).read_since(from);
+            (buf, base)
+        }
+    };
+    let stripped = strip(&buf);
+    let text = crate::secrets::redact(&stripped);
     let m = re.find(&text)?;
-    Some((m.as_str().to_owned(), from + raw_end(&buf, m.end()) as u64))
+    let end = if text.len() == stripped.len() {
+        base + raw_end(&buf, m.end()) as u64
+    } else {
+        base + buf.len() as u64
+    };
+    Some((m.as_str().to_owned(), end))
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -2952,7 +4552,8 @@ enum Outcome {
 #[cfg(not(target_os = "ios"))]
 async fn await_output(
     pty: &PtyHandle,
-    log: &Path,
+    log_path: Option<&Path>,
+    log: &Mutex<Log>,
     from: u64,
     re: Option<&Regex>,
     port: Option<(&str, u16)>,
@@ -2968,7 +4569,7 @@ async fn await_output(
         if pty.exit().is_some() {
             return Outcome::Exited;
         }
-        if need_log && let Some(m) = re.and_then(|re| find_since(log, from, re)) {
+        if need_log && let Some(m) = re.and_then(|re| find_since_live(log_path, log, from, re)) {
             matched = Some(m);
             need_log = false;
         }
@@ -2995,12 +4596,51 @@ async fn await_output(
     }
 }
 
+/// Deliver `sig` to a terminal. When a foreground process group distinct from
+/// the PTY leader owns the terminal (e.g. `sleep` inside an interactive login
+/// shell), signal that foreground group first so `INT`/`QUIT` behave like
+/// `^C`/`^\` without killing the shell itself.
+#[cfg(not(target_os = "ios"))]
+fn signal_pty(pty: &PtyHandle, sig: Signal) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        if let Some(fg) = foreground_pgrp(pty)
+            && fg as u32 != pty.pid
+        {
+            let raw = match sig {
+                Signal::Int => libc::SIGINT,
+                Signal::Term => libc::SIGTERM,
+                Signal::Hup => libc::SIGHUP,
+                Signal::Quit => libc::SIGQUIT,
+                Signal::Kill => libc::SIGKILL,
+            };
+            // SAFETY: `killpg` targets a positive foreground process group id
+            // read from our own pty master fd.
+            let rc = unsafe { libc::killpg(fg, raw) };
+            if rc != 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(format!("signal foreground pgrp {fg}: {err}"));
+                }
+            }
+            if matches!(sig, Signal::Int | Signal::Quit) {
+                return Ok(());
+            }
+        }
+    }
+    pty.tree
+        .signal(sig.into())
+        .map_err(|e| format!("signal: {e}"))
+}
+
 /// 22 §4.5: write, signal, settle, screen. The write moves `wait`'s read
 /// cursor to the end of the log first (55 §12): what follows the keystroke
 /// is what the model waits for next.
 #[cfg(not(target_os = "ios"))]
 async fn send(live: &Live, args: SendArgs) -> Result<ToolOutput, String> {
-    live.pty.cursor.fetch_max(log_len(&live.log_path), SeqCst);
+    live.pty
+        .cursor
+        .fetch_max(live_log_len(live.log_path.as_deref(), &live.log), SeqCst);
     let mut text = args.text.clone().unwrap_or_default();
     if args.text.is_some() && args.enter.unwrap_or(true) {
         text.push('\r');
@@ -3015,10 +4655,7 @@ async fn send(live: &Live, args: SendArgs) -> Result<ToolOutput, String> {
     // 155 §6.4: the reaction clock starts at the write (`reaction_due` in `run`).
     *lock(&live.pty.sent_at) = Some(Instant::now());
     if let Some(sig) = args.signal {
-        live.pty
-            .tree
-            .signal(sig.into())
-            .map_err(|e| format!("signal: {e}"))?;
+        signal_pty(&live.pty, sig)?;
     }
     settle(&live.pty).await;
     Ok(reply(live, None, None))
@@ -3056,15 +4693,23 @@ async fn wait(live: &Live, args: WaitArgs) -> Result<ToolOutput, String> {
     let from = live.pty.cursor.load(SeqCst);
     let on_screen = re
         .as_ref()
-        .and_then(|re| find_since(&live.log_path, from, re));
+        .and_then(|re| find_since_live(live.log_path.as_deref(), &live.log, from, re));
     let already = on_screen.is_some();
     let outcome = match on_screen {
         Some(m) => Outcome::Ready(Some(m)),
         None => {
             // 61 §1.5: the model is watching; the reply, not a nudge, is the wake.
             live.pty.waiting.fetch_add(1, SeqCst);
-            let o =
-                await_output(&live.pty, &live.log_path, from, re.as_ref(), None, deadline).await;
+            let o = await_output(
+                &live.pty,
+                live.log_path.as_deref(),
+                &live.log,
+                from,
+                re.as_ref(),
+                None,
+                deadline,
+            )
+            .await;
             live.pty.waiting.fetch_sub(1, SeqCst);
             o
         }
@@ -3161,12 +4806,13 @@ fn screen_block(rows: &[String], cursor: (u16, u16)) -> String {
 fn reply(live: &Live, note: Option<&str>, matched: Option<&str>) -> ToolOutput {
     live.pty.touch(true);
     let (rows, cursor) = live.pty.screen();
+    let (grid_rows, grid_cols) = live.pty.size();
     let state = live
         .pty
         .exit()
         .map_or_else(|| "running".to_owned(), |e| e.to_string());
     let mut content = format!(
-        "job {} · {state} · {}s\n",
+        "job {} · {state} · {}s · {grid_cols}×{grid_rows}\n",
         label(&live.id, live.name.as_deref()),
         live.started.elapsed().as_secs()
     );
@@ -3185,6 +4831,7 @@ fn reply(live: &Live, note: Option<&str>, matched: Option<&str>) -> ToolOutput {
         is_error: false,
         structured: Some(serde_json::json!({
             "job": live.id, "rows": rows, "cursor": cursor, "matched": matched,
+            "size": [grid_rows, grid_cols],
             "user_attached_ms": user_attached.map(|d| d.as_millis() as u64),
         })),
         files: Vec::new(),
@@ -3271,7 +4918,7 @@ impl Tool for StartTool {
     }
 
     fn description(&self) -> String {
-        "Run a command on a pseudo-terminal as a named job you can type into (REPLs, servers, TUIs, prompts). Returns the job id and the screen; with `ready`, waits for a log regex and/or a TCP port first. cwd defaults to the shell's; variables and functions do not carry over. Use `shell` for anything that just runs and exits. A job whose screen stops changing for `idle_secs` (default 60) wakes you with `<job_idle>` and the screen; `0` for a server you only need running.".into()
+        "Run a command on a pseudo-terminal as a terminal job you can read and type into (REPLs, servers, TUIs, prompts). Returns the terminal id and current screen; with `ready`, waits for a log regex and/or a TCP port first. cwd defaults to the shell's; variables and functions do not carry over. Use `shell` for anything that just runs and exits. A terminal whose screen stops changing for `idle_secs` (default 60) wakes you with `<job_idle>` and the screen; `0` for a server you only need running.".into()
     }
 
     async fn call(&self, args: StartArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -3302,7 +4949,7 @@ impl Tool for StartTool {
     }
 }
 
-/// `send`: type into a PTY job.
+/// `send`: type into any live terminal.
 #[cfg(not(target_os = "ios"))]
 pub struct SendTool(pub ActorRef<Jobs>);
 
@@ -3319,7 +4966,7 @@ impl Tool for SendTool {
     }
 
     fn description(&self) -> String {
-        "Type into a PTY job: `text` (+ Enter unless `enter: false`), then `keys`, or deliver a `signal`. Returns the screen once output settles. After a `<job_idle>`, this is how you answer what the program is waiting for.".into()
+        "Type into any live terminal (one you started with `start`, an owner terminal, or a remote `<engine>:<id>` terminal): `text` (+ Enter unless `enter: false`), then `keys`, or deliver a `signal`. Returns the screen once output settles. Sending to a terminal you did not open attaches it to this session so `<job_idle>` and `<job_result>` wake you. After a `<job_idle>`, this is how you answer what the program is waiting for.".into()
     }
 
     async fn call(&self, args: SendArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -3327,6 +4974,7 @@ impl Tool for SendTool {
             self.0
                 .ask(SendInput {
                     session: cx.session,
+                    session_engine: None,
                     args,
                     activity: activity::current(),
                 })
@@ -3335,7 +4983,7 @@ impl Tool for SendTool {
     }
 }
 
-/// `screen`: the current screen of a PTY job.
+/// `screen`: the current screen of any terminal.
 #[cfg(not(target_os = "ios"))]
 pub struct ScreenTool(pub ActorRef<Jobs>);
 
@@ -3352,7 +5000,7 @@ impl Tool for ScreenTool {
     }
 
     fn description(&self) -> String {
-        "The current screen of a PTY job (120×40, blank rows dropped, cursor on the last line). For line output the log file under `read_file` is the full history.".into()
+        "Read the current screen of any terminal (your own, an owner terminal, or a remote `<engine>:<id>` terminal) at its real current dimensions (blank trailing rows dropped, cursor on the last line). Reading never resizes, scrolls, or steals focus. For agent-started jobs, the log file under `read_file` holds full line history.".into()
     }
 
     async fn call(&self, args: ScreenArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -3361,13 +5009,14 @@ impl Tool for ScreenTool {
                 .ask(Screen {
                     session: cx.session,
                     id: args.id,
+                    engine: args.engine,
                 })
                 .await,
         )
     }
 }
 
-/// `wait`: block for a pattern or exit.
+/// `wait`: block for a pattern or exit on any terminal.
 #[cfg(not(target_os = "ios"))]
 pub struct WaitTool(pub ActorRef<Jobs>);
 
@@ -3384,7 +5033,7 @@ impl Tool for WaitTool {
     }
 
     fn description(&self) -> String {
-        "Block until a PTY job (started with `start`) prints something matching `pattern`, or exits; at most `timeout` seconds (default 30). `pattern` matches output since your last `send` (or since the job started), so a prompt already on screen returns at once. Returns the match and the screen. Use it for prompts and readiness, not to babysit a build — end the turn and the `<job_result>` wakes you, or `<job_idle>` does once the screen stops changing. Not for `shell` jobs: those cannot be waited on and report as `<job_result>` on their own.".into()
+        "Block until any terminal (started with `start`, an owner terminal, or a remote `<engine>:<id>` terminal) prints something matching `pattern`, or exits; at most `timeout` seconds (default 30). `pattern` matches output since your last `send` (or since the terminal started), so a prompt already on screen returns at once. Waiting on a terminal you did not open attaches it to this session for `<job_idle>` and `<job_result>` wake-ups. Returns the match and the screen. Use it for prompts and readiness, not to babysit a build — end the turn and `<job_result>` or `<job_idle>` will wake you. Not for non-PTY `shell` jobs.".into()
     }
 
     async fn call(&self, args: WaitArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -3392,6 +5041,7 @@ impl Tool for WaitTool {
             self.0
                 .ask(Wait {
                     session: cx.session,
+                    session_engine: None,
                     call_id: cx.call_id.clone(),
                     args,
                     activity: activity::current(),
@@ -3406,8 +5056,11 @@ mod ios {
     use kameo::message::{Context, Message};
 
     use super::{
-        CellForeground, CellKill, ListTerminals, PtyAttach, PtyAttached, PtyInput, PtyResize,
-        PtyScreen, PtyScreenReply, Screen, SendInput, StartPty, TerminalSummary, Wait,
+        AttachWatcher, CellForeground, CellKill, CloseOwnerTerminal, ListAllTerminals,
+        ListRunningOwnerTerminals, ListTerminals, OpenOwnerTerminal, OwnerTerminalAttach,
+        OwnerTerminalCwd, OwnerTerminalInput, OwnerTerminalResize, PtyAttach, PtyAttached,
+        PtyInput, PtyResize, PtyScreen, PtyScreenReply, Screen, SendInput, StartPty, TerminalInfo,
+        TerminalSummary, Wait,
     };
     use crate::ToolOutput;
     use crate::jobs::Jobs;
@@ -3520,6 +5173,114 @@ mod ios {
         async fn handle(
             &mut self,
             _: CellForeground,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            Err(UNSUPPORTED.to_owned())
+        }
+    }
+
+    impl Message<OpenOwnerTerminal> for Jobs {
+        type Reply = Result<String, String>;
+
+        async fn handle(
+            &mut self,
+            _: OpenOwnerTerminal,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            Err(UNSUPPORTED.to_owned())
+        }
+    }
+
+    impl Message<CloseOwnerTerminal> for Jobs {
+        type Reply = bool;
+
+        async fn handle(
+            &mut self,
+            _: CloseOwnerTerminal,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            false
+        }
+    }
+
+    impl Message<OwnerTerminalAttach> for Jobs {
+        type Reply = Result<PtyAttached, String>;
+
+        async fn handle(
+            &mut self,
+            _: OwnerTerminalAttach,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            Err(UNSUPPORTED.to_owned())
+        }
+    }
+
+    impl Message<OwnerTerminalInput> for Jobs {
+        type Reply = Result<(), String>;
+
+        async fn handle(
+            &mut self,
+            _: OwnerTerminalInput,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            Err(UNSUPPORTED.to_owned())
+        }
+    }
+
+    impl Message<OwnerTerminalResize> for Jobs {
+        type Reply = Result<(), String>;
+
+        async fn handle(
+            &mut self,
+            _: OwnerTerminalResize,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            Err(UNSUPPORTED.to_owned())
+        }
+    }
+
+    impl Message<OwnerTerminalCwd> for Jobs {
+        type Reply = Option<String>;
+
+        async fn handle(
+            &mut self,
+            _: OwnerTerminalCwd,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            None
+        }
+    }
+
+    impl Message<ListRunningOwnerTerminals> for Jobs {
+        type Reply = Vec<String>;
+
+        async fn handle(
+            &mut self,
+            _: ListRunningOwnerTerminals,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            Vec::new()
+        }
+    }
+
+    impl Message<ListAllTerminals> for Jobs {
+        type Reply = Result<Vec<TerminalInfo>, String>;
+
+        async fn handle(
+            &mut self,
+            _: ListAllTerminals,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            Ok(Vec::new())
+        }
+    }
+
+    impl Message<AttachWatcher> for Jobs {
+        type Reply = Result<(), String>;
+
+        async fn handle(
+            &mut self,
+            _: AttachWatcher,
             _: &mut Context<Self, Self::Reply>,
         ) -> Self::Reply {
             Err(UNSUPPORTED.to_owned())
@@ -3806,9 +5567,16 @@ mod tests {
             "{}",
             out.content
         );
-        let out = Tool::call(&screen, ScreenArgs { id: "j1".into() }, cx(&fx))
-            .await
-            .unwrap();
+        let out = Tool::call(
+            &screen,
+            ScreenArgs {
+                id: "j1".into(),
+                engine: None,
+            },
+            cx(&fx),
+        )
+        .await
+        .unwrap();
         assert!(!out.content.contains("user attached"), "{}", out.content);
 
         // A human types: bytes land, the call returns without a screen.
@@ -3822,9 +5590,16 @@ mod tests {
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
-        let out = Tool::call(&screen, ScreenArgs { id: "j1".into() }, cx(&fx))
-            .await
-            .unwrap();
+        let out = Tool::call(
+            &screen,
+            ScreenArgs {
+                id: "j1".into(),
+                engine: None,
+            },
+            cx(&fx),
+        )
+        .await
+        .unwrap();
         // Typed, echoed by the tty, echoed back by cat.
         assert_eq!(out.content.matches("hello").count(), 2, "{}", out.content);
         assert!(
@@ -4239,6 +6014,7 @@ mod tests {
             enter: None,
             keys: None,
             signal: None,
+            engine: None,
         }
     }
 
@@ -4390,6 +6166,7 @@ mod tests {
                 id: "j1".into(),
                 pattern: Some("REA+DY".into()),
                 timeout: None,
+                engine: None,
             },
             cx(&fx),
         )
@@ -4408,6 +6185,7 @@ mod tests {
                 id: "j1".into(),
                 pattern: Some("NEVER".into()),
                 timeout: Some(1),
+                engine: None,
             },
             cx(&fx),
         )
@@ -4438,6 +6216,7 @@ mod tests {
             id: "j1".into(),
             pattern: Some(pattern.into()),
             timeout: Some(timeout),
+            engine: None,
         }
     }
 
@@ -4560,9 +6339,16 @@ mod tests {
         );
         let pid = out.structured.as_ref().unwrap()["pid"].as_u64().unwrap() as u32;
 
-        let out = Tool::call(&screen, ScreenArgs { id: "srv".into() }, cx(&fx))
-            .await
-            .unwrap();
+        let out = Tool::call(
+            &screen,
+            ScreenArgs {
+                id: "srv".into(),
+                engine: None,
+            },
+            cx(&fx),
+        )
+        .await
+        .unwrap();
         assert!(
             out.content.starts_with("job j1 (srv) · running"),
             "{}",
@@ -4588,9 +6374,16 @@ mod tests {
             assert!(Instant::now() < gone, "pid {pid} still alive");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let out = Tool::call(&screen, ScreenArgs { id: "srv".into() }, cx(&fx))
-            .await
-            .unwrap();
+        let out = Tool::call(
+            &screen,
+            ScreenArgs {
+                id: "srv".into(),
+                engine: None,
+            },
+            cx(&fx),
+        )
+        .await
+        .unwrap();
         assert!(out.is_error);
         assert_eq!(out.content, "j1 (srv) killed — start it again");
     }
@@ -4823,11 +6616,13 @@ mod tests {
             async move {
                 jobs.ask(Wait {
                     session,
+                    session_engine: None,
                     call_id: String::new(),
                     args: WaitArgs {
                         id: "j1".into(),
                         pattern: Some("never".into()),
                         timeout: Some(3),
+                        engine: None,
                     },
                     activity: None,
                 })
@@ -4934,9 +6729,16 @@ mod tests {
         assert_eq!((last.rows, last.cols), (ROWS, COLS));
         assert_eq!(last.job_id.0, "j1");
         // `screen` with nothing new: the revision gate skips the write.
-        Tool::call(&screen, ScreenArgs { id: "j1".into() }, cx(&fx))
-            .await
-            .unwrap();
+        Tool::call(
+            &screen,
+            ScreenArgs {
+                id: "j1".into(),
+                engine: None,
+            },
+            cx(&fx),
+        )
+        .await
+        .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(lock(&journal.screens).len(), n);
         // Exit: the final screen and the settled row.
@@ -5002,9 +6804,16 @@ mod tests {
             })
             .await
             .unwrap();
-        let out = Tool::call(&screen, ScreenArgs { id: "py".into() }, cx(&fx))
-            .await
-            .unwrap();
+        let out = Tool::call(
+            &screen,
+            ScreenArgs {
+                id: "py".into(),
+                engine: None,
+            },
+            cx(&fx),
+        )
+        .await
+        .unwrap();
         let at = hhmmss(&restarted_at);
         let captured = hhmmss(&chrono::DateTime::from_timestamp_millis(stored.at_ms).unwrap());
         assert_eq!(
@@ -5029,6 +6838,7 @@ mod tests {
                 id: "j2".into(),
                 pattern: None,
                 timeout: Some(1),
+                engine: None,
             },
             cx(&fx),
         )
@@ -5124,9 +6934,16 @@ mod tests {
             })
             .await
             .unwrap();
-        let out = Tool::call(&screen, ScreenArgs { id: "j3".into() }, cx(&fx))
-            .await
-            .unwrap();
+        let out = Tool::call(
+            &screen,
+            ScreenArgs {
+                id: "j3".into(),
+                engine: None,
+            },
+            cx(&fx),
+        )
+        .await
+        .unwrap();
         let at = hhmmss(&restarted_at);
         let captured = hhmmss(&chrono::DateTime::from_timestamp_millis(stored.at_ms).unwrap());
         assert_eq!(
@@ -5386,6 +7203,7 @@ mod tests {
                 .jobs
                 .ask(SendInput {
                     session: fx.session,
+                    session_engine: None,
                     args,
                     activity: None,
                 })
@@ -5406,7 +7224,10 @@ mod tests {
         // The `cancel_job` tool answers the same text.
         let out = Tool::call(
             &crate::jobs::CancelJobTool(fx.jobs.clone()),
-            crate::jobs::CancelJobArgs { id: "j1".into() },
+            crate::jobs::CancelJobArgs {
+                id: "j1".into(),
+                engine: None,
+            },
             cx(&fx),
         )
         .await
@@ -5449,11 +7270,19 @@ mod tests {
             id: id.into(),
             pattern: Some(String::new()),
             timeout: Some(1),
+            engine: None,
         };
         for id in ["j1", "cell:test"] {
-            let out = Tool::call(&screen, ScreenArgs { id: id.into() }, cx(&fx))
-                .await
-                .unwrap();
+            let out = Tool::call(
+                &screen,
+                ScreenArgs {
+                    id: id.into(),
+                    engine: None,
+                },
+                cx(&fx),
+            )
+            .await
+            .unwrap();
             assert!(
                 out.is_error && out.content == jobs::CELL_REFUSED,
                 "{}",
@@ -5480,9 +7309,16 @@ mod tests {
             .await
             .unwrap();
         assert!(!out.is_error, "{}", out.content);
-        let out = Tool::call(&screen, ScreenArgs { id: "j2".into() }, cx(&fx))
-            .await
-            .unwrap();
+        let out = Tool::call(
+            &screen,
+            ScreenArgs {
+                id: "j2".into(),
+                engine: None,
+            },
+            cx(&fx),
+        )
+        .await
+        .unwrap();
         assert!(!out.is_error, "{}", out.content);
         let out = Tool::call(&wait, waits("j2"), cx(&fx)).await.unwrap();
         assert!(!out.is_error, "{}", out.content);

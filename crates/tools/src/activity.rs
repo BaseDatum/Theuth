@@ -181,10 +181,8 @@ pub enum Settle {
     },
 }
 
-/// `tell`. Something about an admitted operation the model should hear
-/// without the operation settling. The supervisor delivers it like a result
-/// (wrapped, injected under the op's scope) only while the op is still
-/// admitted; a notice for a retired op is dropped.
+/// `tell`. Something about an admitted operation (or a sessionless watched
+/// terminal) the model should hear without settling a session operation.
 #[derive(Clone, Debug)]
 pub enum Notice {
     /// A running PTY job's screen has been unchanged for `quiet_secs` (61).
@@ -192,6 +190,22 @@ pub enum Notice {
         /// The job's operation.
         op: OperationId,
         /// Always [`JobEvent::Idle`].
+        event: JobEvent,
+    },
+    /// An owner terminal (or watched foreign terminal) went quiet: deliver
+    /// `<job_idle>` to `session` without requiring a ledger `OperationId`.
+    TerminalIdle {
+        /// Target session watching the terminal.
+        session: SessionId,
+        /// Always [`JobEvent::Idle`].
+        event: JobEvent,
+    },
+    /// An owner terminal (or watched foreign terminal) exited: deliver
+    /// `<job_result>` to `session` without requiring a ledger `OperationId`.
+    TerminalResult {
+        /// Target session watching the terminal.
+        session: SessionId,
+        /// Always [`JobEvent::Finished`].
         event: JobEvent,
     },
 }
@@ -274,7 +288,7 @@ impl ActivitySink {
     }
 
     /// Same delivery as [`Self::settle`], for a [`Notice`].
-    fn notify(&self, msg: Notice) {
+    pub fn notify(&self, msg: Notice) {
         if let Err(e) = self.notice.tell(msg).try_send() {
             tracing::warn!(error = %e, "activity notice lost: supervisor gone");
         }
@@ -637,8 +651,9 @@ pub(crate) mod test_sink {
     impl Message<Notice> for Ledger {
         type Reply = ();
         async fn handle(&mut self, msg: Notice, _: &mut Context<Self, Self::Reply>) {
-            let Notice::JobIdle { op, .. } = msg;
-            lock(&self.seen).push(Seen::Idle(op));
+            if let Notice::JobIdle { op, .. } = msg {
+                lock(&self.seen).push(Seen::Idle(op));
+            }
         }
     }
 

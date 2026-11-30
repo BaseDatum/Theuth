@@ -2025,7 +2025,7 @@ impl ToolRegistry {
             return PolicyAction::Deny;
         }
         let tool = self.tools.get(name);
-        let human_only = self.human_only(name, args);
+        let human_only = self.human_only(session, name, args);
         let always = self.always(session, name, risk, forced).is_some();
         if (human_only || always) && session.is_some_and(|s| self.owner_absent(s)) {
             return PolicyAction::Deny;
@@ -2106,10 +2106,15 @@ impl ToolRegistry {
     }
 
     /// Whether `name` is a registered [`crate::Tool::HUMAN_ONLY`] tool, for this call's `args`
-    /// when there is one ([`crate::ErasedTool::human_only_for`]).
-    fn human_only(&self, name: &str, args: Option<&serde_json::Value>) -> bool {
+    /// and `session` when there is one ([`crate::ErasedTool::human_only_for_session`]).
+    fn human_only(
+        &self,
+        session: Option<SessionId>,
+        name: &str,
+        args: Option<&serde_json::Value>,
+    ) -> bool {
         self.tools.get(name).is_some_and(|t| match args {
-            Some(a) => t.human_only_for(a),
+            Some(a) => t.human_only_for_session(session, a),
             None => t.human_only(),
         })
     }
@@ -2126,7 +2131,9 @@ impl ToolRegistry {
     ) -> String {
         match self.capped(session, name, risk) {
             Some(cap) => format!("denied: subagent is capped at {cap}"),
-            None if self.human_only(name, Some(args)) && self.owner_absent(session) => {
+            None if self.human_only(Some(session), name, Some(args))
+                && self.owner_absent(session) =>
+            {
                 "denied: only the owner can approve this, and this conversation is not the owner's (a contact's turn or a non-owner chat thread)".to_owned()
             }
             None if self.always(Some(session), name, risk, forced).is_some() && self.owner_absent(session) => {
@@ -2259,7 +2266,7 @@ impl ToolRegistry {
             }
             PolicyAction::Ask => match activation {
                 // 210 §7.2: an app press is not the owner's approval of a human-only call.
-                _ if tool.human_only_for(&call.args) => {
+                _ if tool.human_only_for_session(Some(call.session), &call.args) => {
                     return Err(Unavailable(format!(
                         "{name}: only the owner can approve this tool, in theuth itself; an app cannot run it"
                     )));
@@ -2465,7 +2472,7 @@ impl Message<ExternalApproval> for ToolRegistry {
                 return reply;
             }
         };
-        let human_only = self.human_only(&m.tool, Some(&m.args));
+        let human_only = self.human_only(Some(m.session), &m.tool, Some(&m.args));
         let always_ask = self.always(Some(m.session), &m.tool, m.risk, None);
         tokio::spawn(async move {
             let req = RequestApproval {
@@ -3254,6 +3261,10 @@ impl crate::ErasedTool for PrefixedMcpTool {
         self.inner.credentialed(session, args)
     }
 
+    fn risk_for(&self, session: SessionId, base: Risk, args: &serde_json::Value) -> Risk {
+        self.inner.risk_for(session, base, args)
+    }
+
     fn approved_by_card(&self) -> bool {
         self.inner.approved_by_card()
     }
@@ -3266,12 +3277,18 @@ impl crate::ErasedTool for PrefixedMcpTool {
         self.inner.human_only_for(args)
     }
 
+    fn human_only_for_session(&self, session: Option<SessionId>, args: &serde_json::Value) -> bool {
+        self.inner.human_only_for_session(session, args)
+    }
+
     fn approval_preview(
         &self,
         args: &serde_json::Value,
         cx: PreviewCx,
-    ) -> futures::future::BoxFuture<'_, anyhow::Result<Option<serde_json::Map<String, serde_json::Value>>>>
-    {
+    ) -> futures::future::BoxFuture<
+        '_,
+        anyhow::Result<Option<serde_json::Map<String, serde_json::Value>>>,
+    > {
         self.inner.approval_preview(args, cx)
     }
 
@@ -3768,6 +3785,9 @@ impl crate::ErasedTool for Brokered {
     fn credentialed(&self, session: SessionId, args: &serde_json::Value) -> bool {
         self.inner.credentialed(session, args)
     }
+    fn risk_for(&self, session: SessionId, base: Risk, args: &serde_json::Value) -> Risk {
+        self.inner.risk_for(session, base, args)
+    }
     fn approved_by_card(&self) -> bool {
         self.inner.approved_by_card()
     }
@@ -3830,11 +3850,12 @@ fn mentions(tool: &DynTool, args: &serde_json::Value) -> bool {
     tool.consumes_secrets() && crate::secrets::mentions(args)
 }
 
-/// The risk one call is gated at (209 D14, §9): a credentialed call
-/// ([`crate::ErasedTool::credentialed`]) is at least `Mutating`, so the cap
-/// check and the policy both see it. Only asked of tools declared below
-/// `Mutating`, where the answer can change anything.
+/// The risk one call is gated at (209 D14, §9): a tool's per-call risk
+/// ([`crate::ErasedTool::risk_for`]) may escalate above its static risk, and
+/// a credentialed call ([`crate::ErasedTool::credentialed`]) is at least
+/// `Mutating`, so the cap check and the policy both see it.
 fn call_risk(tool: &DynTool, session: SessionId, risk: Risk, args: &serde_json::Value) -> Risk {
+    let risk = tool.risk_for(session, risk, args);
     if risk < Risk::Mutating && tool.credentialed(session, args) {
         Risk::Mutating
     } else {
@@ -3933,7 +3954,7 @@ async fn invoke(
             always_ask,
         };
         let suspended = suspend();
-        let human_only = tool.human_only_for(&call.args);
+        let human_only = tool.human_only_for_session(Some(session), &call.args);
         let answer = if human_only {
             approval
                 .ask(RequestHumanOnly(req))
@@ -4302,7 +4323,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn registry_with(
+    pub(crate) fn registry_with(
         tools: Vec<DynTool>,
         activity: Option<ActivitySink>,
         policy: Policy,
@@ -9265,7 +9286,10 @@ pub(crate) mod tests {
             reg.ask(ToolSourceOf("app".into())).await.unwrap(),
             Some(ToolSource::native())
         );
-        assert_eq!(reg.ask(ToolSourceOf("win__app".into())).await.unwrap(), None);
+        assert_eq!(
+            reg.ask(ToolSourceOf("win__app".into())).await.unwrap(),
+            None
+        );
         assert!(matches!(
             reg.ask(ToolSourceOf("ping".into())).await.unwrap(),
             Some(ToolSource::Mcp { ref server, .. }) if server == "other"

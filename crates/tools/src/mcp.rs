@@ -28,12 +28,12 @@ use rmcp::service::ServiceExt;
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService,
 };
-use rmcp::transport::auth::{
-    AuthClient, AuthorizationManager, AuthorizationRequest, AuthorizationSession,
-};
 use rmcp::transport::StreamableHttpClientTransport;
 #[cfg(not(target_os = "ios"))]
 use rmcp::transport::TokioChildProcess;
+use rmcp::transport::auth::{
+    AuthClient, AuthorizationManager, AuthorizationRequest, AuthorizationSession,
+};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use runtime::Runtime;
 use serde::{Deserialize, Serialize};
@@ -1701,7 +1701,8 @@ impl Message<TestServer> for Mcp {
         };
         match attempt(&m.name, &spec, &self.auth_dir).await {
             Ok((service, remote)) => {
-                let mut tools: Vec<String> = remote.into_iter().map(|t| t.name.to_string()).collect();
+                let mut tools: Vec<String> =
+                    remote.into_iter().map(|t| t.name.to_string()).collect();
                 tools.sort();
                 drop(service);
                 Ok(McpTestResult {
@@ -2315,8 +2316,8 @@ pub async fn expand(raw: &str) -> anyhow::Result<String> {
         }
         // ponytail: `ShellKind::Brush` (Windows) is 58 §11 step 3 — brush runs the
         // heredoc in-process there; until then the string is kept as written.
-        let Some(mut cmd) = platform::shell()
-            .command(&format!("cat <<__theuth_mcp__\n{s}\n__theuth_mcp__"), false)
+        let Some(mut cmd) =
+            platform::shell().command(&format!("cat <<__theuth_mcp__\n{s}\n__theuth_mcp__"), false)
         else {
             tracing::warn!(value = %raw, "mcp expansion: no login shell on this platform; value kept as written");
             return Ok(s);
@@ -2827,18 +2828,20 @@ pub async fn start(
     #[cfg(not(target_os = "ios"))]
     {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            // 187: only server configs, `config.yaml` and `homes.yaml` matter; an
-            // audit append or an image write is no reason to reconcile.
-            let config = |p: &PathBuf| {
-                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    !n.starts_with('.') && (n.ends_with(".json") || n == "config.yaml" || n == HOMES)
-                })
-            };
-            if res.is_ok_and(|e| e.paths.iter().any(config)) {
-                let _ = tx.send(());
-            }
-        })?;
+        let mut watcher =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                // 187: only server configs, `config.yaml` and `homes.yaml` matter; an
+                // audit append or an image write is no reason to reconcile.
+                let config = |p: &PathBuf| {
+                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        !n.starts_with('.')
+                            && (n.ends_with(".json") || n == "config.yaml" || n == HOMES)
+                    })
+                };
+                if res.is_ok_and(|e| e.paths.iter().any(config)) {
+                    let _ = tx.send(());
+                }
+            })?;
         watcher.watch(&dir, notify::RecursiveMode::NonRecursive)?;
         tokio::spawn(async move {
             let _watcher = watcher;
@@ -3127,7 +3130,9 @@ mod tests {
             "Bearer tok123"
         );
         assert_eq!(
-            expand_env_vars("https://${THEUTH_MCP_IOS_HOST:-api.example.com}/mcp?k=${THEUTH_MCP_IOS_TOK}"),
+            expand_env_vars(
+                "https://${THEUTH_MCP_IOS_HOST:-api.example.com}/mcp?k=${THEUTH_MCP_IOS_TOK}"
+            ),
             "https://api.example.com/mcp?k=tok123"
         );
         assert_eq!(
