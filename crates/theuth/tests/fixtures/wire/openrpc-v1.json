@@ -137708,13 +137708,6 @@
             "description": "`copy_send_link` from a non-press caller raises a human-only card.",
             "type": "boolean"
           },
-          "send_max_file_mb": {
-            "default": 100,
-            "description": "Largest file a Send uploads; the server's own limit still applies.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
           "timeout_secs": {
             "default": 20,
             "description": "Every backend call runs under this bound (221 §4).",
@@ -137725,7 +137718,6 @@
         },
         "required": [
           "timeout_secs",
-          "send_max_file_mb",
           "copy_link_needs_press"
         ],
         "type": "object"
@@ -139049,13 +139041,6 @@
             "default": true,
             "description": "`copy_send_link` from a non-press caller raises a human-only card.",
             "type": "boolean"
-          },
-          "send_max_file_mb": {
-            "default": 100,
-            "description": "Largest file a Send uploads; the server's own limit still applies.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
           },
           "timeout_secs": {
             "default": 20,
@@ -140743,6 +140728,33 @@
         ],
         "description": "Who asked for the share: a tool call or Settings."
       },
+      "method.share.output.EdgeSummary": {
+        "description": "Parsed summary of the configured edge ticket, for Settings › Sharing even while disconnected.",
+        "properties": {
+          "endpoint_id": {
+            "description": "First 8 hex characters of the edge's pinned endpoint id (e.g. `72f4d775`).",
+            "type": "string"
+          },
+          "has_invite": {
+            "description": "Whether the ticket embeds an invite secret (`admission: invite`).",
+            "type": "boolean"
+          },
+          "relay_host": {
+            "default": null,
+            "description": "Hostname of the ticket's relay URL, if present (e.g. `iroh.relay.theuth.io`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "endpoint_id",
+          "relay_host",
+          "has_invite"
+        ],
+        "type": "object"
+      },
       "method.share.output.EdgeTerms": {
         "description": "`share_terms_get` answer (TERMS-FIRST): the configured edge's current terms.",
         "properties": {
@@ -141137,6 +141149,18 @@
             "description": "`default`, `none` or a ticket.",
             "type": "string"
           },
+          "edge_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.share.output.EdgeSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Parsed summary of the active edge ticket (short endpoint id, relay host, invite flag),\navailable even while disconnected. `None` when no ticket is configured."
+          },
           "enabled": {
             "description": "\"Allow public sharing\" on this machine.",
             "type": "boolean"
@@ -141154,6 +141178,7 @@
           "enabled",
           "edge",
           "configured",
+          "edge_summary",
           "mesh_id"
         ],
         "type": "object"
@@ -141335,6 +141360,32 @@
           }
         ],
         "description": "Who asked for the share: a tool call or Settings."
+      },
+      "method.share.receiver.EdgeSummary": {
+        "description": "Parsed summary of the configured edge ticket, for Settings › Sharing even while disconnected.",
+        "properties": {
+          "endpoint_id": {
+            "description": "First 8 hex characters of the edge's pinned endpoint id (e.g. `72f4d775`).",
+            "type": "string"
+          },
+          "has_invite": {
+            "description": "Whether the ticket embeds an invite secret (`admission: invite`).",
+            "type": "boolean"
+          },
+          "relay_host": {
+            "default": null,
+            "description": "Hostname of the ticket's relay URL, if present (e.g. `iroh.relay.theuth.io`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "endpoint_id",
+          "has_invite"
+        ],
+        "type": "object"
       },
       "method.share.receiver.EdgeTerms": {
         "description": "`share_terms_get` answer (TERMS-FIRST): the configured edge's current terms.",
@@ -141711,6 +141762,18 @@
           "edge": {
             "description": "`default`, `none` or a ticket.",
             "type": "string"
+          },
+          "edge_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.share.receiver.EdgeSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Parsed summary of the active edge ticket (short endpoint id, relay host, invite flag),\navailable even while disconnected. `None` when no ticket is configured."
           },
           "enabled": {
             "description": "\"Allow public sharing\" on this machine.",
