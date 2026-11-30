@@ -39974,7 +39974,7 @@
                 "description": "Job."
               },
               "rows": {
-                "description": "Non-blank prefix of the 40 screen rows.",
+                "description": "Non-blank prefix of the screen rows.",
                 "items": {
                   "type": "string"
                 },
@@ -40371,7 +40371,7 @@
                 "description": "Job."
               },
               "rows": {
-                "description": "Non-blank prefix of the 40 screen rows.",
+                "description": "Non-blank prefix of the screen rows.",
                 "items": {
                   "type": "string"
                 },
@@ -45373,7 +45373,7 @@
                 "description": "Job."
               },
               "rows": {
-                "description": "Non-blank prefix of the 40 screen rows.",
+                "description": "Non-blank prefix of the screen rows.",
                 "items": {
                   "type": "string"
                 },
@@ -45972,7 +45972,7 @@
         "description": "Which rows of the retained terminal a [`PtyScreen`] asks for.",
         "oneOf": [
           {
-            "description": "The 40 live rows.",
+            "description": "The current live screen rows.",
             "properties": {
               "anchor": {
                 "const": "live",
@@ -46048,7 +46048,7 @@
             ]
           },
           "id": {
-            "description": "Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).",
+            "description": "Terminal id (`j4`, `main`, job `name`, or `<engine>:<id>`).",
             "type": "string"
           },
           "keys": {
@@ -46395,7 +46395,7 @@
             ]
           },
           "id": {
-            "description": "Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).",
+            "description": "Terminal id (`j4`, `main`, job `name`, or `<engine>:<id>`).",
             "type": "string"
           },
           "pattern": {
@@ -55090,7 +55090,7 @@
         "description": "Which rows of the retained terminal a [`PtyScreen`] asks for.",
         "oneOf": [
           {
-            "description": "The 40 live rows.",
+            "description": "The current live screen rows.",
             "properties": {
               "anchor": {
                 "const": "live",
@@ -57616,7 +57616,7 @@
             ]
           },
           "id": {
-            "description": "Engine-unique stable terminal id (`j1`, `default`, etc.).",
+            "description": "Engine-unique stable terminal id (`j1`, `main`, etc.).",
             "type": "string"
           },
           "last_line": {
@@ -66700,7 +66700,7 @@
         "description": "Which rows of the retained terminal a [`PtyScreen`] asks for.",
         "oneOf": [
           {
-            "description": "The 40 live rows.",
+            "description": "The current live screen rows.",
             "properties": {
               "anchor": {
                 "const": "live",
@@ -69136,7 +69136,7 @@
             ]
           },
           "id": {
-            "description": "Engine-unique stable terminal id (`j1`, `default`, etc.).",
+            "description": "Engine-unique stable terminal id (`j1`, `main`, etc.).",
             "type": "string"
           },
           "last_line": {
