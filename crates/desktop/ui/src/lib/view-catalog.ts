@@ -30,6 +30,13 @@ type BuiltinViewSpec = ViewCatalogEntry & { required?: Requirements }
 
 const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
   {
+    path: '/c/<session_id>',
+    title: 'Chat session',
+    group: 'chats',
+    description: 'Open an existing chat session by id in a pane beside the current chat (aliases: /sessions/<id>, /session/<id>; ids from search() or session_read())',
+    detail_template: '/c/<session_id>',
+  },
+  {
     path: '/attention',
     title: 'Inbox',
     group: 'inbox',
@@ -274,10 +281,32 @@ const VALID_PARAM_PATTERNS: readonly RegExp[] = [
 ]
 
 const UNKNOWN_VIEW_HINT =
-  'call pane_list() for available_views (e.g. /projects, /tasks, /notebooks, /notes, /knowledge, /agents, /routines, /meetings, /whiteboards, /decks, /artifacts, /autoresearch, /skills, /attention, /costs, /search, /settings/appearance)'
+  'call pane_list() for available_views (e.g. /projects, /tasks, /notebooks, /notes, /knowledge, /agents, /routines, /meetings, /whiteboards, /decks, /artifacts, /autoresearch, /skills, /attention, /costs, /search, /settings/appearance, /c/<session_id>)'
+
+const SESSION_ROUTE_RE = /^\/(?:c|sessions|session)\/([^/]+)$/
+
+/**
+ * If `raw` is a chat session route (`/c/<id>`, `/sessions/<id>`, or `/session/<id>`,
+ * with optional trailing `/` and `?query`/`#hash`), return the decoded session id; else `null`.
+ */
+export function parseSessionViewPath(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('/')) return null
+  const qIdx = trimmed.search(/[?#]/)
+  const rawPathname = qIdx >= 0 ? trimmed.slice(0, qIdx) : trimmed
+  const pathname = rawPathname.length > 1 && rawPathname.endsWith('/') ? rawPathname.slice(0, -1) : rawPathname
+  const m = SESSION_ROUTE_RE.exec(pathname)
+  if (!m?.[1]) return null
+  try {
+    return decodeURIComponent(m[1])
+  } catch {
+    return m[1]
+  }
+}
 
 /**
  * Validate a candidate view path against the app's known routes so agents never open a 404 pane.
+ * Normalises chat session aliases (`/sessions/<id>`, `/session/<id>`) to canonical `/c/<id>`.
  */
 export function validateViewPath(raw: string): { ok: true; normalized: string } | { ok: false; reason: string } {
   const trimmed = raw.trim()
@@ -289,6 +318,11 @@ export function validateViewPath(raw: string): { ok: true; normalized: string } 
   const rawPathname = qIdx >= 0 ? normalized.slice(0, qIdx) : normalized
   const suffix = qIdx >= 0 ? normalized.slice(qIdx) : ''
   const pathname = rawPathname.length > 1 && rawPathname.endsWith('/') ? rawPathname.slice(0, -1) : rawPathname
+
+  const sessionMatch = SESSION_ROUTE_RE.exec(pathname)
+  if (sessionMatch?.[1]) {
+    return { ok: true, normalized: `/c/${sessionMatch[1]}${suffix}` }
+  }
 
   const matches = VALID_EXACT_PATHS.has(pathname) || VALID_PARAM_PATTERNS.some((re) => re.test(pathname))
   if (!matches) {
