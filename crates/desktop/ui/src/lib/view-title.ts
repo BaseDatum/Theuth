@@ -22,6 +22,7 @@ const ROUTE_TITLES: readonly [prefix: string, title: string][] = [
   ['/library', 'Library'],
   ['/tools', 'Tools'],
   ['/sources', 'Source'],
+  ['/c', 'Chat'],
 ]
 
 /** Normalise a view path to start with `/` and trim whitespace. */
@@ -44,4 +45,4 @@ export function viewTitle(path: string, explicit?: string): string {
   return seg.charAt(0).toUpperCase() + seg.slice(1)
 }
 
-export { availableViews, validateViewPath, type ViewCatalogEntry } from './view-catalog'
+export { availableViews, parseSessionViewPath, validateViewPath, type ViewCatalogEntry } from './view-catalog'

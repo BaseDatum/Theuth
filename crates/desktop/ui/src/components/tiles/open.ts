@@ -7,7 +7,7 @@ import { notify } from '@/lib/notify'
 import { isPopout, openPopout, routeWindow } from '@/lib/popout'
 import { applyLayoutOp, type Edge, groupView, isFrame, type PanePlacement, placeView, revealView, tileLeaf, tileSpec, usePanes } from '@/lib/panes'
 import { openTile, setTileProps, type Tile, tileable, tileId } from '@/lib/tiles'
-import { validateViewPath } from '@/lib/view-catalog'
+import { parseSessionViewPath, validateViewPath } from '@/lib/view-catalog'
 import { normalizeViewPath } from '@/lib/view-title'
 import type { DiffSpec } from '@/rpc/bindings/method.artifact.input'
 import { useSessions } from '@/store/sessions'
@@ -269,8 +269,13 @@ export function openViewFromCard(
   return r && typeof r === 'object' && 'pane' in r && typeof r.pane === 'string' ? r.pane : null
 }
 
-/** Reactive: the tile `leafOrPath` names is laid out — a leaf (`tile:…`, `web:…`), else a `view` tile's route path. */
+/** Reactive: the pane `leafOrPath` names is laid out — a frame (`tile:…`, `web:…`), a chat leaf, a `/c/<id>` route,
+ * else a `view` tile's route path. */
 export function useTileOpen(leafOrPath: string): boolean {
-  const leaf = isFrame(leafOrPath) ? leafOrPath : tileLeaf(tileId('view', '', normalizeViewPath(leafOrPath)))
-  return usePanes((s) => s.leaves.includes(leaf))
+  const leaf = !leafOrPath
+    ? ''
+    : leafOrPath.startsWith('/')
+      ? (parseSessionViewPath(leafOrPath) ?? tileLeaf(tileId('view', '', normalizeViewPath(leafOrPath))))
+      : leafOrPath
+  return usePanes((s) => leaf !== '' && s.leaves.includes(leaf))
 }
