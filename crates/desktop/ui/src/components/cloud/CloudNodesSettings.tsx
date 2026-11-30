@@ -195,7 +195,7 @@ export function CloudNodesSection({ initial, progress, mesh }: { initial?: { dia
   }
   const closeProgress = () => {
     setOpen(null)
-    if (progress) void navigate({ to: '/settings/$tab', params: { tab: 'machines' }, search: {}, replace: true })
+    if (progress) void navigate({ to: '/settings/$tab', params: { tab: 'mesh' }, search: {}, replace: true })
   }
 
   const openTerminal = (name: string) =>

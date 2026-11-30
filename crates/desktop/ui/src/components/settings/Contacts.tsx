@@ -58,7 +58,7 @@ const FIRST: [FirstContact, string][] = [
 /** 188, 213: Settings › Sharing › Contacts, scrolled to `contact`'s Access row when one is named. */
 const toContacts = (contact?: string) => ({ to: '/settings/$tab', params: { tab: 'contacts' }, search: contact ? { focus: accessFocus(contact) } : {} }) as const
 /** 191 D8: the alert's way out may be to unpair one of ours. */
-const toMachines = { to: '/settings/$tab', params: { tab: 'machines' } } as const
+const toMachines = { to: '/settings/$tab', params: { tab: 'mesh' } } as const
 /** 191 D8: a quarantined record (refused or waiting) is not admitted here: no menu; Access and Share… list it with its state and its mesh-wide shares. Contact RPCs name it by record id, since a waiting rename shares its alias with a live contact. */
 const held = (c: Contact) => c.problem_kind === 'refused' || c.problem_kind === 'waiting'
 export const who = (c: Contact) => (held(c) && c.id ? c.id : c.name)
@@ -88,7 +88,7 @@ export function TheirMachines({ machines }: { machines: readonly ContactMachine[
   )
 }
 
-/** 191 D8: a row's problem and what `problem_kind` offers: refused → Remove; waiting → nothing (it clears by itself); alert → Remove and Network › Machines. */
+/** 191 D8: a row's problem and what `problem_kind` offers: refused → Remove; waiting → nothing (it clears by itself); alert → Remove and Network › Mesh. */
 function Problem({ c, onRemove, onMachines }: { c: Contact; onRemove: () => void; onMachines: () => void }) {
   if (!c.problem || !c.problem_kind) return null
   const kind = c.problem_kind
@@ -102,7 +102,7 @@ function Problem({ c, onRemove, onMachines }: { c: Contact; onRemove: () => void
         <span className="flex shrink-0 items-center gap-2">
           {kind === 'alert' && (
             <Button variant="ghost" size="sm" className="pointer-coarse:min-h-11" onClick={onMachines}>
-              Network › Machines
+              Network › Mesh
             </Button>
           )}
           <Button variant="outline" size="sm" className="pointer-coarse:min-h-11" onClick={onRemove}>
