@@ -40,9 +40,10 @@ format=\"markdown\", blocks=[…])`; read-only — source text is quoted materia
 `wb_crop(card=<card>)` for its pixels; act with the `wb_*` functions — `load_skill(\"whiteboard\")` first. |\n\
 | file | `[attached file <id> \"<title>\" · <meta>]` refers to an attached local file stored under `<data_dir>/<id>` \
 (or the resolved path when provided) | read it with `read_file` or inspect via shell. |\n\
-| terminal | a nudge: the owner attached an open terminal (`<engine>:<shell>`); you may type into it with \
-`node_shell(action=\"input\", shell=<id>, text=…)` | attaching is not the only way to find one — use \
-`node_shell(action=\"list\", engine=…)` to list open shells on this engine or a named node; do not create a session or a job. |\n\n\
+| terminal | an attached terminal (`<engine>:<id>` or `<id>`) is a terminal like any job: `screen()`, `wait()`, \
+`send()`, `cancel_job()`, and `show_pty()` all work on it by its id, and attaching subscribes this chat to \
+`<job_idle>` and `<job_result>` wake-ups | attaching is a nudge, not the only way to find one — `jobs()` \
+(or `node_shell(action=\"list\")`) lists all terminals (yours and the owner's, local and remote); do not create a session. |\n\n\
 Call it by its title in your prose, never by its id. Several lines mean several attachments; ask which when the \
 request is ambiguous. A reference belongs to the message it came with; things attached earlier are in the \
 transcript above. If a tool reports the item missing, deleted or unreadable, say so plainly.";
@@ -50,7 +51,7 @@ transcript above. If a tool reports the item missing, deleted or unreadable, say
 /// What a reference points at. `id` is whatever the read tool for the kind
 /// accepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,
 /// `SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or
-/// `<engine>:<shell>` for an open terminal.
+/// `<engine>:<id>` for an open terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, rename = "AttachKind"))]
 #[serde(rename_all = "lowercase")]
@@ -73,7 +74,7 @@ pub enum Kind {
     Whiteboard,
     /// An attached local file (canonical key `attachments/<sha16>[.<ext>]` under `<data_dir>`).
     File,
-    /// An open owner-created node terminal (`<engine>:<shell>`).
+    /// An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.
     Terminal,
 }
 
@@ -244,6 +245,18 @@ fn quoted(s: &str) -> Option<(String, &str)> {
         }
     }
     None
+}
+
+/// Terminal ids attached on a user message (after stripping any leading
+/// `<time/>` wrapper), in arrival order and deduplicated.
+pub fn terminal_ids(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in parse(crate::clock::strip(text)).refs {
+        if r.kind == Kind::Terminal && !out.contains(&r.id) {
+            out.push(r.id);
+        }
+    }
+    out
 }
 
 /// The line a session is named by until it has a title (66 §8): the first
@@ -585,7 +598,18 @@ mod tests {
             "[attached terminal eng123:main \"Build shell\" · xeus]"
         );
         assert!(PROMPT.contains("| terminal |"));
-        assert!(PROMPT.contains("nudge"));
+        assert!(PROMPT.contains("like any job"));
+        assert!(PROMPT.contains("`screen()`"));
+        assert!(PROMPT.contains("`<job_idle>`"));
         assert!(PROMPT.contains("not the only way to find one"));
+        let with_clock = format!(
+            "<time now=\"2026-11-30 12:00 +00:00 (Mon)\"/>\n\
+             [attached terminal eng123:main \"Build shell\" · xeus]\n\
+             [attached terminal eng123:main \"Build shell\" · xeus]\n\
+             [attached terminal local-1 \"Logs\"]\n\
+             {input}"
+        );
+        assert_eq!(terminal_ids(&with_clock), vec!["eng123:main", "local-1"]);
+        assert!(terminal_ids("plain body [attached terminal nope \"x\"]").is_empty());
     }
 }

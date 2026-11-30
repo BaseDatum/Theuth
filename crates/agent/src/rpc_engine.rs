@@ -29,17 +29,24 @@ use jsonrpsee::core::{RpcResult, SubscriptionResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::server::{PendingSubscriptionSink, SubscriptionMessage, SubscriptionSink};
 use jsonrpsee::types::ErrorObjectOwned;
+use kameo::actor::ActorRef;
+use kameo::error::SendError;
 use replica::{ALPN_DESKTOP, ALPN_PTY, PeerId, Transport};
-use rpc_core::{Server, ask, failed};
+use rpc_core::{Server, ask, failed, lookup};
 use runtime::{Runtime, SessionId};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tools::shell_registry::{
-    self, DEFAULT_SHELL_ID, login_shell, login_shell_argv, shell_cwd as default_shell_cwd,
+    DEFAULT_SHELL_ID, login_shell, login_shell_argv, shell_cwd as default_shell_cwd,
 };
-use tools::{JobExit, JobId, Key, PtyAttached, PtyChunk, PtyOut};
+use tools::{
+    AttachWatcher, CancelJob, CancelOrigin, CloseOwnerTerminal, JOBS_ACTOR, JobExit, JobId, Jobs,
+    Key, ListAllTerminals, ListRunningOwnerTerminals, Notice, OpenOwnerTerminal,
+    OwnerTerminalAttach, OwnerTerminalCwd, OwnerTerminalInput, OwnerTerminalResize, PtyAttached,
+    PtyChunk, PtyOut, SendArgs, TerminalInfo, TerminalWake, ToolOutput, WaitArgs,
+};
 
 /// `engine_logs` lines when `tail` is unset.
 pub const LOG_TAIL_DEFAULT: u32 = 200;
@@ -178,8 +185,7 @@ pub trait EngineApi {
     /// Current working directory of an open in-memory engine shell (`None` when
     /// missing, exited, or unavailable on this OS). Owner only.
     #[method(name = "shell_cwd", with_extensions)]
-    async fn shell_cwd(&self, shell: String, engine: Option<String>)
-    -> RpcResult<Option<String>>;
+    async fn shell_cwd(&self, shell: String, engine: Option<String>) -> RpcResult<Option<String>>;
     /// Attach a terminal emulator to an in-memory engine shell: first a `reset`
     /// replay, then every byte as `data`, `exit` when it ends, or `disconnected`
     /// if the mesh stream drops. `rows`/`cols` resize before the snapshot.
@@ -202,12 +208,78 @@ pub trait EngineApi {
     /// mesh to a loopback port here. Owner only. Errors when it has none.
     #[method(name = "engine_desktop", with_extensions)]
     async fn engine_desktop(&self, engine: Option<String>) -> RpcResult<EngineDesktop>;
+    /// List all live/retained terminals (agent PTYs and owner terminals) on
+    /// `engine` (or across the whole mesh when `engine` is omitted on a direct
+    /// owner call). Owner only.
+    #[method(name = "terminals_list", with_extensions)]
+    async fn terminals_list(&self, engine: Option<String>) -> RpcResult<Vec<TerminalInfo>>;
+    /// Read the current screen of terminal `id` on `engine` (agent PTY or owner
+    /// terminal). Owner only.
+    #[method(name = "terminal_screen", with_extensions)]
+    async fn terminal_screen(
+        &self,
+        session: SessionId,
+        id: String,
+        engine: Option<String>,
+    ) -> RpcResult<ToolOutput>;
+    /// Type text, keys, or send a signal to terminal `args.id` on `engine` and
+    /// return the settled screen; attaches `(session, session_engine)` as a
+    /// watcher. Owner only.
+    #[method(name = "terminal_send", with_extensions)]
+    async fn terminal_send(
+        &self,
+        session: SessionId,
+        session_engine: Option<String>,
+        args: SendArgs,
+        engine: Option<String>,
+    ) -> RpcResult<ToolOutput>;
+    /// Wait for a pattern or exit on terminal `args.id` on `engine`; attaches
+    /// `(session, session_engine)` as a watcher. Owner only.
+    #[method(name = "terminal_wait", with_extensions)]
+    async fn terminal_wait(
+        &self,
+        session: SessionId,
+        session_engine: Option<String>,
+        args: WaitArgs,
+        engine: Option<String>,
+    ) -> RpcResult<ToolOutput>;
+    /// Close/cancel terminal `id` on `engine`. Owner only.
+    #[method(name = "terminal_cancel", with_extensions)]
+    async fn terminal_cancel(
+        &self,
+        session: SessionId,
+        id: String,
+        engine: Option<String>,
+    ) -> RpcResult<()>;
+    /// Attach `(session, session_engine)` as a watcher of terminal `id` on
+    /// `engine` so `<job_idle>` and `<job_result>` are forwarded back. Owner only.
+    #[method(name = "terminal_watch", with_extensions)]
+    async fn terminal_watch(
+        &self,
+        id: String,
+        session: SessionId,
+        session_engine: String,
+        arm_idle: bool,
+        engine: Option<String>,
+    ) -> RpcResult<()>;
+    /// Deliver a remote terminal `<job_idle>` or `<job_result>` wake-up to the
+    /// watching session hosted on this engine. Owner only.
+    #[method(name = "terminal_wake", with_extensions)]
+    async fn terminal_wake(&self, wake: TerminalWake) -> RpcResult<()>;
 }
 
-/// Open or reuse a login shell in `registry` for this engine (never touches
-/// sessions or Jobs).
-fn open_local_shell(
-    registry: &shell_registry::ShellRegistry,
+/// Convert a kameo `SendError<M, String>` to an RPC error.
+fn map_jobs_err<M>(e: SendError<M, String>) -> ErrorObjectOwned {
+    match e {
+        SendError::HandlerError(msg) => failed(msg),
+        other => failed(other.to_string()),
+    }
+}
+
+/// Open or reuse a sessionless owner login shell inside `jobs` for this engine
+/// (never creates a session, chat, or SQLite job row).
+async fn open_local_shell(
+    jobs: &ActorRef<Jobs>,
     data_dir: &Path,
     shell: Option<&str>,
     cols: Option<u16>,
@@ -215,70 +287,22 @@ fn open_local_shell(
 ) -> RpcResult<String> {
     let id = shell
         .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_SHELL_ID);
+        .unwrap_or(DEFAULT_SHELL_ID)
+        .to_owned();
     let program = login_shell(std::env::var_os("SHELL").map(PathBuf::from), Path::exists);
     let cwd = default_shell_cwd(data_dir);
     let argv = login_shell_argv(&program);
-    registry
-        .open_or_reuse(id, (&program, &argv), &cwd, cols, rows)
-        .map_err(failed)
-}
-
-/// List open shells in `registry` locally (`peer` is `None`), or forward
-/// `shells_list` over `theuth/rpc/1` to `peer` (same forwarding path as
-/// `engine_shell`). Never creates a shell, session, or job.
-pub(crate) async fn list_shells_in(
-    registry: &shell_registry::ShellRegistry,
-    transport: Option<Arc<dyn Transport>>,
-    peer: Option<&PeerId>,
-) -> RpcResult<Vec<String>> {
-    if let Some(peer) = peer {
-        return match forward::to_peer_via_translated(
-            &Extensions::new(),
-            transport,
-            peer,
-            "shells_list",
-            (None::<String>,),
-            forward::TIMEOUT,
-        )
-        .await?
-        {
-            Some(ids) => Ok(ids),
-            None => Err(forward::unreachable(peer.0.clone(), "not connected").await),
-        };
-    }
-    Ok(registry.list())
-}
-
-/// Type `text` / `keys` into open shell `shell` in `registry` locally (`peer`
-/// is `None`), or forward `shell_input` over `theuth/rpc/1` to `peer`. Never
-/// creates a shell, session, or job.
-pub(crate) async fn send_shell_input_in(
-    registry: &shell_registry::ShellRegistry,
-    transport: Option<Arc<dyn Transport>>,
-    peer: Option<&PeerId>,
-    shell: &str,
-    text: Option<&str>,
-    keys: Option<&[Key]>,
-) -> RpcResult<()> {
-    if let Some(peer) = peer {
-        return match forward::to_peer_via_translated(
-            &Extensions::new(),
-            transport,
-            peer,
-            "shell_input",
-            (shell, &text, &keys),
-            forward::TIMEOUT,
-        )
-        .await?
-        {
-            Some(()) => Ok(()),
-            None => Err(forward::unreachable(peer.0.clone(), "not connected").await),
-        };
-    }
-    registry
-        .input(shell, text, keys.unwrap_or(&[]))
-        .map_err(failed)
+    jobs.ask(OpenOwnerTerminal {
+        id: Some(id),
+        program: Some(program),
+        argv: Some(argv),
+        cwd: Some(cwd),
+        cols: cols.unwrap_or(80),
+        rows: rows.unwrap_or(24),
+        name: None,
+    })
+    .await
+    .map_err(map_jobs_err)
 }
 
 #[async_trait]
@@ -316,14 +340,12 @@ impl EngineApiServer for Server {
         }
         let store = ask::<crate::Agents, _>(crate::AGENT_ACTOR, crate::DurableStore).await?;
         let me = store.engine().to_owned();
-        let id = open_local_shell(
-            shell_registry::global(),
-            &self.rt.data_dir,
-            shell.as_deref(),
-            cols,
-            rows,
-        )?;
-        Ok(EngineShell { shell: id, engine: me })
+        let jobs = lookup::<Jobs>(JOBS_ACTOR)?;
+        let id = open_local_shell(&jobs, &self.rt.data_dir, shell.as_deref(), cols, rows).await?;
+        Ok(EngineShell {
+            shell: id,
+            engine: me,
+        })
     }
 
     async fn shells_list(
@@ -335,7 +357,12 @@ impl EngineApiServer for Server {
         if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
             return forward::call_peer(ext, &peer, "shells_list", (None::<String>,)).await;
         }
-        Ok(shell_registry::global().list())
+        let Ok(Some(jobs)) = ActorRef::<Jobs>::lookup(JOBS_ACTOR) else {
+            return Ok(Vec::new());
+        };
+        jobs.ask(ListRunningOwnerTerminals)
+            .await
+            .map_err(|e| failed(e.to_string()))
     }
 
     async fn shell_input(
@@ -350,9 +377,14 @@ impl EngineApiServer for Server {
         if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
             return forward::call_peer(ext, &peer, "shell_input", (&shell, &text, &keys)).await;
         }
-        shell_registry::global()
-            .input(&shell, text.as_deref(), keys.as_deref().unwrap_or(&[]))
-            .map_err(failed)
+        lookup::<Jobs>(JOBS_ACTOR)?
+            .ask(OwnerTerminalInput {
+                id: shell,
+                text,
+                keys: keys.unwrap_or_default(),
+            })
+            .await
+            .map_err(map_jobs_err)
     }
 
     async fn shell_resize(
@@ -367,9 +399,14 @@ impl EngineApiServer for Server {
         if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
             return forward::call_peer(ext, &peer, "shell_resize", (&shell, rows, cols)).await;
         }
-        shell_registry::global()
-            .resize(&shell, rows, cols)
-            .map_err(failed)
+        lookup::<Jobs>(JOBS_ACTOR)?
+            .ask(OwnerTerminalResize {
+                id: shell,
+                rows,
+                cols,
+            })
+            .await
+            .map_err(map_jobs_err)
     }
 
     async fn shell_close(
@@ -382,7 +419,15 @@ impl EngineApiServer for Server {
         if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
             return forward::call_peer(ext, &peer, "shell_close", (&shell,)).await;
         }
-        shell_registry::global().close(&shell);
+        if let Ok(Some(jobs)) = ActorRef::<Jobs>::lookup(JOBS_ACTOR) {
+            let _ = jobs
+                .ask(CloseOwnerTerminal {
+                    id: shell,
+                    origin: CancelOrigin::Ui,
+                    by_session: None,
+                })
+                .await;
+        }
         Ok(())
     }
 
@@ -396,9 +441,12 @@ impl EngineApiServer for Server {
         if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
             return forward::call_peer(ext, &peer, "shell_cwd", (&shell,)).await;
         }
-        tokio::task::spawn_blocking(move || shell_registry::global().cwd(&shell))
+        let Ok(Some(jobs)) = ActorRef::<Jobs>::lookup(JOBS_ACTOR) else {
+            return Ok(None);
+        };
+        jobs.ask(OwnerTerminalCwd(shell))
             .await
-            .map_err(|e| failed(format!("shell_cwd task: {e}")))
+            .map_err(|e| failed(e.to_string()))
     }
 
     async fn subscribe_shell(
@@ -437,9 +485,16 @@ impl EngineApiServer for Server {
             tokio::spawn(relay_shell(read, write, ShellSub(sink)));
             return Ok(());
         }
-        let at = match shell_registry::global()
-            .attach(&shell, rows.zip(cols))
-            .map_err(failed)
+        let at = match async {
+            lookup::<Jobs>(JOBS_ACTOR)?
+                .ask(OwnerTerminalAttach {
+                    id: shell.clone(),
+                    size: rows.zip(cols),
+                })
+                .await
+                .map_err(map_jobs_err)
+        }
+        .await
         {
             Ok(a) => a,
             Err(e) => {
@@ -451,9 +506,13 @@ impl EngineApiServer for Server {
         let reattach = move || {
             let shell = shell.clone();
             async move {
-                shell_registry::global()
-                    .attach(&shell, None)
-                    .map_err(failed)
+                lookup::<Jobs>(JOBS_ACTOR)?
+                    .ask(OwnerTerminalAttach {
+                        id: shell,
+                        size: None,
+                    })
+                    .await
+                    .map_err(map_jobs_err)
             }
         };
         tokio::spawn(pump(at, reattach, ShellSub(sink)));
@@ -494,6 +553,187 @@ impl EngineApiServer for Server {
             geometry: file.geometry,
             engine: store.engine().to_owned(),
         })
+    }
+
+    async fn terminals_list(
+        &self,
+        ext: &Extensions,
+        engine: Option<String>,
+    ) -> RpcResult<Vec<TerminalInfo>> {
+        rpc_core::owner(ext)?;
+        if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
+            return forward::call_peer(ext, &peer, "terminals_list", (None::<String>,)).await;
+        }
+        let Ok(Some(jobs)) = ActorRef::<Jobs>::lookup(JOBS_ACTOR) else {
+            return Ok(Vec::new());
+        };
+        let include_remote = engine.is_none() && ext.get::<forward::Forwarded>().is_none();
+        jobs.ask(ListAllTerminals {
+            engine: None,
+            include_remote,
+        })
+        .await
+        .map_err(map_jobs_err)
+    }
+
+    async fn terminal_screen(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        id: String,
+        engine: Option<String>,
+    ) -> RpcResult<ToolOutput> {
+        rpc_core::owner(ext)?;
+        if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
+            return forward::call_peer(
+                ext,
+                &peer,
+                "terminal_screen",
+                (session, &id, None::<String>),
+            )
+            .await;
+        }
+        lookup::<Jobs>(JOBS_ACTOR)?
+            .ask(tools::pty::Screen {
+                session,
+                id,
+                engine: None,
+            })
+            .await
+            .map_err(map_jobs_err)
+    }
+
+    async fn terminal_send(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        session_engine: Option<String>,
+        mut args: SendArgs,
+        engine: Option<String>,
+    ) -> RpcResult<ToolOutput> {
+        rpc_core::owner(ext)?;
+        if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
+            args.engine = None;
+            return forward::call_peer(
+                ext,
+                &peer,
+                "terminal_send",
+                (session, &session_engine, &args, None::<String>),
+            )
+            .await;
+        }
+        args.engine = None;
+        lookup::<Jobs>(JOBS_ACTOR)?
+            .ask(tools::pty::SendInput {
+                session,
+                session_engine,
+                args,
+                activity: None,
+            })
+            .await
+            .map_err(map_jobs_err)
+    }
+
+    async fn terminal_wait(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        session_engine: Option<String>,
+        mut args: WaitArgs,
+        engine: Option<String>,
+    ) -> RpcResult<ToolOutput> {
+        rpc_core::owner(ext)?;
+        if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
+            args.engine = None;
+            return forward::call_peer(
+                ext,
+                &peer,
+                "terminal_wait",
+                (session, &session_engine, &args, None::<String>),
+            )
+            .await;
+        }
+        args.engine = None;
+        lookup::<Jobs>(JOBS_ACTOR)?
+            .ask(tools::pty::Wait {
+                session,
+                session_engine,
+                call_id: String::new(),
+                args,
+                activity: None,
+            })
+            .await
+            .map_err(map_jobs_err)
+    }
+
+    async fn terminal_cancel(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        id: String,
+        engine: Option<String>,
+    ) -> RpcResult<()> {
+        rpc_core::owner(ext)?;
+        if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
+            return forward::call_peer(
+                ext,
+                &peer,
+                "terminal_cancel",
+                (session, &id, None::<String>),
+            )
+            .await;
+        }
+        lookup::<Jobs>(JOBS_ACTOR)?
+            .ask(CancelJob {
+                session,
+                id: JobId(id),
+                origin: CancelOrigin::Tool,
+            })
+            .await
+            .map_err(map_jobs_err)
+    }
+
+    async fn terminal_watch(
+        &self,
+        ext: &Extensions,
+        id: String,
+        session: SessionId,
+        session_engine: String,
+        arm_idle: bool,
+        engine: Option<String>,
+    ) -> RpcResult<()> {
+        rpc_core::owner(ext)?;
+        if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
+            return forward::call_peer(
+                ext,
+                &peer,
+                "terminal_watch",
+                (&id, session, &session_engine, arm_idle, None::<String>),
+            )
+            .await;
+        }
+        lookup::<Jobs>(JOBS_ACTOR)?
+            .ask(AttachWatcher {
+                id,
+                engine: None,
+                session,
+                session_engine: Some(session_engine),
+                arm_idle,
+            })
+            .await
+            .map_err(map_jobs_err)
+    }
+
+    async fn terminal_wake(&self, ext: &Extensions, wake: TerminalWake) -> RpcResult<()> {
+        rpc_core::owner(ext)?;
+        let notice = match wake {
+            TerminalWake::Idle { session, event } => Notice::TerminalIdle { session, event },
+            TerminalWake::Result { session, event } => Notice::TerminalResult { session, event },
+        };
+        if let Ok(Some(agents)) = ActorRef::<crate::Agents>::lookup(crate::AGENT_ACTOR) {
+            let _ = agents.tell(notice).await;
+        }
+        Ok(())
     }
 }
 
@@ -804,7 +1044,9 @@ pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
     let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
     let ack = async {
-        write_line(&mut write, open).await.map_err(|e| e.to_string())?;
+        write_line(&mut write, open)
+            .await
+            .map_err(|e| e.to_string())?;
         let line = read_head(&mut read).await.map_err(|e| e.to_string())?;
         if line.is_empty() {
             return Err("the engine closed the stream without answering".to_owned());
@@ -813,12 +1055,17 @@ pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
     };
     let acked = tokio::time::timeout(forward::TIMEOUT, ack).await;
     match acked {
-        Err(_) => Err(Err(format!("no answer within {}s", forward::TIMEOUT.as_secs()))),
+        Err(_) => Err(Err(format!(
+            "no answer within {}s",
+            forward::TIMEOUT.as_secs()
+        ))),
         Ok(Err(why)) => Err(Err(why)),
         Ok(Ok(PtyAck::Ok {})) => Ok((read, write)),
-        Ok(Ok(PtyAck::Refused { code, message, data })) => {
-            Err(Ok(ErrorObjectOwned::owned(code, message, data)))
-        }
+        Ok(Ok(PtyAck::Refused {
+            code,
+            message,
+            data,
+        })) => Err(Ok(ErrorObjectOwned::owned(code, message, data))),
     }
 }
 
@@ -909,7 +1156,10 @@ pub(crate) type Opened<S> = (BufReader<tokio::io::ReadHalf<S>>, tokio::io::Write
 
 /// `subscribe_pty` / `subscribe_shell` on mesh peer `peer`: attached there, or
 /// that engine's refusal / [`forward::OWNER_UNREACHABLE`].
-pub(crate) async fn open(peer: &PeerId, open: PtyOpen) -> RpcResult<Opened<Box<dyn replica::ByteStream>>> {
+pub(crate) async fn open(
+    peer: &PeerId,
+    open: PtyOpen,
+) -> RpcResult<Opened<Box<dyn replica::ByteStream>>> {
     let Some(t) = forward::transport()
         .await
         .filter(|t| t.peers().contains(peer))
@@ -963,7 +1213,10 @@ where
     });
     let reattach_req = open.without_size();
     let reattach = || attach(reattach_req.clone());
-    let mut lines = Lines { write, gone: gone.clone() };
+    let mut lines = Lines {
+        write,
+        gone: gone.clone(),
+    };
     pump(at, reattach, &mut lines).await;
     gone.cancel();
     let _ = lines.write.shutdown().await;
@@ -996,9 +1249,13 @@ pub async fn serve(rt: Runtime, transport: Arc<dyn Transport>) {
                                 rows,
                                 cols,
                             } => attach_pty(session, &job, rows.zip(cols)).await,
-                            PtyOpen::Shell { shell, rows, cols } => shell_registry::global()
-                                .attach(&shell, rows.zip(cols))
-                                .map_err(failed),
+                            PtyOpen::Shell { shell, rows, cols } => lookup::<Jobs>(JOBS_ACTOR)?
+                                .ask(OwnerTerminalAttach {
+                                    id: shell,
+                                    size: rows.zip(cols),
+                                })
+                                .await
+                                .map_err(map_jobs_err),
                         }
                     };
                     if let Err(e) = answer(stream, attach).await {
@@ -1079,7 +1336,13 @@ pub async fn open_desktop_stream(
         Some(id) if self_id.as_deref() != Some(id) => forward::transport().await,
         _ => None,
     };
-    open_desktop_stream_with(&rt.data_dir, self_id.as_deref(), transport.as_deref(), engine).await
+    open_desktop_stream_with(
+        &rt.data_dir,
+        self_id.as_deref(),
+        transport.as_deref(),
+        engine,
+    )
+    .await
 }
 
 async fn open_desktop_stream_with(
@@ -1126,7 +1389,9 @@ pub async fn desktop_access(peer: &str) -> Result<EngineDesktop, String> {
 async fn desktop_via(ext: &Extensions, peer: &PeerId) -> RpcResult<EngineDesktop> {
     let remote: EngineDesktop =
         forward::call_peer(ext, peer, "engine_desktop", (None::<String>,)).await?;
-    let port = tunnel_port(peer).await.map_err(|e| failed(format!("desktop tunnel: {e}")))?;
+    let port = tunnel_port(peer)
+        .await
+        .map_err(|e| failed(format!("desktop tunnel: {e}")))?;
     Ok(EngineDesktop {
         ws_url: ws_url(port),
         engine: peer.0.clone(),
@@ -1154,7 +1419,10 @@ async fn tunnel_port(peer: &PeerId) -> std::io::Result<u16> {
     let touched = Arc::new(Mutex::new(Instant::now()));
     TUNNELS.lock().expect("tunnels").insert(
         peer.0.clone(),
-        Tunnel { port, touched: touched.clone() },
+        Tunnel {
+            port,
+            touched: touched.clone(),
+        },
     );
     let peer = peer.clone();
     tokio::spawn(async move {
@@ -1178,8 +1446,12 @@ async fn tunnel_port(peer: &PeerId) -> std::io::Result<u16> {
 /// Accept loopback connections until none came (and nobody was handed the
 /// port, `touched`) for `idle`; each is piped both ways through a stream
 /// from `open`. Open connections outlive the listener.
-async fn tunnel<O, F, S>(listener: tokio::net::TcpListener, open: O, touched: Arc<Mutex<Instant>>, idle: Duration)
-where
+async fn tunnel<O, F, S>(
+    listener: tokio::net::TcpListener,
+    open: O,
+    touched: Arc<Mutex<Instant>>,
+    idle: Duration,
+) where
     O: Fn() -> F,
     F: Future<Output = anyhow::Result<S>> + Send + 'static,
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -1211,7 +1483,10 @@ where
 
 /// The accept side for one stream: pipe it to this engine's websockify
 /// ([`desktop_target`]; nothing else is reachable).
-async fn answer_desktop<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, data_dir: &Path) -> anyhow::Result<()> {
+async fn answer_desktop<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    data_dir: &Path,
+) -> anyhow::Result<()> {
     let target = desktop_target(data_dir).map_err(anyhow::Error::msg)?;
     let mut tcp = tokio::net::TcpStream::connect(target).await?;
     tokio::io::copy_bidirectional(&mut stream, &mut tcp).await?;
@@ -1270,7 +1545,10 @@ mod tests {
         let none = |_: &Path| false;
         let zsh = Some(PathBuf::from("/bin/zsh"));
         assert_eq!(login_shell(zsh.clone(), all), PathBuf::from("/bin/zsh"));
-        assert_eq!(login_shell(Some("zsh".into()), all), PathBuf::from("/bin/bash"));
+        assert_eq!(
+            login_shell(Some("zsh".into()), all),
+            PathBuf::from("/bin/bash")
+        );
         assert_eq!(login_shell(None, all), PathBuf::from("/bin/bash"));
         assert_eq!(login_shell(zsh, none), PathBuf::from("/bin/sh"));
     }
@@ -1281,7 +1559,10 @@ mod tests {
         fn keep(t: &str) -> Cow<'_, str> {
             Cow::Borrowed(t)
         }
-        assert_eq!(read_logs(&dir.path().join("missing"), 10, keep), EngineLogs::default());
+        assert_eq!(
+            read_logs(&dir.path().join("missing"), 10, keep),
+            EngineLogs::default()
+        );
         assert_eq!(read_logs(dir.path(), 10, keep), EngineLogs::default());
         std::fs::write(dir.path().join("theuth.log.2026-11-26"), "old\n").unwrap();
         let body: String = (0..300).map(|i| format!("line {i}\n")).collect();
@@ -1289,7 +1570,10 @@ mod tests {
         std::fs::write(&newest, format!("{body}bell \x07 tab\tend\n")).unwrap();
         std::fs::write(dir.path().join("other.log.2026-11-28"), "x\n").unwrap();
         let got = read_logs(dir.path(), 3, keep);
-        assert_eq!(got.path.as_deref(), Some(newest.display().to_string().as_str()));
+        assert_eq!(
+            got.path.as_deref(),
+            Some(newest.display().to_string().as_str())
+        );
         assert_eq!(got.lines, ["line 298", "line 299", "bell \\u{7} tab\tend"]);
         assert_eq!(read_logs(dir.path(), 2000, keep).lines.len(), 301);
         assert!(read_logs(dir.path(), 0, keep).lines.is_empty());
@@ -1314,7 +1598,16 @@ mod tests {
 
     fn attached(replay: &[u8], exit: Option<JobExit>) -> (PtyAttached, broadcast::Sender<PtyOut>) {
         let (tx, rx) = broadcast::channel(8);
-        (PtyAttached { replay: replay.to_vec(), rows: 24, cols: 80, rx, exit }, tx)
+        (
+            PtyAttached {
+                replay: replay.to_vec(),
+                rows: 24,
+                cols: 80,
+                rx,
+                exit,
+            },
+            tx,
+        )
     }
 
     fn b64(s: &str) -> String {
@@ -1374,7 +1667,10 @@ mod tests {
         assert!(shell_json.contains("\"shell\":\"main\""), "{shell_json}");
         assert!(!shell_json.contains("\"session\""), "{shell_json}");
         assert!(!shell_json.contains("\"job\""), "{shell_json}");
-        assert_eq!(serde_json::from_str::<PtyOpen>(&shell_json).unwrap(), shell_req);
+        assert_eq!(
+            serde_json::from_str::<PtyOpen>(&shell_json).unwrap(),
+            shell_req
+        );
     }
 
     #[tokio::test]
@@ -1419,9 +1715,16 @@ mod tests {
             .await
             .expect_err("non-owner shells_list must be rejected");
         assert_eq!(err.code(), rpc_core::UNAUTHORIZED);
-        let err = EngineApiServer::shell_input(&server, &non_owner, "main".into(), Some("hi".into()), None, None)
-            .await
-            .expect_err("non-owner shell_input must be rejected");
+        let err = EngineApiServer::shell_input(
+            &server,
+            &non_owner,
+            "main".into(),
+            Some("hi".into()),
+            None,
+            None,
+        )
+        .await
+        .expect_err("non-owner shell_input must be rejected");
         assert_eq!(err.code(), rpc_core::UNAUTHORIZED);
         let err = EngineApiServer::shell_resize(&server, &non_owner, "main".into(), 24, 80, None)
             .await
@@ -1445,13 +1748,35 @@ mod tests {
 
     #[tokio::test]
     async fn open_local_shell_runs_without_jobs_or_sessions() {
+        use kameo::actor::Spawn as _;
         let dir = tempfile::tempdir().unwrap();
-        let reg = shell_registry::ShellRegistry::new();
-        let id = open_local_shell(&reg, dir.path(), None, Some(80), Some(24)).unwrap();
+        let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
+        let jobs = Jobs::spawn(Jobs::new(
+            rt,
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+        ));
+        let id = open_local_shell(&jobs, dir.path(), None, Some(80), Some(24))
+            .await
+            .unwrap();
         assert_eq!(id, DEFAULT_SHELL_ID);
-        let reused = open_local_shell(&reg, dir.path(), Some("main"), None, None).unwrap();
+        let reused = open_local_shell(&jobs, dir.path(), Some("main"), None, None)
+            .await
+            .unwrap();
         assert_eq!(reused, DEFAULT_SHELL_ID);
-        reg.close(&id);
+        assert_eq!(
+            jobs.ask(ListRunningOwnerTerminals).await.unwrap(),
+            vec![DEFAULT_SHELL_ID.to_owned()]
+        );
+        let closed = jobs
+            .ask(CloseOwnerTerminal {
+                id,
+                origin: CancelOrigin::Ui,
+                by_session: None,
+            })
+            .await
+            .unwrap();
+        assert!(closed);
     }
 
     #[tokio::test]
@@ -1476,11 +1801,20 @@ mod tests {
         let (sink_tx, mut items) = tokio::sync::mpsc::unbounded_channel();
         let client = tokio::spawn(relay(read, write, Collect(sink_tx)));
         let first = items.recv().await.unwrap();
-        assert!(matches!(first, PtyChunk::Reset { ref data, rows: 24, cols: 80 } if *data == b64("prompt$ ")));
+        assert!(
+            matches!(first, PtyChunk::Reset { ref data, rows: 24, cols: 80 } if *data == b64("prompt$ "))
+        );
         tx.send(PtyOut::Data(Arc::from(&b"ls\r\n"[..]))).unwrap();
         tx.send(PtyOut::Exit(JobExit::Exited(0))).unwrap();
-        assert!(matches!(items.recv().await.unwrap(), PtyChunk::Data { ref data } if *data == b64("ls\r\n")));
-        assert!(matches!(items.recv().await.unwrap(), PtyChunk::Exit { exit: JobExit::Exited(0) }));
+        assert!(
+            matches!(items.recv().await.unwrap(), PtyChunk::Data { ref data } if *data == b64("ls\r\n"))
+        );
+        assert!(matches!(
+            items.recv().await.unwrap(),
+            PtyChunk::Exit {
+                exit: JobExit::Exited(0)
+            }
+        ));
         client.await.unwrap();
         server.await.unwrap().unwrap();
     }
@@ -1562,7 +1896,10 @@ mod tests {
         let (read, write) = handshake(near, &open_req()).await.expect("attached");
         let (sink_tx, mut items) = tokio::sync::mpsc::unbounded_channel();
         let client = tokio::spawn(relay(read, write, Collect(sink_tx)));
-        assert!(matches!(items.recv().await.unwrap(), PtyChunk::Reset { .. }));
+        assert!(matches!(
+            items.recv().await.unwrap(),
+            PtyChunk::Reset { .. }
+        ));
         drop(items);
         client.await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), server)
@@ -1575,18 +1912,34 @@ mod tests {
     #[test]
     fn desktop_json_parses_and_missing_means_no_desktop() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read_desktop(dir.path()).unwrap_err(), "this engine has no watchable desktop");
+        assert_eq!(
+            read_desktop(dir.path()).unwrap_err(),
+            "this engine has no watchable desktop"
+        );
         let file = dir.path().join(DESKTOP_FILE);
-        std::fs::write(&file, r#"{"password":"abcd1234","geometry":"1440x900","port":6080}"#).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"password":"abcd1234","geometry":"1440x900","port":6080}"#,
+        )
+        .unwrap();
         let d = read_desktop(dir.path()).unwrap();
         assert_eq!(
             d,
-            DesktopFile { password: "abcd1234".into(), geometry: Some("1440x900".into()), port: 6080 }
+            DesktopFile {
+                password: "abcd1234".into(),
+                geometry: Some("1440x900".into()),
+                port: 6080
+            }
         );
         assert_eq!(ws_url(d.port), "ws://127.0.0.1:6080/websockify");
         std::fs::write(&file, r#"{"password":"p","port":5901}"#).unwrap();
         assert_eq!(read_desktop(dir.path()).unwrap().geometry, None);
-        for bad in [r#"{"password":"p","port":0}"#, r#"{"password":"p"}"#, "not json", r#"{"password":"p","port":70000}"#] {
+        for bad in [
+            r#"{"password":"p","port":0}"#,
+            r#"{"password":"p"}"#,
+            "not json",
+            r#"{"password":"p","port":70000}"#,
+        ] {
             std::fs::write(&file, bad).unwrap();
             assert!(read_desktop(dir.path()).is_err(), "{bad}");
         }
@@ -1595,13 +1948,22 @@ mod tests {
     #[test]
     fn desktop_stream_reaches_only_loopback_at_the_files_port() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(DESKTOP_FILE), r#"{"password":"p","port":6080}"#).unwrap();
-        assert_eq!(desktop_target(dir.path()).unwrap(), "127.0.0.1:6080".parse().unwrap());
+        std::fs::write(
+            dir.path().join(DESKTOP_FILE),
+            r#"{"password":"p","port":6080}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            desktop_target(dir.path()).unwrap(),
+            "127.0.0.1:6080".parse().unwrap()
+        );
     }
 
     /// A TCP echo server on loopback; its port.
     async fn echo() -> u16 {
-        let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let l = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = l.local_addr().unwrap().port();
         tokio::spawn(async move {
             while let Ok((mut c, _)) = l.accept().await {
@@ -1633,7 +1995,9 @@ mod tests {
                 anyhow::Ok(near)
             }
         };
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let local = listener.local_addr().unwrap();
         let touched = Arc::new(Mutex::new(Instant::now()));
         let idle = Duration::from_millis(300);
@@ -1675,7 +2039,10 @@ mod tests {
             });
             Ok(Box::new(near))
         }
-        async fn accept(&self, _alpn: &str) -> anyhow::Result<(PeerId, Box<dyn replica::ByteStream>)> {
+        async fn accept(
+            &self,
+            _alpn: &str,
+        ) -> anyhow::Result<(PeerId, Box<dyn replica::ByteStream>)> {
             anyhow::bail!("unused")
         }
         fn subscribe(&self) -> broadcast::Receiver<replica::PeerEvent> {
@@ -1711,7 +2078,8 @@ mod tests {
         }
 
         // Unknown peer without a transport → mesh not running.
-        let err = match open_desktop_stream_with(dir.path(), Some("me"), None, Some("other")).await {
+        let err = match open_desktop_stream_with(dir.path(), Some("me"), None, Some("other")).await
+        {
             Ok(_) => panic!("expected mesh not running"),
             Err(e) => e,
         };
@@ -1722,11 +2090,16 @@ mod tests {
             known: vec![PeerId("sky-do".into())],
             data_dir: dir.path().to_path_buf(),
         };
-        let err = match open_desktop_stream_with(dir.path(), Some("me"), Some(&t), Some("intruder")).await {
+        let err = match open_desktop_stream_with(dir.path(), Some("me"), Some(&t), Some("intruder"))
+            .await
+        {
             Ok(_) => panic!("expected unknown peer rejection"),
             Err(e) => e,
         };
-        assert!(err.to_string().contains("not a connected paired mesh peer"), "{err}");
+        assert!(
+            err.to_string().contains("not a connected paired mesh peer"),
+            "{err}"
+        );
 
         let mut remote = open_desktop_stream_with(dir.path(), Some("me"), Some(&t), Some("sky-do"))
             .await
