@@ -1,62 +1,196 @@
 import '../components/settings/test-dom'
 import { readFileSync } from 'node:fs'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, createElement as h, type ReactNode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import type * as Rpc from '@/lib/rpc'
+import { useSessions } from '@/store/sessions'
+import { Transcript } from '../components/chat/Transcript'
 import { TRANSCRIPT_MAX_WIDTH, TRANSCRIPT_WIDE_MAX_WIDTH, useTranscriptWidth } from './transcript-width'
 
-afterEach(() => {
+const apiMock = vi.hoisted(
+  () =>
+    new Proxy(
+      {},
+      {
+        get: () => vi.fn(async () => null),
+      },
+    ),
+)
+vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => apiMock }))
+vi.mock('@tanstack/react-router', async (original) => ({ ...(await original<object>()), useNavigate: () => vi.fn(), useRouterState: () => '/' }))
+
+let root: Root | null = null
+let host: HTMLDivElement | null = null
+
+afterEach(async () => {
+  if (root) {
+    await act(async () => root!.unmount())
+    root = null
+  }
+  host?.remove()
+  host = null
   localStorage.clear()
-  useTranscriptWidth.setState({ wide: false })
+  useTranscriptWidth.setState({ by: {} })
+  useSessions.getState().unload()
   vi.restoreAllMocks()
 })
 
-test('defaults to false, exports width constants, and persists setWide/toggle under ui.transcript-wide', () => {
+test('defaults to false per session, exports width constants, and persists setWide/toggle under ui.transcript-wide', () => {
   expect(TRANSCRIPT_MAX_WIDTH).toBe(768)
   expect(TRANSCRIPT_WIDE_MAX_WIDTH).toBe(1229)
-  expect(useTranscriptWidth.getState().wide).toBe(false)
+  expect(useTranscriptWidth.getState().isWide('sess-a')).toBe(false)
 
-  useTranscriptWidth.getState().setWide(true)
-  expect(useTranscriptWidth.getState().wide).toBe(true)
-  expect(localStorage.getItem('ui.transcript-wide')).toBe('true')
+  useTranscriptWidth.getState().setWide('sess-a', true)
+  expect(useTranscriptWidth.getState().isWide('sess-a')).toBe(true)
+  expect(localStorage.getItem('ui.transcript-wide')).toBe(JSON.stringify({ 'sess-a': true }))
 
-  useTranscriptWidth.getState().toggle()
-  expect(useTranscriptWidth.getState().wide).toBe(false)
-  expect(localStorage.getItem('ui.transcript-wide')).toBe('false')
+  useTranscriptWidth.getState().toggle('sess-a')
+  expect(useTranscriptWidth.getState().isWide('sess-a')).toBe(false)
+  expect(localStorage.getItem('ui.transcript-wide')).toBe(JSON.stringify({}))
 
-  useTranscriptWidth.getState().toggle()
-  expect(useTranscriptWidth.getState().wide).toBe(true)
-  expect(localStorage.getItem('ui.transcript-wide')).toBe('true')
+  useTranscriptWidth.getState().toggle('sess-a')
+  expect(useTranscriptWidth.getState().isWide('sess-a')).toBe(true)
+  expect(localStorage.getItem('ui.transcript-wide')).toBe(JSON.stringify({ 'sess-a': true }))
 })
 
-test('hydrates persisted preference from localStorage on load and tolerates write errors', async () => {
-  localStorage.setItem('ui.transcript-wide', 'true')
+test('two different session ids hold independent wide settings and toggling one does not change the other', () => {
+  const store = useTranscriptWidth.getState()
+  expect(store.isWide('sess-1')).toBe(false)
+  expect(store.isWide('sess-2')).toBe(false)
+
+  store.toggle('sess-1')
+  expect(useTranscriptWidth.getState().isWide('sess-1')).toBe(true)
+  expect(useTranscriptWidth.getState().isWide('sess-2')).toBe(false)
+  expect(JSON.parse(localStorage.getItem('ui.transcript-wide') ?? '{}')).toEqual({ 'sess-1': true })
+
+  useTranscriptWidth.getState().toggle('sess-2')
+  expect(useTranscriptWidth.getState().isWide('sess-1')).toBe(true)
+  expect(useTranscriptWidth.getState().isWide('sess-2')).toBe(true)
+  expect(JSON.parse(localStorage.getItem('ui.transcript-wide') ?? '{}')).toEqual({ 'sess-1': true, 'sess-2': true })
+
+  useTranscriptWidth.getState().toggle('sess-1')
+  expect(useTranscriptWidth.getState().isWide('sess-1')).toBe(false)
+  expect(useTranscriptWidth.getState().isWide('sess-2')).toBe(true)
+  expect(JSON.parse(localStorage.getItem('ui.transcript-wide') ?? '{}')).toEqual({ 'sess-2': true })
+})
+
+test('hydrates persisted per-session map from localStorage on load and tolerates write errors', async () => {
+  localStorage.setItem('ui.transcript-wide', JSON.stringify({ 'sess-wide': true, 'sess-narrow': false, 'sess-bad': 'yes' }))
   vi.resetModules()
   const mod = await import('./transcript-width')
-  expect(mod.useTranscriptWidth.getState().wide).toBe(true)
+  expect(mod.useTranscriptWidth.getState().isWide('sess-wide')).toBe(true)
+  expect(mod.useTranscriptWidth.getState().isWide('sess-narrow')).toBe(false)
+  expect(mod.useTranscriptWidth.getState().isWide('sess-bad')).toBe(false)
+  expect(mod.useTranscriptWidth.getState().isWide('sess-other')).toBe(false)
 
   vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
     throw new Error('QuotaExceededError')
   })
-  expect(() => mod.useTranscriptWidth.getState().setWide(false)).not.toThrow()
-  expect(mod.useTranscriptWidth.getState().wide).toBe(false)
+  expect(() => mod.useTranscriptWidth.getState().setWide('sess-wide', false)).not.toThrow()
+  expect(mod.useTranscriptWidth.getState().isWide('sess-wide')).toBe(false)
 })
 
-test('syncs wide state from cross-window storage events and ignores unrelated keys', () => {
-  expect(useTranscriptWidth.getState().wide).toBe(false)
+test('ignores legacy global boolean persisted value on load and overwrites with per-session map on toggle', async () => {
+  localStorage.setItem('ui.transcript-wide', 'true')
+  vi.resetModules()
+  const mod = await import('./transcript-width')
+  expect(mod.useTranscriptWidth.getState().by).toEqual({})
+  expect(mod.useTranscriptWidth.getState().isWide('sess-a')).toBe(false)
+  expect(mod.useTranscriptWidth.getState().isWide('sess-b')).toBe(false)
 
-  window.dispatchEvent(new window.StorageEvent('storage', { key: 'other.key', newValue: 'true' }))
-  expect(useTranscriptWidth.getState().wide).toBe(false)
+  mod.useTranscriptWidth.getState().toggle('sess-a')
+  expect(mod.useTranscriptWidth.getState().isWide('sess-a')).toBe(true)
+  expect(mod.useTranscriptWidth.getState().isWide('sess-b')).toBe(false)
+  expect(localStorage.getItem('ui.transcript-wide')).toBe(JSON.stringify({ 'sess-a': true }))
+})
+
+test('syncs per-session wide state from cross-window storage events and ignores unrelated or legacy values', () => {
+  expect(useTranscriptWidth.getState().isWide('sess-a')).toBe(false)
+  expect(useTranscriptWidth.getState().isWide('sess-b')).toBe(false)
+
+  window.dispatchEvent(new window.StorageEvent('storage', { key: 'other.key', newValue: JSON.stringify({ 'sess-a': true }) }))
+  expect(useTranscriptWidth.getState().isWide('sess-a')).toBe(false)
 
   window.dispatchEvent(new window.StorageEvent('storage', { key: 'ui.transcript-wide', newValue: 'true' }))
-  expect(useTranscriptWidth.getState().wide).toBe(true)
+  expect(useTranscriptWidth.getState().isWide('sess-a')).toBe(false)
 
-  window.dispatchEvent(new window.StorageEvent('storage', { key: 'ui.transcript-wide', newValue: 'false' }))
-  expect(useTranscriptWidth.getState().wide).toBe(false)
+  window.dispatchEvent(new window.StorageEvent('storage', { key: 'ui.transcript-wide', newValue: JSON.stringify({ 'sess-a': true }) }))
+  expect(useTranscriptWidth.getState().isWide('sess-a')).toBe(true)
+  expect(useTranscriptWidth.getState().isWide('sess-b')).toBe(false)
 
-  window.dispatchEvent(new window.StorageEvent('storage', { key: 'ui.transcript-wide', newValue: 'true' }))
-  expect(useTranscriptWidth.getState().wide).toBe(true)
+  window.dispatchEvent(new window.StorageEvent('storage', { key: 'ui.transcript-wide', newValue: JSON.stringify({ 'sess-b': true }) }))
+  expect(useTranscriptWidth.getState().isWide('sess-a')).toBe(false)
+  expect(useTranscriptWidth.getState().isWide('sess-b')).toBe(true)
 
   window.dispatchEvent(new window.StorageEvent('storage', { key: 'ui.transcript-wide', newValue: null }))
-  expect(useTranscriptWidth.getState().wide).toBe(false)
+  expect(useTranscriptWidth.getState().isWide('sess-a')).toBe(false)
+  expect(useTranscriptWidth.getState().isWide('sess-b')).toBe(false)
+})
+
+test('Transcript panes share wide layout for the same session and stay independent across different sessions', async () => {
+  // Give every scroller a clientWidth > 800 so the wide toggle button renders in jsdom.
+  const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1200 })
+  try {
+    useSessions.getState().ensure('sess-a')
+    useSessions.getState().ensure('sess-b')
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    await act(async () => {
+      root!.render(
+        h(
+          QueryClientProvider,
+          { client: qc },
+          h(
+            TooltipProvider,
+            null,
+            h('div', { 'data-pane': 'a1' }, h(Transcript, { session: 'sess-a' }) as ReactNode),
+            h('div', { 'data-pane': 'a2' }, h(Transcript, { session: 'sess-a' }) as ReactNode),
+            h('div', { 'data-pane': 'b1' }, h(Transcript, { session: 'sess-b' }) as ReactNode),
+          ),
+        ),
+      )
+    })
+
+    const pane = (id: string) => host!.querySelector<HTMLElement>(`[data-pane="${id}"]`)!
+    const btn = (id: string) => pane(id).querySelector<HTMLButtonElement>('button[aria-pressed]')!
+    const isWideCol = (id: string) => pane(id).innerHTML.includes('md:max-w-[1229px]')
+
+    expect(btn('a1').getAttribute('aria-pressed')).toBe('false')
+    expect(btn('a2').getAttribute('aria-pressed')).toBe('false')
+    expect(btn('b1').getAttribute('aria-pressed')).toBe('false')
+    expect(isWideCol('a1')).toBe(false)
+    expect(isWideCol('a2')).toBe(false)
+    expect(isWideCol('b1')).toBe(false)
+
+    // Toggling pane a1 updates both panes showing sess-a, leaving sess-b narrow.
+    await act(async () => {
+      btn('a1').click()
+    })
+    expect(btn('a1').getAttribute('aria-pressed')).toBe('true')
+    expect(btn('a2').getAttribute('aria-pressed')).toBe('true')
+    expect(btn('b1').getAttribute('aria-pressed')).toBe('false')
+    expect(isWideCol('a1')).toBe(true)
+    expect(isWideCol('a2')).toBe(true)
+    expect(isWideCol('b1')).toBe(false)
+
+    // Toggling pane b1 widens sess-b without affecting sess-a.
+    await act(async () => {
+      btn('b1').click()
+    })
+    expect(btn('a1').getAttribute('aria-pressed')).toBe('true')
+    expect(btn('a2').getAttribute('aria-pressed')).toBe('true')
+    expect(btn('b1').getAttribute('aria-pressed')).toBe('true')
+    expect(isWideCol('b1')).toBe(true)
+  } finally {
+    if (desc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', desc)
+    else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth
+  }
 })
 
 test('Transcript emits wide column class while Composer keeps its 768 px cap', () => {
