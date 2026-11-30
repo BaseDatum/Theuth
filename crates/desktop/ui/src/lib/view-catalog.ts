@@ -13,6 +13,7 @@ import { requirements as tasksRequirements } from '@/components/tasks/requiremen
 import { requirements as projectsRequirements } from '@/components/projects/requirements'
 import { requirements as whiteboardRequirements } from '@/components/whiteboard/requirements'
 import { requirements as deckRequirements } from '@/components/decks/requirements'
+import { searchRequirements } from '@/components/sidebar/requirements'
 import { placementsOf, pluginStore } from '@/lib/plugins'
 import { type Requirements, supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
@@ -169,6 +170,13 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     required: costsRequirements,
   },
   {
+    path: '/search',
+    title: 'Search',
+    group: 'search',
+    description: 'Search across sessions, artifacts, knowledge, notes, meetings, sources, and notebooks',
+    required: searchRequirements,
+  },
+  {
     path: '/settings/appearance',
     title: 'Settings',
     group: 'settings',
@@ -239,6 +247,7 @@ const VALID_EXACT_PATHS = new Set<string>([
   '/meetings/briefs',
   '/secrets',
   '/costs',
+  '/search',
   '/settings',
   '/library',
   '/tools',
@@ -265,7 +274,7 @@ const VALID_PARAM_PATTERNS: readonly RegExp[] = [
 ]
 
 const UNKNOWN_VIEW_HINT =
-  'call pane_list() for available_views (e.g. /projects, /tasks, /notebooks, /notes, /knowledge, /agents, /routines, /meetings, /whiteboards, /decks, /artifacts, /autoresearch, /skills, /attention, /costs, /settings/appearance)'
+  'call pane_list() for available_views (e.g. /projects, /tasks, /notebooks, /notes, /knowledge, /agents, /routines, /meetings, /whiteboards, /decks, /artifacts, /autoresearch, /skills, /attention, /costs, /search, /settings/appearance)'
 
 /**
  * Validate a candidate view path against the app's known routes so agents never open a 404 pane.
