@@ -2,6 +2,7 @@
 // shows in a glass bubble that collapses to one line after 6 s and stays until the next send or Dismiss. It is pinned
 // to the card the turn touched when that is exactly one live card, else it sits above the pill.
 
+import { omitSurfaceFences } from '@/lib/surface-fences'
 import type { Entry } from '@/store/sessions'
 import type { Board, Id } from './canvas/model'
 import type { WbTurnInfo } from './wire'
@@ -29,9 +30,9 @@ export function lastReply(entries: readonly Entry[]): string | null {
   return null
 }
 
-/** One line for the collapsed bubble (markdown markers and newlines folded). */
+/** One line for the collapsed bubble (surface fences omitted, markdown markers and newlines folded). */
 export function oneLine(text: string, max = 140): string {
-  const flat = text.replace(/[`*_#>]+/g, '').replace(/\s+/g, ' ').trim()
+  const flat = omitSurfaceFences(text).replace(/[`*_#>]+/g, '').replace(/\s+/g, ' ').trim()
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 

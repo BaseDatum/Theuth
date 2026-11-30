@@ -1,6 +1,9 @@
+import { createElement as h } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
 import type { Entry } from '@/store/sessions'
+import { ReplyBubble } from './ReplyBubble'
 import { filterOtherSessions, shortName } from './SessionChip'
 import { bubbleTimer, COLLAPSE_MS, lastReply, nextTurnTransition, oneLine } from './useTurnReply'
 
@@ -55,6 +58,29 @@ describe('floating/useTurnReply helpers', () => {
   it('folds markdown and whitespace into one line', () => {
     expect(oneLine('## Added **3** tasks\n\nwith `blockers`')).toBe('Added 3 tasks with blockers')
     expect(oneLine('abcdefghij', 6)).toBe('abcde…')
+  })
+
+  it('omits surface fences in oneLine and ReplyBubble instead of dumping raw JSON/source', () => {
+    const reply =
+      'Here is the layout:\n```json-render\n{"root":"card","elements":{"card":{"type":"Card"}}}\n```\nReady to review.'
+    const collapsed = oneLine(reply)
+    expect(collapsed).not.toContain('{')
+    expect(collapsed).toContain('diagram omitted')
+    expect(collapsed).toBe('Here is the layout: ◌ diagram omitted Ready to review.')
+
+    expect(oneLine('```openui\nroot = Stack()\n```')).toBe('◌ interactive view omitted')
+
+    const html = renderToStaticMarkup(
+      h(ReplyBubble, {
+        text: reply,
+        onDismiss: () => {},
+        onOpenSession: () => {},
+      }),
+    )
+    expect(html).not.toContain('{')
+    expect(html).toContain('◌ diagram omitted')
+    expect(html).toContain('Here is the layout:')
+    expect(html).toContain('Ready to review.')
   })
 
   it('detects running true -> false only for the same session', () => {

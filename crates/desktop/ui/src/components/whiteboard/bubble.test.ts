@@ -54,4 +54,11 @@ describe('reply text', () => {
   it('folds to one line', () => {
     expect(oneLine('**Pushed** v2\n\nonto `Mock B`')).toBe('Pushed v2 onto Mock B')
   })
+  it('omits surface fences when folding to one line', () => {
+    const folded = oneLine('Updated card:\n```json-render\n{"root":"a","elements":{}}\n```\nDone.')
+    expect(folded).not.toContain('{')
+    expect(folded).toContain('diagram omitted')
+    expect(folded).toBe('Updated card: ◌ diagram omitted Done.')
+    expect(oneLine('```openui\nroot = Panel()\n```')).toBe('◌ interactive view omitted')
+  })
 })

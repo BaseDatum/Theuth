@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { surfaceFences } from './surface-fences'
+import { omitSurfaceFences, surfaceFences, surfaceFenceSpans } from './surface-fences'
 
 // Ported from the engine's `surface_fence_scanner_rule` (crates/agent/src/context.rs) and its `reply()` fixture: the
 // desktop and the engine must agree on every fence index.
@@ -33,4 +33,78 @@ test('only the exact surface languages count; any other opener is tracked and sk
   expect(langs('``mermaid\nx\n``')).toEqual([])
   // A closer with text after it is content.
   expect(surfaceFences('```mermaid\n``` x\n```')).toEqual([{ language: 'mermaid', body: '``` x\n' }])
+})
+
+test('surfaceFenceSpans reports exact start/end indices and closed status', () => {
+  const closed = 'Intro\n```json-render\n{"root":"a"}\n```\nOutro'
+  const spans = surfaceFenceSpans(closed)
+  expect(spans).toEqual([
+    {
+      language: 'json-render',
+      body: '{"root":"a"}\n',
+      start: 6,
+      end: closed.indexOf('Outro'),
+      closed: true,
+    },
+  ])
+  expect(closed.slice(spans[0]!.start, spans[0]!.end)).toBe('```json-render\n{"root":"a"}\n```\n')
+
+  const unclosed = 'Before\n~~~openui\nroot = Card()\n'
+  expect(surfaceFenceSpans(unclosed)).toEqual([
+    {
+      language: 'openui',
+      body: 'root = Card()\n',
+      start: 7,
+      end: unclosed.length,
+      closed: false,
+    },
+  ])
+})
+
+test('omitSurfaceFences replaces closed backtick and tilde surface fences with placeholders', () => {
+  expect(omitSurfaceFences('```json-render\n{"root":"a","elements":{}}\n```')).toBe('◌ diagram omitted')
+  expect(omitSurfaceFences('~~~mermaid\ngraph TD\n  A-->B\n~~~')).toBe('◌ diagram omitted')
+  expect(omitSurfaceFences('```openui\nroot = Stack()\n```')).toBe('◌ interactive view omitted')
+  expect(omitSurfaceFences('~~~~openui\nroot = Stack()\n~~~~')).toBe('◌ interactive view omitted')
+})
+
+test('omitSurfaceFences handles unclosed surface fences to EOF', () => {
+  expect(omitSurfaceFences('Working on it:\n```json-render\n{"root":"a"')).toBe('Working on it:\n◌ diagram omitted')
+  expect(omitSurfaceFences('~~~openui\nroot = Card(')).toBe('◌ interactive view omitted')
+  expect(omitSurfaceFences('```mermaid\ngraph LR\n  A --> B')).toBe('◌ diagram omitted')
+})
+
+test('omitSurfaceFences drops partial trailing surface opener without newline', () => {
+  expect(omitSurfaceFences('Here is the chart:\n```json-r')).toBe('Here is the chart:')
+  expect(omitSurfaceFences('Here is the chart:\n```mer')).toBe('Here is the chart:')
+  expect(omitSurfaceFences('Here is the view:\n~~~op')).toBe('Here is the view:')
+  expect(omitSurfaceFences('Here is the view:\n```')).toBe('Here is the view:')
+  expect(omitSurfaceFences('```json-r')).toBe('')
+  // Non-surface opener or opener with newline stays untouched.
+  expect(omitSurfaceFences('Code:\n```rust')).toBe('Code:\n```rust')
+  expect(omitSurfaceFences('Code:\n```json-r\nbody')).toBe('Code:\n```json-r\nbody')
+  // Inside an unclosed non-surface fence, a partial surface opener is content, not dropped.
+  expect(omitSurfaceFences('```rust\n```json-r')).toBe('```rust\n```json-r')
+})
+
+test('omitSurfaceFences handles prose+diagram+prose and collapses excess blank lines around replacements', () => {
+  const single = 'Summary:\n```mermaid\ngraph TD\n  A-->B\n```\nNext steps.'
+  expect(omitSurfaceFences(single)).toBe('Summary:\n◌ diagram omitted\nNext steps.')
+
+  const spaced = 'Summary:\n\n\n```json-render\n{"root":"a"}\n```\n\n\n```openui\nroot = X()\n```\n\n\nNext steps.'
+  expect(omitSurfaceFences(spaced)).toBe('Summary:\n\n◌ diagram omitted\n\n◌ interactive view omitted\n\nNext steps.')
+
+  const crlf = 'Before\r\n\r\n\r\n```json-render \r\n{}\r\n```\r\n\r\n\r\nAfter'
+  expect(omitSurfaceFences(crlf)).toBe('Before\n\n◌ diagram omitted\n\nAfter')
+})
+
+test('omitSurfaceFences leaves non-surface fences and nested surface fences untouched', () => {
+  const rust = 'Look at this:\n```rust\nfn main() {\n  println!("hi");\n}\n```'
+  expect(omitSurfaceFences(rust)).toBe(rust)
+
+  const nestedBacktick = 'Example:\n````markdown\n```json-render\n{"root":"a"}\n```\n````\nDone.'
+  expect(omitSurfaceFences(nestedBacktick)).toBe(nestedBacktick)
+
+  const nestedTilde = '~~~markdown\n```json-render\n{"root":"a"}\n```\n~~~'
+  expect(omitSurfaceFences(nestedTilde)).toBe(nestedTilde)
 })

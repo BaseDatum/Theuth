@@ -1,7 +1,8 @@
 // Shared glass reply bubble for floating chat docks (Whiteboard and Task Graph).
 // Collapses to one line after 6 s; a tap expands it again. Offers optional Undo (whiteboards), Open session, Dismiss.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { omitSurfaceFences } from '@/lib/surface-fences'
 import { bubbleTimer, oneLine } from './useTurnReply'
 
 export type ReplyBubbleProps = {
@@ -27,6 +28,7 @@ export function ReplyBubble({
   floating = true,
   beside = false,
 }: ReplyBubbleProps) {
+  const display = useMemo(() => omitSurfaceFences(text), [text])
   const [collapsed, setCollapsed] = useState(false)
   const timer = useRef(bubbleTimer(setCollapsed))
   useEffect(() => {
@@ -42,7 +44,7 @@ export function ReplyBubble({
       onPointerDown={(e) => e.stopPropagation()}
     >
       <button type="button" className="block w-full text-left" aria-expanded={!collapsed} onClick={() => timer.current.expand()}>
-        {collapsed ? <span className="block truncate">{oneLine(text)}</span> : <span className="line-clamp-[10] whitespace-pre-wrap">{text}</span>}
+        {collapsed ? <span className="block truncate">{oneLine(display)}</span> : <span className="line-clamp-[10] whitespace-pre-wrap">{display}</span>}
       </button>
       {!collapsed && (
         <div className="mt-2 flex flex-wrap gap-2">

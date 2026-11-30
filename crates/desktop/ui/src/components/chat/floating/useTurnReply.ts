@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useApi } from '@/lib/rpc'
+import { omitSurfaceFences } from '@/lib/surface-fences'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { type Entry, useSessions } from '@/store/sessions'
 
@@ -20,9 +21,9 @@ export function lastReply(entries: readonly Entry[]): string | null {
   return null
 }
 
-/** One line for the collapsed bubble (markdown markers and newlines folded). */
+/** One line for the collapsed bubble (surface fences omitted, markdown markers and newlines folded). */
 export function oneLine(text: string, max = 140): string {
-  const flat = text.replace(/[`*_#>]+/g, '').replace(/\s+/g, ' ').trim()
+  const flat = omitSurfaceFences(text).replace(/[`*_#>]+/g, '').replace(/\s+/g, ' ').trim()
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
@@ -114,7 +115,9 @@ export function useTurnReply({
   const latest = useSessions((s) => (awaiting ? lastReply(s.sessions[awaiting]?.entries ?? []) : null))
   useEffect(() => {
     if (!awaiting || !latest) return
-    const next: TurnReply = { text: latest, session: awaiting }
+    const text = omitSurfaceFences(latest)
+    if (!text) return
+    const next: TurnReply = { text, session: awaiting }
     setAwaiting(null)
     setReplyState(next)
     onReplyRef.current?.(next)
