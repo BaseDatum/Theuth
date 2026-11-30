@@ -39,7 +39,7 @@ const HOME_JSON_LD = JSON.stringify({
       description:
         'theuth directs models and coding agents on computers you own, connects your machines and keeps secret values out of model context.',
       applicationCategory: 'DeveloperApplication',
-      operatingSystem: 'macOS, Windows, Linux',
+      operatingSystem: 'macOS, Windows, Linux, iOS, iPadOS',
       downloadUrl: 'https://theuth.io/#install',
       installUrl: 'https://theuth.io/docs/getting-started/installation',
       softwareHelp: 'https://theuth.io/docs',
