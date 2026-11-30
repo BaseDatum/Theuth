@@ -21,10 +21,11 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use tools::{Invoke, ToolCall, ToolOutput, ToolRegistry, ToolSpec};
 
+use crate::binding::{merge_section_payload, parse_type_errors};
 use crate::hub::{MAX_LIVE_FRAME_BYTES, MAX_SNAPSHOT_BYTES};
 use crate::model::{
     MAX_ACTION_RESULT_BYTES, MAX_METRIC_META_BYTES, MAX_METRICS_PER_TURN, MetricSample,
-    MetricValue, ScriptRevision,
+    MetricValue, ScriptRevision, ScriptTypeError,
 };
 use crate::store::{StateCheckpoint, sha256_bytes};
 use crate::triggers::is_safe_metric_name;
@@ -84,6 +85,73 @@ pub async fn deck_tool_specs(
     specs.retain(|s| !is_blocked_deck_tool(&s.name));
     specs
 }
+
+/// Build the Deck Monty [`ReplConfig`] using the exact same [`session_repl_config`] settings
+/// as the interactive session `python` runtime, with Deck cooperative builtin stubs appended.
+/// Reused identically by `DeckCheckout::open_or_restore`, rollover, and `deck_script_check`.
+pub async fn deck_repl_config(
+    registry: &ActorRef<ToolRegistry>,
+    session: SessionId,
+) -> ReplConfig {
+    let specs = deck_tool_specs(registry, session).await;
+    session_repl_config(&specs, DECK_BUILTIN_STUBS, MAX_MEMORY)
+}
+
+/// Result of an ephemeral no-write dry-run check (`deck_script_check`).
+#[derive(Clone, Debug)]
+pub struct DryRunOutcome {
+    pub type_errors: Vec<ScriptTypeError>,
+    pub exception: Option<String>,
+    pub frame: Option<Value>,
+}
+
+enum DriveError {
+    Typing(String),
+    Other(String),
+}
+
+impl DriveError {
+    fn into_string(self) -> String {
+        match self {
+            Self::Typing(s) | Self::Other(s) => s,
+        }
+    }
+}
+
+impl From<&str> for DriveError {
+    fn from(s: &str) -> Self {
+        Self::Other(s.to_owned())
+    }
+}
+
+impl From<String> for DriveError {
+    fn from(s: String) -> Self {
+        Self::Other(s)
+    }
+}
+
+const ON_START_SNIPPET: &str = "\
+try:
+    _deck_start_fn = on_start
+except NameError:
+    _deck_start_fn = None
+if _deck_start_fn is not None:
+    await _deck_start_fn(_deck_last_state)
+";
+
+const ON_STEP_SNIPPET: &str = "\
+_deck_step_fn = None
+try:
+    _deck_step_fn = on_step
+except NameError:
+    try:
+        _deck_step_fn = collect
+    except NameError:
+        _deck_step_fn = None
+if _deck_step_fn is None:
+    raise RuntimeError('Deck script must define async def on_step() or async def collect()')
+await _deck_step_fn()
+";
 
 /// One emission produced by Python calling `deck_emit(data, durable=..., section=...)`.
 #[derive(Clone, Debug)]
@@ -213,8 +281,7 @@ impl DeckCheckout {
         if cancel.is_cancelled() {
             return Err(DECK_TURN_CANCELLED.into());
         }
-        let specs = deck_tool_specs(&registry, session).await;
-        let cfg = session_repl_config(&specs, DECK_BUILTIN_STUBS, MAX_MEMORY);
+        let cfg = deck_repl_config(&registry, session).await;
         let spill = spill_root.join(session.to_string());
         let mounts = session_mounts(cwd, &spill);
 
@@ -321,17 +388,9 @@ impl DeckCheckout {
         merge_effects(&mut effects, load_out.effects);
 
         // 2. Call optional `on_start(last_state)` with durable JSON last_state.
-        let start_snippet = "\
-try:
-    _deck_start_fn = on_start
-except NameError:
-    _deck_start_fn = None
-if _deck_start_fn is not None:
-    await _deck_start_fn(_deck_last_state)
-";
         let start_out = rt
             .drive_snippet(
-                start_snippet,
+                ON_START_SNIPPET,
                 vec![("_deck_last_state".into(), to_monty(&turn_cx.last_state))],
                 true,
                 turn_cx,
@@ -350,14 +409,172 @@ if _deck_start_fn is not None:
         Ok((rt, StartMode::ColdStarted, effects))
     }
 
+    /// Ephemeral no-write script check (`deck_script_check`):
+    /// 1. Runs the exact same Monty/ty type check as `open_or_restore` (`deck_repl_config` + `skip_type_check = false`).
+    /// 2. Runs optional `on_start(last_state)` + one collection step (`on_step` / `collect`) with real tools.
+    /// 3. Writes nothing to SQLite, `.monty` dumps, checkpoints, or subscribers, and returns
+    ///    structured `type_errors`, `exception`, and the resulting `frame`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dry_run_check(
+        pool: Arc<MontyPool>,
+        registry: ActorRef<ToolRegistry>,
+        session: SessionId,
+        cwd: &Path,
+        spill_root: &Path,
+        code: &str,
+        turn_cx: &TurnContext,
+        cancel: &CancellationToken,
+    ) -> Result<DryRunOutcome, String> {
+        if cancel.is_cancelled() {
+            return Err(DECK_TURN_CANCELLED.into());
+        }
+        let cfg = deck_repl_config(&registry, session).await;
+        let mounts = if cwd.exists() {
+            let spill = spill_root.join(session.to_string());
+            session_mounts(cwd, &spill)
+        } else {
+            Vec::new()
+        };
+        let c = pool
+            .checkout(&cfg)
+            .await
+            .map_err(|e| format!("monty checkout failed: {e}"))?;
+        let mut rt = Self {
+            pool,
+            registry,
+            session,
+            script_rev: 0,
+            code_sha256: String::new(),
+            revision_sha256: String::new(),
+            cfg,
+            mounts,
+            dump_path: PathBuf::new(),
+            dump_hard_bytes: DUMP_HARD_BYTES,
+            checkout: Some(c),
+            steps_since_checkpoint: 0,
+            steps_since_rollover: 0,
+            call_seq: 0,
+            last_dump: None,
+            last_dump_sha256: None,
+        };
+
+        let mut dry_frame: Option<Value> = if turn_cx.last_snapshot.is_null() {
+            None
+        } else {
+            Some(turn_cx.last_snapshot.clone())
+        };
+        let mut had_emit = false;
+
+        let apply_dry_emits = |emits: &[EmittedPayload], frame: &mut Option<Value>, emitted: &mut bool| {
+            for e in emits {
+                *emitted = true;
+                match e.section.as_deref() {
+                    Some(sec) => {
+                        *frame = Some(merge_section_payload(frame.as_ref(), sec, e.data.clone()));
+                    }
+                    None => {
+                        *frame = Some(e.data.clone());
+                    }
+                }
+            }
+        };
+
+        // 1. Load & type-check user script module (identical code path to open_or_restore).
+        match rt
+            .drive_snippet_typed(code, Vec::new(), false, turn_cx, cancel, &mut |_| {})
+            .await
+        {
+            Ok(load_out) => {
+                apply_dry_emits(&load_out.effects.emits, &mut dry_frame, &mut had_emit);
+            }
+            Err(DriveError::Typing(diag)) => {
+                if let Some(c) = rt.checkout.take() {
+                    let _ = c.finish().await;
+                }
+                return Ok(DryRunOutcome {
+                    type_errors: parse_type_errors(&diag),
+                    exception: None,
+                    frame: None,
+                });
+            }
+            Err(DriveError::Other(err)) => {
+                if let Some(c) = rt.checkout.take() {
+                    let _ = c.finish().await;
+                }
+                return Ok(DryRunOutcome {
+                    type_errors: Vec::new(),
+                    exception: Some(err),
+                    frame: None,
+                });
+            }
+        }
+
+        // 2. Call optional `on_start(last_state)` with read-only last_state.
+        match rt
+            .drive_snippet_typed(
+                ON_START_SNIPPET,
+                vec![("_deck_last_state".into(), to_monty(&turn_cx.last_state))],
+                true,
+                turn_cx,
+                cancel,
+                &mut |_| {},
+            )
+            .await
+        {
+            Ok(start_out) => {
+                apply_dry_emits(&start_out.effects.emits, &mut dry_frame, &mut had_emit);
+            }
+            Err(err) => {
+                if let Some(c) = rt.checkout.take() {
+                    let _ = c.finish().await;
+                }
+                return Ok(DryRunOutcome {
+                    type_errors: Vec::new(),
+                    exception: Some(err.into_string()),
+                    frame: if had_emit { dry_frame } else { None },
+                });
+            }
+        }
+
+        // 3. Dry-run one bounded collection step (`on_step` / `collect`) with real tools.
+        let step_res = rt
+            .drive_snippet_typed(ON_STEP_SNIPPET, Vec::new(), true, turn_cx, cancel, &mut |_| {})
+            .await;
+
+        // Release checkout cleanly without persisting any heap dump.
+        if let Some(c) = rt.checkout.take() {
+            let _ = c.finish().await;
+        }
+
+        match step_res {
+            Ok(step_out) => {
+                let step_had_emit = !step_out.effects.emits.is_empty();
+                apply_dry_emits(&step_out.effects.emits, &mut dry_frame, &mut had_emit);
+                if !step_had_emit && !step_out.return_value.is_null() {
+                    had_emit = true;
+                    dry_frame = Some(step_out.return_value);
+                }
+                Ok(DryRunOutcome {
+                    type_errors: Vec::new(),
+                    exception: None,
+                    frame: if had_emit { dry_frame } else { None },
+                })
+            }
+            Err(err) => Ok(DryRunOutcome {
+                type_errors: Vec::new(),
+                exception: Some(err.into_string()),
+                frame: if had_emit { dry_frame } else { None },
+            }),
+        }
+    }
+
     /// Clean-boundary maintenance: refresh tool/MCP stubs if `ListTools(session)` changed,
     /// or roll over worker after `ROLLOVER_EVERY_STEPS`. Preserves Python globals via `.monty` dump!
     /// Never installs an empty uninitialized VM when dump exceeds cap or fails (229 B8): returns
     /// `Err("rollover_dump_too_large")` / `Err("rollover_no_dump")` so `DeckOwner` performs a
     /// clean cold start (`on_start(last_state)`).
     pub async fn maybe_refresh_or_rollover(&mut self) -> Result<bool, String> {
-        let specs = deck_tool_specs(&self.registry, self.session).await;
-        let fresh_cfg = session_repl_config(&specs, DECK_BUILTIN_STUBS, MAX_MEMORY);
+        let fresh_cfg = deck_repl_config(&self.registry, self.session).await;
         let stubs_changed = fresh_cfg.type_check_stubs != self.cfg.type_check_stubs;
         let rollover_due = self.steps_since_rollover >= ROLLOVER_EVERY_STEPS;
         let dead = !self.is_alive();
@@ -435,21 +652,8 @@ if _deck_start_fn is not None:
         cancel: &CancellationToken,
         on_emit: &mut (dyn FnMut(&EmittedPayload) + Send),
     ) -> Result<TurnOutcome, String> {
-        let snippet = "\
-_deck_step_fn = None
-try:
-    _deck_step_fn = on_step
-except NameError:
-    try:
-        _deck_step_fn = collect
-    except NameError:
-        _deck_step_fn = None
-if _deck_step_fn is None:
-    raise RuntimeError('Deck script must define async def on_step() or async def collect()')
-await _deck_step_fn()
-";
         let out = self
-            .drive_snippet(snippet, Vec::new(), true, turn_cx, cancel, on_emit)
+            .drive_snippet(ON_STEP_SNIPPET, Vec::new(), true, turn_cx, cancel, on_emit)
             .await?;
         if cancel.is_cancelled() {
             return Err(DECK_TURN_CANCELLED.into());
@@ -571,13 +775,27 @@ await _deck_action_fn(_deck_action_name, _deck_action_args, _deck_action_ctx)
         cancel: &CancellationToken,
         on_emit: &mut (dyn FnMut(&EmittedPayload) + Send),
     ) -> Result<TurnOutcome, String> {
+        self.drive_snippet_typed(code, inputs, skip_type_check, turn_cx, cancel, on_emit)
+            .await
+            .map_err(DriveError::into_string)
+    }
+
+    async fn drive_snippet_typed(
+        &mut self,
+        code: &str,
+        inputs: Vec<(String, MontyObject)>,
+        skip_type_check: bool,
+        turn_cx: &TurnContext,
+        cancel: &CancellationToken,
+        on_emit: &mut (dyn FnMut(&EmittedPayload) + Send),
+    ) -> Result<TurnOutcome, DriveError> {
         if cancel.is_cancelled() {
             return Err(DECK_TURN_CANCELLED.into());
         }
         let checkout = self
             .checkout
             .as_mut()
-            .ok_or_else(|| "deck checkout is closed".to_owned())?;
+            .ok_or_else(|| DriveError::Other("deck checkout is closed".to_owned()))?;
         if checkout.worker_id().is_none() {
             return Err("deck checkout worker died".into());
         }
@@ -1109,9 +1327,14 @@ fn merge_effects(dst: &mut TurnEffects, src: TurnEffects) {
     dst.tool_calls += src.tool_calls;
 }
 
-fn format_pool_err(e: PoolError) -> String {
-    let raw = format!("{e}");
-    tools::secrets::redact(&raw).into_owned()
+fn format_pool_err(e: PoolError) -> DriveError {
+    match e {
+        PoolError::Typing(diag) => DriveError::Typing(tools::secrets::redact(&diag).into_owned()),
+        other => {
+            let raw = format!("{other}");
+            DriveError::Other(tools::secrets::redact(&raw).into_owned())
+        }
+    }
 }
 
 /// Ensure identifier helper is linked so scripts match `agent::repl` naming identically.

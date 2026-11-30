@@ -10,6 +10,7 @@
 
 #![allow(missing_docs)]
 
+pub mod binding;
 pub mod example;
 pub mod hub;
 pub mod mesh;
@@ -34,10 +35,12 @@ pub use mesh::{
     TriggerEvidenceDecision, TriggerFireState, classify_trigger_evidence,
 };
 pub use model::{
-    DeckChanged, DeckDetail, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot, DeckSummary,
-    DeckTrustAuditEvent, DeckTrustState, DeclaredAction, InteractErrorCode, InteractResponse,
-    LiveFrame, MetricSample, MetricValue, PendingApproval, RuntimeControlOp, RuntimeState,
-    ScriptMode, ScriptRevision, ScriptStatus, TriggerOp, TriggerResetMode, TriggerSpec,
+    BindStatus, DeckChanged, DeckDetail, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot,
+    DeckSummary, DeckTrustAuditEvent, DeckTrustState, DeclaredAction, ElementBindEntry,
+    InteractErrorCode, InteractResponse, LastErrorInfo, LiveFrame, MetricSample, MetricValue,
+    PendingApproval, RunOnceToolResult, RuntimeControlOp, RuntimeState, RuntimeSummary,
+    RuntimeSummaryState, ScriptCheckResult, ScriptMode, ScriptRevision, ScriptStatus,
+    ScriptTypeError, SectionBindReport, TriggerOp, TriggerResetMode, TriggerSpec,
 };
 pub use owner::{DECKS_ACTOR, DeckApprovalWatcher, DeckSupervisor, SetDeckTrustMsg};
 pub use rpc::rpc_module;
@@ -3190,6 +3193,7 @@ async def on_action(action, args, ctx):
                 },
                 last_snapshot: None,
                 live_frame: None,
+                next_run_at: None,
             },
         );
         let id1 = ::tools::ApprovalId(uuid::Uuid::new_v4());
@@ -3324,6 +3328,7 @@ async def on_action(action, args, ctx):
                 title: "Note".into(),
                 content: "hello".into(),
                 col_span: Some(12),
+                height: None,
                 data_key: None,
                 index: None,
                 by: Principal::Owner { device: None },
@@ -3419,6 +3424,7 @@ async def on_action(action, args, ctx):
                 None,
                 Some("metrics".into()),
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3432,6 +3438,7 @@ async def on_action(action, args, ctx):
                 SectionKind::Openui,
                 "Too Big".into(),
                 "a".repeat(MAX_OPENUI_CONTENT_BYTES + 1),
+                None,
                 None,
                 None,
                 None,
@@ -7426,6 +7433,473 @@ async def on_action(action, args, ctx):
         );
         assert!(!h.shared.store.is_trusted(&deck_id).await.unwrap());
     }
+
+    // ---- Test: Section-scoped deck_emit merges into last-good snapshot & survives cold start ----
+    #[tokio::test]
+    async fn section_scoped_deck_emit_merges_and_survives_cold_start() {
+        let h = setup_harness().await;
+        let deck_id = new_deck(&h, "Section Scoped Emit").await;
+
+        let script = r#"
+step = 0
+async def on_start(last_state):
+    global step
+    if isinstance(last_state, dict):
+        step = int(last_state.get("step", 0))
+
+async def on_step():
+    global step
+    step += 1
+    deck_checkpoint({"step": step})
+    if step == 1:
+        deck_emit({"total": 100}, durable=True, section="kpis")
+    elif step == 2:
+        deck_emit([{"label": "Mon", "value": 5}], durable=True, section="daily")
+    else:
+        deck_emit({"total": 250}, durable=True, section="kpis")
+"#;
+        let rev = h
+            .sup
+            .ask(ProposeScriptMsg {
+                deck_id: deck_id.clone(),
+                code: script.into(),
+                declared_actions: vec![],
+                triggers: vec![],
+                mode: ScriptMode::Hybrid,
+                interval_secs: Some(60),
+                schedule_cron: None,
+                proposed_by: "owner".into(),
+                change_summary: "section emits".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+        h.sup
+            .ask(ApproveScriptMsg {
+                deck_id: deck_id.clone(),
+                rev: rev.rev,
+                expected_digest: rev.revision_sha256.clone(),
+                approved_by: "owner".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+
+        for _ in 0..3 {
+            h.sup
+                .ask(RuntimeControlMsg {
+                    deck_id: deck_id.clone(),
+                    op: RuntimeControlOp::RunOnce,
+                })
+                .send()
+                .await
+                .unwrap();
+        }
+
+        let detail = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let snap = detail.last_snapshot.as_ref().expect("merged snapshot");
+        assert_eq!(snap.data["kpis"]["total"], 250);
+        assert_eq!(snap.data["daily"][0]["label"], "Mon");
+        assert_eq!(snap.data["daily"][0]["value"], 5);
+
+        // Simulate cold start: open fresh DeckStore & DeckSupervisor against same data_dir.
+        let fresh_store = DeckStore::open(&h._tmp.path().join("data")).await.unwrap();
+        let fresh_pool = agent::repl::test_pool(2).await.expect("pool");
+        let (fresh_sup_inst, _fresh_shared) = DeckSupervisor::new(
+            fresh_store,
+            h.rt.clone(),
+            h.doc_actor.clone(),
+            h.registry.clone(),
+            Some(fresh_pool),
+        );
+        let fresh_sup = DeckSupervisor::spawn(fresh_sup_inst);
+        let cold_detail = fresh_sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let cold_snap = cold_detail
+            .last_snapshot
+            .as_ref()
+            .expect("cold start snapshot");
+        assert_eq!(cold_snap.data["kpis"]["total"], 250);
+        assert_eq!(cold_snap.data["daily"][0]["value"], 5);
+    }
+
+    // ---- Test: deck_script_check type-check, real tools dry-run, no writes, and parity ----
+    #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+    struct EchoMetricArgs {
+        label: String,
+    }
+    struct EchoMetricTool;
+
+    #[async_trait::async_trait]
+    impl Tool for EchoMetricTool {
+        const NAME: &'static str = "echo_metric";
+        const RISK: Risk = Risk::ReadOnly;
+        const RETURNS: &'static str = "dict";
+        type Args = EchoMetricArgs;
+
+        fn description(&self) -> String {
+            "Return a live metric dict for Deck dry-run tests.".into()
+        }
+
+        async fn call(&self, a: EchoMetricArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+            Ok(ToolOutput {
+                structured: Some(json!({ "label": a.label, "value": 42 })),
+                ..ToolOutput::ok("ok")
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn deck_script_check_type_errors_real_tools_no_writes_and_parity() {
+        let h = setup_harness().await;
+        h.registry
+            .ask(RegisterTool(Arc::new(EchoMetricTool)))
+            .await
+            .unwrap();
+
+        let deck_id = new_deck(&h, "Check Deck").await;
+        // Add a json_render section with element bind and a note with dot-path interpolation.
+        h.sup
+            .ask(crate::owner::SectionAddMsg {
+                deck_id: deck_id.clone(),
+                kind: document::deck::SectionKind::JsonRender,
+                title: "KPIs".into(),
+                content: json!({
+                    "root": "grid",
+                    "elements": {
+                        "grid": { "type": "MetricGrid", "bind": "kpis", "props": { "items": [] } }
+                    }
+                })
+                .to_string(),
+                col_span: Some(6),
+                height: Some(300),
+                data_key: None,
+                index: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        h.sup
+            .ask(crate::owner::SectionAddMsg {
+                deck_id: deck_id.clone(),
+                kind: document::deck::SectionKind::Note,
+                title: "Summary".into(),
+                content: "Metric: {{meta.label}} = {{meta.value}}".into(),
+                col_span: Some(6),
+                height: None,
+                data_key: None,
+                index: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+
+        // 1. Type-check parity: deck_repl_config uses identical type_check settings to session_repl_config.
+        let rec = h.shared.store.get_deck(&deck_id).await.unwrap().unwrap();
+        let d_cfg = crate::runtime::deck_repl_config(&h.registry, rec.session_id).await;
+        let s_specs = agent::repl::session_tool_specs(&h.registry, rec.session_id).await;
+        let s_cfg = agent::repl::session_repl_config(&s_specs, "", agent::repl::MAX_MEMORY);
+        assert_eq!(d_cfg.type_check, s_cfg.type_check);
+        assert!(d_cfg.type_check);
+
+        // 2. Type error is caught with structured line & message before proposal/approval.
+        let bad_type_code = r#"
+async def on_step():
+    x: None | str | int = None
+    bad = x + "s"
+    deck_emit({"v": bad})
+"#;
+        let res_type = h
+            .sup
+            .ask(crate::owner::ScriptCheckMsg {
+                deck_id: deck_id.clone(),
+                code: bad_type_code.into(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(!res_type.ok);
+        assert!(
+            !res_type.type_errors.is_empty(),
+            "expected structured type_errors"
+        );
+        assert!(res_type.type_errors[0].line.is_some());
+        assert!(res_type.exception.is_none());
+        assert!(res_type.frame.is_none());
+
+        // 3. Runtime exception is returned in `exception` without mutating deck state.
+        let bad_rt_code = r#"
+async def on_step():
+    raise RuntimeError("dry run boom")
+"#;
+        let res_exc = h
+            .sup
+            .ask(crate::owner::ScriptCheckMsg {
+                deck_id: deck_id.clone(),
+                code: bad_rt_code.into(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(!res_exc.ok);
+        assert!(res_exc.type_errors.is_empty());
+        assert!(
+            res_exc
+                .exception
+                .as_deref()
+                .unwrap_or("")
+                .contains("dry run boom")
+        );
+
+        // 4. Valid script calling a real tool succeeds with frame + bind_report, writing NOTHING.
+        let good_code = r#"
+async def on_step():
+    res = await echo_metric(label="MRR")
+    deck_emit({
+        "kpis": [{"label": res["label"], "value": str(res["value"])}],
+        "meta": res,
+    }, durable=True)
+"#;
+        let res_ok = h
+            .sup
+            .ask(crate::owner::ScriptCheckMsg {
+                deck_id: deck_id.clone(),
+                code: good_code.into(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            res_ok.ok,
+            "expected ok check, got type_errors={:?} exc={:?}",
+            res_ok.type_errors, res_ok.exception
+        );
+        let frame = res_ok.frame.as_ref().expect("dry-run frame");
+        assert_eq!(frame["meta"]["value"], 42);
+        assert_eq!(res_ok.bind_report.len(), 2);
+        assert!(
+            res_ok
+                .bind_report
+                .iter()
+                .all(|b| b.status == crate::model::BindStatus::Bound)
+        );
+
+        // Verify ZERO writes to Deck state (no snapshot, no script, no error persisted).
+        let after = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(after.last_snapshot.is_none());
+        assert!(after.live_frame.is_none());
+        assert!(after.active_script.is_none());
+        assert!(after.pending_script.is_none());
+        assert_eq!(
+            after.runtime_summary.state,
+            crate::model::RuntimeSummaryState::Idle
+        );
+    }
+
+    // ---- Test: deck_schedule_set without re-review, runtime_summary.last_error, section delete/purge ----
+    #[tokio::test]
+    async fn schedule_set_runtime_summary_last_error_and_section_delete_purge() {
+        let h = setup_harness().await;
+        let deck_id = new_deck(&h, "Controls & Summary").await;
+
+        let s1 = h
+            .sup
+            .ask(crate::owner::SectionAddMsg {
+                deck_id: deck_id.clone(),
+                kind: document::deck::SectionKind::Html,
+                title: "Widget".into(),
+                content: "<script>window.theuthDeck.onData(()=>{})</script>".into(),
+                col_span: Some(6),
+                height: Some(360),
+                data_key: None,
+                index: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(s1.height, Some(360));
+
+        let script = r#"
+async def on_step():
+    raise RuntimeError("upstream 503 failure")
+"#;
+        let rev = h
+            .sup
+            .ask(ProposeScriptMsg {
+                deck_id: deck_id.clone(),
+                code: script.into(),
+                declared_actions: vec![],
+                triggers: vec![],
+                mode: ScriptMode::Oneshot,
+                interval_secs: Some(60),
+                schedule_cron: None,
+                proposed_by: "owner".into(),
+                change_summary: "v1".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+
+        // While pending_review, runtime_summary reports pending_review.
+        let pending_detail = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            pending_detail.runtime_summary.state,
+            crate::model::RuntimeSummaryState::PendingReview
+        );
+
+        h.sup
+            .ask(ApproveScriptMsg {
+                deck_id: deck_id.clone(),
+                rev: rev.rev,
+                expected_digest: rev.revision_sha256.clone(),
+                approved_by: "owner".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+
+        // Out-of-bounds schedule_set rejected (< 5s or > 24h).
+        assert!(
+            h.sup
+                .ask(crate::owner::ScheduleSetMsg {
+                    deck_id: deck_id.clone(),
+                    interval_secs: Some(4),
+                    cron: None,
+                })
+                .send()
+                .await
+                .is_err()
+        );
+        assert!(
+            h.sup
+                .ask(crate::owner::ScheduleSetMsg {
+                    deck_id: deck_id.clone(),
+                    interval_secs: Some(86_401),
+                    cron: None,
+                })
+                .send()
+                .await
+                .is_err()
+        );
+
+        // Valid schedule_set changes cadence WITHOUT re-review.
+        let summary = h
+            .sup
+            .ask(crate::owner::ScheduleSetMsg {
+                deck_id: deck_id.clone(),
+                interval_secs: Some(15),
+                cron: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(summary.interval_secs, Some(15));
+        assert_eq!(summary.cron, None);
+
+        // RunOnce triggers failure -> runtime_summary.last_error carries message, timestamp, and line.
+        let _ = h
+            .sup
+            .ask(RuntimeControlMsg {
+                deck_id: deck_id.clone(),
+                op: RuntimeControlOp::RunOnce,
+            })
+            .send()
+            .await;
+
+        let err_detail = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            err_detail.runtime_summary.state,
+            crate::model::RuntimeSummaryState::Error
+        );
+        assert_eq!(err_detail.runtime_summary.interval_secs, Some(15));
+        assert!(err_detail.pending_script.is_none());
+        let le = err_detail
+            .runtime_summary
+            .last_error
+            .as_ref()
+            .expect("structured last_error");
+        assert!(le.message.contains("upstream 503 failure"), "{}", le.message);
+        assert!(!le.at.is_empty());
+        assert!(le.line.is_some(), "expected source line in {:?}", le);
+
+        // SectionDelete refuses active section, succeeds after archive.
+        assert!(
+            h.sup
+                .ask(crate::owner::SectionDeleteMsg {
+                    deck_id: deck_id.clone(),
+                    section_id: s1.id.clone(),
+                    by: Principal::Owner { device: None },
+                })
+                .send()
+                .await
+                .is_err()
+        );
+        h.sup
+            .ask(crate::owner::SectionArchiveMsg {
+                deck_id: deck_id.clone(),
+                section_id: s1.id.clone(),
+                archived: true,
+                expected_rev: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let purged = h
+            .sup
+            .ask(crate::owner::ArchivedPurgeMsg {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(purged, vec![s1.id]);
+    }
 }
 
 #[cfg(test)]
@@ -7872,5 +8346,24 @@ mod unit_tests {
             err.contains("revision_sha256 integrity verification"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn rpc_descriptors_include_new_live_deck_methods() {
+        let descs = crate::rpc::rpc_descriptors();
+        let names: Vec<&str> = descs.methods.iter().map(|d| d.name).collect();
+        for expected in [
+            "deck_schedule_set",
+            "deck_script_check",
+            "deck_section_delete",
+            "deck_archived_purge",
+            "deck_runtime_control",
+            "deck_get",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "missing RPC descriptor `{expected}` in {names:?}"
+            );
+        }
     }
 }

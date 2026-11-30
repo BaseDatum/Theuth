@@ -37,10 +37,67 @@ Decks are native to Theuth — NOT `crates/plugins`, with no `plugin.yaml`, no e
 ### 2.2 Collaborative Document Schema (`crates/document/src/deck/mod.rs`)
 
 - Root `Y.Map`s: `meta`, `sections`, `order`, `aliases`, `script_refs`.
-- Each section in `sections[id]` has stable ULID/hex ID, human alias (`s1`, `s2`, ...), `kind` (`json_render | openui | note | html`), `title`, `content`, `col_span` (`1..=12`), optional `data_key`, `archived`, monotonic `rev`, `created_at/by`, `updated_at/by`, and bounded per-section `history` (`Y.Array`, capped at 50 revisions with byte caps and tiered compaction).
+- Each section in `sections[id]` has stable ULID/hex ID, human alias (`s1`, `s2`, ...), `kind` (`json_render | openui | note | html`), `title`, `content`, `col_span` (`1..=12`), optional `height` (`80..=2000` px cap; omitted auto-sizes up to 2000 px), optional `data_key`, `archived`, monotonic `rev`, `created_at/by`, `updated_at/by`, and bounded per-section `history` (`Y.Array`, capped at 50 revisions with byte caps and tiered compaction).
 - Ordering uses finite fractional float ranks in `order[section_id]` with automatic re-normalization on underflow: moving one section updates a single key in `order` without rewriting sibling sections.
 - Optimistic CAS: `SectionPatch` and `SectionArchive` accept optional `expected_rev` and return structured `DeckDocError::Conflict(SectionConflict)` on mismatch.
-- `data_key` patching supports omitted (unchanged), explicit `null` / `clear_data_key: true` / empty string (clear), and non-empty string (set) across `DeckOp::SectionPatch`, agent `deck_section_patch`, and RPC `deck_section_patch(..., data_key, summary, clear_data_key)`.
+- `data_key` and `height` patching support omitted (unchanged), explicit `null` / `clear_data_key: true` / `clear_height: true` (clear), and valid values (set) across `DeckOp::SectionPatch`, agent `deck_section_patch`, and RPC `deck_section_patch`.
+- Archived section cleanup: `SectionDelete` (`deck_section_delete`) permanently deletes an **archived** section (refusing active sections); `ArchivedPurge` (`deck_archived_purge`) removes all archived sections in one atomic Y.Doc write.
+
+### 2.2.1 Live Data Binding Contract & Backend Bind Report (`crates/decks/src/binding.rs`)
+
+A Deck's **frame** is the JSON object passed to `deck_emit(payload, durable=...)`. A **bind path** is a dot path into that frame (`kpis`, `raw.daily`, `rows.0.name`); an empty path selects the whole frame. Section-scoped emits (`deck_emit(payload, durable=True, section="kpis")`) merge `payload` into the Deck's last-good snapshot under that key/dot-path so they **never clobber other sections' last-good data** (including across cold starts).
+
+Binding rules per section kind:
+
+1. **`json_render`**:
+   - Section `data_key` = bind path. If the resolved value is a full `json-render` spec (`{root, elements}`), it **replaces** the authored spec. Otherwise, element-level `"bind": "<path>"` properties (and `{{path}}` templates) resolve against the `data_key` slice when `data_key` is set, or against the whole frame when omitted.
+   - Element-level `"bind"` value resolution:
+     - **Object** → shallow-merged over `props`.
+     - **Array** → assigned to the component's primary list prop (`MetricGrid`/`Bars`/`Checklist`/`KeyValueList`/`Timeline`/`Steps`/`Tags`/`LinkList`/`FileList`: `items`; `Table`: `rows`; `BarChart`/`LineChart`: `series` if items look like series else derive `{labels, series}` from `[{label, value}]`; `Sparkline`: `values`).
+     - **Scalar** → `value` (`Metric`, `Gauge`, `Progress`) or `text` (`Text`, `Heading`).
+     - **Missing path** → authored `props` kept, status `missing_key`.
+   - Worked examples:
+     - `MetricGrid` bound to `kpis`: `{"root":"kpis","elements":{"kpis":{"type":"MetricGrid","bind":"kpis","props":{"items":[]}}}}` with frame `{"kpis":[{"label":"ARR","value":"$482k","trend":"up"}]}`.
+     - `BarChart` bound to `daily`: `{"root":"c","elements":{"c":{"type":"BarChart","bind":"daily","props":{"title":"Daily","labels":[],"series":[]}}}}` with frame `{"daily":[{"label":"Mon","value":12},{"label":"Tue","value":19}]}`.
+
+2. **`openui` (64 KiB cap)**:
+   - Full frame is exposed as live state `$deck_data` and runtime status as `$deck_status` (`{state, last_frame_at, error}`). Declaring `$deck_data = {}` in source validates and is overwritten by live data. If `data_key` is set, `$deck_data` is that slice.
+   - Worked example:
+     ```openui
+     $deck_data = {}
+     root = Card([Header("Overview", $deck_data.updated), Metric("Total", $deck_data.total)])
+     ```
+
+3. **`note` (Safe Live Markdown)**:
+   - `{{path}}` (and `{{path|default}}`) interpolates dot paths into the frame (`{{total}}`, `{{raw.daily.0.value}}`).
+   - Fenced ```` ```json-render ```` and ```` ```mermaid ```` blocks inside a `note` render as diagrams with `{{path}}` interpolation applied first.
+   - Setting `data_key` on a `note` with no `{{...}}` placeholders reports `unsupported` in the bind report.
+   - Worked example:
+     ````markdown
+     Total orders: **{{total|0}}**
+
+     ```json-render
+     {"root":"g","elements":{"g":{"type":"Gauge","props":{"label":"SLA","value":"{{sla_pct|0}}","max":100}}}}
+     ```
+     ````
+
+4. **`html` (Strict-CSP Sandboxed Frame)**:
+   - Keeps `postMessage({channel:"theuth-deck", kind:"data", payload})` and injects before author scripts:
+     `window.theuthDeck = { data, status, onData(fn) -> unsubscribe, onStatus(fn), action(name, args) }` (`onData` fires immediately with last-good if present, then on every frame).
+   - Host injects theme CSS variables into `:root` (`--background --foreground --muted --muted-foreground --card --border --primary --accent --chart-1..6 --radius --font-sans --font-mono`) and updates them on theme change.
+   - Auto-sizes via `ResizeObserver` (`postMessage({channel:"theuth-deck", kind:"height", px})`) up to section `height` (`80..=2000` px, default cap `2000` px), then scrolls.
+   - Exact CSP: `<iframe sandbox="allow-scripts">` (no `allow-same-origin`, no `allow-forms`), `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; media-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'`, `X-DNS-Prefetch-Control: off`.
+   - Worked example:
+     ```html
+     <div id="v" style="color:var(--primary)">—</div>
+     <script>window.theuthDeck.onData(d => { document.getElementById('v').textContent = (d && d.total) ?? '—'; });</script>
+     ```
+
+**Backend Bind Report & Dry-Run Check**:
+- `compute_bind_report(sections, frame, last_frame_at)` in `crates/decks/src/binding.rs` is the backend source of truth, returned in `deck_get`, `deck_read`, `deck_script_check`, and `deck_runtime(op="run_once")`.
+- Each section reports `{section_id, title, kind, bind, status: "bound"|"missing_key"|"unsupported"|"no_frame"|"static", last_frame_at, detail, binds?: [{element, path, status}]}`.
+- `deck_script_check(deck_id, code)` (agent tool + owner RPC) runs the identical `deck_repl_config` (`session_repl_config`) Monty/ty type check used at runtime/approval plus a no-write dry run of one collection step with real tools, returning `{ok, type_errors[], exception, frame, bind_report}` without requiring approval.
+- Recommended authoring happy path: `deck_create` → `deck_section_add` (with binds) → `deck_script_check` → `deck_script_propose` → `deck_read` (verify `bind_report` & `runtime_summary`).
 
 ### 2.3 Monty Session Runtime & Single-Owner Execution (`crates/decks/src/{runtime,owner}.rs`)
 
@@ -64,7 +121,7 @@ Decks are native to Theuth — NOT `crates/plugins`, with no `plugin.yaml`, no e
 - **Declared actions only**: Every script revision declares `declared_actions: Vec<DeclaredAction>` with `name`, `title`, `description`, JSON `schema`, `mutates_state`, and `allow_while_paused`.
 - `deck_interact` validates: (1) home authority (`not_home`), (2) no pending approval (`waiting_approval`), (3) action is declared, (4) `args` match JSON Schema via `jsonschema::validate`, (5) optional `expected_rev` matches active approved revision (`revision_mismatch`), (6) caller-scoped `(deck_id, caller_id, request_id)` idempotency cache in SQLite (`deck_action_idempotency` prevents replay on retry/disconnect and returns `conflict` on mismatched reuse), (7) bounded queue/busy/timeout handling, and (8) `allow_while_paused` when paused.
 - **Privacy**: `on_action` return values (and redacted errors) are returned ONLY in the caller's `InteractResponse` (`private: true`); other viewers see shared updates ONLY when Python explicitly invokes `deck_emit(...)`.
-- **Stream lifecycle**: `start` (approved rev only), `pause` (retains live checkout & globals, stops stepping), `resume` (wakes existing checkout), `stop` (checkpoints and releases checkout), `run_once` (bounded one-shot execution, clearing `Error` state on success).
+- **Stream lifecycle & owner cadence controls**: `deck_runtime_control` (`start`, `pause`, `resume`, `stop`, `run_once`) and `deck_schedule_set(deck_id, interval_secs, cron)` (owner-only `human_press`; updates approved cadence in `[5s, 24h]` or 5-field cron without re-review). `deck_get` / `deck_read` expose `runtime_summary {state: "live"|"paused"|"stopped"|"error"|"pending_review"|"idle", interval_secs, cron, next_run_at, last_frame_at, last_error: {message, at, line?}|null}` alongside `bind_report`. Agents can invoke `pause`, `stop`, and `run_once` (returning `{frame, bind_report, error}`) but never `start`, `resume`, or `deck_schedule_set`.
 
 ### 2.5 Hybrid UI, Strict CSP Sandbox, Navigation & Whiteboard Integration
 
@@ -91,7 +148,7 @@ Decks are native to Theuth — NOT `crates/plugins`, with no `plugin.yaml`, no e
 
 ### 2.6 Agent Tools & Built-In Onboarding Skill
 
-- 15 native tools in `crates/decks/src/tools.rs`: `deck_list`, `deck_create`, `deck_read`, `deck_section_add`, `deck_section_patch`, `deck_section_move`, `deck_section_archive`, `deck_section_history`, `deck_focus`, `deck_script_propose`, `deck_script_read`, `deck_script_run`, `deck_runtime`, `deck_interact`, and `show_deck` (`DIRECT = true`, opens `/decks/<id>` via `artifact::layout::call`).
+- 18 native tools in `crates/decks/src/tools.rs`: `deck_list`, `deck_create`, `deck_read`, `deck_section_add`, `deck_section_patch`, `deck_section_move`, `deck_section_archive`, `deck_section_delete`, `deck_archived_purge`, `deck_section_history`, `deck_focus`, `deck_script_check`, `deck_script_propose`, `deck_script_read`, `deck_script_run`, `deck_runtime`, `deck_interact`, and `show_deck` (`DIRECT = true`, opens `/decks/<id>` via `artifact::layout::call`).
 - Bundled binary-owned onboarding skill `crates/decks/decks.md` installed/refreshed on startup (`first_run` in `crates/theuth/src/main.rs`) and discoverable via `list_skills` / `load_skill("decks")` and the Skills UI. Guides agents to interview the user, discover real existing MCP/tools/secrets/OAuth connections, label synthetic example data honestly, use sustained triggers & OpenUI sections appropriately, and work with reviewed or owner-trusted Decks.
 
 ---
@@ -101,7 +158,7 @@ Decks are native to Theuth — NOT `crates/plugins`, with no `plugin.yaml`, no e
 - **Document & Whiteboard**: `crates/document/src/deck/mod.rs`, `crates/document/src/{meta.rs,lib.rs,actor.rs,hub.rs}`, `crates/document/src/wb/{model.rs,place.rs,engine.rs,outline.rs,tools.rs}`, `crates/artifact/src/tileview.rs`.
 - **Surface Catalog**: `crates/surface/src/{spec.rs,validate.rs,catalog.rs,prompt.rs,render.rs,export.rs,slack.rs,lib.rs}`, `crates/surface/visualize.md`, `crates/surface/fixtures/json-render/valid-deck-controls.json`, `crates/surface/tests/golden/valid-deck-controls-w{60,100}.txt`.
 - **Agent REPL Extraction**: `crates/agent/src/repl.rs` (pub helpers for pool, mounts, tool specs, stub rebasing, tool results, OS answers, and `test_pool`).
-- **Decks Engine Crate**: `crates/decks/src/{lib.rs,model.rs,store.rs,hub.rs,runtime.rs,owner.rs,triggers.rs,mesh.rs,example.rs,rpc.rs,tools.rs}`, `crates/decks/decks.md`.
+- **Decks Engine Crate**: `crates/decks/src/{lib.rs,binding.rs,model.rs,store.rs,hub.rs,runtime.rs,owner.rs,triggers.rs,mesh.rs,example.rs,rpc.rs,tools.rs}`, `crates/decks/decks.md`.
 - **Desktop Sandbox, Wire & App Wiring**: `crates/desktop/src/pages.rs`, `crates/theuth/src/main.rs`, `crates/theuth/harness.md`, `crates/theuth/Cargo.toml`, `crates/theuth/tests/wire_exposure.rs`, `crates/theuth/tests/fixtures/wire/*`.
 - **Desktop UI**: `crates/desktop/ui/src/components/decks/*`, `crates/desktop/ui/src/components/sidebar/{Decks.tsx,Decks.test.ts,AppSidebar.tsx}`, `crates/desktop/ui/src/components/library/Overview.tsx`, `crates/desktop/ui/src/components/chat/surface/{deck-context.ts,catalog.ts,parse.ts,registry.tsx,JsonRenderFence.tsx}`, `crates/desktop/ui/src/components/whiteboard/{add.ts,CardSheet.tsx,OutlineView.tsx,canvas/model.ts,canvas/ops.ts,canvas/lod.ts,canvas/CardNode.tsx,canvas/cards/bodies.tsx}`, `crates/desktop/ui/src/lib/{pages.ts,nav.ts,view-catalog.ts,view-title.ts}`, `crates/desktop/ui/src/routes/{decks.tsx,decks_.$id.tsx}`.
 
