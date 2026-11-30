@@ -1,9 +1,9 @@
 ---
 title: Delegation and subagents
-description: How theuth hands work to child sessions (native theuth subagents, external coding harnesses over ACP such as Claude Code, Codex, OpenCode and omp, and theuth on other machines) and how results, approvals, stalls, cost and limits flow back to you.
+description: How theuth hands work to child sessions (native theuth subagents, external coding harnesses over ACP such as Claude Code, Codex, OpenCode, omp and Antigravity CLI, and theuth on other machines) and how results, approvals, stalls, cost and limits flow back to you.
 ---
 
-Delegation is theuth spawning a **child session** to do part of a job: a research fan-out across several native children, or a repository task handed to an external coding harness such as OpenCode, omp, Claude Code or Codex in a given directory. The parent keeps the conversation with you; the child gets only a written brief and reports back once with its final message. You use it whenever a task splits into independent pieces, needs a tool you have installed elsewhere, or should run on another machine.
+Delegation is theuth spawning a **child session** to do part of a job: a research fan-out across several native children, or a repository task handed to an external coding harness such as Claude Code, Codex, OpenCode, omp or Antigravity CLI (`agy acp`) in a given directory. The parent keeps the conversation with you; the child gets only a written brief and reports back once with its final message. You use it whenever a task splits into independent pieces, needs a tool you have installed elsewhere, or should run on another machine. You can also run external harnesses directly as top-level chats — see [External harnesses (ACP)](/docs/automation/harnesses).
 
 ## Prerequisites
 
@@ -107,7 +107,7 @@ What happens:
 
 1. theuth starts `opencode acp` in that `cwd`, sends `initialize`, authenticates if the harness asks, and opens a session (connect limit 120 s). The harness's stderr goes to `~/.theuth/logs/acp-opencode.log`.
 2. If you gave a `model`/`effort`, theuth applies them through the harness's own option menu when it offers one; otherwise the harness keeps its default. The chat header of the child shows the harness's live model picker and thought level, if it exposes them.
-3. The harness gets a small theuth MCP server inside its session: `list_skills`, `load_skill`, `send_message` back to the parent, plus six tools that run in the child's theuth session (its working directory, approvals and secret handling): `read_file`, `edit`, and the text-reference tools `move_text`, `copy_text`, `indent` and `clip`, which move, copy or re-indent a block by line reference without the model retyping it. Any `skills` you asked for are written into `<cwd>/.agents/skills` for the run and removed when it stops.
+3. The harness receives theuth's unified `theuth` MCP server (`t mcp --session <id> [--allow <glob>...]`) inside its session: `list_skills`, `load_skill`, `send_message` (defaulting to `parent` for children), `theuth_python` (persistent Monty runtime), the session's registry tools and external MCP servers (running as the child session with its cwd, approvals, risk ceiling and secret handling), plus the six line-reference text tools (`read_file`, `edit`, `move_text`, `copy_text`, `indent`, `clip`). Opt-in families (`computer_*`, Kubernetes, etc.) are enabled via `mcp_allow` in `agents.yaml`. Bundled harness plugins (`plugin: true`, default) also attach lifecycle hooks and the `theuth-collab` skill. Any `skills` you asked for are written into `<cwd>/.agents/skills` (or `skills_dir`) for the run and removed when it stops. See [External harnesses (ACP)](/docs/automation/harnesses).
 4. **Every permission the harness asks for comes to you** as a normal approval card on the child session, in the [Inbox](#inbox-and-agent-graph), and in the parent transcript as "subagent `opencode-…` is waiting on you · open". Allow/Deny there is forwarded as the harness's `allow_once`/`reject_once`.
 5. When OpenCode finishes, its final message (or, if it ended with no text after a rejected permission, its last tool output) arrives in the parent as the `<message from="session:…">` input; the parent verifies and reports to you.
 
@@ -115,7 +115,7 @@ If the child stops and you want to continue in the *same* harness context (for e
 
 ## Steering a busy harness
 
-A `send_message` to an ACP child (from the parent, a sibling, or you typing in the child) while its harness is mid-turn does not wait for the turn to end. With the default `steer: interrupt`, messages arriving within `steer_window_ms` (1.5 s) of the first are batched, the turn gets `session/cancel`, and the harness is prompted again at once with the message(s) and the note "your previous turn was interrupted to deliver the message(s) below; handle them, then resume the work you were doing". The parent still gets one result for the turn. `steer: queue` holds the message until the harness's prompt returns, for a harness that mishandles `session/cancel`.
+A `send_message` to an ACP child (from the parent, a sibling, or you typing in the child) while its harness is mid-turn does not wait for the turn to end. With the default `steer: native`, theuth delivers the steer through the harness's native mechanism when advertised at `initialize` (`_session/steering` on Codex and Claude Code, or concurrent `session/prompt` on Antigravity CLI `agy acp` and older Claude Code builds) without cancelling the active turn. When native steering is not supported (or with explicit `steer: interrupt`), messages arriving within `steer_window_ms` (1.5 s) of the first are batched, the turn gets `session/cancel`, and the harness is prompted again at once with the message(s) and the note "your previous turn was interrupted to deliver the message(s) below; handle them, then resume the work you were doing". The parent still gets one result for the turn. `steer: queue` holds the message until the harness's prompt returns (and is the default for legacy `agy_acp_server`, where `session/cancel` can stall). See [External harnesses › Mid-turn steering](/docs/automation/harnesses#mid-turn-steering-steer-native).
 
 A harness that goes silent after such a message is nudged: if no thought, text or tool activity streams within `nudge_after_secs` (20 s), theuth sends "you have a new message above; continue", up to `max_nudges` (1) times per silence; after that an error is shown and nothing more is sent. `nudge_after_secs: 0` turns the watch off.
 
@@ -184,7 +184,17 @@ Stop is scoped. A plain stop ends the **root only**; its running subagents keep 
 | Terminal UI | Esc, or `/cancel` | Esc three times within 1 s (prints `stopped N agents`) |
 | Slack, Signal, Telegram | Cancel commands and buttons | Not available |
 
-On an ACP child, a stop sends `session/cancel` and kills the process after 5 s. No model can stop a child: there is no `cancel_subagent` tool; stopping is a human action.
+On an ACP child, a stop sends `session/cancel` and kills the process after 5 s.
+
+A parent agent can also stop one of its direct children (along with any descendants or queued spawns) using **`stop_subagent`**:
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `to` *(required)* | — | Direct child name (as returned by `spawn_subagent`) or canonical `session:<uuid>`. |
+| `force` | `false` | When `true`, terminates a local external ACP harness subprocess immediately without waiting for the 5 s cancel grace (and shuts down an idle warm ACP harness). |
+| `kill_jobs` | `true` | Also kills background shell jobs/PTYs and cancels pending reminders across the stopped subtree. |
+
+`stop_subagent` is a `mutating` tool (exempt from risk caps so a `read_only` parent can still stop its children). It cancels in-flight turns and discards queued follow-up inputs so nothing restarts; no `<subagent_result>` follows, and any filesystem edits the child already made remain on disk.
 
 ## Restarts
 
@@ -233,7 +243,7 @@ Scope: roots you open from the desktop or terminal are `owner` scope and may als
 
 Errors the parent reads back: ``unknown agent `x`; configured: a, b`` (or ``unknown agent `x`; none configured - add one with /acp or in acp/agents.yaml``; registered nodes are listed after `; nodes:`), `subagents are not available at depth N`, `remote agents are unavailable in a private session`, ``provider `p` has no credentials; list_models shows what is available``, ``unknown effort `e`; use low|medium|high|off|default or a token budget``.
 
-Companion tools: `send_message{to, message, await_reply?, reply_to?, request_id?, files?}` (`to` is `session:<uuid>`, `peer:<name>`, `parent`, a child's name, or a list of up to 16; body up to 32 KiB; `send_message` is a mutating tool and asks under the default policy), `discover_peers{query?, cursor?, limit?}` (25 per page, max 100), `peer_message{id}`, `wait_peer{to, until, timeout_secs?}`, `list_models`. All of them, with `spawn_subagent`, form the **Agents and peers** builtin category you can switch off per chat or always (`/builtins`, Settings › Tools › Builtins).
+Companion tools: `send_message{to, message, await_reply?, reply_to?, request_id?, files?}` (`to` is `session:<uuid>`, `peer:<name>`, `parent`, a child's name, or a list of up to 16; body up to 32 KiB; `send_message` is a mutating tool and asks under the default policy), `discover_peers{query?, cursor?, limit?}` (25 per page, max 100), `peer_message{id}`, `wait_peer{to, until, timeout_secs?}`, `stop_subagent{to, force?, kill_jobs?}` (`mutating`, exempt from risk caps), `list_models`. Together with `spawn_subagent`, they live in the **Agents and peers** builtin group (high-level **Agents** category in Settings › Tools › **Categories**), which you can switch off per chat or always (`/builtins`, Settings › Tools › Builtins).
 
 ### `agent.subagents` and `agent.activity`
 
@@ -268,7 +278,7 @@ Other caps: a child's result text is bounded by `agent.max_tool_output_chars` (3
 
 ### `~/.theuth/acp/agents.yaml`
 
-Read at every spawn and every `/acp`; no restart needed. One entry per harness:
+Read at every spawn and every `/acp`; no restart needed. One entry per harness (see [External harnesses (ACP)](/docs/automation/harnesses) for top-level harness chats, Antigravity CLI `agy acp`, bundled plugins, and per-harness setup):
 
 ```yaml
 opencode:
@@ -279,8 +289,10 @@ opencode:
   model: null                              # display label when the harness reports no model; never sent
   skills: true                             # default; false = no theuth skills written into the child's cwd
   skills_dir: .agents/skills               # default; .claude/skills for Claude Code
-  mcp: true                                # default; false opts out of the theuth MCP shim
-  steer: interrupt                         # default; queue = a message waits for the harness's turn to end
+  mcp: true                                # default; false opts out of the theuth MCP server
+  mcp_allow: []                            # optional --allow <glob> patterns for opt-in tools
+  plugin: true                             # default; false disables the bundled harness plugin
+  steer: native                            # default (queue on legacy agy_acp_server); interrupt | queue
   steer_window_ms: 1500                    # default; messages inside the window share one interrupt
   nudge_after_secs: 20                     # default; 0 = no nudge when a message draws no activity
   max_nudges: 1                            # default; then an error is shown, nothing more is sent
@@ -290,9 +302,9 @@ codex-acp:
   args: [-y, "@agentclientprotocol/codex-acp"]
 ```
 
-The generated file ships the `opencode` and `codex-acp` entries commented out. `/acp add <registry id>` fills one in from the public ACP registry (fetched from `cdn.agentclientprotocol.com`, cached in `~/.theuth/acp/registry.json` for 24 h; offline, the cache is used): `npx` packages become `npx -y <pkg>`, `uvx` packages `uvx <pkg>`, binaries use the one on your PATH or are downloaded to `~/.theuth/acp/bin/<id>/` with a sha256 check. `/acp remove <name>` deletes the entry and that directory.
+The generated file ships the `opencode` and `codex-acp` entries commented out. `/acp add <registry id>` fills one in from the public ACP registry (fetched from `cdn.agentclientprotocol.com`, cached in `~/.theuth/acp/registry.json` for 24 h; offline, the cache is used): `npx` packages become `npx -y <pkg>`, `uvx` packages `uvx <pkg>`, binaries use the one on your PATH or are downloaded to `~/.theuth/acp/bin/<id>/` with a sha256 check. When `agy` ≥ 1.5.5 is on `PATH`, `/acp add antigravity-acp` configures `agy acp` directly. `/acp remove <name>` deletes the entry and that directory.
 
-`reports` says what the harness reports reliably. When unset, theuth uses its built-in table: omp, OpenCode, `claude-agent-acp` (Claude Code, `npx -y @agentclientprotocol/claude-agent-acp`) and `codex-acp` report permissions and turn end; only omp also reloads a session id. Any other harness is treated as reporting none of them, so `wait_peer` accepts only `blocked` and `stalled` for it. With OpenCode before 2.0, usage is reported per request rather than cumulatively, so its cost shows as "(last request only)".
+`reports` says what the harness reports reliably. When unset, theuth uses its built-in table: omp, OpenCode, `claude-agent-acp` (Claude Code, `npx -y @agentclientprotocol/claude-agent-acp`), `codex-acp`, and Antigravity CLI (`agy acp`) report permissions and turn end; omp and `agy acp` also reload a session id (`session_load: true`). Any other harness (including legacy `agy_acp_server`) is treated as reporting none of them, so `wait_peer` accepts only `blocked` and `stalled` for it. With OpenCode before 2.0, usage is reported per request rather than cumulatively, so its cost shows as "(last request only)".
 
 ### Commands and UI
 
@@ -300,7 +312,7 @@ The generated file ships the `opencode` and `codex-acp` entries commented out. `
 |---|---|
 | TUI `/acp` | List harnesses and registry; `p` probes, ⏎ adds a registry row, `d`/Backspace removes |
 | TUI/desktop `/acp add <registry-id>`, `/acp remove <name>` | Edit `agents.yaml` |
-| Desktop Settings › Agent › **Harnesses** | List, **Probe**, add from registry, remove |
+| Desktop Settings › Agent › **Harnesses** | List, **Probe**, **Log in** (when login is required), **Switch to agy acp** (when upgrading legacy Antigravity), add from registry, remove |
 | TUI `/agents` | Picker of this session's subagents with a cost tag per row |
 | Desktop sidebar | Tree under the open chat (and under each Desk): live rows first, 5 at a time, **Show more (N)** / **Show less**; the active child is always shown; a collapsed row pulses with the running-descendant count |
 | Inbox | Child approvals and questions, agent graph, restart notices |
@@ -323,7 +335,7 @@ The generated file ships the `opencode` and `codex-acp` entries commented out. `
 - **`tools:` ceilings are hard for theuth children only.** A native child capped at `read_only` is refused anything higher with `denied: subagent is capped at read_only`, and so are its descendants; a capped parent's ceiling passes to every native child it spawns. An external harness only *reads* the cap as the first line of its brief: its own permission prompts are still forwarded to you, but the cap is advice, not enforcement.
 - **Secrets stay in the vault.** Child results are redacted of vault values before the parent sees them.
 - **Private sessions cannot delegate to external agents.** `spawn_subagent{agent}` is refused in a private tree (`remote agents are unavailable in a private session`).
-- **No model can stop a child.** There is no `cancel_subagent` or `list_subagents` tool; `wait_peer` only waits. Stopping is a human action (Stop, `/cancel`, Slack `/theuth cancel`).
+- **Parents can stop direct children with `stop_subagent`.** `stop_subagent` is a `mutating` tool (subject to `tools.policy`, exempt from risk caps so a `read_only` parent can still stop its children). It cancels turns, discards queued inputs, kills child jobs/reminders by default, and supports `force: true` for immediate ACP subprocess termination. You can also stop any child directly from the UI (Stop, `/cancel`, Slack `/theuth cancel`).
 
 ## Limits and lifecycle
 
@@ -340,7 +352,7 @@ The generated file ships the `opencode` and `codex-acp` entries commented out. `
 | Harness connect | 120 s for `initialize` plus `session/new` or `session/load` |
 | Harness probe | 10 s |
 | Busy harness | `session/prompt` refused as busy is retried at 5, 10, 20, 30 s… for up to 600 s |
-| Message to a busy harness | After `steer_window_ms` (1.5 s) the turn gets `session/cancel` and is re-prompted at once with the message(s) and a note to resume; the parent still gets one result for the turn. No streaming within `nudge_after_secs` (20 s) of a message prompt: one nudge, then an error. `steer: queue` waits for the turn instead |
+| Message to a busy harness | With default `steer: native`, uses native steering (`_session/steering` or concurrent `session/prompt`) when supported; otherwise (or with `steer: interrupt`) batches for `steer_window_ms` (1.5 s), sends `session/cancel`, and re-prompts immediately with a note to resume; the parent still gets one result for the turn. No streaming within `nudge_after_secs` (20 s) of a message prompt: one nudge, then an error. `steer: queue` waits for the turn instead |
 | Stall wake | 60 s with no update after a prompt, 180 s silent mid-turn; once per episode |
 | Harness tail work | Output after the harness returned its prompt is a "continuation turn", closed after 120 s quiet and never delivered to the parent |
 | Cancel grace | ACP child: `session/cancel`, process killed after 5 s |
@@ -376,6 +388,7 @@ Cost rolls up: each child's spend (returned by the provider, or an estimate show
 ## Related
 
 - [Automation overview](/docs/automation)
+- [External harnesses (ACP)](/docs/automation/harnesses): top-level harness chats, Antigravity CLI (`agy acp`), bundled plugins, `t hook`, and `agents.yaml`
 - [Agents](/docs/automation/agents): named roster agents and desks, which also appear with subagent trees in the sidebar
 - [Mesh](/docs/automation/mesh): nodes and engines you can delegate to with `agent: "<node>"`
 - [Tasks](/docs/automation/tasks)

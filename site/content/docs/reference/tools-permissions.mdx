@@ -1,12 +1,14 @@
 ---
 title: Tools and permissions
-description: Built-in tools by group, the read_only / mutating / destructive risk classes, tools.policy and approvals, per-session bypass, MCP gates and subagent caps.
+description: Built-in tools by group, high-level tool categories, the read_only / mutating / destructive risk classes, tools.policy, always-ask overrides, human-only approvals, MCP and plugin gates, and subagent caps.
 ---
 
 Every tool call carries a risk class. `tools.policy` maps each class to an
-action; `ask` puts a prompt in front of you and the call waits. This page
-lists what the harness ships, how the gate decides, and how to answer or
-turn off prompts on each surface.
+action; `ask` puts a prompt in front of you and the call waits. On top of that,
+**always-ask** overrides and **human-only** gates force human approval even
+when approvals are turned off. This page lists what the harness ships, how the
+gate decides, and how to configure categories, overrides and approvals on each
+surface.
 
 ## Risk classes
 
@@ -16,10 +18,10 @@ turn off prompts on each surface.
 | `mutating` | writes files, sends input, changes state that can be undone | `ask` |
 | `destructive` | runs arbitrary commands, deletes, removes servers or skills | `ask` |
 
-The risk is fixed per built-in tool at compile time. The only per-tool
-override is for MCP tools through `mcp/config.yaml` (below), where a fourth
-value `off` exists; `off` is a gate, not a risk, and means "not registered at
-all".
+The risk is fixed per built-in tool at compile time. Per-tool risk overrides
+exist for MCP and [external plugin](/docs/reference/plugins) tools through
+`mcp/config.yaml` (below), where a fourth value `off` exists; `off` is a gate,
+not a risk, and means "not registered at all".
 
 ## Built-in tools
 
@@ -35,7 +37,7 @@ callable as `async` functions inside `python`).
 | `start`, `send`, `screen`, `wait` | destructive, mutating, read_only, read_only | a command on a 120×40 pseudo-terminal (`$SHELL -lc`); `ready: {log, port, host, timeout}` waits for readiness; `wait` defaults to 30 s, max 120 |
 | `jobs`, `cancel_job` | read_only, mutating | list and kill; `cancel_job` replies `killed <id>; no <job_result> will follow` |
 | `read_file`, `list_dir`, `grep`, `glob` | read_only | |
-| `write_file`, `edit` | mutating | |
+| `write_file`, `edit` | mutating | writing `<data_dir>/config.yaml` or `mcp/config.yaml` is always-ask |
 | `remind_me_in` (direct), `cancel_reminder` | read_only | ceiling `tools.reminder_max_secs` |
 | `ask_user` (direct) | read_only | multiple-choice questions; gives up after `tools.ask_timeout_secs` |
 
@@ -48,7 +50,8 @@ what [sandboxes](/docs/automation/sandboxes) are for.
 | Tool | Risk | Notes |
 |---|---|---|
 | `spawn_subagent` (direct) | read_only | only while agent messaging is on (`agent.communication` unset = on once a machine is paired; explicit `true`/`false` wins); `tools:` caps the child |
-| `send_message` (direct), `discover_peers`, `peer_message` | mutating, read_only, read_only | same gate; `send_message` asks under the default policy |
+| `stop_subagent` | mutating | cancels a direct subagent (and its descendants/queued spawns); exempt from risk caps so a `read_only` parent can still stop children |
+| `send_message` (direct), `discover_peers`, `peer_message`, `wait_peer` | mutating, read_only, read_only, read_only | same gate; `send_message` asks under the default policy |
 | `message_user` (direct) | read_only | text and files to you on Slack, Signal or Telegram |
 | `list_models`, `session_read` | read_only | |
 | `load_skill` | read_only | see [Skills](/docs/reference/skills) |
@@ -56,12 +59,17 @@ what [sandboxes](/docs/automation/sandboxes) are for.
 | `remove_skill`, `remove_skill_repo` | destructive | |
 | `python`, `todo` | read_only | loop-local; `python` is the persistent runtime every other tool is callable from |
 
-### MCP management (tools plugin)
+### MCP and external plugin management
 
-| Tool | Risk |
-|---|---|
-| `add_mcp_server`, `remove_mcp_server` | destructive |
-| `add_mcp_repo`, `sync_mcp` | mutating |
+| Group | Tools | Risk |
+|---|---|---|
+| MCP | `add_mcp_repo`, `sync_mcp` | mutating |
+| MCP | `add_mcp_server`, `remove_mcp_server` | destructive |
+| Plugins | `plugin_list`, `plugin_status`, `plugin_logs`, `plugin_approve_request` | read_only; agents can never approve a plugin |
+| Plugins | `plugin_enable`, `plugin_disable`, `plugin_restart`, `plugin_new`, `plugin_install` | mutating |
+| Plugins | `plugin_uninstall` | destructive |
+
+See [Plugins](/docs/reference/plugins) and [MCP](/docs/reference/mcp).
 
 ### Web, scraping, code, knowledge, search
 
@@ -70,9 +78,9 @@ what [sandboxes](/docs/automation/sandboxes) are for.
 | web | `search_web`, `read_url` | read_only |
 | web | `http_request` | mutating; `{{secret:NAME}}` belongs in a header value |
 | scrape | `scrape_url`, `crawl`, `map_site` | read_only |
-| codeindex | `code_find`, `code_outline`, `code_refs`, `code_map`, `code_symbol`, `code_impact`, `project_profile` | read_only |
-| knowledge | `knowledge_search`, `knowledge_get`, `knowledge_list`, `knowledge_put`, `knowledge_share`, `knowledge_history` | read_only (`knowledge_put` deliberately, every write is a git commit you can undo) |
-| knowledge | `knowledge_restore` | mutating |
+| codeindex | `code_find`, `code_outline`, `code_refs`, `code_map`, `code_symbol`, `code_impact`, `code_overview`, `project_profile` | read_only |
+| knowledge | `knowledge_search`, `knowledge_get`, `knowledge_list`, `knowledge_put`, `knowledge_share`, `knowledge_history`, `knowledge_stats` | read_only (`knowledge_put` deliberately, every write is a git commit you can undo) |
+| knowledge | `knowledge_restore`, `knowledge_archive`, `knowledge_merge`, `knowledge_retitle`, `knowledge_supersede`, `knowledge_verify` | mutating |
 | knowledge | `knowledge_delete` | destructive |
 | rpc | `search` | read_only; one fuzzy search over sessions, artifacts, knowledge and its history |
 | search-providers | `search_x` | read_only; only while an `xai` secret or login exists |
@@ -81,42 +89,57 @@ what [sandboxes](/docs/automation/sandboxes) are for.
 
 | Group | Tools | Risk |
 |---|---|---|
-| browser | `browser_open`, `browser_read`, `browser_elements`, `browser_click`, `browser_fill`, `browser_type`, `browser_press`, `browser_select`, `browser_scroll`, `browser_wait`, `browser_eval`, `browser_back`, `browser_screenshot`, `browser_tabs`, `browser_close`, `browser_show` | read_only (the browser is an isolated headless instance per session) |
+| browser | `browser_open`, `browser_read`, `browser_elements`, `browser_click`, `browser_fill`, `browser_type`, `browser_press`, `browser_select`, `browser_scroll`, `browser_wait`, `browser_eval`, `browser_back`, `browser_screenshot`, `browser_tabs`, `browser_close`, `browser_show`, `browser_attach` | read_only (the browser is an isolated headless instance per session) |
 | browser | `browser_list_profiles` | read_only; only with `browser.import_cookies: true` |
-| browser | `browser_import_cookies`, `browser_run` | mutating |
+| browser | `browser_import_cookies`, `browser_run`, `browser_show_element` | mutating |
 | computer | `computer_screenshot` | read_only |
-| computer | `computer_move`, `computer_click`, `computer_drag`, `computer_scroll`, `computer_type`, `computer_key`, `computer_open` | mutating; macOS Screen Recording and Accessibility permissions are the consent |
+| computer | `computer_move`, `computer_click`, `computer_drag`, `computer_scroll`, `computer_type`, `computer_key`, `computer_open`, `applescript`, `shortcuts` (macOS), `powershell` (Windows) | mutating; macOS Screen Recording and Accessibility permissions are the consent |
 
 See [Browser and desktop](/docs/automation/browser-desktop) for usage.
 
-### Files for you, apps, documents
+### Files for you, apps, documents, whiteboards, decks
 
 | Group | Tools | Risk |
 |---|---|---|
-| artifact | `show` (direct), `artifact_read` | read_only |
-| artifact | `doc_export` | mutating |
+| output / panes | `show` (direct), `artifact_read`, `show_web`, `web_views`, `show_note` (direct), `show_file`, `show_diff`, `show_view` (direct), `pane_manage` (direct), `pane_list`, `page_preview` | read_only |
+| output / panes | `doc_export`, `show_pty` (direct) | mutating |
 | app | `app` (direct), `task_draft`, `agent_draft` | read_only; `app` never expands secret placeholders in its source |
 | document | `doc_read` | read_only |
 | document | `doc_insert`, `doc_replace`, `doc_delete`, `doc_move`, `doc_create` | mutating |
+| whiteboards | `wb_read`, `wb_card`, `wb_crop`, `show_whiteboard` (direct) | read_only |
+| whiteboards | `wb_create`, `wb_place`, `wb_update`, `wb_link`, `wb_frame`, `wb_dim`, `wb_resolve`, `wb_remove`, `wb_focus`, `wb_export` | mutating |
+| decks | `deck_list`, `deck_read`, `deck_section_history`, `deck_focus`, `deck_script_read`, `show_deck` (direct) | read_only |
+| decks | `deck_create`, `deck_section_add`, `deck_section_patch`, `deck_section_move`, `deck_section_archive`, `deck_script_propose`, `deck_script_run`, `deck_runtime`, `deck_interact` | mutating |
+
+See [Whiteboards](/docs/workspace/whiteboards), [Decks](/docs/workspace/decks)
+and [Web views](/docs/workspace/web-views).
 
 ### Secrets, schedules, sandboxes
 
 | Group | Tools | Risk |
 |---|---|---|
-| secrets | `secret_list`, `secret_request` (direct; one value or several on one card), `secret_request_form` (direct; older name for the several-values shape), `secret_capture`, `secret_restore` | read_only; none returns a value |
+| secrets (local) | `secret_list`, `secret_request` (direct; `mutating` when `destination` targets an external manager), `secret_request_form` (direct), `secret_capture`, `secret_restore` | read_only; none returns a value |
+| secrets (local) | `secret_delete` | destructive (always-ask by default) |
+| secrets (external) | `secret_external_list`, `secret_external_describe`, `secret_external_import`, `secret_send_list` | read_only |
+| secrets (external) | `secret_external_create`, `secret_send_revoke` | mutating |
+| secrets (external) | `secret_external_update`, `secret_external_delete` | destructive |
+| secrets (external) | `secret_send_create` | destructive, **owner-only** by default (`send_owner_only`) |
 | schedule | `schedule` | mutating |
-| schedule | `schedule_done`, `schedule_status` | read_only |
-| sandbox | `sandbox_list` | read_only |
-| sandbox | `sandbox_create`, `sandbox_install_runtime`, `sandbox_start`, `sandbox_pause`, `sandbox_resume`, `sandbox_stop`, `sandbox_resize`, `sandbox_share`, `sandbox_unshare`, `sandbox_snapshot` | mutating |
+| schedule | `schedule_done`, `schedule_status`, `list_sensors`, `routine_draft` | read_only |
+| sandbox | `sandbox_list`, `sandbox_desktop` | read_only |
+| sandbox | `sandbox_create`, `sandbox_install_runtime`, `sandbox_start`, `sandbox_pause`, `sandbox_resume`, `sandbox_stop`, `sandbox_resize`, `sandbox_share`, `sandbox_unshare`, `sandbox_snapshot`, `sandbox_takeover` | mutating |
 | sandbox | `sandbox_restore`, `sandbox_destroy` | destructive |
 
-### Meetings, tasks, roster, mesh, channels
+### Meetings, tasks, projects, roster, mesh, channels
 
 | Group | Tools | Risk |
 |---|---|---|
-| meeting | `meeting_topic` (direct), `meeting_brief` (direct), `meeting_read`, `meeting_search`, `meeting_speakers`, `meeting_list`, `brief_search`, `brief_list`, `brief_put`, `brief_delete` | read_only |
-| tasks | `task_inbox` | read_only |
-| tasks | `task_create`, `task_checkout`, `task_update`, `task_move`, `task_reassign`, `task_note`, `task_place`, `escalate`, `decide` | mutating |
+| meeting | `meeting_topic` (direct), `meeting_brief` (direct), `meeting_read`, `meeting_search`, `meeting_speakers`, `meeting_list`, `meeting_suggest_speakers`, `brief_search`, `brief_list`, `brief_put`, `brief_delete` | read_only |
+| tasks | `task_inbox`, `task_waiting_on_user` | read_only |
+| tasks | `task_create`, `task_checkout`, `task_update`, `task_move`, `task_move_home`, `task_reassign`, `task_note`, `task_place`, `escalate`, `decide` | mutating |
+| projects | `project_list` | read_only |
+| projects | `project_create`, `project_update` | mutating |
+| projects | `project_delete` | destructive |
 | roster | `agents_list`, `desktop_handoff` (direct) | read_only |
 | roster | `agent_propose`, `agent_put` | mutating |
 | routes | `site_learn`, `site_routes`, `site_call` | read_only |
@@ -133,25 +156,10 @@ Voice and talk expose RPC methods and desktop controls, not model tools.
 | text editing | `clip` | read_only |
 | text editing | `move_text`, `copy_text`, `indent` | mutating |
 | cells | `cell_runs`, `cell_output`, `interpreters` | read_only; the model can read cell runs, never start one (below) |
-| code index | `code_overview` | read_only |
-| knowledge | `knowledge_stats` | read_only |
-| knowledge | `knowledge_archive`, `knowledge_merge`, `knowledge_retitle`, `knowledge_supersede`, `knowledge_verify` | mutating |
-| output | `show_web`, `web_views`, `show_note`, `show_file`, `show_diff`, `page_preview` | read_only |
-| output | `show_pty` | mutating |
-| browser | `browser_attach` | read_only |
-| browser | `browser_show_element` | mutating |
-| computer | `applescript`, `shortcuts` (macOS), `powershell` (Windows) | mutating |
-| sandbox | `sandbox_desktop` | read_only |
-| sandbox | `sandbox_takeover` | mutating |
 | notebooks | `notebook_list`, `notebook_get`, `notebook_ask`, `notebook_overviews`, `notebook_context_estimate`, `notebook_context_set`, `source_list`, `source_get`, `nb_search` | read_only |
 | notebooks | `notebook_create`, `notebook_add`, `notebook_remove`, `notebook_overview_run`, `source_add`, `source_refresh`, `insight_run`, `insight_promote` | mutating |
 | autoresearch | `autoresearch_status`, `autoresearch_draft`, `autoresearch_launch_card` | read_only |
 | autoresearch | `autoresearch_start`, `autoresearch_control`, `autoresearch_discard`, `autoresearch_probe`, `autoresearch_launch`, `experiment_begin`, `experiment_run`, `experiment_log`, `experiment_notes` | mutating |
-| schedules | `list_sensors`, `routine_draft` | read_only |
-| tasks | `task_waiting_on_user` | read_only |
-| tasks | `task_move_home` | mutating |
-| agents | `wait_peer` | read_only |
-| meetings | `meeting_suggest_speakers` | read_only |
 | decisions | `decide_many`, `decide_label`, `double_status`, `double_class`, `double_classes` | read_only |
 | decisions | `double_cap`, `double_pause`, `double_rollback`, `double_train` | mutating |
 | decisions | `double_forget` | destructive |
@@ -161,30 +169,73 @@ Voice and talk expose RPC methods and desktop controls, not model tools.
 | share | `share_publish` | destructive, **human-only** (below) |
 
 Each feature's page covers its tools: [Notebooks](/docs/workspace/notebooks),
-[Web views](/docs/workspace/web-views), [Autoresearch](/docs/automation/autoresearch),
+[Projects](/docs/workspace/projects), [Web views](/docs/workspace/web-views),
+[Autoresearch](/docs/automation/autoresearch),
+[The Owner's Double](/docs/automation/double),
 [Sharing](/docs/automation/sharing).
 
-### Builtins switches
+## Tool categories and builtins switches
 
-Every built-in tool belongs to one of 21 fixed categories: Files, Shell and
-jobs, Code index, Web, Browser, Computer use, Sandboxes, Knowledge and
-search, Documents and notebooks, Output and apps, Agents and peers, Tasks,
-Schedules and reminders, Autoresearch, Meetings, Secrets, Decision model,
-Dreaming, Skills and MCP setup, Channels, and Other (any builtin no other
-category claims, so a new tool is never beyond reach). A whole category or a
-single tool can be:
+theuth organises tools at two levels that both work in per-chat hides
+(`sessions.hidden_tools`): **13 high-level user-configurable categories**
+(`tcat:<id>`) and **21 fixed low-level builtin groups** (`cat:<id>`).
+
+### High-level categories (`tcat:<id>`)
+
+Configure high-level categories in **Settings › Tools › Categories** (or
+`tools.categories` in `config.yaml`). A high-level category groups both
+built-in tools and assigned MCP servers so you can toggle whole capabilities
+per chat or disable them by default in new chats:
+
+| `tcat:` id | Label | Default builtins mapped |
+|---|---|---|
+| `engineering` | Engineering | Files, Shell and jobs, Code index (`cat:files`, `cat:shell`, `cat:code`) |
+| `sandbox` | Sandbox | Sandboxes (`cat:sandbox`) |
+| `autoresearch` | Autoresearch | Autoresearch (`cat:autoresearch`) |
+| `web` | Web | Web and Browser (`cat:web`, `cat:browser`) |
+| `computer` | Computer | Computer use (`cat:computer`) |
+| `interface` | Interface | Output and apps (`cat:output`, including `show_view`, `pane_list`, `pane_manage`, `show_whiteboard`, `web_views`; excluding `message_user` and `ask_user`) |
+| `documentation` | Documentation | Documents and notebooks (`cat:documents`) |
+| `knowledge` | Knowledge | Knowledge and search (`cat:knowledge`) |
+| `comms` | Comms | Channels (`cat:channels`) plus `message_user` |
+| `agents` | Agents | Agents and peers (`cat:agents`, including `stop_subagent`) and Tasks (`cat:tasks`, including `project_*`) |
+| `meetings` | Meetings | Meetings (`cat:meetings`) |
+| `secrets` | Secrets | Secrets (`cat:secrets`, local, external and Send tools) |
+| `harness` | Harness | Skills & MCP setup, Schedules & reminders, Decision model, Dreaming, `ask_user`, and Other (`cat:other` — including `wb_*`, `deck_*`, `show_deck` and `plugin_*` unless reassigned) |
+
+Under `tools.categories` in `config.yaml` you can also:
+
+- create custom categories (`custom: [{id, label, description}]`, id matching `[a-z0-9][a-z0-9_-]*` up to 48 chars),
+- assign any MCP server to a category (`mcp_assignments: { <server>: <cat_id> }`),
+- reassign any builtin tool to another category (`tool_assignments: { <tool>: <cat_id> }`),
+- list category ids hidden by default in brand-new root interactive chats (`default_disabled: [...]`).
+
+### Builtins switches (`cat:<id>`)
+
+Every built-in tool belongs to one of 21 fixed low-level groups: Files
+(`files`), Shell and jobs (`shell`), Code index (`code`), Web (`web`),
+Browser (`browser`), Computer use (`computer`), Sandboxes (`sandbox`),
+Knowledge and search (`knowledge`), Documents and notebooks (`documents`),
+Output and apps (`output`), Agents and peers (`agents`), Tasks (`tasks`, which
+also holds `project_*`), Schedules and reminders (`schedules`), Autoresearch
+(`autoresearch`), Meetings (`meetings`), Secrets (`secrets`), Decision model
+(`decisions`), Dreaming (`dreaming`), Skills and MCP setup (`setup`), Channels
+(`channels`), and Other (`other` — any builtin no other group claims, including
+`wb_*`, `deck_*`, `show_deck` and `plugin_*`).
+
+A whole group or a single tool can be:
 
 | State | Scope | Where it is kept |
 |---|---|---|
 | On | | default |
-| **Off here** | this chat and its subagents | on the session |
+| **Off here** | this chat and its subagents | on the session (`sessions.hidden_tools`, accepts tool names, `cat:<id>`, `tcat:<id>` and `mcp:<server>`) |
 | **Off always** | every chat on this machine | `tools.builtins.disabled` in `config.yaml` (comments preserved) |
 
 Switch them in **Settings › Tools › Builtins**, or per chat in the composer's
 tools sheet (`/builtins` opens it on the Builtins tab; `/tools` and `/mcp`
 open the same sheet). A tool that is off is removed from the model's list.
-`tools.builtins.disabled` takes tool names and category keys `cat:<id>`; a
-category key also covers tools of that category added later:
+`tools.builtins.disabled` takes tool names and `cat:<id>` keys (a category key
+also covers tools of that group added later):
 
 ```yaml
 tools:
@@ -192,34 +243,33 @@ tools:
     disabled: ["cat:computer", "http_request"]
 ```
 
-Category ids: `files`, `shell`, `code`, `web`, `browser`, `computer`,
-`sandbox`, `knowledge`, `documents`, `output`, `agents`, `tasks`,
-`schedules`, `autoresearch`, `meetings`, `secrets`, `decisions`, `dreaming`,
-`setup`, `channels`, `other`.
-
 Whole plugins still come and go with their own switch in `config.yaml`
 (`knowledge.enabled`, `browser.enabled`, `computer.enabled`,
-`sandbox.enabled` and so on). The communication trio needs agent messaging
-on (`agent.communication`; unset = on once a machine is paired). MCP tools
-are switched in the MCP tab of the same sheet and in `mcp/config.yaml`.
+`sandbox.enabled`, `decks.enabled`, `plugins.enabled` and so on). The
+communication trio needs agent messaging on (`agent.communication`; unset = on
+once a machine is paired). MCP tools are switched in the MCP tab of the same
+sheet and in `mcp/config.yaml`.
 
 ## The gate
 
 For every call the registry computes an action in this order:
 
 1. If the session (or an ancestor) has a subagent cap and the tool's risk is
-   above it: `deny`.
-2. If the tool is human-only and the owner is not the one in this
-   conversation (a contact's turn, or a session bound to a non-owner's
-   Slack, Signal or Telegram thread): `deny`.
-3. `tools.policy.<risk>`.
+   above it: `deny` (`send_message` and `stop_subagent` are exempt from caps).
+2. If the tool is human-only or matches an **always-ask** rule and the owner is
+   not the one in this conversation (a contact's turn, or a session bound to a
+   non-owner's Slack, Signal or Telegram thread): `deny`.
+3. `tools.policy.<risk>` (with per-call risk raises, such as `secret_request`
+   with an external `destination` raising to `mutating`).
 4. If any string argument contains a `{{secret:` placeholder and the tool
-   consumes secrets: at least `ask`. The approval card shows the
-   placeholder; the value is substituted only after approval.
-5. A human-only tool is at least `ask`, and nothing below rewrites that.
-6. If the result is `ask` and approvals are off for the session: its own
-   pin, else the nearest ancestor's, else `tools.approvals` on the engine
-   that owns the session. Off: `allow`.
+   consumes secrets: at least `ask`. The approval card shows the placeholder;
+   the value is substituted only after approval.
+5. If the tool is **human-only** or matches an **always-ask** rule (including
+   built-in config-file writes and active MCP admin protection): at least
+   `ask`, and nothing below rewrites that.
+6. If the result is `ask` and approvals are off for the session: its own pin,
+   else the nearest ancestor's, else `tools.approvals` on the engine that owns
+   the session. Off: `allow`.
 
 `deny` is never rewritten by step 6. What the model sees when a call does not
 run:
@@ -230,7 +280,8 @@ run:
 | you denied | `<tool>: denied by user` |
 | no answer within `tools.approval_timeout_secs` (300) | `<tool>: approval timed out` |
 | subagent cap | `<tool>: denied: subagent is capped at <risk>` |
-| human-only tool in a conversation that is not the owner's | `<tool>: denied: only the owner can approve this, and this conversation is not the owner's (a contact's turn or a non-owner chat thread)` |
+| human-only tool without owner present | `<tool>: denied: only the owner can approve this, and this conversation is not the owner's (a contact's turn or a non-owner chat thread)` |
+| always-ask tool without owner present | `always ask: <tool> needs the owner's approval and the owner is not in this conversation` |
 | you dismissed the card in the Inbox | `<tool>: not run`, with the note that you left the call to the agent without approving it and that it should find a way that needs no approval or explain why it needs one |
 | communication off | `<tool>: communication_disabled: <why>` |
 | hidden or unknown tool | `unknown tool: <name>` |
@@ -244,9 +295,71 @@ tools:
     read_only: allow
     mutating: ask
     destructive: ask      # deny on an unattended server
-  # approvals: false      # never prompt for `ask`; `deny` still denies
+  # approvals: false      # never prompt for `ask`; `deny` and `always_ask` still hold
   approval_timeout_secs: 300
+  always_ask:
+    - shell
+    - mcp:kubernetes
 ```
+
+## Always-ask
+
+Marking a tool, MCP server or external secret direction as **always ask**
+guarantees a human-answered approval card even when:
+
+- approvals are off globally (`tools.approvals: false`),
+- the chat has `/approvals off`,
+- a routine runs with `approvals: false`,
+- the call comes from autoresearch, an advisor, a desk or a subagent,
+- a user clicks a button in an [app](/docs/workspace/apps) (the press raises a
+  real approval card and waits for it),
+- the [Owner's Double](/docs/automation/double) is enabled (the double never
+  answers always-ask cards), or
+- `tools.policy` allows that risk class (for example a `read_only` tool).
+
+### Keys and scopes
+
+Always-ask lists exist at two scopes: **harness-wide** (`tools.always_ask` in
+`config.yaml`) and **per chat** (stored on the session and inherited by all
+subagents). Entries match exactly (no globs) in three forms:
+
+| Entry form | Matches |
+|---|---|
+| `<tool>` | A registered tool name (`shell`, `write_file`, `secret_delete`, `<server>__<tool>`) |
+| `mcp:<server>` | Every tool offered by that MCP server |
+| `secret:<backend>/<conn>:<dir>` | Every call touching that external secret connection in direction `read`, `write`, `delete` or `send` (seeded automatically when you add an AWS or Bitwarden connection; see [Secrets](/docs/reference/secrets#always-ask-defaults-and-external-settings)) |
+
+Loop-local tools (`python`, `todo`, `set_status`, `advise`, `consult` and
+endless tools) cannot be added because they run inside the agent loop without
+passing the registry; mark the runtime functions `python` invokes (such as
+`shell` or `write_file`) instead.
+
+### Built-in protections and removal rules
+
+- **Adding** an always-ask entry is never gated.
+- **Removing** an entry requires a human press: clicking remove in Desktop or
+  iOS applies directly, while any other caller (TUI, internal connection,
+  forwarded call) raises a human-only `always_ask.remove` card. No agent tool
+  can remove an always-ask entry.
+- **Config-file guard:** Writes by built-in file tools (`write_file`, `edit`,
+  `move_text`, `copy_text`, `indent`) to `<data_dir>/config.yaml` and
+  `<data_dir>/mcp/config.yaml` are always-ask automatically. (Mark `shell`
+  always-ask as well to prevent shell-based edits.)
+- **MCP admin guard:** While any always-ask entry applies to a session,
+  `add_mcp_server`, `remove_mcp_server` and `add_mcp_repo` are also always-ask
+  there so a server cannot be re-registered under a different name.
+
+### Managing always-ask
+
+- **Desktop:** **Settings › Agent › Approvals** (global list with autocomplete
+  and remove), the `off | this chat | always` control on each tool and MCP
+  server row, **Always ask for `<tool>`** on any approval card (per-chat), or
+  the `/always-ask` slash command. The approval shield and session **⋯** menu
+  summarise active entries (folding a connection's `secret:` directions into
+  one readable item), and always-ask cards explain *why* they asked.
+- **TUI:** `/always-ask <tool> [on|off] [always]` (bare `/always-ask` lists the
+  state; removal raises the human-only card), or press `!` in `/mcp` to toggle
+  always-ask for a tool or server in the current chat.
 
 ## Approvals
 
@@ -262,12 +375,12 @@ tools:
 The same command exists on Signal and Telegram (`/approvals on|off [always]`, owner only;
 Telegram's reply is a panel with the three states as buttons) and Slack
 (`/theuth approvals on|off [always]`, owner only; its settings modal offers
-the same three states), and the desktop app's Settings dialog has an
-approvals switch. In the desktop chat's **⋯**, **Approvals ▸** has On, Off and
+the same three states), and **Settings › Agent › Approvals** has an approvals
+switch. In the desktop chat's **⋯**, **Approvals ▸** has On, Off and
 **Machine default (on|off)**, which clears the pin. For a chat owned by
 another machine the pin and the default are that machine's, and a relayed
 card reads `<engine> asks: <tool>`. Children inherit the parent's pin,
-hidden tools and cap.
+hidden tools, always-ask entries and cap.
 
 ### Answering
 
@@ -298,21 +411,24 @@ dismissal goes back as a one-time rejection marked as left to the agent.
 
 ### Human-only tools
 
-Some tools act for you in a way the agent must never approve for itself.
-`share_publish`, which puts something of yours on the public internet, is
-the one such model tool today; accepting the sharing terms is gated the same
-way. For these:
+Some actions act for you in a way the agent must never approve for itself:
+`share_publish` (public sharing), accepting sharing terms, `secret_send_create`
+(by default when `send_owner_only: true`), external plugin approval
+(`plugin_approve` / `t plugin approve`), and removing an always-ask entry from
+a non-UI caller (`always_ask.remove`). For these:
 
-- Only the owner, in person, can answer: in the desktop or web client, in the
-  terminal, or from the owner's own Slack, Telegram or Signal account. On
-  channels the card says `Only the owner can answer this.`
+- Only the owner, in person, can answer: in the desktop, web or iOS client, in
+  a real terminal, or (for session tool cards) from the owner's own Slack,
+  Telegram or Signal account. On channels the card says `Only the owner can
+  answer this.`
 - Not another allowed chat user, not the double, not a click in an
   [app](/docs/workspace/apps) (`<tool>: only the owner can approve this tool, in theuth itself; an app cannot run it`),
   not `tools.policy`, not `/approvals off` and not `tools.approvals: false`.
 - While such a card is pending, the agent's own input into theuth is refused:
   `computer_*` input into theuth's windows, `applescript` and `shortcuts`,
   and acting `browser_*` calls against theuth's web client.
-- Unanswered, it is denied after `tools.approval_timeout_secs` like any other.
+- Session-scoped human-only cards time out after `tools.approval_timeout_secs`
+  like any other; external plugin install cards never time out.
 
 ### Cells
 
@@ -321,40 +437,30 @@ subagent, ACP child, MCP client, app, channel or the double can start one,
 and nothing re-runs a cell on its own. The model can read past runs and
 output (`cell_runs`, `cell_output`) and list `interpreters`.
 
-### The double
+### The Owner's Double
 
-The double is an optional local model of your own answers (`double.enabled`,
-default `false`, restart to change). It predicts your answer to each card
-before you see it and scores itself afterwards. Its authority per class of
-card climbs a ladder as its record earns it:
-
-| Rung | What it does |
-|---|---|
-| L0 | observes only (every new class starts here) |
-| L1 | suggests an answer on the card; you still press it |
-| L2 | answers after a grace countdown (`double.ladder.grace_secs`, default 30 s) that you can take over |
-| L3 | answers at once |
-
-One override by you demotes the class a rung immediately. Caps
-(`double.ladder.caps`): `destructive` is fixed at L1, `mutating` defaults to
-L1 (higher only with a per-class opt-in), and `read_only` defaults to L2, so
-L3 is not reached by default. Human-only cards are never predicted, learned
-from or answered by it.
+The optional local **Owner's Double** (`double.enabled`, default `false`)
+learns how you answer routine approval and clarification cards and climbs an
+L0–L3 authority ladder per class of card (`Settings › Learning › Double`,
+`/double`). It strictly skips every **human-only** and **always-ask** card.
+See [The Owner's Double](/docs/automation/double).
 
 ### Apps
 
 An [app](/docs/workspace/apps) you click is different: **the press is the
-approval.** A `Mutation` binding behind a button runs on click with no card,
-a tool the policy would ask about becomes a Load/Refresh button whose press
-is the consent, and a policy-denied tool is shown unavailable. Timer and load
-reads never run mutations.
+approval** — except for human-only and always-ask tools, which always raise a
+real approval card. A `Mutation` binding behind a button runs on click with no
+card, a tool the policy would ask about becomes a Load/Refresh button whose
+press is the consent, and a policy-denied tool is shown unavailable. Timer and
+load reads never run mutations.
 
-## MCP gates
+## MCP and plugin gates
 
-MCP tools default to the risk their server annotates: `readOnlyHint: true`
-is `read_only`, `destructiveHint: true` is `destructive`, anything else
-(including no annotations) is `mutating` and therefore prompts. Override per
-server or per tool in `<data_dir>/mcp/config.yaml`:
+MCP and [external plugin](/docs/reference/plugins) tools default to the risk
+their annotations declare: `readOnlyHint: true` is `read_only`,
+`destructiveHint: true` is `destructive`, anything else (including no
+annotations) is `mutating` and therefore prompts. Override per server, per
+plugin (`plugin.<name>`) or per tool in `<data_dir>/mcp/config.yaml`:
 
 ```yaml
 servers:
@@ -365,13 +471,15 @@ servers:
       helm_uninstall: off    # not registered at all
   teams:
     risk: off                # server not even started
+  plugin.turns:
+    risk: read_only          # external plugin `turns`
 ```
 
-Resolution order is tool line, then server line, then annotations. The
+Resolution order is tool line, then server/plugin line, then annotations. The
 `/mcp` menu writes this file (Space cycles the risk, Backspace resets it,
 Enter asks whether to hide a server for this session or turn it `off` for
-good); hand edits are picked up within a second. Details in
-[MCP](/docs/reference/mcp).
+good, `!` toggles always-ask for this chat); hand edits are picked up within a
+second. Details in [MCP](/docs/reference/mcp).
 
 ## Subagents
 
@@ -387,30 +495,37 @@ Configured under `agent.subagents` (defaults `max_depth: 1`,
   `[timed out after Ns, stop=…]`.
 - `spawn_subagent{tools: read_only|mutating}` installs a cap: the child and
   its descendants are denied anything above it and do not even see those
-  tools in their list. `destructive` means no cap. `send_message` is exempt
-  from caps so a capped child can still report back.
-- Children inherit the parent's approval bypass; their approval prompts
-  surface in your UI like the parent's.
+  tools in their list. `destructive` means no cap. `send_message` and
+  `stop_subagent` are exempt from caps so a capped child can still report back
+  or stop its own children.
+- Children inherit the parent's approval pin, hidden tools and always-ask
+  entries; their approval prompts surface in your UI like the parent's.
 - Scheduled runs set `approvals: false` in the schedule file to run
-  unattended; see [Schedules](/docs/automation/schedules).
+  unattended (always-ask rules still pause for human approval); see
+  [Schedules](/docs/automation/schedules).
 
-More on spawning and ACP harnesses in [Delegation](/docs/automation/delegation)
-and [Agents](/docs/automation/agents).
+More on spawning and ACP harnesses in [Delegation](/docs/automation/delegation),
+[Harnesses](/docs/automation/harnesses) and [Agents](/docs/automation/agents).
 
 ## Secrets in tool calls
 
-`{{secret:NAME}}` in any string argument of a secret-consuming tool is
-swapped for the vault value after approval and scrubbed from the output
-(exact value and its base64, values of 8+ characters). Tools that take
-literal sources or queries (`app`, `task_draft`, `agent_draft`, `search`,
-`code_*`, `project_profile`, `sandbox_*`, `secret_request`, `secret_request_form`,
-`desktop_handoff`) do not expand placeholders and do not raise the gate. See
-[Secrets](/docs/reference/secrets).
+`{{secret:NAME}}`, `{{secret:aws/…}}` and `{{secret:bw/…}}` in any string
+argument of a secret-consuming tool are swapped for the real value after
+approval and scrubbed from the output (exact value and its base64, values of
+8+ characters). External references also match `secret:<backend>/<conn>:read`
+always-ask rules. Tools that take literal sources, queries or metadata (`app`,
+`task_draft`, `agent_draft`, `routine_draft`, `search`, `code_*`,
+`project_profile`, `sandbox_*`, `plugin_*`, `double_*`, `decide_*`,
+`secret_request`, `secret_request_form`, `secret_delete`, `secret_external_*`,
+`secret_send_*`, `desktop_handoff`) do not expand placeholders and do not
+raise the secret gate. See [Secrets](/docs/reference/secrets).
 
 ## Related
 
-- [Security](/docs/reference/security): the security model behind approvals and human-only tools
+- [Security and privacy](/docs/reference/security): the security model behind approvals, always-ask, external plugins and human-only tools
+- [The Owner's Double](/docs/automation/double): automatic approval learning and its exclusion of human-only and always-ask cards
+- [Plugins](/docs/reference/plugins): external plugin tools, grants and `plugin.*` risk gates
 - [Channels](/docs/automation/channels): answering approvals from Slack, Signal and Telegram
 - [Sharing](/docs/automation/sharing): `share_publish` and its owner-only approval
-- [Secrets](/docs/reference/secrets): placeholders and scrubbing
+- [Secrets](/docs/reference/secrets): placeholders, external backends and scrubbing
 - [AI agent statistics: permissions and secrets](/statistics#permissions-secrets): documented approval and permission controls across 16 products

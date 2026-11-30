@@ -103,7 +103,7 @@ The TUI has no editor for concept bodies; use the desktop app or your own editor
 
 ## Revisions
 
-Every write is a commit, so a concept's history is complete whoever wrote it: harvest, the model, you in the desktop editor, or you in vim. `knowledge_history` (and the History views) list commits newest first; a revision shows what changed against its first parent. Restoring is itself a new commit (`restore <id> from <commit>`) — history is never rewritten. Objects are stored loose and never packed by theuth; a bundle with tens of thousands of commits may want a manual `git gc`.
+Every write is a commit, so a concept's history is complete whoever wrote it: harvest, the model, you in the desktop editor, or you in vim. `knowledge_history` (and the History views) list commits newest first; a revision shows what changed against its first parent. Restoring is itself a new commit (`restore <id> from <commit>`) — history is never rewritten. The engine runs background maintenance (60 s after boot and every 6 hours thereafter) that optimizes `knowledge.sqlite` and automatically repacks loose git objects when the `git` CLI is available and loose objects pass the threshold (~2,000 objects).
 
 ## Who sees what
 
@@ -147,7 +147,7 @@ Budget and caps:
 | `dreaming.digest` | `Mon 08:00` | Weekly digest |
 | `dreaming.models.{triage,tidy,propose,judge}` | unset | Per-tier model; unset uses `agent.model` for tidy and the defaults above |
 
-**Settings › Dreaming** shows the next window, the budget left tonight, the backlog and pending proposals, and has **Dreaming enabled**, the window, **Budget per night**, the four model pickers, **Preferences and digest**, and **Dream now** to start a night immediately. **Recent nights** lists each night; **Undo** reverts that night's changes (knowledge changes are git reverts, skill edits restore from backup). The agent sees the same through `dreaming_state`, `dreaming_ledger`, `dreaming_journal` and `dreaming_undo`.
+**Settings › Learning › Dreaming** shows the next window, the budget left tonight, the backlog and pending proposals, and has **Dreaming enabled**, the window, **Budget per night**, the four model pickers, **Preferences and digest**, and **Dream now** to start a night immediately. **Recent nights** lists each night; **Undo** reverts that night's changes (knowledge changes are git reverts, skill edits restore from backup). The agent sees the same through `dreaming_state`, `dreaming_ledger`, `dreaming_journal` and `dreaming_undo`.
 
 To stop dreaming, switch off **Dreaming enabled** or set `dreaming.enabled: false`.
 

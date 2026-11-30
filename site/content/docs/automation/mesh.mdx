@@ -19,20 +19,23 @@ The UI and the code use slightly different words; here is the mapping.
 
 | Word | Means |
 |---|---|
-| engine | One running `t`. The desktop UI says **machine** wherever the record says engine: Settings › Network lists "This machine" and "Machines in this mesh". |
+| engine | One running `t`. The desktop UI says **machine** wherever the record says engine: Settings › Network has **This machine**, **Machines**, and **Devices**. |
 | mesh | The paired set of engines, with a name (the first node's name until you set one) and a hub lease. |
 | hub | The engine that currently holds the lease: it fires routines without an `engine:` line, refreshes OAuth tokens, runs the Slack, Signal and Telegram channels, serves paired devices and hosts the live document server. Agent desks are not a hub duty: every engine runs its own, for the tasks homed on it ([Tasks › Machines](/docs/automation/tasks#machines)). |
 | node over SSH | A machine added with a 3-part link key (`/nodes add <key>`), reached over the link relay. It runs sessions for you but keeps its own `~/.theuth`; nothing is synced. |
 | device | A phone, browser or desktop app paired through the link relay. |
-| harness | In `agent:` strings, the external coding harness a child runs in — `native`, `omp`, `opencode` or `claude` — not a machine. `omp@build-box` means "omp on the node build-box". |
+| harness | In `agent:` strings, the external coding harness a child runs in — `native`, `omp`, `opencode`, `claude`, `codex`, or `agy` — not a machine. `omp@build-box` means "omp on the node build-box". |
 
 ## How it works
 
 ### Three ways to add a machine
 
-**A. Pair it into the mesh.** On either side run `t mesh pair` (or Settings › Network › **Advanced** › **Show pairing string**). Paste the string on the other side with `t mesh add <string>` or the paste-a-pairing-string box under **Advanced**. Pairing is mutual and transitive: the joiner learns every node the inviter knows. The string carries the inviter's vault data key, so replicated secrets open on both machines. The token inside expires after 5 minutes. From then on the two engines replicate state and either one can run sessions, tasks and routines.
+**A. Pair it into the mesh.** On either side run `t mesh pair` (or Settings › Network › **Machines** › **Show pairing string**). Paste the string on the other side with `t mesh add <string>` or the **Pair with a string** box under **Machines**. Pairing is mutual and transitive: the joiner learns every node the inviter knows. The string carries the inviter's vault data key, so replicated secrets open on both machines. The token inside expires after 5 minutes. From then on the two engines replicate state and either one can run sessions, tasks and routines.
 
-`t mesh add --ssh TARGET`, `t mesh add --docker` and `t mesh add --vm` make a new engine for you (over SSH, in a container, or as a sandbox VM) and pair it in one step; see [Sandboxes](/docs/automation/sandboxes).
+You can also provision and pair an engine in one step:
+
+- **Cloud nodes and Kubernetes** (DigitalOcean, Fly.io, Kubernetes, or **Install via SSH** from the UI): open Settings › Network › **Machines** › **+ Add cloud node** (`/cloud/new`), or run `t mesh add --k8s` / `t mesh add --ssh TARGET` from the CLI. These use a key-less remote ticket (`t mesh pair --remote`) with zero inbound ports on cloud VMs. See [Cloud nodes and Kubernetes](/docs/automation/cloud-nodes).
+- **Local containers and sandbox VMs:** `t mesh add --docker` and `t mesh add --vm` create and pair a container or microVM on this machine; see [Sandboxes](/docs/automation/sandboxes).
 
 **B. Add it as a node over SSH.** On the remote box, install theuth, give it a model key and install the service:
 
@@ -44,9 +47,9 @@ t --install-service --relay wss://relay.example.com
 
 The last command writes `link.enabled: true`, starts `t --headless` as a service, waits up to 15 s for it, prints `service installed: <scope> · relay <host> · name <name>` and then a QR plus a 3-part key. On your main machine: `/nodes add <key>` in the terminal UI, or paste the key into Settings › Network under **On another computer over SSH**, or scan the QR with the phone and choose **as a node of …**. The node appears in the engine switcher nested under its parent (`build-box · via <parent>`) and your paired devices are added to it automatically.
 
-A node over SSH is reachable over the link relay only; its sessions, tasks, routines, skills and secrets stay on that box. If you want them shared, pair it into the mesh (path A) instead or in addition.
+A node over SSH is reachable over the link relay only; its sessions, tasks, routines, skills and secrets stay on that box. If you want them shared, pair it into the mesh (path A) or use **Install via SSH** in Settings › Network › **Machines** › **+ Add cloud node** instead.
 
-The README and the `t --install-service` output still mention "Settings › Nodes › Add node". There is no Nodes tab: the paste field lives in Settings › **Network**, and devices live in Settings › **Link**.
+The paste field for SSH node keys lives in Settings › Network › **Machines** (under **On another computer over SSH**), and paired devices live in Settings › Network › **Devices** (`/settings/devices`).
 
 **C. Nearby and code pairing.** Open Settings › **Network** on both machines. The **Nearby** section lists unpaired machines on the same LAN (newest first, at most 32; "Only shown while this page is open."). Press **Pair…** next to one. Both machines show the same 6-digit code (`482 913`), "Check that \<machine\> shows the same code" and the warning "Pairing shares your secrets vault, sessions and tasks — only pair your own machines." The request opens the same dialog on the other machine's Network page, with the requester's OS, address and 8-character id. **Cancel** has the focus; press **Pair** on both. Nothing is stored and no key moves until both have pressed it; then the normal pairing (path A) runs. The code is commit-reveal: neither side can pick its random part after seeing the other's, so a machine in the middle cannot make both screens show one code.
 
@@ -60,7 +63,7 @@ Limits per window: one ceremony per machine and four at once ("too many pairings
 
 Settings › Network › **Machines in this mesh** › ⋯ › **Unpair…** (or `t mesh remove <id>`) opens "Unpair \<machine\>?". The machines that stay get a new vault key and re-encrypt every secret with it; the removed machine keeps every secret it already had. The dialog lists "Replace these at their providers if \<machine\> is lost" (the secret names it had), "Sign in again: …" (OAuth sign-ins), and lines for offline machines (they get the new key when they reconnect), machines on an older theuth (cannot read secrets until they upgrade) and paired phones and iPads. With contacts, it adds "Your contacts are told this machine left. A contact that is offline learns it when it comes back." and what to ask them if the machine was lost or stolen ([Contacts](#contacts-one-list-for-every-machine)). **Unpair and rotate key** is enabled once that list has loaded. Progress shows in the dialog and as a banner on Settings › Network ("Rotating vault key · 34 of 40 secrets re-encrypted · …", "New vault key in use · …", "Vault key rotated (started 14:02) · old key destroyed"). See [Secrets › Rotation](/docs/reference/secrets#rotation).
 
-The checkbox **Also reset phone and iPad pairing** (off by default) writes a new `mesh/device_key` after the new vault key (it replicates to the remaining machines only) and revokes every linked phone and iPad on every remaining machine that sees the new key; each must scan the pairing QR again (Settings › Link). The reset is recorded with the new key, so an engine that stops in between finishes it when it starts again.
+The checkbox **Also reset phone and iPad pairing** (off by default) writes a new `mesh/device_key` after the new vault key (it replicates to the remaining machines only) and revokes every linked phone and iPad on every remaining machine that sees the new key; each must scan the pairing QR again (Settings › Network › **Devices**). The reset is recorded with the new key, so an engine that stops in between finishes it when it starts again.
 
 The new key goes to the remaining machines first: re-encrypting waits until one of them confirms it holds the key, or 10 s pass, so no secret is ever readable on one machine only while others are reachable. A machine that was told of the unpair only by replication is treated the same as one told directly: it gets no key.
 
@@ -82,7 +85,28 @@ One engine **owns** each session and is the only one that runs it. In the sideba
 
 To send a session to another engine on purpose, open its **⋯** menu and pick **Move to ▸ \<engine\>** (on a chat owned elsewhere the owner does the move). The list shows every paired engine with a dot for online; an offline one is greyed out with how long it has been gone. One click moves it: a turn that is running pauses here and resumes there, and running jobs stay behind (the subtitle says how many). Both machines then show a **Session moved to \<engine\> · \<OS\> · \<folder\>** card (`from <engine> · <time> · approvals kept: Ask`, and "What the agent was told"); the model's next turn is told which machine, OS and folder it now works in. A move during a running turn shows **Resumed on \<engine\> after N s · moved from \<engine\>** above the tool call it interrupted. The origin's header shows `on <engine>` and a line reads `Moved to <engine> at HH:MM — it runs there; what you send here runs there too.` with a **Continue here** button; the other engine shows `The session moved here at HH:MM — moved from <engine>.` Errors come back in plain words: `<engine> is offline`, `this session is not owned here`, `<engine> refused: …`. Opening or reading a session on another engine never moves it.
 
-To start a chat on another machine, use **New chat on [\<engine\> ▾]** at the top of a new chat (shown once you have paired engines), the **▸** beside the sidebar's **Chat**, or **New chat on \<engine\>** in ⌘K. Pick a folder there (`Browse <engine>…` completes paths on that machine); the chat is created on, and owned by, that engine, works in that folder, and its system prompt names the machine (`Machine: <name> (<OS>, <arch>)`).
+To start a chat on another machine, use **New chat on [\<engine\> ▾]** beneath the composer in a new chat (shown once you have paired engines, beside the harness picker), the **▸** beside the sidebar's **Chat**, or **New chat on \<engine\>** in ⌘K. Pick a folder there (`Browse <engine>…` completes paths on that machine); the chat is created on, and owned by, that engine, works in that folder, and its system prompt names the machine (`Machine: <name> (<OS>, <arch>)`).
+
+While a newly joined or reconnected peer is catching up on replicated sessions, its status chip shows **`Syncing mesh history…`** until bootstrap completes.
+
+### Per-machine Settings and lean engines (`subsystems.*`)
+
+In Desktop **Settings**, a machine selector lets you view and edit configuration on any connected mesh engine — with scope badges, "differs on N" indicators, and **Set on all machines** batch writes (human-press-gated actions such as plugin approval or removing an Always Ask entry cannot be bypassed remotely). See [Desktop app](/docs/workspace/desktop).
+
+Engines also gate optional subsystems automatically according to their host role (`subsystems.<name>: auto|on|off` in `config.yaml`, default `auto`):
+
+| Subsystem | Default (`auto`) requirement |
+|---|---|
+| `dreaming`, `signal`, `slack`, `telegram` | Hub lease (channel plugins run control-only off the hub so status/linking RPCs still answer). |
+| `meeting` | Interactive user + audio device + display (skipped on headless servers). |
+| `voice`, `talk` | Interactive user + audio device (skipped on headless servers). |
+| `computer` | Reachable display (X11/Wayland/virtual display on Linux, always on macOS/Windows). |
+
+Set `subsystems.<name>: on` or `off` to override the automatic decision on a specific machine (restart required).
+
+### Remote updates and standalone node terminals
+
+In Settings › Network › **Machines**, every reachable peer row checks for newer releases and offers an **Update \<version\>** button to upgrade it remotely, plus **Open terminal** (both on this machine and in any reachable peer's **⋯** menu) to open a standalone interactive login shell over the mesh (`/terminal/$engine/$shell`, also accessible from **Terminals** in the sidebar) with no SSH required. See [Cloud nodes and Kubernetes](/docs/automation/cloud-nodes#standalone-node-terminals).
 
 Some sessions cannot move, and the menu item says why: a paused agent's desk and everything under it (`<agent> is paused — un-pause it before moving`), an agent desk (it stays on the engine that runs its agent), and an external harness session such as omp (a process on this engine). If the other engine refuses after the running turn was paused here, the turn resumes here and the message ends `It continues here.`; if it does not answer within the take's time limit you get `no answer from <engine> yet — the move may still land`, and the sidebar shows where the session ended up.
 
@@ -112,7 +136,7 @@ When a contact gives you full access, its sessions show under its `peer:<contact
 
 ### The hub
 
-Connected engines elect one hub. A freshly paired engine is barred from the lease for `mesh.probation_secs` (6 h); a hub that shuts down cleanly hands over within `mesh.handover_secs` (600 s). When two engines that both hold the lease meet — a first pairing, or a network split that heals — the better-ranked one keeps it within a heartbeat and the other lets go at once (`mesh: lease → … (two holders)` in the log); an engine that starts up while another already holds the lease waits for its heartbeat and keeps that holder — for its first `mesh.lapse_secs` + 30 s it follows a connected holder that has been up longer even when it outranks it, so a restart never pulls the hub over. Your preference is `mesh.hub`: `prefer`, `eligible` (default) or `never`, set with `t mesh hub …` or the **Prefer this node as hub** select in Settings › Mesh. A routine without an `engine:` line shows a `not hub` chip on a non-hub engine (ticks are the hub's duty there); one made on another machine shows `other machine` and fires only there. Settings › Mesh also shows `Sessions: N here · M elsewhere` and the replication log `seq`; the desktop HUD reads `k/n nodes · hub here` or `hub <name>`.
+Connected engines elect one hub. A freshly paired engine is barred from the lease for `mesh.probation_secs` (6 h); a hub that shuts down cleanly hands over within `mesh.handover_secs` (600 s). When two engines that both hold the lease meet — a first pairing, or a network split that heals — the better-ranked one keeps it within a heartbeat and the other lets go at once (`mesh: lease → … (two holders)` in the log); an engine that starts up while another already holds the lease waits for its heartbeat and keeps that holder — for its first `mesh.lapse_secs` + 30 s it follows a connected holder that has been up longer even when it outranks it, so a restart never pulls the hub over. Your preference is `mesh.hub`: `prefer`, `eligible` (default) or `never`, set with `t mesh hub …` or the **Prefer this node as hub** select in Settings › Network › **This machine**. A routine without an `engine:` line shows a `not hub` chip on a non-hub engine (ticks are the hub's duty there); one made on another machine shows `other machine` and fires only there. Settings › Network › **This machine** also shows `Sessions: N here · M elsewhere` and the replication log `seq`; the desktop HUD reads `k/n nodes · hub here` or `hub <name>`.
 
 ### Running work on another machine
 
@@ -127,12 +151,13 @@ It targets a machine with `spawn_subagent{agent: "<node>"}` or `"<harness>@<node
 
 ### Devices and the link relay
 
-A device connects to the relay over a WebSocket and runs a Noise handshake end to end with your engine, so the relay forwards ciphertext. Two kinds of pairing exist:
+A device connects to the relay over a WebSocket and runs a Noise handshake end to end with your engine, so the relay forwards ciphertext.
 
-- **Mesh pairing** (4-part key, Settings › Link › Devices › **Pair a device**, `t mesh devices add`, `/mesh devices add`): the device pairs with the *mesh*. Any node can show the QR; whichever node holds the hub lease answers. The device list is replicated, and revoking a device cuts it off at every hub within about 2 s. When the hub moves, the device shows `reconnecting…` and redials the same mesh id; measured at about 31 s after a hard kill of the hub.
-- **Legacy pairing** (3-part key, `t --link`, `/link pair`): the device pairs with *this engine alone*. They are listed under **Legacy devices** in Settings › Link and keep working; re-pair with the mesh to reach every node.
+Devices pair with the **mesh** (4-part key, Settings › Network › **Devices** › **Pair a device**, `t mesh devices add`, `/mesh devices add`): any node can show the QR, and whichever node holds the hub lease answers. The device list is replicated across the mesh in `link.sqlite`. Revoking a device cuts it off at every hub within about 2 s (and `device_revoke` is idempotent); you can also **Delete** revoked or unneeded devices everywhere via Settings › Network › **Devices** (`device_delete`, which revokes first if needed). When the hub moves, the device shows `reconnecting…` and redials the same mesh id; measured at about 31 s after a hard kill of the hub.
 
-Either QR encodes `https://<relay-host>/link#1.…` — the secret is in the URL fragment, which browsers never send to the server. A pairing is valid for 5 minutes, one can be pending at a time, and an engine refuses new devices past `link.max_devices` (16). A phone without the app lands on the page the relay serves and pairs there.
+For phone-only cloud nodes created without an existing mesh, `t mesh devices claim <L1.…>` arms a one-time link claim on the node's engine identity so the phone can pair over the relay; see [Cloud nodes and Kubernetes](/docs/automation/cloud-nodes#phone-only-cloud-nodes-iphone-and-ipad).
+
+Each QR encodes `https://<relay-host>/link#1.…` — the secret is in the URL fragment, which browsers never send to the server. A pairing is valid for 5 minutes, one can be pending at a time, and an engine refuses new devices past `link.max_devices` (16). A phone without the app lands on the page the relay serves and pairs there.
 
 ## Walkthrough: a laptop and a build server
 
@@ -146,7 +171,7 @@ t --install-service --no-pair
 
 `--no-pair` skips the link QR. The name other nodes see is `mesh.name` in that machine's `config.yaml`, else its hostname — set it to `build-box` before the service starts if the hostname is not what you want.
 
-**2. Pair it.** On the server, `t mesh pair` prints a string. On the laptop open Settings › **Network** › **Advanced**, paste it into the paste-a-pairing-string box and press **Add**. (Or skip the string: open Settings › Network on both and pair from **Nearby**.) "Machines in this mesh" now lists `build-box`; `t mesh status` on either side shows the peer and who holds the lease. The laptop, already running, keeps the lease; the server becomes eligible after its 6-hour probation. If you want the server to end up as hub, set the hub preference under **Advanced** (or `t mesh hub prefer` on the server and `t mesh hub never` on the laptop).
+**2. Pair it.** On the server, `t mesh pair` prints a string. On the laptop open Settings › Network › **Machines**, paste it into **Pair with a string** and press **Add**. (Or skip the string: open Settings › Network › **Machines** on both and pair from **Nearby**.) "Machines in this mesh" now lists `build-box`; `t mesh status` on either side shows the peer and who holds the lease. The laptop, already running, keeps the lease; the server becomes eligible after its 6-hour probation. If you want the server to end up as hub, set the hub preference under Settings › Network › **This machine** (or `t mesh hub prefer` on the server and `t mesh hub never` on the laptop).
 
 **3. Run a build there from chat.** In a new chat on the laptop (messaging is on by default once paired):
 
@@ -158,7 +183,7 @@ The model calls `mesh_peers`, sees `build-box … repos=~/src/app`, and calls `s
 
 If you would rather hand the whole conversation to the server, open the session's menu and choose **Move to ▸ build-box**, or **Continue here** from a UI connected to the server, or type `/take` there. Typing into the server's chat from the laptop runs it on the server without moving it.
 
-**4. Follow it from the phone.** On the laptop, Settings › **Link**: turn the relay on (or `/link on` in the terminal UI), then **Pair a device**. Scan the QR with the phone's camera. The phone's **Pair with a mesh** screen pairs it with the mesh, and the switcher shows one row for the mesh (`2 of 2 nodes online`). Open the running session from the phone: you see the same transcript, and an approval that is still pending can be answered there. Once the server can hold the lease (past probation, or preferred), closing the laptop does not cut the phone off: the server takes the hub, the phone shows `reconnecting…` briefly and redials the same mesh id.
+**4. Follow it from the phone.** On the laptop, open Settings › Network › **Devices**: turn the relay on (or `/link on` in the terminal UI), then click **Pair a device**. Scan the QR with the phone's camera. The phone's **Pair with a mesh** screen pairs it with the mesh, and the switcher shows one row for the mesh (`2 of 2 nodes online`). Open the running session from the phone: you see the same transcript, and an approval that is still pending can be answered there. Once the server can hold the lease (past probation, or preferred), closing the laptop does not cut the phone off: the server takes the hub, the phone shows `reconnecting…` briefly and redials the same mesh id.
 
 ## Walkthrough: a node over SSH, nothing synced
 
@@ -214,7 +239,7 @@ All keys live in `~/.theuth/config.yaml`; any key can be overridden with `THEUTH
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Relay uplink on/off. Toggled live by `/link on\|off` and Settings › Link; the mesh uplink follows the same switch. |
+| `enabled` | `false` | Relay uplink on/off. Toggled live by `/link on\|off` and Settings › Network › **Devices**; the mesh uplink follows the same switch. |
 | `relay` | `wss://relay.theuth.io` | Must start with `ws://` or `wss://`. |
 | `name` | `""` | Name devices see; hostname when empty. |
 | `max_devices` | `16` | Pairing is refused past this. |
@@ -225,6 +250,12 @@ All keys live in `~/.theuth/config.yaml`; any key can be overridden with `THEUTH
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | `false`: no dials, nodes invisible to the model and UI; `nodes.yaml` kept. |
+
+`subsystems:`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `<name>` (`dreaming`, `signal`, `slack`, `telegram`, `meeting`, `voice`, `talk`, `computer`) | `auto` | `auto` \| `on` \| `off`. Controls whether each optional subsystem starts on this engine according to its role (hub, display, interactive user + audio). |
 
 Data files in `~/.theuth`: `mesh.sqlite`, `replica.sqlite`, `link.sqlite` (devices and pending pairings), `nodes.yaml`, the `mesh/` and `link/identity` key material, and a vault row `mesh/device_key`.
 
@@ -244,15 +275,16 @@ All `t mesh …` subcommands are RPC calls on the running engine on this machine
 | Command | Does |
 |---|---|
 | `t mesh status` | This engine, its peers and who holds the hub lease (JSON). |
-| `t mesh pair` | Print a pairing string for `t mesh add` elsewhere (5-minute token). |
+| `t mesh pair [--remote]` | Print a pairing string for `t mesh add` elsewhere (5-minute token). `--remote` strips the vault key for cloud/Kubernetes nodes (keyring arrives over the token-checked handshake). |
 | `t mesh add <string>` | Pair with the engine that printed the string. |
 | `t mesh add --ssh TARGET [--key NAME \| --system-ssh]` | Install and pair an engine over SSH. |
 | `t mesh add --docker [--name …] [--image … \| --local-t]` | Pair a container engine. |
 | `t mesh add --vm [--name --cpus --memory --disk --share HOST[:GUEST][:ro] --no-desktop --network …] [--image … \| --bootstrap] [--local-t]` | Create and pair a sandbox VM. |
+| `t mesh add --k8s [--name N] [--context C] [--namespace NS [--create-namespace]] [--storage-class S] [--volume-size 10Gi] [--image REF] [--deny-cluster-network [--deny-cidr CIDR]…] [--dry-run]` | Deploy and pair an engine in Kubernetes; see [Cloud nodes and Kubernetes](/docs/automation/cloud-nodes). |
+| `t mesh k8s list\|status\|destroy\|storage-classes` | Inspect or destroy Kubernetes engines made with `t mesh add --k8s` (`kubectl` only). |
 | `t mesh remove <id>` | Unpair an engine and rotate the vault key (`mesh_remove(id, reset_devices)` also resets phone and iPad pairing). |
 | `t mesh hub prefer\|eligible\|never` | Set and persist `mesh.hub`. |
-| `t mesh devices list\|add [name]\|revoke <id>\|rename <id> <name>` | Mesh-paired devices. |
-| `t --link` | Legacy per-engine phone pairing: QR + key, `expires in 5:00`. Needs a running `t --headless`. |
+| `t mesh devices list\|add [name]\|revoke <id>\|rename <id> <name>\|claim <L1.…>` | Mesh-paired devices (and `claim` for one-time phone-only cloud node link claims). |
 | `t --install-service [--relay URL] [--name N] [--no-pair]` | Install the headless service; prints a node key unless `--no-pair`. |
 | `t --uninstall-service` | Remove the service unit only. |
 
@@ -262,16 +294,18 @@ All `t mesh …` subcommands are RPC calls on the running engine on this machine
 |---|---|
 | `/mesh devices [list\|add [name]\|rm <id>\|name <id> <name>]` | Devices paired with the mesh (any node serves them). |
 | `/nodes [add <key>\|rm <n>\|name <n> <name>\|invite <n>]` | Machines this engine can run sessions on. |
-| `/link [on\|off\|pair\|cancel\|rm <id>\|name <id> <name>\|relay <url>]` | Relay uplink and legacy devices; bare `/link` opens the modal. |
+| `/link [on\|off\|pair\|cancel\|rm <id>\|name <id> <name>\|relay <url>]` | Relay uplink and paired devices; bare `/link` opens the modal. |
 | `/take` | Take the current session's ownership here. |
 
 ### Desktop
 
-- Settings › **Network** (`/settings/mesh` redirects here): a rotation banner while a vault-key rotation runs; "This machine" (OS icon, editable name, 8-character id with copy, chips `LAN · mDNS` and `Relay · <host> · <ms>`, and the "Let nearby machines find this one while pairing" switch); **Nearby**; "Machines in this mesh" (name, `hub` badge, OS and class, path chip `LAN 2 ms` / `Relay 41 ms` / `offline 3h`, **Agents can message**, ⋯ Rename · Unpair…); **Advanced** (hub preference, **Rotate vault key**, **Show pairing string**, paste a pairing string, **On another computer over SSH**); Sandbox VMs.
+- Settings › Network › **This machine** (`/settings/machine`; `/settings/mesh` redirects here): a rotation banner while a vault-key rotation runs; OS icon, editable name, 8-character id with copy, chips `LAN · mDNS` and `Relay · <host> · <ms>`, **Let nearby machines find this one while pairing**, **Local network access**, and **Mesh** controls (mesh name, hub preference, `Sessions: N here · M elsewhere`, replication log `seq`, **Rotate vault key**).
+- Settings › Network › **Machines** (`/settings/machines`): **Machines in this mesh** (name, `hub` badge, OS and class, path chip `LAN 2 ms` / `Relay 41 ms` / `Syncing mesh history…` / `offline 3h`, **Update \<version\>** when a newer release is available, **Agents can message**, **Open terminal**, ⋯ Open terminal · Rename · Unpair…), **Cloud nodes** (**+ Add cloud node**, DigitalOcean / Fly.io / Kubernetes / Install via SSH), **Nearby**, **Pair with a string**, and **On another computer over SSH**.
+- Settings › Network › **Devices** (`/settings/devices`; `/settings/link` redirects here): **Devices paired with this mesh** (**Pair a device**, rename, revoke, delete), and **Relay** (relay switch and URL, "This node" link identity, "This mesh" hub status: `this node is the hub: serving the mesh's devices` or `another node holds the hub lease`).
+- Settings › Network › **Sandbox VMs** (`/settings/vms`): local microVMs on this machine.
 - Settings › Sharing › **Contacts**: every contact of the mesh once, with its machine and fingerprint, `Their machines: …` (a `left` one struck through), `Paired on <machine>`, the path chip, a problem line with its action (see [Contacts](#contacts-one-list-for-every-machine)), what it may reach, and ⋯ Rename · Choose what it may reach · Block… · Remove…; **Access** below it.
-- Settings › **Link**: relay toggle, "This node" link identity, hub status (`this node is the hub: serving the mesh's devices` or `another node holds the hub lease`), **Devices** with **Pair a device**, rename, revoke, and **Legacy devices**.
 - Engine switcher (header): the local daemon as `LOCAL`, mesh rows with `N of M nodes online`, nodes nested under their parent; chips `reconnecting…` and `revoked — pair again`.
-- Session menu: the session's settings (Approvals ▸ On / Off / Machine default, Agent messaging, Model ›, Effort ›; headed `Settings for this session on <engine>` for a chat owned elsewhere), then **Continue here** (owned elsewhere) and **Move to ▸**. New chat: **New chat on [machine ▾]** and its folder; the sidebar's Chat **▸** and ⌘K list the same machines.
+- Session menu: the session's settings (Approvals ▸ On / Off / Machine default, Agent messaging, Model ›, Effort ›; headed `Settings for this session on <engine>` for a chat owned elsewhere), then **Continue here** (owned elsewhere) and **Move to ▸**. New chat: **New chat on [machine ▾]** beneath the composer with its folder picker; the sidebar's Chat **▸** and ⌘K list the same machines.
 
 ## Safety and permissions
 
@@ -281,7 +315,7 @@ All `t mesh …` subcommands are RPC calls on the running engine on this machine
 - A node over SSH receives none of that; it holds its own vault and config. The parent can only start sessions on it.
 - Mesh traffic is QUIC with TLS keyed by each engine's identity; the iroh relay (`mesh.relay`) only forwards when a direct path fails.
 - The link relay keeps no state and no accounts. After the WebSocket upgrade everything is Noise-encrypted end to end, so the relay — ours or yours — sees ciphertext, frame sizes, timing, IP addresses and the harness/mesh id, never your messages, keys or which device is connected. The pairing secret is in the URL fragment and never reaches it.
-- Revoking a mesh device marks it revoked everywhere (the row is kept, never deleted) and every hub refuses it from then on. Revoking a legacy device deletes its row on that engine.
+- Revoking a mesh device marks it revoked everywhere and every hub refuses it from then on. You can also permanently remove a device row across the mesh with **Delete** in Settings › Network › **Devices** (`device_delete`, which revokes it first if still active).
 
 ### Self-hosting the relay
 
@@ -314,7 +348,7 @@ RELAY_HOST=relay.example.com docker compose -f deploy/relay/compose.yaml up -d  
 | Relay payload | 65 535 bytes per frame; 10 upgrades/s per IP (HTTP 429 beyond) |
 | Mesh rows at startup | local-only after 10 s without a replica attach |
 
-Not available as of this writing: a `Settings › Nodes` tab (it is Network), devices over iroh (devices always use the link relay), and a per-engine `devices.yaml` (replaced by the replicated `link.sqlite`).
+Not available as of this writing: a `Settings › Nodes` tab (machines live under Settings › Network › **Machines**), or direct phone/browser connections over iroh (devices connect over the link relay).
 
 ## Troubleshooting
 
@@ -324,11 +358,10 @@ Not available as of this writing: a `Settings › Nodes` tab (it is Network), de
 | A node row reads `· offline` or `mesh_peers` says `unreachable` | The remote engine is down, its service did not start, or it cannot reach the relay. | On the box: is the service running? `t --install-service` waits 15 s for the port and reports failure otherwise. Check `link.relay` / `mesh.relay` there. A mesh row is `unreachable` whenever its QUIC connection is down. |
 | `another engine holds the hub lease` when editing a document | Live document edits are a hub duty. Your engine could not reach the current holder (handover in progress, or no eligible node). | Wait a few seconds and retry; edits forward to the hub automatically once it is reachable. Check `t mesh status` for the holder. |
 | Routines show `not hub` and never fire here | This node does not hold the lease; ticks are the hub's duty. | Expected: they fire on the hub. To move the hub, `t mesh hub prefer` here and `t mesh hub never` on the other node; a new joiner waits out 6 h probation first. |
-| Phone or browser shows `revoked — pair again` | The engine answered `refused`: every hub forgot this device, usually because it was revoked. | Pair again from Settings › Link › **Pair a device** (or `/mesh devices add`). |
+| Phone or browser shows `revoked — pair again` | The engine answered `refused`: every hub forgot this device, usually because it was revoked. | Pair again from Settings › Network › **Devices** › **Pair a device** (or `/mesh devices add`). |
 | Phone shows `reconnecting…` for longer than a minute | Hub failover (`CLOSE 4` / `CLOSE 5`) and no node currently holds the lease, or the surviving node has `link.enabled: false`. | Make sure at least one eligible node is up with the relay enabled; `t mesh status` shows the lease. |
 | Composer says `Owned by <engine>, last seen <ago>. Continue here now?` | The session's owner is not connected; nothing ran. | **Continue here** takes it and sends (turns not yet shipped from the old owner stay there), **Wait** keeps your draft. |
-| `t --link` says it needs the daemon | Legacy pairing talks to a running engine. | Start `t --headless` first. |
-| Pairing a device fails after 16 devices | `link.max_devices` reached. | Revoke an old device in Settings › Link, or raise `link.max_devices`. |
+| Pairing a device fails after 16 devices | `link.max_devices` reached. | Revoke or delete an old device in Settings › Network › **Devices**, or raise `link.max_devices`. |
 | `/nodes add` worked but my sessions are not on the node | Expected: a node over SSH is not synced. | Pair it into the mesh with `t mesh pair` / `t mesh add` as well. |
 | Nearby list is empty | Settings › Network must be open on both machines, **Let nearby machines find this one while pairing** on, both on the same LAN, and on macOS Local Network permission granted. | Fix the one that is missing; the list shows unpaired machines only. |
 | `too many failed pairings from this machine` | Three failed ceremonies from this machine in the window. | Close and reopen Settings › Network, then pair again. |
@@ -337,6 +370,8 @@ Not available as of this writing: a `Settings › Nodes` tab (it is Network), de
 
 ## Related
 
+- [Cloud nodes and Kubernetes](/docs/automation/cloud-nodes) — DigitalOcean, Fly.io, Kubernetes, Install via SSH, watchable desktops, and standalone node terminals
+- [External harnesses (ACP)](/docs/automation/harnesses) — running external coding harnesses locally or across mesh machines
 - [Delegation](/docs/automation/delegation) — `spawn_subagent`, children and their limits
 - [Tasks](/docs/automation/tasks) — `where` / `harness` on tasks
 - [Sandboxes](/docs/automation/sandboxes) — VMs this machine makes and pairs itself

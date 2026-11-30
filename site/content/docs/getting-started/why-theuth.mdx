@@ -3,7 +3,7 @@ title: Why theuth
 description: An honest guide to theuth versus coding agents, single-agent CLIs and cloud sandboxes, with direct answers about orchestration, local models, machines, MCP, secrets, sharing and current limits.
 ---
 
-theuth is an AI harness that does the work and runs your other agents. It can brief Claude Code, Codex, OpenCode and omp as children, steer them while they run and verify their results before reporting back. It also connects your machines and keeps secret values out of model context.
+theuth is an AI harness that does the work and runs your other agents. It can run Claude Code, Codex, OpenCode, omp and Antigravity (`agy acp`) either directly as top-level ACP chats or as orchestrated children—briefing them, steering them while they run and verifying their results before reporting back. It also connects your machines and keeps secret values out of model context.
 
 Choose a coding agent for the code you want it to write. Choose theuth when you need to coordinate that agent with other agents, tools, machines and approvals.
 
@@ -11,20 +11,20 @@ Choose a coding agent for the code you want it to write. Choose theuth when you 
 
 | Option | Best fit | What to know |
 | --- | --- | --- |
-| Claude Code, Codex or OpenCode | A direct coding task in that agent's own interface | Each is a coding agent. theuth can run them as children rather than replace them |
+| Claude Code, Codex, OpenCode, omp or Antigravity | A direct coding task in that agent's own interface | Each is a coding agent. theuth can run them directly as top-level ACP chats or as children rather than replace them |
 | A single-agent CLI or several terminals | One session at a time, or manual coordination | You write the briefs, watch the sessions and check the results yourself |
 | A cloud coding sandbox | A hosted execution environment managed by a provider | Code and secrets operate inside that provider's environment and trust boundary |
 | theuth | Coordinating models, coding agents, tools and machines with one approval model | The engine runs on your machines. External agents still need their own installation and login |
 
 This is a difference in role, not a benchmark ranking. Use the agent that fits the task. Add theuth when the work needs delegation, oversight or another machine.
 
-## Run coding agents as children.
+## Run coding agents directly or as children.
 
-With communication enabled and the external harness configured over the Agent Client Protocol, theuth can start Claude Code, Codex, OpenCode, omp or another ACP-compatible harness in a chosen directory. The parent writes a complete brief because the child does not inherit the conversation.
+With an external harness configured over the Agent Client Protocol, theuth can run Claude Code, Codex, OpenCode, omp, Antigravity or another ACP-compatible harness in a chosen directory—either as a **top-level chat** picked from the new-chat harness bar (with `/model`, `/effort`, bundled harness plugins and theuth's MCP tools) or as a **child session** spawned when communication is enabled. For child sessions, the parent writes a complete brief because the child does not inherit the conversation.
 
 The parent can message a running child, wait for a result, notice a stall and inspect the final report. For code work, the parent owns the outcome and verifies the change rather than trusting a child's claim alone. Native theuth children are also available for research, review and fan-out.
 
-Read [Delegation and subagents](/docs/automation/delegation) for setup, child pools, steering, approvals and lifecycle limits.
+Read [External harnesses](/docs/automation/harnesses) and [Delegation and subagents](/docs/automation/delegation) for setup, bundled harness plugins, child pools, steering, approvals and lifecycle limits.
 
 ## Connect the machines you already have.
 
@@ -56,9 +56,9 @@ A sandbox VM joins your mesh and receives your vault like another engine. Treat 
 
 theuth is an AI harness that runs on your machines. It works with models and coding agents, delegates tasks and checks results before reporting back.
 
-**Is theuth a replacement for Claude Code, Codex or OpenCode?**
+**Is theuth a replacement for Claude Code, Codex, OpenCode, omp or Antigravity?**
 
-No. Those are coding agents. theuth is the orchestration layer that can run them as children, steer them and verify their diffs. Use the coding agent that fits the task.
+No. Those are coding agents. theuth is the orchestration layer that can run them directly as top-level ACP chats or as children, steer them and verify their diffs. Use the coding agent that fits the task.
 
 **Can theuth run several coding agents?**
 

@@ -1,6 +1,6 @@
 ---
 title: Troubleshooting
-description: Symptom-first checks for installation, startup, providers and local models, Fractal context, tool denials, MCP, mesh and sandboxes, public sharing, contacts, web views, voice, search, documents and apps, using the harness's own log and status surfaces.
+description: Symptom-first checks for installation, startup, providers and local models, Fractal context, tool denials, MCP, external plugins, harness plugins, sealed vault and external secrets, mesh, cloud nodes and sandboxes, public sharing, contacts, web views, voice, search, documents and apps, using the harness's own log and status surfaces.
 ---
 
 Start with the log. Every normal run writes
@@ -28,7 +28,7 @@ them there first.
 | first build stalls downloading V8 | network is needed once for the prebuilt archive; set `RUSTY_V8_ARCHIVE` to a local copy to build offline |
 | `just` recipes fail with `cargo: command not found` | Homebrew's rustup installs no proxies; recipes prepend `$(dirname "$(rustup which cargo)")`, and `export PATH="$(just toolchain):$PATH"` does the same in your shell |
 | `app parser failed: …` / `app parser did not answer within 2s` | the in-process OpenUI validator was stopped and rebuilt; that one `app` call failed, the next one runs on a fresh parser |
-| the self-updater never updates | `update.enabled` is `true` by default and replaces the binary on disk silently, live at the next start; `RUST_LOG=debug t --update` forces a check and says why it did not; `update.url` must point at the release manifest |
+| the self-updater never updates | `update.enabled` is `true` by default (CLI checks every 30 min via `update.interval_secs`, desktop every 6 hours) and replaces the binary on disk silently; `RUST_LOG=debug t --update` forces a check and prints why it did not. When `update.url` is unset it falls back across GitHub Releases → Wasabi S3 → self-hosted S3 |
 
 ## Startup and the daemon
 
@@ -123,7 +123,30 @@ theuth as an MCP server (Settings › MCP, `mcp_server.enabled`, off by default)
 
 Every call is logged to `<data_dir>/mcp/server-audit.jsonl`.
 
-## Mesh, nodes and sandboxes
+## External plugins
+
+| Symptom | Check |
+|---|---|
+| a plugin stays in `awaiting_approval` and never starts | every new plugin (and any grant widening or code change when secrets are granted) needs an explicit owner approval in **Settings › Plugins** or with `t plugin approve <name>` |
+| `t plugin approve needs a terminal` / `cannot run in a terminal the agent started` | `t plugin approve` enforces a human press on a real interactive TTY; run it in your own terminal or approve from the desktop app |
+| a plugin enters `failed` (crash loop) | the supervisor marks a plugin `failed` after `plugins.crash_loop` (5) crashes within `plugins.crash_window_s` (60 s); inspect `t plugin logs <name> -n 200` (or `-f`), fix the error, then `t plugin restart <name>` |
+| manifest and code disagree | run `t plugin check <path> --sync` (works offline) to validate `plugin.yaml` and compare it against the plugin's `--theuth-manifest` output |
+| plugins do not run on Windows | external plugins are supported on macOS and Linux only in v1; on Windows the host logs `plugins: not supported on Windows in v1` and skips starting them |
+
+See [Plugins](/docs/reference/plugins).
+
+## Harness plugins and ACP
+
+| Symptom | Check |
+|---|---|
+| Codex sessions report no hook telemetry / heartbeats | Codex enforces SHA-256 trust on non-managed hooks and skips untrusted hooks silently; run `/hooks` inside Codex (or **Settings › Hooks** in Codex Desktop) once to trust the `theuth-hook` entries |
+| Antigravity (`antigravity-acp`) stalls when steered mid-turn | set `steer: queue` on the `antigravity-acp` entry in `<data_dir>/acp/agents.yaml` so mid-turn steers queue cleanly instead of issuing `session/cancel` |
+| Antigravity hooks were installed outside `<data_dir>` | theuth syncs the Antigravity harness plugin to `~/.gemini/config/plugins/theuth/` and merges a `"theuth"` key into `~/.gemini/config/hooks.json` (each hook is a no-op when `THEUTH_SESSION_ID` is unset). To opt out, set `plugin: false` in `acp/agents.yaml` and remove those files if desired |
+| verifying live hook delivery | check `ls -la ~/.theuth/harness-plugins/*/bin/theuth-hook` and test `printf '{"tool_name":"smoke_test"}\n' \| t hook --session <uuid> --harness claude --event PreToolUse` |
+
+See [External harnesses](/docs/automation/harnesses).
+
+## Mesh, cloud nodes and sandboxes
 
 | Symptom | Check |
 |---|---|
@@ -131,13 +154,16 @@ Every call is logged to `<data_dir>/mcp/server-audit.jsonl`.
 | several engines on one machine fight over the endpoint | give each `mesh.bind: 127.0.0.1:<port>` |
 | a node does not accept sessions | the node runs `t --install-service`, which sets `link.enabled: true`; on the main harness `/nodes add <key>`; `nodes.enabled` must be `true` |
 | `t --install-service` unit does not start | the unit runs `$SHELL -l -i -c 'exec t --headless …'`; check `logs/service.log` and that `t` resolves in a login shell |
+| `t mesh add --k8s` says `the cluster has no default StorageClass` | run `t mesh k8s storage-classes` to see available classes and pass `--storage-class <name>` |
+| `--deny-cluster-network` says the cluster reports no pod or service CIDRs | pass the cluster's CIDRs explicitly with repeatable `--deny-cidr <cidr>` (for example `--deny-cidr 10.0.0.0/8`) |
+| a Kubernetes or cloud node did not finish joining | `t mesh pair --remote` tickets are single-use and expire after 5 minutes; inspect the cluster resources with `t mesh k8s status <name>` (or `t mesh k8s list`) and retry with a fresh ticket |
 | `t mesh add --vm` fails setting up the runtime | `could not set up the microsandbox runtime in <home>: …`; `t` embeds the `msb` + `libkrunfw` pair and extracts it into `~/.microsandbox`, or `<data_dir>/sandbox/msb-home` when that directory holds another version; `sandbox.vm.home` pins it |
 | a VM never reaches `ready` | `sandbox.create_timeout_secs` (900) and `step_timeout_secs` (600); the default image `sandbox.vm.image` is pulled at the tag equal to the binary's version and must be published and reachable for that version, otherwise bring-up fails before `ready`. `--local-t <path>` only swaps the `t` inside the guest, and `--bootstrap` does not produce a working guest; `t sandbox ls` shows state |
 | more VMs refuse to start | `sandbox.vm.max_vms` (4) and `max_concurrent_bringups` (2) |
 | the sandbox desktop page does not open | `t sandbox desktop <name>` prints URL, password and geometry; `sandbox.vm.defaults.desktop` must be `true` |
 | `sandbox_*` tools are missing | `sandbox.enabled: false`, or `sandbox.vm.enabled: false` for VMs |
 
-See [Mesh](/docs/automation/mesh) and [Sandboxes](/docs/automation/sandboxes).
+See [Mesh](/docs/automation/mesh), [Cloud nodes](/docs/automation/cloud-nodes) and [Sandboxes](/docs/automation/sandboxes).
 
 ## Public sharing
 
@@ -166,8 +192,7 @@ shares and stops them. The full list of messages is in
 | `too many failed ceremonies from this endpoint` | three failures refuse that machine for the rest of the window; open a new window |
 | `the other side did not answer` / `the other side closed the ceremony` | the other machine is unreachable or its window closed; both sides must press **Accept** within 120 s |
 
-Adding a contact needs the machine's own screen; phone and web clients have
-no **Add contact…** button. See [Contacts](/docs/automation/contacts).
+The desktop app and the iPhone/iPad app (via QR code scan) can add contacts; browser web clients have no **Add contact…** button. See [Contacts](/docs/automation/contacts).
 
 ## Web views
 
@@ -227,7 +252,12 @@ See [Documents](/docs/workspace/documents), [Knowledge](/docs/workspace/knowledg
 
 | Symptom | Check |
 |---|---|
-| `no keychain available: …; vault key in <data_dir>/secrets.key (mode 0600)` | `secrets.key_store: auto` fell back to a file key; fine on a server, back the file up with `secrets.sqlite`. Set `keychain` to make the fallback an error |
+| RPC error `-32052` (`vault is sealed`) | the engine booted with `secrets.key_store: sealed` or was sealed manually; inspect `t vault status` (or **Settings › Security › Vault**) and run `t vault unseal` (or unlock from a paired mesh device) |
+| `t vault remove-method` refuses | you cannot remove the last remaining unlock method; add another method (`t vault add-password` or a paired device) first, then check `t vault methods` |
+| external secret backend (`aws/...` or `bw/...`) prompts even with `/approvals off` | every new external connection seeds `secret:<backend>/<conn>:<read\|write\|delete\|send>` entries in `tools.always_ask`; adjust per-connection gates in **Settings › Agent › Secrets** |
+| Bitwarden connection locks or fails while logged out | Bitwarden connections lock after `lock_after_idle_secs` (default 900 s) and on sleep (`lock_on_sleep: true`); unlock in **Settings › Agent › Secrets** (or enable `agent_may_request_login` / `remember_unlock` per connection) |
+| external secret call times out | every external backend call is bounded by `secrets.external.timeout_secs` (default 20 s); verify AWS credentials/SSO or Bitwarden server reachability |
+| `no keychain available: …; vault key in <data_dir>/secrets.key (mode 0600)` | `secrets.key_store: auto` fell back to a file key; fine on a server, back the file up with `secrets.sqlite`. Set `keychain` to make the fallback an error, or `sealed` for envelope encryption |
 | the vault is unreadable after moving the data dir | the keychain item is bound to the absolute data dir path (`secrets:<path>`); move it back, or re-enter the secrets |
 | a value shows up in tool output | values under 8 characters are not scrubbed; only exact and base64 forms are; see [Secrets](/docs/reference/secrets) |
 | `t --secret-set` says `values differ` | the two no-echo entries did not match; pipe the value instead (`printf %s "$KEY" \| t --secret-set NAME`) |
@@ -239,14 +269,18 @@ See [Documents](/docs/workspace/documents), [Knowledge](/docs/workspace/knowledg
 - `/computer`: macOS permissions and displays.
 - `/cost`: per-tree model cost, including coverage of what the provider returned.
 - `t session context <id>`: what fills a session's context window.
+- `t vault status` and `t vault methods`: sealed vault state and unlock methods (offline-capable).
+- `t plugin check <path> --sync` and `t plugin logs <name> -f`: external plugin validation and live logs.
+- `t mesh k8s status <name>`: Kubernetes engine resources and pod status.
 - `/fractal`: the Fractal context view state of the open session.
 - `/share`: every live public share of the mesh, with stop.
 - `/provider find`: which local model servers answer on loopback.
 - The bundled `harness` skill tells the model the same facts about its own
   data dir; if the agent claims a `config.yaml` edit took effect without a
   restart, it is wrong.
-- The desktop app's own updater handles the macOS bundle; Linux and Windows
-  desktop packages are updated by installing the next release package. The
-  `t` binary's silent self-update (`update` plugin, `t --update`) installs
-  `.tar.gz` releases, so it covers macOS and Linux CLI installs but not the
-  Windows CLI zip.
+- The desktop app's in-app updater handles macOS `.app`, Windows NSIS
+  (`/UPDATE`) and Linux `$APPIMAGE` installs; Linux `.deb` and `.rpm` desktop
+  packages are updated through your package manager (`apt`/`dnf`) or by
+  installing the next package. The `t` binary's silent self-update (`update`
+  plugin, `t --update`) installs `.tar.gz` releases, so it covers macOS and
+  Linux CLI installs but not the Windows CLI zip.
