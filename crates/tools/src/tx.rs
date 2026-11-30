@@ -61,6 +61,9 @@ impl Default for TxConfig {
 
 static CONFIG: LazyLock<RwLock<TxConfig>> = LazyLock::new(|| RwLock::new(TxConfig::default()));
 static JOURNAL_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+/// Blobs captured by a [`PreparedTx`] that is not yet in the journal: the GC sweep in
+/// [`TxStore::prune`] must not delete them (refcounted by sha256).
+static PINS: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static ID_SEQ: AtomicU64 = AtomicU64::new(0);
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -294,6 +297,7 @@ impl TxStore {
         self.ensure_dirs()?;
         let mut seen = HashSet::new();
         let mut files = Vec::with_capacity(paths.len());
+        let mut pins = Vec::new();
         for raw_path in paths {
             let resolved = resolve_path(raw_path);
             if !seen.insert(resolved.clone()) {
@@ -301,17 +305,16 @@ impl TxStore {
             }
             let pre = match std::fs::metadata(&resolved) {
                 Ok(meta) if meta.is_file() => {
-                    let sha = platform::sha256::file(&resolved)
-                        .with_context(|| format!("hashing pre-image {}", resolved.display()))?;
                     let mode = file_mode(&resolved)
                         .with_context(|| format!("reading mode {}", resolved.display()))?;
-                    let cow = self.store_blob(&resolved, &sha)?;
+                    let (sha, bytes, cow, pin) = self.store_blob(&resolved)?;
+                    pins.push(pin);
                     PreparedFile {
                         path: resolved,
                         existed: true,
                         pre_sha256: Some(sha),
                         pre_mode: mode,
-                        pre_bytes: meta.len(),
+                        pre_bytes: bytes,
                         cow_cloned: cow,
                     }
                 }
@@ -339,22 +342,39 @@ impl TxStore {
             call_id,
             tool,
             files,
+            _pins: pins,
         })
     }
 
-    /// Store `src` into `blobs/<sha256>` if not already present. Returns `true` if created via
-    /// an OS CoW reflink.
-    fn store_blob(&self, src: &Path, sha256: &str) -> anyhow::Result<bool> {
-        let dest = self.blob_path(sha256);
-        if dest.is_file() {
-            return Ok(false);
-        }
+    /// Snapshot `src` into `blobs/<sha256>`, naming the blob by the hash of the snapshot itself
+    /// (not of `src`, which may change between hashing and cloning). Returns the hash, the
+    /// snapshot length, whether it was newly created via an OS CoW reflink, and a pin that keeps
+    /// the GC sweep off the blob until the transaction is journaled.
+    fn store_blob(&self, src: &Path) -> anyhow::Result<(String, u64, bool, BlobPin)> {
         let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = self
             .blobs_dir()
-            .join(format!(".{sha256}.{}.{n}.tmp", std::process::id()));
+            .join(format!(".snap.{}.{n}.tmp", std::process::id()));
         let method = clone_or_copy_private(src, &tmp)
             .with_context(|| format!("snapshotting {} to {}", src.display(), tmp.display()))?;
+        let hashed = platform::sha256::file(&tmp)
+            .and_then(|sha| Ok((sha, std::fs::metadata(&tmp)?.len())))
+            .with_context(|| format!("hashing pre-image {}", tmp.display()));
+        let (sha, bytes) = match hashed {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
+        // Pin before checking for an existing blob: a sweep either finished before the pin
+        // (and the check below sees its result) or sees the pin and skips this blob.
+        let pin = BlobPin::new(&sha);
+        let dest = self.blob_path(&sha);
+        if dest.is_file() {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok((sha, bytes, false, pin));
+        }
         if let Err(e) = std::fs::rename(&tmp, &dest) {
             let _ = std::fs::remove_file(&tmp);
             if !dest.is_file() {
@@ -363,7 +383,7 @@ impl TxStore {
                 });
             }
         }
-        Ok(method == CloneMethod::Reflink)
+        Ok((sha, bytes, method == CloneMethod::Reflink, pin))
     }
 
     /// Load all entries in chronological order (oldest first), with `Undone` records merged.
@@ -670,8 +690,7 @@ impl TxStore {
                         Ok(()) => {}
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => {
-                            return Err(e)
-                                .with_context(|| format!("removing {}", path.display()));
+                            return Err(e).with_context(|| format!("removing {}", path.display()));
                         }
                     }
                     restored.push(RestoredFile {
@@ -760,12 +779,15 @@ impl TxStore {
             .filter_map(|f| f.pre_sha256.as_deref())
             .collect();
 
+        // The pin table stays locked for the whole sweep so a concurrent `store_blob` either
+        // pins before the sweep (skipped here) or checks for its blob after it.
+        let pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
         let mut blobs_kept = 0usize;
         let mut blobs_removed = 0usize;
         let mut bytes_kept = 0u64;
         let mut bytes_freed = 0u64;
         for (name, size) in blob_sizes {
-            if live.contains(name.as_str()) {
+            if live.contains(name.as_str()) || pins.contains_key(&name) {
                 blobs_kept += 1;
                 bytes_kept = bytes_kept.saturating_add(size);
             } else if std::fs::remove_file(self.blob_path(&name)).is_ok() {
@@ -773,6 +795,7 @@ impl TxStore {
                 bytes_freed = bytes_freed.saturating_add(size);
             }
         }
+        drop(pins);
 
         Ok(PruneReport {
             entries_kept: kept.len(),
@@ -819,6 +842,34 @@ pub struct PreparedTx {
     call_id: String,
     tool: String,
     files: Vec<PreparedFile>,
+    /// Released after the journal append in [`PreparedTx::commit_sync`] (or on drop).
+    _pins: Vec<BlobPin>,
+}
+
+/// Refcounted entry in [`PINS`]; removed when the last holder drops.
+struct BlobPin(String);
+
+impl BlobPin {
+    fn new(sha: &str) -> Self {
+        *PINS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(sha.to_owned())
+            .or_insert(0) += 1;
+        Self(sha.to_owned())
+    }
+}
+
+impl Drop for BlobPin {
+    fn drop(&mut self) {
+        let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = pins.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                pins.remove(&self.0);
+            }
+        }
+    }
 }
 
 impl PreparedTx {
@@ -1168,7 +1219,10 @@ mod tests {
 
         // With force: restores pre-image.
         store.undo_id(&id, true).unwrap();
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "127.0.0.1 localhost\n");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "127.0.0.1 localhost\n"
+        );
     }
 
     #[cfg(unix)]
@@ -1283,12 +1337,9 @@ mod tests {
         std::fs::write(&f, "def f():\n    x = 1\n    return x\n").unwrap();
 
         // 1. copy_text into same file
-        let snap1 = crate::textref::record_bytes(
-            cx.session,
-            &f,
-            b"def f():\n    x = 1\n    return x\n",
-        )
-        .unwrap();
+        let snap1 =
+            crate::textref::record_bytes(cx.session, &f, b"def f():\n    x = 1\n    return x\n")
+                .unwrap();
         text::CopyText
             .call(
                 text::CopyTextArgs {
@@ -1397,5 +1448,38 @@ mod tests {
         store.undo_id(&id[..16], true).unwrap();
         assert_eq!(std::fs::read_to_string(&src).unwrap(), "one\ntwo\n");
         assert_eq!(std::fs::read_to_string(&dst).unwrap(), "dest\n");
+    }
+
+    #[test]
+    fn prune_spares_blobs_of_uncommitted_prepared_tx() {
+        let dir = crate::test_dir("tx-pin");
+        let store = TxStore::open(dir.path().join("tx"));
+        let f = dir.path().join("a.txt");
+        std::fs::write(&f, "before\n").unwrap();
+
+        let prepared = store
+            .prepare_sync(
+                SessionId::new(),
+                String::new(),
+                "edit".to_owned(),
+                std::slice::from_ref(&f),
+            )
+            .unwrap();
+        // A concurrent GC between capture and journal append must not sweep the pre-image.
+        let report = store
+            .prune(&TxConfig {
+                max_entries: 0,
+                ..TxConfig::default()
+            })
+            .unwrap();
+        assert_eq!(report.blobs_removed, 0);
+
+        std::fs::write(&f, "after\n").unwrap();
+        let id = prepared
+            .commit_sync(&[(f.clone(), b"after\n".to_vec())])
+            .unwrap()
+            .unwrap();
+        store.undo_id(&id, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "before\n");
     }
 }
