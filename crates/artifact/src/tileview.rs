@@ -16,7 +16,10 @@ use runtime::{Runtime, SessionId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "ios"))]
-use tools::{Invoke, JobView, Jobs, ListJobs, ListTerminals, ToolCall, ToolRegistry};
+use tools::{
+    AttachWatcher, Invoke, JobView, Jobs, ListAllTerminals, ListJobs, ListTerminals,
+    TerminalOpener, ToolCall, ToolRegistry, parse_terminal_target,
+};
 use tools::{Risk, Tool, ToolCx, ToolOutput};
 
 use crate::webview::clean_title;
@@ -35,9 +38,14 @@ const SHELL_NAME: &str = "shell";
 #[cfg(not(target_os = "ios"))]
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ShowPtyArgs {
-    /// An existing job to show: its id (`j3`) or the `name` given to `start`. A `start()`
-    /// terminal opens as a terminal the user can type into; a `shell()` job as its live log.
+    /// An existing terminal or job to show: its id (`j3`, `main`, or `<engine>:<id>`) or the
+    /// `name` given to `start`. Works on any terminal — one you started, one the owner opened, or
+    /// one on another engine in the mesh — as well as a `shell()` job's live log.
     pub job: Option<String>,
+    /// Mesh engine name or id hosting `job` when it lives on another node (optional; can also be
+    /// encoded as `<engine>:<id>` in `job`).
+    #[serde(default)]
+    pub engine: Option<String>,
     /// Start this command on a new terminal (as `start` does) and show it. With neither `job`
     /// nor `command`, the user's login shell is started.
     pub command: Option<String>,
@@ -51,19 +59,19 @@ pub struct ShowPtyArgs {
 
 /// Event: a `show_pty` call opened a job tile (211 §1, §5).
 /// Wire shape `{ "type": "PtyViewOpened", "session", "call_id", "job", "name", "title",
-/// "running", "pty", "spawned" }`.
+/// "running", "pty", "spawned", "engine"?, "owner_terminal"? }`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[schemars(transform = wire::serde_type_tag::<Self>)]
 #[serde(tag = "type")]
 pub struct PtyViewOpened {
-    /// Calling session (the job's owner).
+    /// Calling session (the chat that receives the tile).
     pub session: SessionId,
     /// The tool call (joins the card).
     pub call_id: String,
-    /// The resolved job id (`j3`).
+    /// The resolved terminal or job id (`j3`, `main`, …).
     pub job: String,
-    /// `start`'s label, when it had one.
+    /// `start`'s label or terminal name, when it had one.
     pub name: Option<String>,
     /// Tile and card title.
     pub title: String,
@@ -73,13 +81,21 @@ pub struct PtyViewOpened {
     pub pty: bool,
     /// This call started the job.
     pub spawned: bool,
+    /// Engine hosting this terminal when it is an owner-opened or remote terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub engine: Option<String>,
+    /// `true` when this terminal was opened by the owner (no owning session).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub owner_terminal: bool,
 }
 
 impl wire::WireEvent for PtyViewOpened {
     const TOPIC: &'static str = "artifact.pty-view-opened";
 }
 
-/// `show_pty`: resolve the job (or start a terminal through `start`), publish
+/// `show_pty`: resolve the job or terminal (or start a terminal through `start`), publish
 /// [`PtyViewOpened`], return the receipt (211 §1, §5). `Mutating` for every call: the trait has
 /// no per-call risk, and a spawn runs a process; the nested `start` keeps its own gate.
 #[cfg(not(target_os = "ios"))]
@@ -98,14 +114,17 @@ impl Tool for ShowPtyTool {
     type Args = ShowPtyArgs;
 
     fn description(&self) -> String {
-        "Show a job in a tile beside the chat for the user to watch: a terminal from `start()` \
-         they can type into (a dev server's log, a long build, a prompt only they can answer) or \
-         a `shell()` background job's live log. `job` is the job id (`j3`) or the `name` given to \
-         `start`. Without `job`, it starts a new terminal as `start` does and shows it: \
-         `command` (with `cwd`, `name`), or with no arguments the user's own login shell; the new \
-         job is a normal job for screen()/send()/cancel_job. `title` names the tile (default the \
-         job's name, else its command). The same job again reuses its tile. `show_web` is for web \
-         pages, `show` for files."
+        "Show a terminal or job in a tile beside the chat for the user to watch and type into: \
+         any terminal — one you started with `start()`, an owner-opened terminal, or a terminal on \
+         another engine (`<engine>:<id>` or `engine=…`) — or a `shell()` background job's live \
+         log. `job` is the terminal/job id (`j3`, `main`, `<engine>:<id>`) or the `name` given to \
+         `start`. Calling `show_pty` on a terminal this session did not open also attaches this \
+         session to its `<job_idle>` and `<job_result>` wake-ups. Without `job`, it starts a new \
+         terminal as `start` does and shows it: `command` (with `cwd`, `name`), or with no \
+         arguments the user's own login shell; the new terminal is a normal terminal for \
+         screen()/wait()/send()/cancel_job. `title` names the tile (default the terminal's name, \
+         else its command). The same terminal again reuses its tile. `show_web` is for web pages, \
+         `show` for files."
             .into()
     }
 
@@ -136,51 +155,148 @@ impl Tool for ShowPtyTool {
                 }
             }
         };
-        let all = jobs.ask(ListJobs(cx.session)).await.unwrap_or_default();
-        let Some(job) = resolve_job(&all, &query) else {
-            return Ok(ToolOutput::err(format!(
-                "show_pty: no job `{query}` in this session; give a job id (`j3`) or the name \
-                 passed to start(), or leave `job` out to start a terminal"
-            )));
+
+        let (target_engine, target_id) = match parse_terminal_target(args.engine.as_deref(), &query)
+        {
+            Ok(pair) => pair,
+            Err(msg) => return Ok(ToolOutput::err(format!("show_pty: {msg}"))),
         };
-        if job.pty {
-            let retained = jobs
-                .ask(ListTerminals {
-                    sessions: vec![cx.session],
-                })
-                .await
-                .unwrap_or_default()
-                .iter()
-                .any(|t| t.id == job.id);
-            if !retained {
-                return Ok(ToolOutput::err(format!(
-                    "show_pty: {}'s terminal is no longer retained (evicted after it finished); \
-                     start it again",
-                    job.id.0
-                )));
-            }
-        }
-        let title = args
-            .title
-            .map(|t| clean_title(&t))
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| default_job_title(job));
-        let view = JobTile {
-            job: job.id.0.clone(),
-            title,
-            running: job.state == "running",
-            pty: job.pty,
+
+        // 1. Check the calling session's own jobs first when no remote engine was specified.
+        let own_jobs = if target_engine.is_none() {
+            jobs.ask(ListJobs(cx.session)).await.unwrap_or_default()
+        } else {
+            Vec::new()
         };
+        let (view, resolved_name, resolved_engine, owner_terminal) =
+            if let Some(job) = resolve_job(&own_jobs, &target_id) {
+                if job.pty {
+                    let retained = jobs
+                        .ask(ListTerminals {
+                            sessions: vec![cx.session],
+                        })
+                        .await
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|t| t.id == job.id);
+                    if !retained {
+                        return Ok(ToolOutput::err(format!(
+                            "show_pty: {}'s terminal is no longer retained (evicted after it \
+                             finished); start it again",
+                            job.id.0
+                        )));
+                    }
+                }
+                let title = args
+                    .title
+                    .map(|t| clean_title(&t))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| default_job_title(job));
+                (
+                    JobTile {
+                        job: job.id.0.clone(),
+                        title,
+                        running: job.state == "running",
+                        pty: job.pty,
+                    },
+                    job.name.clone(),
+                    None,
+                    false,
+                )
+            } else {
+                // 2. Unified terminals fallback: owner terminals, another session's terminal, or
+                //    a terminal on a remote mesh engine.
+                let terminals = jobs
+                    .ask(ListAllTerminals {
+                        engine: target_engine.clone(),
+                        include_remote: true,
+                    })
+                    .await
+                    .unwrap_or_default();
+                let matched = terminals
+                    .iter()
+                    .find(|t| {
+                        t.id == target_id
+                            && target_engine
+                                .as_deref()
+                                .is_none_or(|e| t.engine.is_empty() || t.engine == e)
+                    })
+                    .or_else(|| {
+                        terminals
+                            .iter()
+                            .rev()
+                            .filter(|t| t.state == "running")
+                            .find(|t| t.name.as_deref() == Some(target_id.as_str()))
+                    })
+                    .or_else(|| {
+                        terminals
+                            .iter()
+                            .rev()
+                            .find(|t| t.name.as_deref() == Some(target_id.as_str()))
+                    });
+                let Some(term) = matched else {
+                    return Ok(ToolOutput::err(format!(
+                        "show_pty: no terminal or job `{query}` found; check `jobs()` for open \
+                         terminals or leave `job` out to start a new one"
+                    )));
+                };
+                let is_own_agent = matches!(
+                    term.opener,
+                    TerminalOpener::Agent { session } if session == cx.session
+                );
+                if !is_own_agent {
+                    let attach_engine = target_engine
+                        .clone()
+                        .or_else(|| (!term.engine.is_empty()).then(|| term.engine.clone()));
+                    let _ = jobs
+                        .ask(AttachWatcher {
+                            id: term.id.clone(),
+                            engine: attach_engine,
+                            session: cx.session,
+                            session_engine: None,
+                            arm_idle: true,
+                        })
+                        .await;
+                }
+                let default_title = [term.name.as_deref(), Some(term.command.as_str())]
+                    .into_iter()
+                    .flatten()
+                    .map(clean_title)
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_else(|| term.id.clone());
+                let title = args
+                    .title
+                    .map(|t| clean_title(&t))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or(default_title);
+                let engine = target_engine
+                    .or_else(|| (!term.engine.is_empty()).then(|| term.engine.clone()));
+                let owner_terminal = matches!(term.opener, TerminalOpener::Owner);
+                (
+                    JobTile {
+                        job: term.id.clone(),
+                        title,
+                        running: term.state == "running",
+                        pty: true,
+                    },
+                    term.name.clone(),
+                    engine,
+                    owner_terminal,
+                )
+            };
+
         self.rt
             .publish(PtyViewOpened {
                 session: cx.session,
                 call_id: cx.call_id.clone(),
                 job: view.job.clone(),
-                name: job.name.clone(),
+                name: resolved_name.clone(),
                 title: view.title.clone(),
                 running: view.running,
                 pty: view.pty,
                 spawned: spawned.is_some(),
+                engine: resolved_engine.clone(),
+                owner_terminal,
             })
             .await;
         let content = job_receipt(
@@ -189,16 +305,23 @@ impl Tool for ShowPtyTool {
             spawned.as_ref(),
             crate::preview::feed_live(),
         );
+        let mut structured = serde_json::json!({
+            "session": cx.session,
+            "job": view.job,
+            "name": resolved_name,
+            "title": view.title,
+            "running": view.running,
+            "pty": view.pty,
+            "spawned": spawned.is_some(),
+        });
+        if let Some(eng) = &resolved_engine {
+            structured["engine"] = serde_json::json!(eng);
+        }
+        if owner_terminal {
+            structured["owner_terminal"] = serde_json::json!(true);
+        }
         Ok(ToolOutput {
-            structured: Some(serde_json::json!({
-                "session": cx.session,
-                "job": view.job,
-                "name": job.name,
-                "title": view.title,
-                "running": view.running,
-                "pty": view.pty,
-                "spawned": spawned.is_some(),
-            })),
+            structured: Some(structured),
             ..ToolOutput::ok(content)
         })
     }
@@ -871,6 +994,8 @@ mod tests {
             running: true,
             pty: false,
             spawned: false,
+            engine: None,
+            owner_terminal: false,
         })
         .unwrap();
         assert_eq!(v["type"], "PtyViewOpened");
@@ -883,6 +1008,21 @@ mod tests {
                 "call_id", "job", "name", "pty", "running", "session", "spawned", "title", "type"
             ]
         );
+        let owner_v = serde_json::to_value(PtyViewOpened {
+            session,
+            call_id: "c2".into(),
+            job: "main".into(),
+            name: Some("main".into()),
+            title: "main".into(),
+            running: true,
+            pty: true,
+            spawned: false,
+            engine: Some("xeus".into()),
+            owner_terminal: true,
+        })
+        .unwrap();
+        assert_eq!(owner_v["engine"], "xeus");
+        assert_eq!(owner_v["owner_terminal"], true);
         let v = serde_json::to_value(NoteViewOpened {
             session,
             call_id: "c".into(),
@@ -1099,5 +1239,84 @@ mod tests {
             not_a_whiteboard("d1", DocKind::Notebook).as_deref(),
             Some("d1 is a notebook, not a whiteboard")
         );
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn show_pty_opens_owner_terminal_and_attaches_watcher() {
+        use kameo::actor::Spawn as _;
+        use wire::RuntimeWire as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        crate::declare_wire(&rt).await.unwrap();
+        let mut rx = rt.wire_events();
+
+        let jobs = match ActorRef::<Jobs>::lookup(tools::JOBS_ACTOR).ok().flatten() {
+            Some(existing) => existing,
+            None => {
+                let actor = Jobs::spawn(Jobs::new(
+                    rt.clone(),
+                    std::time::Duration::from_secs(5),
+                    std::time::Duration::from_secs(60),
+                ));
+                let _ = actor.register(tools::JOBS_ACTOR);
+                actor
+            }
+        };
+
+        let term_id = format!("owner-show-pty-{}", std::process::id());
+        jobs.ask(tools::OpenOwnerTerminal {
+            id: Some(term_id.clone()),
+            rows: 24,
+            cols: 80,
+            cwd: Some(dir.path().to_path_buf()),
+            program: Some(PathBuf::from("/bin/sh")),
+            argv: Some(Vec::new()),
+            name: Some("owner-shell".into()),
+        })
+        .await
+        .expect("open owner terminal");
+
+        let s = SessionId::new();
+        let tool = ShowPtyTool { rt: rt.clone() };
+        let out = tool
+            .call(
+                ShowPtyArgs {
+                    job: Some(term_id.clone()),
+                    ..ShowPtyArgs::default()
+                },
+                ToolCx {
+                    session: s,
+                    call_id: "call_owner_show_pty".into(),
+                    resources: tools::SessionResources::durable_arc(dir.path()),
+                    cancel: tools::CancellationToken::new(),
+                    quiet: false,
+                    promote_after: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "show_pty failed: {}", out.content);
+        let st = out.structured.as_ref().expect("structured output");
+        assert_eq!(st["job"], term_id);
+        assert_eq!(st["pty"], true);
+        assert_eq!(st["owner_terminal"], true);
+
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.event["type"], "PtyViewOpened");
+        assert_eq!(frame.event["job"], term_id);
+        assert_eq!(frame.event["owner_terminal"], true);
+
+        let _ = jobs
+            .ask(tools::CloseOwnerTerminal {
+                id: term_id,
+                origin: tools::CancelOrigin::Shutdown,
+                by_session: None,
+            })
+            .await;
     }
 }

@@ -230,11 +230,14 @@ binary-owned; all of them are rewritten on every start.
   click and pop out (design doc 205); http(s) only, the same origin again
   reuses the tile. You do not see the page: read it with `read_url` or
   `browser_*`.
-- `show_pty{job?, command?, cwd?, name?, title?}` shows a job in the same
-  kind of tile: a `start` terminal the user can type into, or a `shell` job's
-  live log (`job` = id or name); without `job` it starts a new terminal as
-  `start` does (`command`, or no arguments for the user's login shell) and
-  shows it. `show_note{doc, block?, title?}` opens a note, board, knowledge
+- `show_pty{job?, engine?, command?, cwd?, name?, title?}` shows any
+  terminal in the same kind of tile — one you started with `start`, an
+  owner-opened terminal, or one on another mesh engine (`<engine>:<id>`) —
+  or a `shell` job's live log (`job` = id or name); showing a terminal you
+  did not open also attaches this chat to its `<job_idle>`/`<job_result>`
+  wake-ups. Without `job` it starts a new terminal as `start` does
+  (`command`, or no arguments for the user's login shell) and shows it.
+  `show_note{doc, block?, title?}` opens a note, board, knowledge
   page or meeting note there (`doc` as the `doc_*` tools take it), live as
   you edit it (design doc 211). `show_whiteboard{whiteboard, title?}` opens a
   whiteboard (design doc 218) the same way; act on it with the `wb_*` runtime
@@ -274,7 +277,10 @@ binary-owned; all of them are rewritten on every start.
   and dismissing the set ends your turn. Only for decisions with real
   tradeoffs you cannot settle from context.
 - The shell tool returns within a few seconds or hands back a job id;
-  `<job_result>` arrives when it ends. `jobs` lists, `cancel_job` kills.
+  `<job_result>` arrives when it ends. `jobs` lists all terminals (yours
+  and the owner's, local and remote) plus this session's non-PTY `shell()`
+  jobs; `cancel_job` closes any terminal or job (closing a terminal you did
+  not open asks the owner first).
 - `{{secret:NAME}}` in any tool argument — a shell command, a header, a URL,
   file content, an MCP tool's field — is swapped for the vault's value when
   the tool runs; you, the transcript and the approval card see only the
@@ -287,11 +293,16 @@ binary-owned; all of them are rewritten on every start.
   `secret_capture` stores a tool's output as one without showing it to you,
   `secret_restore` makes an older version current — no tool returns a value,
   and a call carrying a placeholder always asks unless approvals are off.
-- `start{command, name?, ready?}` runs on a pseudo-terminal; `send`/`screen`/
-  `wait` drive it; use it for REPLs, servers, TUIs and prompts — `shell` for
-  anything that runs and exits (22). A reply ending `user attached · typed Ns
-  ago` means the user is typing into that terminal (55): read the screen
-  before sending more.
+- One terminal model: terminals you open with `start{command, name?, ready?}`
+  and terminals the owner opens (locally or on a named mesh engine,
+  `<engine>:<id>`) are the same kind of object. `screen` (rendered at the
+  terminal's real current size), `wait`, `send` (`text`/`keys`/`enter`/
+  `signal`), `cancel_job`, `show_pty`, `jobs`, and `node_shell` all work
+  identically on any terminal id (`shell` stays for one-shot commands that
+  run and exit). An attached terminal or any terminal you `send`/`wait`/
+  `show_pty` also delivers `<job_idle>` and `<job_result>` wake-ups to this
+  chat. A reply ending `user attached · typed Ns ago` means the user is
+  typing into that terminal (55): read the screen before sending more.
 - `browser_*` (23) when a page needs JavaScript, a form, clicking through,
   or a visual check; `read_url` for plain pages. `browser_open{url}` returns
   the readable text and element refs (`ref=eN`). Refs go stale after ANY
