@@ -272,22 +272,25 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
 
   if (collapsed) {
     return (
-      <div
-        data-terminal-composer-collapsed=""
-        className="absolute right-[calc(12px+var(--safe-right,0px))] bottom-[calc(12px+var(--safe-bottom,0px))] z-30"
-        onPointerDown={(e) => e.stopPropagation()}
-      >
-        <button
-          type="button"
-          aria-label="Expand composer"
-          onClick={() => setCollapsed(false)}
-          className="wb-glass wb-press flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold"
+      <>
+        <div data-terminal-composer-clearance="" aria-hidden className="h-[calc(28px+var(--safe-bottom,0px))] shrink-0" />
+        <div
+          data-terminal-composer-collapsed=""
+          className="absolute right-[calc(12px+var(--safe-right,0px))] bottom-[calc(12px+var(--safe-bottom,0px))] z-30"
+          onPointerDown={(e) => e.stopPropagation()}
         >
-          <MessageSquare className="size-3.5 shrink-0" aria-hidden />
-          <span className="max-w-[10rem] truncate">{session ? shortName(sessionTitle, 20) : 'New session'}</span>
-          <ChevronUp className="size-3.5 shrink-0 opacity-60" aria-hidden />
-        </button>
-      </div>
+          <button
+            type="button"
+            aria-label="Expand composer"
+            onClick={() => setCollapsed(false)}
+            className="wb-glass wb-press flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold"
+          >
+            <MessageSquare className="size-3.5 shrink-0" aria-hidden />
+            <span className="max-w-[10rem] truncate">{session ? shortName(sessionTitle, 20) : 'New session'}</span>
+            <ChevronUp className="size-3.5 shrink-0 opacity-60" aria-hidden />
+          </button>
+        </div>
+      </>
     )
   }
 

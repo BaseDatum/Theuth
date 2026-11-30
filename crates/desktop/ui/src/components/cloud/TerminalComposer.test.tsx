@@ -380,9 +380,13 @@ describe('NodeTerminal + TerminalComposer DOM integration', () => {
     await click(el.querySelector('button[aria-label="Collapse composer"]'))
     expect(el.querySelector('[data-terminal-composer]')).toBeNull()
     expect(el.querySelector('[data-terminal-composer-collapsed]')).not.toBeNull()
+    const clearance = el.querySelector('[data-terminal-composer-clearance]')
+    expect(clearance).not.toBeNull()
+    expect(clearance?.className).toContain('h-[calc(28px+var(--safe-bottom,0px))]')
 
     await click(el.querySelector('button[aria-label="Expand composer"]'))
     expect(el.querySelector('[data-terminal-composer]')).not.toBeNull()
+    expect(el.querySelector('[data-terminal-composer-clearance]')).toBeNull()
 
     // Send on "New session": resolves shell_cwd, creates session on xeus with cwd, opens pane beside tile.
     await typeInComposer('debug the failing test')
