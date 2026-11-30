@@ -61,11 +61,10 @@ const GLYPHS: Record<HarnessKey, Glyph> = {
       <path d="m18.4 5.6-12.8 12.8" />
     </svg>
   ),
-  // Code brackets.
+  // Squared-off blocky "O": OpenCode's mark (4:5 proportions, hollow centre, sharp corners).
   opencode: ({ className }) => (
-    <svg {...line} className={className}>
-      <path d="m8 7-5 5 5 5" />
-      <path d="m16 7 5 5-5 5" />
+    <svg {...line} strokeWidth={3.5} strokeLinejoin="miter" className={className}>
+      <rect x="6.25" y="4.5" width="11.5" height="15" />
     </svg>
   ),
   // A hexagon holding a prompt.
