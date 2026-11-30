@@ -6,11 +6,16 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronRight,
   Code2,
+  Copy,
   ExternalLink,
+  Eye,
   Focus,
   History,
   Layers,
+  MoreHorizontal,
   Pause,
   Pencil,
   Play,
@@ -22,13 +27,21 @@ import {
   ShieldCheck,
   ShieldOff,
   Square,
+  Trash2,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { type KeyboardEvent, useEffect, useMemo, useState } from 'react'
 import type { DeckInteractContextValue } from '@/components/chat/surface/deck-context'
 import { SidebarLead } from '@/components/nav/SectionBand'
 import { useInsideTile, useSetTileTitle } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { useOptionalSidebar } from '@/components/ui/sidebar'
 import { isMacDesktop } from '@/lib/hotkeys'
 import { notify } from '@/lib/notify'
@@ -36,17 +49,30 @@ import { canPopout, isPopout, openPopout } from '@/lib/popout'
 import { cornerPad } from '@/lib/sidebar-corner'
 import { cn } from '@/lib/utils'
 import { RpcError } from '@/rpc/client'
+import { computeSectionBindReport } from './deck-bind'
+import { DeckBindBadge, DeckBindInspectBar } from './DeckBindBadge'
+import {
+  deriveRuntimeSummary,
+  formatAuthorName,
+  formatCountdown,
+  formatInterval,
+  formatLivePillLabel,
+  formatRelativeAge,
+  formatSectionKind,
+} from './deck-format'
 import { DeckHtmlSection } from './DeckHtmlSection'
+import { DeckIntervalPicker } from './DeckIntervalPicker'
 import { DeckNoteSection } from './deck-markdown'
 import { DeckOpenUISection } from './DeckOpenUISection'
 import { DeckSurfaceSection, lookupPath } from './DeckSurfaceSection'
 import {
   deckControlAvailability,
-  safeIsoTimestamp,
   type DeckMeshStatus,
   type DeckSection,
   type RuntimeState,
+  type RuntimeSummaryState,
   type ScriptRevision,
+  type SectionBindReport,
   type SectionKind,
   type SectionRevision,
   type SourceHealthState,
@@ -54,14 +80,13 @@ import {
 } from './types'
 import { type DeckLiveState, selectSectionDeckData, useDeckLive } from './useDeckLive'
 
-const STATE_STYLE: Record<RuntimeState, string> = {
-  stopped: 'bg-layer-2 text-fg-tertiary',
-  starting: 'bg-info/15 text-info',
-  streaming: 'bg-success/15 text-success',
-  paused: 'bg-warning/15 text-warning',
-  scheduled_idle: 'bg-info/15 text-info',
-  waiting_approval: 'bg-warning/20 text-warning',
-  error: 'bg-danger/15 text-danger',
+const SUMMARY_STATE_STYLE: Record<RuntimeSummaryState, { pill: string; dot: string }> = {
+  live: { pill: 'bg-success/15 text-success', dot: 'bg-success animate-pulse' },
+  paused: { pill: 'bg-warning/15 text-warning', dot: 'bg-warning' },
+  stopped: { pill: 'bg-layer-2 text-fg-tertiary', dot: 'bg-fg-tertiary/60' },
+  error: { pill: 'bg-danger/15 text-danger', dot: 'bg-danger' },
+  pending_review: { pill: 'bg-warning/20 text-warning', dot: 'bg-warning' },
+  idle: { pill: 'bg-info/15 text-info', dot: 'bg-info' },
 }
 
 const SOURCE_HEALTH_STYLE: Record<SourceHealthState, string> = {
@@ -77,6 +102,15 @@ export function formatLagMs(lagMs?: number | null): string {
   if (clamped < 1000) return `${clamped}ms`
   if (clamped < 60_000) return `${(clamped / 1000).toFixed(1)}s`
   return `${Math.round(clamped / 1000)}s`
+}
+
+async function copyIdToClipboard(label: string, id: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(id)
+    notify(`Copied ${label}`)
+  } catch {
+    notify.error(`Could not copy ${label}`)
+  }
 }
 
 export function DeckMeshBar({
@@ -212,7 +246,9 @@ function isConflictError(err: unknown): boolean {
 
 function formatScriptSchedule(script: ScriptRevision): string {
   const parts: string[] = []
-  if (script.interval_secs != null) parts.push(`every ${script.interval_secs}s`)
+  if (script.interval_secs != null) {
+    parts.push(formatInterval(script.interval_secs) ?? `every ${script.interval_secs}s`)
+  }
   if (script.schedule_cron) parts.push(`cron: ${script.schedule_cron}`)
   return parts.length > 0 ? parts.join(' · ') : 'manual / on-demand'
 }
@@ -247,8 +283,7 @@ function formatTriggerCondition(t: TriggerSpec): string {
 }
 
 function formatHistoryTime(at: number): string {
-  const iso = safeIsoTimestamp(at)
-  return iso ? new Date(iso).toLocaleTimeString() : '—'
+  return formatRelativeAge(at) ?? '—'
 }
 
 function SectionItem({
@@ -260,7 +295,11 @@ function SectionItem({
   embedded,
   pinned,
   interactive,
+  inspectMode,
   sectionData,
+  bindReport,
+  lastFrameAt,
+  htmlStatus,
   activeScript,
   interactCtx,
   state,
@@ -273,7 +312,11 @@ function SectionItem({
   embedded: boolean
   pinned: boolean
   interactive: boolean
+  inspectMode: boolean
   sectionData: unknown
+  bindReport: SectionBindReport
+  lastFrameAt: string | null
+  htmlStatus: { state: string; last_frame_at: string | null; error: string | null }
   activeScript: ScriptRevision | null
   interactCtx: DeckInteractContextValue
   state: DeckLiveState
@@ -288,12 +331,14 @@ function SectionItem({
   const [historyOpen, setHistoryOpen] = useState(false)
   const [history, setHistory] = useState<SectionRevision[] | null>(null)
 
-  const data = useMemo(
+  const slicedData = useMemo(
     () => sectionPayload(sectionData, section.data_key),
     [sectionData, section.data_key],
   )
 
   const span = Math.max(1, Math.min(12, section.col_span || 12))
+  const updatedAge = formatRelativeAge(section.updated_at)
+  const updatedBy = formatAuthorName(section.updated_by)
 
   const startEdit = () => {
     setEditBaseRev(section.rev)
@@ -336,7 +381,7 @@ function SectionItem({
         setConflictMessage(
           e instanceof Error
             ? e.message
-            : `Section changed on the server while you were editing rev ${baseRev}.`,
+            : `Section changed while you were editing Revision ${baseRev}.`,
         )
         void state.refetch()
       } else {
@@ -406,19 +451,30 @@ function SectionItem({
       data-deck-section-kind={section.kind}
       style={!embedded ? { gridColumn: `span ${span} / span ${span}` } : undefined}
       className={cn(
-        'flex min-w-0 flex-col rounded-xl border bg-layer-1/60',
+        'group/section flex min-w-0 flex-col rounded-xl border bg-layer-1/60 transition-colors',
         focused ? 'border-fg-accent ring-1 ring-fg-accent/40' : 'border-border-subtle',
-        embedded ? 'p-2.5' : 'p-3.5',
+        embedded ? 'p-2.5' : 'p-4',
       )}
     >
-      <header className="mb-2 flex items-center gap-2">
-        <span className="rounded bg-layer-2 px-1.5 py-0.5 font-mono text-[10px] text-fg-tertiary">
-          {section.alias}
-        </span>
-        <h3 className="min-w-0 flex-1 truncate text-xs font-semibold text-fg-primary">{section.title}</h3>
-        <span className="shrink-0 text-[10px] text-fg-tertiary">
-          rev {section.rev} · {section.updated_by}
-        </span>
+      <header className="mb-2.5 flex items-center gap-2">
+        <h3 className="min-w-0 flex-1 truncate text-xs font-semibold text-fg-primary">
+          {section.title || 'Untitled section'}
+        </h3>
+
+        <DeckBindBadge report={bindReport} inspectMode={inspectMode} />
+
+        {!embedded && (
+          <span
+            className={cn(
+              'hidden shrink-0 text-[10px] text-fg-tertiary transition-opacity sm:inline',
+              inspectMode ? 'opacity-100' : 'opacity-0 group-hover/section:opacity-100',
+            )}
+          >
+            Revision {section.rev} · {updatedBy}
+            {updatedAge ? ` · ${updatedAge}` : ''}
+          </span>
+        )}
+
         {!embedded && (
           <div className="flex items-center gap-0.5">
             <button
@@ -428,7 +484,9 @@ function SectionItem({
               disabled={mutating}
               className={cn(
                 'rounded p-1 hover:bg-layer-2 hover:text-fg-primary disabled:opacity-40',
-                focused ? 'text-fg-accent' : 'text-fg-tertiary',
+                focused
+                  ? 'text-fg-accent'
+                  : 'text-fg-tertiary opacity-0 group-hover/section:opacity-100 focus:opacity-100',
               )}
               onClick={() => void handleFocus()}
             >
@@ -437,53 +495,49 @@ function SectionItem({
             <button
               type="button"
               aria-label={`Edit ${section.title}`}
-              className="rounded p-1 text-fg-tertiary hover:bg-layer-2 hover:text-fg-primary"
+              className="rounded p-1 text-fg-tertiary opacity-0 hover:bg-layer-2 hover:text-fg-primary group-hover/section:opacity-100 focus:opacity-100"
               onClick={editing ? cancelEdit : startEdit}
             >
               <Pencil className="size-3.5" />
             </button>
-            <button
-              type="button"
-              aria-label={`History for ${section.title}`}
-              className="rounded p-1 text-fg-tertiary hover:bg-layer-2 hover:text-fg-primary"
-              onClick={() => void toggleHistory()}
-            >
-              <History className="size-3.5" />
-            </button>
-            {index > 0 && (
-              <button
-                type="button"
-                aria-label={`Move ${section.title} up`}
-                disabled={mutating}
-                className="rounded p-1 text-fg-tertiary hover:bg-layer-2 hover:text-fg-primary disabled:opacity-40"
-                onClick={() => void handleMove(index - 1)}
-              >
-                <ArrowUp className="size-3.5" />
-              </button>
-            )}
-            {index < total - 1 && (
-              <button
-                type="button"
-                aria-label={`Move ${section.title} down`}
-                disabled={mutating}
-                className="rounded p-1 text-fg-tertiary hover:bg-layer-2 hover:text-fg-primary disabled:opacity-40"
-                onClick={() => void handleMove(index + 1)}
-              >
-                <ArrowDown className="size-3.5" />
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label={`Archive ${section.title}`}
-              disabled={mutating}
-              className="rounded p-1 text-fg-tertiary hover:bg-layer-2 hover:text-danger disabled:opacity-40"
-              onClick={() => void handleArchive()}
-            >
-              <Archive className="size-3.5" />
-            </button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={`More actions for ${section.title}`}
+                  className="rounded p-1 text-fg-tertiary opacity-0 hover:bg-layer-2 hover:text-fg-primary group-hover/section:opacity-100 focus:opacity-100 data-[state=open]:opacity-100"
+                >
+                  <MoreHorizontal className="size-3.5" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => void toggleHistory()}>
+                  <History /> Revision history
+                </DropdownMenuItem>
+                {index > 0 && (
+                  <DropdownMenuItem disabled={mutating} onSelect={() => void handleMove(index - 1)}>
+                    <ArrowUp /> Move earlier
+                  </DropdownMenuItem>
+                )}
+                {index < total - 1 && (
+                  <DropdownMenuItem disabled={mutating} onSelect={() => void handleMove(index + 1)}>
+                    <ArrowDown /> Move later
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem onSelect={() => void copyIdToClipboard('section ID', section.id)}>
+                  <Copy /> Copy ID
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" disabled={mutating} onSelect={() => void handleArchive()}>
+                  <Archive /> Archive section
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         )}
       </header>
+
+      {inspectMode && !embedded && <DeckBindInspectBar report={bindReport} />}
 
       {editing ? (
         <div className="space-y-2">
@@ -494,7 +548,7 @@ function SectionItem({
             >
               <p>
                 {conflictMessage ??
-                  `Section updated concurrently to rev ${section.rev} while you were editing rev ${editBaseRev}. Saving will verify against rev ${editBaseRev}.`}
+                  `Section updated concurrently to Revision ${section.rev} while you were editing Revision ${editBaseRev}. Saving will verify against Revision ${editBaseRev}.`}
               </p>
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
@@ -504,7 +558,7 @@ function SectionItem({
                   disabled={saving}
                   onClick={reloadLatestIntoEditor}
                 >
-                  Reload latest (rev {section.rev})
+                  Reload latest (Revision {section.rev})
                 </Button>
                 <Button
                   size="sm"
@@ -539,7 +593,7 @@ function SectionItem({
               Cancel
             </Button>
             <Button size="sm" disabled={saving} onClick={() => void saveEdit()}>
-              Save (rev {activeBaseRev} → {activeBaseRev + 1})
+              Save (Revision {activeBaseRev} → {activeBaseRev + 1})
             </Button>
           </div>
         </div>
@@ -549,8 +603,9 @@ function SectionItem({
           sectionId={section.id}
           source={section.content}
           dataKey={section.data_key}
-          data={data}
+          data={slicedData}
           dataVersion={state.dataVersion}
+          lastFrameAt={lastFrameAt}
           runtime={state.runtime}
           activeScript={activeScript}
           pinned={pinned}
@@ -561,7 +616,8 @@ function SectionItem({
         <DeckSurfaceSection
           sectionId={section.id}
           template={section.content}
-          data={data}
+          data={sectionData}
+          dataKey={section.data_key}
           context={interactCtx}
           bare={embedded}
         />
@@ -570,7 +626,9 @@ function SectionItem({
           sectionId={section.id}
           title={section.title}
           html={section.content}
-          data={data}
+          data={slicedData}
+          status={htmlStatus}
+          maxHeight={section.height}
           compact={embedded}
           pinned={pinned}
           interactive={interactive}
@@ -581,13 +639,13 @@ function SectionItem({
           }
         />
       ) : (
-        <DeckNoteSection content={section.content} data={data} />
+        <DeckNoteSection content={section.content} data={slicedData} />
       )}
 
       {historyOpen && history && (
-        <div className="mt-2 rounded-lg border border-border-subtle bg-background/80 p-2 text-[11px]">
-          <div className="mb-1 flex items-center justify-between font-medium text-fg-secondary">
-            <span>Section Revision History ({history.length})</span>
+        <div className="mt-2.5 rounded-lg border border-border-subtle bg-background/80 p-2.5 text-[11px]">
+          <div className="mb-1.5 flex items-center justify-between font-medium text-fg-secondary">
+            <span>Revision history ({history.length})</span>
             <button type="button" onClick={() => setHistoryOpen(false)} aria-label="Close history">
               <X className="size-3.5" />
             </button>
@@ -599,9 +657,10 @@ function SectionItem({
               .map((h) => (
                 <li key={h.rev} className="flex items-baseline justify-between gap-2 text-fg-tertiary">
                   <span>
-                    <strong className="text-fg-primary">r{h.rev}</strong> · {h.summary} ({h.by})
+                    <strong className="text-fg-primary">Revision {h.rev}</strong> · {h.summary || 'Updated'} ·{' '}
+                    {formatAuthorName(h.by)}
                   </span>
-                  <span>{formatHistoryTime(h.at)}</span>
+                  <span className="shrink-0">{formatHistoryTime(h.at)}</span>
                 </li>
               ))}
           </ul>
@@ -660,6 +719,8 @@ function DeckViewInner({
   const [showScript, setShowScript] = useState(false)
   const [showAdd, setShowAdd] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
+  const [inspectMode, setInspectMode] = useState(false)
+  const [editingTitle, setEditingTitle] = useState<string | null>(null)
   const [newKind, setNewKind] = useState<SectionKind>('note')
   const [newTitle, setNewTitle] = useState('')
   const [newSpan, setNewSpan] = useState(6)
@@ -667,12 +728,39 @@ function DeckViewInner({
   const [scriptActionBusy, setScriptActionBusy] = useState(false)
   const [approvalBusy, setApprovalBusy] = useState(false)
   const [restoringId, setRestoringId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [purgingArchived, setPurgingArchived] = useState(false)
+  const [confirmPurge, setConfirmPurge] = useState(false)
   const [trustConfirmOpen, setTrustConfirmOpen] = useState(false)
   const [trustBusy, setTrustBusy] = useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
 
   const detail = state.detail
   const rt = state.runtime
   const latestPending = detail?.pending_script ?? null
+
+  const latestFrameAt =
+    state.liveFrame?.emitted_at ??
+    state.lastSnapshot?.created_at ??
+    rt?.last_ok_at ??
+    null
+
+  const runtimeSummary = useMemo(
+    () => deriveRuntimeSummary(detail, rt, latestFrameAt),
+    [detail, rt, latestFrameAt],
+  )
+
+  // Live relative-time & next-run countdown ticker (1s) when viewing a full live Deck with timestamps.
+  const shouldTick =
+    !embedded &&
+    !snapshotId &&
+    Boolean(runtimeSummary.last_frame_at || runtimeSummary.next_run_at)
+
+  useEffect(() => {
+    if (!shouldTick) return
+    const id = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [shouldTick])
 
   // Freeze the pending revision + canonical digest when the user starts reviewing it so a
   // newly proposed revision can NEVER silently swap underneath an in-progress click (B3 TOCTOU).
@@ -681,6 +769,8 @@ function DeckViewInner({
   useEffect(() => {
     setReviewedPending(null)
     setTrustConfirmOpen(false)
+    setEditingTitle(null)
+    setConfirmPurge(false)
   }, [deckId])
 
   useEffect(() => {
@@ -734,6 +824,14 @@ function DeckViewInner({
     ],
   )
 
+  const backendBindById = useMemo(() => {
+    const map = new Map<string, SectionBindReport>()
+    for (const item of detail?.bind_report ?? []) {
+      map.set(item.section_id, item)
+    }
+    return map
+  }, [detail?.bind_report])
+
   if (state.isPending && !detail) {
     return <div className="p-4 text-xs text-fg-tertiary">Loading Deck…</div>
   }
@@ -759,7 +857,18 @@ function DeckViewInner({
   const isTrusted = Boolean(rt?.trusted ?? detail.trust?.trusted ?? false)
   const trustAudit = detail.trust_audit ?? []
 
-  const activePendingReview = reviewedPending && reviewedPending.deck_id === deckId ? reviewedPending : latestPending
+  const canSetSchedule = Boolean(
+    state.setSchedule && (state.capabilities ? state.capabilities.scheduleSet : true),
+  )
+  const canDeleteArchived = Boolean(
+    state.sectionDelete && (state.capabilities ? state.capabilities.sectionDelete : true),
+  )
+  const canPurgeArchived = Boolean(
+    state.archivedPurge && (state.capabilities ? state.capabilities.archivedPurge : true),
+  )
+
+  const activePendingReview =
+    reviewedPending && reviewedPending.deck_id === deckId ? reviewedPending : latestPending
   const pendingSwapped = Boolean(
     activePendingReview &&
       latestPending &&
@@ -773,11 +882,28 @@ function DeckViewInner({
     ...(snapshotId ? { snapshot: snapshotId } : {}),
   }
 
+  const commitTitle = () => {
+    const next = editingTitle?.trim()
+    setEditingTitle(null)
+    if (next && next !== detail.doc.title && state.renameDeck) {
+      void state.renameDeck(next)
+    }
+  }
+
+  const onTitleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.currentTarget.blur()
+    } else if (e.key === 'Escape') {
+      setEditingTitle(null)
+      e.currentTarget.blur()
+    }
+  }
+
   const handleApproveReviewed = async (andStart: boolean) => {
     if (embedded || !activePendingReview) return
     const digest = activePendingReview.revision_sha256?.trim()
     if (!digest) {
-      notify.error('Cannot approve script without canonical revision_sha256 digest')
+      notify.error('Cannot approve script without verification digest')
       return
     }
     setScriptActionBusy(true)
@@ -854,10 +980,99 @@ function DeckViewInner({
     }
   }
 
+  const handleDeleteArchived = async (sec: DeckSection) => {
+    if (deletingId || !state.sectionDelete) return
+    setDeletingId(sec.id)
+    try {
+      const ok = await state.sectionDelete(sec.id)
+      if (ok) notify(`Deleted "${sec.title}" permanently`)
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  const handlePurgeArchived = async () => {
+    if (purgingArchived || !state.archivedPurge) return
+    setPurgingArchived(true)
+    try {
+      const ok = await state.archivedPurge()
+      if (ok) {
+        notify('Deleted all archived sections')
+        setConfirmPurge(false)
+      }
+    } finally {
+      setPurgingArchived(false)
+    }
+  }
+
   const isNonHome = Boolean(rt?.mesh && !rt.mesh.is_home)
-  const nonHomeTitle = rt?.mesh && !rt.mesh.is_home
-    ? `Execution is owned by home engine ${rt.mesh.home_engine_id}`
-    : undefined
+  const nonHomeTitle =
+    rt?.mesh && !rt.mesh.is_home
+      ? `Execution is owned by home engine ${rt.mesh.home_engine_id}`
+      : undefined
+
+  const pillTone = SUMMARY_STATE_STYLE[runtimeSummary.state]
+  const pillLabel = formatLivePillLabel(runtimeSummary)
+  const updatedAgeLabel = formatRelativeAge(runtimeSummary.last_frame_at, nowMs)
+  const nextRunLabel =
+    runtimeSummary.state === 'live' || runtimeSummary.state === 'idle'
+      ? formatCountdown(runtimeSummary.next_run_at, nowMs)
+      : null
+
+  const htmlStatus = {
+    state: runtimeSummary.state,
+    last_frame_at: runtimeSummary.last_frame_at ?? null,
+    error: runtimeSummary.last_error?.message ?? null,
+  }
+
+  const renderLiveStatusCluster = () => (
+    <div className="flex flex-wrap items-center gap-2">
+      <span
+        className={cn(
+          'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium',
+          pillTone.pill,
+        )}
+        data-deck-runtime-state={rtState}
+        data-deck-summary-state={runtimeSummary.state}
+      >
+        <span className={cn('size-1.5 rounded-full', pillTone.dot)} />
+        {pillLabel}
+      </span>
+
+      {!embedded && !pinned && updatedAgeLabel && (
+        <span className="text-[11px] text-fg-tertiary" data-deck-updated-age>
+          updated {updatedAgeLabel}
+        </span>
+      )}
+      {!embedded && !pinned && nextRunLabel && (
+        <span className="text-[11px] text-fg-tertiary" data-deck-next-run>
+          · next {nextRunLabel}
+        </span>
+      )}
+
+      {!embedded && isTrusted && (
+        <span
+          className="inline-flex items-center gap-1 rounded-full bg-fg-accent/15 px-2 py-0.5 text-[10px] font-medium text-fg-accent"
+          data-deck-trusted-badge
+        >
+          <ShieldCheck className="size-3" /> Trusted
+        </span>
+      )}
+      {rt?.stale && (
+        <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning">
+          <AlertTriangle className="size-3" /> Stale
+        </span>
+      )}
+      {snapshotId && (
+        <span
+          className="rounded-full bg-layer-2 px-2 py-0.5 text-[10px] font-medium text-fg-tertiary"
+          data-deck-pinned-badge
+        >
+          Pinned snapshot
+        </span>
+      )}
+    </div>
+  )
 
   const renderRuntimeControls = () => (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -912,14 +1127,23 @@ function DeckViewInner({
       {!pinned && controls.runOnce && (
         <Button
           size="sm"
-          variant="ghost"
+          variant="outline"
           data-deck-chrome-control="run_once"
           title={nonHomeTitle}
           disabled={state.controlBusy || isNonHome}
           onClick={() => void state.controlRuntime('run_once')}
         >
-          <RefreshCw className="size-3.5" /> Run once
+          <RefreshCw className="size-3.5" /> Run now
         </Button>
+      )}
+      {!pinned && canRun && canSetSchedule && (
+        <DeckIntervalPicker
+          intervalSecs={runtimeSummary.interval_secs}
+          cron={runtimeSummary.cron}
+          disabled={state.controlBusy || isNonHome}
+          title={nonHomeTitle}
+          onSelectInterval={(secs) => state.setSchedule!(secs, null)}
+        />
       )}
       {pinned && (
         <Link
@@ -927,7 +1151,7 @@ function DeckViewInner({
           params={{ id: deckId }}
           search={section ? { section } : {}}
           data-deck-view-live
-          className="inline-flex items-center rounded-md border border-border-subtle px-2 py-1 text-xs font-medium text-fg-secondary hover:bg-layer-2 hover:text-fg-primary"
+          className="inline-flex items-center rounded-md border border-border-subtle px-2.5 py-1 text-xs font-medium text-fg-secondary hover:bg-layer-2 hover:text-fg-primary"
         >
           View live
         </Link>
@@ -954,6 +1178,16 @@ function DeckViewInner({
           <ShieldCheck className="size-3.5" /> Trust this Deck
         </Button>
       )}
+      <Button
+        size="sm"
+        variant={inspectMode ? 'secondary' : 'ghost'}
+        aria-pressed={inspectMode}
+        data-deck-inspect-toggle
+        title="Show section data bindings"
+        onClick={() => setInspectMode((v) => !v)}
+      >
+        <Eye className="size-3.5" /> Inspect
+      </Button>
       <Button size="sm" variant="outline" onClick={() => setShowAdd((v) => !v)}>
         <Plus className="size-3.5" /> Section
       </Button>
@@ -981,12 +1215,32 @@ function DeckViewInner({
           <ExternalLink className="size-3.5" />
         </Button>
       )}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button size="sm" variant="ghost" aria-label="Deck actions" data-deck-overflow-trigger>
+            <MoreHorizontal className="size-3.5" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {state.renameDeck && (
+            <DropdownMenuItem onSelect={() => setEditingTitle(detail.doc.title || '')}>
+              <Pencil /> Rename Deck
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={() => void copyIdToClipboard('Deck ID', deckId)}>
+            <Copy /> Copy ID
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   )
 
   return (
     <div
-      className={cn('flex min-h-0 flex-1 flex-col', embedded ? 'h-full overflow-y-auto p-2.5' : 'h-full overflow-hidden')}
+      className={cn(
+        'flex min-h-0 flex-1 flex-col',
+        embedded ? 'h-full overflow-y-auto p-2.5' : 'h-full overflow-hidden',
+      )}
       data-deck-view={deckId}
       data-deck-embedded={embedded || undefined}
     >
@@ -996,74 +1250,51 @@ function DeckViewInner({
           className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2"
           data-deck-slim-toolbar
         >
-          <div className="flex items-center gap-2">
-            <span
-              className={cn('rounded-full px-2 py-0.5 text-[10px] font-medium', STATE_STYLE[rtState])}
-              data-deck-runtime-state={rtState}
-            >
-              {rtState}
-            </span>
-            {!embedded && isTrusted && (
-              <span
-                className="inline-flex items-center gap-1 rounded-full bg-fg-accent/15 px-2 py-0.5 text-[10px] font-medium text-fg-accent"
-                data-deck-trusted-badge
-              >
-                <ShieldCheck className="size-3" /> Trusted
-              </span>
-            )}
-            {rt?.stale && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning">
-                <AlertTriangle className="size-3" /> stale
-              </span>
-            )}
-            {snapshotId && (
-              <span className="rounded-full bg-layer-2 px-2 py-0.5 font-mono text-[10px] text-fg-tertiary">
-                pinned:{snapshotId.slice(0, 8)}
-              </span>
-            )}
-          </div>
+          {renderLiveStatusCluster()}
           {!embedded && renderRuntimeControls()}
         </div>
       ) : (
         <header
           data-tauri-drag-region={(!embedded && !insideTile && mac) || undefined}
           className={cn(
-            'flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle',
-            embedded ? 'pb-2 mb-2' : 'px-4 py-2.5',
+            'flex shrink-0 flex-wrap items-center gap-3 border-b border-border-subtle',
+            embedded ? 'mb-2 pb-2' : 'px-4 py-3',
             !embedded && !insideTile && mac && sidebar && cornerPad(sidebar),
           )}
         >
           {!embedded && !insideTile && sidebar && <SidebarLead />}
           <Layers className="size-4 shrink-0 text-fg-secondary" />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <h1 className={cn('truncate font-semibold', embedded ? 'text-xs' : 'text-sm')}>
-                {detail.doc.title}
-              </h1>
-              <span
-                className={cn('rounded-full px-2 py-0.5 text-[10px] font-medium', STATE_STYLE[rtState])}
-                data-deck-runtime-state={rtState}
-              >
-                {rtState}
-              </span>
-              {!embedded && isTrusted && (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full bg-fg-accent/15 px-2 py-0.5 text-[10px] font-medium text-fg-accent"
-                  data-deck-trusted-badge
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {!embedded && editingTitle !== null ? (
+                <input
+                  autoFocus
+                  aria-label="Deck title"
+                  data-deck-title-input
+                  value={editingTitle}
+                  onChange={(e) => setEditingTitle(e.target.value)}
+                  onBlur={commitTitle}
+                  onKeyDown={onTitleKeyDown}
+                  className="min-w-[160px] rounded-md border border-fg-accent bg-background px-2 py-0.5 text-sm font-semibold outline-none"
+                />
+              ) : (
+                <h1
+                  className={cn(
+                    'truncate font-semibold',
+                    embedded ? 'text-xs' : 'text-sm',
+                    !embedded && state.renameDeck && 'cursor-pointer rounded px-1 -mx-1 hover:bg-layer-2',
+                  )}
+                  title={!embedded && state.renameDeck ? 'Click to rename' : undefined}
+                  onClick={() => {
+                    if (!embedded && state.renameDeck) {
+                      setEditingTitle(detail.doc.title || '')
+                    }
+                  }}
                 >
-                  <ShieldCheck className="size-3" /> Trusted
-                </span>
+                  {detail.doc.title || 'Untitled Deck'}
+                </h1>
               )}
-              {rt?.stale && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning">
-                  <AlertTriangle className="size-3" /> stale
-                </span>
-              )}
-              {snapshotId && (
-                <span className="rounded-full bg-layer-2 px-2 py-0.5 font-mono text-[10px] text-fg-tertiary">
-                  pinned:{snapshotId.slice(0, 8)}
-                </span>
-              )}
+              {renderLiveStatusCluster()}
             </div>
             {!embedded && detail.doc.description && (
               <p className="truncate text-xs text-fg-tertiary">{detail.doc.description}</p>
@@ -1094,7 +1325,7 @@ function DeckViewInner({
           >
             {state.subscriptionClosed === 'deck_deleted'
               ? 'This Deck was deleted; live updates have ended.'
-              : `Live stream closed (${state.subscriptionClosed}). Reconnecting…`}
+              : 'Live connection closed. Reconnecting…'}
           </div>
         )}
         {state.subscriptionError && !state.subscriptionClosed && (
@@ -1114,7 +1345,7 @@ function DeckViewInner({
         {/* Explicit owner trust confirmation panel (full-page home owner UI only; never embedded or non-home) */}
         {!embedded && !isNonHome && trustConfirmOpen && !isTrusted && (
           <div
-            className="space-y-2 rounded-xl border border-fg-accent/40 bg-fg-accent/10 p-3 text-xs"
+            className="space-y-2 rounded-xl border border-fg-accent/40 bg-fg-accent/10 p-3.5 text-xs"
             data-deck-trust-confirm-panel
           >
             <div className="flex items-center justify-between gap-2 font-medium text-fg-primary">
@@ -1164,10 +1395,10 @@ function DeckViewInner({
           </div>
         )}
 
-        {/* Pending script approval gate banner */}
+        {/* Pending script approval gate card (code & digests collapsed by default) */}
         {activePendingReview && (
           <div
-            className="rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs"
+            className="rounded-xl border border-warning/40 bg-warning/8 p-3.5 text-xs"
             data-deck-pending-review={activePendingReview.rev}
             data-deck-pending-digest={activePendingReview.revision_sha256}
           >
@@ -1175,7 +1406,7 @@ function DeckViewInner({
               <div className="flex flex-wrap items-center justify-between gap-2" data-deck-embedded-approval-gate>
                 <div className="flex items-center gap-2 font-medium text-fg-primary">
                   <ShieldAlert className="size-4 text-warning" />
-                  <span>Script rev {activePendingReview.rev} pending owner approval</span>
+                  <span>Revision {activePendingReview.rev} awaiting approval</span>
                 </div>
                 <Link
                   to="/decks/$id"
@@ -1188,21 +1419,29 @@ function DeckViewInner({
               </div>
             ) : (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-medium text-fg-primary">
-                    <ShieldAlert className="size-4 text-warning" />
-                    <span>
-                      Script rev {activePendingReview.rev} pending owner approval ({activePendingReview.mode})
-                    </span>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 font-medium text-fg-primary">
+                      <ShieldAlert className="size-4 shrink-0 text-warning" />
+                      <span>Revision {activePendingReview.rev} awaiting your approval</span>
+                    </div>
+                    <p className="text-fg-secondary">
+                      Proposed by {formatAuthorName(activePendingReview.proposed_by)} —{' '}
+                      {activePendingReview.change_summary || 'Update collector script'}. Runs{' '}
+                      <span className="font-medium text-fg-primary" data-deck-review-schedule>
+                        {formatScriptSchedule(activePendingReview)}
+                      </span>
+                      .
+                    </p>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Button
                       size="sm"
                       data-deck-approve="start"
                       disabled={scriptActionBusy || !activePendingReview.revision_sha256}
                       onClick={() => void handleApproveReviewed(true)}
                     >
-                      <Check className="size-3.5" /> Approve &amp; Start
+                      <Check className="size-3.5" /> Approve &amp; start collecting
                     </Button>
                     <Button
                       size="sm"
@@ -1211,7 +1450,7 @@ function DeckViewInner({
                       disabled={scriptActionBusy || !activePendingReview.revision_sha256}
                       onClick={() => void handleApproveReviewed(false)}
                     >
-                      Approve only
+                      Approve without starting
                     </Button>
                     <Button
                       size="sm"
@@ -1220,19 +1459,20 @@ function DeckViewInner({
                       disabled={scriptActionBusy}
                       onClick={() => void handleRejectReviewed()}
                     >
-                      Reject
+                      Reject revision
                     </Button>
                   </div>
                 </div>
 
                 {pendingSwapped && latestPending && (
                   <div
-                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning bg-warning/20 px-2.5 py-1.5 text-[11px] text-fg-primary"
+                    className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning bg-warning/20 px-2.5 py-1.5 text-[11px] text-fg-primary"
                     data-deck-pending-superseded
                   >
                     <span>
-                      Newer revision <strong>rev {latestPending.rev}</strong> arrived while you were reviewing rev{' '}
-                      {activePendingReview.rev}. Your approval buttons remain locked to rev {activePendingReview.rev}.
+                      Newer <strong>Revision {latestPending.rev}</strong> arrived while you were reviewing Revision{' '}
+                      {activePendingReview.rev}. Your approval buttons remain locked to Revision{' '}
+                      {activePendingReview.rev}.
                     </span>
                     <Button
                       size="sm"
@@ -1240,84 +1480,81 @@ function DeckViewInner({
                       data-deck-load-latest-pending
                       onClick={() => setReviewedPending(latestPending)}
                     >
-                      Review rev {latestPending.rev}
+                      Review Revision {latestPending.rev}
                     </Button>
                   </div>
                 )}
 
-                <p className="mt-1 text-fg-secondary">
-                  Proposed by {activePendingReview.proposed_by} —{' '}
-                  {activePendingReview.change_summary || 'no summary'}. Visual edits never authorize code; review the
-                  script, digest, schedule, declared actions, and routine triggers before running.
-                </p>
-
-                <dl className="mt-2 grid grid-cols-1 gap-1.5 rounded-lg bg-background/60 p-2 text-[11px] sm:grid-cols-2">
-                  <div>
-                    <dt className="text-fg-tertiary">Revision digest (SHA-256)</dt>
-                    <dd className="break-all font-mono text-fg-primary" data-deck-review-revision-sha256>
-                      {activePendingReview.revision_sha256}
-                    </dd>
+                <details className="mt-2.5 rounded-lg border border-border-subtle bg-background/70" data-deck-review-details>
+                  <summary className="cursor-pointer select-none px-2.5 py-1.5 text-[11px] font-medium text-fg-secondary hover:text-fg-primary">
+                    View code &amp; details ({activePendingReview.declared_actions.length}{' '}
+                    {activePendingReview.declared_actions.length === 1 ? 'action' : 'actions'},{' '}
+                    {activePendingReview.triggers?.length ?? 0}{' '}
+                    {(activePendingReview.triggers?.length ?? 0) === 1 ? 'trigger' : 'triggers'})
+                  </summary>
+                  <div className="space-y-2 border-t border-border-subtle p-2.5">
+                    <pre
+                      className="max-h-48 overflow-auto rounded-lg bg-layer-1 p-2.5 font-mono text-[11px] text-fg-primary"
+                      data-deck-review-code
+                    >
+                      {activePendingReview.code}
+                    </pre>
+                    <dl className="grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
+                      <div>
+                        <dt className="text-fg-tertiary">
+                          Declared actions ({activePendingReview.declared_actions.length})
+                        </dt>
+                        <dd className="text-fg-primary" data-deck-review-actions>
+                          {activePendingReview.declared_actions.length === 0 ? (
+                            <span className="text-fg-tertiary">None</span>
+                          ) : (
+                            <ul className="space-y-0.5">
+                              {activePendingReview.declared_actions.map((a) => (
+                                <li key={a.name} className="font-mono">
+                                  {a.name}
+                                  {a.title ? ` (${a.title})` : ''}
+                                  {a.mutates_state ? ' · mutates' : ' · read-only'}
+                                  {a.allow_while_paused ? ' · paused-ok' : ''}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-fg-tertiary">
+                          Routine triggers ({activePendingReview.triggers?.length ?? 0})
+                        </dt>
+                        <dd className="text-fg-primary" data-deck-review-triggers>
+                          {!activePendingReview.triggers || activePendingReview.triggers.length === 0 ? (
+                            <span className="text-fg-tertiary">None</span>
+                          ) : (
+                            <ul className="space-y-0.5">
+                              {activePendingReview.triggers.map((t) => (
+                                <li key={t.id} className="font-mono" data-deck-review-trigger={t.id}>
+                                  <strong>{t.id}</strong>: {formatTriggerCondition(t)} → routine:{' '}
+                                  <span className="text-fg-accent">{t.routine}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-fg-tertiary">Revision verification digest</dt>
+                        <dd className="break-all font-mono text-[10px] text-fg-secondary" data-deck-review-revision-sha256>
+                          {activePendingReview.revision_sha256}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-fg-tertiary">Code verification digest</dt>
+                        <dd className="break-all font-mono text-[10px] text-fg-secondary" data-deck-review-code-sha256>
+                          {activePendingReview.code_sha256}
+                        </dd>
+                      </div>
+                    </dl>
                   </div>
-                  <div>
-                    <dt className="text-fg-tertiary">Code digest (SHA-256)</dt>
-                    <dd className="break-all font-mono text-fg-primary" data-deck-review-code-sha256>
-                      {activePendingReview.code_sha256}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-fg-tertiary">Schedule</dt>
-                    <dd className="font-mono text-fg-primary" data-deck-review-schedule>
-                      {formatScriptSchedule(activePendingReview)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-fg-tertiary">
-                      Declared actions ({activePendingReview.declared_actions.length})
-                    </dt>
-                    <dd className="text-fg-primary" data-deck-review-actions>
-                      {activePendingReview.declared_actions.length === 0 ? (
-                        <span className="text-fg-tertiary">None</span>
-                      ) : (
-                        <ul className="space-y-0.5">
-                          {activePendingReview.declared_actions.map((a) => (
-                            <li key={a.name} className="font-mono">
-                              {a.name}
-                              {a.title ? ` (${a.title})` : ''}
-                              {a.mutates_state ? ' · mutates' : ' · read-only'}
-                              {a.allow_while_paused ? ' · paused-ok' : ''}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </dd>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <dt className="text-fg-tertiary">
-                      Routine triggers ({activePendingReview.triggers?.length ?? 0})
-                    </dt>
-                    <dd className="text-fg-primary" data-deck-review-triggers>
-                      {!activePendingReview.triggers || activePendingReview.triggers.length === 0 ? (
-                        <span className="text-fg-tertiary">None</span>
-                      ) : (
-                        <ul className="space-y-0.5">
-                          {activePendingReview.triggers.map((t) => (
-                            <li key={t.id} className="font-mono" data-deck-review-trigger={t.id}>
-                              <strong>{t.id}</strong>: {formatTriggerCondition(t)} → routine:{' '}
-                              <span className="text-fg-accent">{t.routine}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </dd>
-                  </div>
-                </dl>
-
-                <pre
-                  className="mt-2 max-h-40 overflow-auto rounded-lg bg-background/80 p-2 font-mono text-[11px] text-fg-primary"
-                  data-deck-review-code
-                >
-                  {activePendingReview.code}
-                </pre>
+                </details>
               </>
             )}
           </div>
@@ -1360,19 +1597,52 @@ function DeckViewInner({
           </div>
         )}
 
-        {/* Stale / error notice (last-good preserved) */}
-        {rt?.last_error && (
-          <div className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
-            Last run error: {rt.last_error}
-            {state.lastSnapshot && ' — showing last-good durable snapshot.'}
+        {/* Readable script error banner with line number & Run now retry */}
+        {runtimeSummary.last_error && (
+          <div
+            role="alert"
+            data-deck-error-banner
+            className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-xs text-danger"
+          >
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2 font-medium">
+                <AlertTriangle className="size-3.5 shrink-0" />
+                <span>
+                  Script error{runtimeSummary.last_error.line ? ` on line ${runtimeSummary.last_error.line}` : ''}
+                </span>
+                {runtimeSummary.last_error.at && (
+                  <span className="font-normal text-danger/75">
+                    · {formatRelativeAge(runtimeSummary.last_error.at, nowMs)}
+                  </span>
+                )}
+              </div>
+              <p className="break-words font-mono text-[11px] text-danger/90">
+                {runtimeSummary.last_error.message}
+              </p>
+              {state.lastSnapshot && (
+                <p className="text-[11px] text-danger/80">Showing last good data while paused on error.</p>
+              )}
+            </div>
+            {!embedded && !pinned && canRun && (
+              <Button
+                size="sm"
+                variant="outline"
+                data-deck-error-retry
+                disabled={state.controlBusy || isNonHome}
+                onClick={() => void state.controlRuntime('run_once')}
+                className="shrink-0 border-danger/30 bg-background/80 text-danger hover:bg-background"
+              >
+                <RefreshCw className="size-3.5" /> Run now
+              </Button>
+            )}
           </div>
         )}
 
         {/* Add Section panel */}
         {!embedded && showAdd && (
-          <div className="space-y-2 rounded-xl border border-border-subtle bg-layer-1 p-3 text-xs">
+          <div className="space-y-2 rounded-xl border border-border-subtle bg-layer-1 p-3.5 text-xs">
             <div className="flex items-center justify-between font-medium">
-              <span>Add collaborative section</span>
+              <span>Add section</span>
               <button type="button" onClick={() => setShowAdd(false)} aria-label="Close">
                 <X className="size-3.5" />
               </button>
@@ -1385,8 +1655,8 @@ function DeckViewInner({
                 className="rounded-md border border-border-subtle bg-background px-2 py-1"
               >
                 <option value="note">Note (Markdown)</option>
-                <option value="json_render">Native json-render</option>
-                <option value="openui">OpenUI (restricted)</option>
+                <option value="json_render">Visual (json-render)</option>
+                <option value="openui">App (OpenUI)</option>
                 <option value="html">Sandboxed HTML</option>
               </select>
               <input
@@ -1413,12 +1683,12 @@ function DeckViewInner({
               rows={5}
               placeholder={
                 newKind === 'openui'
-                  ? 'data = Query("deck_data", {}, {})\nroot = Card([TextContent(data.status)])'
+                  ? '$deck_data = {}\nroot = Card([TextContent($deck_data.status)])'
                   : newKind === 'json_render'
-                    ? '{"root":"r","elements":{"r":{"type":"Text","props":{"text":"{{last_event|Ready}}"}}}}'
+                    ? '{"root":"r","elements":{"r":{"type":"Text","bind":"status","props":{"text":"Waiting…"}}}}'
                     : newKind === 'html'
                       ? '<div id="out">Waiting…</div><script>window.theuthDeck.onData(d => out.textContent = JSON.stringify(d))</script>'
-                      : 'Collaborative Markdown notes (supports {{path|default}})…'
+                      : 'Collaborative Markdown notes (supports {{path|default}}, ```json-render, and ```mermaid)…'
               }
               value={newContent}
               onChange={(e) => setNewContent(e.target.value)}
@@ -1435,42 +1705,53 @@ function DeckViewInner({
           </div>
         )}
 
-        {/* Script & Runtime Inspector panel */}
+        {/* Script & Runtime Inspector panel (UUID-free summary) */}
         {!embedded && showScript && (
-          <div className="space-y-2 rounded-xl border border-border-subtle bg-layer-1 p-3 text-xs">
+          <div className="space-y-2.5 rounded-xl border border-border-subtle bg-layer-1 p-3.5 text-xs">
             <div className="flex items-center justify-between font-medium">
-              <span>Monty Runtime &amp; Script Revisions</span>
+              <span>Collector Script &amp; Runtime</span>
               <button type="button" onClick={() => setShowScript(false)} aria-label="Close">
                 <X className="size-3.5" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-2 text-[11px] text-fg-secondary sm:grid-cols-5">
-              <div>Session: <code className="font-mono">{rt?.session_id?.slice(0, 8) ?? '—'}</code></div>
-              <div>Active rev: <code className="font-mono">{rt?.active_rev ?? 'none'}</code></div>
-              <div>Run epoch: <code className="font-mono">{rt?.run_epoch ?? 0}</code></div>
-              <div>Steps: <code className="font-mono">{rt?.step_count ?? 0}</code></div>
+            <div className="grid grid-cols-2 gap-2 text-[11px] text-fg-secondary sm:grid-cols-4">
               <div>
-                Mode:{' '}
-                <code className="font-mono" data-deck-inspector-trust-mode>
+                Active:{' '}
+                <strong className="font-medium text-fg-primary">
+                  {rt?.active_rev ? `Revision ${rt.active_rev}` : 'None'}
+                </strong>
+              </div>
+              <div>
+                Cadence:{' '}
+                <strong className="font-medium text-fg-primary">
+                  {formatInterval(runtimeSummary.interval_secs, runtimeSummary.cron) ?? 'Manual'}
+                </strong>
+              </div>
+              <div>
+                Runs: <strong className="font-medium text-fg-primary">{rt?.step_count ?? 0}</strong>
+              </div>
+              <div>
+                Approval mode:{' '}
+                <code className="font-mono text-fg-primary" data-deck-inspector-trust-mode>
                   {isTrusted ? 'trusted' : 'reviewed'}
                 </code>
               </div>
             </div>
-            <div className="rounded-lg border border-border-subtle bg-background/60 p-2 text-[11px] text-fg-secondary">
+            <div className="rounded-lg border border-border-subtle bg-background/60 p-2.5 text-[11px] text-fg-secondary">
               <div className="font-medium text-fg-primary">
                 Machine-local Trust:{' '}
                 {isTrusted ? 'Trusted (auto-approves future revisions & eligible tool calls)' : 'Reviewed (default)'}
               </div>
               {detail.trust?.granted_at && (
                 <div className="mt-0.5 text-fg-tertiary">
-                  Granted by <code className="font-mono">{detail.trust.granted_by ?? 'owner'}</code> at{' '}
-                  {detail.trust.granted_at}
+                  Granted by {formatAuthorName(detail.trust.granted_by)} ·{' '}
+                  {formatRelativeAge(detail.trust.granted_at, nowMs) ?? detail.trust.granted_at}
                 </div>
               )}
               {!isTrusted && detail.trust?.revoked_at && (
                 <div className="mt-0.5 text-fg-tertiary">
-                  Last revoked by <code className="font-mono">{detail.trust.revoked_by ?? 'owner'}</code> at{' '}
-                  {detail.trust.revoked_at}
+                  Last revoked by {formatAuthorName(detail.trust.revoked_by)} ·{' '}
+                  {formatRelativeAge(detail.trust.revoked_at, nowMs) ?? detail.trust.revoked_at}
                 </div>
               )}
               {trustAudit.length > 0 && (
@@ -1480,12 +1761,12 @@ function DeckViewInner({
                     {trustAudit.map((ev) => (
                       <li key={ev.id} className="flex flex-wrap items-baseline justify-between gap-2">
                         <span>
-                          <strong className="text-fg-primary">{ev.event}</strong> · {ev.actor}
-                          {ev.rev != null ? ` · rev ${ev.rev}` : ''}
+                          <strong className="text-fg-primary">{ev.event}</strong> · {formatAuthorName(ev.actor)}
+                          {ev.rev != null ? ` · Revision ${ev.rev}` : ''}
                           {ev.revision_sha256 ? ` · ${ev.revision_sha256.slice(0, 12)}` : ''}
                           {ev.note ? ` · ${ev.note}` : ''}
                         </span>
-                        <span>{ev.created_at}</span>
+                        <span>{formatRelativeAge(ev.created_at, nowMs) ?? ev.created_at}</span>
                       </li>
                     ))}
                   </ul>
@@ -1495,14 +1776,17 @@ function DeckViewInner({
             {detail.active_script ? (
               <div>
                 <div className="mb-1 text-[11px] font-medium text-fg-secondary">
-                  Approved Script rev {detail.active_script.rev} ({detail.active_script.mode})
+                  Approved Revision {detail.active_script.rev}
                   {detail.active_script.auto_approved ? ' · auto-approved (trusted)' : ''} ·{' '}
                   {detail.active_script.declared_actions.length} declared actions ·{' '}
                   {detail.active_script.triggers?.length ?? 0} triggers ·{' '}
                   {formatScriptSchedule(detail.active_script)}
                 </div>
                 {detail.active_script.triggers && detail.active_script.triggers.length > 0 && (
-                  <ul className="mb-2 space-y-0.5 rounded-lg bg-background/70 p-2 font-mono text-[11px]" data-deck-active-triggers>
+                  <ul
+                    className="mb-2 space-y-0.5 rounded-lg bg-background/70 p-2 font-mono text-[11px]"
+                    data-deck-active-triggers
+                  >
                     {detail.active_script.triggers.map((t) => (
                       <li key={t.id}>
                         <strong>{t.id}</strong>: {formatTriggerCondition(t)} → routine: {t.routine}
@@ -1510,7 +1794,7 @@ function DeckViewInner({
                     ))}
                   </ul>
                 )}
-                <pre className="max-h-56 overflow-auto rounded-lg bg-background p-2 font-mono text-[11px]">
+                <pre className="max-h-56 overflow-auto rounded-lg bg-background p-2.5 font-mono text-[11px]">
                   {detail.active_script.code}
                 </pre>
               </div>
@@ -1541,7 +1825,7 @@ function DeckViewInner({
                 )}
               </div>
             ) : (
-              'No sections yet. Add an OpenUI, native json-render, Markdown note, or sandboxed HTML section.'
+              'No sections yet. Add a Visual, OpenUI app, Markdown note, or sandboxed HTML section.'
             )}
           </div>
         ) : (
@@ -1556,6 +1840,9 @@ function DeckViewInner({
                 sectionSnapshots: state.sectionSnapshots,
                 fallbackData: state.activeData,
               })
+              const bindReport =
+                backendBindById.get(sec.id) ??
+                computeSectionBindReport(sec, sectionData, runtimeSummary.last_frame_at)
               const effectiveInteractive = (interactive ?? !embedded) && !pinned
               return (
                 <SectionItem
@@ -1568,7 +1855,11 @@ function DeckViewInner({
                   embedded={embedded}
                   pinned={pinned}
                   interactive={effectiveInteractive}
+                  inspectMode={inspectMode}
                   sectionData={sectionData}
+                  bindReport={bindReport}
+                  lastFrameAt={runtimeSummary.last_frame_at ?? null}
+                  htmlStatus={htmlStatus}
                   activeScript={detail.active_script ?? null}
                   interactCtx={interactCtx}
                   state={state}
@@ -1578,40 +1869,103 @@ function DeckViewInner({
           </div>
         )}
 
-        {/* Archived sections panel (Low: restore archived sections) */}
+        {/* Collapsible Archived (n) section group with Restore, Delete permanently, and Delete all archived */}
         {!embedded && archivedSections.length > 0 && (
           <div className="rounded-xl border border-border-subtle bg-layer-1/40 p-3 text-xs" data-deck-archived-panel>
-            <button
-              type="button"
-              className="flex w-full items-center justify-between font-medium text-fg-secondary hover:text-fg-primary"
-              aria-expanded={showArchived}
-              onClick={() => setShowArchived((v) => !v)}
-            >
-              <span>Archived sections ({archivedSections.length})</span>
-              <span className="text-[11px] text-fg-tertiary">{showArchived ? 'Hide' : 'Show'}</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                className="flex items-center gap-1.5 font-medium text-fg-secondary hover:text-fg-primary"
+                aria-expanded={showArchived}
+                data-deck-archived-toggle
+                onClick={() => {
+                  setShowArchived((v) => !v)
+                  setConfirmPurge(false)
+                }}
+              >
+                {showArchived ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                <span>Archived ({archivedSections.length})</span>
+              </button>
+
+              {showArchived && canPurgeArchived && (
+                <div className="flex items-center gap-1.5">
+                  {confirmPurge ? (
+                    <>
+                      <span className="text-[11px] text-danger">Delete all {archivedSections.length}?</span>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        data-deck-archived-purge-confirm
+                        disabled={purgingArchived}
+                        onClick={() => void handlePurgeArchived()}
+                      >
+                        Confirm delete all
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={purgingArchived}
+                        onClick={() => setConfirmPurge(false)}
+                      >
+                        Cancel
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      data-deck-archived-purge
+                      disabled={purgingArchived}
+                      onClick={() => setConfirmPurge(true)}
+                      className="text-danger hover:bg-danger/10 hover:text-danger"
+                    >
+                      <Trash2 className="size-3.5" /> Delete all archived
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+
             {showArchived && (
-              <ul className="mt-2 space-y-1.5">
+              <ul className="mt-2.5 space-y-1.5">
                 {archivedSections.map((sec) => (
                   <li
                     key={sec.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-background/70 px-2.5 py-1.5"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-background/70 px-3 py-2"
                     data-deck-archived-section={sec.id}
                   >
                     <div className="min-w-0 flex-1">
-                      <span className="mr-1.5 rounded bg-layer-2 px-1 py-0.5 font-mono text-[10px] text-fg-tertiary">
-                        {sec.alias}
+                      <span className="font-medium text-fg-primary">{sec.title || 'Untitled section'}</span>
+                      <span className="ml-2 text-[11px] text-fg-tertiary">
+                        {formatSectionKind(sec.kind)}
+                        {formatRelativeAge(sec.updated_at, nowMs)
+                          ? ` · ${formatRelativeAge(sec.updated_at, nowMs)}`
+                          : ''}
                       </span>
-                      <span className="font-medium text-fg-primary">{sec.title}</span>
                     </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={restoringId === sec.id}
-                      onClick={() => void handleRestoreArchived(sec)}
-                    >
-                      <ArchiveRestore className="size-3.5" /> Restore
-                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        data-deck-archived-restore={sec.id}
+                        disabled={restoringId === sec.id || deletingId === sec.id}
+                        onClick={() => void handleRestoreArchived(sec)}
+                      >
+                        <ArchiveRestore className="size-3.5" /> Restore
+                      </Button>
+                      {canDeleteArchived && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          data-deck-archived-delete={sec.id}
+                          disabled={deletingId === sec.id || restoringId === sec.id}
+                          onClick={() => void handleDeleteArchived(sec)}
+                          className="text-danger hover:bg-danger/10 hover:text-danger"
+                        >
+                          <Trash2 className="size-3.5" /> Delete permanently
+                        </Button>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>
