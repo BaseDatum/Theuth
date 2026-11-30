@@ -1,3 +1,9 @@
+import {
+  captureFrameSnapshotInDom,
+  MAX_SNAPSHOT_PNG_BASE64,
+  MAX_SNAPSHOT_SVG_CHARS,
+} from './deck-html-snapshot'
+
 /**
  * Strict iframe sandbox attribute for Deck HTML sections:
  * - NO `allow-same-origin` (opaque origin, cannot touch host DOM/storage/cookies)
@@ -128,6 +134,17 @@ export function clampDeckHtmlHeight(
   return Math.max(min, Math.min(max, Math.round(height)))
 }
 
+export type DeckHtmlSnapshotIntent = {
+  kind: 'snapshot'
+  id: string
+  png_base64?: string
+  svg?: string
+  width?: number
+  height?: number
+  error?: string
+  errors?: string[]
+}
+
 /**
  * Narrow guest-to-host intent protocol for Deck HTML sections.
  * Runtime stream controls (`start`/`pause`/`resume`/`stop`/`run_once`) are strictly
@@ -139,6 +156,7 @@ export type DeckGuestIntent =
   | { kind: 'resize'; height: number }
   | { kind: 'error'; message: string; line?: number; source?: string }
   | { kind: 'action'; action: string; args: Record<string, unknown>; requestId?: string }
+  | DeckHtmlSnapshotIntent
 
 /** Generate a cryptographically random 128-bit hex nonce (never falls back to `Math.random`). */
 export function generateDeckNonce(): string {
@@ -334,6 +352,68 @@ export function parseDeckGuestIntent(raw: unknown, expectedNonce: string): DeckG
       : { kind: 'action', action, args: cleanArgs }
   }
 
+  if (msg.kind === 'snapshot') {
+    if (typeof msg.id !== 'string' || !REQUEST_ID_RE.test(msg.id)) return null
+    let errors: string[] | undefined
+    if (Array.isArray(msg.errors)) {
+      const cleaned: string[] = []
+      for (const item of msg.errors) {
+        if (cleaned.length >= 10) break
+        if (typeof item === 'string' && item.trim()) {
+          cleaned.push(item.trim().slice(0, MAX_GUEST_ERROR_CHARS))
+        }
+      }
+      if (cleaned.length > 0) errors = cleaned
+    }
+    if (typeof msg.error === 'string' && msg.error.trim()) {
+      return {
+        kind: 'snapshot',
+        id: msg.id,
+        error: msg.error.trim().slice(0, MAX_GUEST_ERROR_CHARS),
+        ...(errors ? { errors } : {}),
+      }
+    }
+    const width =
+      typeof msg.width === 'number' && Number.isFinite(msg.width) && msg.width > 0
+        ? Math.min(16000, Math.round(msg.width))
+        : null
+    const height =
+      typeof msg.height === 'number' && Number.isFinite(msg.height) && msg.height > 0
+        ? Math.min(16000, Math.round(msg.height))
+        : null
+    if (width === null || height === null) return null
+
+    if (typeof msg.png_base64 === 'string' && msg.png_base64.length > 0) {
+      const b64 = msg.png_base64.trim()
+      if (b64.length === 0 || b64.length > MAX_SNAPSHOT_PNG_BASE64) return null
+      if (!/^[A-Za-z0-9+/]+=*$/.test(b64)) return null
+      return {
+        kind: 'snapshot',
+        id: msg.id,
+        png_base64: b64,
+        width,
+        height,
+        ...(errors ? { errors } : {}),
+      }
+    }
+
+    if (typeof msg.svg === 'string' && msg.svg.length > 0) {
+      const svg = msg.svg.trim()
+      if (svg.length === 0 || svg.length > MAX_SNAPSHOT_SVG_CHARS) return null
+      if (!svg.startsWith('<svg')) return null
+      return {
+        kind: 'snapshot',
+        id: msg.id,
+        svg,
+        width,
+        height,
+        ...(errors ? { errors } : {}),
+      }
+    }
+
+    return null
+  }
+
   // `control` and any other intent kinds are strictly rejected from guest HTML.
   return null
 }
@@ -383,6 +463,8 @@ export type DeckHtmlMessageContext = {
   onAction?: (action: string, args: Record<string, unknown>, requestId?: string) => void
   /** Notified when an otherwise authenticated action intent with `requestId` is denied by host guards. */
   onActionDenied?: (requestId: string, reason: string) => void
+  /** Notified when the iframe replies to a host-initiated `kind: "snapshot"` request. */
+  onSnapshot?: (res: DeckHtmlSnapshotIntent) => void
 }
 
 /**
@@ -422,6 +504,11 @@ export function handleDeckHtmlMessage(
 
   if (intent.kind === 'error') {
     ctx.onError?.({ message: intent.message, line: intent.line, source: intent.source })
+    return true
+  }
+
+  if (intent.kind === 'snapshot') {
+    ctx.onSnapshot?.(intent)
     return true
   }
 
@@ -467,12 +554,17 @@ export function handleDeckHtmlMessage(
 // Host-controlled HTML document assembly (real DOMParser + quote-aware fallback)
 // ---------------------------------------------------------------------------
 
-function buildBridgeScriptSource(nonce: string): string {
+export function buildBridgeScriptSource(nonce: string): string {
   const safeNonce = serializeSafeJson(nonce)
   const safeChannel = serializeSafeJson(DECK_BRIDGE_CHANNEL)
+  const safeSnapshotFn = captureFrameSnapshotInDom
+    .toString()
+    .replace(/<\/script/gi, '<\\/script')
+    .replace(/<!--/g, '<\\!--')
   return `(function(){
   var NONCE = ${safeNonce};
   var CH = ${safeChannel};
+  var captureFrameSnapshot = (${safeSnapshotFn});
   var listeners = [];
   var statusListeners = [];
   var themeListeners = [];
@@ -486,6 +578,7 @@ function buildBridgeScriptSource(nonce: string): string {
   var reqSeq = 0;
   var pending = Object.create(null);
   var pendingCount = 0;
+  var inFlightSnapshots = Object.create(null);
   var lastHeight = 0;
   var resizeQueued = false;
   var errorCount = 0;
@@ -633,6 +726,52 @@ function buildBridgeScriptSource(nonce: string): string {
       for (var t = 0; t < tSnap.length; t++) {
         try { tSnap[t](mode); } catch (_) {}
       }
+      return;
+    }
+    if (d.kind === "snapshot" && typeof d.id === "string" && d.id) {
+      var snapId = d.id;
+      if (inFlightSnapshots[snapId]) return;
+      inFlightSnapshots[snapId] = true;
+      var snapOpts = {
+        width: typeof d.width === "number" ? d.width : undefined,
+        scale: typeof d.scale === "number" ? d.scale : 1.5,
+        background: typeof d.background === "string" ? d.background : undefined
+      };
+      Promise.resolve().then(function() {
+        return captureFrameSnapshot(snapOpts);
+      }).then(function(res) {
+        delete inFlightSnapshots[snapId];
+        if (!window.parent) return;
+        var msg = { channel: CH, nonce: NONCE, kind: "snapshot", id: snapId };
+        if (res && typeof res.error === "string" && res.error) {
+          msg.error = res.error.slice(0, 1000);
+        } else if (res && typeof res.png_base64 === "string" && res.png_base64) {
+          msg.png_base64 = res.png_base64;
+          msg.width = res.width;
+          msg.height = res.height;
+        } else if (res && typeof res.svg === "string" && res.svg) {
+          msg.svg = res.svg;
+          msg.width = res.width;
+          msg.height = res.height;
+        } else {
+          msg.error = "empty snapshot result";
+        }
+        if (res && Array.isArray(res.errors) && res.errors.length > 0) {
+          msg.errors = res.errors.slice(0, 10);
+        }
+        window.parent.postMessage(msg, "*");
+      }, function(err) {
+        delete inFlightSnapshots[snapId];
+        if (!window.parent) return;
+        var errText = err && typeof err.message === "string" ? err.message : String(err || "snapshot failed");
+        window.parent.postMessage({
+          channel: CH,
+          nonce: NONCE,
+          kind: "snapshot",
+          id: snapId,
+          error: errText.slice(0, 1000)
+        }, "*");
+      });
       return;
     }
     if (d.kind === "action_result" && typeof d.requestId === "string") {

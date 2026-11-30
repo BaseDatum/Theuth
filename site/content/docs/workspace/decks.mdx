@@ -56,7 +56,7 @@ Every section reports whether its binding works — **bound**, **waiting for dat
 1. `deck_create`, then add sections with bind paths.
 2. `deck_script_check(deck_id, code)` — the same type check as approval plus a dry run of one step with real tools; returns the frame and the bind report, writes nothing, needs no approval.
 3. `deck_script_propose`, then the owner approves (or the Deck is trusted).
-4. `deck_render(deck_id)` — a picture of each section rendered offscreen in the open app, with its errors and bind status (needs a desktop or web client connected; `html` sections report height and errors but their sandboxed pixels capture blank).
+4. `deck_render(deck_id)` — a picture of each section rendered offscreen in the open app, with its errors and bind status (needs a desktop or web client connected; `html` sections capture their rendered pixels — including `<canvas>` charts and inline SVG — via a bridge-assisted self-snapshot inside their opaque sandbox without loosening CSP).
 
 ## Controlling a live Deck
 

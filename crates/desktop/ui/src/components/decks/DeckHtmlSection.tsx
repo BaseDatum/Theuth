@@ -1,8 +1,11 @@
 import { X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { useDark } from '@/components/apps/theme'
 import type { InvokeActionOptions } from '@/components/chat/surface/deck-context'
-import { pageDefaults, useHtmlPageTheme } from '@/lib/page-theme'
+import { encode as encodeBase64 } from '@/lib/base64'
+import { rasterize } from '@/lib/diagram-export'
+import { fitPng } from '@/lib/fence-snapshot'
+import { type Appearance, pageDefaults, pageThemeFor, useHtmlPageTheme } from '@/lib/page-theme'
 import { pageDrop, pagePut } from '@/lib/pages'
 import { isTauri } from '@/lib/tauri'
 import {
@@ -14,7 +17,30 @@ import {
   handleDeckHtmlMessage,
   sanitizeDeckThemeVars,
 } from './deck-html-bridge'
+import { DEFAULT_SNAPSHOT_SCALE } from './deck-html-snapshot'
 import type { InteractResponse } from './types'
+
+export const DECK_HTML_SNAPSHOT_TIMEOUT_MS = 3_000
+
+export type DeckHtmlSnapshotResult = {
+  png_base64: string
+  width: number
+  height: number
+  errors?: string[]
+}
+
+export type DeckHtmlSnapshotOptions = {
+  background?: string
+  timeoutMs?: number
+}
+
+export type DeckHtmlSectionHandle = {
+  requestSnapshot: (
+    width: number,
+    scale?: number,
+    options?: DeckHtmlSnapshotOptions,
+  ) => Promise<DeckHtmlSnapshotResult>
+}
 
 export type DeckHtmlStatusPayload = {
   state: string
@@ -28,6 +54,16 @@ type GuestErrorEntry = {
   source?: string
 }
 
+type PendingSnapshot = {
+  id: string
+  scale: number
+  payload: Record<string, unknown>
+  sentAfterReady: boolean
+  timer: number
+  resolve: (res: DeckHtmlSnapshotResult) => void
+  reject: (err: Error) => void
+}
+
 type Props = {
   sectionId: string
   title: string
@@ -35,6 +71,8 @@ type Props = {
   data: unknown
   /** Optional runtime status exposed as `window.theuthDeck.status` and via `onStatus`. */
   status?: DeckHtmlStatusPayload
+  /** Optional explicit theme appearance override (e.g. offscreen `deck_render`). */
+  appearance?: Appearance
   /** Optional explicit max height in px (80–2000). Defaults to 2000 px (420 px in compact mode). */
   maxHeight?: number | null
   compact?: boolean
@@ -64,32 +102,46 @@ type FrameSource =
  * - Captures guest script exceptions, unhandled rejections, and `console.error` calls via
  *   `kind: "error"` and displays them as a readable inline alert inside the section.
  */
-export function DeckHtmlSection({
-  sectionId,
-  title,
-  html,
-  data,
-  status,
-  maxHeight = null,
-  compact = false,
-  pinned = false,
-  interactive = true,
-  onAction,
-}: Props) {
+export const DeckHtmlSection = forwardRef<DeckHtmlSectionHandle, Props>(function DeckHtmlSection(
+  {
+    sectionId,
+    title,
+    html,
+    data,
+    status,
+    appearance,
+    maxHeight = null,
+    compact = false,
+    pinned = false,
+    interactive = true,
+    onAction,
+  },
+  ref,
+) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const readyRef = useRef(false)
   const rateLimiterRef = useRef(createGuestActionRateLimiter())
+  const pendingSnapshotsRef = useRef<Map<string, PendingSnapshot>>(new Map())
+  const snapshotSeqRef = useRef(0)
   const dark = useDark()
   const pageTheme = useHtmlPageTheme()
-  const theme: 'dark' | 'light' = dark ? 'dark' : 'light'
+  const theme: 'dark' | 'light' = appearance ?? (dark ? 'dark' : 'light')
 
   const themeVars = useMemo(() => {
     const base = pageDefaults(theme)
+    if (appearance && pageTheme.appearance !== appearance) {
+      try {
+        const resolved = pageThemeFor(appearance)
+        return sanitizeDeckThemeVars({ ...base, ...resolved.variables })
+      } catch {
+        return sanitizeDeckThemeVars(base)
+      }
+    }
     return sanitizeDeckThemeVars({
       ...base,
       ...(pageTheme.appearance === theme ? pageTheme.variables : {}),
     })
-  }, [theme, pageTheme])
+  }, [theme, appearance, pageTheme])
 
   const initialThemeVarsRef = useRef(themeVars)
   initialThemeVarsRef.current = themeVars
@@ -104,6 +156,8 @@ export function DeckHtmlSection({
   const [frame, setFrame] = useState<FrameSource>(() =>
     isTauri() ? { kind: 'loading' } : { kind: 'srcdoc', html: docHtml },
   )
+  const frameRef = useRef<FrameSource>(frame)
+  frameRef.current = frame
   const [height, setHeight] = useState<number | null>(null)
   const [guestErrors, setGuestErrors] = useState<GuestErrorEntry[]>([])
 
@@ -135,11 +189,22 @@ export function DeckHtmlSection({
   interactiveRef.current = interactive
   const compactRef = useRef(compact)
   compactRef.current = compact
+  const nonceRef = useRef(nonce)
+  nonceRef.current = nonce
+
+  const rejectAllPendingSnapshots = (reason: string) => {
+    for (const entry of pendingSnapshotsRef.current.values()) {
+      window.clearTimeout(entry.timer)
+      entry.reject(new Error(reason))
+    }
+    pendingSnapshotsRef.current.clear()
+  }
 
   const postToFrame = (msg: Record<string, unknown>) => {
     const win = iframeRef.current?.contentWindow
-    if (!win) return
-    win.postMessage({ channel: DECK_BRIDGE_CHANNEL, nonce, ...msg }, '*')
+    if (!win) return false
+    win.postMessage({ channel: DECK_BRIDGE_CHANNEL, nonce: nonceRef.current, ...msg }, '*')
+    return true
   }
 
   const postData = (payload: unknown) => {
@@ -167,6 +232,65 @@ export function DeckHtmlSection({
     postToFrame({ kind: 'action_result', requestId, ok, result: result ?? null, error })
   }
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      requestSnapshot(
+        width: number,
+        scale = DEFAULT_SNAPSHOT_SCALE,
+        options?: DeckHtmlSnapshotOptions,
+      ): Promise<DeckHtmlSnapshotResult> {
+        if (frameRef.current.kind === 'error') {
+          return Promise.reject(new Error('HTML section failed to load'))
+        }
+        const safeWidth = Math.max(1, Math.round(Number.isFinite(width) && width > 0 ? width : 300))
+        const safeScale =
+          typeof scale === 'number' && Number.isFinite(scale) && scale > 0
+            ? Math.min(3, Math.max(0.25, scale))
+            : DEFAULT_SNAPSHOT_SCALE
+        const timeoutMs =
+          typeof options?.timeoutMs === 'number' &&
+          Number.isFinite(options.timeoutMs) &&
+          options.timeoutMs > 0
+            ? options.timeoutMs
+            : DECK_HTML_SNAPSHOT_TIMEOUT_MS
+        const id = `snap-${nonceRef.current.slice(0, 8)}-${++snapshotSeqRef.current}`
+        const payload: Record<string, unknown> = {
+          kind: 'snapshot',
+          id,
+          width: safeWidth,
+          scale: safeScale,
+          ...(options?.background ? { background: options.background } : {}),
+        }
+
+        return new Promise<DeckHtmlSnapshotResult>((resolve, reject) => {
+          const timer = window.setTimeout(() => {
+            if (pendingSnapshotsRef.current.delete(id)) {
+              reject(new Error('snapshot timed out'))
+            }
+          }, timeoutMs)
+
+          const entry: PendingSnapshot = {
+            id,
+            scale: safeScale,
+            payload,
+            sentAfterReady: false,
+            timer,
+            resolve,
+            reject,
+          }
+          pendingSnapshotsRef.current.set(id, entry)
+
+          if (iframeRef.current?.contentWindow) {
+            if (readyRef.current) entry.sentAfterReady = true
+            postToFrame(payload)
+          }
+        })
+      },
+    }),
+    [],
+  )
+
   // Register strict-profile page in Tauri (`theuth-page` custom protocol with `DeckStrict` HTTP CSP).
   // Never mount `srcDoc` in Tauri while pending or after failure.
   useEffect(() => {
@@ -188,7 +312,10 @@ export function DeckHtmlSection({
         if (alive) setFrame({ kind: 'url', url })
       })
       .catch(() => {
-        if (alive) setFrame({ kind: 'error' })
+        if (alive) {
+          setFrame({ kind: 'error' })
+          rejectAllPendingSnapshots('HTML section failed to load')
+        }
       })
     return () => {
       alive = false
@@ -225,6 +352,12 @@ export function DeckHtmlSection({
           postThemeVars(themeVarsRef.current)
           postStatus(statusRef.current)
           postData(dataRef.current)
+          for (const pending of pendingSnapshotsRef.current.values()) {
+            if (!pending.sentAfterReady) {
+              pending.sentAfterReady = true
+              postToFrame(pending.payload)
+            }
+          }
         },
         onResize: (nextHeight) => {
           if (mounted) setHeight(nextHeight)
@@ -235,6 +368,52 @@ export function DeckHtmlSection({
             if (prev.some((p) => p.message === err.message && p.line === err.line)) return prev
             return [...prev.slice(-4), err]
           })
+        },
+        onSnapshot: (reply) => {
+          const entry = pendingSnapshotsRef.current.get(reply.id)
+          if (!entry) return
+          pendingSnapshotsRef.current.delete(reply.id)
+          window.clearTimeout(entry.timer)
+          if (reply.error) {
+            entry.reject(new Error(reply.error))
+            return
+          }
+          if (reply.png_base64 && reply.width && reply.height) {
+            entry.resolve({
+              png_base64: reply.png_base64,
+              width: reply.width,
+              height: reply.height,
+              ...(reply.errors ? { errors: reply.errors } : {}),
+            })
+            return
+          }
+          if (reply.svg && reply.width && reply.height) {
+            const svg = reply.svg
+            const w = reply.width
+            const h = reply.height
+            void fitPng(w, h, entry.scale, async (s) => {
+              const blob = await rasterize({ svg, width: w, height: h }, s)
+              return new Uint8Array(await blob.arrayBuffer())
+            }).then(
+              (outcome) => {
+                if ('png' in outcome) {
+                  entry.resolve({
+                    png_base64: encodeBase64(outcome.png),
+                    width: w,
+                    height: h,
+                    ...(reply.errors ? { errors: reply.errors } : {}),
+                  })
+                } else {
+                  entry.reject(new Error(outcome.reason))
+                }
+              },
+              (err: unknown) => {
+                entry.reject(err instanceof Error ? err : new Error(String(err)))
+              },
+            )
+            return
+          }
+          entry.reject(new Error('invalid snapshot response'))
         },
         onActionDenied: (requestId, reason) => {
           if (mounted) postActionResult(requestId, false, null, reason)
@@ -283,6 +462,7 @@ export function DeckHtmlSection({
     return () => {
       mounted = false
       window.removeEventListener('message', onMessage)
+      rejectAllPendingSnapshots('HTML section unmounted')
     }
   }, [nonce])
 
@@ -382,4 +562,4 @@ export function DeckHtmlSection({
       />
     </div>
   )
-}
+})

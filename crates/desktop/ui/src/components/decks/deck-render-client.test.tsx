@@ -147,6 +147,7 @@ describe('deck-render-client', () => {
       client: 'desktop',
       htmlSettleMs: 60,
       htmlPostHeightGraceMs: 10,
+      htmlSnapshotTimeoutMs: 40,
       frameFallbackMs: 20,
       asyncSectionSettleMs: 60,
     })
@@ -271,6 +272,7 @@ describe('deck-render-client', () => {
       client: 'web',
       htmlSettleMs: 1200,
       htmlPostHeightGraceMs: 20,
+      htmlSnapshotTimeoutMs: 40,
       frameFallbackMs: 20,
       asyncSectionSettleMs: 60,
     })
@@ -413,5 +415,324 @@ describe('deck-render-client', () => {
     if (answer.kind !== 'done') return
     expect(answer.sections).toHaveLength(MAX_RENDER_SECTIONS)
     expect(captureSection).toHaveBeenCalledTimes(MAX_RENDER_SECTIONS)
+  })
+
+  it('uses bridge-assisted HTML self-snapshot instead of host captureSection when iframe replies', async () => {
+    const HTML_FRAME_PNG = 'SFRNTF9GUkFNRV9QTkc='
+    const captureSection: SectionCaptureFn = vi.fn(async () => SAMPLE_PNG_B64)
+
+    const req = makeRequest([
+      {
+        section_id: 'sec-html-live',
+        alias: 's1',
+        title: 'Canvas Chart',
+        kind: 'html',
+        content: '<canvas id="c" width="400" height="200"></canvas>',
+        data_key: null,
+        height: 400,
+        bind_status: 'bound',
+      },
+    ])
+
+    const observer = new MutationObserver(() => {
+      const iframe = document.querySelector<HTMLIFrameElement>(
+        '[data-deck-render-section="sec-html-live"] iframe',
+      )
+      if (!iframe) return
+      observer.disconnect()
+
+      const srcDoc = iframe.getAttribute('srcdoc') ?? ''
+      const nonce = /var NONCE = "([^"]+)"/.exec(srcDoc)![1]!
+      const fakeWin = {
+        postMessage: (msg: Record<string, unknown>) => {
+          if (msg.channel === DECK_BRIDGE_CHANNEL && msg.kind === 'snapshot') {
+            queueMicrotask(() => {
+              const ev = new MessageEvent('message', {
+                origin: 'null',
+                data: {
+                  channel: DECK_BRIDGE_CHANNEL,
+                  nonce,
+                  kind: 'snapshot',
+                  id: msg.id,
+                  png_base64: HTML_FRAME_PNG,
+                  width: 936,
+                  height: 260,
+                },
+              })
+              Object.defineProperty(ev, 'source', { value: fakeWin, configurable: true })
+              window.dispatchEvent(ev)
+            })
+          }
+        },
+      }
+      Object.defineProperty(iframe, 'contentWindow', { value: fakeWin, configurable: true })
+
+      // Simulate iframe ready + height posts
+      window.setTimeout(() => {
+        const readyEv = new MessageEvent('message', {
+          origin: 'null',
+          data: { channel: DECK_BRIDGE_CHANNEL, nonce, kind: 'ready' },
+        })
+        Object.defineProperty(readyEv, 'source', { value: fakeWin, configurable: true })
+        window.dispatchEvent(readyEv)
+
+        const heightEv = new MessageEvent('message', {
+          origin: 'null',
+          data: { channel: DECK_BRIDGE_CHANNEL, nonce, kind: 'height', px: 260 },
+        })
+        Object.defineProperty(heightEv, 'source', { value: fakeWin, configurable: true })
+        window.dispatchEvent(heightEv)
+      }, 10)
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+
+    const answer = await renderDeckOffscreen(req, {
+      captureSection,
+      client: 'desktop',
+      htmlSettleMs: 500,
+      htmlPostHeightGraceMs: 15,
+      htmlSnapshotTimeoutMs: 500,
+      frameFallbackMs: 20,
+    })
+    observer.disconnect()
+
+    expect(answer.kind).toBe('done')
+    if (answer.kind !== 'done') return
+    expect(captureSection).not.toHaveBeenCalled()
+    expect(answer.sections[0]).toMatchObject({
+      section_id: 'sec-html-live',
+      kind: 'html',
+      height: 260,
+      png_base64: HTML_FRAME_PNG,
+      errors: [],
+    })
+  })
+
+  it('composites host-side error banner above HTML frame snapshot when guest errors render', async () => {
+    const HTML_FRAME_PNG = 'SFRNTF9GUkFNRV9QTkc='
+    const BANNER_PNG = 'QkFOTkVSX1BORw=='
+    const COMPOSITED_PNG = 'Q09NUE9TSVRFRF9QTkc='
+    const capturedSelectors: string[] = []
+    const captureSection: SectionCaptureFn = vi.fn(async (el) => {
+      capturedSelectors.push(el.hasAttribute('data-deck-html-error') ? 'banner' : 'wrapper')
+      return BANNER_PNG
+    })
+
+    // Mock Image + canvas so compositeVerticalPngs produces COMPOSITED_PNG in jsdom.
+    const OriginalImage = globalThis.Image
+    class MockImage {
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      naturalWidth = 400
+      naturalHeight = 60
+      set src(_v: string) {
+        queueMicrotask(() => this.onload?.())
+      }
+    }
+    ;(globalThis as unknown as { Image: typeof Image }).Image = MockImage as unknown as typeof Image
+    const origCreateElement = document.createElement.bind(document)
+    const drawImageSpy = vi.fn()
+    vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      const node = origCreateElement(tagName)
+      if (tagName.toLowerCase() === 'canvas') {
+        const c = node as HTMLCanvasElement
+        c.getContext = vi.fn(
+          () => ({ fillStyle: '', fillRect: vi.fn(), drawImage: drawImageSpy }) as unknown as CanvasRenderingContext2D,
+        ) as unknown as typeof c.getContext
+        c.toDataURL = vi.fn(() => `data:image/png;base64,${COMPOSITED_PNG}`)
+      }
+      return node
+    }) as typeof document.createElement)
+
+    const req = makeRequest([
+      {
+        section_id: 'sec-html-banner',
+        alias: 's1',
+        title: 'Errored Chart',
+        kind: 'html',
+        content: '<div>partial</div>',
+        data_key: null,
+        height: 400,
+        bind_status: 'bound',
+      },
+    ])
+
+    const observer = new MutationObserver(() => {
+      const iframe = document.querySelector<HTMLIFrameElement>(
+        '[data-deck-render-section="sec-html-banner"] iframe',
+      )
+      if (!iframe) return
+      observer.disconnect()
+
+      const srcDoc = iframe.getAttribute('srcdoc') ?? ''
+      const nonce = /var NONCE = "([^"]+)"/.exec(srcDoc)![1]!
+      const fakeWin = {
+        postMessage: (msg: Record<string, unknown>) => {
+          if (msg.channel === DECK_BRIDGE_CHANNEL && msg.kind === 'snapshot') {
+            queueMicrotask(() => {
+              const ev = new MessageEvent('message', {
+                origin: 'null',
+                data: {
+                  channel: DECK_BRIDGE_CHANNEL,
+                  nonce,
+                  kind: 'snapshot',
+                  id: msg.id,
+                  png_base64: HTML_FRAME_PNG,
+                  width: 936,
+                  height: 200,
+                },
+              })
+              Object.defineProperty(ev, 'source', { value: fakeWin, configurable: true })
+              window.dispatchEvent(ev)
+            })
+          }
+        },
+      }
+      Object.defineProperty(iframe, 'contentWindow', { value: fakeWin, configurable: true })
+
+      window.setTimeout(() => {
+        const errEv = new MessageEvent('message', {
+          origin: 'null',
+          data: {
+            channel: DECK_BRIDGE_CHANNEL,
+            nonce,
+            kind: 'error',
+            message: 'TypeError: bad data',
+            line: 3,
+          },
+        })
+        Object.defineProperty(errEv, 'source', { value: fakeWin, configurable: true })
+        window.dispatchEvent(errEv)
+
+        const heightEv = new MessageEvent('message', {
+          origin: 'null',
+          data: { channel: DECK_BRIDGE_CHANNEL, nonce, kind: 'height', px: 200 },
+        })
+        Object.defineProperty(heightEv, 'source', { value: fakeWin, configurable: true })
+        window.dispatchEvent(heightEv)
+      }, 10)
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+
+    try {
+      const answer = await renderDeckOffscreen(req, {
+        captureSection,
+        client: 'desktop',
+        htmlSettleMs: 500,
+        htmlPostHeightGraceMs: 20,
+        htmlSnapshotTimeoutMs: 500,
+        frameFallbackMs: 20,
+      })
+
+      expect(answer.kind).toBe('done')
+      if (answer.kind !== 'done') return
+      expect(capturedSelectors).toEqual(['banner'])
+      expect(drawImageSpy).toHaveBeenCalledTimes(2)
+      expect(answer.sections[0]!.png_base64).toBe(COMPOSITED_PNG)
+      expect(answer.sections[0]!.errors.some((e) => e.includes('TypeError: bad data'))).toBe(true)
+    } finally {
+      observer.disconnect()
+      ;(globalThis as unknown as { Image: typeof Image }).Image = OriginalImage
+    }
+  })
+
+  it('falls back to host captureSection with "html snapshot unavailable: <reason>" on timeout and error', async () => {
+    const captureSection: SectionCaptureFn = vi.fn(async () => SAMPLE_PNG_B64)
+
+    // 1. Timeout fallback
+    const timeoutAnswer = await renderDeckOffscreen(
+      makeRequest([
+        {
+          section_id: 'sec-html-timeout',
+          alias: 's1',
+          title: 'Stuck HTML',
+          kind: 'html',
+          content: '<div>never replies</div>',
+          data_key: null,
+          height: 300,
+          bind_status: 'static',
+        },
+      ]),
+      {
+        captureSection,
+        client: 'desktop',
+        htmlSettleMs: 30,
+        htmlPostHeightGraceMs: 10,
+        htmlSnapshotTimeoutMs: 40,
+        frameFallbackMs: 15,
+      },
+    )
+
+    expect(timeoutAnswer.kind).toBe('done')
+    if (timeoutAnswer.kind !== 'done') return
+    expect(timeoutAnswer.sections[0]!.png_base64).toBe(SAMPLE_PNG_B64)
+    expect(timeoutAnswer.sections[0]!.errors).toContain(
+      'html snapshot unavailable: snapshot timed out',
+    )
+
+    // 2. Explicit iframe snapshot error fallback
+    const observer = new MutationObserver(() => {
+      const iframe = document.querySelector<HTMLIFrameElement>(
+        '[data-deck-render-section="sec-html-fail"] iframe',
+      )
+      if (!iframe) return
+      observer.disconnect()
+
+      const srcDoc = iframe.getAttribute('srcdoc') ?? ''
+      const nonce = /var NONCE = "([^"]+)"/.exec(srcDoc)![1]!
+      const fakeWin = {
+        postMessage: (msg: Record<string, unknown>) => {
+          if (msg.channel === DECK_BRIDGE_CHANNEL && msg.kind === 'snapshot') {
+            queueMicrotask(() => {
+              const ev = new MessageEvent('message', {
+                origin: 'null',
+                data: {
+                  channel: DECK_BRIDGE_CHANNEL,
+                  nonce,
+                  kind: 'snapshot',
+                  id: msg.id,
+                  error: 'snapshot PNG exceeds size limit',
+                },
+              })
+              Object.defineProperty(ev, 'source', { value: fakeWin, configurable: true })
+              window.dispatchEvent(ev)
+            })
+          }
+        },
+      }
+      Object.defineProperty(iframe, 'contentWindow', { value: fakeWin, configurable: true })
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+
+    const errAnswer = await renderDeckOffscreen(
+      makeRequest([
+        {
+          section_id: 'sec-html-fail',
+          alias: 's1',
+          title: 'Oversize HTML',
+          kind: 'html',
+          content: '<div>too big</div>',
+          data_key: null,
+          height: 300,
+          bind_status: 'static',
+        },
+      ]),
+      {
+        captureSection,
+        client: 'desktop',
+        htmlSettleMs: 30,
+        htmlPostHeightGraceMs: 10,
+        htmlSnapshotTimeoutMs: 400,
+        frameFallbackMs: 15,
+      },
+    )
+    observer.disconnect()
+
+    expect(errAnswer.kind).toBe('done')
+    if (errAnswer.kind !== 'done') return
+    expect(errAnswer.sections[0]!.png_base64).toBe(SAMPLE_PNG_B64)
+    expect(errAnswer.sections[0]!.errors).toContain(
+      'html snapshot unavailable: snapshot PNG exceeds size limit',
+    )
   })
 })

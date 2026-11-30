@@ -11,7 +11,7 @@
 // `answer_deck_render`. `DeckRenderResolved` (`decks.render-resolved@1`) tears down any in-flight
 // offscreen mount immediately.
 
-import { Component, type ReactNode } from 'react'
+import { Component, createRef, type ReactNode, type RefObject } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { themeVariables } from '@/components/chat/FenceSnapshot'
 import type { DeckInteractContextValue } from '@/components/chat/surface/deck-context'
@@ -25,7 +25,12 @@ import { container } from '@/lib/platform'
 import type { Client } from '@/rpc/bindings/method.artifact.input'
 import { useConnection } from '@/store/connection'
 import { on } from '@/store/sessions'
-import { DeckHtmlSection, type DeckHtmlStatusPayload } from './DeckHtmlSection'
+import {
+  DECK_HTML_SNAPSHOT_TIMEOUT_MS,
+  DeckHtmlSection,
+  type DeckHtmlSectionHandle,
+  type DeckHtmlStatusPayload,
+} from './DeckHtmlSection'
 import { DeckOpenUISection } from './DeckOpenUISection'
 import { DeckSurfaceSection, interpolateDeckJsonTemplate, lookupPath } from './DeckSurfaceSection'
 import {
@@ -33,6 +38,11 @@ import {
   DECK_BRIDGE_CHANNEL,
   DECK_HTML_MIN_HEIGHT,
 } from './deck-html-bridge'
+import {
+  DEFAULT_SNAPSHOT_MAX_SIDE,
+  DEFAULT_SNAPSHOT_SCALE,
+  TARGET_SNAPSHOT_PNG_BASE64,
+} from './deck-html-snapshot'
 import { DeckNoteSection } from './deck-markdown'
 import { analyzeDeckOpenUISource } from './deck-openui-provider'
 import type {
@@ -52,6 +62,10 @@ export const MAX_RENDER_SECTIONS = 12
 export const HTML_SETTLE_MS = 1500
 /** Brief grace period after HTML height arrives to collect trailing `kind:"error"` posts. */
 export const HTML_POST_HEIGHT_GRACE_MS = 80
+/** Timeout for bridge-assisted self-snapshot from a sandboxed HTML iframe. */
+export const HTML_SNAPSHOT_TIMEOUT_MS = DECK_HTML_SNAPSHOT_TIMEOUT_MS
+/** Default raster scale for HTML iframe self-snapshots (matches `captureDomElementToPng`). */
+const HTML_SNAPSHOT_SCALE = DEFAULT_SNAPSHOT_SCALE
 /** Fallback wait when `requestAnimationFrame` is paused in a hidden window. */
 export const FRAME_FALLBACK_MS = 120
 /** Wait budget for pending async diagrams inside `note` / `openui` sections. */
@@ -126,6 +140,7 @@ export type DeckRenderRunnerDeps = {
   captureSection?: SectionCaptureFn
   htmlSettleMs?: number
   htmlPostHeightGraceMs?: number
+  htmlSnapshotTimeoutMs?: number
   frameFallbackMs?: number
   asyncSectionSettleMs?: number
   totalRenderMs?: number
@@ -407,6 +422,100 @@ export const captureDomElementToPng: SectionCaptureFn = async (element, meta) =>
   return null
 }
 
+/** Decode a base64 PNG string into an `HTMLImageElement` with a bounded timeout. */
+function loadPngBase64Image(pngBase64: string, timeoutMs = 1500): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    if (typeof Image === 'undefined') {
+      reject(new Error('Image unavailable'))
+      return
+    }
+    let settled = false
+    const timer = window.setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error('PNG decode timed out'))
+    }, timeoutMs)
+    const img = new Image()
+    img.onload = () => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      resolve(img)
+    }
+    img.onerror = () => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      reject(new Error('PNG decode failed'))
+    }
+    img.src = `data:image/png;base64,${pngBase64}`
+  })
+}
+
+/**
+ * Vertically stack a host-side error banner PNG above an HTML iframe snapshot PNG.
+ * Falls back cleanly to `bottomPngBase64` if canvas/image compositing is unavailable.
+ */
+export async function compositeVerticalPngs(
+  topPngBase64: string,
+  bottomPngBase64: string,
+  background: string,
+  gapPx = 8,
+): Promise<string> {
+  try {
+    const [topImg, bottomImg] = await Promise.all([
+      loadPngBase64Image(topPngBase64),
+      loadPngBase64Image(bottomPngBase64),
+    ])
+    const topW = topImg.naturalWidth || topImg.width || 0
+    const topH = topImg.naturalHeight || topImg.height || 0
+    const botW = bottomImg.naturalWidth || bottomImg.width || 0
+    const botH = bottomImg.naturalHeight || bottomImg.height || 0
+    if (topW <= 0 || topH <= 0 || botW <= 0 || botH <= 0) return bottomPngBase64
+
+    const rawW = Math.max(topW, botW)
+    const rawH = topH + gapPx + botH
+    const initialScale = Math.min(
+      1,
+      DEFAULT_SNAPSHOT_MAX_SIDE / rawW,
+      DEFAULT_SNAPSHOT_MAX_SIDE / rawH,
+    )
+    const scaleSteps = [initialScale, initialScale * 0.75, initialScale * 0.5, initialScale * 0.25]
+
+    for (const s of scaleSteps) {
+      const cw = Math.max(1, Math.round(rawW * s))
+      const ch = Math.max(1, Math.round(rawH * s))
+      const canvas = document.createElement('canvas')
+      canvas.width = cw
+      canvas.height = ch
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return bottomPngBase64
+      if (background) {
+        ctx.fillStyle = background
+        ctx.fillRect(0, 0, cw, ch)
+      }
+      ctx.drawImage(topImg, 0, 0, Math.round(topW * s), Math.round(topH * s))
+      ctx.drawImage(
+        bottomImg,
+        0,
+        Math.round((topH + gapPx) * s),
+        Math.round(botW * s),
+        Math.round(botH * s),
+      )
+      const dataUrl = canvas.toDataURL('image/png')
+      const prefix = 'data:image/png;base64,'
+      if (!dataUrl.startsWith(prefix)) return bottomPngBase64
+      const b64 = dataUrl.slice(prefix.length)
+      if (b64.length > 0 && b64.length <= TARGET_SNAPSHOT_PNG_BASE64) {
+        return b64
+      }
+    }
+    return bottomPngBase64
+  } catch {
+    return bottomPngBase64
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Per-section mount, settle, error collection, and capture
 // ---------------------------------------------------------------------------
@@ -422,6 +531,8 @@ function buildHtmlStatus(req: DeckRenderRequestedEvent): DeckHtmlStatusPayload {
 function renderSectionNode(
   req: DeckRenderRequestedEvent,
   section: DeckRenderSectionInput,
+  appearance: Appearance,
+  htmlSectionRef: RefObject<DeckHtmlSectionHandle | null>,
   onBoundaryError: (msg: string) => void,
 ): ReactNode {
   const frame = req.frame ?? null
@@ -464,11 +575,13 @@ function renderSectionNode(
   } else if (section.kind === 'html') {
     inner = (
       <DeckHtmlSection
+        ref={htmlSectionRef}
         sectionId={section.section_id}
         title={section.title}
         html={section.content}
         data={slicedData}
         status={buildHtmlStatus(req)}
+        appearance={appearance}
         maxHeight={section.height ?? null}
         compact={false}
         pinned={true}
@@ -491,12 +604,18 @@ async function renderOneSection(
   deps: Required<
     Pick<
       DeckRenderRunnerDeps,
-      'captureSection' | 'htmlSettleMs' | 'htmlPostHeightGraceMs' | 'frameFallbackMs' | 'asyncSectionSettleMs'
+      | 'captureSection'
+      | 'htmlSettleMs'
+      | 'htmlPostHeightGraceMs'
+      | 'htmlSnapshotTimeoutMs'
+      | 'frameFallbackMs'
+      | 'asyncSectionSettleMs'
     >
   >,
   isCancelled: () => boolean,
 ): Promise<DeckRenderSectionAnswer> {
   const errors = collectStaticSectionErrors(section, req.frame ?? null, req.active_script, req.deck_id)
+  const htmlSectionRef = createRef<DeckHtmlSectionHandle>()
 
   const wrapper = document.createElement('div')
   wrapper.setAttribute('data-deck-render-section', section.section_id)
@@ -560,7 +679,7 @@ async function renderOneSection(
       },
     })
     root.render(
-      renderSectionNode(req, section, (msg) => {
+      renderSectionNode(req, section, appearance, htmlSectionRef, (msg) => {
         pushUniqueError(errors, msg)
       }),
     )
@@ -602,7 +721,7 @@ async function renderOneSection(
     const iframeAttrHeight = iframeEl?.getAttribute('data-deck-html-height')
     const parsedAttrHeight = iframeAttrHeight ? Number(iframeAttrHeight) : NaN
     const boxHeight = Math.round(wrapper.getBoundingClientRect().height || wrapper.scrollHeight || 0)
-    const measuredHeight =
+    let measuredHeight =
       section.kind === 'html'
         ? (htmlReportedHeight ??
             (Number.isFinite(parsedAttrHeight) && parsedAttrHeight > 0
@@ -612,19 +731,73 @@ async function renderOneSection(
 
     let pngBase64: string | null = null
     if (!isCancelled()) {
-      try {
-        pngBase64 = await deps.captureSection(wrapper, {
-          section,
-          width: req.width,
-          height: measuredHeight,
-          appearance,
-          background,
-        })
-      } catch (err) {
-        pushUniqueError(
-          errors,
-          `capture failed: ${err instanceof Error ? err.message : String(err)}`,
+      let usedHtmlSnapshot = false
+      if (section.kind === 'html') {
+        const frameWidth = Math.max(
+          1,
+          Math.round(iframeEl?.getBoundingClientRect().width || req.width - SECTION_PAD_PX * 2),
         )
+        try {
+          const handle = htmlSectionRef.current
+          if (!handle) {
+            throw new Error('HTML section handle unavailable')
+          }
+          const snap = await handle.requestSnapshot(frameWidth, HTML_SNAPSHOT_SCALE, {
+            background,
+            timeoutMs: deps.htmlSnapshotTimeoutMs,
+          })
+          if (snap.errors) {
+            for (const snapErr of snap.errors) {
+              pushUniqueError(errors, snapErr)
+            }
+          }
+          if (htmlReportedHeight === null && snap.height > 0) {
+            const clampedSnapH = clampDeckHtmlHeight(snap.height, false, section.height ?? null)
+            if (clampedSnapH !== null) measuredHeight = clampedSnapH
+          }
+
+          let finalPng = snap.png_base64
+          const errorBanner = wrapper.querySelector<HTMLElement>('[data-deck-html-error]')
+          if (errorBanner && !isCancelled()) {
+            try {
+              const bannerBox = errorBanner.getBoundingClientRect()
+              const bannerPng = await deps.captureSection(errorBanner, {
+                section,
+                width: Math.max(1, Math.round(bannerBox.width || frameWidth)),
+                height: Math.max(1, Math.round(bannerBox.height || 40)),
+                appearance,
+                background,
+              })
+              if (bannerPng) {
+                finalPng = await compositeVerticalPngs(bannerPng, snap.png_base64, background, 6)
+              }
+            } catch {
+              // Keep the frame snapshot even if banner capture/compositing fails.
+            }
+          }
+          pngBase64 = finalPng
+          usedHtmlSnapshot = true
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err)
+          pushUniqueError(errors, `html snapshot unavailable: ${reason || 'unknown error'}`)
+        }
+      }
+
+      if (!usedHtmlSnapshot && !isCancelled()) {
+        try {
+          pngBase64 = await deps.captureSection(wrapper, {
+            section,
+            width: req.width,
+            height: measuredHeight,
+            appearance,
+            background,
+          })
+        } catch (err) {
+          pushUniqueError(
+            errors,
+            `capture failed: ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
       }
     }
 
@@ -692,6 +865,7 @@ export async function renderDeckOffscreen(
     captureSection: deps.captureSection ?? captureDomElementToPng,
     htmlSettleMs: deps.htmlSettleMs ?? HTML_SETTLE_MS,
     htmlPostHeightGraceMs: deps.htmlPostHeightGraceMs ?? HTML_POST_HEIGHT_GRACE_MS,
+    htmlSnapshotTimeoutMs: deps.htmlSnapshotTimeoutMs ?? HTML_SNAPSHOT_TIMEOUT_MS,
     frameFallbackMs: deps.frameFallbackMs ?? FRAME_FALLBACK_MS,
     asyncSectionSettleMs: deps.asyncSectionSettleMs ?? ASYNC_SECTION_SETTLE_MS,
   }
