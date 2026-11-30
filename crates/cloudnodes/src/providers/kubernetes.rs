@@ -9,8 +9,7 @@ use sandbox::k8s::{self, K8sSpec, LABEL_MANAGED, LABEL_NODE};
 
 use super::catalog;
 use super::{
-    CloudError, CreateReq, Created, Listed, Pace, Provider, ProviderStatus, Result, Say,
-    check_name,
+    CloudError, CreateReq, Created, Listed, Pace, Provider, ProviderStatus, Result, Say, check_name,
 };
 use crate::types::{K8sInfo, K8sOptions, ProviderKind, Stage, StorageClass};
 
@@ -36,7 +35,9 @@ fn gi(q: &str) -> Option<u32> {
 
 fn container_memory(d: &Value) -> Option<u8> {
     let r = &d["spec"]["template"]["spec"]["containers"][0]["resources"];
-    let q = r["limits"]["memory"].as_str().or(r["requests"]["memory"].as_str())?;
+    let q = r["limits"]["memory"]
+        .as_str()
+        .or(r["requests"]["memory"].as_str())?;
     u8::try_from(gi(q)?).ok()
 }
 
@@ -62,7 +63,10 @@ fn kind_is(v: &Value, k: &str) -> bool {
 pub fn parse_status(v: &Value) -> Option<ProviderStatus> {
     let items: Vec<&Value> = v["items"].as_array()?.iter().collect();
     let d = items.iter().find(|i| kind_is(i, "Deployment"));
-    let pvcs = items.iter().filter(|i| kind_is(i, "PersistentVolumeClaim")).copied();
+    let pvcs = items
+        .iter()
+        .filter(|i| kind_is(i, "PersistentVolumeClaim"))
+        .copied();
     let volume_gb = pvc_gb(pvcs);
     if d.is_none() && volume_gb.is_none() {
         return None;
@@ -82,7 +86,11 @@ pub fn parse_status(v: &Value) -> Option<ProviderStatus> {
 /// `kubectl get deployments,pvc -l theuth.io/managed=true -o json` → nodes (incl. PVC-only).
 pub fn parse_list(v: &Value) -> Vec<Listed> {
     let items = v["items"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let node = |i: &Value| i["metadata"]["labels"][LABEL_NODE].as_str().map(str::to_owned);
+    let node = |i: &Value| {
+        i["metadata"]["labels"][LABEL_NODE]
+            .as_str()
+            .map(str::to_owned)
+    };
     let mut out: Vec<Listed> = Vec::new();
     for d in items.iter().filter(|i| kind_is(i, "Deployment")) {
         let Some(name) = node(d) else { continue };
@@ -182,7 +190,9 @@ pub async fn info(context: Option<&str>) -> anyhow::Result<K8sInfo> {
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    let ctx = context.map(str::to_owned).or_else(|| current_context.clone());
+    let ctx = context
+        .map(str::to_owned)
+        .or_else(|| current_context.clone());
     let ctx = ctx.as_deref();
     let json_of = |args: &'static [&'static str]| async move {
         let s = k8s::kubectl(ctx, args, None).await.ok()?;
@@ -291,7 +301,10 @@ impl Provider for Kubernetes {
             }
             // A running pod has its PVCs bound and mounted.
             if line == "pod Running" {
-                say(Stage::Storage, &format!("Volume {}Gi mounted at /data", req.volume_gb));
+                say(
+                    Stage::Storage,
+                    &format!("Volume {}Gi mounted at /data", req.volume_gb),
+                );
                 return Ok(Created {
                     server_id: Some(deployment),
                     volume_id: None,
@@ -308,14 +321,28 @@ impl Provider for Kubernetes {
     async fn status(&self, name: &str) -> Result<Option<ProviderStatus>> {
         check_name(name)?;
         let sel = format!("{LABEL_NODE}={name}");
-        let mut args = vec!["get", "deployments,persistentvolumeclaims", "-l", &sel, "-o", "json"];
+        let mut args = vec![
+            "get",
+            "deployments,persistentvolumeclaims",
+            "-l",
+            &sel,
+            "-o",
+            "json",
+        ];
         args.extend(ns_args(self.ns()));
         Ok(parse_status(&self.get_json(&args).await?))
     }
 
     async fn list(&self) -> Result<Vec<Listed>> {
         let sel = format!("{LABEL_MANAGED}=true");
-        let mut args = vec!["get", "deployments,persistentvolumeclaims", "-l", &sel, "-o", "json"];
+        let mut args = vec![
+            "get",
+            "deployments,persistentvolumeclaims",
+            "-l",
+            &sel,
+            "-o",
+            "json",
+        ];
         match self.ns() {
             Some(n) => args.extend(["--namespace", n]),
             None => args.push("--all-namespaces"),
@@ -341,7 +368,15 @@ impl Provider for Kubernetes {
         ])
         .to_string();
         let d = k8s::deployment_name(name);
-        let mut args = vec!["patch", "deployment", d.as_str(), "--type", "json", "-p", patch.as_str()];
+        let mut args = vec![
+            "patch",
+            "deployment",
+            d.as_str(),
+            "--type",
+            "json",
+            "-p",
+            patch.as_str(),
+        ];
         args.extend(ns_args(self.ns()));
         k8s::kubectl(self.ctx(), &args, None).await?;
         Ok(size)
@@ -386,7 +421,12 @@ mod tests {
         let v = json!({"items": [deployment("t", "lab", "4Gi"), pvc("t", "lab", "10Gi"), pvc("t", "lab", "20Gi")]});
         let s = parse_status(&v).unwrap();
         assert_eq!(
-            (s.server_state.as_deref(), s.memory_gb, s.size_slug.as_deref(), s.volume_gb),
+            (
+                s.server_state.as_deref(),
+                s.memory_gb,
+                s.size_slug.as_deref(),
+                s.volume_gb
+            ),
             (Some("ready 1/1"), Some(4), Some("4Gi"), Some(20))
         );
         assert_eq!(parse_status(&json!({"items": []})), None);
@@ -397,8 +437,24 @@ mod tests {
             deployment("t", "lab", "2Gi"), pvc("t", "lab", "10Gi"), pvc("u", "old", "5Gi"), pvc("u", "old", "10Gi"),
         ]}));
         assert_eq!(l.len(), 2);
-        assert_eq!((l[0].name.as_str(), l[0].memory_gb, l[0].volume_gb, l[0].volume_only), ("lab", Some(2), Some(10), false));
-        assert_eq!((l[1].name.as_str(), l[1].region.as_deref(), l[1].volume_gb, l[1].volume_only), ("old", Some("u"), Some(10), true));
+        assert_eq!(
+            (
+                l[0].name.as_str(),
+                l[0].memory_gb,
+                l[0].volume_gb,
+                l[0].volume_only
+            ),
+            ("lab", Some(2), Some(10), false)
+        );
+        assert_eq!(
+            (
+                l[1].name.as_str(),
+                l[1].region.as_deref(),
+                l[1].volume_gb,
+                l[1].volume_only
+            ),
+            ("old", Some("u"), Some(10), true)
+        );
     }
 
     #[test]
@@ -407,14 +463,32 @@ mod tests {
             json!({"items": [{"metadata": {"name": name},
                 "spec": {"template": {"spec": {"containers": [{"image": image}]}}}}]})
         };
-        assert_eq!(detect_cni(&ds("kube-flannel-ds", "docker.io/flannel/flannel:v0.25")), (Some("flannel".into()), Some(false)));
-        assert_eq!(detect_cni(&ds("calico-node", "calico/node:v3")), (Some("calico".into()), Some(true)));
-        assert_eq!(detect_cni(&ds("canal", "flannel/flannel")), (Some("calico".into()), Some(true)));
-        assert_eq!(detect_cni(&ds("anetd", "cilium/cilium")), (Some("cilium".into()), Some(true)));
+        assert_eq!(
+            detect_cni(&ds("kube-flannel-ds", "docker.io/flannel/flannel:v0.25")),
+            (Some("flannel".into()), Some(false))
+        );
+        assert_eq!(
+            detect_cni(&ds("calico-node", "calico/node:v3")),
+            (Some("calico".into()), Some(true))
+        );
+        assert_eq!(
+            detect_cni(&ds("canal", "flannel/flannel")),
+            (Some("calico".into()), Some(true))
+        );
+        assert_eq!(
+            detect_cni(&ds("anetd", "cilium/cilium")),
+            (Some("cilium".into()), Some(true))
+        );
         let pods = json!({"items": [{"metadata": {"name": "weave-net-x"}, "spec": {"containers": [{"image": "weaveworks/weave-kube"}]}}]});
         assert_eq!(detect_cni(&pods), (Some("weave".into()), Some(true)));
-        assert_eq!(detect_cni(&ds("kube-proxy", "registry.k8s.io/kube-proxy")), (None, None));
-        assert_eq!(parse_names(&json!({"items": [{"metadata": {"name": "default"}}]})), ["default"]);
+        assert_eq!(
+            detect_cni(&ds("kube-proxy", "registry.k8s.io/kube-proxy")),
+            (None, None)
+        );
+        assert_eq!(
+            parse_names(&json!({"items": [{"metadata": {"name": "default"}}]})),
+            ["default"]
+        );
     }
 
     #[test]
@@ -430,9 +504,15 @@ mod tests {
             k8s: None,
             desktop: true,
         };
-        let opts = K8sOptions { namespace: Some("t".into()), ..Default::default() };
+        let opts = K8sOptions {
+            namespace: Some("t".into()),
+            ..Default::default()
+        };
         let s = spec(&req, &opts, None);
-        assert_eq!((s.memory_gb, s.volume_size.as_str(), s.namespace.as_deref()), (2, "10Gi", Some("t")));
+        assert_eq!(
+            (s.memory_gb, s.volume_size.as_str(), s.namespace.as_deref()),
+            (2, "10Gi", Some("t"))
+        );
         let k = k8s::kustomization(&s, true).unwrap().to_string();
         assert!(k.contains("2Gi") && k.contains("resources/limits/memory"));
     }

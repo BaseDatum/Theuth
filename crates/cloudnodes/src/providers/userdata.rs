@@ -22,22 +22,25 @@ pub fn is_ticket(t: &str) -> bool {
 
 fn safe_chars(s: &str) -> bool {
     !s.is_empty()
-        && s
-            .bytes()
+        && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/_.:-".contains(&b))
 }
 
 /// The user data for node `name`; `data_dev` the volume's block device, `ticket` empty for none,
 /// `desktop` the watchable desktop (Xvnc + websockify on 127.0.0.1, reached over the mesh).
-pub fn render(name: &str, data_dev: &str, ticket: &str, manifest: &str, desktop: bool) -> Result<String> {
+pub fn render(
+    name: &str,
+    data_dev: &str,
+    ticket: &str,
+    manifest: &str,
+    desktop: bool,
+) -> Result<String> {
     check_name(name)?;
     // A mesh ticket, or a phone's one-time link claim (`L1.…`, 224 §16.12); both `[0-9A-Za-z.]`.
     if !ticket.is_empty() && !is_ticket(ticket) && !link::claim::looks_like(ticket) {
         return Err(CloudError("not a pairing ticket".into()));
     }
-    let manifest_ok = manifest
-        .strip_prefix("https://")
-        .is_some_and(safe_chars);
+    let manifest_ok = manifest.strip_prefix("https://").is_some_and(safe_chars);
     if !safe_chars(data_dev) || !manifest_ok {
         return Err(CloudError("bad device path or manifest URL".into()));
     }
@@ -63,7 +66,15 @@ mod tests {
     fn fills_every_placeholder() {
         let t = "1.ABCDEFGH234567";
         let s = render("lab", DEV, t, MANIFEST, true).unwrap();
-        for p in ["__NAME__", "__DATA_DEV__", "__TICKET__", "__MANIFEST__", "__PUBKEY__", "__INSTALL_SH__", "__DESKTOP__"] {
+        for p in [
+            "__NAME__",
+            "__DATA_DEV__",
+            "__TICKET__",
+            "__MANIFEST__",
+            "__PUBKEY__",
+            "__INSTALL_SH__",
+            "__DESKTOP__",
+        ] {
             assert!(!s.contains(p), "{p}");
         }
         assert_eq!(s.matches(t).count(), 1);
@@ -72,19 +83,32 @@ mod tests {
         // 3-endpoint fallback chain on boot/restart.
         assert!(!s.contains("THEUTH_MANIFEST="));
         // Only the header comment says "no Docker"; no command uses it.
-        assert!(!s.lines().filter(|l| !l.trim_start().starts_with('#')).any(|l| l.to_lowercase().contains("docker")));
+        assert!(
+            !s.lines()
+                .filter(|l| !l.trim_start().starts_with('#'))
+                .any(|l| l.to_lowercase().contains("docker"))
+        );
         assert!(s.contains("/etc/sudoers.d/90-theuth-engine") && s.contains("NOPASSWD:ALL"));
         assert!(s.contains(PUBKEY.trim()));
 
         // The install script, byte for byte.
         let b64 = s
             .lines()
-            .find_map(|l| l.strip_prefix("echo '")?.strip_suffix("' | base64 -d >/usr/local/lib/theuth-install.sh"))
+            .find_map(|l| {
+                l.strip_prefix("echo '")?
+                    .strip_suffix("' | base64 -d >/usr/local/lib/theuth-install.sh")
+            })
             .unwrap();
-        let decoded = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
         assert_eq!(decoded, INSTALL_SH);
 
-        assert!(s.contains("desktop='1'") && s.contains("theuth-xvnc.service") && s.contains("websockify 127.0.0.1:6080"));
+        assert!(
+            s.contains("desktop='1'")
+                && s.contains("theuth-xvnc.service")
+                && s.contains("websockify 127.0.0.1:6080")
+        );
 
         let empty = render("lab", DEV, "", MANIFEST, false).unwrap();
         assert!(empty.contains("ticket=''") && empty.contains("desktop='0'"));

@@ -1,13 +1,13 @@
 use crate as agent;
 use agent::rpc_forward as forward;
+use agent::rpc_support::RpcServerExt;
 use agent::{Agents, Harvest};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use knowledge::HarvestResult;
+use rpc_core::{Server, ask};
 use runtime::SessionId;
-use rpc_core::{ask, Server};
-use agent::rpc_support::RpcServerExt;
 
 /// Concepts RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "agent", descriptors = rpc_descriptors, audience = "owner")]
@@ -20,7 +20,6 @@ pub trait AgentConceptsApi {
 
 #[async_trait]
 impl AgentConceptsApiServer for Server {
-
     async fn knowledge_harvest(
         &self,
         ext: &Extensions,

@@ -1,16 +1,16 @@
 //! Agent-owned document forwarding, notebook decoration and insight startup hooks.
 
 use crate as agent;
-use std::sync::Arc;
 use agent::{Agents, rpc_forward as forward};
+use document::rpc_support::{NOT_HUB, doc_send};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::RpcResult;
 use kameo::actor::ActorRef;
-use runtime::Runtime;
-use serde::de::DeserializeOwned;
-use serde::Serialize;
 use rpc_core::lookup;
-use document::rpc_support::{NOT_HUB, doc_send};
+use runtime::Runtime;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::sync::Arc;
 
 /// 69 Y: a hub-only owner call this engine refused with `NotHub{hub}` is re-issued verbatim to `hub`
 /// as one unary JSON-RPC over `theuth/rpc/1` (`forward::to_peer`; request/reply, so no stream). The

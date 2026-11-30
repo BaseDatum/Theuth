@@ -201,7 +201,10 @@ mod tests {
 
     #[test]
     fn parses_days_and_hours() {
-        assert_eq!(parse_after("14d").unwrap(), Duration::from_secs(14 * 86_400));
+        assert_eq!(
+            parse_after("14d").unwrap(),
+            Duration::from_secs(14 * 86_400)
+        );
         assert_eq!(parse_after("36h").unwrap(), Duration::from_secs(36 * 3600));
         assert_eq!(parse_after(" 1h ").unwrap(), MIN_AFTER);
         assert!(parse_after("59m").is_err());
@@ -209,7 +212,10 @@ mod tests {
         assert!(parse_after("").is_err());
         let c: AutoArchiveConfig =
             serde_json::from_str(r#"{"enabled": false, "after": "36h"}"#).unwrap();
-        assert_eq!((c.enabled, c.after), (false, Duration::from_secs(36 * 3600)));
+        assert_eq!(
+            (c.enabled, c.after),
+            (false, Duration::from_secs(36 * 3600))
+        );
         assert!(serde_json::from_str::<AutoArchiveConfig>(r#"{"after": "10m"}"#).is_err());
     }
 
@@ -227,7 +233,10 @@ mod tests {
     #[test]
     fn enabled_switch_gates_everything() {
         let c = idle(30);
-        assert_eq!(eligible(&cfg(), &c, now()), Some(Duration::from_secs(30 * 86_400)));
+        assert_eq!(
+            eligible(&cfg(), &c, now()),
+            Some(Duration::from_secs(30 * 86_400))
+        );
         let off = AutoArchiveConfig {
             enabled: false,
             ..cfg()
@@ -262,11 +271,26 @@ mod tests {
     fn desks_pins_running_remote_and_archived_stay() {
         let c = idle(30);
         for kept in [
-            Candidate { desk: true, ..c.clone() },
-            Candidate { pinned: true, ..c.clone() },
-            Candidate { busy: true, ..c.clone() },
-            Candidate { here: false, ..c.clone() },
-            Candidate { archived: true, ..c.clone() },
+            Candidate {
+                desk: true,
+                ..c.clone()
+            },
+            Candidate {
+                pinned: true,
+                ..c.clone()
+            },
+            Candidate {
+                busy: true,
+                ..c.clone()
+            },
+            Candidate {
+                here: false,
+                ..c.clone()
+            },
+            Candidate {
+                archived: true,
+                ..c.clone()
+            },
         ] {
             assert_eq!(eligible(&cfg(), &kept, now()), None, "{kept:?}");
         }
@@ -287,8 +311,12 @@ mod tests {
 
     #[test]
     fn a_tree_is_as_recent_and_busy_as_its_most_active_member() {
-        let (root, child, grandchild, other) =
-            (SessionId::new(), SessionId::new(), SessionId::new(), SessionId::new());
+        let (root, child, grandchild, other) = (
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+        );
         let orphan = SessionId::new();
         let rows = vec![
             row(root, None, 30),

@@ -1058,9 +1058,9 @@ impl Tool for StopSubagentTool {
             StopChildStatus::QueuedDropped => format!(
                 "Dropped queued spawn for {label}{desc}{jobs_note}. No <subagent_result> will follow."
             ),
-            StopChildStatus::AlreadyIdle => format!(
-                "{label} is already idle{jobs_note}; nothing was running."
-            ),
+            StopChildStatus::AlreadyIdle => {
+                format!("{label} is already idle{jobs_note}; nothing was running.")
+            }
             StopChildStatus::StopRequestedRemote => format!(
                 "Requested stop for remote subagent {label}{desc}{jobs_note}. Cancellation was sent to the remote node and cannot be synchronously confirmed if the node becomes unreachable; no <subagent_result> will follow once cancelled, and any files already modified remain on disk."
             ),

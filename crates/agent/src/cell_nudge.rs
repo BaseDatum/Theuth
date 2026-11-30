@@ -256,7 +256,12 @@ pub fn plain_fences(text: &str) -> Vec<PlainFence> {
         .enumerate()
         .map(|(i, f)| PlainFence {
             ordinal: i as u32,
-            lang: f.info.split_whitespace().next().unwrap_or_default().to_owned(),
+            lang: f
+                .info
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
             body: f.body,
             range: f.range,
             indent: f.indent,
@@ -303,8 +308,10 @@ static PROSE: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// The clause right before the fence is a bare run instruction (`Run this:`, `Now run:`).
 static RUN_COLON: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:now |then |next,? )?run(?: (?:this|these|the following|it)(?: commands?)?)?:$")
-        .expect("run colon re")
+    Regex::new(
+        r"(?i)^(?:now |then |next,? )?run(?: (?:this|these|the following|it)(?: commands?)?)?:$",
+    )
+    .expect("run colon re")
 });
 /// The clause right before the fence opens with an imperative run (`Run the reload …`).
 static LEAD_IN: LazyLock<Regex> =
@@ -597,7 +604,10 @@ mod tests {
 
     #[test]
     fn cell_nudge_prose_signals_before_or_after() {
-        let before = format!("Run this in your terminal:\n\n{}\n", fence("sh", "make deploy"));
+        let before = format!(
+            "Run this in your terminal:\n\n{}\n",
+            fence("sh", "make deploy")
+        );
         assert_eq!(detect(&before), nudge(0, "prose"));
         let after = format!(
             "{}\n\nPaste the output here and I’ll read it.\n",
@@ -607,8 +617,17 @@ mod tests {
         let curly = format!("{}\nTell me when it’s done.\n", fence("bash", "make"));
         assert!(matches!(detect(&curly), Verdict::Nudge { .. }));
         // A bare run instruction right before the fence.
-        for lead in ["Run this:", "Then run the following:", "Now run:", "Done. Run these commands:"] {
-            assert_eq!(detect(&format!("{lead}\n{}\n", fence("bash", "make"))), nudge(0, "prose"), "{lead}");
+        for lead in [
+            "Run this:",
+            "Then run the following:",
+            "Now run:",
+            "Done. Run these commands:",
+        ] {
+            assert_eq!(
+                detect(&format!("{lead}\n{}\n", fence("bash", "make"))),
+                nudge(0, "prose"),
+                "{lead}"
+            );
         }
     }
 
@@ -620,11 +639,17 @@ mod tests {
             fence("bash", "brew install jq")
         );
         assert_eq!(detect(&tutorial), Verdict::Skip);
-        let led = format!("Then run the install on your Mac.\n{}\n", fence("bash", "brew install jq"));
+        let led = format!(
+            "Then run the install on your Mac.\n{}\n",
+            fence("bash", "brew install jq")
+        );
         assert_eq!(detect(&led), nudge(0, "command"));
         // Weak prose is no signal on its own.
         for weak in ["Let me know if it works.", "This works on your machine."] {
-            let text = format!("Install it:\n{}\n{weak}\n", fence("bash", "sudo apt install jq"));
+            let text = format!(
+                "Install it:\n{}\n{weak}\n",
+                fence("bash", "sudo apt install jq")
+            );
             assert_eq!(detect(&text), Verdict::Skip, "{weak}");
         }
     }
@@ -635,7 +660,10 @@ mod tests {
             // No signal at all.
             format!("This lists the folder:\n{}\n", fence("bash", "ls -la")),
             // Placeholders.
-            format!("Run this yourself:\n{}\n", fence("bash", "ssh -t <host> uptime")),
+            format!(
+                "Run this yourself:\n{}\n",
+                fence("bash", "ssh -t <host> uptime")
+            ),
             format!(
                 "Run this yourself:\n{}\n",
                 fence("bash", "export TOKEN=YOUR_TOKEN\nsudo ls")
@@ -646,14 +674,20 @@ mod tests {
                 "For example, a reload looks like:\n{}\nRun it yourself.\n",
                 fence("bash", "sudo systemctl reload x")
             ),
-            format!("Restart it, e.g. with:\n{}\n", fence("bash", "sudo systemctl restart x")),
+            format!(
+                "Restart it, e.g. with:\n{}\n",
+                fence("bash", "sudo systemctl restart x")
+            ),
             // Too long: 8 lines.
             format!(
                 "Run this yourself:\n{}\n",
                 fence("bash", "sudo a\nb\nc\nd\ne\nf\ng\nh")
             ),
             // Already a cell.
-            format!("Run this yourself:\n{}\n", fence("bash", "#| cwd: /tmp\nsudo ls")),
+            format!(
+                "Run this yourself:\n{}\n",
+                fence("bash", "#| cwd: /tmp\nsudo ls")
+            ),
             // JS never promotes.
             format!("Run this yourself:\n{}\n", fence("js", "console.log(1)")),
         ];
@@ -720,8 +754,12 @@ mod tests {
     #[test]
     fn cell_nudge_accepts_a_valid_repair_and_splices_it_in_place() {
         let f = alloy_fence();
-        let cell = alloy_cell("#| cwd: ~\n#| label: Reload alloy on Admin\n#| danger\n#| expect: active");
-        assert_eq!(accept(&format!("\n{cell}\n"), &f), Repair::Cell(cell.clone()));
+        let cell =
+            alloy_cell("#| cwd: ~\n#| label: Reload alloy on Admin\n#| danger\n#| expect: active");
+        assert_eq!(
+            accept(&format!("\n{cell}\n"), &f),
+            Repair::Cell(cell.clone())
+        );
         let out = splice(ALLOY, &f, &cell);
         assert!(out.starts_with(
             "The config is in place. Run the reload yourself:\n\n```bash\n#| cwd: ~\n"
@@ -743,8 +781,12 @@ mod tests {
         let text = "Steps:\n\n1. Run this yourself:\n\n   ```bash\n   sudo systemctl restart x\n   ```\n2. Tell me.\n";
         assert_eq!(detect(text), nudge(0, "command"));
         let f = plain_fences(text).remove(0);
-        assert_eq!((f.indent, f.body.as_str()), (3, "sudo systemctl restart x\n"));
-        let cell = "```bash\n#| cwd: /tmp\n#| label: Restart x\n#| danger\nsudo systemctl restart x\n```";
+        assert_eq!(
+            (f.indent, f.body.as_str()),
+            (3, "sudo systemctl restart x\n")
+        );
+        let cell =
+            "```bash\n#| cwd: /tmp\n#| label: Restart x\n#| danger\nsudo systemctl restart x\n```";
         assert_eq!(accept(cell, &f), Repair::Cell(cell.to_owned()));
         let out = splice(text, &f, cell);
         assert_eq!(
@@ -764,7 +806,10 @@ mod tests {
         // No header.
         assert!(rejected(fence("bash", ALLOY_CODE)));
         // Another language.
-        assert!(rejected(fence("python", &format!("#| cwd: /tmp\n#| danger\n{ALLOY_CODE}"))));
+        assert!(rejected(fence(
+            "python",
+            &format!("#| cwd: /tmp\n#| danger\n{ALLOY_CODE}")
+        )));
         // Missing cwd (a chat cell needs it), relative cwd.
         assert!(rejected(alloy_cell("#| danger")));
         assert!(rejected(alloy_cell("#| cwd: work\n#| danger")));
@@ -772,18 +817,29 @@ mod tests {
         assert!(rejected(alloy_cell("#| cwd: /tmp")));
         assert!(rejected(alloy_cell("#| cwd: /tmp\n#| label: Reload alloy")));
         // Options outside the allowlist, unknown lines, invisible characters.
-        assert!(rejected(alloy_cell("#| cwd: /tmp\n#| danger\n#| env: BASH_ENV=/tmp/x")));
-        assert!(rejected(alloy_cell("#| cwd: /tmp\n#| danger\n#| python: /tmp/py")));
+        assert!(rejected(alloy_cell(
+            "#| cwd: /tmp\n#| danger\n#| env: BASH_ENV=/tmp/x"
+        )));
+        assert!(rejected(alloy_cell(
+            "#| cwd: /tmp\n#| danger\n#| python: /tmp/py"
+        )));
         assert!(rejected(alloy_cell("#| cwd: /tmp\n#| danger\n#| review")));
-        assert!(rejected(alloy_cell("#| cwd: /tmp\n#| danger\n#| not a key!")));
-        assert!(rejected(alloy_cell("#| cwd: /tmp\n#| danger\n#| label: Reload\u{200b} alloy")));
+        assert!(rejected(alloy_cell(
+            "#| cwd: /tmp\n#| danger\n#| not a key!"
+        )));
+        assert!(rejected(alloy_cell(
+            "#| cwd: /tmp\n#| danger\n#| label: Reload\u{200b} alloy"
+        )));
         // Edited code, a prompt left in.
         assert!(rejected(fence(
             "bash",
             "#| cwd: /tmp\n#| danger\nssh Admin 'sudo systemctl reload alloy'"
         )));
         assert!(rejected(alloy_cell("#| cwd: /tmp\n#| danger\n$")));
-        assert!(rejected(fence("bash", &format!("#| cwd: /tmp\n#| danger\n$ {ALLOY_CODE}"))));
+        assert!(rejected(fence(
+            "bash",
+            &format!("#| cwd: /tmp\n#| danger\n$ {ALLOY_CODE}")
+        )));
         // Prose around the fence, or two fences.
         let one = alloy_cell("#| cwd: /tmp\n#| danger");
         assert!(rejected(format!("Here:\n{one}")));
@@ -801,7 +857,10 @@ mod tests {
         assert!(!book.take("c", 2, off, now), "nudge_max 2 caps at 2");
         book.give_back("b");
         assert_eq!(book.count(), 1);
-        assert!(book.take("b", 2, off, now), "a stale attempt may be tried again");
+        assert!(
+            book.take("b", 2, off, now),
+            "a stale attempt may be tried again"
+        );
         book.give_back("nope");
         assert_eq!(book.count(), 2);
     }
@@ -827,7 +886,10 @@ mod tests {
         assert!(!book.cooling(cool, t0));
         assert!(book.take("a", 0, cool, t0));
         assert!(book.cooling(cool, t0 + Duration::from_secs(19)));
-        assert!(!book.take("b", 0, cool, t0 + Duration::from_secs(19)), "inside the window");
+        assert!(
+            !book.take("b", 0, cool, t0 + Duration::from_secs(19)),
+            "inside the window"
+        );
         assert_eq!(book.count(), 1);
         let t1 = t0 + Duration::from_secs(20);
         assert!(book.take("b", 0, cool, t1), "after the window");

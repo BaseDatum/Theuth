@@ -195,7 +195,9 @@ mod tests {
         let msg = inject(session).expect("injected once");
         assert!(msg.starts_with("<task_graph project=\"theuth\" selected=\"t-1\">\n"));
         assert!(msg.contains(INSTRUCTION));
-        assert!(msg.contains("t-1 | backlog | Ship task graph composer | parent=t-0 | blockers=t-pre"));
+        assert!(
+            msg.contains("t-1 | backlog | Ship task graph composer | parent=t-0 | blockers=t-pre")
+        );
         assert!(msg.ends_with("</task_graph>"));
         assert_eq!(inject(session), None, "consumed on inject");
     }

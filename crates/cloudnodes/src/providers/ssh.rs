@@ -512,10 +512,12 @@ pub fn restart_cmd(os: &str, timeout: Duration) -> Cmd {
 /// Build a cheap service health check command.
 pub fn status_cmd(os: &str, timeout: Duration) -> Cmd {
     match os {
-        "macos" => Cmd::new("launchctl print \"gui/$(id -u)/theuth\" >/dev/null 2>&1")
-            .timeout(timeout),
+        "macos" => {
+            Cmd::new("launchctl print \"gui/$(id -u)/theuth\" >/dev/null 2>&1").timeout(timeout)
+        }
         "windows" => {
-            let script = "schtasks /query /tn theuth /fo LIST 2>$null | Out-Null; exit $LASTEXITCODE";
+            let script =
+                "schtasks /query /tn theuth /fo LIST 2>$null | Out-Null; exit $LASTEXITCODE";
             Cmd::new(encode_powershell_command(script))
                 .timeout(timeout)
                 .redact("schtasks /query /tn theuth")
@@ -529,10 +531,7 @@ pub fn uninstall_service_cmd(os: &str, timeout: Duration) -> Cmd {
     if os == "windows" {
         windows_t_cmd(&["--uninstall-service"], timeout)
     } else {
-        Cmd::new(format!(
-            "PATH=\"{BIN_DIR}:$PATH\" t --uninstall-service"
-        ))
-        .timeout(timeout)
+        Cmd::new(format!("PATH=\"{BIN_DIR}:$PATH\" t --uninstall-service")).timeout(timeout)
     }
 }
 
@@ -879,7 +878,9 @@ impl Provider for SshProvider {
     }
 
     async fn resize(&self, _name: &str, _memory_gb: u8) -> Result<String> {
-        Err(CloudError("Resize is not supported for SSH machines".into()))
+        Err(CloudError(
+            "Resize is not supported for SSH machines".into(),
+        ))
     }
 
     async fn destroy(&self, _name: &str, keep_volume: bool) -> Result<Vec<String>> {
@@ -1028,7 +1029,10 @@ Match host something
         let h = TempHome::new();
         h.write("outside.conf", "Host escaped\n  HostName 10.9.9.9\n");
         std::os::unix::fs::symlink(h.0.join("outside.conf"), h.0.join(".ssh/link.conf")).unwrap();
-        h.write(".ssh/config", "Include link.conf\nHost ok\n  HostName 1.2.3.4\n");
+        h.write(
+            ".ssh/config",
+            "Include link.conf\nHost ok\n  HostName 1.2.3.4\n",
+        );
         let entries = parse_ssh_config(&h.0);
         let aliases: Vec<&str> = entries.iter().map(|e| e.alias.as_str()).collect();
         assert_eq!(aliases, vec!["ok"]);
@@ -1040,7 +1044,10 @@ Match host something
 
         // POSIX commands
         let inst = install_service_cmd("linux", "my-box", Duration::from_secs(30));
-        assert!(inst.line.contains("--install-service --no-pair --name 'my-box'"));
+        assert!(
+            inst.line
+                .contains("--install-service --no-pair --name 'my-box'")
+        );
         assert!(!inst.line.contains("sudo"));
 
         let add = mesh_add_cmd("linux", ticket, Duration::from_secs(30));
@@ -1168,9 +1175,13 @@ Match host something
                 Ok(self.cmd_out.clone())
             } else if check.contains("--install-service") {
                 Ok(self.install_out.clone())
-            } else if check.contains("mesh add") || (check.contains("'mesh'") && check.contains("'add'")) {
+            } else if check.contains("mesh add")
+                || (check.contains("'mesh'") && check.contains("'add'"))
+            {
                 Ok(self.mesh_add_out.clone())
-            } else if check.contains("mesh status") || (check.contains("'mesh'") && check.contains("'status'")) {
+            } else if check.contains("mesh status")
+                || (check.contains("'mesh'") && check.contains("'status'"))
+            {
                 Ok(self.mesh_status_out.clone())
             } else {
                 Ok(ExecOutput {
@@ -1289,12 +1300,7 @@ Match host something
                 .any(|(s, l)| *s == Stage::Server && l == "Detected Linux x86_64")
         );
         // Never logged ticket in progress lines.
-        assert!(
-            !stages
-                .lock()
-                .iter()
-                .any(|(_, l)| l.contains("1.TICKET123"))
-        );
+        assert!(!stages.lock().iter().any(|(_, l)| l.contains("1.TICKET123")));
 
         // Resize unsupported.
         assert!(provider.resize("workbox", 4).await.is_err());
@@ -1311,9 +1317,16 @@ Match host something
         assert!(wiped.iter().any(|l| l.contains("Removed theuth data")));
         let cmds = sb.execs.lock().clone();
         assert!(cmds.iter().any(|l| l.contains("--uninstall-service")));
-        assert!(cmds.iter().any(|l| l.contains("rm -f \"$HOME/.local/bin/t\"")));
+        assert!(
+            cmds.iter()
+                .any(|l| l.contains("rm -f \"$HOME/.local/bin/t\""))
+        );
         assert!(cmds.iter().any(|l| l.contains("rm -rf \"$HOME/.theuth\"")));
-        assert!(!cmds.iter().any(|l| l.contains("userdel") || l.contains("sshd") || l.contains("sudo")));
+        assert!(
+            !cmds
+                .iter()
+                .any(|l| l.contains("userdel") || l.contains("sshd") || l.contains("sudo"))
+        );
     }
 
     #[tokio::test]

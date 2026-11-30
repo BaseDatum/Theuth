@@ -85,7 +85,9 @@ fn id_str(v: &Value) -> Option<String> {
 }
 
 fn volume_gb(v: &Value) -> Option<u32> {
-    v["size_gigabytes"].as_u64().and_then(|n| u32::try_from(n).ok())
+    v["size_gigabytes"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
 }
 
 impl DigitalOcean {
@@ -125,7 +127,9 @@ impl DigitalOcean {
                     return None;
                 }
                 if let Some(r) = region
-                    && !l["regions"].as_array().is_some_and(|a| a.iter().any(|x| x == r))
+                    && !l["regions"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|x| x == r))
                 {
                     return None;
                 }
@@ -142,7 +146,11 @@ impl DigitalOcean {
     async fn droplet(&self, name: &str) -> Result<Option<Value>> {
         let v = self
             .api
-            .call("GET", &format!("/droplets?tag_name={}", enc(&tag_node(name))), None)
+            .call(
+                "GET",
+                &format!("/droplets?tag_name={}", enc(&tag_node(name))),
+                None,
+            )
             .await?;
         Ok(v["droplets"].as_array().and_then(|a| a.first()).cloned())
     }
@@ -157,7 +165,10 @@ impl DigitalOcean {
     }
 
     async fn firewall(&self, name: &str) -> Result<Option<Value>> {
-        let v = self.api.call("GET", "/firewalls?per_page=200", None).await?;
+        let v = self
+            .api
+            .call("GET", "/firewalls?per_page=200", None)
+            .await?;
         let want = server_name(name);
         Ok(v["firewalls"]
             .as_array()
@@ -179,7 +190,10 @@ impl DigitalOcean {
         let id = id_str(&v["action"]["id"])
             .ok_or_else(|| CloudError("DigitalOcean: action without an id".into()))?;
         for _ in 0..self.pace.tries {
-            let a = self.api.call("GET", &format!("/actions/{id}"), None).await?;
+            let a = self
+                .api
+                .call("GET", &format!("/actions/{id}"), None)
+                .await?;
             match a["action"]["status"].as_str() {
                 Some("completed") => return Ok(()),
                 Some("errored") => {
@@ -191,7 +205,9 @@ impl DigitalOcean {
                 _ => self.pace.sleep().await,
             }
         }
-        Err(CloudError(format!("DigitalOcean: action {id} did not finish")))
+        Err(CloudError(format!(
+            "DigitalOcean: action {id} did not finish"
+        )))
     }
 }
 
@@ -205,7 +221,13 @@ impl Provider for DigitalOcean {
         let name = req.name.as_str();
         check_name(name)?;
         let size = catalog::slug(ProviderKind::Digitalocean, req.memory_gb)?;
-        let user_data = userdata::render(name, &data_dev(name), &req.ticket, &req.manifest, req.desktop)?;
+        let user_data = userdata::render(
+            name,
+            &data_dev(name),
+            &req.ticket,
+            &req.manifest,
+            req.desktop,
+        )?;
         if self.droplet(name).await?.is_some() {
             return Err(CloudError(format!(
                 "a Droplet tagged {} exists; destroy it first",
@@ -246,7 +268,10 @@ impl Provider for DigitalOcean {
         say(Stage::Server, "Firewall: no inbound connections");
         let volume = match self.volume(name, Some(&req.region)).await? {
             Some(v) => {
-                say(Stage::Server, &format!("Reusing volume {}", volume_name(name)));
+                say(
+                    Stage::Server,
+                    &format!("Reusing volume {}", volume_name(name)),
+                );
                 v
             }
             None => {
@@ -293,10 +318,16 @@ impl Provider for DigitalOcean {
             .await?;
         let id = id_str(&v["droplet"]["id"])
             .ok_or_else(|| CloudError("DigitalOcean: Droplet without an id".into()))?;
-        say(Stage::Server, &format!("Droplet {} created", server_name(name)));
+        say(
+            Stage::Server,
+            &format!("Droplet {} created", server_name(name)),
+        );
         let mut last = String::new();
         for _ in 0..self.pace.tries {
-            let d = self.api.call("GET", &format!("/droplets/{id}"), None).await?;
+            let d = self
+                .api
+                .call("GET", &format!("/droplets/{id}"), None)
+                .await?;
             let d = &d["droplet"];
             let status = d["status"].as_str().unwrap_or("?");
             if status != last {
@@ -308,7 +339,10 @@ impl Provider for DigitalOcean {
                     .as_array()
                     .is_some_and(|a| a.iter().any(|v| v == volume_id.as_str()));
                 let attached = attached || {
-                    let v = self.api.call("GET", &format!("/volumes/{volume_id}"), None).await?;
+                    let v = self
+                        .api
+                        .call("GET", &format!("/volumes/{volume_id}"), None)
+                        .await?;
                     v["volume"]["droplet_ids"]
                         .as_array()
                         .is_some_and(|a| a.iter().any(|x| id_str(x).as_deref() == Some(&id)))
@@ -342,9 +376,13 @@ impl Provider for DigitalOcean {
             return Ok(None);
         }
         let f = self.firewall(name).await?;
-        let slug = d.as_ref().and_then(|d| d["size_slug"].as_str().map(str::to_owned));
+        let slug = d
+            .as_ref()
+            .and_then(|d| d["size_slug"].as_str().map(str::to_owned));
         Ok(Some(ProviderStatus {
-            server_state: d.as_ref().and_then(|d| d["status"].as_str().map(str::to_owned)),
+            server_state: d
+                .as_ref()
+                .and_then(|d| d["status"].as_str().map(str::to_owned)),
             ip: d.as_ref().and_then(public_ip),
             region: d
                 .as_ref()
@@ -365,7 +403,11 @@ impl Provider for DigitalOcean {
     async fn list(&self) -> Result<Vec<Listed>> {
         let ds = self
             .api
-            .call("GET", &format!("/droplets?tag_name={TAG_MANAGED}&per_page=200"), None)
+            .call(
+                "GET",
+                &format!("/droplets?tag_name={TAG_MANAGED}&per_page=200"),
+                None,
+            )
             .await?;
         let vs = self.api.call("GET", "/volumes?per_page=200", None).await?;
         let mut volumes: BTreeMap<String, &Value> = BTreeMap::new();
@@ -445,12 +487,16 @@ impl Provider for DigitalOcean {
         let mut done = Vec::new();
         if let Some(d) = self.droplet(name).await? {
             let id = id_str(&d["id"]).unwrap_or_default();
-            self.api.call("DELETE", &format!("/droplets/{id}"), None).await?;
+            self.api
+                .call("DELETE", &format!("/droplets/{id}"), None)
+                .await?;
             done.push(format!("Droplet {} deleted", server_name(name)));
         }
         if let Some(f) = self.firewall(name).await? {
             let id = f["id"].as_str().unwrap_or_default();
-            self.api.call("DELETE", &format!("/firewalls/{id}"), None).await?;
+            self.api
+                .call("DELETE", &format!("/firewalls/{id}"), None)
+                .await?;
             done.push(format!("firewall {} deleted", server_name(name)));
         }
         if let Some(v) = self.volume(name, None).await? {
@@ -466,7 +512,10 @@ impl Provider for DigitalOcean {
                 // Detaches with the Droplet's deletion, asynchronously.
                 let mut detached = false;
                 for _ in 0..self.pace.tries {
-                    let cur = self.api.call("GET", &format!("/volumes/{id}"), None).await?;
+                    let cur = self
+                        .api
+                        .call("GET", &format!("/volumes/{id}"), None)
+                        .await?;
                     if cur["volume"]["droplet_ids"]
                         .as_array()
                         .is_none_or(Vec::is_empty)
@@ -482,7 +531,9 @@ impl Provider for DigitalOcean {
                         volume_name(name)
                     )));
                 }
-                self.api.call("DELETE", &format!("/volumes/{id}"), None).await?;
+                self.api
+                    .call("DELETE", &format!("/volumes/{id}"), None)
+                    .await?;
                 done.push(format!("volume {} deleted", volume_name(name)));
             }
         }
@@ -541,7 +592,12 @@ mod tests {
         t.on("GET", "/droplets?tag_name=", 200, json!({"droplets": []}))
             .on("POST", "/tags", 201, json!({}))
             .on("GET", "/firewalls", 200, json!({"firewalls": []}))
-            .on("POST", "/firewalls", 202, json!({"firewall": {"id": "fw-1"}}))
+            .on(
+                "POST",
+                "/firewalls",
+                202,
+                json!({"firewall": {"id": "fw-1"}}),
+            )
             .on("GET", "/volumes?name=", 200, json!({"volumes": []}))
             .on("POST", "/volumes", 201, json!({"volume": {"id": "vol-1"}}))
             .on("POST", "/droplets", 202, json!({"droplet": {"id": 42}}))
@@ -562,9 +618,18 @@ mod tests {
         );
         let calls = t.lines();
         let pos = |p: &str| calls.iter().position(|c| c.starts_with(p)).unwrap();
-        assert!(pos("POST https://api.digitalocean.com/v2/tags") < pos("POST https://api.digitalocean.com/v2/firewalls"));
-        assert!(pos("POST https://api.digitalocean.com/v2/firewalls") < pos("POST https://api.digitalocean.com/v2/volumes"));
-        assert!(pos("POST https://api.digitalocean.com/v2/volumes") < pos("POST https://api.digitalocean.com/v2/droplets"));
+        assert!(
+            pos("POST https://api.digitalocean.com/v2/tags")
+                < pos("POST https://api.digitalocean.com/v2/firewalls")
+        );
+        assert!(
+            pos("POST https://api.digitalocean.com/v2/firewalls")
+                < pos("POST https://api.digitalocean.com/v2/volumes")
+        );
+        assert!(
+            pos("POST https://api.digitalocean.com/v2/volumes")
+                < pos("POST https://api.digitalocean.com/v2/droplets")
+        );
 
         let reqs = t.requests();
         let body = |p: &str| {
@@ -582,7 +647,10 @@ mod tests {
         let d = body("/droplets");
         assert!(d.get("ssh_keys").is_none());
         assert_eq!(d["tags"], json!([TAG_MANAGED, "theuth-node:lab"]));
-        assert_eq!((d["image"].as_str(), d["size"].as_str()), (Some(IMAGE), Some("s-1vcpu-2gb")));
+        assert_eq!(
+            (d["image"].as_str(), d["size"].as_str()),
+            (Some(IMAGE), Some("s-1vcpu-2gb"))
+        );
         assert_eq!(d["volumes"], json!(["vol-1"]));
         // The ticket appears in the user data and nowhere else.
         for r in &reqs {
@@ -594,24 +662,48 @@ mod tests {
         }
         assert!(d["user_data"].as_str().unwrap().contains(TICKET));
         let lines = lines.into_inner();
-        assert!(lines.iter().any(|(s, l)| *s == Stage::Server && l == "Droplet new"));
+        assert!(
+            lines
+                .iter()
+                .any(|(s, l)| *s == Stage::Server && l == "Droplet new")
+        );
         assert_eq!(lines.last().unwrap().0, Stage::Storage);
     }
 
     #[tokio::test]
     async fn create_refuses_an_existing_droplet_and_reuses_a_kept_volume() {
         let t = FakeTransport::new();
-        t.once("GET", "/droplets?tag_name=", 200, json!({"droplets": [{"id": 1}]}));
+        t.once(
+            "GET",
+            "/droplets?tag_name=",
+            200,
+            json!({"droplets": [{"id": 1}]}),
+        );
         assert!(client(&t).create(&req(), &|_, _| {}).await.is_err());
 
         let t = FakeTransport::new();
         t.on("GET", "/droplets?tag_name=", 200, json!({"droplets": []}))
             .on("POST", "/tags", 422, json!({}))
-            .on("GET", "/firewalls", 200, json!({"firewalls": [{"id": "fw-1", "name": "theuth-lab"}]}))
-            .on("GET", "/volumes?name=theuth-lab-data&region=lon1", 200, json!({"volumes": [{"id": "vol-9"}]}))
+            .on(
+                "GET",
+                "/firewalls",
+                200,
+                json!({"firewalls": [{"id": "fw-1", "name": "theuth-lab"}]}),
+            )
+            .on(
+                "GET",
+                "/volumes?name=theuth-lab-data&region=lon1",
+                200,
+                json!({"volumes": [{"id": "vol-9"}]}),
+            )
             .on("POST", "/droplets", 202, json!({"droplet": {"id": 42}}))
             .on("GET", "/droplets/42", 200, droplet("active", &[]))
-            .on("GET", "/volumes/vol-9", 200, json!({"volume": {"droplet_ids": [42]}}));
+            .on(
+                "GET",
+                "/volumes/vol-9",
+                200,
+                json!({"volume": {"droplet_ids": [42]}}),
+            );
         let c = client(&t).create(&req(), &|_, _| {}).await.unwrap();
         assert_eq!(c.volume_id.as_deref(), Some("vol-9"));
         let calls = t.lines().join("\n");
@@ -657,29 +749,81 @@ mod tests {
     #[tokio::test]
     async fn status_reports_inbound_rules_and_none_when_gone() {
         let t = FakeTransport::new();
-        t.on("GET", "/droplets?tag_name=", 200, json!({"droplets": [droplet("active", &[])["droplet"]]}))
-            .on("GET", "/volumes?name=", 200, json!({"volumes": [{"id": "v", "size_gigabytes": 10}]}))
-            .on("GET", "/firewalls", 200, json!({"firewalls": [{"id": "f", "name": "theuth-lab", "inbound_rules": []}]}));
+        t.on(
+            "GET",
+            "/droplets?tag_name=",
+            200,
+            json!({"droplets": [droplet("active", &[])["droplet"]]}),
+        )
+        .on(
+            "GET",
+            "/volumes?name=",
+            200,
+            json!({"volumes": [{"id": "v", "size_gigabytes": 10}]}),
+        )
+        .on(
+            "GET",
+            "/firewalls",
+            200,
+            json!({"firewalls": [{"id": "f", "name": "theuth-lab", "inbound_rules": []}]}),
+        );
         let s = client(&t).status("lab").await.unwrap().unwrap();
-        assert_eq!((s.server_state.as_deref(), s.memory_gb, s.volume_gb, s.inbound_rules), (Some("active"), Some(2), Some(10), 0));
+        assert_eq!(
+            (
+                s.server_state.as_deref(),
+                s.memory_gb,
+                s.volume_gb,
+                s.inbound_rules
+            ),
+            (Some("active"), Some(2), Some(10), 0)
+        );
 
         let t = FakeTransport::new();
-        t.on("GET", "/droplets?", 200, json!({"droplets": []}))
-            .on("GET", "/volumes?", 200, json!({"volumes": []}));
+        t.on("GET", "/droplets?", 200, json!({"droplets": []})).on(
+            "GET",
+            "/volumes?",
+            200,
+            json!({"volumes": []}),
+        );
         assert_eq!(client(&t).status("lab").await.unwrap(), None);
     }
 
     fn destroy_fake() -> Arc<FakeTransport> {
         let t = FakeTransport::new();
-        t.on("GET", "/droplets?tag_name=", 200, json!({"droplets": [{"id": 42}]}))
-            .on("DELETE", "/droplets/42", 204, Value::Null)
-            .on("GET", "/firewalls", 200, json!({"firewalls": [{"id": "fw-1", "name": "theuth-lab"}]}))
-            .on("DELETE", "/firewalls/fw-1", 204, Value::Null)
-            .on("GET", "/volumes?name=", 200, json!({"volumes": [{"id": "vol-1", "size_gigabytes": 10}]}))
-            .once("GET", "/volumes/vol-1", 200, json!({"volume": {"droplet_ids": [42]}}))
-            .on("GET", "/volumes/vol-1", 200, json!({"volume": {"droplet_ids": []}}))
-            .on("DELETE", "/volumes/vol-1", 204, Value::Null)
-            .on("DELETE", "/tags/", 204, Value::Null);
+        t.on(
+            "GET",
+            "/droplets?tag_name=",
+            200,
+            json!({"droplets": [{"id": 42}]}),
+        )
+        .on("DELETE", "/droplets/42", 204, Value::Null)
+        .on(
+            "GET",
+            "/firewalls",
+            200,
+            json!({"firewalls": [{"id": "fw-1", "name": "theuth-lab"}]}),
+        )
+        .on("DELETE", "/firewalls/fw-1", 204, Value::Null)
+        .on(
+            "GET",
+            "/volumes?name=",
+            200,
+            json!({"volumes": [{"id": "vol-1", "size_gigabytes": 10}]}),
+        )
+        .once(
+            "GET",
+            "/volumes/vol-1",
+            200,
+            json!({"volume": {"droplet_ids": [42]}}),
+        )
+        .on(
+            "GET",
+            "/volumes/vol-1",
+            200,
+            json!({"volume": {"droplet_ids": []}}),
+        )
+        .on("DELETE", "/volumes/vol-1", 204, Value::Null)
+        .on("DELETE", "/tags/", 204, Value::Null);
         t
     }
 
@@ -687,10 +831,21 @@ mod tests {
     async fn destroy_deletes_or_keeps_the_volume() {
         let t = destroy_fake();
         let done = client(&t).destroy("lab", false).await.unwrap();
-        assert_eq!(done, ["Droplet theuth-lab deleted", "firewall theuth-lab deleted", "volume theuth-lab-data deleted"]);
+        assert_eq!(
+            done,
+            [
+                "Droplet theuth-lab deleted",
+                "firewall theuth-lab deleted",
+                "volume theuth-lab-data deleted"
+            ]
+        );
         let calls = t.lines();
         assert!(calls.contains(&"DELETE https://api.digitalocean.com/v2/volumes/vol-1".to_owned()));
-        assert!(calls.contains(&"DELETE https://api.digitalocean.com/v2/tags/theuth-node%3Alab".to_owned()));
+        assert!(
+            calls.contains(
+                &"DELETE https://api.digitalocean.com/v2/tags/theuth-node%3Alab".to_owned()
+            )
+        );
 
         let t = destroy_fake();
         let done = client(&t).destroy("lab", true).await.unwrap();
@@ -712,8 +867,14 @@ mod tests {
         ], "meta": {"total": 4}}));
         let c = client(&t);
         let all = c.sizes(None).await.unwrap();
-        let got: Vec<(&str, Option<f64>)> = all.iter().map(|s| (s.slug.as_str(), s.monthly_usd)).collect();
-        assert_eq!(got, [("s-1vcpu-2gb", Some(12.0)), ("s-2vcpu-4gb", Some(24.0))]);
+        let got: Vec<(&str, Option<f64>)> = all
+            .iter()
+            .map(|s| (s.slug.as_str(), s.monthly_usd))
+            .collect();
+        assert_eq!(
+            got,
+            [("s-1vcpu-2gb", Some(12.0)), ("s-2vcpu-4gb", Some(24.0))]
+        );
         let lon = c.sizes(Some("lon1")).await.unwrap();
         assert_eq!(lon.len(), 1);
         let q = catalog::quote(ProviderKind::Digitalocean, &lon, 2, 10).unwrap();
@@ -723,10 +884,30 @@ mod tests {
     #[tokio::test]
     async fn restart_resize_and_account() {
         let t = FakeTransport::new();
-        t.on("GET", "/droplets?tag_name=", 200, json!({"droplets": [droplet("active", &[])["droplet"]]}))
-            .on("POST", "/droplets/42/actions", 201, json!({"action": {"id": 7}}))
-            .on("GET", "/actions/7", 200, json!({"action": {"status": "completed"}}))
-            .on("GET", "/account", 200, json!({"account": {"email": "a@b.c", "status": "active"}}));
+        t.on(
+            "GET",
+            "/droplets?tag_name=",
+            200,
+            json!({"droplets": [droplet("active", &[])["droplet"]]}),
+        )
+        .on(
+            "POST",
+            "/droplets/42/actions",
+            201,
+            json!({"action": {"id": 7}}),
+        )
+        .on(
+            "GET",
+            "/actions/7",
+            200,
+            json!({"action": {"status": "completed"}}),
+        )
+        .on(
+            "GET",
+            "/account",
+            200,
+            json!({"account": {"email": "a@b.c", "status": "active"}}),
+        );
         let c = client(&t);
         c.restart("lab").await.unwrap();
         assert_eq!(c.resize("lab", 4).await.unwrap(), "s-2vcpu-4gb");
@@ -735,11 +916,23 @@ mod tests {
             .requests()
             .iter()
             .filter(|r| r.url.ends_with("/actions"))
-            .map(|r| r.json.as_ref().unwrap()["type"].as_str().unwrap().to_owned())
+            .map(|r| {
+                r.json.as_ref().unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
             .collect();
         assert_eq!(types, ["reboot", "power_off", "resize", "power_on"]);
-        let resize = t.requests().into_iter().find(|r| r.json.as_ref().is_some_and(|j| j["type"] == "resize")).unwrap();
-        assert_eq!(resize.json.unwrap(), json!({"type": "resize", "size": "s-2vcpu-4gb", "disk": false}));
+        let resize = t
+            .requests()
+            .into_iter()
+            .find(|r| r.json.as_ref().is_some_and(|j| j["type"] == "resize"))
+            .unwrap();
+        assert_eq!(
+            resize.json.unwrap(),
+            json!({"type": "resize", "size": "s-2vcpu-4gb", "disk": false})
+        );
         assert_eq!(c.account().await.unwrap().email.as_deref(), Some("a@b.c"));
     }
 }

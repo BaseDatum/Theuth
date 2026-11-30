@@ -1,7 +1,7 @@
 //! Sizes, regions and list prices per provider (USD per month). 2 GB is the minimum and default
 //! everywhere; every node gets a `/data` disk billed on top of the server.
 
-use crate::types::{ProviderKind, Quote, Region, SizeOption, SIZES_GB};
+use crate::types::{ProviderKind, Quote, Region, SIZES_GB, SizeOption};
 
 use super::{CloudError, Result};
 
@@ -28,7 +28,11 @@ const FLY_SIZES: [Row; 3] = [
     (4, 2, "shared-cpu-2x", 4096),
     (8, 4, "shared-cpu-4x", 8192),
 ];
-const K8S_SIZES: [Row; 3] = [(2, 1, "2Gi", 2048), (4, 1, "4Gi", 4096), (8, 1, "8Gi", 8192)];
+const K8S_SIZES: [Row; 3] = [
+    (2, 1, "2Gi", 2048),
+    (4, 1, "4Gi", 4096),
+    (8, 1, "8Gi", 8192),
+];
 const LIGHTSAIL_SIZES: [Row; 3] = [
     (2, 2, "small_3_0", 2048),
     (4, 2, "medium_3_0", 4096),
@@ -92,7 +96,12 @@ pub fn volume_usd_per_gb(kind: ProviderKind) -> Option<f64> {
 
 /// The cost of `memory_gb` + a `volume_gb` disk, priced from `sizes` (the provider's live list;
 /// a size without a price gives no server/total).
-pub fn quote(kind: ProviderKind, sizes: &[SizeOption], memory_gb: u8, volume_gb: u32) -> Result<Quote> {
+pub fn quote(
+    kind: ProviderKind,
+    sizes: &[SizeOption],
+    memory_gb: u8,
+    volume_gb: u32,
+) -> Result<Quote> {
     if kind == ProviderKind::Ssh {
         return Ok(Quote {
             provider: kind,
@@ -185,19 +194,35 @@ mod tests {
         live[0].monthly_usd = Some(12.0);
         let q = quote(ProviderKind::Digitalocean, &live, 2, 10).unwrap();
         assert_eq!(q.size_slug, "s-1vcpu-2gb");
-        assert_eq!((q.server_usd, q.disk_usd, q.total_usd), (Some(12.0), Some(1.0), Some(13.0)));
+        assert_eq!(
+            (q.server_usd, q.disk_usd, q.total_usd),
+            (Some(12.0), Some(1.0), Some(13.0))
+        );
         // No live price: the disk only.
         let q = quote(ProviderKind::Digitalocean, &live, 4, 25).unwrap();
-        assert_eq!((q.server_usd, q.disk_usd, q.total_usd), (None, Some(2.5), None));
+        assert_eq!(
+            (q.server_usd, q.disk_usd, q.total_usd),
+            (None, Some(2.5), None)
+        );
         let f = quote(ProviderKind::Fly, &sizes(ProviderKind::Fly), 2, 10).unwrap();
-        assert_eq!((f.size_slug.as_str(), f.server_usd, f.disk_usd, f.total_usd), ("shared-cpu-1x", None, None, None));
+        assert_eq!(
+            (f.size_slug.as_str(), f.server_usd, f.disk_usd, f.total_usd),
+            ("shared-cpu-1x", None, None, None)
+        );
         let k = quote(ProviderKind::Kubernetes, &[], 2, 10).unwrap();
         assert_eq!((k.size_slug.as_str(), k.total_usd), ("2Gi", None));
         let s = quote(ProviderKind::Ssh, &[], 0, 0).unwrap();
-        assert_eq!((s.size_slug.as_str(), s.server_usd, s.disk_usd, s.total_usd), ("", None, None, None));
+        assert_eq!(
+            (s.size_slug.as_str(), s.server_usd, s.disk_usd, s.total_usd),
+            ("", None, None, None)
+        );
         assert!(quote(ProviderKind::Digitalocean, &live, 1, 10).is_err());
         assert!(quote(ProviderKind::Digitalocean, &live, 2, 0).is_err());
-        assert!(sizes(ProviderKind::Lightsail).iter().all(|s| s.monthly_usd.is_none()));
+        assert!(
+            sizes(ProviderKind::Lightsail)
+                .iter()
+                .all(|s| s.monthly_usd.is_none())
+        );
     }
 
     #[test]
@@ -216,7 +241,11 @@ mod tests {
         assert!(sizes(ProviderKind::Ssh).is_empty());
         assert!(regions(ProviderKind::Ssh).is_empty());
         assert_eq!(guest(ProviderKind::Fly, 2).unwrap(), (1, 2048));
-        assert!(regions(ProviderKind::Digitalocean).iter().any(|r| r.id == "lon1" && r.country == "GB"));
+        assert!(
+            regions(ProviderKind::Digitalocean)
+                .iter()
+                .any(|r| r.id == "lon1" && r.country == "GB")
+        );
         assert_eq!(regions(ProviderKind::Fly).len(), 11);
         assert!(regions(ProviderKind::Kubernetes).is_empty());
     }

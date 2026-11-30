@@ -517,7 +517,11 @@ fn cancel_turn_drain_queue_discards_queued_followup() {
             .await
             .unwrap();
         let queued = h.actor.ask(QueuedInputs).await.unwrap();
-        assert_eq!(queued.len(), 1, "follow-up should be queued behind active turn");
+        assert_eq!(
+            queued.len(),
+            1,
+            "follow-up should be queued behind active turn"
+        );
 
         h.actor
             .tell(CancelTurn {
@@ -548,4 +552,3 @@ fn cancel_turn_drain_queue_discards_queued_followup() {
         );
     });
 }
-

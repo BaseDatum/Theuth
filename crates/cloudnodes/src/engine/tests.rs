@@ -1090,7 +1090,6 @@ fn classify_names_what_the_vault_has() {
     );
 }
 
-
 #[tokio::test]
 async fn fly_end_to_end_with_flyv1_token_and_no_org_slug() {
     let http = FakeTransport::new();
@@ -1212,7 +1211,6 @@ async fn fly_end_to_end_with_flyv1_token_and_no_org_slug() {
     );
 }
 
-
 #[tokio::test]
 async fn ssh_create_does_not_require_size_or_region_and_unpairs_on_destroy() {
     struct FakeSshProv;
@@ -1248,7 +1246,9 @@ async fn ssh_create_does_not_require_size_or_region_and_unpairs_on_destroy() {
             Ok(())
         }
         async fn resize(&self, _: &str, _: u8) -> Result<String> {
-            Err(CloudError("Resize is not supported for SSH machines".into()))
+            Err(CloudError(
+                "Resize is not supported for SSH machines".into(),
+            ))
         }
         async fn destroy(&self, _: &str, keep_volume: bool) -> Result<Vec<String>> {
             Ok(vec![format!("uninstalled keep={keep_volume}")])

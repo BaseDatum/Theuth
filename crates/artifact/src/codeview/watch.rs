@@ -34,7 +34,10 @@ const BACKLOG: usize = 16;
 enum Source {
     #[cfg(not(target_os = "ios"))]
     Notify(
-        #[expect(dead_code, reason = "held only: dropping the debouncer stops the watcher")]
+        #[expect(
+            dead_code,
+            reason = "held only: dropping the debouncer stops the watcher"
+        )]
         Debouncer<RecommendedWatcher, RecommendedCache>,
     ),
     Poll(tokio::task::JoinHandle<()>),
@@ -165,9 +168,11 @@ fn start_notify(
     let mut last = state(path);
     let mut d = new_debouncer(DEBOUNCE, None, move |res: DebounceEventResult| {
         let Ok(events) = res else { return };
-        let ours = events
-            .iter()
-            .any(|e| e.paths.iter().any(|p| p.file_name() == Some(name.as_os_str())));
+        let ours = events.iter().any(|e| {
+            e.paths
+                .iter()
+                .any(|p| p.file_name() == Some(name.as_os_str()))
+        });
         if !ours {
             return;
         }
@@ -251,7 +256,14 @@ mod tests {
         let mut w = watch(&p);
         settle().await;
         std::fs::remove_file(&p).unwrap();
-        assert_eq!(next(&mut w).await, FileViewChange { mtime_ms: 0, size: 0, deleted: true });
+        assert_eq!(
+            next(&mut w).await,
+            FileViewChange {
+                mtime_ms: 0,
+                size: 0,
+                deleted: true
+            }
+        );
         std::fs::write(&p, "back\n").unwrap();
         let c = next(&mut w).await;
         assert_eq!((c.size, c.deleted), (5, false));

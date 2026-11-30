@@ -171,7 +171,8 @@ mod tests {
     }
 
     fn home() -> Home {
-        let p = std::env::temp_dir().join(format!("cloudnodes-disc-{:016x}", rand::random::<u64>()));
+        let p =
+            std::env::temp_dir().join(format!("cloudnodes-disc-{:016x}", rand::random::<u64>()));
         std::fs::create_dir_all(&p).unwrap();
         Home(p)
     }
@@ -185,25 +186,67 @@ mod tests {
     #[test]
     fn finds_logins_without_returning_secrets() {
         let h = home();
-        put(&h.0, ".config/doctl/config.yaml", "access-token: dop_v1_default\nauth-contexts:\n  work: dop_v1_work\n  empty: \"\"\ncontext: default\n");
-        put(&h.0, "Library/Application Support/doctl/config.yaml", "access-token: dop_v1_other\nauth-contexts:\n  mac: dop_v1_mac\n");
+        put(
+            &h.0,
+            ".config/doctl/config.yaml",
+            "access-token: dop_v1_default\nauth-contexts:\n  work: dop_v1_work\n  empty: \"\"\ncontext: default\n",
+        );
+        put(
+            &h.0,
+            "Library/Application Support/doctl/config.yaml",
+            "access-token: dop_v1_other\nauth-contexts:\n  mac: dop_v1_mac\n",
+        );
         put(&h.0, ".fly/config.yml", "access_token: fo1_fly\n");
-        put(&h.0, ".kube/config", "apiVersion: v1\ncontexts:\n- name: a\n- name: b\ncurrent-context: a\n");
+        put(
+            &h.0,
+            ".kube/config",
+            "apiVersion: v1\ncontexts:\n- name: a\n- name: b\ncurrent-context: a\n",
+        );
         let d = discover_with(&h.0, None);
         let ids: Vec<&str> = d.iter().map(|(_, d)| d.id.as_str()).collect();
-        assert_eq!(ids, ["doctl:default", "doctl:work", "doctl:mac", "flyctl", "kubeconfig"]);
+        assert_eq!(
+            ids,
+            [
+                "doctl:default",
+                "doctl:work",
+                "doctl:mac",
+                "flyctl",
+                "kubeconfig"
+            ]
+        );
         assert_eq!(d[1].1.detail.as_deref(), Some("context \"work\""));
         assert_eq!(d[1].1.label, "doctl login");
         assert_eq!(d[0].1.path, "~/.config/doctl/config.yaml");
         assert_eq!(d[4].0, ProviderKind::Kubernetes);
-        assert_eq!(d[4].1.detail.as_deref(), Some("2 contexts in ~/.kube/config"));
+        assert_eq!(
+            d[4].1.detail.as_deref(),
+            Some("2 contexts in ~/.kube/config")
+        );
         let all = serde_json::to_string(&d.iter().map(|(_, d)| d).collect::<Vec<_>>()).unwrap();
         assert!(!all.contains("dop_v1") && !all.contains("fo1_"));
 
-        assert_eq!(read_secret(&h.0, "doctl:default").as_deref().map(String::as_str), Some("dop_v1_default"));
-        assert_eq!(read_secret(&h.0, "doctl:work").as_deref().map(String::as_str), Some("dop_v1_work"));
-        assert_eq!(read_secret(&h.0, "doctl:mac").as_deref().map(String::as_str), Some("dop_v1_mac"));
-        assert_eq!(read_secret(&h.0, "flyctl").as_deref().map(String::as_str), Some("fo1_fly"));
+        assert_eq!(
+            read_secret(&h.0, "doctl:default")
+                .as_deref()
+                .map(String::as_str),
+            Some("dop_v1_default")
+        );
+        assert_eq!(
+            read_secret(&h.0, "doctl:work")
+                .as_deref()
+                .map(String::as_str),
+            Some("dop_v1_work")
+        );
+        assert_eq!(
+            read_secret(&h.0, "doctl:mac")
+                .as_deref()
+                .map(String::as_str),
+            Some("dop_v1_mac")
+        );
+        assert_eq!(
+            read_secret(&h.0, "flyctl").as_deref().map(String::as_str),
+            Some("fo1_fly")
+        );
         assert!(read_secret(&h.0, "doctl:empty").is_none());
         assert!(read_secret(&h.0, "kubeconfig").is_none());
     }

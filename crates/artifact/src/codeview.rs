@@ -483,7 +483,10 @@ fn tile_id(session: SessionId, what: &str) -> String {
 
 /// The text the model reads; the first two lines are fixed (212 §1, §6).
 fn file_receipt(title: &str, id: &str, f: &OpenedFile, live: bool) -> String {
-    let mut s = format!("file view opened · {title} · tile file:{id}\npath: {}", f.path);
+    let mut s = format!(
+        "file view opened · {title} · tile file:{id}\npath: {}",
+        f.path
+    );
     match (f.line, f.end_line) {
         (Some(l), Some(e)) => {
             let _ = write!(s, "#L{l}-L{e}");
@@ -557,7 +560,13 @@ impl Tool for ShowDiffTool {
                 removed,
             })
             .await;
-        let content = diff_receipt(&title, &id, &spec, (files, added, removed), crate::preview::feed_live());
+        let content = diff_receipt(
+            &title,
+            &id,
+            &spec,
+            (files, added, removed),
+            crate::preview::feed_live(),
+        );
         Ok(ToolOutput {
             structured: Some(serde_json::json!({
                 "session": cx.session,
@@ -600,14 +609,20 @@ fn diff_receipt(
         let _ = write!(s, "\n{NO_APP}");
     }
     if matches!(spec.mode, DiffMode::Worktree | DiffMode::Staged) {
-        s.push_str("\nIt shows the tree as it is now; the user presses Refresh to see later changes.");
+        s.push_str(
+            "\nIt shows the tree as it is now; the user presses Refresh to see later changes.",
+        );
     }
     s
 }
 
 /// The spec and default title a call names. Revisions resolve to full shas now; relative files
 /// and pathspecs resolve against `cwd`.
-fn plan_diff(args: &ShowDiffArgs, cwd: &Path, cell_root: &Path) -> Result<(DiffSpec, String), String> {
+fn plan_diff(
+    args: &ShowDiffArgs,
+    cwd: &Path,
+    cell_root: &Path,
+) -> Result<(DiffSpec, String), String> {
     let given = |s: &Option<String>| {
         s.as_deref()
             .map(str::trim)
@@ -660,8 +675,8 @@ fn plan_diff(args: &ShowDiffArgs, cwd: &Path, cell_root: &Path) -> Result<(DiffS
         };
         return Ok((spec, title));
     }
-    let root = repo_root(cwd)
-        .ok_or_else(|| format!("{} is not in a git repository", cwd.display()))?;
+    let root =
+        repo_root(cwd).ok_or_else(|| format!("{} is not in a git repository", cwd.display()))?;
     let mut spec = DiffSpec {
         mode: DiffMode::Worktree,
         root: Some(root.to_string_lossy().into_owned()),
@@ -672,11 +687,16 @@ fn plan_diff(args: &ShowDiffArgs, cwd: &Path, cell_root: &Path) -> Result<(DiffS
     };
     let title = if let Some(rev) = commit {
         let sha = resolve_rev(&root, &rev)?;
-        let line = git_text(&root, &["log", "-1", "--no-color", "--format=%h%x00%s", &sha, "--"])?;
+        let line = git_text(
+            &root,
+            &["log", "-1", "--no-color", "--format=%h%x00%s", &sha, "--"],
+        )?;
         let (short, subject) = line.trim_end().split_once('\0').unwrap_or((&sha[..7], ""));
         spec.mode = DiffMode::Commit;
         spec.a = Some(sha.clone());
-        format!("{short} {}", truncate_chars(subject, MAX_SUBJECT)).trim_end().to_owned()
+        format!("{short} {}", truncate_chars(subject, MAX_SUBJECT))
+            .trim_end()
+            .to_owned()
     } else if let Some(r) = range {
         let (a, b, three) = if let Some((a, b)) = r.split_once("...") {
             (a, b, true)
@@ -685,7 +705,13 @@ fn plan_diff(args: &ShowDiffArgs, cwd: &Path, cell_root: &Path) -> Result<(DiffS
         } else {
             return Err(format!("range `{r}` is not A..B or A...B"));
         };
-        let side = |s: &str| if s.is_empty() { "HEAD".to_owned() } else { s.to_owned() };
+        let side = |s: &str| {
+            if s.is_empty() {
+                "HEAD".to_owned()
+            } else {
+                s.to_owned()
+            }
+        };
         spec.mode = DiffMode::Range;
         spec.a = Some(resolve_rev(&root, &side(a))?);
         spec.b = Some(resolve_rev(&root, &side(b))?);
@@ -748,16 +774,26 @@ fn resolve_rev(root: &Path, rev: &str) -> Result<String, String> {
     if rev.starts_with('-') {
         return Err(unknown());
     }
-    git_text(root, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])
-        .map(|s| s.trim().to_owned())
-        .ok()
-        .filter(|s| is_sha(s))
-        .ok_or_else(unknown)
+    git_text(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{commit}}"),
+        ],
+    )
+    .map(|s| s.trim().to_owned())
+    .ok()
+    .filter(|s| is_sha(s))
+    .ok_or_else(unknown)
 }
 
 /// A full sha-1 or sha-256 object name.
 fn is_sha(s: &str) -> bool {
-    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    matches!(s.len(), 40 | 64)
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// A `git` command in `dir`: `GIT_*` scrubbed, no pager, hooks and prompts off, paths unquoted
@@ -826,8 +862,16 @@ impl Diff {
     /// `(files, added, removed)`.
     fn totals(&self) -> (u32, u32, u32) {
         let files = u32::try_from(self.files.len()).unwrap_or(u32::MAX);
-        let added = self.files.iter().map(|f| f.added).fold(0u32, u32::saturating_add);
-        let removed = self.files.iter().map(|f| f.removed).fold(0u32, u32::saturating_add);
+        let added = self
+            .files
+            .iter()
+            .map(|f| f.added)
+            .fold(0u32, u32::saturating_add);
+        let removed = self
+            .files
+            .iter()
+            .map(|f| f.removed)
+            .fold(0u32, u32::saturating_add);
         (files, added, removed)
     }
 
@@ -869,14 +913,21 @@ fn validate_spec(spec: &DiffSpec) -> Result<(), String> {
         DiffMode::Commit => abs(&spec.root) && sha(&spec.a),
         DiffMode::Range => abs(&spec.root) && sha(&spec.a) && sha(&spec.b),
     };
-    if ok { Ok(()) } else { Err("invalid diff spec".into()) }
+    if ok {
+        Ok(())
+    } else {
+        Err("invalid diff spec".into())
+    }
 }
 
 /// Compute the diff a spec names, in full.
 fn compute(spec: &DiffSpec, cell_root: &Path) -> Result<Diff, String> {
     validate_spec(spec)?;
     if spec.mode == DiffMode::Files {
-        let (a, b) = (spec.a.as_deref().unwrap_or(""), spec.b.as_deref().unwrap_or(""));
+        let (a, b) = (
+            spec.a.as_deref().unwrap_or(""),
+            spec.b.as_deref().unwrap_or(""),
+        );
         let (_, old) = load_text(Path::new(a), cell_root)?;
         let (_, new) = load_text(Path::new(b), cell_root)?;
         let (old, new) = (String::from_utf8_lossy(&old), String::from_utf8_lossy(&new));
@@ -902,11 +953,18 @@ fn compute(spec: &DiffSpec, cell_root: &Path) -> Result<Diff, String> {
     match spec.mode {
         DiffMode::Worktree => {
             let head = git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
-            args.push(if head { "HEAD".into() } else { empty_tree(root)? });
+            args.push(if head {
+                "HEAD".into()
+            } else {
+                empty_tree(root)?
+            });
         }
         DiffMode::Staged => args.push("--cached".into()),
         DiffMode::Commit => {
-            let parent = git_text(root, &["rev-parse", "--verify", "--quiet", &format!("{a}^1")]);
+            let parent = git_text(
+                root,
+                &["rev-parse", "--verify", "--quiet", &format!("{a}^1")],
+            );
             args.push(match parent {
                 Ok(p) => p.trim().to_owned(),
                 Err(_) => empty_tree(root)?,
@@ -950,7 +1008,10 @@ fn new_file_patch(root: &Path, rel: &str, out: &mut String) {
     };
     let (mode, bytes) = if meta.file_type().is_symlink() {
         let target = std::fs::read_link(&path).unwrap_or_default();
-        ("120000", Some(target.to_string_lossy().into_owned().into_bytes()))
+        (
+            "120000",
+            Some(target.to_string_lossy().into_owned().into_bytes()),
+        )
     } else {
         #[cfg(unix)]
         let exec = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
@@ -1143,7 +1204,11 @@ pub fn authorize_file(session: SessionId, cell_root: &Path, path: &str) -> Resul
 pub fn authorize_diff(session: SessionId, cell_root: &Path, spec: &DiffSpec) -> Result<(), String> {
     validate_spec(spec)?;
     let sides: Vec<&str> = match spec.mode {
-        DiffMode::Files => [&spec.a, &spec.b].into_iter().flatten().map(String::as_str).collect(),
+        DiffMode::Files => [&spec.a, &spec.b]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect(),
         _ => spec.root.as_deref().into_iter().collect(),
     };
     if sides
@@ -1175,7 +1240,11 @@ pub fn file_view_read(
 }
 
 /// `diff_view_read` on the owner: authorize, then compute (blocking).
-pub fn diff_view_read(session: SessionId, cell_root: &Path, spec: &DiffSpec) -> Result<DiffViewText, String> {
+pub fn diff_view_read(
+    session: SessionId,
+    cell_root: &Path,
+    spec: &DiffSpec,
+) -> Result<DiffViewText, String> {
     authorize_diff(session, cell_root, spec)?;
     Ok(compute(spec, cell_root)?.into_view(MAX_DIFF))
 }
@@ -1268,7 +1337,11 @@ mod tests {
             .args(args)
             .output()
             .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
@@ -1299,11 +1372,18 @@ mod tests {
              9 lines, 120 bytes.\n\
              The tile follows the file as it changes on disk."
         );
-        let one = OpenedFile { line: Some(4), ..opened(9) };
+        let one = OpenedFile {
+            line: Some(4),
+            ..opened(9)
+        };
         let r = file_receipt("main.rs", id, &one, false);
         assert_eq!(r.lines().nth(1).unwrap(), "path: /work/src/main.rs#L4");
         assert_eq!(r.lines().nth(3).unwrap(), NO_APP);
-        let range = OpenedFile { line: Some(4), end_line: Some(7), ..opened(9) };
+        let range = OpenedFile {
+            line: Some(4),
+            end_line: Some(7),
+            ..opened(9)
+        };
         let r = file_receipt("main.rs", id, &range, true);
         assert_eq!(r.lines().nth(1).unwrap(), "path: /work/src/main.rs#L4-L7");
     }
@@ -1318,9 +1398,18 @@ mod tests {
             three_dot: true,
             paths: vec!["src".into()],
         };
-        let r = diff_receipt("main...HEAD · src", "0123456789abcdef", &spec, (3, 10, 2), true);
+        let r = diff_receipt(
+            "main...HEAD · src",
+            "0123456789abcdef",
+            &spec,
+            (3, 10, 2),
+            true,
+        );
         let lines: Vec<_> = r.lines().collect();
-        assert_eq!(lines[0], "diff view opened · main...HEAD · src · tile diff:0123456789abcdef");
+        assert_eq!(
+            lines[0],
+            "diff view opened · main...HEAD · src · tile diff:0123456789abcdef"
+        );
         assert_eq!(
             lines[1],
             format!(
@@ -1331,7 +1420,14 @@ mod tests {
         );
         assert_eq!(lines[2], "3 files changed, +10 \u{2212}2.");
         assert_eq!(lines.len(), 3, "{r}");
-        let wt = DiffSpec { mode: DiffMode::Worktree, a: None, b: None, three_dot: false, paths: vec![], ..spec };
+        let wt = DiffSpec {
+            mode: DiffMode::Worktree,
+            a: None,
+            b: None,
+            three_dot: false,
+            paths: vec![],
+            ..spec
+        };
         let r = diff_receipt("working tree", "0123456789abcdef", &wt, (0, 0, 0), false);
         assert_eq!(
             r.lines().skip(2).collect::<Vec<_>>(),
@@ -1365,7 +1461,10 @@ mod tests {
         keys.sort();
         assert_eq!(
             keys,
-            ["call_id", "end_line", "id", "lang", "line", "lines", "path", "session", "size", "title", "type"]
+            [
+                "call_id", "end_line", "id", "lang", "line", "lines", "path", "session", "size",
+                "title", "type"
+            ]
         );
         let v = serde_json::to_value(DiffViewOpened {
             session,
@@ -1391,11 +1490,16 @@ mod tests {
         keys.sort();
         assert_eq!(
             keys,
-            ["added", "call_id", "files", "id", "removed", "session", "spec", "title", "type"]
+            [
+                "added", "call_id", "files", "id", "removed", "session", "spec", "title", "type"
+            ]
         );
         // Same file, same tile; another session, another tile.
         assert_eq!(tile_id(session, "/w/a.rs"), tile_id(session, "/w/a.rs"));
-        assert_ne!(tile_id(session, "/w/a.rs"), tile_id(SessionId::new(), "/w/a.rs"));
+        assert_ne!(
+            tile_id(session, "/w/a.rs"),
+            tile_id(SessionId::new(), "/w/a.rs")
+        );
         assert_eq!(tile_id(session, "/w/a.rs").len(), 16);
     }
 
@@ -1416,12 +1520,23 @@ mod tests {
         assert_eq!(f.path, cwd.join("main.rs").to_string_lossy());
         assert_eq!((f.lines, f.size, f.lang.as_str()), (3, 18, "rs"));
         let err = |a: ShowFileArgs| open_file(&a, &cwd, cell_root).unwrap_err();
-        assert!(err(args("main.rs", Some(4), None)).ends_with("has 3 lines; line 4 is past the end"));
-        assert_eq!(err(args("main.rs", None, Some(2))), "`end_line` needs `line`");
-        assert_eq!(err(args("main.rs", Some(3), Some(2))), "`end_line` 2 is before `line` 3");
+        assert!(
+            err(args("main.rs", Some(4), None)).ends_with("has 3 lines; line 4 is past the end")
+        );
+        assert_eq!(
+            err(args("main.rs", None, Some(2))),
+            "`end_line` needs `line`"
+        );
+        assert_eq!(
+            err(args("main.rs", Some(3), Some(2))),
+            "`end_line` 2 is before `line` 3"
+        );
         assert_eq!(err(args("main.rs", Some(0), None)), "lines are 1-based");
         std::fs::write(cwd.join("blob.dat"), b"abc\0def").unwrap();
-        assert!(err(args("blob.dat", None, None)).ends_with("is binary — use show for images and documents"));
+        assert!(
+            err(args("blob.dat", None, None))
+                .ends_with("is binary — use show for images and documents")
+        );
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
         std::fs::write(cwd.join("pic"), png).unwrap();
         assert!(err(args("pic", None, None)).contains("is binary"));
@@ -1461,17 +1576,36 @@ mod tests {
         let d = compute(&spec, cells.path()).unwrap();
         let by: HashMap<_, _> = d.files.iter().map(|f| (f.path.as_str(), f)).collect();
         assert_eq!(by.len(), 3, "{:?}", d.files);
-        assert_eq!((by["a.txt"].status.as_str(), by["a.txt"].added, by["a.txt"].removed), ("M", 2, 1));
-        assert_eq!((by["sub/new.rs"].status.as_str(), by["sub/new.rs"].added), ("?", 2));
+        assert_eq!(
+            (
+                by["a.txt"].status.as_str(),
+                by["a.txt"].added,
+                by["a.txt"].removed
+            ),
+            ("M", 2, 1)
+        );
+        assert_eq!(
+            (by["sub/new.rs"].status.as_str(), by["sub/new.rs"].added),
+            ("?", 2)
+        );
         assert_eq!(by[".gitignore"].status, "?");
-        assert!(d.text.contains("+++ b/sub/new.rs\n@@ -0,0 +1,2 @@\n+x\n+y\n\\ No newline at end of file\n"), "{}", d.text);
+        assert!(
+            d.text.contains(
+                "+++ b/sub/new.rs\n@@ -0,0 +1,2 @@\n+x\n+y\n\\ No newline at end of file\n"
+            ),
+            "{}",
+            d.text
+        );
         assert!(!d.text.contains("b/ignored.log"), "{}", d.text);
         assert_eq!(d.totals(), (3, 5, 1));
         // The index is untouched: nothing staged.
         assert_eq!(sh(&root, &["diff", "--cached", "--name-only"]), "");
         // `paths` from a subdirectory cwd are root-relative.
         let sub = root.join("sub");
-        let args = ShowDiffArgs { paths: Some(vec!["new.rs".into()]), ..ShowDiffArgs::default() };
+        let args = ShowDiffArgs {
+            paths: Some(vec!["new.rs".into()]),
+            ..ShowDiffArgs::default()
+        };
         let (spec, title) = plan_diff(&args, &sub, cells.path()).unwrap();
         assert_eq!(spec.paths, ["sub/new.rs"]);
         assert_eq!(title, "working tree · new.rs");
@@ -1487,36 +1621,89 @@ mod tests {
         let cells = tempfile::tempdir().unwrap();
         let plan = |a: ShowDiffArgs| plan_diff(&a, &root, cells.path());
         // Root commit: against the empty tree.
-        let (spec, title) = plan(ShowDiffArgs { commit: Some("HEAD".into()), ..Default::default() }).unwrap();
+        let (spec, title) = plan(ShowDiffArgs {
+            commit: Some("HEAD".into()),
+            ..Default::default()
+        })
+        .unwrap();
         assert_eq!(spec.a.as_deref(), Some(first.as_str()));
         assert_eq!(title, format!("{} first", &first[..7]));
         let d = compute(&spec, cells.path()).unwrap();
-        assert_eq!(d.files, [DiffFileStat { path: "a.txt".into(), status: "A".into(), added: 2, removed: 0 }]);
+        assert_eq!(
+            d.files,
+            [DiffFileStat {
+                path: "a.txt".into(),
+                status: "A".into(),
+                added: 2,
+                removed: 0
+            }]
+        );
         std::fs::write(root.join("a.txt"), "one\n-- dashes\n").unwrap();
         let second = commit(&root, &"long subject ".repeat(10));
-        let (spec, title) = plan(ShowDiffArgs { commit: Some(second[..10].into()), ..Default::default() }).unwrap();
+        let (spec, title) = plan(ShowDiffArgs {
+            commit: Some(second[..10].into()),
+            ..Default::default()
+        })
+        .unwrap();
         assert_eq!(title.chars().count(), 8 + MAX_SUBJECT, "{title}");
         assert!(title.ends_with('…'));
         let d = compute(&spec, cells.path()).unwrap();
         // The removed `two` and the added `-- dashes` (a hunk line that looks like a header).
-        assert_eq!(d.files, [DiffFileStat { path: "a.txt".into(), status: "M".into(), added: 1, removed: 1 }], "{}", d.text);
+        assert_eq!(
+            d.files,
+            [DiffFileStat {
+                path: "a.txt".into(),
+                status: "M".into(),
+                added: 1,
+                removed: 1
+            }],
+            "{}",
+            d.text
+        );
         // Range, two and three dots; resolved now.
-        let (spec, title) = plan(ShowDiffArgs { range: Some(format!("{first}..")), ..Default::default() }).unwrap();
+        let (spec, title) = plan(ShowDiffArgs {
+            range: Some(format!("{first}..")),
+            ..Default::default()
+        })
+        .unwrap();
         assert_eq!(title, format!("{first}.."));
-        assert_eq!((spec.a.as_deref(), spec.b.as_deref(), spec.three_dot), (Some(first.as_str()), Some(second.as_str()), false));
-        let three = plan(ShowDiffArgs { range: Some("HEAD~1...HEAD".into()), ..Default::default() }).unwrap().0;
+        assert_eq!(
+            (spec.a.as_deref(), spec.b.as_deref(), spec.three_dot),
+            (Some(first.as_str()), Some(second.as_str()), false)
+        );
+        let three = plan(ShowDiffArgs {
+            range: Some("HEAD~1...HEAD".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .0;
         assert!(three.three_dot);
-        assert_eq!(compute(&three, cells.path()).unwrap().totals(), compute(&spec, cells.path()).unwrap().totals());
+        assert_eq!(
+            compute(&three, cells.path()).unwrap().totals(),
+            compute(&spec, cells.path()).unwrap().totals()
+        );
         // Staged: only what is in the index.
         std::fs::write(root.join("a.txt"), "staged\n").unwrap();
         sh(&root, &["add", "a.txt"]);
         std::fs::write(root.join("a.txt"), "staged\nunstaged\n").unwrap();
-        let (spec, title) = plan(ShowDiffArgs { staged: Some(true), ..Default::default() }).unwrap();
+        let (spec, title) = plan(ShowDiffArgs {
+            staged: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
         assert_eq!(title, "staged");
         let d = compute(&spec, cells.path()).unwrap();
-        assert!(d.text.contains("+staged") && !d.text.contains("+unstaged"), "{}", d.text);
+        assert!(
+            d.text.contains("+staged") && !d.text.contains("+unstaged"),
+            "{}",
+            d.text
+        );
         // An empty diff still computes.
-        let (spec, _) = plan(ShowDiffArgs { range: Some("HEAD..HEAD".into()), ..Default::default() }).unwrap();
+        let (spec, _) = plan(ShowDiffArgs {
+            range: Some("HEAD..HEAD".into()),
+            ..Default::default()
+        })
+        .unwrap();
         assert_eq!(compute(&spec, cells.path()).unwrap().totals(), (0, 0, 0));
     }
 
@@ -1526,23 +1713,70 @@ mod tests {
         let cells = tempfile::tempdir().unwrap();
         let plan = |a: ShowDiffArgs| plan_diff(&a, &root, cells.path());
         assert_eq!(
-            plan(ShowDiffArgs { commit: Some("nope".into()), ..Default::default() }).unwrap_err(),
+            plan(ShowDiffArgs {
+                commit: Some("nope".into()),
+                ..Default::default()
+            })
+            .unwrap_err(),
             "unknown revision `nope`"
         );
         assert_eq!(
-            plan(ShowDiffArgs { commit: Some("--output=/tmp/x".into()), ..Default::default() }).unwrap_err(),
+            plan(ShowDiffArgs {
+                commit: Some("--output=/tmp/x".into()),
+                ..Default::default()
+            })
+            .unwrap_err(),
             "unknown revision `--output=/tmp/x`"
         );
-        assert!(plan(ShowDiffArgs { range: Some("main..nope".into()), ..Default::default() }).unwrap_err().contains("unknown revision `nope`"));
-        assert!(plan(ShowDiffArgs { range: Some("main".into()), ..Default::default() }).unwrap_err().contains("not A..B"));
-        assert!(plan(ShowDiffArgs { commit: Some("HEAD".into()), staged: Some(true), ..Default::default() }).unwrap_err().starts_with("give one of"));
-        assert_eq!(plan(ShowDiffArgs { file_a: Some("a.txt".into()), ..Default::default() }).unwrap_err(), "file_a and file_b go together");
+        assert!(
+            plan(ShowDiffArgs {
+                range: Some("main..nope".into()),
+                ..Default::default()
+            })
+            .unwrap_err()
+            .contains("unknown revision `nope`")
+        );
+        assert!(
+            plan(ShowDiffArgs {
+                range: Some("main".into()),
+                ..Default::default()
+            })
+            .unwrap_err()
+            .contains("not A..B")
+        );
+        assert!(
+            plan(ShowDiffArgs {
+                commit: Some("HEAD".into()),
+                staged: Some(true),
+                ..Default::default()
+            })
+            .unwrap_err()
+            .starts_with("give one of")
+        );
+        assert_eq!(
+            plan(ShowDiffArgs {
+                file_a: Some("a.txt".into()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "file_a and file_b go together"
+        );
         let outside = tempfile::tempdir().unwrap();
         let err = plan_diff(&ShowDiffArgs::default(), outside.path(), cells.path()).unwrap_err();
         assert!(err.ends_with("is not in a git repository"), "{err}");
         // A tampered spec never reaches git as an option.
-        let bad = DiffSpec { mode: DiffMode::Commit, root: Some(root.to_string_lossy().into()), a: Some("--output=/tmp/x".into()), b: None, three_dot: false, paths: vec![] };
-        assert_eq!(compute(&bad, cells.path()).unwrap_err(), "invalid diff spec");
+        let bad = DiffSpec {
+            mode: DiffMode::Commit,
+            root: Some(root.to_string_lossy().into()),
+            a: Some("--output=/tmp/x".into()),
+            b: None,
+            three_dot: false,
+            paths: vec![],
+        };
+        assert_eq!(
+            compute(&bad, cells.path()).unwrap_err(),
+            "invalid diff spec"
+        );
     }
 
     #[test]
@@ -1552,24 +1786,59 @@ mod tests {
         std::fs::write(cwd.join("old.txt"), "a\nb\nc\n").unwrap();
         std::fs::write(cwd.join("new.txt"), "a\nB\nc\nd\n").unwrap();
         let cells = tempfile::tempdir().unwrap();
-        let args = ShowDiffArgs { file_a: Some("old.txt".into()), file_b: Some("new.txt".into()), ..Default::default() };
+        let args = ShowDiffArgs {
+            file_a: Some("old.txt".into()),
+            file_b: Some("new.txt".into()),
+            ..Default::default()
+        };
         let (spec, title) = plan_diff(&args, &cwd, cells.path()).unwrap();
         assert_eq!(title, "old.txt \u{2194} new.txt");
         assert_eq!((spec.mode, spec.root.as_ref()), (DiffMode::Files, None));
         let d = compute(&spec, cells.path()).unwrap();
         let a = spec.a.unwrap();
-        assert!(d.text.starts_with(&format!("--- a/{}\n+++ b/", a.trim_start_matches('/'))), "{}", d.text);
-        assert_eq!(d.files, [DiffFileStat { path: spec.b.unwrap(), status: "M".into(), added: 2, removed: 1 }]);
-        let args = ShowDiffArgs { paths: Some(vec!["x".into()]), ..args };
-        assert!(plan_diff(&args, &cwd, cells.path()).unwrap_err().contains("`paths`"));
+        assert!(
+            d.text
+                .starts_with(&format!("--- a/{}\n+++ b/", a.trim_start_matches('/'))),
+            "{}",
+            d.text
+        );
+        assert_eq!(
+            d.files,
+            [DiffFileStat {
+                path: spec.b.unwrap(),
+                status: "M".into(),
+                added: 2,
+                removed: 1
+            }]
+        );
+        let args = ShowDiffArgs {
+            paths: Some(vec!["x".into()]),
+            ..args
+        };
+        assert!(
+            plan_diff(&args, &cwd, cells.path())
+                .unwrap_err()
+                .contains("`paths`")
+        );
     }
 
     #[test]
     fn stats_walk_hunks_by_count() {
         let patch = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,1 @@\n--- not a header\n keep\ndiff --git a/old name b/new name\nsimilarity index 90%\nrename from old name\nrename to new name\ndiff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\ndiff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n";
         let s = file_stats(patch);
-        let got: Vec<_> = s.iter().map(|f| (f.path.as_str(), f.status.as_str(), f.added, f.removed)).collect();
-        assert_eq!(got, [("x", "M", 0, 1), ("new name", "R", 0, 0), ("gone", "D", 0, 1), ("img.png", "M", 0, 0)]);
+        let got: Vec<_> = s
+            .iter()
+            .map(|f| (f.path.as_str(), f.status.as_str(), f.added, f.removed))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("x", "M", 0, 1),
+                ("new name", "R", 0, 0),
+                ("gone", "D", 0, 1),
+                ("img.png", "M", 0, 0)
+            ]
+        );
     }
 
     #[test]
@@ -1583,32 +1852,72 @@ mod tests {
         std::fs::write(&far, "x\n").unwrap();
         let far = far.to_string_lossy().into_owned();
         // Unseated, nothing shown: refused.
-        assert_eq!(file_view_read(s, cells.path(), &file, None).unwrap_err(), NOT_SHOWN_FILE);
+        assert_eq!(
+            file_view_read(s, cells.path(), &file, None).unwrap_err(),
+            NOT_SHOWN_FILE
+        );
         // Inside the seat's repository (cwd a subdirectory): allowed.
         std::fs::create_dir(root.join("sub")).unwrap();
         tools::seat::set_cwd(s, Some(root.join("sub")));
-        assert_eq!(file_view_read(s, cells.path(), &file, None).unwrap().text, "one\ntwo\n");
-        assert_eq!(file_view_read(s, cells.path(), &far, None).unwrap_err(), NOT_SHOWN_FILE);
-        assert_eq!(file_view_read(s, cells.path(), "a.txt", None).unwrap_err(), NOT_SHOWN_FILE);
+        assert_eq!(
+            file_view_read(s, cells.path(), &file, None).unwrap().text,
+            "one\ntwo\n"
+        );
+        assert_eq!(
+            file_view_read(s, cells.path(), &far, None).unwrap_err(),
+            NOT_SHOWN_FILE
+        );
+        assert_eq!(
+            file_view_read(s, cells.path(), "a.txt", None).unwrap_err(),
+            NOT_SHOWN_FILE
+        );
         // Shown by this session: allowed anywhere.
         remember(s, file_key(&far));
-        assert_eq!(file_view_read(s, cells.path(), &far, None).unwrap().text, "x\n");
+        assert_eq!(
+            file_view_read(s, cells.path(), &far, None).unwrap().text,
+            "x\n"
+        );
         // Diffs: the seat's repository yes; two files outside only once shown.
-        let spec = DiffSpec { mode: DiffMode::Worktree, root: Some(root.to_string_lossy().into()), a: None, b: None, three_dot: false, paths: vec![] };
+        let spec = DiffSpec {
+            mode: DiffMode::Worktree,
+            root: Some(root.to_string_lossy().into()),
+            a: None,
+            b: None,
+            three_dot: false,
+            paths: vec![],
+        };
         assert!(diff_view_read(s, cells.path(), &spec).is_ok());
-        let files = DiffSpec { mode: DiffMode::Files, root: None, a: Some(far.clone()), b: Some(file.clone()), three_dot: false, paths: vec![] };
-        assert_eq!(diff_view_read(s, cells.path(), &files).unwrap_err(), NOT_SHOWN_DIFF);
+        let files = DiffSpec {
+            mode: DiffMode::Files,
+            root: None,
+            a: Some(far.clone()),
+            b: Some(file.clone()),
+            three_dot: false,
+            paths: vec![],
+        };
+        assert_eq!(
+            diff_view_read(s, cells.path(), &files).unwrap_err(),
+            NOT_SHOWN_DIFF
+        );
         remember(s, diff_key(&files));
         assert_eq!(diff_view_read(s, cells.path(), &files).unwrap().added, 2);
         // A cell record is refused even when shown.
         std::fs::create_dir_all(cells.path().join("cells")).unwrap();
-        let record = std::fs::canonicalize(cells.path()).unwrap().join("cells/r.json");
+        let record = std::fs::canonicalize(cells.path())
+            .unwrap()
+            .join("cells/r.json");
         std::fs::write(&record, "{}").unwrap();
         let record = record.to_string_lossy().into_owned();
         remember(s, file_key(&record));
-        assert_eq!(file_view_read(s, cells.path(), &record, None).unwrap_err(), NOT_SHOWN_FILE);
+        assert_eq!(
+            file_view_read(s, cells.path(), &record, None).unwrap_err(),
+            NOT_SHOWN_FILE
+        );
         forget(&[s]);
-        assert_eq!(file_view_read(s, cells.path(), &far, None).unwrap_err(), NOT_SHOWN_FILE);
+        assert_eq!(
+            file_view_read(s, cells.path(), &far, None).unwrap_err(),
+            NOT_SHOWN_FILE
+        );
         tools::seat::forget(s);
     }
 
@@ -1619,16 +1928,30 @@ mod tests {
         // "é" is two bytes: a cap of 3 falls inside the second one.
         std::fs::write(&p, "aéé\nz").unwrap();
         let v = read_file_view(&p, None, 4).unwrap();
-        assert_eq!((v.text.as_str(), v.truncated, v.lossy, v.size), ("aé", true, false, 7));
+        assert_eq!(
+            (v.text.as_str(), v.truncated, v.lossy, v.size),
+            ("aé", true, false, 7)
+        );
         let v = read_file_view(&p, None, 3).unwrap();
         assert_eq!(v.text, "aé");
         let whole = read_file_view(&p, None, MAX_FILE).unwrap();
-        assert_eq!((whole.text.as_str(), whole.lines, whole.truncated, whole.lang.as_str()), ("aéé\nz", 2, false, "txt"));
+        assert_eq!(
+            (
+                whole.text.as_str(),
+                whole.lines,
+                whole.truncated,
+                whole.lang.as_str()
+            ),
+            ("aéé\nz", 2, false, "txt")
+        );
         let same = read_file_view(&p, Some(whole.mtime_ms), MAX_FILE).unwrap();
         assert!(same.unchanged && same.text.is_empty());
         std::fs::write(&p, [b'a', 0xff, b'\n']).unwrap();
         assert!(read_file_view(&p, None, MAX_FILE).unwrap().lossy);
-        let d = Diff { text: "ab€cd".into(), files: vec![] };
+        let d = Diff {
+            text: "ab€cd".into(),
+            files: vec![],
+        };
         let v = d.into_view(4);
         assert_eq!(v.text, "ab\n[diff truncated at 2 bytes]");
         assert!(v.truncated);

@@ -1,19 +1,21 @@
 use crate as agent;
+use crate::pathac;
+use crate::pathac::PathCompletion;
+use agent::rpc_document::{doc_forward, machine_name, named, to_doc_server};
 use agent::rpc_forward as forward;
-use std::path::PathBuf;
+use agent::rpc_support::RpcServerExt;
 use agent::{Agents, ListAgents};
+use document::rpc_support::{doc_send, documents, nb_result};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
-use runtime::SessionId;
-use tools::{ApprovalsState, GetApprovals, JOBS_ACTOR, Jobs, ToolRegistry, ListTerminals, TerminalSummary};
-use crate::pathac::PathCompletion;
-use rpc_core::{ask, send, failed, peer, owner, Server};
 use mesh::rpc_support::mesh_actor;
-use agent::rpc_document::{doc_forward, machine_name, named, to_doc_server};
-use document::rpc_support::{doc_send, documents, nb_result};
-use crate::pathac;
-use agent::rpc_support::RpcServerExt;
+use rpc_core::{Server, ask, failed, owner, peer, send};
+use runtime::SessionId;
+use std::path::PathBuf;
+use tools::{
+    ApprovalsState, GetApprovals, JOBS_ACTOR, Jobs, ListTerminals, TerminalSummary, ToolRegistry,
+};
 
 /// Hub RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "agent", descriptors = rpc_descriptors, audience = "owner")]
@@ -76,7 +78,6 @@ pub trait AgentHubApi {
 
 #[async_trait]
 impl AgentHubApiServer for Server {
-
     async fn list_terminals(
         &self,
         ext: &Extensions,

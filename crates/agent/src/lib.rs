@@ -27,50 +27,50 @@ use std::sync::Arc;
 use runtime::{InputId, SessionId, TurnId};
 use serde::{Deserialize, Serialize};
 
-/// Artifacts RPC methods and typed clients.
-pub mod rpc_artifacts;
-/// Concepts RPC methods and typed clients.
-pub mod rpc_concepts;
-/// Documents RPC methods and typed clients.
-pub mod rpc_documents;
-/// Notebooks RPC methods and typed clients.
-pub mod rpc_notebooks;
-/// Sessions RPC methods and typed clients.
-pub mod rpc_sessions;
-/// Tooling RPC methods and typed clients.
-pub mod rpc_tooling;
-/// Messaging RPC methods and typed clients.
-pub mod rpc_messaging;
-/// Hub RPC methods and typed clients.
-pub mod rpc_hub;
 /// `agent.auto_archive`: archive chats inactive for a while.
 pub mod auto_archive;
-/// Settings RPC methods and typed clients.
-pub mod rpc_settings;
 pub mod pathac;
-pub mod rpc_session_state;
-pub mod rpc_document;
+/// Artifacts RPC methods and typed clients.
+pub mod rpc_artifacts;
 pub mod rpc_attachments;
-/// Provider-owned helpers used by RPC method owners.
-pub mod rpc_support;
-/// Session-owner forwarding and its immutable startup hooks.
-pub mod rpc_forward;
-/// Background jobs and terminal RPC methods.
-pub mod rpc_jobs;
+/// Concepts RPC methods and typed clients.
+pub mod rpc_concepts;
+pub mod rpc_document;
+/// Documents RPC methods and typed clients.
+pub mod rpc_documents;
 /// Escape hatch on any mesh engine: `engine_terminal`, `engine_logs`, the `theuth/pty/1` relay.
 pub mod rpc_engine;
-/// 227: Settings by machine: `engine_call`, `engine_call_all`, `engine_caps`, `settings_values`.
-pub mod rpc_machines;
-/// Skill RPC server and client methods.
-pub mod rpc_skills;
-/// System prompt section RPC methods (list, edit, and reset core and plugin sections).
-pub mod rpc_prompts;
-/// Prompt suffix RPC methods (mesh-wide list, per-chat "every message" suffix).
-pub mod rpc_suffixes;
-/// Turn RPC server and client methods.
-pub mod rpc_turns;
+/// Session-owner forwarding and its immutable startup hooks.
+pub mod rpc_forward;
 /// 208: Attention graph RPC server and client methods.
 pub mod rpc_graph;
+/// Hub RPC methods and typed clients.
+pub mod rpc_hub;
+/// Background jobs and terminal RPC methods.
+pub mod rpc_jobs;
+/// 227: Settings by machine: `engine_call`, `engine_call_all`, `engine_caps`, `settings_values`.
+pub mod rpc_machines;
+/// Messaging RPC methods and typed clients.
+pub mod rpc_messaging;
+/// Notebooks RPC methods and typed clients.
+pub mod rpc_notebooks;
+/// System prompt section RPC methods (list, edit, and reset core and plugin sections).
+pub mod rpc_prompts;
+pub mod rpc_session_state;
+/// Sessions RPC methods and typed clients.
+pub mod rpc_sessions;
+/// Settings RPC methods and typed clients.
+pub mod rpc_settings;
+/// Skill RPC server and client methods.
+pub mod rpc_skills;
+/// Prompt suffix RPC methods (mesh-wide list, per-chat "every message" suffix).
+pub mod rpc_suffixes;
+/// Provider-owned helpers used by RPC method owners.
+pub mod rpc_support;
+/// Tooling RPC methods and typed clients.
+pub mod rpc_tooling;
+/// Turn RPC server and client methods.
+pub mod rpc_turns;
 /// 218: Whiteboard bindings and send context RPC methods.
 pub mod rpc_whiteboards;
 
@@ -96,21 +96,20 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
         projects::rpc_module(server.clone()),
         rpc_graph::rpc_module(server.clone()),
         rpc_turns::rpc_module(server),
-    ]).expect("agent RPC composition")
+    ])
+    .expect("agent RPC composition")
 }
 
 #[cfg(not(target_os = "ios"))]
 pub mod acp_child;
-#[cfg(not(target_os = "ios"))]
-pub mod harness_plugins;
 pub mod activity;
 pub mod advisor;
 pub mod ask;
 pub mod attach;
-pub mod cell_nudge;
 #[cfg(not(target_os = "ios"))]
 mod aws;
 mod backend;
+pub mod cell_nudge;
 mod claude_code;
 pub mod clock;
 pub mod communication;
@@ -124,6 +123,8 @@ pub mod endless;
 pub mod endless_ext;
 pub mod frame;
 pub mod graph;
+#[cfg(not(target_os = "ios"))]
+pub mod harness_plugins;
 pub mod limits;
 pub mod local;
 pub mod loop_;
@@ -148,17 +149,17 @@ pub mod shells;
 pub mod skills;
 pub mod snap;
 pub mod spill;
-pub mod store;
 pub mod status;
-pub mod supervisor;
+pub mod store;
 pub mod suggest;
+pub mod supervisor;
 pub mod task_graph;
 pub mod title;
 pub mod todo;
 pub mod tokens;
 pub mod user;
-pub mod whiteboards;
 pub mod vision;
+pub mod whiteboards;
 
 /// Tests that start the process-global `tools` registry actor hold this for
 /// their whole run: two test runtimes registering the same name race, and
@@ -240,10 +241,6 @@ pub use communication::{
     PeerUplink, SetCommunication, SetPeerScope, ShareMode,
 };
 pub use compact::CompactStyle;
-pub use graph::{
-    AgentGraph, AgentGraphChanged, GRAPH_ACTOR, Graph, GraphCursor, GraphEdge, GraphNode, GraphNodeKind,
-    GraphOlder, GraphOutcome, GraphPulse, GraphPulseKind, GraphWait,
-};
 pub use context::{
     ContextAttachment, ContextBreakdown, ContextEntry, ContextItem, ContextKind, ContextOwner,
     ContextPiece, ContextRemoval, ContextSnapshot, ContextTarget,
@@ -267,6 +264,10 @@ pub use endless::{
     EndlessStats, GuardTrips, MemoryMode, Profile, SessionMemory, SetMode, Stalled, TailMode,
     TailOverride, UnitFilter, ViewLine, resolved_compactor_model,
 };
+pub use graph::{
+    AgentGraph, AgentGraphChanged, GRAPH_ACTOR, Graph, GraphCursor, GraphEdge, GraphNode,
+    GraphNodeKind, GraphOlder, GraphOutcome, GraphPulse, GraphPulseKind, GraphWait,
+};
 pub use lifecycle::{
     Authorize, Authorized, CreateSession, LeaveSession, PrivateTrees, ResumePrivate, TreeOpened,
 };
@@ -275,12 +276,12 @@ pub use lifecycle::{
     SessionOpen,
 };
 pub use models::LimitSource;
-#[cfg(not(target_os = "ios"))]
-pub use supervisor::{RegisterNode, UnregisterNode};
 pub use supervisor::{
     ActivityOf, Agents, Broadcast, Identity, IdentitySource, InboxPersona, InstallIdentitySource,
     ListActivity, SuspendForBackground, ThawFromBackground, suspend_engine, suspended, thaw_engine,
 };
+#[cfg(not(target_os = "ios"))]
+pub use supervisor::{RegisterNode, UnregisterNode};
 #[cfg(feature = "test-support")]
 pub use supervisor::{spawn_engine_agents, spawn_test_agents};
 pub use tools::Retention;
@@ -4473,8 +4474,10 @@ pub enum AgentEvent {
 impl wire::WireEvent for AgentEvent {
     const TOPIC: &'static str = "agent.events";
     /// 216 §7.3 (b): a contact's file name and where it was saved; size, type, state stay.
-    const STRIP: &'static [&'static str] =
-        &["ContactFileChanged.file.name", "ContactFileChanged.file.path"];
+    const STRIP: &'static [&'static str] = &[
+        "ContactFileChanged.file.name",
+        "ContactFileChanged.file.path",
+    ];
     const CONDITIONAL: &'static [&'static str] = &[
         "MessageDelivered.text removed when contact is true (b: a contact's message, 186)",
         "router: in a meeting session, for its whole life, TurnStarted.text, InputQueued.text, \
@@ -4969,8 +4972,10 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
     rt.register_wire_event::<ask::NotebookAsk>().await?;
     rt.register_wire_event::<EndlessProgress>().await?;
     rt.register_wire_event::<CostCubeChanged>().await?;
-    rt.register_wire_event::<rpc_suffixes::SuffixesChanged>().await?;
-    rt.register_wire_event::<projects::ProjectsChanged>().await?;
+    rt.register_wire_event::<rpc_suffixes::SuffixesChanged>()
+        .await?;
+    rt.register_wire_event::<projects::ProjectsChanged>()
+        .await?;
     Ok(())
 }
 

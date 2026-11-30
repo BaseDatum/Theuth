@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use runtime::SessionId;
 use serde::{Deserialize, Serialize};
 
-use crate::store::State;
 use crate::snapshot::{self, SnapshotOutcome};
+use crate::store::State;
 use crate::{ShowArgs, Source, pdf};
 
 /// Output format of [`ExportDoc`].
@@ -479,7 +479,8 @@ mod pipeline_tests {
     #[tokio::test]
     async fn a_mermaid_fence_with_an_svg_asset_prints_as_a_figure() {
         let (state, dir) = open().await;
-        let md = "<!-- t -->\n# Flow\n\n<!-- m1 -->\n```mermaid\ngraph LR\n  A --> B\n```\n\nAfter.\n";
+        let md =
+            "<!-- t -->\n# Flow\n\n<!-- m1 -->\n```mermaid\ngraph LR\n  A --> B\n```\n\nAfter.\n";
         let assets = vec![ExportAsset {
             id: "m1".into(),
             svg: SVG.into(),
@@ -571,7 +572,9 @@ mod pipeline_tests {
         let s = scratch.display();
         assert!(source.contains(&format!("![]({s}/m1.png)")), "{source}");
         assert!(
-            source.contains(&format!("![]({s}/__fence_1.png)\n\n*Graph: 2 nodes, 1 edges*")),
+            source.contains(&format!(
+                "![]({s}/__fence_1.png)\n\n*Graph: 2 nodes, 1 edges*"
+            )),
             "{source}"
         );
         assert!(

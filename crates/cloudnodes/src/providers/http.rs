@@ -122,7 +122,10 @@ impl Transport for ReqwestTransport {
             b = b.form(f);
         }
         // reqwest's error names the URL, never headers.
-        let resp = b.send().await.with_context(|| format!("{} {}", req.method, req.url))?;
+        let resp = b
+            .send()
+            .await
+            .with_context(|| format!("{} {}", req.method, req.url))?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.context("response body")?.to_vec();
         Ok(HttpResponse { status, body })
@@ -170,7 +173,11 @@ impl Api {
             form: None,
         };
         let resp = self.transport.send(req).await.map_err(|e| {
-            CloudError(format!("{}: {method} {}: {e:#}", self.label, strip_query(path)))
+            CloudError(format!(
+                "{}: {method} {}: {e:#}",
+                self.label,
+                strip_query(path)
+            ))
         })?;
         if !ok.contains(&resp.status) {
             let v = resp.json().unwrap_or(Value::Null);
@@ -179,7 +186,10 @@ impl Api {
                 .or(v["error"].as_str())
                 .map(str::to_owned)
                 .unwrap_or_else(|| {
-                    String::from_utf8_lossy(&resp.body).chars().take(200).collect()
+                    String::from_utf8_lossy(&resp.body)
+                        .chars()
+                        .take(200)
+                        .collect()
                 });
             return Err(CloudError(format!(
                 "{}: {method} {}: HTTP {} {msg}",
@@ -188,9 +198,13 @@ impl Api {
                 resp.status
             )));
         }
-        let v = resp
-            .json()
-            .map_err(|e| CloudError(format!("{}: {method} {}: {e}", self.label, strip_query(path))))?;
+        let v = resp.json().map_err(|e| {
+            CloudError(format!(
+                "{}: {method} {}: {e}",
+                self.label,
+                strip_query(path)
+            ))
+        })?;
         Ok((resp.status, v))
     }
 
@@ -248,7 +262,14 @@ pub mod testing {
             self.push(method, url_part, status, body, true)
         }
 
-        fn push(&self, method: &str, url_part: &str, status: u16, body: Value, once: bool) -> &Self {
+        fn push(
+            &self,
+            method: &str,
+            url_part: &str,
+            status: u16,
+            body: Value,
+            once: bool,
+        ) -> &Self {
             self.rules.lock().push(Rule {
                 method: method.into(),
                 url_part: url_part.into(),
@@ -332,7 +353,10 @@ mod tests {
 
     #[test]
     fn authorization_header_uses_flyv1_for_macaroons_and_bearer_otherwise() {
-        assert_eq!(authorization_header("FlyV1 fm2_abc").as_str(), "FlyV1 fm2_abc");
+        assert_eq!(
+            authorization_header("FlyV1 fm2_abc").as_str(),
+            "FlyV1 fm2_abc"
+        );
         assert_eq!(
             authorization_header("  FlyV1 fm2_abc,fm1r_def  ").as_str(),
             "FlyV1 fm2_abc,fm1r_def"
@@ -350,11 +374,27 @@ mod tests {
     #[tokio::test]
     async fn api_errors_name_the_call_not_the_token() {
         let t = testing::FakeTransport::new();
-        t.on("GET", "/x", 401, serde_json::json!({"message": "Unable to authenticate you"}));
-        let api = Api::new("DigitalOcean", "https://api/v2", Zeroizing::new("tok".into()), t.clone());
+        t.on(
+            "GET",
+            "/x",
+            401,
+            serde_json::json!({"message": "Unable to authenticate you"}),
+        );
+        let api = Api::new(
+            "DigitalOcean",
+            "https://api/v2",
+            Zeroizing::new("tok".into()),
+            t.clone(),
+        );
         let e = api.call("GET", "/x?a=b", None).await.unwrap_err().0;
-        assert_eq!(e, "DigitalOcean: GET /x: HTTP 401 Unable to authenticate you");
-        assert_eq!(t.requests()[0].bearer.as_deref().map(String::as_str), Some("tok"));
+        assert_eq!(
+            e,
+            "DigitalOcean: GET /x: HTTP 401 Unable to authenticate you"
+        );
+        assert_eq!(
+            t.requests()[0].bearer.as_deref().map(String::as_str),
+            Some("tok")
+        );
         assert_eq!(t.auth_headers(), [Some("Bearer tok".to_owned())]);
         assert_eq!(enc("theuth-node:a b"), "theuth-node%3Aa%20b");
     }

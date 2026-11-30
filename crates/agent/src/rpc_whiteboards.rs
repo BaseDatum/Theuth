@@ -4,7 +4,7 @@ use crate as agent;
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
-use rpc_core::{owner, Server};
+use rpc_core::{Server, owner};
 use runtime::SessionId;
 use serde::{Deserialize, Serialize};
 
@@ -54,13 +54,24 @@ pub struct WbSentImage {
 pub trait AgentWhiteboardsApi {
     /// Bind `session` (its root) to `whiteboard` (upsert). Checks the document is a whiteboard. Owner only.
     #[method(name = "whiteboard_bind", with_extensions)]
-    async fn whiteboard_bind(&self, session: SessionId, whiteboard: document::DocId) -> RpcResult<()>;
+    async fn whiteboard_bind(
+        &self,
+        session: SessionId,
+        whiteboard: document::DocId,
+    ) -> RpcResult<()>;
     /// Unbind `session` (its root) from `whiteboard`; idempotent. Owner only.
     #[method(name = "whiteboard_unbind", with_extensions)]
-    async fn whiteboard_unbind(&self, session: SessionId, whiteboard: document::DocId) -> RpcResult<()>;
+    async fn whiteboard_unbind(
+        &self,
+        session: SessionId,
+        whiteboard: document::DocId,
+    ) -> RpcResult<()>;
     /// Sessions bound to `whiteboard` on this engine, newest binding first. Owner only.
     #[method(name = "whiteboard_sessions", with_extensions)]
-    async fn whiteboard_sessions(&self, whiteboard: document::DocId) -> RpcResult<Vec<WhiteboardSession>>;
+    async fn whiteboard_sessions(
+        &self,
+        whiteboard: document::DocId,
+    ) -> RpcResult<Vec<WhiteboardSession>>;
     /// Whiteboards bound to `session` (resolved to its root), newest binding first. Owner only.
     #[method(name = "session_whiteboards", with_extensions)]
     async fn session_whiteboards(&self, session: SessionId) -> RpcResult<Vec<document::DocId>>;
@@ -149,6 +160,9 @@ impl AgentWhiteboardsApiServer for Server {
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(AgentWhiteboardsApiServer::into_rpc(server), rpc_descriptors())
-        .expect("agent RPC descriptors")
+    rpc_core::DescribedModule::new(
+        AgentWhiteboardsApiServer::into_rpc(server),
+        rpc_descriptors(),
+    )
+    .expect("agent RPC descriptors")
 }

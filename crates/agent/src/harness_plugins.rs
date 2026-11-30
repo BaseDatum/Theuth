@@ -209,8 +209,8 @@ pub fn build_codex_config(
     let config_path = plugin_root.join("codex").join("codex-config.json");
     let raw = std::fs::read_to_string(&config_path)
         .with_context(|| format!("read {}", config_path.display()))?;
-    let mut plugin_val: Value = serde_json::from_str(&raw)
-        .with_context(|| format!("parse {}", config_path.display()))?;
+    let mut plugin_val: Value =
+        serde_json::from_str(&raw).with_context(|| format!("parse {}", config_path.display()))?;
     let dir_str = plugin_root.to_string_lossy().into_owned();
     substitute_plugin_dir(&mut plugin_val, &dir_str);
 
@@ -218,7 +218,9 @@ pub fn build_codex_config(
         Some(user_raw) => match serde_json::from_str::<Value>(user_raw) {
             Ok(user_val) => deep_merge_json(plugin_val, user_val),
             Err(e) => {
-                tracing::warn!("CODEX_CONFIG in agents.yaml is not valid JSON ({e}); leaving untouched");
+                tracing::warn!(
+                    "CODEX_CONFIG in agents.yaml is not valid JSON ({e}); leaving untouched"
+                );
                 return Ok(user_raw.to_owned());
             }
         },
@@ -245,7 +247,10 @@ pub fn append_omp_args(args: &mut Vec<String>, ext_path: &Path) {
 pub fn install_antigravity_plugin(plugin_root: &Path, home: &Path) -> anyhow::Result<()> {
     let src_dir = plugin_root.join("antigravity");
     if !src_dir.is_dir() {
-        bail!("missing extracted antigravity plugin at {}", src_dir.display());
+        bail!(
+            "missing extracted antigravity plugin at {}",
+            src_dir.display()
+        );
     }
     let gemini_config = home.join(".gemini").join("config");
     let dest_plugin = gemini_config.join("plugins").join("theuth");
@@ -347,8 +352,8 @@ pub fn merge_antigravity_hooks(
 ) -> anyhow::Result<()> {
     let src_raw = std::fs::read_to_string(src_hooks)
         .with_context(|| format!("read {}", src_hooks.display()))?;
-    let mut src_val: Value = serde_json::from_str(&src_raw)
-        .with_context(|| format!("parse {}", src_hooks.display()))?;
+    let mut src_val: Value =
+        serde_json::from_str(&src_raw).with_context(|| format!("parse {}", src_hooks.display()))?;
     substitute_plugin_dir(&mut src_val, &plugin_root.to_string_lossy());
 
     let existed = dest_hooks.exists();
@@ -390,7 +395,11 @@ pub fn merge_antigravity_hooks(
         }
         if existed && !backup_path.exists() {
             std::fs::copy(dest_hooks, backup_path).with_context(|| {
-                format!("backup {} to {}", dest_hooks.display(), backup_path.display())
+                format!(
+                    "backup {} to {}",
+                    dest_hooks.display(),
+                    backup_path.display()
+                )
             })?;
         }
         let out = serde_json::to_string_pretty(&dest_val).context("serialize hooks.json")?;
@@ -418,7 +427,10 @@ pub fn merge_antigravity_hooks(
         .entry("hooks".to_owned())
         .or_insert_with(|| Value::Object(Map::new()));
     if !hooks_val.is_object() {
-        bail!("existing {} has non-object `hooks` field", dest_hooks.display());
+        bail!(
+            "existing {} has non-object `hooks` field",
+            dest_hooks.display()
+        );
     }
     let dest_hooks_map = hooks_val.as_object_mut().expect("object");
 
@@ -470,12 +482,16 @@ pub fn merge_antigravity_hooks(
     }
 
     if let Some(parent) = dest_hooks.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create {}", parent.display()))?;
+        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
     if existed && !backup_path.exists() {
-        std::fs::copy(dest_hooks, backup_path)
-            .with_context(|| format!("backup {} to {}", dest_hooks.display(), backup_path.display()))?;
+        std::fs::copy(dest_hooks, backup_path).with_context(|| {
+            format!(
+                "backup {} to {}",
+                dest_hooks.display(),
+                backup_path.display()
+            )
+        })?;
     }
     let out = serde_json::to_string_pretty(&dest_val).context("serialize hooks.json")?;
     platform::files::write_atomic(dest_hooks, format!("{out}\n").as_bytes())
@@ -531,7 +547,10 @@ mod tests {
             let dir = extract_plugin(tmp.path(), name).unwrap();
             assert!(dir.is_dir(), "expected extracted dir for {name}");
         }
-        assert!(root.join("claude-code/.claude-plugin/plugin.json").is_file());
+        assert!(
+            root.join("claude-code/.claude-plugin/plugin.json")
+                .is_file()
+        );
         assert!(root.join("codex/codex-config.json").is_file());
         assert!(root.join("omp/theuth.ts").is_file());
         assert!(root.join("antigravity/plugin.json").is_file());
@@ -543,12 +562,22 @@ mod tests {
             ("old.txt", b"stale"),
         ];
         let dir = extract_files(&root, "demo", v1).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("bin/hook.sh")).unwrap(), "#!/bin/sh\necho v1\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("bin/hook.sh")).unwrap(),
+            "#!/bin/sh\necho v1\n"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.join("bin/hook.sh")).unwrap().permissions().mode();
-            assert_ne!(mode & 0o111, 0, "bin/hook.sh must be executable, mode={mode:o}");
+            let mode = std::fs::metadata(dir.join("bin/hook.sh"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_ne!(
+                mode & 0o111,
+                0,
+                "bin/hook.sh must be executable, mode={mode:o}"
+            );
         }
 
         // Modify file on disk without changing hash stamp: same hash skips overwrite.
@@ -563,8 +592,14 @@ mod tests {
         // Changed content hash overwrites files and prunes removed files.
         let v2: &[(&str, &[u8])] = &[("bin/hook.sh", b"#!/bin/sh\necho v2\n")];
         extract_files(&root, "demo", v2).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("bin/hook.sh")).unwrap(), "#!/bin/sh\necho v2\n");
-        assert!(!dir.join("old.txt").exists(), "stale file should be pruned on hash change");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("bin/hook.sh")).unwrap(),
+            "#!/bin/sh\necho v2\n"
+        );
+        assert!(
+            !dir.join("old.txt").exists(),
+            "stale file should be pruned on hash change"
+        );
     }
 
     #[test]
@@ -623,10 +658,16 @@ mod tests {
         let ext = Path::new("/data/harness-plugins/omp/theuth.ts");
         let mut args = vec!["acp".to_owned()];
         append_omp_args(&mut args, ext);
-        assert_eq!(args, vec!["acp", "-e", "/data/harness-plugins/omp/theuth.ts"]);
+        assert_eq!(
+            args,
+            vec!["acp", "-e", "/data/harness-plugins/omp/theuth.ts"]
+        );
         // Second call is a no-op
         append_omp_args(&mut args, ext);
-        assert_eq!(args, vec!["acp", "-e", "/data/harness-plugins/omp/theuth.ts"]);
+        assert_eq!(
+            args,
+            vec!["acp", "-e", "/data/harness-plugins/omp/theuth.ts"]
+        );
     }
 
     #[test]
@@ -678,7 +719,10 @@ mod tests {
 
         // Backup created once with exact original contents
         let backup_path = gemini_cfg.join("hooks.json.bak-theuth");
-        assert_eq!(std::fs::read_to_string(&backup_path).unwrap(), original_hooks);
+        assert_eq!(
+            std::fs::read_to_string(&backup_path).unwrap(),
+            original_hooks
+        );
 
         // Merged hooks preserve user entries and append tagged theuth entries
         let merged: Value =
@@ -705,7 +749,10 @@ mod tests {
         let merged2: Value =
             serde_json::from_str(&std::fs::read_to_string(gemini_cfg.join("hooks.json")).unwrap())
                 .unwrap();
-        assert_eq!(merged2["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            merged2["hooks"]["SessionStart"].as_array().unwrap().len(),
+            2
+        );
         assert_eq!(merged2["hooks"]["Stop"].as_array().unwrap().len(), 1);
     }
 
@@ -730,14 +777,20 @@ mod tests {
         install_antigravity_plugin(&root, &home).unwrap();
         assert!(gemini_cfg.join("plugins/theuth/plugin.json").is_file());
         assert!(gemini_cfg.join("plugins/theuth/bin/theuth-hook").is_file());
-        assert!(gemini_cfg.join("plugins/theuth/skills/theuth-collab/SKILL.md").is_file());
+        assert!(
+            gemini_cfg
+                .join("plugins/theuth/skills/theuth-collab/SKILL.md")
+                .is_file()
+        );
         assert!(!gemini_cfg.join("plugins/theuth/hooks.json").exists());
 
-        let merged: Value = serde_json::from_str(
-            &std::fs::read_to_string(gemini_cfg.join("hooks.json")).unwrap(),
-        )
-        .unwrap();
-        assert!(merged["my-guard"]["PreToolUse"].is_array(), "user hook preserved");
+        let merged: Value =
+            serde_json::from_str(&std::fs::read_to_string(gemini_cfg.join("hooks.json")).unwrap())
+                .unwrap();
+        assert!(
+            merged["my-guard"]["PreToolUse"].is_array(),
+            "user hook preserved"
+        );
         assert!(merged["theuth"]["SessionStart"].is_array());
         assert!(merged["theuth"]["PreToolUse"].is_array());
         assert!(merged["theuth"]["PostToolUse"].is_array());

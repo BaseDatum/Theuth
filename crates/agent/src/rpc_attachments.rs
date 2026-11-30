@@ -1,8 +1,8 @@
 //! Attachment decoding and decoded-size limits shared by agent RPC methods.
 
+use base64::Engine as _;
 use jsonrpsee::core::RpcResult;
 use rpc_core::failed;
-use base64::Engine as _;
 
 /// Largest decoded image `put_attachment` accepts (17 §1: Anthropic's 5 MB); an
 /// `.svg` (a saved diagram) shares the cap.

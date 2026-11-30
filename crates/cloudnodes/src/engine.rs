@@ -339,7 +339,11 @@ impl Cloud {
     }
 
     /// Change one record on disk, look up its live mesh peer, and publish the row.
-    async fn update_node(&self, name: &str, f: impl FnOnce(&mut Record)) -> Result<(Record, CloudNode)> {
+    async fn update_node(
+        &self,
+        name: &str,
+        f: impl FnOnce(&mut Record),
+    ) -> Result<(Record, CloudNode)> {
         let rec = self.mutate(name, f)?;
         let peer = self.current_peer(&rec).await;
         let node = view(&rec, peer.as_ref(), None);
@@ -758,10 +762,7 @@ impl Cloud {
             )));
         }
         if spec.provider == ProviderKind::Ssh {
-            let host_ok = spec
-                .ssh
-                .as_ref()
-                .is_some_and(|s| !s.host.trim().is_empty());
+            let host_ok = spec.ssh.as_ref().is_some_and(|s| !s.host.trim().is_empty());
             if !host_ok {
                 return Err(CloudError("SSH host is required".into()));
             }
@@ -1342,7 +1343,11 @@ impl Cloud {
                 .ok_or_else(|| CloudError(format!("no cloud node named {name}")));
         };
         let status = match self
-            .provider_for(rec.spec.provider, rec.spec.k8s.as_ref(), rec.spec.ssh.as_ref())
+            .provider_for(
+                rec.spec.provider,
+                rec.spec.k8s.as_ref(),
+                rec.spec.ssh.as_ref(),
+            )
             .await
         {
             Ok(p) => p.status(name).await.ok().flatten(),
@@ -1414,10 +1419,16 @@ impl Cloud {
             return Err(CloudError(format!("{name} is busy")));
         }
         let provider = self
-            .provider_for(rec.spec.provider, rec.spec.k8s.as_ref(), rec.spec.ssh.as_ref())
+            .provider_for(
+                rec.spec.provider,
+                rec.spec.k8s.as_ref(),
+                rec.spec.ssh.as_ref(),
+            )
             .await?;
         let before = rec.state.clone();
-        let (_, node) = self.update_node(name, |r| r.state = NodeState::Busy).await?;
+        let (_, node) = self
+            .update_node(name, |r| r.state = NodeState::Busy)
+            .await?;
         let me = self.clone();
         let job_name = name.to_owned();
         let task = tokio::spawn(async move {
@@ -1572,9 +1583,7 @@ impl Cloud {
                 (orphan.provider, orphan.k8s, orphan.ssh)
             }
         };
-        let provider = self
-            .provider_for(kind, k8s.as_ref(), ssh.as_ref())
-            .await?;
+        let provider = self.provider_for(kind, k8s.as_ref(), ssh.as_ref()).await?;
         if rec.is_some() {
             self.update_async(name, |r| r.state = NodeState::Destroying)
                 .await?;

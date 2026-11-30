@@ -21,8 +21,7 @@ use genai::chat::{
 };
 
 /// The system block the plan requires first.
-pub(crate) const DEFAULT_SYSTEM: &str =
-    "You are Claude Code, Anthropic's official CLI for Claude.";
+pub(crate) const DEFAULT_SYSTEM: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 /// The prefix every tool name goes out with.
 pub(crate) const DEFAULT_TOOL_PREFIX: &str = "mcp__";
 
@@ -84,7 +83,9 @@ impl Wire {
         for tool in req.tools.iter_mut().flatten() {
             if let ToolName::Custom(name) = &mut tool.name {
                 let wire = names.wire(name);
-                names.own.insert(wire.clone(), std::mem::replace(name, wire));
+                names
+                    .own
+                    .insert(wire.clone(), std::mem::replace(name, wire));
             }
         }
         for m in &mut messages {
@@ -193,7 +194,10 @@ mod tests {
         assert_eq!(texts(&req.messages[0]), DEFAULT_SYSTEM);
         assert!(cache_mark(&req.messages[0]).is_none());
         assert_eq!(texts(&req.messages[1]), "You are theuth.");
-        assert_eq!(cache_mark(&req.messages[1]), Some(&CacheControl::Ephemeral1h));
+        assert_eq!(
+            cache_mark(&req.messages[1]),
+            Some(&CacheControl::Ephemeral1h)
+        );
     }
 
     /// `req.system` and unmarked system messages: the identity still leads,
@@ -222,7 +226,10 @@ mod tests {
             .map(|t| t.name.as_str().to_owned())
             .collect();
         assert_eq!(tools, ["mcp__read_file", "mcp__srv__get"]);
-        assert_eq!(req.messages[3].content.tool_calls()[0].fn_name, "mcp__read_file");
+        assert_eq!(
+            req.messages[3].content.tool_calls()[0].fn_name,
+            "mcp__read_file"
+        );
         assert_eq!(names.restore("mcp__read_file"), "read_file");
         assert_eq!(names.restore("mcp__srv__get"), "mcp__srv__get");
         // A runtime function called directly (not offered) loses the prefix.
@@ -232,7 +239,9 @@ mod tests {
         let ev = names.event(ChatStreamEvent::ToolCallChunk(ToolChunk {
             tool_call: call("mcp__read_file"),
         }));
-        let ChatStreamEvent::ToolCallChunk(c) = ev else { panic!() };
+        let ChatStreamEvent::ToolCallChunk(c) = ev else {
+            panic!()
+        };
         assert_eq!(c.tool_call.fn_name, "read_file");
         let end = StreamEnd {
             captured_content: Some(vec![ContentPart::ToolCall(call("mcp__read_file"))].into()),
@@ -241,7 +250,10 @@ mod tests {
         let ChatStreamEvent::End(end) = names.event(ChatStreamEvent::End(end)) else {
             panic!()
         };
-        assert_eq!(end.captured_content.unwrap().tool_calls()[0].fn_name, "read_file");
+        assert_eq!(
+            end.captured_content.unwrap().tool_calls()[0].fn_name,
+            "read_file"
+        );
     }
 
     #[test]

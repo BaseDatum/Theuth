@@ -571,7 +571,8 @@ impl InProcCheckout {
         else {
             return Err(PoolError::Protocol("no suspended call to resume".into()));
         };
-        let (call_id, function_name, is_os_call) = (*call_id, function_name.clone(), os_call.is_some());
+        let (call_id, function_name, is_os_call) =
+            (*call_id, function_name.clone(), os_call.is_some());
         if matches!(value, ResumeValue::NotHandled) && !is_os_call {
             return Err(PoolError::Protocol(
                 "NotHandled is only valid answering an OS call".into(),
@@ -581,7 +582,9 @@ impl InProcCheckout {
             ResumeValue::Return(v) => ext_result_to_proto(ExtFunctionResult::Return(v)),
             ResumeValue::Error(exc) => ext_result_to_proto(ExtFunctionResult::Error(exc)),
             ResumeValue::Future => ext_result_to_proto(ExtFunctionResult::Future(call_id)),
-            ResumeValue::NotFound => ext_result_to_proto(ExtFunctionResult::NotFound(function_name)),
+            ResumeValue::NotFound => {
+                ext_result_to_proto(ExtFunctionResult::NotFound(function_name))
+            }
             ResumeValue::ModuleFile(file) => {
                 ext_result_to_proto(ExtFunctionResult::ModuleFile(file))
             }
@@ -639,9 +642,7 @@ impl InProcCheckout {
             }
             Some(Pending::Futures) => {}
             _ => {
-                return Err(PoolError::Protocol(
-                    "no suspended futures to resume".into(),
-                ));
+                return Err(PoolError::Protocol("no suspended futures to resume".into()));
             }
         }
         let converted = results
@@ -695,9 +696,9 @@ impl InProcCheckout {
                 let (mounts, outcome) = match joined {
                     Ok(pair) => pair,
                     Err(err) => {
-                        return Err(self.protocol_violation(format!(
-                            "blocking mount task failed: {err}"
-                        )));
+                        return Err(
+                            self.protocol_violation(format!("blocking mount task failed: {err}"))
+                        );
                     }
                 };
                 self.feed_mounts = Some(mounts);
@@ -870,7 +871,10 @@ impl InProcCheckout {
                     }
                 }
                 Some(pb::worker_event::Kind::FunctionCall(mut call)) => {
-                    let position = call.position.take().map_or_else(SourceRange::unknown, Into::into);
+                    let position = call
+                        .position
+                        .take()
+                        .map_or_else(SourceRange::unknown, Into::into);
                     let function_name = call.function_name.clone();
                     let call_id = call.call_id;
                     let object_id = call.object_id;
@@ -894,7 +898,10 @@ impl InProcCheckout {
                     }));
                 }
                 Some(pb::worker_event::Kind::OsCall(mut call)) => {
-                    let position = call.position.take().map_or_else(SourceRange::unknown, Into::into);
+                    let position = call
+                        .position
+                        .take()
+                        .map_or_else(SourceRange::unknown, Into::into);
                     let mut allow_eager_await = call.allow_eager_await;
                     let (call_id, function_call) = os_call_from_proto(call).map_err(|err| {
                         self.protocol_violation(format!("invalid OsCall payload: {err}"))
@@ -939,7 +946,9 @@ impl InProcCheckout {
                     }));
                 }
                 Some(pb::worker_event::Kind::NameLookup(lookup)) => {
-                    let position = lookup.position.map_or_else(SourceRange::unknown, Into::into);
+                    let position = lookup
+                        .position
+                        .map_or_else(SourceRange::unknown, Into::into);
                     let object_id = match lookup.object_id {
                         None => None,
                         Some(uuid) => match MontyUuid::try_from_slice(&uuid.data) {
@@ -959,7 +968,9 @@ impl InProcCheckout {
                     }));
                 }
                 Some(pb::worker_event::Kind::ResolveFutures(futures)) => {
-                    let position = futures.position.map_or_else(SourceRange::unknown, Into::into);
+                    let position = futures
+                        .position
+                        .map_or_else(SourceRange::unknown, Into::into);
                     let pending_call_ids = futures.pending_call_ids.into_inner();
                     self.pending = Some(Pending::Futures);
                     return Ok(ControlEvent::Turn(TurnEvent::ResolveFutures {
@@ -1046,12 +1057,16 @@ fn clamp_limits(requested: Option<&ResourceLimits>) -> ResourceLimits {
     limits.max_feed_duration = Some(
         limits
             .max_feed_duration
-            .map_or(INPROC_MAX_FEED_DURATION, |d| d.min(INPROC_MAX_FEED_DURATION)),
+            .map_or(INPROC_MAX_FEED_DURATION, |d| {
+                d.min(INPROC_MAX_FEED_DURATION)
+            }),
     );
     limits.max_turn_duration = Some(
         limits
             .max_turn_duration
-            .map_or(INPROC_MAX_TURN_DURATION, |d| d.min(INPROC_MAX_TURN_DURATION)),
+            .map_or(INPROC_MAX_TURN_DURATION, |d| {
+                d.min(INPROC_MAX_TURN_DURATION)
+            }),
     );
     limits.max_recursion_depth = if limits.max_recursion_depth == 0 {
         INPROC_MAX_RECURSION_DEPTH

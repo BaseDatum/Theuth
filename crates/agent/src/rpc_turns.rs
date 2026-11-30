@@ -3,14 +3,14 @@ use std::path::PathBuf;
 
 use crate as agent;
 use crate::rpc_forward as forward;
-use crate::rpc_support::{owner_root, session_draining, RpcServerExt};
+use crate::rpc_support::{RpcServerExt, owner_root, session_draining};
 use crate::todo::TodoSnapshot;
 use crate::{
     AgentInfo, Agents, Broadcast, BroadcastOutcome, BroadcastReceipt, BroadcastRequest,
     BroadcastTargets, Cancel, CancelScope, CellPromote, Compact, CompactStyle, ContextBreakdown,
-    ContextItems, ContextRemoval, ContextSnapshot, ContextTarget, Delivery, EditTurn,
-    ForkSession, GetTodos, ListActivity, ListQueued, MemoryMode, PeerDeliver, PeerEnvelope,
-    PeerReceipt, QueuedInput, Redo, Regenerate, RemoveContext, SendInput, SessionContextBreakdown,
+    ContextItems, ContextRemoval, ContextSnapshot, ContextTarget, Delivery, EditTurn, ForkSession,
+    GetTodos, ListActivity, ListQueued, MemoryMode, PeerDeliver, PeerEnvelope, PeerReceipt,
+    QueuedInput, Redo, Regenerate, RemoveContext, SendInput, SessionContextBreakdown,
     SessionMemory, Steer, TailOverride, Undo, ViewLine, Withdraw,
 };
 use jsonrpsee::Extensions;
@@ -18,13 +18,20 @@ use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 use kameo::error::SendError;
-use rpc_core::{Server, ASK_FAILED, UNAUTHORIZED, ask, lookup, peer, send};
+use rpc_core::{ASK_FAILED, Server, UNAUTHORIZED, ask, lookup, peer, send};
 use runtime::{InputId, SessionId};
 use tools::Retention;
 
 /// What `cell_promote` (design doc 220) did with the fence.
 #[derive(
-    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema, kameo::Reply,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    kameo::Reply,
 )]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
@@ -36,7 +43,9 @@ pub struct CellPromotion {
 }
 
 /// [`CellPromotion::outcome`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum PromoteOutcome {
@@ -277,7 +286,6 @@ pub trait TurnsApi {
 
 #[async_trait]
 impl TurnsApiServer for Server {
-
     async fn send_input(
         &self,
         ext: &Extensions,

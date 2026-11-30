@@ -3,7 +3,8 @@ use crate::communication::mesh::loopback::{Loop, nodes};
 use rpc_core::{RpcPeer, RpcPeerGuard};
 use serde_json::json;
 
-const SEALED_MSG: &str = "the vault is sealed on P50 — unlock it from an owner device or with the master password";
+const SEALED_MSG: &str =
+    "the vault is sealed on P50 — unlock it from an owner device or with the master password";
 
 /// A target engine's API: `set_model` reports how it was called; `config_flag_set` answers
 /// `restart_required` on `b` and a sealed vault on `d`; `list_prompt_sections` the sealed
@@ -87,20 +88,56 @@ fn roster() -> Roster {
 
 #[test]
 fn the_allowlist_is_sorted_and_carries_no_secret_values() {
-    assert!(SETTINGS_FORWARDABLE.windows(2).all(|w| w[0] < w[1]), "sorted, no duplicates");
+    assert!(
+        SETTINGS_FORWARDABLE.windows(2).all(|w| w[0] < w[1]),
+        "sorted, no duplicates"
+    );
     for m in [
-        "set_secret", "secret_get", "login", "acp_login", "add_provider", "add_account",
-        "mcp_server_get", "mcp_server_set", "mcp_server_rotate_token", "set_external_setting",
-        "get_external_settings", "sync_providers", "apply_providers", "contact_window",
-        "mesh_pair_answer", "engine_call", "shutdown", "send_input", "steer", "desk_open",
-        "sandbox_terminal", "sandbox_create", "dictation_audio_get", "meeting_get",
-        "list_sessions", "vault_rotate", "mesh_set_hub", "mesh_set_nearby", "mesh_rename",
-        "contact_remove", "logout", "calendar_sources", "calendar_source_add", "plugin_new",
+        "set_secret",
+        "secret_get",
+        "login",
+        "acp_login",
+        "add_provider",
+        "add_account",
+        "mcp_server_get",
+        "mcp_server_set",
+        "mcp_server_rotate_token",
+        "set_external_setting",
+        "get_external_settings",
+        "sync_providers",
+        "apply_providers",
+        "contact_window",
+        "mesh_pair_answer",
+        "engine_call",
+        "shutdown",
+        "send_input",
+        "steer",
+        "desk_open",
+        "sandbox_terminal",
+        "sandbox_create",
+        "dictation_audio_get",
+        "meeting_get",
+        "list_sessions",
+        "vault_rotate",
+        "mesh_set_hub",
+        "mesh_set_nearby",
+        "mesh_rename",
+        "contact_remove",
+        "logout",
+        "calendar_sources",
+        "calendar_source_add",
+        "plugin_new",
         "plugin_uninstall",
     ] {
         assert!(!forwardable(m), "{m} must not be forwardable");
     }
-    for m in ["set_model", "config_flag_set", "engine_caps", "list_prompt_sections", "info"] {
+    for m in [
+        "set_model",
+        "config_flag_set",
+        "engine_caps",
+        "list_prompt_sections",
+        "info",
+    ] {
         assert!(forwardable(m), "{m}");
     }
 }
@@ -119,11 +156,21 @@ fn no_allowlisted_name_matches_the_deny_patterns() {
 /// A typo in the list would be a method no engine has: every name is on the accepted wire.
 #[test]
 fn every_allowlisted_method_is_on_the_wire() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../theuth/tests/fixtures/wire/openrpc-v1.json");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../theuth/tests/fixtures/wire/openrpc-v1.json"
+    );
     let doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let names: Vec<&str> =
-        doc["methods"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
-    let missing: Vec<_> = SETTINGS_FORWARDABLE.iter().filter(|m| !names.contains(m)).collect();
+    let names: Vec<&str> = doc["methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    let missing: Vec<_> = SETTINGS_FORWARDABLE
+        .iter()
+        .filter(|m| !names.contains(m))
+        .collect();
     assert!(missing.is_empty(), "not on the wire: {missing:?}");
 }
 
@@ -132,7 +179,9 @@ async fn non_listed_and_secret_methods_are_refused_even_here() {
     let [a] = nodes(&["a"]).try_into().ok().unwrap();
     let (ext, _g) = owner();
     for m in ["set_secret", "login", "shutdown", "mcp_server_set"] {
-        let e = call_one(&reach_a(&a), &ext, "a", m, &Value::Null).await.unwrap_err();
+        let e = call_one(&reach_a(&a), &ext, "a", m, &Value::Null)
+            .await
+            .unwrap_err();
         assert_eq!(e.code(), NOT_FORWARDABLE, "{m}");
         assert_eq!(e.message(), format!("not forwardable: {m}"));
     }
@@ -144,38 +193,76 @@ fn agents_and_guests_may_not_use_the_machine_rpcs() {
     assert!(owner_app(&ext, false).is_ok());
     let e = owner_app(&agent(), false).unwrap_err();
     assert_eq!(e.code(), rpc_core::UNAUTHORIZED);
-    assert!(owner_app(&agent(), true).is_err(), "internal, not forwarded");
-    assert!(owner_app(&Extensions::new(), true).is_err(), "unauthenticated");
+    assert!(
+        owner_app(&agent(), true).is_err(),
+        "internal, not forwarded"
+    );
+    assert!(
+        owner_app(&Extensions::new(), true).is_err(),
+        "unauthenticated"
+    );
     let (guest, _gg) = RpcPeer::open_guest([1; 32], [2; 32]);
     let mut g = Extensions::new();
     g.insert(guest);
     assert!(owner_app(&g, true).is_err(), "share guest");
     let mut fwd = agent();
     fwd.insert(forward::Forwarded(PeerId("hub".into())));
-    assert!(owner_app(&fwd, true).is_ok(), "engine_caps for another engine's app");
-    assert!(owner_app(&fwd, false).is_err(), "never engine_call / _all / settings_values");
+    assert!(
+        owner_app(&fwd, true).is_ok(),
+        "engine_caps for another engine's app"
+    );
+    assert!(
+        owner_app(&fwd, false).is_err(),
+        "never engine_call / _all / settings_values"
+    );
 }
 
 #[test]
 fn engines_are_deduplicated_known_and_capped() {
     let r = roster();
     let all = r.targets(None).unwrap();
-    assert_eq!(all.iter().map(|(e, _)| e.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
-    let got = r.targets(Some(vec!["b".into(), "store-a".into(), "b".into(), "".into()])).unwrap();
+    assert_eq!(
+        all.iter().map(|(e, _)| e.as_str()).collect::<Vec<_>>(),
+        ["a", "b", "c"]
+    );
+    let got = r
+        .targets(Some(vec![
+            "b".into(),
+            "store-a".into(),
+            "b".into(),
+            "".into(),
+        ]))
+        .unwrap();
     let got: Vec<(&str, &str)> = got.iter().map(|(e, n)| (e.as_str(), n.as_str())).collect();
     assert_eq!(got, [("b", "P50"), ("store-a", "Mac"), ("", "Mac")]);
     let e = r.targets(Some(vec!["b".into(), "zz".into()])).unwrap_err();
-    assert_eq!((e.code(), e.message()), (INVALID_PARAMS_CODE, "unknown engine zz"));
+    assert_eq!(
+        (e.code(), e.message()),
+        (INVALID_PARAMS_CODE, "unknown engine zz")
+    );
     assert!(r.target("zz").is_err() && r.target("c").is_ok() && r.target("").is_ok());
     let many = Roster {
-        peers: (0..MAX_ENGINES).map(|i| (format!("p{i}"), format!("P{i}"))).collect(),
+        peers: (0..MAX_ENGINES)
+            .map(|i| (format!("p{i}"), format!("P{i}")))
+            .collect(),
         ..roster()
     };
-    assert_eq!(many.targets(None).unwrap_err().code(), INVALID_PARAMS_CODE, "self + 32 peers");
+    assert_eq!(
+        many.targets(None).unwrap_err().code(),
+        INVALID_PARAMS_CODE,
+        "self + 32 peers"
+    );
     let k = getter_keys(vec!["info".into(), "info".into(), "title_model".into()]).unwrap();
     assert_eq!(k, ["info", "title_model"]);
-    assert_eq!(getter_keys(vec!["set_secret".into()]).unwrap_err().code(), NOT_FORWARDABLE);
-    let keys: Vec<String> = SETTINGS_FORWARDABLE.iter().take(MAX_KEYS + 1).map(|s| (*s).to_owned()).collect();
+    assert_eq!(
+        getter_keys(vec!["set_secret".into()]).unwrap_err().code(),
+        NOT_FORWARDABLE
+    );
+    let keys: Vec<String> = SETTINGS_FORWARDABLE
+        .iter()
+        .take(MAX_KEYS + 1)
+        .map(|s| (*s).to_owned())
+        .collect();
     assert_eq!(getter_keys(keys).unwrap_err().code(), INVALID_PARAMS_CODE);
 }
 
@@ -184,15 +271,27 @@ async fn this_engine_dispatches_locally_as_the_caller() {
     let [a] = nodes(&["a"]).try_into().ok().unwrap();
     let (ext, _g) = owner();
     for engine in ["a", ""] {
-        let v = call_one(&reach_a(&a), &ext, engine, "set_model", &json!({ "model": "m" }))
-            .await
-            .unwrap();
+        let v = call_one(
+            &reach_a(&a),
+            &ext,
+            engine,
+            "set_model",
+            &json!({ "model": "m" }),
+        )
+        .await
+        .unwrap();
         assert_eq!(v["on"], "a");
         assert_eq!(v["forwarded"], false);
-        assert_eq!(v["params"], json!({ "model": "m" }), "named params pass through");
+        assert_eq!(
+            v["params"],
+            json!({ "model": "m" }),
+            "named params pass through"
+        );
         assert_eq!(v["press"], true, "the caller's own connection");
     }
-    let v = call_one(&reach_a(&a), &ext, "a", "set_model", &Value::Null).await.unwrap();
+    let v = call_one(&reach_a(&a), &ext, "a", "set_model", &Value::Null)
+        .await
+        .unwrap();
     assert_eq!(v["params"], json!([]), "null params go out as none");
 }
 
@@ -200,10 +299,17 @@ async fn this_engine_dispatches_locally_as_the_caller() {
 async fn a_peer_that_is_not_connected_is_offline() {
     let [a, _b] = nodes(&["a", "b"]).try_into().ok().unwrap();
     let (ext, _g) = owner();
-    let e = call_one(&reach_a(&a), &ext, "c", "set_model", &Value::Null).await.unwrap_err();
+    let e = call_one(&reach_a(&a), &ext, "c", "set_model", &Value::Null)
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), OFFLINE);
-    let lone = Reach { transport: None, ..reach_a(&a) };
-    let e = call_one(&lone, &ext, "b", "set_model", &Value::Null).await.unwrap_err();
+    let lone = Reach {
+        transport: None,
+        ..reach_a(&a)
+    };
+    let e = call_one(&lone, &ext, "b", "set_model", &Value::Null)
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), OFFLINE, "no mesh at all");
 }
 
@@ -215,14 +321,18 @@ async fn a_forwarded_call_is_never_a_press() {
     let [a, b] = nodes(&["a", "b"]).try_into().ok().unwrap();
     serve(b, "b");
     let (ext, _g) = owner();
-    let v = call_one(&reach_a(&a), &ext, "b", "set_model", &json!(["m"])).await.unwrap();
+    let v = call_one(&reach_a(&a), &ext, "b", "set_model", &json!(["m"]))
+        .await
+        .unwrap();
     assert_eq!(v["on"], "b");
     assert_eq!(v["forwarded"], true);
     assert_eq!(v["press"], false, "forwarded: never a human press");
     assert_eq!(v["params"], json!(["m"]));
     let mut fwd = agent();
     fwd.insert(forward::Forwarded(PeerId("x".into())));
-    let e = call_one(&reach_a(&a), &fwd, "b", "set_model", &Value::Null).await.unwrap_err();
+    let e = call_one(&reach_a(&a), &fwd, "b", "set_model", &Value::Null)
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), NOT_APPLICABLE, "one hop only");
 }
 
@@ -254,46 +364,111 @@ async fn press_gated_setters_are_needs_press_on_another_machine() {
     serve(b, "b");
     let (ext, _g) = owner();
     let r = reach_a(&a);
-    let e = call_one(&r, &ext, "b", "plugin_approve", &json!(["p", "h"])).await.unwrap_err();
-    assert_eq!(e.code(), NEEDS_PRESS, "even the owner's press does not cross");
+    let e = call_one(&r, &ext, "b", "plugin_approve", &json!(["p", "h"]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.code(),
+        NEEDS_PRESS,
+        "even the owner's press does not cross"
+    );
     let off = json!({ "session": null, "tool": "shell", "on": false });
-    let e = call_one(&r, &ext, "b", "set_always_ask", &off).await.unwrap_err();
-    assert_eq!(e.code(), NEEDS_PRESS, "an always-ask removal would park a card");
-    assert!(!needs_press("set_always_ask", &json!([null, "shell", true])));
+    let e = call_one(&r, &ext, "b", "set_always_ask", &off)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.code(),
+        NEEDS_PRESS,
+        "an always-ask removal would park a card"
+    );
+    assert!(!needs_press(
+        "set_always_ask",
+        &json!([null, "shell", true])
+    ));
     // Here, the owner's own connection is the press.
-    assert_eq!(call_one(&r, &ext, "a", "plugin_approve", &json!(["p", "h"])).await.unwrap(), "approved");
-    let e = call_one(&r, &agent(), "a", "plugin_approve", &Value::Null).await.unwrap_err();
-    assert_eq!(e.code(), NEEDS_PRESS, "an internal caller is no press here either");
+    assert_eq!(
+        call_one(&r, &ext, "a", "plugin_approve", &json!(["p", "h"]))
+            .await
+            .unwrap(),
+        "approved"
+    );
+    let e = call_one(&r, &agent(), "a", "plugin_approve", &Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.code(),
+        NEEDS_PRESS,
+        "an internal caller is no press here either"
+    );
     // The target's own press refusal maps the same way.
     let e = classify(rpc_core::failed(
         "plugin_approve needs a human press: the Approve button in theuth or `t plugin approve` on a terminal",
     ));
     assert_eq!(e.code(), NEEDS_PRESS);
     assert_eq!(
-        classify(rpc_core::failed("copying providers to another engine needs the owner's press")).code(),
+        classify(rpc_core::failed(
+            "copying providers to another engine needs the owner's press"
+        ))
+        .code(),
         NEEDS_PRESS
     );
-    let rows = call_all(&r, &ext, &[("b".into(), "P50".into())], "plugin_approve", &Value::Null).await;
+    let rows = call_all(
+        &r,
+        &ext,
+        &[("b".into(), "P50".into())],
+        "plugin_approve",
+        &Value::Null,
+    )
+    .await;
     assert_eq!(rows[0].status, NodeStatus::NeedsPress);
-    assert_eq!(serde_json::to_value(NodeStatus::NeedsPress).unwrap(), "needs_press");
+    assert_eq!(
+        serde_json::to_value(NodeStatus::NeedsPress).unwrap(),
+        "needs_press"
+    );
 }
 
 #[test]
 fn sealed_errors_map_to_the_sealed_code() {
     let e = classify(ErrorObjectOwned::owned(SEALED, "anything", None::<()>));
-    assert_eq!((e.code(), e.message()), (SEALED, "anything"), "-32052 passes unchanged");
-    let e = classify(rpc_core::failed(SEALED_MSG));
-    assert_eq!((e.code(), e.message()), (SEALED, SEALED_MSG), "the sealed-vault text, any code");
-    assert_eq!(classify(rpc_core::failed("the vault is locked")).code(), SEALED);
-    assert_eq!(classify(rpc_core::failed("no such model")).code(), rpc_core::ASK_FAILED);
-    assert_eq!(classify(ErrorObjectOwned::owned(-32601, "x", None::<()>)).code(), NOT_APPLICABLE);
     assert_eq!(
-        classify(ErrorObjectOwned::owned(rpc_core::NOT_RUNNING, "voice not running", None::<()>))
-            .code(),
+        (e.code(), e.message()),
+        (SEALED, "anything"),
+        "-32052 passes unchanged"
+    );
+    let e = classify(rpc_core::failed(SEALED_MSG));
+    assert_eq!(
+        (e.code(), e.message()),
+        (SEALED, SEALED_MSG),
+        "the sealed-vault text, any code"
+    );
+    assert_eq!(
+        classify(rpc_core::failed("the vault is locked")).code(),
+        SEALED
+    );
+    assert_eq!(
+        classify(rpc_core::failed("no such model")).code(),
+        rpc_core::ASK_FAILED
+    );
+    assert_eq!(
+        classify(ErrorObjectOwned::owned(-32601, "x", None::<()>)).code(),
         NOT_APPLICABLE
     );
     assert_eq!(
-        classify(ErrorObjectOwned::owned(forward::OWNER_UNREACHABLE, "gone", None::<()>)).code(),
+        classify(ErrorObjectOwned::owned(
+            rpc_core::NOT_RUNNING,
+            "voice not running",
+            None::<()>
+        ))
+        .code(),
+        NOT_APPLICABLE
+    );
+    assert_eq!(
+        classify(ErrorObjectOwned::owned(
+            forward::OWNER_UNREACHABLE,
+            "gone",
+            None::<()>
+        ))
+        .code(),
         OFFLINE
     );
 }
@@ -304,12 +479,26 @@ async fn a_peers_sealed_and_missing_methods_come_back_classified() {
     serve(b, "b");
     let (ext, _g) = owner();
     let r = reach_a(&a);
-    let e = call_one(&r, &ext, "b", "set_approvals", &Value::Null).await.unwrap_err();
-    assert_eq!((e.code(), e.message()), (SEALED, SEALED_MSG), "message prefix → -32052");
-    let e = call_one(&r, &ext, "b", "list_prompt_sections", &Value::Null).await.unwrap_err();
+    let e = call_one(&r, &ext, "b", "set_approvals", &Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (e.code(), e.message()),
+        (SEALED, SEALED_MSG),
+        "message prefix → -32052"
+    );
+    let e = call_one(&r, &ext, "b", "list_prompt_sections", &Value::Null)
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), SEALED, "-32052 from the peer unchanged");
-    let e = call_one(&r, &ext, "b", "voice_status", &Value::Null).await.unwrap_err();
-    assert_eq!(e.code(), NOT_APPLICABLE, "not registered there (cfg'd out, plugin off)");
+    let e = call_one(&r, &ext, "b", "voice_status", &Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.code(),
+        NOT_APPLICABLE,
+        "not registered there (cfg'd out, plugin off)"
+    );
 }
 
 #[tokio::test]
@@ -318,15 +507,23 @@ async fn call_all_aggregates_mixed_results_with_restart_required() {
     serve(b, "b");
     serve(d, "d");
     let (ext, _g) = owner();
-    let targets: Vec<(String, String)> = [("a", "Mac"), ("b", "P50"), ("c", "Cloud"), ("d", "Mini")]
-        .iter()
-        .map(|(e, n)| ((*e).to_owned(), (*n).to_owned()))
-        .collect();
+    let targets: Vec<(String, String)> =
+        [("a", "Mac"), ("b", "P50"), ("c", "Cloud"), ("d", "Mini")]
+            .iter()
+            .map(|(e, n)| ((*e).to_owned(), (*n).to_owned()))
+            .collect();
     let params = json!({ "key": "decision.enabled", "on": true });
     let rows = call_all(&reach_a(&a), &ext, &targets, "config_flag_set", &params).await;
     let got: Vec<_> = rows
         .iter()
-        .map(|r| (r.engine.as_str(), r.name.as_str(), r.status, r.restart_required))
+        .map(|r| {
+            (
+                r.engine.as_str(),
+                r.name.as_str(),
+                r.status,
+                r.restart_required,
+            )
+        })
         .collect();
     assert_eq!(
         got,
@@ -342,14 +539,22 @@ async fn call_all_aggregates_mixed_results_with_restart_required() {
     let wire = serde_json::to_value(&rows[2]).unwrap();
     assert_eq!(wire["status"], "offline");
     assert!(wire.get("value").is_none());
-    assert_eq!(serde_json::to_value(NodeStatus::NotApplicable).unwrap(), "not_applicable");
+    assert_eq!(
+        serde_json::to_value(NodeStatus::NotApplicable).unwrap(),
+        "not_applicable"
+    );
 }
 
 #[test]
 fn restart_required_is_the_replys_own() {
-    assert!(restart_required(&json!({ "restart_required": true, "key": "a2a.enabled" })));
+    assert!(restart_required(
+        &json!({ "restart_required": true, "key": "a2a.enabled" })
+    ));
     assert!(!restart_required(&json!({ "restart_required": false })));
-    assert!(!restart_required(&json!({ "enabled": true, "name": "p" })), "a plugin toggles live");
+    assert!(
+        !restart_required(&json!({ "enabled": true, "name": "p" })),
+        "a plugin toggles live"
+    );
 }
 
 #[test]
@@ -381,7 +586,11 @@ fn settings_values_omits_offline_engines_and_nulls_failures() {
 
 #[test]
 fn engine_caps_shape() {
-    assert_eq!(host_caps(), HostCaps::default(), "no probe: nothing assumed");
+    assert_eq!(
+        host_caps(),
+        HostCaps::default(),
+        "no probe: nothing assumed"
+    );
     let node = HostCaps::default();
     let caps = caps_of("n1".into(), "cloud-1".into(), node, false, None, false);
     let v = serde_json::to_value(&caps).unwrap();
@@ -389,7 +598,16 @@ fn engine_caps_shape() {
     keys.sort();
     assert_eq!(
         keys,
-        ["display", "engine", "headless", "hub", "interactive_user", "mic", "name", "platform"]
+        [
+            "display",
+            "engine",
+            "headless",
+            "hub",
+            "interactive_user",
+            "mic",
+            "name",
+            "platform"
+        ]
     );
     assert_eq!(v["platform"], std::env::consts::OS);
     assert_eq!(
@@ -398,8 +616,18 @@ fn engine_caps_shape() {
         "a headless cloud node without a desktop"
     );
     let with_desktop = caps_of("n1".into(), "cloud-1".into(), node, true, Some(false), true);
-    assert!(with_desktop.display && with_desktop.hub, "the watchable desktop counts");
-    let mac = HostCaps { interactive: true, display: true, audio: true };
+    assert!(
+        with_desktop.display && with_desktop.hub,
+        "the watchable desktop counts"
+    );
+    let mac = HostCaps {
+        interactive: true,
+        display: true,
+        audio: true,
+    };
     let caps = caps_of("m".into(), "Mac".into(), mac, false, Some(false), false);
-    assert!(caps.interactive_user && !caps.headless && !caps.mic, "the device listing wins");
+    assert!(
+        caps.interactive_user && !caps.headless && !caps.mic,
+        "the device listing wins"
+    );
 }

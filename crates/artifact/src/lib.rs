@@ -22,10 +22,10 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::merge_described([
         rpc_artifacts::rpc_module(server.clone()),
         rpc_hub::rpc_module(server),
-    ]).expect("artifact RPC composition")
+    ])
+    .expect("artifact RPC composition")
 }
 
-pub mod rpc_support;
 pub mod archive;
 pub mod codeview;
 pub mod export;
@@ -35,6 +35,7 @@ pub mod layout;
 pub mod mesh;
 pub mod pdf;
 pub mod preview;
+pub mod rpc_support;
 pub mod search;
 pub mod snapshot;
 pub mod sniff;
@@ -53,28 +54,28 @@ use kameo::reply::DelegatedReply;
 use runtime::{Runtime, SessionId};
 use serde::{Deserialize, Serialize};
 
+pub use codeview::{
+    DiffFileStat, DiffMode, DiffSpec, DiffViewOpened, DiffViewText, FileViewChange, FileViewOpened,
+    FileViewText, ShowDiffArgs, ShowDiffTool, ShowFileArgs, ShowFileTool,
+};
 pub use export::{EXPORT_SESSION, ExportAsset, ExportDoc, ExportFormat, ExportResult};
+pub use layout::{
+    LayoutCallId, LayoutCommandAnswer, LayoutCommandRequested, LayoutCommandResolved, LayoutOp,
+    PaneEdge, PanePlacement,
+};
 pub use pdf::{Diag, Source};
 pub use store::{
     Claim, CommitError, Invocation, InvocationStatus, MAX_INVOCATION_RESULT, MAX_LIST_INVOCATIONS,
     State, Stores, args_hash,
 };
 pub use svg::Raster;
-pub use tools::ShowArgs;
-pub use codeview::{
-    DiffFileStat, DiffMode, DiffSpec, DiffViewOpened, DiffViewText, FileViewChange,
-    FileViewOpened, FileViewText, ShowDiffArgs, ShowDiffTool, ShowFileArgs, ShowFileTool,
-};
-#[cfg(not(target_os = "ios"))]
-pub use tileview::{ShowPtyArgs, ShowPtyTool};
 pub use tileview::{
     NoteViewOpened, PtyViewOpened, ShowNoteArgs, ShowNoteTool, ShowWhiteboardArgs,
     ShowWhiteboardTool, WhiteboardViewOpened,
 };
-pub use layout::{
-    LayoutCallId, LayoutCommandAnswer, LayoutCommandRequested, LayoutCommandResolved, LayoutOp,
-    PaneEdge, PanePlacement,
-};
+#[cfg(not(target_os = "ios"))]
+pub use tileview::{ShowPtyArgs, ShowPtyTool};
+pub use tools::ShowArgs;
 pub use webview::{
     ShowWebArgs, ShowWebTool, WebViewCallAnswer, WebViewCallId, WebViewCallRequested,
     WebViewCallResolved, WebViewOp, WebViewOpened, WebViewState, WebViewStateReply, WebViewsTool,
@@ -806,14 +807,22 @@ pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     rt.register_wire_event::<WhiteboardViewOpened>().await?;
     rt.register_wire_event::<FileViewOpened>().await?;
     rt.register_wire_event::<DiffViewOpened>().await?;
-    rt.register_wire_event::<preview::PagePreviewRequested>().await?;
-    rt.register_wire_event::<preview::PagePreviewResolved>().await?;
-    rt.register_wire_event::<snapshot::FenceSnapshotRequested>().await?;
-    rt.register_wire_event::<snapshot::FenceSnapshotResolved>().await?;
-    rt.register_wire_event::<webview::WebViewCallRequested>().await?;
-    rt.register_wire_event::<webview::WebViewCallResolved>().await?;
-    rt.register_wire_event::<layout::LayoutCommandRequested>().await?;
-    rt.register_wire_event::<layout::LayoutCommandResolved>().await?;
+    rt.register_wire_event::<preview::PagePreviewRequested>()
+        .await?;
+    rt.register_wire_event::<preview::PagePreviewResolved>()
+        .await?;
+    rt.register_wire_event::<snapshot::FenceSnapshotRequested>()
+        .await?;
+    rt.register_wire_event::<snapshot::FenceSnapshotResolved>()
+        .await?;
+    rt.register_wire_event::<webview::WebViewCallRequested>()
+        .await?;
+    rt.register_wire_event::<webview::WebViewCallResolved>()
+        .await?;
+    rt.register_wire_event::<layout::LayoutCommandRequested>()
+        .await?;
+    rt.register_wire_event::<layout::LayoutCommandResolved>()
+        .await?;
     Ok(())
 }
 
@@ -838,7 +847,9 @@ impl runtime::Plugin for ArtifactPlugin {
         declare_wire(rt).await?;
         use wire::RuntimeWire as _;
         let feed_rt = rt.clone();
-        preview::watch_feed(std::sync::Arc::new(move || feed_rt.wire_external_stream_count()));
+        preview::watch_feed(std::sync::Arc::new(move || {
+            feed_rt.wire_external_stream_count()
+        }));
         // 209 D8: answers to tile calls relayed from another engine find their owner.
         webview::watch_calls(rt);
         let cfg: ArtifactConfig = rt.section("artifact").unwrap_or_else(|e| {
@@ -917,9 +928,9 @@ impl runtime::Plugin for ArtifactPlugin {
                     })))
                     .await;
                 let _ = reg
-                    .ask(::tools::RegisterTool(Arc::new(tileview::ShowWhiteboardTool {
-                        rt: rt.clone(),
-                    })))
+                    .ask(::tools::RegisterTool(Arc::new(
+                        tileview::ShowWhiteboardTool { rt: rt.clone() },
+                    )))
                     .await;
                 let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(codeview::ShowFileTool {

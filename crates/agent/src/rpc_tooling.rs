@@ -190,11 +190,7 @@ pub fn session_tool_opt_in(name: &str, mcp_server: Option<&str>) -> bool {
 
 /// Whether `t mcp --session` should offer `name` (optionally from `mcp_server`) given
 /// the configured `--allow <glob>` opt-in patterns.
-pub fn session_tool_allowed(
-    name: &str,
-    mcp_server: Option<&str>,
-    allow_globs: &[String],
-) -> bool {
+pub fn session_tool_allowed(name: &str, mcp_server: Option<&str>, allow_globs: &[String]) -> bool {
     if session_tool_excluded(name) {
         return false;
     }
@@ -989,7 +985,11 @@ mod tests {
         // Regular external MCP server tools are allowed by default.
         assert!(session_tool_allowed("qartez_find", Some("qartez"), &[]));
         assert!(session_tool_allowed("list_issues", Some("linear"), &[]));
-        assert!(session_tool_allowed("get_pull_request", Some("github"), &[]));
+        assert!(session_tool_allowed(
+            "get_pull_request",
+            Some("github"),
+            &[]
+        ));
     }
 
     #[test]
