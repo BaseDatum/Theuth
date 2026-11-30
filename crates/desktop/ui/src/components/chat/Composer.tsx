@@ -41,7 +41,7 @@ import * as dictation from '@/lib/dictation'
 import * as dictationBuffer from '@/lib/dictation-buffer'
 import { extFor, putAttachment, seedFile } from '@/lib/files'
 import { usePanes } from '@/lib/panes'
-import { type AttachRef, type AttachRequest, DRAG_TYPE, atTrigger, compose, terminalRef, toRef } from '@/lib/attach'
+import { type AttachRef, DRAG_TYPE, atTrigger, compose, terminalRef, toRef } from '@/lib/attach'
 import { loadRecents, pushRecents, saveRecents, stripAt } from '@/lib/attach-picker'
 import {
   type InlineTrigger,
@@ -68,7 +68,7 @@ import { YOUNG_MS, useRemoteStart } from '@/lib/remote-start'
 import { DEBOUNCE_MS as PATH_DEBOUNCE_MS, type PathPopup, accept as acceptPath, pathKey, pathTrigger, step as stepPath } from '@/lib/path-complete'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { interrupt, phase, press } from '@/lib/composer-state'
-import { shouldRefocus } from '@/lib/composer-focus'
+import { activePaneOf, markActiveComposer, registerComposer, shouldRefocus } from '@/lib/composer-focus'
 import * as speech from '@/lib/speech'
 import * as talk from '@/lib/talk'
 import { label as chordLabel, matches as chord } from '@/lib/chord'
@@ -387,7 +387,7 @@ function PathList({ popup, mobile, onPick }: { popup: PathPopup; mobile: boolean
  */
 export function Composer({
   session,
-  pane = session,
+  pane,
   draftCreate,
   pinned,
   sessionTitle,
@@ -592,14 +592,12 @@ export function Composer({
   const note = usePendingNotes((s) => s.by[noteKey])
   const ref = useRef<HTMLTextAreaElement>(null)
   const dict = dictation.useDictation()
-  /** This pane pressed start: the store is shared by every mounted composer, only the owner renders and finishes it. */
-  const [owner, setOwner] = useState(false)
-  const ownerRef = useRef(owner)
-  ownerRef.current = owner
-  /** Ours is running: the box stays editable and lands each utterance at the caret (`lib/dictation-buffer`). */
-  const dictating = owner && dict.active !== null
+  /** Stable unique token for this mounted composer: active-composer routing and single-owner dictation binding. */
+  const composerId = useRef(Symbol('composer')).current
+  /** Ours is running: the store binds `active.owner` to this composer's token so no other mounted composer mirrors it. */
+  const dictating = dict.active !== null && dict.active.owner === composerId
   const dictReason =
-    dictation.reason(dict) ?? (dict.active !== null && !owner ? 'Dictating in another pane' : null)
+    dictation.reason(dict) ?? (dict.active !== null && !dictating ? 'Dictating in another pane' : null)
   // 82 §B: the pill's wave — the dictation tap's analyser (remote engine) or frames from the engine's level packets.
   const dictSource = useVoiceSource(dictating && dict.phase === 'dictating', () => tapOrLevels(dictation.tap(), dictation.onLevels))
   /** Caret to place once a dictation has landed — with the dictated `text` to land first when it could not be followed live. */
@@ -653,14 +651,14 @@ export function Composer({
     onError: (e) => toast.error(e.message),
   })
 
-  // ⇧Esc lands in the focused pane's composer (or the new-chat draft when it is not in a pane).
-  const focused = usePanes((s) => pane === null || s.focused === pane)
-  useEffect(() => {
-    if (!autoFocus || !focused) return
-    const focus = () => ref.current?.focus()
-    window.addEventListener('theuth:focus-composer', focus)
-    return () => window.removeEventListener('theuth:focus-composer', focus)
-  }, [autoFocus, focused])
+  // Inside a Trellis tile/pane (`tileHost`), bind to that leaf so floating/embedded composers (`session === null`,
+  // e.g. terminal/whiteboard/task-graph/note composers) belong to their own pane instead of matching every pane.
+  const effectivePane = pane !== undefined ? pane : (tileHost ?? session)
+  const paneActive = usePanes((s) => {
+    if (effectivePane === null) return true
+    const active = activePaneOf(s)
+    return active === null || active === effectivePane
+  })
 
   /** COMPOSER-FOCUS (2026-10-07): the caret comes back after a send on desktop so Esc (`keys.stop`) cancels the turn;
    * never on touch, never away from a dialog or another input (`lib/composer-focus`). */
@@ -668,11 +666,11 @@ export function Composer({
     if (autoFocus && shouldRefocus(document.activeElement, box.current, touch())) ref.current?.focus()
   }
   // A new chat's send navigates to `/c/$session`, whose composer mounts fresh: it takes the caret like the one that sent.
-  // Keyed on `focused`, not mount: the route's `usePanes.show(session)` runs after this child's effects, so on mount
-  // this pane is not the focused one yet. The guard keeps a click into another input or a dialog where it is.
+  // Keyed on `paneActive`, not mount: the route's `usePanes.show(session)` runs after this child's effects, so on mount
+  // this pane is not the active one yet. The guard keeps a click into another input or a dialog where it is.
   useEffect(() => {
-    if (autoFocus && focused) refocus()
-  }, [autoFocus, focused])
+    if (autoFocus && paneActive) refocus()
+  }, [autoFocus, paneActive])
 
   // Dictation (54 §7): Ctrl+D / the Mic button toggles; we own the caret. The local daemon owns the mic; on a
   // relay-linked engine this browser's mic streams to it instead (§4.5). Both voice buttons stay while a turn
@@ -680,32 +678,35 @@ export function Composer({
   const canDictate = voice && !priv && !readOnly
   const dictate = () => {
     if (!canDictate) return
-    if (dictating) {
+    const cur = dictation.current()
+    if (cur.active?.owner === composerId) {
       // Starting/stopping: the press is swallowed; there is no id to stop yet, or a stop is already in flight.
-      if (dict.phase === 'dictating') void dictation.stop(api)
+      if (cur.phase === 'dictating') void dictation.stop(api)
       return
     }
-    if (dictReason) {
-      toast(dictReason)
+    const why = dictation.reason(cur) ?? (cur.active !== null ? 'Dictating in another pane' : null)
+    if (why) {
+      toast(why)
       return
     }
-    if (dict.phase !== 'idle') return
+    if (cur.phase !== 'idle' || cur.active !== null) return
     const ta = ref.current
     const at = ta?.selectionStart ?? text.length
     const b = dictationBuffer.begin(text, at, ta?.selectionEnd ?? at)
     bufRef.current = b
     setBuf(b)
-    setOwner(true)
-    void dictation.start(api, text.slice(0, at), text.slice(at), useEngines.getState().active !== LOCAL, false, dictationCommands(harnessCommands))
+    void dictation.start(
+      api,
+      text.slice(0, at),
+      text.slice(at),
+      useEngines.getState().active !== LOCAL,
+      false,
+      dictationCommands(harnessCommands),
+      composerId,
+    )
   }
   const dictateRef = useRef(dictate)
   dictateRef.current = dictate
-  useEffect(() => {
-    if (!focused) return
-    const h = () => dictateRef.current()
-    window.addEventListener('theuth:dictate', h)
-    return () => window.removeEventListener('theuth:dictate', h)
-  }, [focused])
   const live = dictating && dict.phase === 'dictating'
   useEffect(() => {
     if (!live) return
@@ -730,8 +731,8 @@ export function Composer({
   const suggestion = dictation.useSuggestion()
   useEffect(
     () =>
-      dictation.onFinish(({ value, caret, id, send }) => {
-        if (!ownerRef.current) return
+      dictation.onFinish(({ value, caret, id, send }, owner) => {
+        if (owner !== composerId) return
         // Taken before the box is written: `replayInto`'s input events render synchronously, and that render's
         // idle-phase effect clears `sendAfterDictate`.
         const pressed = sendAfterDictate.current
@@ -775,13 +776,13 @@ export function Composer({
   // Each utterance as the engine sends it: partials restyle the span at its anchor, a final lands it as plain text.
   useEffect(
     () =>
-      dictation.onText((utt, u) => {
+      dictation.onText((utt, u, owner) => {
         const b = bufRef.current
-        if (!ownerRef.current || !b) return
+        if (owner !== composerId || !b) return
         const raw = dictation.shown(u)
         putBufRef.current(u.final ? dictationBuffer.final(b, utt, raw) : dictationBuffer.partial(b, utt, raw))
       }),
-    [],
+    [composerId],
   )
   // The buffer owns the caret while it follows: React's value write moves the DOM caret to the end, put it back.
   useLayoutEffect(() => {
@@ -813,16 +814,15 @@ export function Composer({
     setAutoSend(r.auto)
     gesture(autoGesture.current)
   })
-  // Idle again (finished, discarded, or `start` failed) → nobody owns it. `start` flips the phase synchronously,
-  // so the same batch that sets `owner` never sees idle.
+  // Idle again (finished, discarded, or `start` failed) → drop local buffer/auto-send state. `start` binds
+  // `active.owner = composerId` synchronously, so the render batch that begins dictation already has `dictating === true`.
   useEffect(() => {
-    if (dict.phase === 'idle') {
-      setOwner(false)
+    if (!dictating) {
       sendAfterDictate.current = null
       bufRef.current = null
       setBuf(null)
     }
-  }, [dict.phase])
+  }, [dictating])
   /** The chips `next` still carries, through the shelf (138 UNDO D3): a text block whose token left waits there for a redo. */
   const reconcileHeld = (next: string) =>
     setPastes((held) => {
@@ -880,24 +880,29 @@ export function Composer({
 
   /** 66 §7.6: attach a reference; its chip stands above the box until send expands it to the marker line. */
   const addRef = (ref: AttachRef) => setPastes((held) => attachRef(ref, held, floor()))
-  // `theuth:attach` (66 §7.8, §7.9): "Attach again", "Attach to this chat", the search dialog's row action — and
-  // `theuth:attach-open` — land in the focused composer of that session, like `theuth:focus-composer`.
-  useEffect(() => {
-    if (!focused) return
-    const add = (e: Event) => {
-      const d = (e as CustomEvent<AttachRequest>).detail
-      if (d.session === session) addRef(d.ref)
-    }
-    const open = (e: Event) => {
-      if ((e as CustomEvent<{ session: string | null }>).detail.session === session) setPicking('menu')
-    }
-    window.addEventListener('theuth:attach', add)
-    window.addEventListener('theuth:attach-open', open)
-    return () => {
-      window.removeEventListener('theuth:attach', add)
-      window.removeEventListener('theuth:attach-open', open)
-    }
-  }, [session, focused])
+  const addRefRef = useRef(addRef)
+  addRefRef.current = addRef
+  const routingRef = useRef({ effectivePane, session, autoFocus, canDictate })
+  routingRef.current = { effectivePane, session, autoFocus, canDictate }
+  // Single-target routing for `theuth:dictate`, `theuth:focus-composer`, `theuth:attach`, and `theuth:attach-open`:
+  // only the focused / active-pane composer receives global composer events, never every mounted composer.
+  useLayoutEffect(
+    () =>
+      registerComposer({
+        id: composerId,
+        getBox: () => box.current,
+        getPane: () => routingRef.current.effectivePane,
+        getSession: () => routingRef.current.session,
+        canAutoFocus: () => routingRef.current.autoFocus,
+        canDictate: () => routingRef.current.canDictate,
+        isDictating: () => dictation.current().active?.owner === composerId,
+        onDictate: () => dictateRef.current(),
+        onFocus: () => ref.current?.focus(),
+        onAttach: (d) => addRefRef.current(d.ref),
+        onAttachOpen: () => setPicking('menu'),
+      }),
+    [composerId],
+  )
   /** The `@word` under the caret while the picker is in quiet mode (§7.8). */
   const [atWord, setAtWord] = useState<{ start: number; word: string } | null>(null)
   /** The `@` the user dismissed (Esc, no results): it stays as typed and does not reopen until edited past. */
@@ -1719,6 +1724,8 @@ export function Composer({
         data-composer=""
         data-tour="chat-composer"
         className={cn('relative rounded-2xl border border-border-subtle bg-elevated px-3 pb-2 shadow-sm', meta ? 'pt-1' : 'pt-2.5')}
+        onFocusCapture={() => markActiveComposer(composerId)}
+        onPointerDownCapture={() => markActiveComposer(composerId)}
         onDragOver={(e) => e.preventDefault()}
         onDrop={onDrop}
       >
