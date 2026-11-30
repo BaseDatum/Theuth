@@ -21525,6 +21525,7 @@ dependencies = [
  "bytes",
  "cookie",
  "data-encoding",
+ "figment",
  "futures",
  "http 1.5.0",
  "http-body-util",

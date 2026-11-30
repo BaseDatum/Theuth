@@ -320,8 +320,11 @@ pub struct Engine {
     unmounted: Mutex<std::collections::BTreeSet<String>>,
     /// Random names allocated at the edge in this run, before a welcome lists them (§7.3).
     fresh: Mutex<std::collections::BTreeSet<String>>,
-    /// The edge state machine runs (set by `start`): Stop all may wait for it to attach.
+    /// The edge state machine runs (set by `start` / `set_edge`): Stop all may wait for it to attach.
     client: std::sync::atomic::AtomicBool,
+    /// The running `edge::Client` task; serialized across `start` and `set_edge` so an edge switch
+    /// aborts the old client cleanly before respawning.
+    edge_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The last `POST /v1/names/status` answer: `(at_ms, edge id, domain, names)`.
     names_status: Mutex<Option<NamesStatus>>,
 }
@@ -384,6 +387,7 @@ impl Engine {
             unmounted: Mutex::new(std::collections::BTreeSet::new()),
             fresh: Mutex::new(std::collections::BTreeSet::new()),
             client: std::sync::atomic::AtomicBool::new(false),
+            edge_task: tokio::sync::Mutex::new(None),
             names_status: Mutex::new(None),
         }))
     }
@@ -395,25 +399,7 @@ impl Engine {
         self.stop_at_start().await;
         self.restore().await;
         let choice = self.store.edge().await?;
-        let tickets = choice.tickets();
-        if let (Some(dialer), Some(delegation), Some(t)) =
-            (&self.hooks.dialer, &self.hooks.delegation, tickets.first())
-        {
-            let rev = self.store.terms_rev(&t.edge_id().to_string()).await?;
-            self.terms.send_replace(rev);
-            let client = crate::edge::Client {
-                dialer: dialer.clone(),
-                delegation: delegation.clone(),
-                tickets,
-                terms_rev: self.terms.subscribe(),
-                attachment: self.clone(),
-                timing: Default::default(),
-            };
-            tokio::spawn(client.run(self.need.subscribe()));
-            self.client.store(true, Ordering::SeqCst);
-        } else if tickets.is_empty() {
-            tracing::info!("share: {NO_SHARING_EDGE}");
-        }
+        self.restart_edge(&choice, false).await?;
         let me = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(30));
@@ -423,7 +409,66 @@ impl Engine {
                 me.expire().await;
             }
         });
+        Ok(())
+    }
+
+    /// Abort any running `edge::Client` task, clear cached edge connection state (`link`,
+    /// `attached`, `names_status`, `fresh`), refresh `terms`/`need`, and spawn a fresh
+    /// `edge::Client` for `choice` when dialer, delegation, and at least one ticket exist.
+    /// When `broadcast_reset` is true, publishes a fresh `share.status@1` (`Idle`, no domain)
+    /// before spawning so connected UIs immediately drop the previous edge's domain and status.
+    async fn restart_edge(&self, choice: &EdgeChoice, broadcast_reset: bool) -> anyhow::Result<()> {
+        let mut slot = self.edge_task.lock().await;
+        if let Some(old) = slot.take() {
+            old.abort();
+            let _ = old.await;
+        }
+        if let Some(old_link) = self.link.lock().take() {
+            old_link.control.close();
+        }
+        self.attached.send_replace(false);
+        self.client.store(false, Ordering::SeqCst);
+        *self.names_status.lock() = None;
+        self.fresh.lock().clear();
+
+        let tickets = choice.tickets();
+        let next_edge_id = tickets.first().map(|t| t.edge_id().to_string());
+        let rev = match &next_edge_id {
+            Some(id) => self.store.terms_rev(id).await?,
+            None => None,
+        };
+        self.terms.send_replace(rev);
         self.refresh_need().await;
+
+        if broadcast_reset
+            && let Some(rt) = &self.rt
+        {
+            rt.publish(ShareStatus {
+                edge: next_edge_id.unwrap_or_default(),
+                domain: None,
+                state: EdgeState::Idle,
+                clock_off_ms: None,
+            })
+            .await;
+        }
+
+        if let (Some(dialer), Some(delegation), Some(me)) =
+            (&self.hooks.dialer, &self.hooks.delegation, self.me.upgrade())
+            && !tickets.is_empty()
+        {
+            let client = crate::edge::Client {
+                dialer: dialer.clone(),
+                delegation: delegation.clone(),
+                tickets,
+                terms_rev: self.terms.subscribe(),
+                attachment: me,
+                timing: Default::default(),
+            };
+            *slot = Some(tokio::spawn(client.run(self.need.subscribe())));
+            self.client.store(true, Ordering::SeqCst);
+        } else if tickets.is_empty() {
+            tracing::info!("share: {NO_SHARING_EDGE}");
+        }
         Ok(())
     }
 
@@ -1519,10 +1564,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Change the edge under the owner's [`Consent`]; takes effect at the next start.
-    // TODO(210-M1): restart the state machine live on an edge change.
+    /// Change the edge under the owner's [`Consent`] and restart the edge state machine live.
     pub async fn set_edge(&self, edge: &EdgeChoice, _consent: &Consent) -> anyhow::Result<()> {
-        self.store.set_edge(edge).await
+        self.store.set_edge(edge).await?;
+        self.restart_edge(edge, true).await
     }
 
     /// Record accepted terms for `edge` under the owner's [`Consent`]. `edge` is the edge's
@@ -3152,5 +3197,283 @@ mod tests {
             let err = e.publish_preview(&plan(Some(want))).await.unwrap_err();
             assert_eq!(err.to_string(), format!("the mesh holds no name {want} at tun.zip"));
         }
+    }
+
+    /// 210-M1: switching the edge via `set_edge` aborts the old client, clears cached link/names,
+    /// respawns the client with the new ticket (including invite) or stops it for `none`, and
+    /// broadcasts `share.status@1` without restarting the engine.
+    #[tokio::test]
+    async fn set_edge_restarts_client_live_resets_caches_and_broadcasts_status() {
+        use axum::response::IntoResponse;
+        use axum::routing::{get, post, put};
+        use std::convert::Infallible;
+        use std::sync::atomic::AtomicU32;
+        use tokio::sync::mpsc;
+
+        #[derive(kameo::Actor)]
+        struct StatusCollector(mpsc::UnboundedSender<ShareStatus>);
+        impl kameo::message::Message<ShareStatus> for StatusCollector {
+            type Reply = ();
+            async fn handle(
+                &mut self,
+                msg: ShareStatus,
+                _: &mut kameo::message::Context<Self, Self::Reply>,
+            ) {
+                let _ = self.0.send(msg);
+            }
+        }
+
+        struct FakeEdge {
+            key: share_proto::SecretKey,
+            domain: &'static str,
+            terms_rev: &'static str,
+            expected_invite: Option<share_proto::Invite>,
+            dials: AtomicU32,
+            sse: Mutex<Vec<mpsc::Sender<Result<bytes::Bytes, Infallible>>>>,
+        }
+
+        struct MultiDialer {
+            edges: Vec<Arc<FakeEdge>>,
+        }
+
+        #[async_trait::async_trait]
+        impl EdgeDialer for MultiDialer {
+            async fn dial(
+                &self,
+                addr: share_proto::EndpointAddr,
+                _: &[&[u8]],
+            ) -> anyhow::Result<Arc<dyn crate::edge::EdgeConn>> {
+                let edge = self
+                    .edges
+                    .iter()
+                    .find(|e| e.key.public() == addr.id)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("unknown edge {}", addr.id))?;
+                edge.dials.fetch_add(1, Ordering::SeqCst);
+                let info_edge = edge.clone();
+                let hello_edge = edge.clone();
+                let events_edge = edge.clone();
+                let app = axum::Router::new()
+                    .route(
+                        share_proto::paths::INFO,
+                        get(move || {
+                            let edge = info_edge.clone();
+                            async move {
+                                axum::Json(Info {
+                                    v: 1,
+                                    edge: "theuth-share-edge/0.1.0".into(),
+                                    domain: edge.domain.into(),
+                                    edge_id: edge.key.public(),
+                                    now_ms: platform::time::now_ms(),
+                                    min_client: "0.0.1".into(),
+                                    admission: share_proto::Admission::Open,
+                                    terms_url: format!("https://{}/terms", edge.domain),
+                                    terms_rev: edge.terms_rev.into(),
+                                    abuse_url: String::new(),
+                                    full: false,
+                                })
+                            }
+                        }),
+                    )
+                    .route(
+                        share_proto::paths::HELLO,
+                        post(move |axum::Json(h): axum::Json<Hello>| {
+                            let edge = hello_edge.clone();
+                            async move {
+                                assert_eq!(h.invite, edge.expected_invite);
+                                let d = share_proto::Delegation::open(&h.delegation).unwrap();
+                                axum::Json(Welcome {
+                                    v: 1,
+                                    now_ms: platform::time::now_ms(),
+                                    min_client: "0.0.1".into(),
+                                    mesh: d.mesh,
+                                    names: vec![],
+                                    routes: vec![],
+                                    revoked: vec![],
+                                    stop_all_ms: None,
+                                    domain: edge.domain.into(),
+                                    limits: share_proto::WelcomeLimits::default(),
+                                    terms_url: format!("https://{}/terms", edge.domain),
+                                    abuse_url: String::new(),
+                                    terms_rev: edge.terms_rev.into(),
+                                    terms_ok: true,
+                                    full: false,
+                                    retire: None,
+                                    throttled: false,
+                                })
+                            }
+                        }),
+                    )
+                    .route(
+                        share_proto::paths::ROUTES,
+                        put(|| async { http::StatusCode::NO_CONTENT }),
+                    )
+                    .route(
+                        share_proto::paths::EVENTS,
+                        get(move || {
+                            let edge = events_edge.clone();
+                            async move {
+                                let (tx, rx) = mpsc::channel(8);
+                                edge.sse.lock().push(tx);
+                                let stream = futures::stream::unfold(rx, |mut rx| async move {
+                                    rx.recv().await.map(|x| (x, rx))
+                                });
+                                (
+                                    [(http::header::CONTENT_TYPE, "text/event-stream")],
+                                    axum::body::Body::from_stream(stream),
+                                )
+                                    .into_response()
+                            }
+                        }),
+                    );
+                Ok(crate::edge::tests::FakeConn::new(app))
+            }
+        }
+
+        let dir = tempfile::Builder::new().prefix("data").tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let (tx, mut status_rx) = mpsc::unbounded_channel();
+        let collector = kameo::actor::Spawn::spawn(StatusCollector(tx));
+        rt.subscribe::<StatusCollector, ShareStatus>(&collector).await;
+
+        let edge_a = Arc::new(FakeEdge {
+            key: share_proto::SecretKey::from_bytes(&[0x11; 32]),
+            domain: "alpha.example",
+            terms_rev: "rev-a",
+            expected_invite: None,
+            dials: AtomicU32::new(0),
+            sse: Mutex::new(Vec::new()),
+        });
+        let invite_b = share_proto::Invite([0x5a; 16]);
+        let edge_b = Arc::new(FakeEdge {
+            key: share_proto::SecretKey::from_bytes(&[0x22; 32]),
+            domain: "beta.example",
+            terms_rev: "rev-b",
+            expected_invite: Some(invite_b),
+            dials: AtomicU32::new(0),
+            sse: Mutex::new(Vec::new()),
+        });
+        let ticket_a = share_proto::ShareEdgeTicket {
+            addr: share_proto::EndpointAddr::new(edge_a.key.public()),
+            invite: None,
+        };
+        let ticket_b = share_proto::ShareEdgeTicket {
+            addr: share_proto::EndpointAddr::new(edge_b.key.public()),
+            invite: Some(invite_b),
+        };
+
+        let store = Store::open(&dir.path().join("share.sqlite")).await.unwrap();
+        store.set_enabled(true).await.unwrap();
+        store.set_edge(&EdgeChoice::Ticket(Box::new(ticket_a.clone()))).await.unwrap();
+        let hooks = Hooks {
+            dialer: Some(Arc::new(MultiDialer {
+                edges: vec![edge_a.clone(), edge_b.clone()],
+            })),
+            delegation: Some(Arc::new(crate::edge::SelfHolder {
+                mesh_key: share_proto::SecretKey::from_bytes(&[1; 32]),
+                engine: share_proto::SecretKey::from_bytes(&[2; 32]).public(),
+            })),
+            name_keys: None,
+            own_ports: Arc::new(OwnListeners),
+            process: Arc::new(NotTheuth),
+        };
+        let e = Engine::new(
+            ShareConfig::default(),
+            store,
+            dir.path().to_path_buf(),
+            "me".into(),
+            hooks,
+            Some(rt),
+        )
+        .unwrap();
+        e.start().await.unwrap();
+
+        async fn wait_status(
+            rx: &mut mpsc::UnboundedReceiver<ShareStatus>,
+            pred: impl Fn(&ShareStatus) -> bool,
+            what: &str,
+        ) -> ShareStatus {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while let Some(rem) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+                match tokio::time::timeout(rem, rx.recv()).await {
+                    Ok(Some(s)) if pred(&s) => return s,
+                    Ok(Some(_)) => continue,
+                    Ok(None) => panic!("status channel closed while waiting for {what}"),
+                    Err(_) => break,
+                }
+            }
+            panic!("timed out waiting for share.status@1: {what}");
+        }
+
+        // 1. Attach to edge A via edge_terms, wait for Attached status, populate names_status cache.
+        let terms_a = e.edge_terms().await.unwrap().unwrap();
+        assert_eq!(terms_a.domain, "alpha.example");
+        assert_eq!(terms_a.rev, "rev-a");
+        assert!(e.client.load(Ordering::SeqCst));
+        assert_eq!(edge_a.dials.load(Ordering::SeqCst), 1);
+        wait_status(
+            &mut status_rx,
+            |s| s.state == EdgeState::Attached && s.domain.as_deref() == Some("alpha.example"),
+            "Attached alpha.example",
+        )
+        .await;
+        *e.names_status.lock() = Some((
+            platform::time::now_ms(),
+            edge_a.key.public().to_string(),
+            "alpha.example".into(),
+            vec![],
+        ));
+
+        // 2. Switch live to custom edge B (with invite).
+        e.set_edge(&EdgeChoice::Ticket(Box::new(ticket_b.clone())), &Consent::test())
+            .await
+            .unwrap();
+        assert!(e.live_link().is_none(), "old edge link cleared immediately");
+        assert!(e.names_status.lock().is_none(), "names_status cache cleared");
+        assert!(e.client.load(Ordering::SeqCst), "new edge client spawned");
+
+        let edge_b_id = edge_b.key.public().to_string();
+        wait_status(
+            &mut status_rx,
+            |s| s.state == EdgeState::Idle && s.domain.is_none() && s.edge == edge_b_id,
+            "Idle reset for edge B",
+        )
+        .await;
+
+        // Trigger attach on edge B without restarting the Engine.
+        let terms_b = e.edge_terms().await.unwrap().unwrap();
+        assert_eq!(terms_b.domain, "beta.example");
+        assert_eq!(terms_b.rev, "rev-b");
+        assert_eq!(edge_b.dials.load(Ordering::SeqCst), 1);
+        wait_status(
+            &mut status_rx,
+            |s| s.state == EdgeState::Attached && s.domain.as_deref() == Some("beta.example"),
+            "Attached beta.example",
+        )
+        .await;
+
+        // 3. Switch live to None: stops client, clears state, broadcasts Idle with empty edge.
+        e.set_edge(&EdgeChoice::None, &Consent::test()).await.unwrap();
+        assert!(e.live_link().is_none());
+        assert!(!e.client.load(Ordering::SeqCst), "no client runs for EdgeChoice::None");
+        assert!(e.edge_terms().await.unwrap().is_none());
+        wait_status(
+            &mut status_rx,
+            |s| s.state == EdgeState::Idle && s.edge.is_empty() && s.domain.is_none(),
+            "Idle reset for EdgeChoice::None",
+        )
+        .await;
+
+        // 4. Switch live from None back to edge A: respawns client and attaches again.
+        e.set_edge(&EdgeChoice::Ticket(Box::new(ticket_a)), &Consent::test())
+            .await
+            .unwrap();
+        assert!(e.client.load(Ordering::SeqCst));
+        let terms_a2 = e.edge_terms().await.unwrap().unwrap();
+        assert_eq!(terms_a2.domain, "alpha.example");
+        assert_eq!(edge_a.dials.load(Ordering::SeqCst), 2);
+
+        // Clean up spawned edge task.
+        e.set_edge(&EdgeChoice::None, &Consent::test()).await.unwrap();
     }
 }
