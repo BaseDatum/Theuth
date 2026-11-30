@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use agent::rpc_forward as forward;
 use document::Principal;
 use document::deck::{DeckDocError, DeckSection, SectionKind, SectionRevision};
 use jsonrpsee::Extensions;
@@ -13,21 +14,25 @@ use jsonrpsee::server::{PendingSubscriptionSink, SubscriptionMessage};
 use jsonrpsee::types::ErrorObjectOwned;
 use kameo::actor::ActorRef;
 use rpc_core::{NOT_RUNNING, Server, UNAUTHORIZED, failed, lookup, owner};
+use runtime::SessionId;
 use serde_json::Value;
 
 use crate::hub::DeckHub;
+use crate::render::{DeckRenderAnswer, DeckRenderId};
 use crate::mesh::{
     DeckMeshStatus, DeckMoveHomeResult, DeckSourceEvent, DeckSourceStatus, IngestSourceAck,
 };
 use crate::model::{
     DeckDetail, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot, DeckSummary, DeckTrustState,
-    DeclaredAction, InteractResponse, RuntimeControlOp, ScriptMode, ScriptRevision, TriggerSpec,
+    DeclaredAction, InteractResponse, RuntimeControlOp, RuntimeSummary, ScriptCheckResult,
+    ScriptMode, ScriptRevision, TriggerSpec,
 };
 use crate::owner::{
-    ApproveScriptMsg, CreateDeckMsg, DECKS_ACTOR, DeckSupervisor, FocusSectionMsg, GetDeck,
-    GetLocalEngineIdMsg, GetMeshStatusMsg, GetSnapshotMsg, IngestSourceEventMsg, InteractMsg,
-    ListDecks, ListSnapshotsMsg, MoveHomeMsg, ProposeScriptMsg, ReadScriptMsg, RegisterSourceMsg,
-    RejectScriptMsg, RuntimeControlMsg, SectionAddMsg, SectionArchiveMsg, SectionHistoryMsg,
+    ApproveScriptMsg, ArchivedPurgeMsg, CreateDeckMsg, DECKS_ACTOR, DeckSupervisor,
+    FocusSectionMsg, GetDeck, GetLocalEngineIdMsg, GetMeshStatusMsg, GetSnapshotMsg,
+    IngestSourceEventMsg, InteractMsg, ListDecks, ListSnapshotsMsg, MoveHomeMsg, ProposeScriptMsg,
+    ReadScriptMsg, RegisterSourceMsg, RejectScriptMsg, RuntimeControlMsg, ScheduleSetMsg,
+    ScriptCheckMsg, SectionAddMsg, SectionArchiveMsg, SectionDeleteMsg, SectionHistoryMsg,
     SectionMoveMsg, SectionPatchMsg, SetDeckTrustMsg, SubscribeDeckMsg, UNAUTHORIZED_INTERACT_ERR,
     UnregisterSourceMsg,
 };
@@ -169,6 +174,19 @@ pub(crate) fn resolve_data_key_patch(
     }))
 }
 
+pub(crate) fn resolve_height_patch(
+    height: Option<u32>,
+    clear_height: Option<bool>,
+) -> Result<Option<Option<u32>>, String> {
+    if clear_height == Some(true) {
+        if height.is_some() {
+            return Err("cannot set height and clear_height=true simultaneously".into());
+        }
+        return Ok(Some(None));
+    }
+    Ok(height.map(Some))
+}
+
 struct UnsubGuard {
     hub: Arc<DeckHub>,
     deck_id: String,
@@ -214,11 +232,13 @@ pub trait DecksApi {
         col_span: Option<u32>,
         data_key: Option<String>,
         index: Option<usize>,
+        height: Option<u32>,
     ) -> RpcResult<DeckSection>;
 
     /// Patch one section in-place with optional optimistic CAS (`expected_rev`).
     /// Leave `data_key` omitted/`null` (with `clear_data_key` omitted/`false`) to keep unchanged;
     /// pass `clear_data_key: true` (or `data_key: ""`) to clear `data_key`, or a non-empty string to set it.
+    /// Pass `height` (`80..=2000` px) to set height cap, or `clear_height: true` to clear it.
     #[method(name = "deck_section_patch", with_extensions)]
     #[allow(clippy::too_many_arguments)]
     async fn deck_section_patch(
@@ -232,6 +252,8 @@ pub trait DecksApi {
         data_key: Option<String>,
         summary: Option<String>,
         clear_data_key: Option<bool>,
+        height: Option<u32>,
+        clear_height: Option<bool>,
     ) -> RpcResult<DeckSection>;
 
     /// Move a section to a new display index using fractional rank ordering.
@@ -252,6 +274,18 @@ pub trait DecksApi {
         archived: bool,
         expected_rev: Option<u64>,
     ) -> RpcResult<DeckSection>;
+
+    /// Permanently delete an already-archived section (refuses active sections).
+    #[method(name = "deck_section_delete", with_extensions)]
+    async fn deck_section_delete(
+        &self,
+        deck_id: String,
+        section_id: String,
+    ) -> RpcResult<String>;
+
+    /// Permanently delete all archived sections in a Deck.
+    #[method(name = "deck_archived_purge", with_extensions)]
+    async fn deck_archived_purge(&self, deck_id: String) -> RpcResult<Vec<String>>;
 
     /// Read per-section revision history and attribution.
     #[method(name = "deck_section_history", with_extensions)]
@@ -308,6 +342,15 @@ pub trait DecksApi {
         rev: Option<u64>,
     ) -> RpcResult<Option<ScriptRevision>>;
 
+    /// Dry-run check candidate Monty script code: runs identical type check + one collection step
+    /// with real tools, writes nothing, and returns `{ok, type_errors, exception, frame, bind_report}`.
+    #[method(name = "deck_script_check", with_extensions)]
+    async fn deck_script_check(
+        &self,
+        deck_id: String,
+        code: String,
+    ) -> RpcResult<ScriptCheckResult>;
+
     /// Control a Deck's single runtime owner (`start`, `pause`, `resume`, `stop`, `run_once`).
     #[method(name = "deck_runtime_control", with_extensions)]
     async fn deck_runtime_control(
@@ -315,6 +358,16 @@ pub trait DecksApi {
         deck_id: String,
         op: RuntimeControlOp,
     ) -> RpcResult<DeckRuntimeStatus>;
+
+    /// Owner-only cadence update for an approved Deck script without re-review
+    /// (`interval_secs` bounded to 5s..=24h; optional 5-field `cron`).
+    #[method(name = "deck_schedule_set", with_extensions)]
+    async fn deck_schedule_set(
+        &self,
+        deck_id: String,
+        interval_secs: Option<u64>,
+        cron: Option<String>,
+    ) -> RpcResult<RuntimeSummary>;
 
     /// Enable or revoke permanent machine-local autonomous execution trust for a Deck
     /// (strictly human owner press only; never replicates or transfers across mesh homes).
@@ -393,6 +446,18 @@ pub trait DecksApi {
         verify_local_mcp_and_approvals: bool,
     ) -> RpcResult<DeckMoveHomeResult>;
 
+    /// A client's answer to a `DeckRenderRequested` event (`Started` extends the deadline; the
+    /// first `Done` or `Failed` resolves it). Returns `true` if the request was still pending.
+    /// With `session` (from the request), an answer for another engine's request is forwarded to
+    /// that session's owner.
+    #[method(name = "answer_deck_render", with_extensions)]
+    async fn answer_deck_render(
+        &self,
+        id: DeckRenderId,
+        answer: DeckRenderAnswer,
+        session: Option<SessionId>,
+    ) -> RpcResult<bool>;
+
     /// Subscribe to bounded, coalesced per-Deck runtime events (sync, live frames, durable snapshots, status, source status, approvals).
     #[subscription(
         name = "deck_subscribe",
@@ -456,6 +521,7 @@ impl DecksApiServer for Server {
         col_span: Option<u32>,
         data_key: Option<String>,
         index: Option<usize>,
+        height: Option<u32>,
     ) -> RpcResult<DeckSection> {
         let (_, by) = owner_only(ext)?;
         let actor = decks_actor()?;
@@ -466,6 +532,7 @@ impl DecksApiServer for Server {
                 title,
                 content,
                 col_span,
+                height,
                 data_key,
                 index,
                 by,
@@ -487,9 +554,12 @@ impl DecksApiServer for Server {
         data_key: Option<String>,
         summary: Option<String>,
         clear_data_key: Option<bool>,
+        height: Option<u32>,
+        clear_height: Option<bool>,
     ) -> RpcResult<DeckSection> {
         let (_, by) = owner_only(ext)?;
         let resolved_data_key = resolve_data_key_patch(data_key, clear_data_key).map_err(failed)?;
+        let resolved_height = resolve_height_patch(height, clear_height).map_err(failed)?;
         let actor = decks_actor()?;
         actor
             .ask(SectionPatchMsg {
@@ -499,6 +569,7 @@ impl DecksApiServer for Server {
                 title,
                 content,
                 col_span,
+                height: resolved_height,
                 data_key: resolved_data_key,
                 summary,
                 by,
@@ -547,6 +618,39 @@ impl DecksApiServer for Server {
                 expected_rev,
                 by,
             })
+            .send()
+            .await
+            .map_err(map_doc_send_err)
+    }
+
+    async fn deck_section_delete(
+        &self,
+        ext: &Extensions,
+        deck_id: String,
+        section_id: String,
+    ) -> RpcResult<String> {
+        let (_, by) = owner_only(ext)?;
+        let actor = decks_actor()?;
+        actor
+            .ask(SectionDeleteMsg {
+                deck_id,
+                section_id,
+                by,
+            })
+            .send()
+            .await
+            .map_err(map_doc_send_err)
+    }
+
+    async fn deck_archived_purge(
+        &self,
+        ext: &Extensions,
+        deck_id: String,
+    ) -> RpcResult<Vec<String>> {
+        let (_, by) = owner_only(ext)?;
+        let actor = decks_actor()?;
+        actor
+            .ask(ArchivedPurgeMsg { deck_id, by })
             .send()
             .await
             .map_err(map_doc_send_err)
@@ -677,6 +781,21 @@ impl DecksApiServer for Server {
             .map_err(map_send_err)
     }
 
+    async fn deck_script_check(
+        &self,
+        ext: &Extensions,
+        deck_id: String,
+        code: String,
+    ) -> RpcResult<ScriptCheckResult> {
+        let (_, by) = owner_only(ext)?;
+        let actor = decks_actor()?;
+        actor
+            .ask(ScriptCheckMsg { deck_id, code, by })
+            .send()
+            .await
+            .map_err(map_send_err)
+    }
+
     async fn deck_runtime_control(
         &self,
         ext: &Extensions,
@@ -687,6 +806,26 @@ impl DecksApiServer for Server {
         let actor = decks_actor()?;
         actor
             .ask(RuntimeControlMsg { deck_id, op })
+            .send()
+            .await
+            .map_err(map_send_err)
+    }
+
+    async fn deck_schedule_set(
+        &self,
+        ext: &Extensions,
+        deck_id: String,
+        interval_secs: Option<u64>,
+        cron: Option<String>,
+    ) -> RpcResult<RuntimeSummary> {
+        let _ = human_press(ext)?;
+        let actor = decks_actor()?;
+        actor
+            .ask(ScheduleSetMsg {
+                deck_id,
+                interval_secs,
+                cron,
+            })
             .send()
             .await
             .map_err(map_send_err)
@@ -870,6 +1009,25 @@ impl DecksApiServer for Server {
             .send()
             .await
             .map_err(map_send_err)
+    }
+
+    async fn answer_deck_render(
+        &self,
+        ext: &Extensions,
+        id: DeckRenderId,
+        answer: DeckRenderAnswer,
+        session: Option<SessionId>,
+    ) -> RpcResult<bool> {
+        let _ = owner_only(ext)?;
+        if !crate::render::pending_here(id)
+            && let Some(session) = session
+            && let Some(r) =
+                forward::route(ext, session, "answer_deck_render", (id, &answer, Some(session)))
+                    .await?
+        {
+            return Ok(r);
+        }
+        Ok(crate::render::answer(id, answer))
     }
 
     async fn deck_subscribe(

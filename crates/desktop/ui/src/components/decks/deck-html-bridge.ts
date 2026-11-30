@@ -11,6 +11,19 @@ export const DECK_HTML_SANDBOX = 'allow-scripts'
  * AND injected `<meta http-equiv="Content-Security-Policy">` (for non-Tauri `srcDoc` fallback
  * and defense-in-depth).
  *
+ * Exact CSP policy (unchanged — zero relaxation required for `window.theuthDeck` or `:root` theme vars):
+ * - `default-src 'none'` — deny all unmentioned resource types by default.
+ * - `connect-src 'none'` — block `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `sendBeacon`.
+ * - `form-action 'none'` — block form submissions (defense-in-depth alongside `sandbox="allow-scripts"`).
+ * - `base-uri 'none'` — block `<base>` URL hijacking.
+ * - `object-src 'none'`, `frame-src 'none'`, `child-src 'none'`, `worker-src 'none'`, `media-src 'none'` —
+ *   block plugins, nested iframes, workers, and external media.
+ * - `img-src data:; font-src data:` — allow inline base64 data URIs only; block external URLs/beacons.
+ * - `style-src 'unsafe-inline'` — permits the host-injected `:root` theme `<style>` block and inline author CSS
+ *   without permitting external stylesheets.
+ * - `script-src 'unsafe-inline'` — permits the host-injected `window.theuthDeck` bridge `<script>` (placed first
+ *   in `<head>`) and inline author `<script>` blocks without permitting external script URLs or `eval`.
+ *
  * Navigation boundary note:
  * - In Tauri desktop/iOS, Deck HTML sections are NEVER rendered with `srcDoc`; they load ONLY
  *   from `theuth-page` with the immutable `DeckStrict` HTTP CSP + `X-DNS-Prefetch-Control: off`.
@@ -25,26 +38,93 @@ export const DECK_HTML_CSP =
 
 export const DECK_BRIDGE_CHANNEL = 'theuth-deck'
 
+/** Exact theme CSS custom properties injected into the HTML section's `:root` and synced on theme change. */
+export const DECK_HTML_THEME_VARS = [
+  '--background',
+  '--foreground',
+  '--muted',
+  '--muted-foreground',
+  '--card',
+  '--border',
+  '--primary',
+  '--accent',
+  '--chart-1',
+  '--chart-2',
+  '--chart-3',
+  '--chart-4',
+  '--chart-5',
+  '--chart-6',
+  '--radius',
+  '--font-sans',
+  '--font-mono',
+] as const
+
+export type DeckHtmlThemeVar = (typeof DECK_HTML_THEME_VARS)[number]
+
+const SAFE_CSS_VALUE_RE = /^[^<>\\{}]+$/
+
+/** Sanitize a theme CSS variable map to only the contract's allowed `--*` names with safe values. */
+export function sanitizeDeckThemeVars(
+  raw?: Record<string, string> | null,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!raw) return out
+  for (const name of DECK_HTML_THEME_VARS) {
+    const val = raw[name]
+    if (typeof val === 'string') {
+      const trimmed = val.trim()
+      if (trimmed && trimmed.length <= 256 && SAFE_CSS_VALUE_RE.test(trimmed)) {
+        out[name] = trimmed
+      }
+    }
+  }
+  return out
+}
+
+/** Build the host-injected `<style>` CSS rules setting `:root` theme variables and clean baseline framing. */
+export function buildDeckHtmlThemeCss(vars?: Record<string, string> | null): string {
+  const clean = sanitizeDeckThemeVars(vars)
+  const decls = Object.entries(clean)
+    .map(([k, v]) => `  ${k}: ${v};`)
+    .join('\n')
+  const rootRule = decls ? `:root {\n${decls}\n}\n` : ''
+  return `${rootRule}html, body { margin: 0; background: transparent; color: var(--foreground, inherit); font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif); }`
+}
+
 const MAX_ACTION_ARGS_DEPTH = 8
 const MAX_ACTION_ARGS_NODES = 200
 const MAX_ACTION_ARGS_BYTES = 16 * 1024
+const MAX_GUEST_ERROR_CHARS = 1000
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 export const GUEST_ACTION_WINDOW_MS = 2_000
 export const GUEST_ACTION_MAX_PER_WINDOW = 5
 
-export const DECK_HTML_MIN_HEIGHT = 140
-export const DECK_HTML_MAX_HEIGHT = 960
-export const DECK_HTML_COMPACT_MIN_HEIGHT = 120
+export const DECK_HTML_MIN_HEIGHT = 80
+export const DECK_HTML_MAX_HEIGHT = 2000
+export const DECK_HTML_COMPACT_MIN_HEIGHT = 80
 export const DECK_HTML_COMPACT_MAX_HEIGHT = 420
 
 const REQUEST_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/
 
-/** Clamp a guest-reported iframe height to safe host bounds. */
-export function clampDeckHtmlHeight(height: unknown, compact = false): number | null {
+/** Clamp a guest-reported iframe height to safe host bounds (respecting optional section `height` cap 80–2000 px). */
+export function clampDeckHtmlHeight(
+  height: unknown,
+  compact = false,
+  sectionMaxHeight?: number | null,
+): number | null {
   if (typeof height !== 'number' || !Number.isFinite(height) || height <= 0) return null
   const min = compact ? DECK_HTML_COMPACT_MIN_HEIGHT : DECK_HTML_MIN_HEIGHT
-  const max = compact ? DECK_HTML_COMPACT_MAX_HEIGHT : DECK_HTML_MAX_HEIGHT
+  const defaultMax = compact ? DECK_HTML_COMPACT_MAX_HEIGHT : DECK_HTML_MAX_HEIGHT
+  let max = defaultMax
+  if (
+    typeof sectionMaxHeight === 'number' &&
+    Number.isFinite(sectionMaxHeight) &&
+    sectionMaxHeight >= DECK_HTML_MIN_HEIGHT
+  ) {
+    const cappedSection = Math.min(Math.round(sectionMaxHeight), DECK_HTML_MAX_HEIGHT)
+    max = compact ? Math.min(cappedSection, DECK_HTML_COMPACT_MAX_HEIGHT) : cappedSection
+  }
   return Math.max(min, Math.min(max, Math.round(height)))
 }
 
@@ -55,7 +135,9 @@ export function clampDeckHtmlHeight(height: unknown, compact = false): number | 
  */
 export type DeckGuestIntent =
   | { kind: 'ready' }
+  | { kind: 'height'; px: number }
   | { kind: 'resize'; height: number }
+  | { kind: 'error'; message: string; line?: number; source?: string }
   | { kind: 'action'; action: string; args: Record<string, unknown>; requestId?: string }
 
 /** Generate a cryptographically random 128-bit hex nonce (never falls back to `Math.random`). */
@@ -208,11 +290,32 @@ export function parseDeckGuestIntent(raw: unknown, expectedNonce: string): DeckG
     return { kind: 'ready' }
   }
 
+  if (msg.kind === 'height') {
+    if (typeof msg.px !== 'number' || !Number.isFinite(msg.px) || msg.px <= 0) {
+      return null
+    }
+    return { kind: 'height', px: Math.round(msg.px) }
+  }
+
   if (msg.kind === 'resize') {
     if (typeof msg.height !== 'number' || !Number.isFinite(msg.height) || msg.height <= 0) {
       return null
     }
     return { kind: 'resize', height: Math.round(msg.height) }
+  }
+
+  if (msg.kind === 'error') {
+    if (typeof msg.message !== 'string' || !msg.message.trim()) return null
+    const message = msg.message.trim().slice(0, MAX_GUEST_ERROR_CHARS)
+    const line =
+      typeof msg.line === 'number' && Number.isFinite(msg.line) && msg.line > 0
+        ? Math.trunc(msg.line)
+        : undefined
+    const source =
+      typeof msg.source === 'string' && msg.source.trim()
+        ? msg.source.trim().slice(0, 32)
+        : undefined
+    return { kind: 'error', message, ...(line !== undefined ? { line } : {}), ...(source ? { source } : {}) }
   }
 
   if (msg.kind === 'action') {
@@ -270,10 +373,13 @@ export type DeckHtmlMessageContext = {
   interactive?: boolean
   /** True when rendered in compact/embedded card layout (tighter height clamp). */
   compact?: boolean
+  /** Optional explicit section height cap in px (80–2000). */
+  maxHeight?: number | null
   /** Optional rate-limit predicate; returns true to permit the action. */
   allowAction?: () => boolean
   onReady: () => void
   onResize?: (height: number) => void
+  onError?: (err: { message: string; line?: number; source?: string }) => void
   onAction?: (action: string, args: Record<string, unknown>, requestId?: string) => void
   /** Notified when an otherwise authenticated action intent with `requestId` is denied by host guards. */
   onActionDenied?: (requestId: string, reason: string) => void
@@ -282,8 +388,8 @@ export type DeckHtmlMessageContext = {
 /**
  * Pure host-side bridge dispatcher for Deck HTML iframes.
  * Enforces opaque origin (`'null'`), exact iframe `contentWindow` source, matching per-revision nonce,
- * bounded height-sync, and for `action` intents: non-pinned & interactive view, trusted focus +
- * active user activation, and rate-limiting.
+ * bounded height-sync, error forwarding, and for `action` intents: non-pinned & interactive view,
+ * trusted focus + active user activation, and rate-limiting.
  */
 export function handleDeckHtmlMessage(
   ev: { source: unknown; origin?: unknown; data: unknown },
@@ -300,10 +406,22 @@ export function handleDeckHtmlMessage(
     return true
   }
 
-  if (intent.kind === 'resize') {
-    const clamped = clampDeckHtmlHeight(intent.height, ctx.compact)
+  if (intent.kind === 'height') {
+    const clamped = clampDeckHtmlHeight(intent.px, ctx.compact, ctx.maxHeight)
     if (clamped === null) return false
     ctx.onResize?.(clamped)
+    return true
+  }
+
+  if (intent.kind === 'resize') {
+    const clamped = clampDeckHtmlHeight(intent.height, ctx.compact, ctx.maxHeight)
+    if (clamped === null) return false
+    ctx.onResize?.(clamped)
+    return true
+  }
+
+  if (intent.kind === 'error') {
+    ctx.onError?.({ message: intent.message, line: intent.line, source: intent.source })
     return true
   }
 
@@ -356,9 +474,12 @@ function buildBridgeScriptSource(nonce: string): string {
   var NONCE = ${safeNonce};
   var CH = ${safeChannel};
   var listeners = [];
+  var statusListeners = [];
   var themeListeners = [];
   var hasPayload = false;
-  var lastPayload = undefined;
+  var lastPayload = null;
+  var hasStatus = false;
+  var lastStatus = { state: "stopped", last_frame_at: null, error: null };
   var currentTheme = "light";
   var hasTheme = false;
   var readySent = false;
@@ -367,6 +488,29 @@ function buildBridgeScriptSource(nonce: string): string {
   var pendingCount = 0;
   var lastHeight = 0;
   var resizeQueued = false;
+  var errorCount = 0;
+  function reportError(message, line, source) {
+    if (errorCount >= 20) return;
+    errorCount += 1;
+    try {
+      if (!window.parent) return;
+      var text = String(message || "Unknown error").slice(0, 1000);
+      var msg = { channel: CH, nonce: NONCE, kind: "error", message: text, source: source || "error" };
+      if (typeof line === "number" && line > 0) msg.line = line;
+      window.parent.postMessage(msg, "*");
+    } catch (_) {}
+  }
+  function applyThemeVars(vars) {
+    if (!vars || typeof vars !== "object" || !document.documentElement) return;
+    var rootStyle = document.documentElement.style;
+    var keys = Object.keys(vars);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (k.indexOf("--") === 0 && typeof vars[k] === "string") {
+        try { rootStyle.setProperty(k, vars[k]); } catch (_) {}
+      }
+    }
+  }
   function postHeightNow() {
     resizeQueued = false;
     try {
@@ -376,7 +520,7 @@ function buildBridgeScriptSource(nonce: string): string {
       var h = Math.ceil(Math.max(de ? de.scrollHeight : 0, body ? body.scrollHeight : 0));
       if (h > 0 && h !== lastHeight) {
         lastHeight = h;
-        window.parent.postMessage({ channel: CH, nonce: NONCE, kind: "resize", height: h }, "*");
+        window.parent.postMessage({ channel: CH, nonce: NONCE, kind: "height", px: h }, "*");
       }
     } catch (_) {}
   }
@@ -403,6 +547,31 @@ function buildBridgeScriptSource(nonce: string): string {
       }
     } catch (_) {}
   }
+  window.addEventListener("error", function(ev) {
+    var msg = (ev && ev.message) || (ev && ev.error && ev.error.message) || "Script error";
+    reportError(msg, ev && typeof ev.lineno === "number" ? ev.lineno : undefined, "error");
+  });
+  window.addEventListener("unhandledrejection", function(ev) {
+    var reason = ev ? ev.reason : null;
+    var msg = reason && typeof reason.message === "string" ? reason.message : String(reason || "Unhandled promise rejection");
+    reportError(msg, undefined, "rejection");
+  });
+  try {
+    if (typeof console !== "undefined" && typeof console.error === "function") {
+      var origConsoleError = console.error.bind(console);
+      console.error = function() {
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) {
+          var arg = arguments[i];
+          if (arg instanceof Error) parts.push(arg.message);
+          else if (typeof arg === "string") parts.push(arg);
+          else { try { parts.push(JSON.stringify(arg)); } catch (_) { parts.push(String(arg)); } }
+        }
+        reportError(parts.join(" "), undefined, "console");
+        return origConsoleError.apply(console, arguments);
+      };
+    }
+  } catch (_) {}
   document.addEventListener("click", function(ev) {
     var target = ev.target;
     var el = target && target.closest ? target.closest("a, area") : null;
@@ -429,10 +598,24 @@ function buildBridgeScriptSource(nonce: string): string {
     if (d.kind === "data") {
       hasPayload = true;
       lastPayload = d.payload;
-      for (var i = 0; i < listeners.length; i++) {
-        try { listeners[i](d.payload); } catch (_) {}
+      var snap = listeners.slice();
+      for (var i = 0; i < snap.length; i++) {
+        try { snap[i](d.payload); } catch (err) { reportError(err && err.message ? err.message : String(err), undefined, "error"); }
       }
       scheduleHeight();
+      return;
+    }
+    if (d.kind === "status") {
+      hasStatus = true;
+      lastStatus = d.status || { state: "stopped", last_frame_at: null, error: null };
+      var stSnap = statusListeners.slice();
+      for (var s = 0; s < stSnap.length; s++) {
+        try { stSnap[s](lastStatus); } catch (err) { reportError(err && err.message ? err.message : String(err), undefined, "error"); }
+      }
+      return;
+    }
+    if (d.kind === "theme_vars") {
+      applyThemeVars(d.vars);
       return;
     }
     if (d.kind === "theme") {
@@ -445,8 +628,10 @@ function buildBridgeScriptSource(nonce: string): string {
           document.documentElement.style.colorScheme = mode;
         }
       } catch (_) {}
-      for (var t = 0; t < themeListeners.length; t++) {
-        try { themeListeners[t](mode); } catch (_) {}
+      if (d.vars) applyThemeVars(d.vars);
+      var tSnap = themeListeners.slice();
+      for (var t = 0; t < tSnap.length; t++) {
+        try { tSnap[t](mode); } catch (_) {}
       }
       return;
     }
@@ -463,16 +648,37 @@ function buildBridgeScriptSource(nonce: string): string {
       }
     }
   });
-  var api = Object.freeze({
+  var api = {
     onData: function(cb) {
-      if (typeof cb !== "function") return;
+      if (typeof cb !== "function") return function() {};
       listeners.push(cb);
-      if (hasPayload) { try { cb(lastPayload); } catch (_) {} }
+      if (hasPayload) {
+        try { cb(lastPayload); } catch (err) { reportError(err && err.message ? err.message : String(err), undefined, "error"); }
+      }
+      return function() {
+        var idx = listeners.indexOf(cb);
+        if (idx !== -1) listeners.splice(idx, 1);
+      };
+    },
+    onStatus: function(cb) {
+      if (typeof cb !== "function") return function() {};
+      statusListeners.push(cb);
+      if (hasStatus) {
+        try { cb(lastStatus); } catch (err) { reportError(err && err.message ? err.message : String(err), undefined, "error"); }
+      }
+      return function() {
+        var idx = statusListeners.indexOf(cb);
+        if (idx !== -1) statusListeners.splice(idx, 1);
+      };
     },
     onTheme: function(cb) {
-      if (typeof cb !== "function") return;
+      if (typeof cb !== "function") return function() {};
       themeListeners.push(cb);
       if (hasTheme) { try { cb(currentTheme); } catch (_) {} }
+      return function() {
+        var idx = themeListeners.indexOf(cb);
+        if (idx !== -1) themeListeners.splice(idx, 1);
+      };
     },
     getTheme: function() {
       return currentTheme;
@@ -515,7 +721,12 @@ function buildBridgeScriptSource(nonce: string): string {
         }
       });
     }
+  };
+  Object.defineProperties(api, {
+    data: { get: function() { return hasPayload ? lastPayload : null; }, enumerable: true },
+    status: { get: function() { return lastStatus; }, enumerable: true }
   });
+  Object.freeze(api);
   Object.defineProperty(window, "theuthDeck", { value: api, writable: false, configurable: false });
   if (document.readyState === "loading") {
     window.addEventListener("DOMContentLoaded", sendReady, { once: true });
@@ -790,15 +1001,21 @@ function stripDangerousTagsFallback(html: string): string {
  * Quote-balanced HTML5 scanner fallback (used only when `DOMParser` is unavailable, e.g. SSR).
  * Exported so unit tests can independently verify both the real `DOMParser` path and the fallback.
  */
-export function buildDeckHtmlDocumentFallback(rawHtml: string, nonce: string): string {
+export function buildDeckHtmlDocumentFallback(
+  rawHtml: string,
+  nonce: string,
+  initialThemeVars?: Record<string, string> | null,
+): string {
   if (typeof nonce !== 'string' || nonce.trim().length === 0) {
     throw new Error('Deck HTML nonce must be non-empty')
   }
   const sanitized = stripDangerousTagsFallback(rawHtml)
   const bridgeScript = buildBridgeScriptSource(nonce)
+  const themeCss = buildDeckHtmlThemeCss(initialThemeVars)
   const headInject = [
     `<meta http-equiv="Content-Security-Policy" content="${DECK_HTML_CSP.replace(/"/g, '&quot;')}">`,
     '<meta charset="utf-8">',
+    `<style data-theuth-deck-theme>${themeCss}</style>`,
     `<script>${bridgeScript}</script>`,
   ].join('\n')
 
@@ -819,22 +1036,26 @@ export function buildDeckHtmlDocumentFallback(rawHtml: string, nonce: string): s
 
 /**
  * Assemble a host-controlled, strict-CSP HTML document with the narrow `window.theuthDeck`
- * guest bridge for a Deck HTML section.
+ * guest bridge and `:root` theme variables for a Deck HTML section.
  *
  * Uses the browser/webview's real HTML5 `DOMParser` when available to eliminate regex parsing
  * bypasses (comments, rawtext, quoted `>`, entity-encoded `http-equiv`, `<base>`, `<noscript>`
  * mXSS differentials, malformed leading tags, and `$`-pattern replacement hazards), placing the
- * host-controlled CSP `<meta>` and bridge `<script>` as the very first children of `<head>`.
- * Falls back to the quote-balanced HTML5 scanner only in non-DOM environments.
+ * host-controlled CSP `<meta>`, theme `<style>`, and bridge `<script>` as the very first children
+ * of `<head>`. Falls back to the quote-balanced HTML5 scanner only in non-DOM environments.
  */
-export function buildDeckHtmlDocument(rawHtml: string, nonce: string): string {
+export function buildDeckHtmlDocument(
+  rawHtml: string,
+  nonce: string,
+  initialThemeVars?: Record<string, string> | null,
+): string {
   if (typeof nonce !== 'string' || nonce.trim().length === 0) {
     throw new Error('Deck HTML nonce must be non-empty')
   }
   const cleanSrc = rawHtml.replace(/^\uFEFF/, '')
 
   if (typeof DOMParser === 'undefined') {
-    return buildDeckHtmlDocumentFallback(cleanSrc, nonce)
+    return buildDeckHtmlDocumentFallback(cleanSrc, nonce, initialThemeVars)
   }
 
   const doc = new DOMParser().parseFromString(cleanSrc, 'text/html')
@@ -852,9 +1073,13 @@ export function buildDeckHtmlDocument(rawHtml: string, nonce: string): string {
   const charsetMeta = doc.createElement('meta')
   charsetMeta.setAttribute('charset', 'utf-8')
 
+  const themeStyle = doc.createElement('style')
+  themeStyle.setAttribute('data-theuth-deck-theme', '')
+  themeStyle.textContent = buildDeckHtmlThemeCss(initialThemeVars)
+
   const bridgeScript = doc.createElement('script')
   bridgeScript.textContent = buildBridgeScriptSource(nonce)
 
-  head.prepend(cspMeta, charsetMeta, bridgeScript)
+  head.prepend(cspMeta, charsetMeta, themeStyle, bridgeScript)
   return `<!doctype html>\n${doc.documentElement.outerHTML}`
 }

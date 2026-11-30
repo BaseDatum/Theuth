@@ -21,8 +21,9 @@ use crate::mesh::{
 use crate::model::{
     DeckSnapshot, DeckTrustAuditEvent, DeckTrustState, DeclaredAction, InteractErrorCode,
     InteractResponse, MAX_ACTION_NAME_BYTES, MAX_CHANGE_SUMMARY_BYTES, MAX_DECLARED_ACTIONS,
-    MAX_INTERVAL_SECS, MAX_SCRIPT_CODE_BYTES, MIN_INTERVAL_SECS, ScriptMode, ScriptRevision,
-    ScriptStatus, TriggerSpec, canonical_json_string, clamp_interval_secs,
+    MAX_INTERVAL_SECS, MAX_SCHEDULE_INTERVAL_SECS, MAX_SCRIPT_CODE_BYTES, MIN_INTERVAL_SECS,
+    MIN_SCHEDULE_INTERVAL_SECS, ScriptMode, ScriptRevision, ScriptStatus, TriggerSpec,
+    canonical_json_string, clamp_interval_secs,
 };
 use crate::triggers::{SourceTriggerState, TriggerState, normalize_triggers, validate_triggers};
 
@@ -45,6 +46,8 @@ pub struct DeckRecord {
     pub active_rev: Option<u64>,
     pub pending_rev: Option<u64>,
     pub schedule_cron: Option<String>,
+    pub schedule_interval_secs: Option<u64>,
+    pub schedule_override: bool,
     pub schedule_enabled: bool,
     pub stream_enabled: bool,
     pub run_epoch: u64,
@@ -53,6 +56,24 @@ pub struct DeckRecord {
     pub home_moved_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl DeckRecord {
+    /// Effective `(interval_secs, cron)` cadence: owner override (`deck_schedule_set`) when set,
+    /// otherwise the active approved script revision's proposed schedule.
+    pub fn effective_schedule(
+        &self,
+        active_script: Option<&ScriptRevision>,
+    ) -> (Option<u64>, Option<String>) {
+        if self.schedule_override {
+            (self.schedule_interval_secs, self.schedule_cron.clone())
+        } else {
+            (
+                active_script.and_then(|s| s.interval_secs),
+                active_script.and_then(|s| s.schedule_cron.clone()),
+            )
+        }
+    }
 }
 
 /// Durable cooperative state + `.monty` checkpoint metadata for warm restore vs cold fallback.
@@ -257,6 +278,8 @@ impl DeckStore {
                 active_rev INTEGER,
                 pending_rev INTEGER,
                 schedule_cron TEXT,
+                schedule_interval_secs INTEGER,
+                schedule_override INTEGER NOT NULL DEFAULT 0,
                 schedule_enabled INTEGER NOT NULL DEFAULT 0,
                 stream_enabled INTEGER NOT NULL DEFAULT 0,
                 run_epoch INTEGER NOT NULL DEFAULT 0,
@@ -487,6 +510,14 @@ impl DeckStore {
         let _ = sqlx::query("ALTER TABLE deck_meta ADD COLUMN home_moved_at TEXT")
             .execute(&self.pool)
             .await;
+        let _ = sqlx::query("ALTER TABLE deck_meta ADD COLUMN schedule_interval_secs INTEGER")
+            .execute(&self.pool)
+            .await;
+        let _ = sqlx::query(
+            "ALTER TABLE deck_meta ADD COLUMN schedule_override INTEGER NOT NULL DEFAULT 0",
+        )
+        .execute(&self.pool)
+        .await;
         // Backfill run_epoch floor from existing snapshots so post-restart epochs stay monotonic.
         let _ = sqlx::query(
             "UPDATE deck_meta
@@ -604,8 +635,8 @@ impl DeckStore {
         let now = Utc::now().to_rfc3339();
         sqlx::query(
             "INSERT OR IGNORE INTO deck_meta
-             (deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at)
-             VALUES (?1, ?2, NULL, NULL, NULL, 0, 0, 0, NULL, 1, NULL, ?3, ?3)",
+             (deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_interval_secs, schedule_override, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at)
+             VALUES (?1, ?2, NULL, NULL, NULL, NULL, 0, 0, 0, 0, NULL, 1, NULL, ?3, ?3)",
         )
         .bind(deck_id)
         .bind(session_id.0.to_string())
@@ -619,7 +650,7 @@ impl DeckStore {
 
     pub async fn get_deck(&self, deck_id: &str) -> Result<Option<DeckRecord>> {
         let row = sqlx::query(
-            "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
+            "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_interval_secs, schedule_override, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
              FROM deck_meta WHERE deck_id = ?1",
         )
         .bind(deck_id)
@@ -638,7 +669,7 @@ impl DeckStore {
 
     pub async fn list_decks(&self) -> Result<Vec<DeckRecord>> {
         let rows = sqlx::query(
-            "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
+            "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_interval_secs, schedule_override, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
              FROM deck_meta ORDER BY updated_at DESC",
         )
         .fetch_all(&self.pool)
@@ -649,7 +680,7 @@ impl DeckStore {
     /// List Decks that should auto-resume on engine startup (229 H3).
     pub async fn list_auto_resume_decks(&self) -> Result<Vec<DeckRecord>> {
         let rows = sqlx::query(
-            "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
+            "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_interval_secs, schedule_override, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
              FROM deck_meta
              WHERE (stream_enabled = 1 OR schedule_enabled = 1) AND active_rev IS NOT NULL
              ORDER BY updated_at DESC",
@@ -657,6 +688,68 @@ impl DeckStore {
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter().map(parse_deck_row).collect()
+    }
+
+    /// Owner-only cadence update for an approved Deck script without requiring re-review
+    /// (cadence is not code; interval bounded to 5s..=24h).
+    pub async fn set_schedule(
+        &self,
+        deck_id: &str,
+        interval_secs: Option<u64>,
+        cron: Option<String>,
+    ) -> Result<DeckRecord> {
+        if let Some(secs) = interval_secs
+            && !(MIN_SCHEDULE_INTERVAL_SECS..=MAX_SCHEDULE_INTERVAL_SECS).contains(&secs)
+        {
+            anyhow::bail!(
+                "interval_secs ({secs}) must be between {MIN_SCHEDULE_INTERVAL_SECS} and {MAX_SCHEDULE_INTERVAL_SECS} seconds"
+            );
+        }
+        let normalized_cron = cron
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty());
+        if let Some(ref expr) = normalized_cron {
+            <croner::Cron as std::str::FromStr>::from_str(expr)
+                .map_err(|e| anyhow::anyhow!("invalid cron expression {expr:?}: {e}"))?;
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let res: Result<DeckRecord> = async {
+            let meta = ensure_deck_tx(&mut conn, deck_id, &now).await?;
+            let Some(active_rev) = meta.active_rev else {
+                anyhow::bail!("no approved script revision for deck `{deck_id}`");
+            };
+            let Some(script) = get_script_revision_tx(&mut conn, deck_id, active_rev).await? else {
+                anyhow::bail!("active script revision {active_rev} not found");
+            };
+            if script.status != ScriptStatus::Approved {
+                anyhow::bail!("active script revision {active_rev} is not approved");
+            }
+            sqlx::query(
+                "UPDATE deck_meta
+                 SET schedule_override = 1, schedule_interval_secs = ?2, schedule_cron = ?3, updated_at = ?4
+                 WHERE deck_id = ?1",
+            )
+            .bind(deck_id)
+            .bind(interval_secs.map(|v| v as i64))
+            .bind(&normalized_cron)
+            .bind(&now)
+            .execute(&mut *conn)
+            .await?;
+            ensure_deck_tx(&mut conn, deck_id, &now).await
+        }
+        .await;
+        match res {
+            Ok(rec) => {
+                sqlx::query("COMMIT").execute(&mut *conn).await?;
+                Ok(rec)
+            }
+            Err(e) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                Err(e)
+            }
+        }
     }
 
     /// Monotonically persist `run_epoch` so snapshot ordering/pruning stays monotonic across restarts.
@@ -1033,6 +1126,7 @@ impl DeckStore {
                 sqlx::query(
                     "UPDATE deck_meta
                      SET active_rev = ?2, pending_rev = NULL, schedule_cron = ?3,
+                         schedule_interval_secs = NULL, schedule_override = 0,
                          stream_enabled = ?4, schedule_enabled = ?5, updated_at = ?6
                      WHERE deck_id = ?1",
                 )
@@ -1268,6 +1362,7 @@ impl DeckStore {
             sqlx::query(
                 "UPDATE deck_meta
                  SET active_rev = ?2, pending_rev = ?3, schedule_cron = ?4,
+                     schedule_interval_secs = NULL, schedule_override = 0,
                      schedule_enabled = 0, stream_enabled = 0, updated_at = ?5
                  WHERE deck_id = ?1",
             )
@@ -2079,7 +2174,7 @@ impl DeckStore {
         sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
         let res: Result<(Option<String>, DeckRecord)> = async {
             let row = sqlx::query(
-                "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
+                "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_interval_secs, schedule_override, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
                  FROM deck_meta WHERE deck_id = ?1",
             )
             .bind(deck_id)
@@ -2153,7 +2248,7 @@ impl DeckStore {
             .await?;
 
             let updated_row = sqlx::query(
-                "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
+                "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_interval_secs, schedule_override, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
                  FROM deck_meta WHERE deck_id = ?1",
             )
             .bind(deck_id)
@@ -3229,8 +3324,8 @@ async fn ensure_deck_tx(
     let session_id = SessionId::new();
     sqlx::query(
         "INSERT OR IGNORE INTO deck_meta
-         (deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at)
-         VALUES (?1, ?2, NULL, NULL, NULL, 0, 0, 0, NULL, 1, NULL, ?3, ?3)",
+         (deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_interval_secs, schedule_override, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at)
+         VALUES (?1, ?2, NULL, NULL, NULL, NULL, 0, 0, 0, 0, NULL, 1, NULL, ?3, ?3)",
     )
     .bind(deck_id)
     .bind(session_id.0.to_string())
@@ -3238,7 +3333,7 @@ async fn ensure_deck_tx(
     .execute(&mut *conn)
     .await?;
     let row = sqlx::query(
-        "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
+        "SELECT deck_id, session_id, active_rev, pending_rev, schedule_cron, schedule_interval_secs, schedule_override, schedule_enabled, stream_enabled, run_epoch, home_engine_id, home_epoch, home_moved_at, created_at, updated_at
          FROM deck_meta WHERE deck_id = ?1",
     )
     .bind(deck_id)
@@ -3355,14 +3450,16 @@ fn parse_deck_row(r: sqlx::sqlite::SqliteRow) -> Result<DeckRecord> {
         active_rev: r.get::<Option<i64>, _>(2).map(|v| v.max(0) as u64),
         pending_rev: r.get::<Option<i64>, _>(3).map(|v| v.max(0) as u64),
         schedule_cron: r.get(4),
-        schedule_enabled: r.get::<i64, _>(5) != 0,
-        stream_enabled: r.get::<i64, _>(6) != 0,
-        run_epoch: r.get::<i64, _>(7).max(0) as u64,
-        home_engine_id: r.get(8),
-        home_epoch: r.get::<i64, _>(9).max(1) as u64,
-        home_moved_at: r.get(10),
-        created_at: r.get(11),
-        updated_at: r.get(12),
+        schedule_interval_secs: r.get::<Option<i64>, _>(5).map(|v| v.max(0) as u64),
+        schedule_override: r.get::<i64, _>(6) != 0,
+        schedule_enabled: r.get::<i64, _>(7) != 0,
+        stream_enabled: r.get::<i64, _>(8) != 0,
+        run_epoch: r.get::<i64, _>(9).max(0) as u64,
+        home_engine_id: r.get(10),
+        home_epoch: r.get::<i64, _>(11).max(1) as u64,
+        home_moved_at: r.get(12),
+        created_at: r.get(13),
+        updated_at: r.get(14),
     })
 }
 

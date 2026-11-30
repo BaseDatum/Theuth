@@ -1,5 +1,5 @@
 import { AppRenderer, type AppRendererProps } from '@theuth/apps/renderer'
-import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
+import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { OpenUITheme } from '@/components/apps/openui-theme'
 import { useDark } from '@/components/apps/theme'
 import type { InvokeActionOptions } from '@/components/chat/surface/deck-context'
@@ -32,6 +32,7 @@ class OpenUIRenderBoundary extends Component<
         <div
           role="alert"
           data-deck-openui-runtime-error
+          data-deck-section-error
           className="rounded-md border border-danger/30 bg-danger/10 px-2.5 py-2 text-xs text-danger"
         >
           OpenUI render error: {this.state.error}
@@ -51,6 +52,8 @@ export type DeckOpenUISectionProps = {
   data: unknown
   /** Monotonic version counter bumped on live frames, snapshots, and runtime updates. */
   dataVersion?: number
+  /** Timestamp of the latest frame/snapshot (exposed in `$deck_status.last_frame_at`). */
+  lastFrameAt?: string | null
   runtime: DeckRuntimeStatus | null
   activeScript: ScriptRevision | null
   pinned?: boolean
@@ -66,12 +69,13 @@ export type DeckOpenUISectionProps = {
  * First-class restricted OpenUI section renderer for Decks.
  * - Fails closed via static `check(source, tools)` against ONLY `deck_data`, `deck_status`,
  *   and declared actions of the approved `activeScript` (never session/MCP tools).
+ * - Exposes live frame data as `$deck_data` (sliced by `data_key` when set) and runtime status
+ *   as `$deck_status` (`{ state, last_frame_at, error }`) via `initialState`, overwriting any
+ *   authored `$deck_data = {}` / `$deck_status = {}` default while preserving local `$state`.
  * - Keeps `generation` stable across live data frames — only bumps on `(source, dataKey, activeScript.rev)`.
- * - On live `dataVersion` / `data` / status changes, calls `runtime.refresh(localQueryIds)` ONLY for
- *   local `deck_data` / `deck_status` statements, preserving local `$state` and preventing remote
- *   Monty query spam on high-frequency frames.
- * - Renders inside `OpenUITheme` + `deckOpenUILibrary` (no password inputs, no raw HTML, external
- *   images blocked, `@ToAssistant` inert, mutations require `interactive && !pinned`).
+ * - On live `dataVersion` / `data` / status changes, refreshes local `deck_data` / `deck_status` queries
+ *   AND updates `$deck_data` / `$deck_status` state without remote Monty query spam.
+ * - Surfaces static validation errors AND runtime/parse errors inline inside the section.
  */
 export function DeckOpenUISection({
   deckId,
@@ -80,6 +84,7 @@ export function DeckOpenUISection({
   dataKey = null,
   data,
   dataVersion = 0,
+  lastFrameAt = null,
   runtime,
   activeScript,
   pinned = false,
@@ -89,6 +94,7 @@ export function DeckOpenUISection({
   const dark = useDark()
   const approvedScript = activeScript?.status === 'approved' ? activeScript : null
   const approvedRev = approvedScript?.rev ?? null
+  const [runtimeErrors, setRuntimeErrors] = useState<string[]>([])
 
   const analysis = useMemo(
     () => analyzeDeckOpenUISource(source, deckId, approvedScript),
@@ -102,6 +108,10 @@ export function DeckOpenUISection({
     genRef.current = { key: genKey, generation: genRef.current.generation + 1 }
   }
   const generation = genRef.current.generation
+
+  useEffect(() => {
+    setRuntimeErrors([])
+  }, [generation, dataVersion])
 
   // Keep refs synchronized so the memoized provider always observes fresh values without remounting.
   const dataRef = useRef(data)
@@ -131,6 +141,19 @@ export function DeckOpenUISection({
         invokeAction: (action, args, opts) => invokeActionRef.current(action, args, opts),
       }),
     [deckId, sectionId, analysis.bindings],
+  )
+
+  const effectiveLastFrameAt = lastFrameAt ?? runtime?.last_ok_at ?? null
+  const liveInitialState = useMemo(
+    () => ({
+      $deck_data: data ?? {},
+      $deck_status: {
+        state: runtime?.state ?? 'stopped',
+        last_frame_at: effectiveLastFrameAt,
+        error: runtime?.last_error ?? null,
+      },
+    }),
+    [data, runtime?.state, effectiveLastFrameAt, runtime?.last_error],
   )
 
   const appRuntimeRef = useRef<NonNullable<AppRendererProps['runtimeRef']>['current']>(null)
@@ -166,12 +189,24 @@ export function DeckOpenUISection({
     handleDeckOpenUIAction(ev)
   }, [])
 
+  const onError = useCallback<NonNullable<AppRendererProps['onError']>>((errors) => {
+    if (!Array.isArray(errors) || errors.length === 0) {
+      setRuntimeErrors([])
+      return
+    }
+    const msgs = errors
+      .map((e) => (e && typeof e.message === 'string' ? e.message : String(e)))
+      .filter(Boolean)
+    setRuntimeErrors(msgs.slice(0, 5))
+  }, [])
+
   if (!analysis.ok) {
     return (
       <div
         role="alert"
         data-deck-openui-section={sectionId}
         data-deck-openui-error
+        data-deck-section-error
         className="space-y-1 rounded-md border border-danger/30 bg-danger/10 px-2.5 py-2 text-xs text-danger"
       >
         <div className="font-medium">OpenUI section validation failed</div>
@@ -196,6 +231,21 @@ export function DeckOpenUISection({
       data-streamdown="openui"
       className="min-w-0 text-sm [&_a]:underline"
     >
+      {runtimeErrors.length > 0 && (
+        <div
+          role="alert"
+          data-deck-openui-runtime-error
+          data-deck-section-error
+          className="mb-2 space-y-0.5 rounded-md border border-danger/30 bg-danger/10 px-2.5 py-2 text-xs text-danger"
+        >
+          <div className="font-medium">OpenUI render warning</div>
+          <ul className="list-disc space-y-0.5 pl-4 text-[11px]">
+            {runtimeErrors.map((msg, i) => (
+              <li key={i}>{msg}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <OpenUIRenderBoundary retryKey={`${sectionId}:${generation}`}>
         <OpenUITheme mode={dark ? 'dark' : 'light'}>
           <AppRenderer
@@ -204,7 +254,9 @@ export function DeckOpenUISection({
             isStreaming={false}
             generation={generation}
             provider={provider}
+            initialState={liveInitialState}
             onAction={onAction}
+            onError={onError}
             runtimeRef={appRuntimeRef}
           />
         </OpenUITheme>
