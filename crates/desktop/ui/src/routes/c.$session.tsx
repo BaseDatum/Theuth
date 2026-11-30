@@ -45,30 +45,26 @@ function SessionRoute() {
   }, [session, messaging, peer, navigate])
   if (seq !== undefined) return <SearchSession key={`${session}:${seq}`} session={session} seq={seq} />
   // A draft leaf (a dropped New chat) has no session yet; it renders the `/` body until its first send.
-  return (
-    <Panes
-      session={session}
-      kinds={KINDS}
-      icons={ICONS}
-      render={(id, first) =>
-        isWeb(id) ? (
-          <WebFrame id={webId(id)} first={first} onClose={() => closeWeb(webId(id))} />
-        ) : isTile(id) ? (
-          <TileLeaf id={tileOf(id)} first={first} />
-        ) : isDraft(id) ? (
-          <NewChatPane id={id} first={first} />
-        ) : (
-          <LiveSession session={id} first={first} />
-        )
-      }
-    />
+  return <Panes session={session} kinds={PANE_KINDS} icons={PANE_ICONS} render={renderPaneLeaf} />
+}
+
+/** Render any leaf of a workspace pane (`c.$session` and `/workspace`). */
+export function renderPaneLeaf(id: string, first: boolean): ReactNode {
+  return isWeb(id) ? (
+    <WebFrame id={webId(id)} first={first} onClose={() => closeWeb(webId(id))} />
+  ) : isTile(id) ? (
+    <TileLeaf id={tileOf(id)} first={first} />
+  ) : isDraft(id) ? (
+    <NewChatPane id={id} first={first} />
+  ) : (
+    <LiveSession session={id} first={first} />
   )
 }
 
 /** Every tile kind is one Trellis view type of the panes (`Panes`). */
-const KINDS = Object.keys(TILE_KINDS)
+export const PANE_KINDS = Object.keys(TILE_KINDS)
 /** Every view type's tab icon. */
-const ICONS: Record<string, ReactNode> = {
+export const PANE_ICONS: Record<string, ReactNode> = {
   [CHAT]: <MessageSquare />,
   [DRAFT_TYPE]: <SquarePen />,
   [WEB]: <Globe />,

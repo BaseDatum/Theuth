@@ -26,6 +26,7 @@ import { Route as OverlayRouteImport } from './routes/overlay'
 import { Route as SecretsRouteImport } from './routes/secrets'
 import { Route as ToolsRouteImport } from './routes/tools'
 import { Route as WhiteboardsRouteImport } from './routes/whiteboards'
+import { Route as WorkspaceRouteImport } from './routes/workspace'
 import { Route as AgentsIndexRouteImport } from './routes/agents.index'
 import { Route as AgentsNewRouteImport } from './routes/agents.new'
 import { Route as ArtifactsCallIdRouteImport } from './routes/artifacts.$callId'
@@ -155,6 +156,11 @@ const ToolsRoute = ToolsRouteImport.update({
 const WhiteboardsRoute = WhiteboardsRouteImport.update({
   id: '/whiteboards',
   path: '/whiteboards',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WorkspaceRoute = WorkspaceRouteImport.update({
+  id: '/workspace',
+  path: '/workspace',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AgentsIndexRoute = AgentsIndexRouteImport.update({
@@ -401,6 +407,7 @@ export interface FileRoutesByFullPath {
   '/secrets': typeof SecretsRoute
   '/tools': typeof ToolsRoute
   '/whiteboards': typeof WhiteboardsRoute
+  '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
   '/artifacts/$callId': typeof ArtifactsCallIdRoute
   '/ask/$session': typeof AskSessionRoute
@@ -464,6 +471,7 @@ export interface FileRoutesByTo {
   '/secrets': typeof SecretsRoute
   '/tools': typeof ToolsRoute
   '/whiteboards': typeof WhiteboardsRoute
+  '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
   '/artifacts/$callId': typeof ArtifactsCallIdRoute
   '/ask/$session': typeof AskSessionRoute
@@ -529,6 +537,7 @@ export interface FileRoutesById {
   '/secrets': typeof SecretsRoute
   '/tools': typeof ToolsRoute
   '/whiteboards': typeof WhiteboardsRoute
+  '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
   '/artifacts/$callId': typeof ArtifactsCallIdRoute
   '/ask_/$session': typeof AskSessionRoute
@@ -595,6 +604,7 @@ export interface FileRouteTypes {
     | '/secrets'
     | '/tools'
     | '/whiteboards'
+    | '/workspace'
     | '/agents/new'
     | '/artifacts/$callId'
     | '/ask/$session'
@@ -658,6 +668,7 @@ export interface FileRouteTypes {
     | '/secrets'
     | '/tools'
     | '/whiteboards'
+    | '/workspace'
     | '/agents/new'
     | '/artifacts/$callId'
     | '/ask/$session'
@@ -722,6 +733,7 @@ export interface FileRouteTypes {
     | '/secrets'
     | '/tools'
     | '/whiteboards'
+    | '/workspace'
     | '/agents/new'
     | '/artifacts/$callId'
     | '/ask_/$session'
@@ -787,6 +799,7 @@ export interface RootRouteChildren {
   SecretsRoute: typeof SecretsRoute
   ToolsRoute: typeof ToolsRoute
   WhiteboardsRoute: typeof WhiteboardsRoute
+  WorkspaceRoute: typeof WorkspaceRoute
   AgentsNewRoute: typeof AgentsNewRoute
   AskSessionRoute: typeof AskSessionRoute
   CSessionRoute: typeof CSessionRoute
@@ -947,6 +960,13 @@ declare module '@tanstack/react-router' {
       path: '/whiteboards'
       fullPath: '/whiteboards'
       preLoaderRoute: typeof WhiteboardsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/workspace': {
+      id: '/workspace'
+      path: '/workspace'
+      fullPath: '/workspace'
+      preLoaderRoute: typeof WorkspaceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/agents/': {
@@ -1337,6 +1357,7 @@ const rootRouteChildren: RootRouteChildren = {
   SecretsRoute: SecretsRoute,
   ToolsRoute: ToolsRoute,
   WhiteboardsRoute: WhiteboardsRoute,
+  WorkspaceRoute: WorkspaceRoute,
   AgentsNewRoute: AgentsNewRoute,
   AskSessionRoute: AskSessionRoute,
   CSessionRoute: CSessionRoute,
