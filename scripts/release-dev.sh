@@ -7,13 +7,14 @@
 # is never modified and concurrent builds/commits there are undisturbed.
 #
 # Usage:
-#   ./scripts/release-dev.sh [cli|app|auto] [--dry-run] [--include-dirty] [--plan]
+#   ./scripts/release-dev.sh [cli|app|auto] [--dry-run] [--include-dirty] [--no-notarize] [--plan]
 #   just release-dev [what] [args...]
 #
 # Targets:
-#   cli    t CLI tarball for this host's os/arch (default on Linux)
-#   app    macOS only: desktop .app.tar.gz + CLI tarball (skips notarization;
-#          Developer ID signing when THEUTH_SIGN_IDENTITY is set, else ad-hoc)
+#   cli    t CLI tarball for this host's os/arch (default on Linux; not notarized)
+#   app    macOS only: desktop .app.tar.gz + CLI tarball (Developer ID signed and
+#          notarized by default when THEUTH_SIGN_IDENTITY is set; ad-hoc / skipped
+#          with warning if unset; pass --no-notarize to skip notarization)
 #   auto   app on macOS, cli elsewhere (default)
 #
 # Options:
@@ -21,18 +22,22 @@
 #                    (or THEUTH_DEV_DRY_RUN=1)
 #   --include-dirty  Apply uncommitted tracked changes from this checkout onto HEAD
 #                    in the dev worktree (or THEUTH_DEV_INCLUDE_DIRTY=1)
+#   --no-notarize    Skip macOS notarization + spctl Gatekeeper gate for `app` builds
+#                    (or THEUTH_DEV_NOTARIZE=0)
 #   --plan           Print resolved worktree, commit, target dir, version, and build
 #                    plan, then exit before any git mutation or build
 #
 # Env (repo-root .env.signing is loaded via scripts/load-signing-env.sh, never copied):
 #   THEUTH_DEV_BUILD_DIR        persistent build worktree (default: $(dirname "$ROOT")/theuth-devbuild)
 #   THEUTH_DEV_INCLUDE_DIRTY=1  same as --include-dirty
+#   THEUTH_DEV_NOTARIZE=0       same as --no-notarize (default: 1 for `app`)
 #   THEUTH_DEV_VERSION          reuse an existing dev version (merges this host's
 #                               platform keys into live latest-dev.json if versions match);
 #                               otherwise <maj>.<min>.<patch+1>-dev.<YYYYMMDDHHMM> (UTC)
 #   THEUTH_DEV_DRY_RUN=1        same as --dry-run
 #   CARGO_TARGET_DIR            override build target dir (default: $THEUTH_DEV_BUILD_DIR/target)
-#   THEUTH_SIGN_IDENTITY        macOS codesign identity (default: ad-hoc "-")
+#   THEUTH_SIGN_IDENTITY        macOS codesign identity (default: ad-hoc "-"; required for notarization)
+#   THEUTH_NOTARY_*             notarytool credentials (see scripts/notarize-macos.sh and .env.signing.example)
 #   THEUTH_UPDATE_KEY           minisign private key: path (~/.tauri/theuth.key) or base64
 #   THEUTH_UPDATE_KEY_PASSWORD  its password (empty for --ci keys)
 #   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
@@ -50,7 +55,7 @@ CALLER_PWD="$PWD"
 
 usage() {
   cat <<'EOF'
-Usage: release-dev.sh [cli|app|auto] [--dry-run] [--include-dirty] [--plan]
+Usage: release-dev.sh [cli|app|auto] [--dry-run] [--include-dirty] [--no-notarize] [--plan]
 
 Builds in a persistent detached worktree (default: ../theuth-devbuild beside the
 repo) from HEAD so the source checkout is never modified. First build is cold
@@ -58,18 +63,20 @@ repo) from HEAD so the source checkout is never modified. First build is cold
 
 Targets:
   cli    Build and publish the CLI tarball for this host's OS/arch (default on Linux)
-  app    Build and publish macOS .app.tar.gz + CLI tarball (macOS only; skips notarization)
+  app    Build and publish macOS .app.tar.gz + CLI tarball (macOS only; notarized by default, ~5-10 min)
   auto   app on macOS, cli elsewhere (default)
 
 Options:
   --dry-run        Run everything except S3 writes; print uploads and manifest (or THEUTH_DEV_DRY_RUN=1)
   --include-dirty  Apply uncommitted tracked changes from this checkout in the dev worktree (or THEUTH_DEV_INCLUDE_DIRTY=1)
+  --no-notarize    Skip macOS notarization and Gatekeeper check for `app` builds (or THEUTH_DEV_NOTARIZE=0)
   --plan           Print resolved worktree, commit, target dir, version, and payloads, then exit without mutating git or building
   -h, --help       Show this help
 
 Env:
   THEUTH_DEV_BUILD_DIR        Override persistent worktree path (default: <parent>/theuth-devbuild)
   THEUTH_DEV_INCLUDE_DIRTY=1  Same as --include-dirty
+  THEUTH_DEV_NOTARIZE=0       Same as --no-notarize (default: 1 for `app`)
   THEUTH_DEV_VERSION          Reuse an existing dev version and merge into live latest-dev.json
   CARGO_TARGET_DIR            Override Cargo target dir (default: <dev-build-dir>/target)
 EOF
@@ -78,6 +85,7 @@ EOF
 WHAT=""
 DRY_RUN="${THEUTH_DEV_DRY_RUN:-0}"
 INCLUDE_DIRTY="${THEUTH_DEV_INCLUDE_DIRTY:-0}"
+NO_NOTARIZE_FLAG=0
 PLAN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -90,6 +98,9 @@ while [[ $# -gt 0 ]]; do
       ;;
     --include-dirty)
       INCLUDE_DIRTY=1
+      ;;
+    --no-notarize)
+      NO_NOTARIZE_FLAG=1
       ;;
     --plan)
       PLAN=1
@@ -138,6 +149,54 @@ fi
 if [[ "$WHAT" == "app" && "$OS_NAME" != "macos" ]]; then
   echo "error: 'app' target is macOS only (this host is $KEY; use 'cli')" >&2
   exit 1
+fi
+
+if [[ "$NO_NOTARIZE_FLAG" == "1" ]]; then
+  NOTARIZE=0
+else
+  NOTARIZE="${THEUTH_DEV_NOTARIZE:-1}"
+fi
+case "$NOTARIZE" in
+  0 | 1) ;;
+  *) echo "error: THEUTH_DEV_NOTARIZE must be 0 or 1 (got '$NOTARIZE')" >&2; exit 1 ;;
+esac
+
+DO_NOTARIZE=0
+NOTARIZE_SKIP_KIND=""
+NOTARIZE_REASON=""
+NOTARIZE_PLAN=""
+if [[ "$WHAT" != "app" ]]; then
+  NOTARIZE_SKIP_KIND="cli"
+  NOTARIZE_REASON="cli target; not notarized"
+  NOTARIZE_PLAN="no ($NOTARIZE_REASON)"
+elif [[ "$NOTARIZE" == "0" ]]; then
+  NOTARIZE_SKIP_KIND="disabled"
+  if [[ "$NO_NOTARIZE_FLAG" == "1" ]]; then
+    NOTARIZE_REASON="--no-notarize"
+  else
+    NOTARIZE_REASON="THEUTH_DEV_NOTARIZE=0"
+  fi
+  NOTARIZE_PLAN="no ($NOTARIZE_REASON)"
+elif [[ -z "${THEUTH_SIGN_IDENTITY:-}" || "${THEUTH_SIGN_IDENTITY}" == "-" ]]; then
+  NOTARIZE_SKIP_KIND="adhoc"
+  if [[ "${THEUTH_SIGN_IDENTITY:-}" == "-" ]]; then
+    NOTARIZE_REASON="THEUTH_SIGN_IDENTITY=-; ad-hoc build"
+  else
+    NOTARIZE_REASON="THEUTH_SIGN_IDENTITY unset; ad-hoc build"
+  fi
+  NOTARIZE_PLAN="no ($NOTARIZE_REASON)"
+else
+  DO_NOTARIZE=1
+  if [[ -n "${THEUTH_NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
+    NOTARIZE_REASON="Developer ID; keychain profile $THEUTH_NOTARY_KEYCHAIN_PROFILE"
+  elif [[ -n "${THEUTH_NOTARY_KEY_PATH:-}" ]]; then
+    NOTARIZE_REASON="Developer ID; App Store Connect API key"
+  elif [[ -n "${THEUTH_NOTARY_APPLE_ID:-}" ]]; then
+    NOTARIZE_REASON="Developer ID; Apple ID"
+  else
+    NOTARIZE_REASON="Developer ID; WARNING: no THEUTH_NOTARY_* credentials set"
+  fi
+  NOTARIZE_PLAN="yes ($NOTARIZE_REASON)"
 fi
 
 need git
@@ -252,6 +311,7 @@ echo "    commit:      $SHA_SHORT ($SHA)"
 echo "    dirty tree:  $DIRTY_NOTE"
 echo "    target:      $WHAT ($KEY)"
 echo "    payloads:    $PLAN_PAYLOADS"
+echo "    notarize:    $NOTARIZE_PLAN"
 echo "    target dir:  $TARGET_DIR"
 echo "    dist dir:    $DIST"
 echo "    base ver:    $BASE_VERSION"
@@ -273,6 +333,26 @@ need curl
 need cargo 'export PATH="$(just toolchain):$PATH"'
 if [[ "$WHAT" == "app" ]]; then
   need bun 'brew install oven-sh/bun/bun'
+fi
+if [[ "$DO_NOTARIZE" == "1" ]]; then
+  need xcrun
+  need spctl
+  if [[ -n "${THEUTH_NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
+    :
+  elif [[ -n "${THEUTH_NOTARY_KEY_PATH:-}" ]]; then
+    THEUTH_NOTARY_KEY_PATH="${THEUTH_NOTARY_KEY_PATH/#\~/$HOME}"
+    export THEUTH_NOTARY_KEY_PATH
+    [[ -f "$THEUTH_NOTARY_KEY_PATH" ]] \
+      || { echo "error: THEUTH_NOTARY_KEY_PATH does not exist: $THEUTH_NOTARY_KEY_PATH" >&2; exit 1; }
+    [[ -n "${THEUTH_NOTARY_KEY_ID:-}" && -n "${THEUTH_NOTARY_ISSUER:-}" ]] \
+      || { echo "error: THEUTH_NOTARY_KEY_PATH set without THEUTH_NOTARY_KEY_ID / THEUTH_NOTARY_ISSUER (or pass --no-notarize)" >&2; exit 1; }
+  elif [[ -n "${THEUTH_NOTARY_APPLE_ID:-}" ]]; then
+    [[ -n "${THEUTH_NOTARY_TEAM_ID:-}" && -n "${THEUTH_NOTARY_PASSWORD:-}" ]] \
+      || { echo "error: THEUTH_NOTARY_APPLE_ID set without THEUTH_NOTARY_TEAM_ID / THEUTH_NOTARY_PASSWORD (or pass --no-notarize)" >&2; exit 1; }
+  else
+    echo "error: notarization enabled for app build, but no THEUTH_NOTARY_* credentials set in env or $ROOT/.env.signing (pass --no-notarize to skip)" >&2
+    exit 1
+  fi
 fi
 cargo tauri --version >/dev/null 2>&1 || { echo "error: cargo tauri required (cargo install tauri-cli)" >&2; exit 1; }
 
@@ -529,7 +609,7 @@ s3_cp() { # src dest [cache_control]
   echo "    $dest"
 }
 
-# ── build + package inside $DEV_DIR (wrapped in machine lock) ────────────────
+# ── build inside $DEV_DIR (wrapped in machine lock) ──────────────────────────
 acquire_build_lock
 
 prepare_dev_worktree
@@ -583,7 +663,7 @@ ACTUAL_CARGO_VER="$(awk '/^\[workspace\.package\]/{p=1} p&&/^version =/{gsub(/"/
 build_app() {
   echo "==> updating Cargo.lock in $DEV_DIR for $VERSION"
   cargo update --workspace --quiet
-  echo "==> running $DEV_DIR/scripts/package-macos.sh (notarization skipped; identity: ${THEUTH_SIGN_IDENTITY:--})"
+  echo "==> running $DEV_DIR/scripts/package-macos.sh (identity: ${THEUTH_SIGN_IDENTITY:--})"
   # Run the worktree's own script with cwd=$DEV_DIR so its internal ROOT and
   # relative target/ paths stay inside $DEV_DIR; signing env is inherited from $ROOT.
   THEUTH_SKIP_BUN_INSTALL="${THEUTH_SKIP_BUN_INSTALL:-1}" "$DEV_DIR/scripts/package-macos.sh"
@@ -613,12 +693,52 @@ if [[ "$build_rc" -ne 0 ]]; then
   exit "$build_rc"
 fi
 
-# ── package payloads ─────────────────────────────────────────────────────────
+# Release the machine build lock before notarization/packaging: notarytool is
+# network wait (~5-10 min), not CPU, and packaging does not compile Rust.
+release_build_lock
+
+# ── notarize (app) + package payloads ────────────────────────────────────────
 SIGNED=()
 MANIFEST_KEYS=()
 MANIFEST_FILES=()
 
 if [[ "$WHAT" == "app" ]]; then
+  APP_BUNDLE="$DEV_DIR/target/release/bundle/macos/theuth.app"
+  APP_DMG="$DEV_DIR/target/release/bundle/macos/theuth_${VERSION}_$(uname -m).dmg"
+  if [[ "$DO_NOTARIZE" == "1" ]]; then
+    [[ -d "$APP_BUNDLE" ]] || { echo "error: $APP_BUNDLE missing after package-macos.sh" >&2; exit 1; }
+    [[ -f "$APP_DMG" ]] || { echo "error: $APP_DMG missing after package-macos.sh" >&2; exit 1; }
+    echo "==> notarizing + stapling macOS bundle ($DEV_DIR/scripts/notarize-macos.sh; ~5-10 min)"
+    # Run the worktree's own script with cwd=$DEV_DIR targeting $DEV_DIR's DMG/app;
+    # THEUTH_NOTARY_* signing env loaded from $ROOT/.env.signing is inherited.
+    (cd "$DEV_DIR" && "$DEV_DIR/scripts/notarize-macos.sh" "$APP_DMG")
+    echo "==> verifying Gatekeeper assessment (spctl -a -vv $APP_BUNDLE)"
+    spctl_out="$(spctl -a -vv "$APP_BUNDLE" 2>&1)" || {
+      echo "$spctl_out" >&2
+      echo "error: Gatekeeper rejected $APP_BUNDLE after notarization (spctl -a -vv failed)" >&2
+      exit 1
+    }
+    echo "$spctl_out"
+    if [[ "$spctl_out" != *": accepted"* ]]; then
+      echo "error: Gatekeeper did not accept $APP_BUNDLE (spctl -a -vv output lacked 'accepted')" >&2
+      exit 1
+    fi
+  elif [[ "$NOTARIZE_SKIP_KIND" == "adhoc" ]]; then
+    echo "========================================================================" >&2
+    echo "WARNING: THEUTH_SIGN_IDENTITY is unset/ad-hoc — notarization is impossible and SKIPPED!" >&2
+    echo "WARNING: The resulting theuth.app is ad-hoc signed and unnotarized;" >&2
+    echo "WARNING: macOS Gatekeeper will reject it if it ever acquires a quarantine flag." >&2
+    echo "WARNING: Set THEUTH_SIGN_IDENTITY in $ROOT/.env.signing for a notarized Developer ID build." >&2
+    echo "========================================================================" >&2
+  else
+    echo "========================================================================" >&2
+    echo "WARNING: Notarization SKIPPED ($NOTARIZE_REASON)!" >&2
+    echo "WARNING: theuth.app will be REJECTED by macOS Gatekeeper if it ever acquires" >&2
+    echo "WARNING: a quarantine flag. Only use unnotarized builds for machines that" >&2
+    echo "WARNING: install via the updater." >&2
+    echo "========================================================================" >&2
+  fi
+
   echo "==> packaging macOS update tarballs ($DEV_DIR/scripts/package-update-macos.sh)"
   "$DEV_DIR/scripts/package-update-macos.sh"
   for f in "$APP_TGZ" "$CLI_TGZ"; do
@@ -671,9 +791,8 @@ else
   MANIFEST_FILES=("$CLI_TGZ")
 fi
 
-# Restore version files in $DEV_DIR for tidiness, then release the build lock.
+# Restore version files in $DEV_DIR for tidiness (build lock was already released).
 restore_version_files
-release_build_lock
 
 # ── sign payloads ────────────────────────────────────────────────────────────
 echo "==> signing ${#SIGNED[@]} payload(s) (cargo tauri signer sign)"

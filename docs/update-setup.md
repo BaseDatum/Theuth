@@ -352,7 +352,7 @@ From a checkout with `.env.signing` configured (or `THEUTH_UPDATE_KEY` and
 ```sh
 just release-dev          # auto: macOS desktop .app + CLI on macOS; CLI tarball on Linux
 just release-dev cli      # CLI tarball only for this host's OS/arch (macOS or Linux)
-just release-dev app      # macOS only: .app.tar.gz + CLI tarball (skips notarization)
+just release-dev app      # macOS only: .app.tar.gz + CLI tarball (notarized by default)
 ```
 
 Dry run or plan (no S3 writes / no git mutation or build):
@@ -361,7 +361,8 @@ Dry run or plan (no S3 writes / no git mutation or build):
 just release-dev cli --plan           # print worktree, commit, target dir, version, payloads and exit
 just release-dev cli --dry-run        # build, sign, and render manifest without uploading to S3
 just release-dev app --include-dirty  # include uncommitted tracked changes on top of HEAD
-# env equivalents: THEUTH_DEV_DRY_RUN=1, THEUTH_DEV_INCLUDE_DIRTY=1
+just release-dev app --no-notarize    # skip notarization (only for machines installing via the updater)
+# env equivalents: THEUTH_DEV_DRY_RUN=1, THEUTH_DEV_INCLUDE_DIRTY=1, THEUTH_DEV_NOTARIZE=0
 ```
 
 Builds happen from `HEAD` in a dedicated, persistent worktree at
@@ -370,6 +371,7 @@ your main checkout is never modified and concurrent builds there are untouched.
 The first build is cold (~15 min); later builds reuse its `target/`
 incrementally. Pass `--include-dirty` (or `THEUTH_DEV_INCLUDE_DIRTY=1`) to apply
 uncommitted tracked changes from your checkout onto `HEAD` in that worktree.
+Notarization is on by default for `app` builds (~5–10 min via `scripts/notarize-macos.sh`, outside the build lock); pass `--no-notarize` (or `THEUTH_DEV_NOTARIZE=0`) to skip it.
 
 What it does:
 
@@ -380,9 +382,9 @@ What it does:
 2. Checks out `HEAD` in the persistent dev worktree (applying uncommitted
    tracked changes if `--include-dirty` is set), stamps the dev version only in
    the worktree's `Cargo.toml`, `Cargo.lock`, and `crates/desktop/tauri.conf.json`,
-   runs the release build (macOS `app` uses Developer ID signing when
-   `THEUTH_SIGN_IDENTITY` is set, else ad-hoc, and skips notarization), and
-   restores the worktree's version files on exit.
+   runs the release build (macOS `app` uses Developer ID signing and notarization
+   by default when `THEUTH_SIGN_IDENTITY` is set, else ad-hoc with a warning),
+   and restores the worktree's version files on exit.
 3. Signs each payload with `cargo tauri signer sign`, uploads payload + `.sig`
    to `s3://theuth/releases/dev/<version>/`, downloads them back from the public
    URL to verify the signature, and writes `releases/latest-dev.json` last with
