@@ -60,6 +60,7 @@ import { SessionList } from './SessionList'
 import { SidebarPopoutButton } from './SidebarPopoutButton'
 import { WhiteboardsRail, WhiteboardsRow } from './Whiteboards'
 import { DecksRail, DecksRow } from './Decks'
+import { WorkspaceRail, WorkspaceRow } from './Workspaces'
 
 /** Injected by vite `define` from tauri.conf.json. */
 declare const __APP_VERSION__: string
@@ -261,6 +262,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 </Link>
               </RailTip>
             </Capability>
+            <WorkspaceRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Workspace">{t}</RailTip>} />
             <RailTip label={`New chat${newChat ? ` (${label(newChat)})` : ''}`}>
               <Link
                 to="/new"
@@ -431,6 +433,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </SidebarMenuButton>
             <SidebarPopoutButton target={{ kind: 'page', path: '/attention' }} className="top-2 right-2" />
           </SidebarMenuItem></Capability>
+          <WorkspaceRow className="h-9 rounded-[10px] px-2.5" />
           <SidebarMenuItem className="group/popout-row">
             <SidebarMenuButton asChild className={cn('h-9 rounded-[10px] px-2.5', canPopout() && (peers ? 'pointer-fine:pr-14' : 'pointer-fine:pr-8'))}>
               <Link

@@ -15,6 +15,7 @@ import { PublicShareHost } from '@/components/public-share/PublicShareHost'
 import { PublicShareStrip } from '@/components/public-share/PublicShareStrip'
 import { UnsealHost } from '@/components/vault/UnsealHost'
 import { AppSidebar } from '@/components/sidebar/AppSidebar'
+import { WorkspaceHost } from '@/components/sidebar/WorkspaceSwitcher'
 import { SearchDialog } from '@/components/sidebar/SearchDialog'
 import { SidebarInset, SidebarProvider, useSidebarActions, useSidebarIsMobile } from '@/components/ui/sidebar'
 import { useHotkeys } from '@/lib/hotkeys'
@@ -112,6 +113,7 @@ function Root() {
       <SidebarProvider rail className="min-h-0 flex-1">
         <AppSidebar session={session} />
         <Capability required={searchRequirements} hide><SearchHost /></Capability>
+        <WorkspaceHost />
         <Capability required={{ methods: ['task_create'] }} hide><NewTaskHost /></Capability>
         <Capability required={routineRequirements} hide><RoutineDraftBridge /></Capability>
         {costsVisited && <Capability required={costsRequirements} hide><CostsPrefetch visible={onCosts} /></Capability>}
