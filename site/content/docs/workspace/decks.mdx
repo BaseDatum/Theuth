@@ -17,6 +17,7 @@ Decks are built directly into theuth — they are not external plugins (no `plug
 ## Opening and creating a Deck
 
 - **Sidebar:** click **Decks** in the sidebar (or the **Decks** icon in the collapsed icon rail) to open the quick menu: **New deck**, **Workspace Pulse (Example)**, recent Decks, and **All decks →** (`/decks`).
+- **Pinning to the sidebar:** choose **Pin to sidebar** from a Deck's header overflow menu, its card menu on `/decks`, or the sidebar **Decks** popover to add a one-click shortcut directly under **Decks** (and as an icon button in the collapsed rail). Pick any Lucide icon, an optional accent colour, and an optional short label override; right-click a pinned Deck to change its icon, rename its label, move it up or down, or unpin it. Pins are stored on the engine (`deck_meta`) so they survive restarts and follow you across devices, show the Deck's live/error status dot, and can be dragged into workspace panes or Mod-/middle-clicked to open beside.
 - **Library:** open **Library › Decks** (`/decks`) to browse and manage Decks.
 - **Starter example:** creating a Deck with **Workspace Pulse (Example)** (or `deck_create { example: true }`) scaffolds a working Deck with hybrid sections and a review-gated example script so you can see how sections, live updates, and approvals fit together.
 - **From a chat:** ask an agent to build a Deck (guided by the binary-owned `decks` skill at `~/.theuth/skills/decks.md`), or open one in a workspace pane via `show_deck` or `show_view { path: "/decks/<id>" }`.
