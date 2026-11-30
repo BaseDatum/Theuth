@@ -667,6 +667,8 @@ elif [[ "$PRERELEASE" != "1" ]]; then
       brew tap basedatum/tap "$TAP_REPO"
       INSTALLED="$(brew --repo basedatum/homebrew-tap)"
     fi
+    # Homebrew 7 refuses to load formulae from a third-party tap until it is trusted (v2.33.4's audit died on it).
+    if brew help trust >/dev/null 2>&1; then brew trust basedatum/tap; fi
     BACKUP="$(mktemp -d)"
     [[ -f "$INSTALLED/Formula/theuth.rb" ]] && cp "$INSTALLED/Formula/theuth.rb" "$BACKUP/formula.rb"
     [[ -f "$INSTALLED/Casks/theuth.rb" ]] && cp "$INSTALLED/Casks/theuth.rb" "$BACKUP/cask.rb"
