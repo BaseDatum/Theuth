@@ -81,8 +81,8 @@ test('expanded sidebar and collapsed rail follow the exact top-to-bottom order, 
     'Workspace',
     'Chat',
     'Task',
-    'Projects',
     'Agents',
+    'Projects',
     'Terminals',
     'Note',
     'Meeting',
@@ -122,8 +122,8 @@ test('expanded sidebar and collapsed rail follow the exact top-to-bottom order, 
     'Workspace',
     'New chat',
     'New task',
-    'Projects',
     'Agents',
+    'Projects',
     'Terminals',
     'New note',
     'Meeting',
@@ -143,8 +143,8 @@ test('every page row pops its own route alone; the click on the button never nav
   const pages: [string, string][] = [
     ['Inbox', '/attention'],
     ['Chat', '/new'],
-    ['Projects', '/tasks'],
     ['Agents', '/agents'],
+    ['Projects', '/tasks'],
     ['Meeting', '/meetings/new'],
     ['Secrets', '/secrets'],
     ['Library', '/artifacts'],
@@ -178,7 +178,7 @@ test('collapsed on a desktop: the icon rail, its toggle expanding it again; expa
   expect(document.querySelector('[data-sidebar="menu-item"]')).toBeNull()
   expect(document.querySelector('[data-rail-sections]')).not.toBeNull()
   const labels = [...document.querySelectorAll<HTMLElement>('[data-slot="sidebar"] [aria-label]')].map((el) => el.getAttribute('aria-label'))
-  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'New chat', 'New task', 'Projects', 'Agents', 'Terminals', 'New note', 'Meeting', 'Boards', 'Decks', 'Secrets', 'Library', 'Costs', 'Settings'])
+  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'New chat', 'New task', 'Agents', 'Projects', 'Terminals', 'New note', 'Meeting', 'Boards', 'Decks', 'Secrets', 'Library', 'Costs', 'Settings'])
     expect(labels).toContain(name)
   expect(labels).not.toContain('Talk')
   expect(labels).not.toContain('Talk (running)')
@@ -341,8 +341,8 @@ test('every sidebar row (all 13 in order + Settings) is a drag source with the r
     { expanded: () => row('Inbox').item.querySelector('a')!, railLabel: 'Inbox', expected: { kind: 'view', path: '/attention', title: 'Inbox' } },
     { expanded: () => row('Chat').item.querySelector('a')!, railLabel: 'New chat', expected: { kind: 'draft', title: 'New chat' } },
     { expanded: () => row('Task').item.querySelector('button')!, railLabel: 'New task', expected: { kind: 'deferred', title: 'New task' } },
-    { expanded: () => row('Projects').item.querySelector('a')!, railLabel: 'Projects', expected: { kind: 'view', path: '/tasks', title: 'Projects' } },
     { expanded: () => row('Agents').item.querySelector('a')!, railLabel: 'Agents', expected: { kind: 'view', path: '/agents', title: 'Agents' } },
+    { expanded: () => row('Projects').item.querySelector('a')!, railLabel: 'Projects', expected: { kind: 'view', path: '/tasks', title: 'Projects' } },
     { expanded: () => row('Terminals').item.querySelector('button')!, railLabel: 'Terminals', expected: { kind: 'deferred', title: 'New terminal' } },
     { expanded: () => row('Note').item.querySelector('button')!, railLabel: 'New note', expected: { kind: 'deferred', title: 'New note' } },
     { expanded: () => row('Meeting').item.querySelector('a')!, railLabel: 'Meeting', expected: { kind: 'view', path: '/meetings/new', title: 'Meeting' } },

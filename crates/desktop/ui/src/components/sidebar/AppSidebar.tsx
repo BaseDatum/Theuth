@@ -100,10 +100,10 @@ function RailTip({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * Left sidebar & collapsed icon rail: Inbox, Chat, Task, Projects, Agents, Terminals, Note, Meeting, Boards, Decks,
- * Secrets, Library, Costs, then Desks, plugin items, the chat list, and Settings; Search sits in the header beside the
- * toggle (49 §5.1). 97: the Agents pages and Library pages are grouped under their rows; the page under them carries
- * the tab band (`SectionBand`), so the rail stays short.
+ * Left sidebar & collapsed icon rail: Inbox, Workspace, Chat, Task, Agents, Projects, Terminals, Note, Meeting, Boards,
+ * Decks, Secrets, Library, Costs, then Desks, plugin items, the chat list, and Settings; Search sits in the header
+ * beside the toggle (49 §5.1). 97: the Agents pages and Library pages are grouped under their rows; the page under them
+ * carries the tab band (`SectionBand`), so the rail stays short.
  */
 export function AppSidebar({ session }: { session: string | undefined }) {
   const discovery = useConnection(s => s.discovery)
@@ -293,17 +293,17 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 </button>
               </RailTip>
             </Capability>
-            {projectsTab && (
-              <RailTip label="Projects">
-                <Link to={projectsTab.to} aria-label="Projects" className={RAIL_ITEM} data-active={section === 'projects' || undefined} data-tour="nav-projects" {...dragProjects}>
-                  <FolderKanban />
-                </Link>
-              </RailTip>
-            )}
             {agentsTab && (
               <RailTip label="Agents">
                 <Link to={agentsTab.to} aria-label="Agents" className={RAIL_ITEM} data-active={section === 'agents' || undefined} data-tour="nav-agents" {...dragAgents}>
                   <Bot />
+                </Link>
+              </RailTip>
+            )}
+            {projectsTab && (
+              <RailTip label="Projects">
+                <Link to={projectsTab.to} aria-label="Projects" className={RAIL_ITEM} data-active={section === 'projects' || undefined} data-tour="nav-projects" {...dragProjects}>
+                  <FolderKanban />
                 </Link>
               </RailTip>
             )}
@@ -473,14 +473,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               </button>
             </SidebarMenuButton>
           </SidebarMenuItem></Capability>
-          {projectsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-projects">
-            <SidebarMenuButton asChild isActive={section === 'projects'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to={projectsTab.to} {...dragProjects}>
-                <FolderKanban /> Projects
-              </Link>
-            </SidebarMenuButton>
-            <SidebarPopoutButton target={{ kind: 'page', path: projectsTab.to }} className="top-2 right-2" />
-          </SidebarMenuItem>)}
           {agentsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-agents">
             <SidebarMenuButton asChild isActive={section === 'agents'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to={agentsTab.to} {...dragAgents}>
@@ -488,6 +480,14 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               </Link>
             </SidebarMenuButton>
             <SidebarPopoutButton target={{ kind: 'page', path: agentsTab.to }} className="top-2 right-2" />
+          </SidebarMenuItem>)}
+          {projectsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-projects">
+            <SidebarMenuButton asChild isActive={section === 'projects'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
+              <Link to={projectsTab.to} {...dragProjects}>
+                <FolderKanban /> Projects
+              </Link>
+            </SidebarMenuButton>
+            <SidebarPopoutButton target={{ kind: 'page', path: projectsTab.to }} className="top-2 right-2" />
           </SidebarMenuItem>)}
           <TerminalsRow className="h-9 rounded-[10px] px-2.5" />
           <Capability required={noteRequirements} hide><SidebarMenuItem className="group/popout-row">

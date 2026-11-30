@@ -80,7 +80,9 @@ test('sectionOf lights the right sidebar row', () => {
 test('223: Agents keeps Agents, Routines and Autoresearch; Projects holds the projects list and the task board', () => {
   expect(GROUPS.agents.map((t) => t.label)).toEqual(['Agents', 'Routines', 'Autoresearch'])
   expect(GROUPS.projects.map((t) => t.to)).toEqual(['/projects', '/tasks'])
+  expect(GROUPS.library.find((t) => t.to === '/whiteboards')?.label).toBe('Boards')
   expect(pageTitle('/projects')).toBe('Projects')
   expect(pageTitle('/tasks')).toBe('Tasks')
+  expect(pageTitle('/whiteboards')).toBe('Boards')
   expect(pageTitle('/projects/theuth')).toBeUndefined()
 })
