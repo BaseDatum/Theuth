@@ -28,6 +28,7 @@ import {
   picked,
   placeOrQueuePayload,
   workspaceChatLeaves,
+  workspaceColorClass,
   type WorkspaceRecord,
   prepareStored,
   reopenClosed,
@@ -491,6 +492,7 @@ function EmptyWorkspace() {
   const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
   const idx = workspaces.findIndex((w) => w.id === activeWorkspaceId)
   const activeWs = idx >= 0 ? workspaces[idx] : workspaces[0]
+  const activeColor = workspaceColorClass(activeWs?.color)
   const shortcutHint = idx >= 0 && idx < 9 ? `${isApple() ? '⌘' : 'Ctrl+'}${idx + 1}` : null
   const switcherHint = isApple() ? '⌘`' : 'Ctrl+`'
   return (
@@ -506,8 +508,8 @@ function EmptyWorkspace() {
           <LayoutDashboard className="size-5" />
         </div>
         <div className="flex items-center gap-2">
-          {activeWs?.color && (
-            <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: activeWs.color }} aria-hidden />
+          {activeColor && (
+            <span className={cn('size-2 shrink-0 rounded-full', activeColor)} aria-hidden />
           )}
           <h2 className="text-sm font-medium text-fg-primary">{activeWs?.name ?? 'Workspace'}</h2>
           {shortcutHint && (

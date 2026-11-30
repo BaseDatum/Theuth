@@ -7,6 +7,7 @@ import {
   DEFAULT_WORKSPACE_NAME,
   hydrateWorkspaces,
   nextWorkspaceName,
+  normalizeWorkspaceColor,
   onPaneClosed,
   placePayload,
   prepareStored,
@@ -14,10 +15,13 @@ import {
   tileLeaf,
   usePanes,
   VERSION,
+  WORKSPACE_COLORS,
   WORKSPACES_STORAGE_KEY,
   workspaceChatLeaves,
+  workspaceColorClass,
   workspacePaneCount,
 } from './panes'
+import { PROJECT_COLOR_KEYS } from './project-style'
 import { tiling, TYPES, untile } from './panes.testing'
 import { closeAllTiles, openTile, tileId } from './tiles'
 import { useWebViews, webLeaf } from './web-views'
@@ -72,10 +76,10 @@ test('createWorkspace creates an EMPTY workspace (no panes), activates it, and d
   expect(leaves()).toEqual(['a', 'b'])
 
   expect(nextWorkspaceName(usePanes.getState().workspaces)).toBe('Workspace 2')
-  const created = usePanes.getState().createWorkspace('', { color: '#2563eb' })
+  const created = usePanes.getState().createWorkspace('', { color: 'lapis' })
 
   expect(created.name).toBe('Workspace 2')
-  expect(created.color).toBe('#2563eb')
+  expect(created.color).toBe('lapis')
   expect(created.layout).toBeNull()
   expect(usePanes.getState().activeWorkspaceId).toBe(created.id)
   expect(leaves()).toEqual([])
@@ -140,8 +144,11 @@ test('renameWorkspace updates name and rejects blank names; setWorkspaceColor se
   expect(usePanes.getState().renameWorkspace(mainId, '  Daily  ')).toBe(true)
   expect(usePanes.getState().workspaces[0]!.name).toBe('Daily')
 
-  expect(usePanes.getState().setWorkspaceColor(mainId, '#16a34a')).toBe(true)
-  expect(usePanes.getState().workspaces[0]!.color).toBe('#16a34a')
+  expect(usePanes.getState().setWorkspaceColor(mainId, 'malachite')).toBe(true)
+  expect(usePanes.getState().workspaces[0]!.color).toBe('malachite')
+
+  expect(usePanes.getState().setWorkspaceColor(mainId, '#2563eb')).toBe(true)
+  expect(usePanes.getState().workspaces[0]!.color).toBe('lapis')
 
   expect(usePanes.getState().setWorkspaceColor(mainId, undefined)).toBe(true)
   expect(usePanes.getState().workspaces[0]!.color).toBeUndefined()
@@ -333,4 +340,51 @@ test('prepareStored with keep preserves a fresh session and its tiles even when 
   prepareStored({ engine, sessions: new Set(['other']), types: new Set(TYPES), keep: 'new-s' })
   tiling([], { persisted: true })
   expect(leaves()).toEqual(['new-s', jobsLeaf])
+})
+
+test('migrates persisted legacy hex and unknown workspace colours to mineral keys and re-persists', () => {
+  expect(WORKSPACE_COLORS).toBe(PROJECT_COLOR_KEYS)
+  expect(normalizeWorkspaceColor('#f00')).toBe('carnelian')
+  expect(normalizeWorkspaceColor('teal')).toBe('faience')
+  expect(workspaceColorClass('lapis')).toBe('bg-project-lapis')
+  expect(workspaceColorClass('#2563eb')).toBe('bg-project-lapis')
+  expect(workspaceColorClass(undefined)).toBeUndefined()
+
+  localStorage.setItem(
+    WORKSPACES_STORAGE_KEY,
+    JSON.stringify({
+      version: VERSION,
+      activeId: 'w-carnelian',
+      workspaces: [
+        { id: 'w-carnelian', name: 'Carnelian', color: '#8f2f1f', layout: null },
+        { id: 'w-lapis', name: 'Lapis', color: '#2563eb', layout: null },
+        { id: 'w-malachite', name: 'Malachite', color: '#16a34a', layout: null },
+        { id: 'w-sand', name: 'Sand', color: '#b7791f', layout: null },
+        { id: 'w-slate', name: 'Slate', color: '#6b7280', layout: null },
+        { id: 'w-red', name: 'Bright Red', color: '#ff0000', layout: null },
+        { id: 'w-bogus', name: 'Bogus', color: 'bogus', layout: null },
+        { id: 'w-none', name: 'Plain', layout: null },
+      ],
+    }),
+  )
+
+  const loaded = hydrateWorkspaces()
+  const byId = Object.fromEntries(loaded.workspaces.map((w) => [w.id, w.color]))
+  expect(byId).toEqual({
+    'w-carnelian': 'carnelian',
+    'w-lapis': 'lapis',
+    'w-malachite': 'malachite',
+    'w-sand': 'sand',
+    'w-slate': 'slate',
+    'w-red': 'carnelian',
+    'w-bogus': 'slate',
+    'w-none': undefined,
+  })
+
+  const persisted = JSON.parse(localStorage.getItem(WORKSPACES_STORAGE_KEY)!) as {
+    workspaces: { id: string; color?: string }[]
+  }
+  const persistedById = Object.fromEntries(persisted.workspaces.map((w) => [w.id, w.color]))
+  expect(persistedById).toEqual(byId)
+  expect('color' in persisted.workspaces.find((w) => w.id === 'w-none')!).toBe(false)
 })

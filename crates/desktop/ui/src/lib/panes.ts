@@ -11,6 +11,7 @@ import { create } from 'zustand'
 import { emptyDocument, type LayoutDocument, type LayoutNode, type PanelNode, type Placement, sanitize, type SplitNode, type ViewInfo, type ViewRecord, type WorkspaceHandle } from '@danfessler/trellis'
 import { useEngines } from '@/link/engines'
 import { openPopout, POPOUT } from '@/lib/popout'
+import { bgColorFor, PROJECT_COLOR_KEYS, type ProjectColorKey, resolveColorKey } from '@/lib/project-style'
 import { availableViews, normalizeViewPath, parseSessionViewPath, validateViewPath, type ViewCatalogEntry, viewTitle } from '@/lib/view-title'
 import { isWeb, type WebView, useWebViews, webId, webLeaf } from '@/lib/web-views'
 
@@ -102,7 +103,80 @@ export const VERSION = 1
 export const WORKSPACES_STORAGE_KEY = 'theuth.workspaces'
 export const DEFAULT_WORKSPACE_ID = 'main'
 export const DEFAULT_WORKSPACE_NAME = 'Main'
-export const WORKSPACE_COLORS = ['#8f2f1f', '#2563eb', '#16a34a', '#b7791f', '#6b7280'] as const
+export const WORKSPACE_COLORS = PROJECT_COLOR_KEYS
+
+/** Legacy workspace hex swatches → their mineral palette replacements. */
+const LEGACY_WORKSPACE_HEX: Record<string, ProjectColorKey> = {
+  '#8f2f1f': 'carnelian',
+  '#2563eb': 'lapis',
+  '#16a34a': 'malachite',
+  '#b7791f': 'sand',
+  '#6b7280': 'slate',
+}
+
+/** Light-mode `:root` `--project-*` RGB values (from `src/styles.css`) for nearest-colour migration of arbitrary hexes. */
+const MINERAL_LIGHT_RGB: readonly (readonly [ProjectColorKey, number, number, number])[] = [
+  ['ochre', 0x1d, 0x5f, 0x82],
+  ['carnelian', 0x8f, 0x2f, 0x1f],
+  ['malachite', 0x26, 0x5c, 0x47],
+  ['faience', 0x3d, 0x6b, 0x66],
+  ['lapis', 0x3c, 0x5a, 0x86],
+  ['nile', 0x6b, 0x7a, 0x24],
+  ['umber', 0x7a, 0x4a, 0x2a],
+  ['slate', 0x56, 0x64, 0x72],
+  ['sand', 0x8a, 0x6f, 0x42],
+  ['plum', 0x7d, 0x3f, 0x5c],
+]
+
+function parseHexRgb(hex: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(hex)
+  if (!m) return null
+  const digits = m[1]!
+  if (digits.length === 3) {
+    return [
+      parseInt(digits[0]! + digits[0]!, 16),
+      parseInt(digits[1]! + digits[1]!, 16),
+      parseInt(digits[2]! + digits[2]!, 16),
+    ]
+  }
+  return [
+    parseInt(digits.slice(0, 2), 16),
+    parseInt(digits.slice(2, 4), 16),
+    parseInt(digits.slice(4, 6), 16),
+  ]
+}
+
+/** Normalize a stored or user-supplied workspace colour to a canonical `ProjectColorKey`, or `undefined` when empty. */
+export function normalizeWorkspaceColor(color: string | null | undefined): ProjectColorKey | undefined {
+  if (!color) return undefined
+  const trimmed = color.trim()
+  if (!trimmed) return undefined
+  const resolved = resolveColorKey(trimmed)
+  if (resolved) return resolved
+  const lower = trimmed.toLowerCase()
+  if (Object.hasOwn(LEGACY_WORKSPACE_HEX, lower)) return LEGACY_WORKSPACE_HEX[lower]!
+  const rgb = parseHexRgb(lower)
+  if (rgb) {
+    let bestKey: ProjectColorKey = 'slate'
+    let bestDist = Infinity
+    for (const [key, r, g, b] of MINERAL_LIGHT_RGB) {
+      const dr = rgb[0] - r
+      const dg = rgb[1] - g
+      const db = rgb[2] - b
+      const dist = dr * dr + dg * dg + db * db
+      if (dist < bestDist) {
+        bestDist = dist
+        bestKey = key
+      }
+    }
+    return bestKey
+  }
+  return 'slate'
+}
+
+/** Tailwind background class (`bg-project-<key>`) for a workspace colour, or `undefined` when unset. */
+export const workspaceColorClass = (color: string | null | undefined): string | undefined =>
+  bgColorFor(normalizeWorkspaceColor(color))
 
 export type WorkspaceRecord = {
   id: string
@@ -225,13 +299,15 @@ function loadWorkspaces(): { workspaces: WorkspaceRecord[]; activeId: string } {
       if (parsed?.version === VERSION && Array.isArray(parsed.workspaces) && parsed.workspaces.length > 0) {
         const seen = new Set<string>()
         const workspaces: WorkspaceRecord[] = []
+        let colorMigrated = false
         for (const item of parsed.workspaces) {
           if (!item || typeof item !== 'object') continue
           const id = typeof item.id === 'string' && item.id.trim() ? item.id : safeRandomId()
           if (seen.has(id)) continue
           seen.add(id)
           const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : DEFAULT_WORKSPACE_NAME
-          const color = typeof item.color === 'string' && item.color.trim() ? item.color.trim() : undefined
+          const color = normalizeWorkspaceColor(typeof item.color === 'string' ? item.color : undefined)
+          if (item.color !== color) colorMigrated = true
           const parsedRoute = parseWorkspaceHref(typeof item.route === 'string' ? item.route : undefined)
           const route = parsedRoute.kind === 'route' ? parsedRoute.href : undefined
           const layout = normalizeDoc(item.layout)
@@ -242,6 +318,7 @@ function loadWorkspaces(): { workspaces: WorkspaceRecord[]; activeId: string } {
             typeof parsed.activeId === 'string' && workspaces.some((w) => w.id === parsed.activeId)
               ? parsed.activeId
               : workspaces[0]!.id
+          if (colorMigrated) persistWorkspaces(workspaces, activeId)
           const active = workspaces.find((w) => w.id === activeId)
           syncLegacyStorage(active?.layout ?? null)
           return { workspaces, activeId }
@@ -771,10 +848,11 @@ export const usePanes = create<PanesStore>()((set, get) => ({
   createWorkspace(name, opts) {
     const { workspaces } = get()
     const trimmed = name?.trim() ?? ''
+    const color = normalizeWorkspaceColor(opts?.color)
     const record: WorkspaceRecord = {
       id: safeRandomId(),
       name: trimmed || nextWorkspaceName(workspaces),
-      ...(opts?.color ? { color: opts.color } : {}),
+      ...(color ? { color } : {}),
       layout: null,
     }
     const next = [...workspaces, record]
@@ -851,7 +929,7 @@ export const usePanes = create<PanesStore>()((set, get) => ({
   setWorkspaceColor(id, color) {
     const { workspaces, activeWorkspaceId } = get()
     if (!workspaces.some((w) => w.id === id)) return false
-    const clean = color?.trim() || undefined
+    const clean = normalizeWorkspaceColor(color)
     const next = workspaces.map((w) => {
       if (w.id !== id) return w
       if (clean) return { ...w, color: clean }

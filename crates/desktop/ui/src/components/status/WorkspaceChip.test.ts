@@ -82,11 +82,12 @@ test('chip renders active workspace name, optional colour dot, and ▴ in Status
   expect(chip().querySelector('[data-workspace-chip-dot]')).toBeNull()
 
   await act(async () => {
-    usePanes.getState().setWorkspaceColor('main', '#8f2f1f')
+    usePanes.getState().setWorkspaceColor('main', 'carnelian')
   })
   const dot = chip().querySelector<HTMLElement>('[data-workspace-chip-dot]')!
   expect(dot).not.toBeNull()
-  expect(dot.style.backgroundColor).toBeTruthy()
+  expect(dot.className).toContain('bg-project-carnelian')
+  expect(dot.style.backgroundColor).toBe('')
   await unmount()
 
   // Guest bar stays notices-only: no workspace chip.
@@ -103,8 +104,8 @@ test('chip renders active workspace name, optional colour dot, and ▴ in Status
 
 test('tapping the chip opens the popover listing workspaces; selecting switches activeWorkspaceId and navigates', async () => {
   tiling(['chat-a'])
-  usePanes.getState().setWorkspaceColor('main', '#8f2f1f')
-  const review = usePanes.getState().createWorkspace('Review', { color: '#2563eb' })
+  usePanes.getState().setWorkspaceColor('main', 'carnelian')
+  const review = usePanes.getState().createWorkspace('Review', { color: 'lapis' })
   usePanes.getState().switchWorkspace('main')
 
   await mount(h(StatusBar))
@@ -138,8 +139,8 @@ test('tapping the chip opens the popover listing workspaces; selecting switches 
 })
 
 test('horizontal swipe left/right on the chip steps workspaces with wrap-around without opening the popover', async () => {
-  const review = usePanes.getState().createWorkspace('Review', { color: '#2563eb' })
-  const meetings = usePanes.getState().createWorkspace('Meetings', { color: '#16a34a' })
+  const review = usePanes.getState().createWorkspace('Review', { color: 'lapis' })
+  const meetings = usePanes.getState().createWorkspace('Meetings', { color: 'malachite' })
   usePanes.getState().switchWorkspace('main')
 
   await mount(h(WorkspaceChip))

@@ -10,12 +10,13 @@ import { isApple, label } from '@/lib/chord'
 import {
   nextWorkspaceName,
   usePanes,
-  WORKSPACE_COLORS,
+  workspaceColorClass,
   workspacePaneCount,
   type WorkspaceRecord,
 } from '@/lib/panes'
 import { useShortcuts } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
+import { ProjectColorPicker } from './ProjectStyle'
 
 function shortcutHintFor(index: number): string | null {
   if (index < 0 || index >= 9) return null
@@ -256,6 +257,7 @@ export function WorkspaceSwitcherDialog({
             const count = workspacePaneCount(ws, liveWs, activeWorkspaceId)
             const hint = shortcutHintFor(index)
             const isRenaming = renamingId === ws.id
+            const wsColor = workspaceColorClass(ws.color)
 
             return (
               <li
@@ -274,8 +276,7 @@ export function WorkspaceSwitcherDialog({
                 )}
               >
                 <span
-                  className={cn('size-2 shrink-0 rounded-full', !ws.color && 'opacity-0')}
-                  style={ws.color ? { backgroundColor: ws.color } : undefined}
+                  className={cn('size-2 shrink-0 rounded-full', wsColor ?? 'opacity-0')}
                   aria-hidden
                 />
                 {isRenaming ? (
@@ -388,38 +389,16 @@ export function WorkspaceSwitcherDialog({
             </button>
             <div className="my-1 px-2 py-1">
               <div className="mb-1.5 text-[11px] text-fg-tertiary">Colour</div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  aria-label="No colour"
-                  onClick={() => {
-                    usePanes.getState().setWorkspaceColor(contextRecord.id, undefined)
-                    setContextMenu(null)
-                  }}
-                  className={cn(
-                    'flex size-4 items-center justify-center rounded-full border border-border text-[9px] text-fg-tertiary',
-                    !contextRecord.color && 'ring-2 ring-ring ring-offset-1',
-                  )}
-                >
-                  ×
-                </button>
-                {WORKSPACE_COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    aria-label={`Colour ${c}`}
-                    style={{ backgroundColor: c }}
-                    onClick={() => {
-                      usePanes.getState().setWorkspaceColor(contextRecord.id, c)
-                      setContextMenu(null)
-                    }}
-                    className={cn(
-                      'size-4 rounded-full',
-                      contextRecord.color === c && 'ring-2 ring-ring ring-offset-1',
-                    )}
-                  />
-                ))}
-              </div>
+              <ProjectColorPicker
+                value={contextRecord.color}
+                allowNone
+                size="sm"
+                className="max-w-48"
+                onChange={(c) => {
+                  usePanes.getState().setWorkspaceColor(contextRecord.id, c)
+                  setContextMenu(null)
+                }}
+              />
             </div>
             <div className="my-1 h-px bg-border" />
             <button
@@ -496,32 +475,7 @@ export function NewWorkspaceDialog({
 
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-fg-secondary">Colour</span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                aria-label="No colour"
-                onClick={() => setColor(undefined)}
-                className={cn(
-                  'flex size-5 items-center justify-center rounded-full border border-border text-[10px] text-fg-tertiary',
-                  !color && 'ring-2 ring-ring ring-offset-1',
-                )}
-              >
-                ×
-              </button>
-              {WORKSPACE_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  aria-label={`Colour ${c}`}
-                  style={{ backgroundColor: c }}
-                  onClick={() => setColor(c)}
-                  className={cn(
-                    'size-5 rounded-full transition-transform hover:scale-105',
-                    color === c && 'ring-2 ring-ring ring-offset-1',
-                  )}
-                />
-              ))}
-            </div>
+            <ProjectColorPicker value={color} allowNone size="md" onChange={setColor} />
           </div>
 
           {nextHint && (

@@ -5,7 +5,7 @@ import { navigateToWorkspace } from '@/components/chat/Panes'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/components/ui/sidebar'
 import { isApple } from '@/lib/chord'
-import { usePanes, workspacePaneCount, type WorkspaceRecord } from '@/lib/panes'
+import { usePanes, workspaceColorClass, workspacePaneCount, type WorkspaceRecord } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 import { CLOSE_DELAY } from './Rail'
 
@@ -40,6 +40,7 @@ export function WorkspaceRow({ className }: { className?: string }) {
   const workspaces = usePanes((s) => s.workspaces)
   const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
   const active = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0]
+  const activeColor = workspaceColorClass(active?.color)
   const isActiveView = useInWorkspaceView()
 
   return (
@@ -64,10 +65,9 @@ export function WorkspaceRow({ className }: { className?: string }) {
             data-active-workspace-name=""
             className="ml-auto flex min-w-0 max-w-[5.5rem] items-center gap-1 text-xs text-fg-tertiary"
           >
-            {active.color && (
+            {activeColor && (
               <span
-                className="size-1.5 shrink-0 rounded-full"
-                style={{ backgroundColor: active.color }}
+                className={cn('size-1.5 shrink-0 rounded-full', activeColor)}
                 aria-hidden
               />
             )}
@@ -112,6 +112,7 @@ export function WorkspacesRailMenu({
           const isCurrent = ws.id === activeWorkspaceId
           const count = workspacePaneCount(ws, liveWs, activeWorkspaceId)
           const hint = shortcutHint(i)
+          const wsColor = workspaceColorClass(ws.color)
           return (
             <li key={ws.id}>
               <button
@@ -124,10 +125,9 @@ export function WorkspacesRailMenu({
                   openWorkspaceSwitcher()
                 }}
               >
-                {ws.color && (
+                {wsColor && (
                   <span
-                    className="size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: ws.color }}
+                    className={cn('size-2 shrink-0 rounded-full', wsColor)}
                     aria-hidden
                   />
                 )}
@@ -160,6 +160,7 @@ export function WorkspaceRail({ itemClass, wrap }: { itemClass: string; wrap(tri
   const workspaces = usePanes((s) => s.workspaces)
   const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
   const active = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0]
+  const activeColor = workspaceColorClass(active?.color)
   const isActiveView = useInWorkspaceView()
   const [open, setOpen] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -211,10 +212,9 @@ export function WorkspaceRail({ itemClass, wrap }: { itemClass: string; wrap(tri
           >
             <span className="relative inline-flex">
               <LayoutDashboard className="size-[18px]" />
-              {active?.color && (
+              {activeColor && (
                 <span
-                  className="pointer-events-none absolute -top-1 -right-1 size-2 rounded-full ring-2 ring-sidebar"
-                  style={{ backgroundColor: active.color }}
+                  className={cn('pointer-events-none absolute -top-1 -right-1 size-2 rounded-full ring-2 ring-sidebar', activeColor)}
                   aria-hidden
                 />
               )}

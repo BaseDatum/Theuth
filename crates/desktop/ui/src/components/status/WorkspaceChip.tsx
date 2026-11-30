@@ -15,7 +15,7 @@ import { navigateToWorkspace } from '@/components/chat/Panes'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { motionAllowed } from '@/lib/animations'
 import { isApple } from '@/lib/chord'
-import { usePanes, type WorkspaceRecord } from '@/lib/panes'
+import { usePanes, workspaceColorClass, type WorkspaceRecord } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 
 /** Horizontal drag distance (px) on the chip required to step to the next/previous workspace. */
@@ -98,7 +98,8 @@ export function WorkspaceChip() {
   if (!active) return null
 
   const canDelete = workspaces.length > 1
-  const anyColor = workspaces.some((w) => Boolean(w.color))
+  const anyColor = workspaces.some((w) => Boolean(workspaceColorClass(w.color)))
+  const activeColor = workspaceColorClass(active.color)
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next)
@@ -269,11 +270,10 @@ export function WorkspaceChip() {
         >
           {/* Touch hit area (44 px tall) without growing the 18–22 px status bar. */}
           <span aria-hidden className="pointer-coarse:block absolute -inset-x-1.5 top-1/2 hidden h-11 -translate-y-1/2 ios:block" />
-          {active.color && (
+          {activeColor && (
             <span
               data-workspace-chip-dot=""
-              className="size-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: active.color }}
+              className={cn('size-1.5 shrink-0 rounded-full', activeColor)}
               aria-hidden
             />
           )}
@@ -321,6 +321,7 @@ export function WorkspaceChip() {
               const isRenaming = renamingId === ws.id
               const actionsOpen = actionId === ws.id
               const hint = shortcutHint(i)
+              const wsColor = workspaceColorClass(ws.color)
               return (
                 <li key={ws.id} role="option" aria-selected={isActive} className="flex flex-col gap-0.5">
                   {isRenaming ? (
@@ -328,10 +329,9 @@ export function WorkspaceChip() {
                       onSubmit={commitRename}
                       className="flex min-h-8 items-center gap-1.5 rounded-lg bg-accent/50 px-2 py-1 pointer-coarse:min-h-11 ios:min-h-11"
                     >
-                      {ws.color && (
+                      {wsColor && (
                         <span
-                          className="size-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: ws.color }}
+                          className={cn('size-2 shrink-0 rounded-full', wsColor)}
                           aria-hidden
                         />
                       )}
@@ -386,8 +386,7 @@ export function WorkspaceChip() {
                     >
                       {anyColor && (
                         <span
-                          className={cn('size-2 shrink-0 rounded-full', !ws.color && 'opacity-0')}
-                          style={ws.color ? { backgroundColor: ws.color } : undefined}
+                          className={cn('size-2 shrink-0 rounded-full', wsColor ?? 'opacity-0')}
                           aria-hidden
                         />
                       )}

@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { hydrateWorkspaces, STORAGE_KEY, usePanes, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
+import { PROJECT_COLOR_KEYS } from '@/lib/project-style'
 import { tiling, untile } from '@/lib/panes.testing'
 import { WorkspaceHost } from './WorkspaceSwitcher'
 import { WorkspacesRailMenu } from './Workspaces'
@@ -55,7 +56,7 @@ afterEach(async () => {
 
 test('WorkspaceHost switches via theuth:switch-workspace, opens switcher via theuth:workspace-switcher, filters and switches on Enter', async () => {
   tiling(['a'])
-  const review = usePanes.getState().createWorkspace('Review', { color: '#2563eb' })
+  const review = usePanes.getState().createWorkspace('Review', { color: 'lapis' })
   usePanes.getState().switchWorkspaceByIndex(0)
   await mountHost()
 
@@ -168,8 +169,8 @@ test('WorkspacesRailMenu lists all workspaces with ⌘N hints and switches on cl
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   const list = [
-    { id: 'main', name: 'Main', color: '#8f2f1f', layout: null },
-    { id: 'rev', name: 'Review', color: '#2563eb', layout: null },
+    { id: 'main', name: 'Main', color: 'carnelian', layout: null },
+    { id: 'rev', name: 'Review', color: 'lapis', layout: null },
   ]
   await act(async () => {
     root.render(h(WorkspacesRailMenu, { workspaces: list, activeWorkspaceId: 'main', onSelect, onNew }))
@@ -234,4 +235,64 @@ test('WorkspaceHost tracks router pathname per workspace, ignores transient rout
     window.dispatchEvent(new CustomEvent('theuth:switch-workspace', { detail: { index: 1 } }))
   })
   expect(navigate).toHaveBeenCalledWith({ href: '/tasks?filter=mine' })
+})
+
+test('context menu and NewWorkspaceDialog colour pickers render bg-project-* radios and store mineral keys', async () => {
+  await mountHost()
+
+  // NewWorkspaceDialog picker renders "No colour" + all 10 bg-project-* radios.
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('theuth:new-workspace'))
+  })
+  const newGroup = document.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Colour"]')!
+  expect(newGroup).not.toBeNull()
+  const newRadios = [...newGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+  expect(newRadios).toHaveLength(PROJECT_COLOR_KEYS.length + 1)
+  expect(newRadios[0]!.getAttribute('aria-label')).toBe('No colour')
+  expect(newRadios[0]!.getAttribute('aria-checked')).toBe('true')
+  for (const key of PROJECT_COLOR_KEYS) {
+    const label = key[0]!.toUpperCase() + key.slice(1)
+    const radio = newGroup.querySelector<HTMLButtonElement>(`[role="radio"][aria-label="${label}"]`)!
+    expect(radio).not.toBeNull()
+    const swatch = radio.querySelector<HTMLElement>('span')!
+    expect(swatch.className).toContain(`bg-project-${key}`)
+    expect(swatch.style.backgroundColor).toBe('')
+  }
+
+  // Pick Faience and submit NewWorkspaceDialog.
+  const faienceRadio = newGroup.querySelector<HTMLButtonElement>('[role="radio"][aria-label="Faience"]')!
+  await act(async () => faienceRadio.click())
+  expect(faienceRadio.getAttribute('aria-checked')).toBe('true')
+  const form = document.querySelector<HTMLInputElement>('#new-workspace-name')!.closest('form')!
+  await act(async () => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  })
+  const created = usePanes.getState().workspaces[1]!
+  expect(created.color).toBe('faience')
+
+  // Open switcher and verify row dot uses bg-project-faience without inline style.
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))
+  })
+  const createdRow = document.querySelector<HTMLElement>(`[data-workspace-item="${created.id}"]`)!
+  const rowDot = createdRow.querySelector<HTMLElement>('span.rounded-full')!
+  expect(rowDot.className).toContain('bg-project-faience')
+  expect(rowDot.style.backgroundColor).toBe('')
+
+  // Right-click opens context menu with bg-project-* radios; selecting Plum updates the workspace.
+  await act(async () => {
+    createdRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }))
+  })
+  const menu = document.querySelector<HTMLElement>('[data-workspace-context-menu]')!
+  const menuGroup = menu.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Colour"]')!
+  expect(menuGroup).not.toBeNull()
+  const menuRadios = [...menuGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+  expect(menuRadios).toHaveLength(PROJECT_COLOR_KEYS.length + 1)
+  expect(menuGroup.querySelector<HTMLButtonElement>('[role="radio"][aria-label="Faience"]')!.getAttribute('aria-checked')).toBe('true')
+  const plumRadio = menuGroup.querySelector<HTMLButtonElement>('[role="radio"][aria-label="Plum"]')!
+  expect(plumRadio.querySelector('span')!.className).toContain('bg-project-plum')
+
+  await act(async () => plumRadio.click())
+  expect(usePanes.getState().workspaces.find((w) => w.id === created.id)?.color).toBe('plum')
+  expect(document.querySelector('[data-workspace-context-menu]')).toBeNull()
 })
