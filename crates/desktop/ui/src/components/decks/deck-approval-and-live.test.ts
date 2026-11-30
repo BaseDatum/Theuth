@@ -255,7 +255,7 @@ describe('DeckView B3 approval hardening, H8 section CAS, and L1 runtime buttons
     // Full metadata visible before approval
     expect(el.querySelector('[data-deck-review-revision-sha256]')?.textContent).toBe('digest-aaa')
     expect(el.querySelector('[data-deck-review-code-sha256]')?.textContent).toBe('code-111')
-    expect(el.querySelector('[data-deck-review-schedule]')?.textContent).toContain('every 30s')
+    expect(el.querySelector('[data-deck-review-schedule]')?.textContent).toContain('every 30 s')
     expect(el.querySelector('[data-deck-review-actions]')?.textContent).toContain('triage')
     expect(el.querySelector('[data-deck-review-code]')?.textContent).toContain('def on_step(): pass # v1')
 
@@ -331,7 +331,7 @@ describe('DeckView B3 approval hardening, H8 section CAS, and L1 runtime buttons
     })
 
     const saveBtn = Array.from(el.querySelectorAll('button')).find((b) => b.textContent?.includes('Save'))!
-    expect(saveBtn.textContent).toContain('rev 3')
+    expect(saveBtn.textContent).toContain('Revision 3')
     await act(async () => {
       saveBtn.click()
     })
@@ -875,7 +875,7 @@ describe('DeckView Phase 2: H12 chrome/title/popout, Medium #1/#2/#8/#11/#12, an
       el.querySelector<HTMLButtonElement>('button[aria-label="Edit Ops Notes"]')!.click()
     })
     await act(async () => {
-      const saveBtn = [...el.querySelectorAll('button')].find((b) => b.textContent?.includes('Save (rev 3'))!
+      const saveBtn = [...el.querySelectorAll('button')].find((b) => b.textContent?.includes('Save (Revision 3'))!
       saveBtn.click()
     })
 
