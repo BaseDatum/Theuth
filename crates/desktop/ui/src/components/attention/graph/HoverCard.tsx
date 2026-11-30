@@ -32,7 +32,7 @@ export function HoverCard({ node, attention, now, expiresAt }: { node: GraphNode
         <div className="min-w-0 flex-1">
           <p className="text-sm leading-snug font-semibold break-words">{nodeLabel(node)}</p>
           <p className="mt-0.5 flex items-center gap-1.5 text-fg-tertiary">
-            {node.agent && <HarnessGlyph agent={node.agent} className="size-3 shrink-0" />}
+            {node.agent && <HarnessGlyph agent={node.agent} animate={statusOf(node) === 'working'} className="size-3 shrink-0" />}
             {node.observed && <EyeMark />}
             <span>{KIND[node.kind].label}</span>
           </p>

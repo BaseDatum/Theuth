@@ -1,3 +1,4 @@
+import { ThetaGlyph } from '@/components/Mark'
 import { THEUTH } from '@/components/tasks/helpers'
 import type { RemoteAgent } from '@/components/tasks/home'
 import { Switch } from '@/components/ui/switch'
@@ -31,7 +32,7 @@ export function AgentAvatar({ name, title, size = 36, className }: { name: strin
       className={cn('inline-flex shrink-0 items-center justify-center rounded-full font-semibold select-none', root ? 'bg-primary text-primary-foreground' : 'text-white', className)}
       style={{ width: size, height: size, fontSize: Math.round(size * 0.38), background: root ? undefined : `oklch(0.62 0.14 ${hue(name)})` }}
     >
-      {root ? 'θ' : initials(title || name)}
+      {root ? <ThetaGlyph size={Math.round(size * 0.62)} /> : initials(title || name)}
     </span>
   )
 }

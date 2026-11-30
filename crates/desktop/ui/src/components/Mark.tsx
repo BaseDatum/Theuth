@@ -63,9 +63,9 @@ export function SendMark({ pulse, arrive = false, className }: { pulse: number; 
  * `currentColor`, the pen on top at half strength, no carnelian. `animate` runs the GPU-composited eclipse pulse
  * (`.theta-glyph-eclipse`, 3 s); still, it rests on the logo crescent.
  */
-export function ThetaGlyph({ animate = false, className }: { animate?: boolean; className?: string }) {
+export function ThetaGlyph({ animate = false, size, className }: { animate?: boolean; size?: number; className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" className={cn('shrink-0', className)} aria-hidden="true">
+    <svg viewBox="0 0 24 24" width={size} height={size} className={cn('shrink-0', className)} aria-hidden="true">
       {animate && <circle className="theta-glyph-eclipse-disc" cx="12" cy="12" r="9.5" fill="currentColor" />}
       <path
         className={animate ? 'theta-glyph-eclipse' : 'theta-glyph-rest'}

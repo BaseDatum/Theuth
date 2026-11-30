@@ -1,8 +1,9 @@
-// Which harness runs a subagent, as a 14 px single-colour line glyph in the lucide style (24 viewBox, stroke =
-// currentColor, round caps, no fill), and its model as a compact label. Simplified marks drawn here, not brand logos.
+// Which harness runs a subagent, as a 14 px single-colour glyph in the lucide 24-unit grid (`ThetaGlyph` for theuth,
+// line drawings for external harnesses), and its model as a compact label. Simplified marks drawn here, not brand logos.
 
-import { Bot, Terminal } from 'lucide-react'
+import { Terminal } from 'lucide-react'
 import type { ReactNode, SVGProps } from 'react'
+import { ThetaGlyph } from '@/components/Mark'
 
 export type HarnessKey = 'theuth' | 'omp' | 'claude' | 'opencode' | 'codex' | 'antigravity' | 'terminal'
 
@@ -28,7 +29,7 @@ export function harnessKey(agent: string | null | undefined): HarnessKey {
   return PREFIXES.find(([prefix]) => key.startsWith(prefix))?.[1] ?? 'terminal'
 }
 
-type Glyph = (props: { className?: string }) => ReactNode
+type Glyph = (props: { className?: string; animate?: boolean }) => ReactNode
 
 const line: SVGProps<SVGSVGElement> = {
   viewBox: '0 0 24 24',
@@ -41,7 +42,7 @@ const line: SVGProps<SVGSVGElement> = {
 }
 
 const GLYPHS: Record<HarnessKey, Glyph> = {
-  theuth: ({ className }) => <Bot className={className} strokeWidth={1.75} aria-hidden />,
+  theuth: ({ className, animate }) => <ThetaGlyph animate={animate} className={className} />,
   terminal: ({ className }) => <Terminal className={className} strokeWidth={1.75} aria-hidden />,
   // A π: omp is oh-my-pi.
   omp: ({ className }) => (
@@ -84,10 +85,18 @@ const GLYPHS: Record<HarnessKey, Glyph> = {
   ),
 }
 
-/** The harness glyph of `agent` (see `harnessKey`). */
-export function HarnessGlyph({ agent, className }: { agent: string | null | undefined; className?: string }) {
+/** The harness glyph of `agent` (see `harnessKey`). `animate` runs theuth's own eclipse pulse; external harness marks stay static. */
+export function HarnessGlyph({
+  agent,
+  className,
+  animate = false,
+}: {
+  agent: string | null | undefined
+  className?: string
+  animate?: boolean
+}) {
   const Glyph = GLYPHS[harnessKey(agent)]
-  return <Glyph className={className} />
+  return <Glyph className={className} animate={animate} />
 }
 
 /**

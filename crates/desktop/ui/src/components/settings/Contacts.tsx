@@ -2,6 +2,8 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { Bot, CircleCheck, Copy, MessageSquare, MoreHorizontal, Plus, ScanLine, ShieldAlert, X } from 'lucide-react'
+import { ThetaGlyph } from '@/components/Mark'
+import { THEUTH } from '@/components/tasks/helpers'
 import { QRCodeSVG } from 'qrcode.react'
 import { Fragment, type ReactNode, type Ref, useCallback, useEffect, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
@@ -187,10 +189,11 @@ export function WaitingRow({ w }: { w: FirstWaiting }) {
 
 /** One export as a chip: an agent or a chat (191: `on xeus` for a chat on another machine), and why it is paused (W-41, §12.10). */
 export function ExportChip({ name, exp, on }: { name: string; exp: Export | undefined; on?: string | null }) {
+  const theuthTarget = exp?.target.kind === 'agent' && exp.target.agent === THEUTH
   const Icon = exp?.target.kind === 'agent' ? Bot : MessageSquare
   return (
     <span className={cn(CHIP, 'max-w-full', exp?.paused && 'text-fg-tertiary')}>
-      <Icon className="size-3 shrink-0" aria-hidden="true" />
+      {theuthTarget ? <ThetaGlyph className="size-3" /> : <Icon className="size-3 shrink-0" aria-hidden="true" />}
       <span className="truncate">
         {exp?.description || name}
         {on && ` · on ${on}`}
@@ -1020,7 +1023,7 @@ function Access({ c, exports, focused }: { c: Contact; exports: readonly Export[
                         className="flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm hover:bg-layer-2 disabled:opacity-50 pointer-coarse:min-h-11"
                         onClick={() => grant.mutate({ contact: c, target: p.target, title: p.title })}
                       >
-                        {g === 'Agents' ? <Bot className="size-3.5 shrink-0" aria-hidden="true" /> : <MessageSquare className="size-3.5 shrink-0" aria-hidden="true" />}
+                        {p.target.kind === 'agent' && p.target.agent === THEUTH ? <ThetaGlyph className="size-3.5" /> : g === 'Agents' ? <Bot className="size-3.5 shrink-0" aria-hidden="true" /> : <MessageSquare className="size-3.5 shrink-0" aria-hidden="true" />}
                         <span className="min-w-0 flex-1 truncate">{p.title}</span>
                         <span className="shrink-0 rounded-[4px] bg-layer-3 px-1 text-[10px] leading-4 text-fg-tertiary">{p.detail}</span>
                       </button>

@@ -1,4 +1,5 @@
-import { Bot, Square } from 'lucide-react'
+import { Square } from 'lucide-react'
+import { ThetaGlyph } from '@/components/Mark'
 import { createPortal } from 'react-dom'
 import { Button } from '@/components/ui/button'
 import { stopAgent, useHiddenAgents } from '@/lib/web-view-agent'
@@ -20,7 +21,7 @@ export function AgentTileBanner() {
         const text = `Agent is using ${host} in a hidden tile`
         return (
           <div key={id} role="status" aria-label={text} className="flex h-9 items-center gap-2 rounded-lg border bg-accent px-3 text-xs shadow-md">
-            <Bot className="size-4 shrink-0 text-fg-secondary" aria-hidden="true" />
+            <ThetaGlyph animate={!stopping} className="size-4 text-fg-secondary" />
             <span className="min-w-0 flex-1 truncate">{stopping ? 'Stopping…' : text}</span>
             <Button variant="outline" size="xs" className="pointer-coarse:min-h-9" aria-label={`Stop the agent on ${host}`} disabled={stopping} onClick={() => stopAgent(id)}>
               <Square aria-hidden="true" />

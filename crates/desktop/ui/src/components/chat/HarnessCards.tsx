@@ -7,7 +7,8 @@
 import { Link } from '@tanstack/react-router'
 import { Activity, ArrowLeftRight, Bot, ChevronRight, Contact, FlaskConical, Hourglass, Infinity as InfinityIcon, Radio, RotateCcw, TriangleAlert, Unplug, Zap } from 'lucide-react'
 import { Streamdown } from 'streamdown'
-import { shortId } from '@/components/tasks/helpers'
+import { ThetaGlyph } from '@/components/Mark'
+import { THEUTH, shortId } from '@/components/tasks/helpers'
 import { Badge } from '@/components/ui/badge'
 import { CAP } from '@/lib/contacts'
 import { fmtBytes } from '@/lib/files'
@@ -60,7 +61,7 @@ export function DeskCard({ agent, charter, journal, manual }: Extract<Entry, { k
       triggerClassName={`${SUMMARY} text-xs text-fg-secondary`}
       trigger={
         <>
-          <Bot className="size-3.5 shrink-0" aria-hidden="true" />
+          {agent === THEUTH ? <ThetaGlyph className="size-3.5" /> : <Bot className="size-3.5 shrink-0" aria-hidden="true" />}
           <span className="font-medium">desk</span>
           <span className="rounded-full bg-layer-2 px-2 leading-5">{agent}</span>
           <ChevronRight className="ml-auto size-4 shrink-0 transition-transform group-data-[state=open]/desk:rotate-90" aria-hidden="true" />
