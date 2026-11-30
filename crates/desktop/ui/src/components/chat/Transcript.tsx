@@ -1,5 +1,5 @@
 import { defaultRangeExtractor, type Range, type VirtualItem, type Virtualizer, useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, ChevronDown, ChevronUp } from 'lucide-react'
+import { ArrowDown, ChevronDown, ChevronUp, FoldHorizontal, UnfoldHorizontal } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,7 @@ import { bucket, counters, estimateRow, heights, MeasuredContext, persist, remem
 import { useNudges } from '@/lib/nudges'
 import { useApi } from '@/lib/rpc'
 import { useToolRuns } from '@/lib/tool-runs'
+import { useTranscriptWidth } from '@/lib/transcript-width'
 import { cn } from '@/lib/utils'
 import { type Prompt, useApprovals, useAsks, useSecretRequests } from '@/store/approvals'
 import { useElementForms } from '@/store/element-forms'
@@ -44,8 +45,9 @@ const TOP = 200
 const REST = 200
 /** Upper bound of the slack (px). */
 const SLACK_MAX = 40_000
-/** Content width (px) assumed before the column is measured: the `md:max-w-[768px]` column minus `px-4`. */
+/** Content width (px) assumed before the column is measured: the `md:max-w-[768px]` (or wide `md:max-w-[1229px]`) column minus `px-4`. */
 const DEFAULT_WIDTH = 736
+const WIDE_DEFAULT_WIDTH = 1197
 
 type Scroller = Virtualizer<HTMLDivElement, Element>
 
@@ -249,6 +251,9 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   // 135 §2: the content column's width bucket; heights are remembered and recalled per session at this bucket.
   const column = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
+  const wide = useTranscriptWidth((s) => s.wide)
+  const toggleWide = useTranscriptWidth((s) => s.toggle)
+  const [canWiden, setCanWiden] = useState(false)
   const [width, setWidth] = useState(0)
   const widthRef = useRef(0)
   /** Row keys resized since the last remember pass (every size change passes through the predicate). */
@@ -328,15 +333,16 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   // deltas never invalidate cached row measurements.
   const getItemKey = useCallback((i: number) => rowsRef.current[i]?.key ?? i, [width])
   const known = useMemo(() => (width ? heights(session, width).h : null), [session, width])
+  const defaultWidth = !compact && wide ? WIDE_DEFAULT_WIDTH : DEFAULT_WIDTH
   const estimateSize = useCallback(
     (i: number): number => {
       const row = rowsRef.current[i]
       if (!row) return 96
       const w = widthRef.current || width
       const h = w && w !== width ? heights(session, w).h : known
-      return h?.get(row.key) ?? estimateRow(row, (w || DEFAULT_WIDTH) - 32)
+      return h?.get(row.key) ?? estimateRow(row, (w || defaultWidth) - 32)
     },
-    [session, width, known],
+    [session, width, known, defaultWidth],
   )
   const getScrollElement = useCallback(() => ref.current, [])
   if (import.meta.env.DEV) stats.current.renders++
@@ -500,7 +506,9 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     const el = ref.current
     if (!el) return
     let last = el.clientHeight
+    setCanWiden(el.clientWidth > 800)
     const ro = new ResizeObserver(() => {
+      setCanWiden(el.clientWidth > 800)
       const prevTop = el.scrollTop
       last = followViewport(el, stuck.current, last)
       if (el.scrollTop !== prevTop) {
@@ -813,6 +821,8 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     )
   }
   const measured = useMemo(() => (width ? { session, width } : null), [session, width])
+  const widthCap = wide ? 'md:max-w-[1229px]' : 'md:max-w-[768px]'
+  const widthLabel = wide ? 'Standard width' : 'Wide layout'
   return (
     <div className="relative min-h-0 flex-1">
       {/* Never a page-wide horizontal scroll: long words wrap (inherited; `pre` and `nowrap` cells keep scrolling inside their own boxes). */}
@@ -820,7 +830,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
         <div ref={contentRef}>
           <div
             ref={column}
-            className={cn('relative w-full', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')}
+            className={cn('relative w-full', compact ? 'px-2' : 'mx-auto px-4', !compact && widthCap)}
             style={{ height: totalSize }}
           >
             <MeasuredContext value={measured}>
@@ -833,15 +843,15 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
             </MeasuredContext>
           </div>
           {notes.map(([key, n]) => (
-            <PendingNoteBubble key={n.id} noteKey={key} note={n} className={cn('w-full', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')} />
+            <PendingNoteBubble key={n.id} noteKey={key} note={n} className={cn('w-full', compact ? 'px-2' : 'mx-auto px-4', !compact && widthCap)} />
           ))}
           {suggestions && (
-            <div data-next-slot="" className={cn('w-full pt-1 pb-3', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')}>
+            <div data-next-slot="" className={cn('w-full pt-1 pb-3', compact ? 'px-2' : 'mx-auto px-4', !compact && widthCap)}>
               <NextSteps items={suggestions} onPick={(text) => useNextPick.getState().pick(session, text)} />
             </div>
           )}
           {(running || activity !== 'idle') && (
-            <div className={cn('flex w-full items-center gap-2 py-3 text-sm text-fg-secondary', compact ? 'px-4' : 'mx-auto md:max-w-[768px] px-8')}>
+            <div className={cn('flex w-full items-center gap-2 py-3 text-sm text-fg-secondary', compact ? 'px-4' : 'mx-auto px-8', !compact && widthCap)}>
               <ActivityIndicator activity={activity} />
               {statusLine(activity, statusText, visionStatus) || WORD[activity]}
             </div>
@@ -858,6 +868,22 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
         >
           <ArrowDown />
         </Button>
+      )}
+      {!compact && canWiden && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-pressed={wide}
+              aria-label={widthLabel}
+              onClick={toggleWide}
+              className="absolute bottom-3 left-3 z-10 flex size-6 items-center justify-center rounded-full border border-border-subtle bg-layer-1/80 text-fg-tertiary shadow-xs backdrop-blur-sm transition-colors hover:bg-surface-hover hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring touch-manipulation after:absolute after:-inset-2"
+            >
+              {wide ? <FoldHorizontal className="size-3.5" /> : <UnfoldHorizontal className="size-3.5" />}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="right">{widthLabel}</TooltipContent>
+        </Tooltip>
       )}
     </div>
   )
