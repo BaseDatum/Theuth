@@ -1,6 +1,7 @@
 import { agent } from '@/components/settings/categories/agent'
 import { calendar } from '@/components/settings/categories/calendar'
 import { channels } from '@/components/settings/categories/channels'
+import { compute } from '@/components/settings/categories/compute'
 import { general } from '@/components/settings/categories/general'
 import { learning } from '@/components/settings/categories/learning'
 import { meetings } from '@/components/settings/categories/meetings'
@@ -12,11 +13,12 @@ import { security } from '@/components/settings/categories/security'
 import { sharing } from '@/components/settings/categories/sharing'
 import { tools } from '@/components/settings/categories/tools'
 import { voice } from '@/components/settings/categories/voice'
+import { isHubFallbackCategory } from '@/components/settings/scope'
 import type { SettingsCategory, SettingsTab } from '@/components/settings/types'
 import { supports, type Discovery } from '@/rpc/discovery'
 
-/** 188: the categories column, top to bottom. 210: Sharing after Network (public web sharing, §7.4 item 4); 213: its hub. 225: Security (the vault) after Sharing. 216: Plugins last. */
-export const CATEGORIES: readonly SettingsCategory[] = [general, models, agent, prompt, learning, voice, meetings, calendar, network, sharing, security, channels, tools, plugins]
+/** 188: the categories column, top to bottom. Compute (Sandbox VMs) after Network; 210: Sharing after Compute (public web sharing, §7.4 item 4); 213: its hub. 225: Security (vault + external secrets) after Sharing. 216: Plugins last. */
+export const CATEGORIES: readonly SettingsCategory[] = [general, models, agent, prompt, learning, voice, meetings, calendar, network, compute, sharing, security, channels, tools, plugins]
 
 /** A tab id and the category it belongs to. */
 export type Placed = { category: SettingsCategory; tab: SettingsTab }
@@ -36,15 +38,16 @@ export function isTab(id: string): boolean {
 export const TAB_IDS = [
   'appearance', 'app', 'shortcuts',
   'models', 'helpers', 'providers',
-  'loop', 'memory', 'approvals', 'external-secrets', 'advisor', 'autoresearch', 'harnesses',
+  'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'harnesses',
   'prompts', 'system',
   'dreaming', 'double', 'decision',
   'voice', 'dictation', 'voice-dictionary', 'voice-key', 'voice-history',
   'meetings', 'detection', 'live', 'speakers', 'templates',
   'calendar', 'briefs', 'upcoming',
-  'machine', 'mesh', 'devices', 'messaging', 'vms',
+  'machine', 'mesh', 'devices', 'messaging',
+  'vms',
   'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains',
-  'vault',
+  'vault', 'external-secrets',
   'signal', 'slack', 'telegram',
   'categories', 'tools', 'builtins', 'search', 'mcp', 'computer', 'browser',
   'plugins',
@@ -59,15 +62,15 @@ export const isShown = (tab: SettingsTab): boolean => tab.visible?.() ?? true
 export const discoveryPending = (d: Discovery): boolean => d.phase === 'connecting' || d.phase === 'discovering'
 
 /**
- * Whether `tab` in `category` is shown for `discovery` — and for Network tabs when a paired hub differs from the
- * active engine, also when `hubDiscovery` supports it or is still loading (so Network tabs stay visible while the hub
- * connects, and their body can show a loading state).
+ * Whether `tab` in `category` is shown for `discovery` — and for Network and Compute tabs when a paired hub differs from
+ * the active engine, also when `hubDiscovery` supports it or is still loading (so Network and Compute tabs stay visible
+ * while the hub connects, and their body can show a loading state).
  */
 export function tabShown(category: SettingsCategory, tab: SettingsTab, discovery?: Discovery, hubDiscovery?: Discovery): boolean {
   if (!isShown(tab)) return false
   if (!discovery || !tab.required) return true
   if (supports(discovery, tab.required)) return true
-  if (category.id !== 'network' || !hubDiscovery) return false
+  if (!isHubFallbackCategory(category.id) || !hubDiscovery) return false
   return discoveryPending(hubDiscovery) || supports(hubDiscovery, tab.required)
 }
 

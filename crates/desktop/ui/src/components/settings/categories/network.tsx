@@ -1,8 +1,7 @@
-import { Box, MessagesSquare, Monitor, Network as NetworkIcon, Share2, Smartphone } from 'lucide-react'
+import { MessagesSquare, Monitor, Network as NetworkIcon, Share2, Smartphone } from 'lucide-react'
 import { MessagingTab } from '@/components/settings/Communication'
 import { DevicesTab } from '@/components/settings/Link'
 import { MachineTab, MeshTab } from '@/components/settings/Network'
-import { SandboxVms } from '@/components/settings/SandboxVms'
 import type { SettingsCategory } from '@/components/settings/types'
 
 // 213: Contacts moved to Settings › Sharing (what is shared); Network keeps the switches and access.
@@ -17,6 +16,5 @@ export const network: SettingsCategory = {
     { required: {"methods":["add_node","contact_list","list_nodes","mesh_add","mesh_confirm_peer","mesh_nearby","mesh_nearby_watch","mesh_pair_answer","mesh_pair_nearby","mesh_pairing_string","mesh_remove","mesh_rename","mesh_set_hub","mesh_set_messaging","mesh_status","mesh_unpair_preview","remove_node","rename_node","vault_rotate","vault_rotation"],"topics":["nodes.events@1"]}, id: 'mesh', scope: 'everywhere', copyable: false, label: 'Mesh', icon: NetworkIcon, Component: MeshTab },
     { id: 'devices', scope: 'everywhere', copyable: false, label: 'Devices', icon: Smartphone, Component: DevicesTab },
     { required: {"methods":["a2a_status","config_flag_get","config_flag_set","contact_first_answer","contact_first_waiting","contact_list","get_communication","reload_a2a","set_communication"],"topics":[]}, id: 'messaging', scope: 'machine', copyable: false, copyNote: "Who may message an agent is set per machine.", label: 'Messaging', icon: MessagesSquare, Component: MessagingTab },
-    { required: {"methods":["handoffs_list","list_sessions","mesh_status","sandbox_create","sandbox_destroy","sandbox_install_runtime","sandbox_pause","sandbox_preflight","sandbox_resize","sandbox_restore","sandbox_resume","sandbox_retry","sandbox_set_shares","sandbox_snapshot","sandbox_start","sandbox_stop","sandbox_terminal","sandboxes_list"],"topics":[]}, id: 'vms', scope: 'machine', copyable: false, copyNote: "VMs run on this machine.", label: 'Sandbox VMs', icon: Box, Component: SandboxVms },
   ],
 }

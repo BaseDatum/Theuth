@@ -483,7 +483,7 @@ pub fn location(
         "bw" => {
             if (d.org.is_some() || d.collection.is_some()) && scope == WriteScope::Personal {
                 return Err(format!(
-                    "writes to organisation items are off for bw/{c} (Settings › Secrets › {c} › Write scope)",
+                    "writes to organisation items are off for bw/{c} (Settings › Security › Secrets › {c} › Write scope)",
                     c = d.connection
                 ));
             }
@@ -705,7 +705,7 @@ impl Tool for DeleteTool {
         let name = format!("{}/{}", b.backend(), r.conn);
         if a.permanent && !settings.allow_permanent_delete {
             return Ok(ToolOutput::err(format!(
-                "permanent delete is off for {name} (Settings › Secrets › {} › Allow permanent delete)",
+                "permanent delete is off for {name} (Settings › Security › Secrets › {} › Allow permanent delete)",
                 r.conn
             )));
         }
@@ -1295,7 +1295,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 perm.content,
-                "permanent delete is off for aws/prod (Settings › Secrets › prod › Allow permanent delete)"
+                "permanent delete is off for aws/prod (Settings › Security › Secrets › prod › Allow permanent delete)"
             );
             let del = DeleteTool(e.ext.clone())
                 .call(
