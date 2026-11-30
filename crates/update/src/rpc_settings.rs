@@ -17,6 +17,18 @@ pub trait UpdateSettingsApi {
     /// restart a managed daemon (drain + exit 75) without waiting for the tick interval.
     #[method(name = "update_apply")]
     async fn update_apply(&self) -> RpcResult<update::UpdateApplyResult>;
+
+    /// Current self-update settings (`channel` and `enabled`).
+    #[method(name = "update_settings_get")]
+    async fn update_settings_get(&self) -> RpcResult<update::UpdateSettings>;
+
+    /// Persist `update.channel` to `config.yaml`, update the live actor's config,
+    /// and trigger an immediate update check.
+    #[method(name = "update_settings_set")]
+    async fn update_settings_set(
+        &self,
+        channel: update::UpdateChannel,
+    ) -> RpcResult<update::UpdateSettings>;
 }
 
 #[async_trait]
@@ -27,6 +39,19 @@ impl UpdateSettingsApiServer for Server {
 
     async fn update_apply(&self) -> RpcResult<update::UpdateApplyResult> {
         update::apply_now(&update_actor()?).await.map_err(failed)
+    }
+
+    async fn update_settings_get(&self) -> RpcResult<update::UpdateSettings> {
+        update::settings_get(&self.rt).await.map_err(failed)
+    }
+
+    async fn update_settings_set(
+        &self,
+        channel: update::UpdateChannel,
+    ) -> RpcResult<update::UpdateSettings> {
+        update::settings_set(&self.rt, channel)
+            .await
+            .map_err(failed)
     }
 }
 

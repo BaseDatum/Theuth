@@ -45,6 +45,9 @@ pub const WASABI_URL: &str = "https://s3.us-central-1.wasabisys.com/theuth-relea
 /// Tertiary release manifest on self-hosted S3 (39 §3.1).
 pub const S3_URL: &str = "https://s3.rwx.dev/theuth/releases/latest.json";
 
+/// Dev channel release manifest on self-hosted S3.
+pub const DEV_URL: &str = "https://s3.rwx.dev/theuth/releases/latest-dev.json";
+
 /// Default release manifest endpoints, tried in order (GitHub Releases -> Wasabi S3 -> self-hosted S3).
 pub const DEFAULT_URLS: &[&str] = &[GITHUB_URL, WASABI_URL, S3_URL];
 
@@ -77,6 +80,60 @@ const BREW_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// `EX_TEMPFAIL`: non-zero, so launchd/systemd restart the daemon (39 §3.4).
 const EXIT_RESTART: i32 = 75;
 
+/// Release channel for self-updates (`update.channel`).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    /// Production releases (`latest.json`).
+    #[default]
+    Stable,
+    /// Pre-release dev builds (`latest-dev.json`) plus newer stable releases.
+    Dev,
+}
+
+impl UpdateChannel {
+    /// Canonical lowercase name (`"stable"` or `"dev"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Dev => "dev",
+        }
+    }
+}
+
+impl std::fmt::Display for UpdateChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for UpdateChannel {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "stable" => Ok(Self::Stable),
+            "dev" => Ok(Self::Dev),
+            _ => Err(format!("update channel: {s:?} is not stable | dev")),
+        }
+    }
+}
+
+/// Current self-update settings returned by `update_settings_get` and `update_settings_set`.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct UpdateSettings {
+    /// Active release channel (`"stable"` or `"dev"`).
+    pub channel: UpdateChannel,
+    /// Whether background self-updates are enabled.
+    pub enabled: bool,
+}
+
 /// `update:` config section (39 §7).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -84,12 +141,15 @@ pub struct UpdateConfig {
     /// `false`: the harness never touches the network for this.
     pub enabled: bool,
     /// Optional single manifest URL override (e.g. a scratch bucket or local mock).
-    /// When unset (`None` or blank), [`DEFAULT_URLS`] are tried in order.
+    /// When unset (`None` or blank), channel endpoints are tried in order.
     pub url: Option<String>,
     /// Optional override for the manifest check interval in seconds.
     /// Defaults to [`EVERY`] (30 min); clamped to a minimum of 60 s.
     #[serde(default)]
     pub interval_secs: Option<u64>,
+    /// Release channel (`stable` | `dev`). Defaults to `stable`.
+    #[serde(default)]
+    pub channel: UpdateChannel,
 }
 
 impl Default for UpdateConfig {
@@ -98,20 +158,34 @@ impl Default for UpdateConfig {
             enabled: true,
             url: None,
             interval_secs: None,
+            channel: UpdateChannel::Stable,
         }
     }
 }
 
 impl UpdateConfig {
+    /// Trimmed explicit `update.url` override, if configured and non-empty.
+    pub fn custom_url(&self) -> Option<&str> {
+        self.url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+
     /// Manifest URLs to try in order.
     ///
-    /// When `url` is unset (or blank), returns [`DEFAULT_URLS`] (GitHub Releases,
-    /// then Wasabi S3, then self-hosted S3). When `url` is explicitly configured, returns only that
-    /// single URL with no fallback to production endpoints.
+    /// When `url` is explicitly configured, returns only that single URL with no
+    /// fallback regardless of `channel`. Otherwise returns [`DEFAULT_URLS`] on
+    /// `stable`, or [`DEV_URL`] followed by [`DEFAULT_URLS`] on `dev`.
     pub fn endpoints(&self) -> Vec<&str> {
-        match self.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(url) => vec![url],
-            None => DEFAULT_URLS.to_vec(),
+        if let Some(url) = self.custom_url() {
+            return vec![url];
+        }
+        match self.channel {
+            UpdateChannel::Stable => DEFAULT_URLS.to_vec(),
+            UpdateChannel::Dev => {
+                let mut urls = Vec::with_capacity(1 + DEFAULT_URLS.len());
+                urls.push(DEV_URL);
+                urls.extend_from_slice(DEFAULT_URLS);
+                urls
+            }
         }
     }
 
@@ -240,6 +314,24 @@ struct ApplyContext {
 /// and claims the single restart trigger (`true` iff the caller should spawn drain + exit 75).
 struct CommitApply(Option<UpdateReady>);
 
+/// `ask` → [`UpdateSettings`]: current live channel and enabled state.
+pub struct GetSettings;
+
+/// `ask` → [`UpdateSettings`]: update the live channel and wake the tick loop for an immediate check.
+pub struct SetChannel(pub UpdateChannel);
+
+/// `ask` (internal, from the tick task) → [`ConfigSnapshot`]: live config for the next check.
+struct GetConfig;
+
+#[derive(kameo::Reply)]
+struct ConfigSnapshot(UpdateConfig);
+
+/// `ask` (internal, from the tick loop) → [`NotifyHandle`]: wake handle for immediate checks.
+struct GetCheckNotify;
+
+#[derive(kameo::Reply)]
+struct NotifyHandle(Arc<tokio::sync::Notify>);
+
 /// The [`UPDATE_ACTOR`] actor.
 #[derive(kameo::Actor)]
 pub struct UpdateActor {
@@ -252,6 +344,7 @@ pub struct UpdateActor {
     bundled_sidecar: Arc<dyn Fn() -> bool + Send + Sync>,
     restarting: bool,
     apply_lock: Arc<tokio::sync::Mutex<()>>,
+    check_now: Arc<tokio::sync::Notify>,
     /// When the last turn started or ended; `now` at spawn so a fresh daemon
     /// never exits inside its first [`IDLE_BEFORE_EXIT`].
     last_turn: Instant,
@@ -437,6 +530,50 @@ impl Message<ShouldRestart> for UpdateActor {
     }
 }
 
+impl Message<GetSettings> for UpdateActor {
+    type Reply = UpdateSettings;
+    async fn handle(&mut self, _: GetSettings, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        UpdateSettings {
+            channel: self.cfg.channel,
+            enabled: self.cfg.enabled,
+        }
+    }
+}
+
+impl Message<SetChannel> for UpdateActor {
+    type Reply = UpdateSettings;
+    async fn handle(&mut self, m: SetChannel, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let changed = self.cfg.channel != m.0;
+        self.cfg.channel = m.0;
+        if changed && self.ready.as_ref().is_some_and(|r| !r.applied) {
+            self.ready = None;
+        }
+        self.check_now.notify_one();
+        UpdateSettings {
+            channel: self.cfg.channel,
+            enabled: self.cfg.enabled,
+        }
+    }
+}
+
+impl Message<GetConfig> for UpdateActor {
+    type Reply = ConfigSnapshot;
+    async fn handle(&mut self, _: GetConfig, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        ConfigSnapshot(self.cfg.clone())
+    }
+}
+
+impl Message<GetCheckNotify> for UpdateActor {
+    type Reply = NotifyHandle;
+    async fn handle(
+        &mut self,
+        _: GetCheckNotify,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        NotifyHandle(Arc::clone(&self.check_now))
+    }
+}
+
 /// What one foreground check did (`t --update`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -482,7 +619,7 @@ struct Manifest {
 }
 
 /// One `platforms` entry: the tarball and its `.sig` file contents.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Platform {
     url: String,
     signature: String,
@@ -491,6 +628,22 @@ struct Platform {
 /// 39 §1.7: newer, same major.
 fn newer(current: &Version, remote: &Version) -> bool {
     remote > current && remote.major == current.major
+}
+
+/// Whether `remote` is an eligible update for `current` on `channel`:
+/// - Always true when `remote` is strictly newer with the same major.
+/// - On [`UpdateChannel::Stable`], also permits switching back from a `-dev*`
+///   pre-release to a same-major stable (no pre-release) build even when it
+///   compares lower. Normal downgrades remain refused.
+pub fn is_candidate(current: &Version, remote: &Version, channel: UpdateChannel) -> bool {
+    if newer(current, remote) {
+        return true;
+    }
+    channel == UpdateChannel::Stable
+        && current.pre.as_str().starts_with("dev")
+        && remote.pre.is_empty()
+        && remote.major == current.major
+        && remote != current
 }
 
 fn current_version() -> anyhow::Result<Version> {
@@ -528,6 +681,25 @@ async fn fetch_manifest(client: &reqwest::Client, url: &str) -> anyhow::Result<M
         .with_context(|| format!("GET {url}"))
 }
 
+struct Candidate {
+    remote: Version,
+    version: String,
+    platform: Platform,
+    endpoint: String,
+}
+
+enum InstallAttempt {
+    Done(Outcome),
+    Transport(String),
+}
+
+struct ChainResolution {
+    candidate: Option<(Candidate, usize)>,
+    up_to_date: bool,
+    missing_platform: bool,
+    errors: Vec<String>,
+}
+
 /// 39 §3.2 steps 0–4 and H. `applied`: the version an earlier tick already
 /// put in place, so a tick does not re-download what is already on disk
 /// (and brew is invoked at most once per manifest version).
@@ -541,40 +713,102 @@ async fn check_and_apply(
     let exe = std::env::current_exe()
         .and_then(|p| p.canonicalize())
         .context("current_exe")?;
-    let endpoints = cfg.endpoints();
-    check_and_apply_with(&endpoints, data_dir, &exe, current, applied, PUBKEY).await
+    check_and_apply_for_config(
+        cfg,
+        DEV_URL,
+        DEFAULT_URLS,
+        data_dir,
+        &exe,
+        current,
+        applied,
+        PUBKEY,
+    )
+    .await
 }
 
-async fn check_and_apply_with(
-    endpoints: &[&str],
+#[allow(clippy::too_many_arguments)]
+async fn check_and_apply_for_config(
+    cfg: &UpdateConfig,
+    dev_url: &str,
+    stable_endpoints: &[&str],
     data_dir: &Path,
     exe: &Path,
     current: &Version,
     applied: Option<&str>,
     pubkey_b64: &str,
 ) -> anyhow::Result<Outcome> {
-    if endpoints.is_empty() {
-        anyhow::bail!("no update endpoints configured");
+    if let Some(url) = cfg.custom_url() {
+        // Explicit `update.url` overrides everything (single URL, no fallback) regardless of channel.
+        return check_and_apply_with_channel(
+            &[url],
+            data_dir,
+            exe,
+            current,
+            applied,
+            pubkey_b64,
+            cfg.channel,
+        )
+        .await;
     }
-    let homebrew = exe.to_string_lossy().contains("/Cellar/theuth/");
+    match cfg.channel {
+        UpdateChannel::Stable => {
+            check_and_apply_with_channel(
+                stable_endpoints,
+                data_dir,
+                exe,
+                current,
+                applied,
+                pubkey_b64,
+                UpdateChannel::Stable,
+            )
+            .await
+        }
+        UpdateChannel::Dev => {
+            check_and_apply_dev_with(
+                dev_url,
+                stable_endpoints,
+                data_dir,
+                exe,
+                current,
+                applied,
+                pubkey_b64,
+            )
+            .await
+        }
+    }
+}
 
-    // Step 1: the manifest, trying candidate endpoints in order.
-    let client = reqwest::Client::builder()
+fn build_http_client() -> anyhow::Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
         .connect_timeout(HTTP_TIMEOUT)
         .read_timeout(HTTP_TIMEOUT)
         .user_agent(format!("theuth/{}", platform::version::get()))
-        .build()?;
-    let key = format!("cli-{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        .build()?)
+}
+
+fn host_platform_key() -> String {
+    format!("cli-{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+async fn resolve_chain(
+    client: &reqwest::Client,
+    endpoints: &[&str],
+    key: &str,
+    current: &Version,
+    channel: UpdateChannel,
+) -> ChainResolution {
     let mut errors: Vec<String> = Vec::new();
     let mut missing_platform = false;
 
     for (idx, &endpoint) in endpoints.iter().enumerate() {
         let has_next = idx + 1 < endpoints.len();
-        let manifest = match fetch_manifest(&client, endpoint).await {
+        let manifest = match fetch_manifest(client, endpoint).await {
             Ok(m) => m,
             Err(e) => {
                 if has_next {
-                    tracing::debug!("update: manifest {endpoint} failed ({e:#}); trying next endpoint");
+                    tracing::debug!(
+                        "update: manifest {endpoint} failed ({e:#}); trying next endpoint"
+                    );
                 } else {
                     tracing::debug!("update: manifest {endpoint} failed: {e:#}");
                 }
@@ -592,11 +826,16 @@ async fn check_and_apply_with(
                 continue;
             }
         };
-        if !newer(current, &remote) {
-            return Ok(Outcome::UpToDate);
+        if !is_candidate(current, &remote, channel) {
+            return ChainResolution {
+                candidate: None,
+                up_to_date: true,
+                missing_platform,
+                errors,
+            };
         }
         let version = manifest.version;
-        let Some(platform) = manifest.platforms.get(&key) else {
+        let Some(platform) = manifest.platforms.get(key).cloned() else {
             if has_next {
                 tracing::warn!(
                     "update: {version} from {endpoint} has no `{key}` entry; trying next endpoint"
@@ -607,85 +846,128 @@ async fn check_and_apply_with(
             missing_platform = true;
             continue;
         };
-        let done = Outcome::Applied {
-            from: current.to_string(),
-            to: version.clone(),
+        return ChainResolution {
+            candidate: Some((
+                Candidate {
+                    remote,
+                    version,
+                    platform,
+                    endpoint: endpoint.to_owned(),
+                },
+                idx + 1,
+            )),
+            up_to_date: false,
+            missing_platform,
+            errors,
         };
-        if applied == Some(version.as_str()) {
-            return Ok(done);
-        }
-
-        // Step H: the package manager's file is the package manager's.
-        if homebrew {
-            brew_upgrade(&version).await?;
-            tracing::info!("update: applied {current} -> {version}");
-            return Ok(done);
-        }
-
-        // Step 4: can we replace it?
-        let dir = exe.parent().context("current_exe has no parent")?;
-        if !writable(dir) {
-            tracing::info!(
-                "update: {version} is available but {} is not writable; `sudo t --update` installs it",
-                exe.display()
-            );
-            return Ok(Outcome::Available {
-                version,
-                path: exe.to_path_buf(),
-            });
-        }
-
-        // Steps 2–3: download + verify, extract, rename.
-        let updates = data_dir.join("updates");
-        tokio::fs::create_dir_all(&updates)
-            .await
-            .with_context(|| updates.display().to_string())?;
-        // Private name: another updater (other process or this one's foreground
-        // `--update` beside the tick loop) must never truncate the payload this
-        // one verified and is about to unpack.
-        let ext = payload_temp_ext(&platform.url);
-        let archive = updates.join(format!(
-            "theuth_{version}.{:016x}.{ext}.part",
-            rand::random::<u64>()
-        ));
-        match download(
-            &client,
-            &platform.url,
-            &platform.signature,
-            &archive,
-            pubkey_b64,
-        )
-        .await
-        {
-            Ok(()) => {
-                let result = install(&archive, exe).await;
-                let _ = std::fs::remove_file(&archive);
-                result?;
-                tracing::info!("update: applied {current} -> {version}");
-                return Ok(done);
-            }
-            Err(DownloadError::Transport(e)) => {
-                let _ = std::fs::remove_file(&archive);
-                if has_next {
-                    tracing::warn!(
-                        "update: download {} (from {endpoint}) failed ({e:#}); trying next endpoint",
-                        platform.url
-                    );
-                } else {
-                    tracing::warn!(
-                        "update: download {} (from {endpoint}) failed: {e:#}",
-                        platform.url
-                    );
-                }
-                errors.push(format!("{endpoint} (payload {}): {e:#}", platform.url));
-            }
-            Err(DownloadError::Fatal(e)) => {
-                let _ = std::fs::remove_file(&archive);
-                return Err(e);
-            }
-        }
     }
 
+    ChainResolution {
+        candidate: None,
+        up_to_date: false,
+        missing_platform,
+        errors,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_candidate(
+    client: &reqwest::Client,
+    candidate: Candidate,
+    data_dir: &Path,
+    exe: &Path,
+    current: &Version,
+    applied: Option<&str>,
+    pubkey_b64: &str,
+    homebrew: bool,
+    has_next: bool,
+) -> anyhow::Result<InstallAttempt> {
+    let version = candidate.version;
+    let platform = candidate.platform;
+    let endpoint = candidate.endpoint;
+    let done = Outcome::Applied {
+        from: current.to_string(),
+        to: version.clone(),
+    };
+    if applied == Some(version.as_str()) {
+        return Ok(InstallAttempt::Done(done));
+    }
+
+    // Step H: the package manager's file is the package manager's.
+    if homebrew {
+        brew_upgrade(&version).await?;
+        tracing::info!("update: applied {current} -> {version}");
+        return Ok(InstallAttempt::Done(done));
+    }
+
+    // Step 4: can we replace it?
+    let dir = exe.parent().context("current_exe has no parent")?;
+    if !writable(dir) {
+        tracing::info!(
+            "update: {version} is available but {} is not writable; `sudo t --update` installs it",
+            exe.display()
+        );
+        return Ok(InstallAttempt::Done(Outcome::Available {
+            version,
+            path: exe.to_path_buf(),
+        }));
+    }
+
+    // Steps 2–3: download + verify, extract, rename.
+    let updates = data_dir.join("updates");
+    tokio::fs::create_dir_all(&updates)
+        .await
+        .with_context(|| updates.display().to_string())?;
+    // Private name: another updater (other process or this one's foreground
+    // `--update` beside the tick loop) must never truncate the payload this
+    // one verified and is about to unpack.
+    let ext = payload_temp_ext(&platform.url);
+    let archive = updates.join(format!(
+        "theuth_{version}.{:016x}.{ext}.part",
+        rand::random::<u64>()
+    ));
+    match download(
+        client,
+        &platform.url,
+        &platform.signature,
+        &archive,
+        pubkey_b64,
+    )
+    .await
+    {
+        Ok(()) => {
+            let result = install(&archive, exe).await;
+            let _ = std::fs::remove_file(&archive);
+            result?;
+            tracing::info!("update: applied {current} -> {version}");
+            Ok(InstallAttempt::Done(done))
+        }
+        Err(DownloadError::Transport(e)) => {
+            let _ = std::fs::remove_file(&archive);
+            if has_next {
+                tracing::warn!(
+                    "update: download {} (from {endpoint}) failed ({e:#}); trying next endpoint",
+                    platform.url
+                );
+            } else {
+                tracing::warn!(
+                    "update: download {} (from {endpoint}) failed: {e:#}",
+                    platform.url
+                );
+            }
+            Ok(InstallAttempt::Transport(format!(
+                "{endpoint} (payload {}): {e:#}",
+                platform.url
+            )))
+        }
+        Err(DownloadError::Fatal(e)) => {
+            let _ = std::fs::remove_file(&archive);
+            Err(e)
+        }
+    }
+}
+
+fn finish_chain_errors(errors: &[String], missing_platform: bool) -> anyhow::Result<Outcome> {
     if errors.is_empty() && missing_platform {
         return Ok(Outcome::UpToDate);
     }
@@ -693,6 +975,218 @@ async fn check_and_apply_with(
         anyhow::bail!("update failed: {}", errors[0]);
     }
     anyhow::bail!("all update endpoints failed: {}", errors.join("; "));
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn check_and_apply_chain_from(
+    client: &reqwest::Client,
+    endpoints: &[&str],
+    key: &str,
+    data_dir: &Path,
+    exe: &Path,
+    current: &Version,
+    applied: Option<&str>,
+    pubkey_b64: &str,
+    homebrew: bool,
+    channel: UpdateChannel,
+    mut errors: Vec<String>,
+    mut missing_platform: bool,
+) -> anyhow::Result<Outcome> {
+    let mut offset = 0;
+    while offset < endpoints.len() {
+        let res = resolve_chain(client, &endpoints[offset..], key, current, channel).await;
+        errors.extend(res.errors);
+        missing_platform |= res.missing_platform;
+        if res.up_to_date {
+            return Ok(Outcome::UpToDate);
+        }
+        let Some((candidate, next_rel)) = res.candidate else {
+            break;
+        };
+        offset += next_rel;
+        let has_next = offset < endpoints.len();
+        match apply_candidate(
+            client, candidate, data_dir, exe, current, applied, pubkey_b64, homebrew, has_next,
+        )
+        .await?
+        {
+            InstallAttempt::Done(outcome) => return Ok(outcome),
+            InstallAttempt::Transport(err) => errors.push(err),
+        }
+    }
+    finish_chain_errors(&errors, missing_platform)
+}
+
+#[cfg(test)]
+async fn check_and_apply_with(
+    endpoints: &[&str],
+    data_dir: &Path,
+    exe: &Path,
+    current: &Version,
+    applied: Option<&str>,
+    pubkey_b64: &str,
+) -> anyhow::Result<Outcome> {
+    check_and_apply_with_channel(
+        endpoints,
+        data_dir,
+        exe,
+        current,
+        applied,
+        pubkey_b64,
+        UpdateChannel::Stable,
+    )
+    .await
+}
+
+async fn check_and_apply_with_channel(
+    endpoints: &[&str],
+    data_dir: &Path,
+    exe: &Path,
+    current: &Version,
+    applied: Option<&str>,
+    pubkey_b64: &str,
+    channel: UpdateChannel,
+) -> anyhow::Result<Outcome> {
+    if endpoints.is_empty() {
+        anyhow::bail!("no update endpoints configured");
+    }
+    let homebrew = exe.to_string_lossy().contains("/Cellar/theuth/");
+    let client = build_http_client()?;
+    let key = host_platform_key();
+    check_and_apply_chain_from(
+        &client,
+        endpoints,
+        &key,
+        data_dir,
+        exe,
+        current,
+        applied,
+        pubkey_b64,
+        homebrew,
+        channel,
+        Vec::new(),
+        false,
+    )
+    .await
+}
+
+/// Dev-channel selection: resolve both the dev manifest and the stable fallback
+/// chain, then install the highest version that is newer than `current` and has
+/// this platform's key.
+async fn check_and_apply_dev_with(
+    dev_url: &str,
+    stable_endpoints: &[&str],
+    data_dir: &Path,
+    exe: &Path,
+    current: &Version,
+    applied: Option<&str>,
+    pubkey_b64: &str,
+) -> anyhow::Result<Outcome> {
+    if stable_endpoints.is_empty() {
+        anyhow::bail!("no update endpoints configured");
+    }
+    let homebrew = exe.to_string_lossy().contains("/Cellar/theuth/");
+    let client = build_http_client()?;
+    let key = host_platform_key();
+
+    let dev = resolve_chain(&client, &[dev_url], &key, current, UpdateChannel::Dev).await;
+    let stable = resolve_chain(&client, stable_endpoints, &key, current, UpdateChannel::Dev).await;
+
+    let dev_candidate = dev.candidate.map(|(c, _)| c);
+    let stable_candidate = stable.candidate;
+
+    match (dev_candidate, stable_candidate) {
+        (Some(dev_c), Some((stable_c, next_stable_idx))) => {
+            if dev_c.remote > stable_c.remote {
+                match apply_candidate(
+                    &client, dev_c, data_dir, exe, current, applied, pubkey_b64, homebrew, false,
+                )
+                .await?
+                {
+                    InstallAttempt::Done(outcome) => Ok(outcome),
+                    InstallAttempt::Transport(err) => anyhow::bail!("update failed: {err}"),
+                }
+            } else {
+                let has_next = next_stable_idx < stable_endpoints.len();
+                match apply_candidate(
+                    &client, stable_c, data_dir, exe, current, applied, pubkey_b64, homebrew,
+                    has_next,
+                )
+                .await?
+                {
+                    InstallAttempt::Done(outcome) => Ok(outcome),
+                    InstallAttempt::Transport(err) => {
+                        let mut errors = stable.errors;
+                        errors.push(err);
+                        check_and_apply_chain_from(
+                            &client,
+                            &stable_endpoints[next_stable_idx..],
+                            &key,
+                            data_dir,
+                            exe,
+                            current,
+                            applied,
+                            pubkey_b64,
+                            homebrew,
+                            UpdateChannel::Dev,
+                            errors,
+                            stable.missing_platform,
+                        )
+                        .await
+                    }
+                }
+            }
+        }
+        (Some(dev_c), None) => {
+            match apply_candidate(
+                &client, dev_c, data_dir, exe, current, applied, pubkey_b64, homebrew, false,
+            )
+            .await?
+            {
+                InstallAttempt::Done(outcome) => Ok(outcome),
+                InstallAttempt::Transport(err) => anyhow::bail!("update failed: {err}"),
+            }
+        }
+        (None, Some((stable_c, next_stable_idx))) => {
+            let has_next = next_stable_idx < stable_endpoints.len();
+            match apply_candidate(
+                &client, stable_c, data_dir, exe, current, applied, pubkey_b64, homebrew, has_next,
+            )
+            .await?
+            {
+                InstallAttempt::Done(outcome) => Ok(outcome),
+                InstallAttempt::Transport(err) => {
+                    let mut errors = stable.errors;
+                    errors.push(err);
+                    check_and_apply_chain_from(
+                        &client,
+                        &stable_endpoints[next_stable_idx..],
+                        &key,
+                        data_dir,
+                        exe,
+                        current,
+                        applied,
+                        pubkey_b64,
+                        homebrew,
+                        UpdateChannel::Dev,
+                        errors,
+                        stable.missing_platform,
+                    )
+                    .await
+                }
+            }
+        }
+        (None, None) => {
+            let stable_ok =
+                stable.up_to_date || (stable.errors.is_empty() && stable.missing_platform);
+            if stable_ok || dev.up_to_date {
+                return Ok(Outcome::UpToDate);
+            }
+            let mut errors = dev.errors;
+            errors.extend(stable.errors);
+            finish_chain_errors(&errors, dev.missing_platform || stable.missing_platform)
+        }
+    }
 }
 
 /// Step H: `brew upgrade --formula theuth`, then confirm the Cellar holds `version`.
@@ -1234,6 +1728,7 @@ impl runtime::Plugin for UpdatePlugin {
                 bundled_sidecar: Arc::new(running_as_bundled_sidecar),
                 restarting: false,
                 apply_lock: Arc::new(tokio::sync::Mutex::new(())),
+                check_now: Arc::new(tokio::sync::Notify::new()),
                 last_turn: Instant::now(),
                 active_turns: HashSet::new(),
                 waiting_logged: None,
@@ -1283,6 +1778,9 @@ where
     F: FnMut(Option<String>) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<Outcome>>,
 {
+    let Ok(NotifyHandle(check_now)) = me.ask(GetCheckNotify).await else {
+        return false;
+    };
     let mut next_manifest_check = Instant::now() + FIRST_CHECK;
     let mut decision = RestartDecision::None;
     loop {
@@ -1291,11 +1789,12 @@ where
         } else {
             next_manifest_check
         };
-        tokio::select! {
+        let forced_check = tokio::select! {
             () = rt.shutdown.cancelled() => return false,
-            () = tokio::time::sleep_until(next_wake) => {}
-        }
-        let next = if Instant::now() >= next_manifest_check {
+            () = check_now.notified() => true,
+            () = tokio::time::sleep_until(next_wake) => false,
+        };
+        let next = if forced_check || Instant::now() >= next_manifest_check {
             let applied = me
                 .ask(Status)
                 .await
@@ -1345,17 +1844,89 @@ fn spawn_ticks(rt: Runtime, me: ActorRef<UpdateActor>, cfg: UpdateConfig, curren
     tokio::spawn(async move {
         let rt_for_check = rt.clone();
         let rt_for_restart = rt.clone();
+        let me_for_check = me.clone();
         let should_restart = run_tick_loop(rt, me, interval, JITTER_SECS, move |applied| {
-            let cfg = cfg.clone();
+            let me = me_for_check.clone();
             let data_dir = rt_for_check.data_dir.clone();
             let current = current.clone();
-            async move { check_and_apply(&cfg, &data_dir, &current, applied.as_deref()).await }
+            async move {
+                let ConfigSnapshot(cfg) = me
+                    .ask(GetConfig)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("update actor unavailable: {e}"))?;
+                check_and_apply(&cfg, &data_dir, &current, applied.as_deref()).await
+            }
         })
         .await;
         if should_restart {
             drain_and_exit(&rt_for_restart).await;
         }
     });
+}
+
+/// In-memory override used by `update_settings_get`/`set` when `update.enabled` is false
+/// and no [`UpdateActor`] is registered.
+#[derive(Clone, Default)]
+struct DisabledChannelOverride(Arc<std::sync::Mutex<Option<UpdateChannel>>>);
+
+/// Read the current update settings (`channel` and `enabled`).
+pub async fn settings_get(rt: &Runtime) -> Result<UpdateSettings, String> {
+    let actor = ActorRef::<UpdateActor>::lookup(UPDATE_ACTOR).ok().flatten();
+    settings_get_with(rt, actor.as_ref()).await
+}
+
+async fn settings_get_with(
+    rt: &Runtime,
+    actor: Option<&ActorRef<UpdateActor>>,
+) -> Result<UpdateSettings, String> {
+    if let Some(actor) = actor {
+        return actor
+            .ask(GetSettings)
+            .await
+            .map_err(|e| format!("update actor unavailable: {e}"));
+    }
+    let cfg: UpdateConfig = rt.section("update").unwrap_or_default();
+    let overridden = rt
+        .extension(DisabledChannelOverride::default)
+        .0
+        .lock()
+        .ok()
+        .and_then(|g| *g);
+    Ok(UpdateSettings {
+        channel: overridden.unwrap_or(cfg.channel),
+        enabled: cfg.enabled,
+    })
+}
+
+/// Persist `update.channel` to `<data_dir>/config.yaml`, update the live
+/// [`UpdateActor`]'s config if running, and wake the tick loop for an immediate check.
+pub async fn settings_set(rt: &Runtime, channel: UpdateChannel) -> Result<UpdateSettings, String> {
+    let actor = ActorRef::<UpdateActor>::lookup(UPDATE_ACTOR).ok().flatten();
+    settings_set_with(rt, actor.as_ref(), channel).await
+}
+
+async fn settings_set_with(
+    rt: &Runtime,
+    actor: Option<&ActorRef<UpdateActor>>,
+    channel: UpdateChannel,
+) -> Result<UpdateSettings, String> {
+    let path = rt.data_dir.join("config.yaml");
+    runtime::write_config_value(&path, "update", "channel", channel.as_str())
+        .map_err(|e| format!("config.yaml: {e}"))?;
+    if let Some(actor) = actor {
+        return actor
+            .ask(SetChannel(channel))
+            .await
+            .map_err(|e| format!("update actor unavailable: {e}"));
+    }
+    if let Ok(mut guard) = rt.extension(DisabledChannelOverride::default).0.lock() {
+        *guard = Some(channel);
+    }
+    let cfg: UpdateConfig = rt.section("update").unwrap_or_default();
+    Ok(UpdateSettings {
+        channel,
+        enabled: cfg.enabled,
+    })
 }
 
 /// On-demand check-and-apply for the `update_apply` RPC: validates that updates
@@ -1930,10 +2501,6 @@ mod tests {
             .unwrap()
     }
 
-    fn host_platform_key() -> String {
-        format!("cli-{}-{}", std::env::consts::OS, std::env::consts::ARCH)
-    }
-
     struct MockServer {
         base_url: String,
         hits: Arc<std::sync::atomic::AtomicUsize>,
@@ -2300,6 +2867,7 @@ mod tests {
             enabled: true,
             url: Some(custom.url("/latest.json")),
             interval_secs: None,
+            channel: UpdateChannel::Stable,
         };
         let endpoints = cfg.endpoints();
         assert_eq!(endpoints.len(), 1);
@@ -2488,6 +3056,7 @@ mod tests {
                 bundled_sidecar: Arc::new(move || bundled_sidecar),
                 restarting: false,
                 apply_lock: Arc::new(tokio::sync::Mutex::new(())),
+                check_now: Arc::new(tokio::sync::Notify::new()),
                 last_turn: Instant::now(),
                 active_turns: HashSet::new(),
                 waiting_logged: None,
@@ -3291,6 +3860,7 @@ mod tests {
             enabled: true,
             url: Some(server.url("/latest.json")),
             interval_secs: None,
+            channel: UpdateChannel::Stable,
         };
         let attached = Arc::new(AtomicUsize::new(1));
         let (_rt, actor, _dir) = spawn_test_actor_with(cfg, true, false, false, attached).await;
@@ -3470,7 +4040,564 @@ mod tests {
             .iter()
             .find(|m| m.name == "update_apply")
             .expect("update_apply descriptor");
+        let get = descs
+            .methods
+            .iter()
+            .find(|m| m.name == "update_settings_get")
+            .expect("update_settings_get descriptor");
+        let set = descs
+            .methods
+            .iter()
+            .find(|m| m.name == "update_settings_set")
+            .expect("update_settings_set descriptor");
         assert_eq!(apply.owner, "update");
         assert_eq!(apply.audience, status.audience);
+        assert_eq!(get.owner, "update");
+        assert_eq!(get.audience, status.audience);
+        assert_eq!(set.owner, "update");
+        assert_eq!(set.audience, status.audience);
+    }
+
+    #[test]
+    fn update_config_channel_yaml_defaults_and_figment_env() {
+        assert_eq!(
+            DEV_URL,
+            "https://s3.rwx.dev/theuth/releases/latest-dev.json"
+        );
+        assert_eq!(UpdateChannel::default(), UpdateChannel::Stable);
+        assert_eq!(
+            serde_json::to_string(&UpdateChannel::Stable).unwrap(),
+            "\"stable\""
+        );
+        assert_eq!(
+            serde_json::to_string(&UpdateChannel::Dev).unwrap(),
+            "\"dev\""
+        );
+        assert_eq!("stable".parse::<UpdateChannel>().unwrap(), UpdateChannel::Stable);
+        assert_eq!("dev".parse::<UpdateChannel>().unwrap(), UpdateChannel::Dev);
+        assert!("nightly".parse::<UpdateChannel>().is_err());
+
+        let def = UpdateConfig::default();
+        assert_eq!(def.channel, UpdateChannel::Stable);
+        assert_eq!(def.endpoints(), DEFAULT_URLS);
+
+        let empty_yaml: UpdateConfig = serde_yaml::from_str("{}").unwrap();
+        assert_eq!(empty_yaml.channel, UpdateChannel::Stable);
+
+        let dev_yaml: UpdateConfig = serde_yaml::from_str("channel: dev\n").unwrap();
+        assert_eq!(dev_yaml.channel, UpdateChannel::Dev);
+        assert_eq!(
+            dev_yaml.endpoints(),
+            vec![DEV_URL, GITHUB_URL, WASABI_URL, S3_URL]
+        );
+
+        let stable_yaml: UpdateConfig = serde_yaml::from_str("channel: stable\n").unwrap();
+        assert_eq!(stable_yaml.channel, UpdateChannel::Stable);
+        assert_eq!(stable_yaml.endpoints(), DEFAULT_URLS);
+
+        // Explicit `url` overrides endpoints even when `channel: dev`.
+        let custom_dev: UpdateConfig = serde_yaml::from_str(
+            "channel: dev\nurl: https://scratch.example/latest.json\n",
+        )
+        .unwrap();
+        assert_eq!(custom_dev.channel, UpdateChannel::Dev);
+        assert_eq!(
+            custom_dev.endpoints(),
+            vec!["https://scratch.example/latest.json"]
+        );
+
+        // Figment `THEUTH_UPDATE__CHANNEL=dev` override.
+        let fig = figment::Figment::new()
+            .merge(figment::providers::Serialized::defaults(serde_json::json!({
+                "update": { "channel": "dev" }
+            })));
+        let extracted: UpdateConfig = fig.extract_inner("update").unwrap();
+        assert_eq!(extracted.channel, UpdateChannel::Dev);
+    }
+
+    #[test]
+    fn is_candidate_rules_for_stable_and_dev() {
+        // Normal newer same-major works on both channels.
+        assert!(is_candidate(
+            &v("2.33.4"),
+            &v("2.33.5-dev.202611301351"),
+            UpdateChannel::Dev
+        ));
+        assert!(is_candidate(
+            &v("2.33.5-dev.202611301351"),
+            &v("2.33.5-dev.202611301400"),
+            UpdateChannel::Dev
+        ));
+        assert!(is_candidate(
+            &v("2.33.5-dev.202611301351"),
+            &v("2.33.5"),
+            UpdateChannel::Dev
+        ));
+
+        // Switch-back rule on stable: `-dev*` -> lower same-major stable is allowed.
+        assert!(is_candidate(
+            &v("2.33.5-dev.202611301351"),
+            &v("2.33.4"),
+            UpdateChannel::Stable
+        ));
+        // Switch-back does NOT apply on dev channel.
+        assert!(!is_candidate(
+            &v("2.33.5-dev.202611301351"),
+            &v("2.33.4"),
+            UpdateChannel::Dev
+        ));
+        // Switch-back never crosses major.
+        assert!(!is_candidate(
+            &v("2.33.5-dev.202611301351"),
+            &v("3.0.0"),
+            UpdateChannel::Stable
+        ));
+        // Switch-back refuses downgrading to an older pre-release.
+        assert!(!is_candidate(
+            &v("2.33.5-dev.202611301351"),
+            &v("2.33.5-dev.202611301000"),
+            UpdateChannel::Stable
+        ));
+        // Normal stable downgrade stays refused.
+        assert!(!is_candidate(
+            &v("2.33.5"),
+            &v("2.33.4"),
+            UpdateChannel::Stable
+        ));
+        // Non-dev prerelease downgrade stays refused.
+        assert!(!is_candidate(
+            &v("2.33.5-rc.1"),
+            &v("2.33.4"),
+            UpdateChannel::Stable
+        ));
+    }
+
+    #[tokio::test]
+    async fn dev_channel_picks_dev_manifest_when_newer() {
+        let key = host_platform_key();
+        let tgz = test_tgz();
+
+        let dev_payload = Arc::new(std::sync::OnceLock::<String>::new());
+        let dev_ref = Arc::clone(&dev_payload);
+        let dev_key = key.clone();
+        let dev_tgz = tgz.clone();
+        let dev_server = spawn_mock_server(move |path| match path {
+            "/latest-dev.json" => (
+                200,
+                manifest_json(
+                    "2.33.5-dev.202611301351",
+                    &dev_key,
+                    dev_ref.get().unwrap(),
+                    TEST_SIG,
+                ),
+            ),
+            "/dev.tar.gz" => (200, dev_tgz.clone()),
+            _ => (404, Vec::new()),
+        })
+        .await;
+        dev_payload.set(dev_server.url("/dev.tar.gz")).unwrap();
+
+        let stable_server = spawn_mock_server(move |path| match path {
+            "/latest.json" => (
+                200,
+                manifest_json("2.33.4", &key, "http://127.0.0.1:1/unused", TEST_SIG),
+            ),
+            _ => (404, Vec::new()),
+        })
+        .await;
+
+        let (dir, exe) = installed();
+        let data_dir = tempfile::tempdir().unwrap();
+        let cfg = UpdateConfig {
+            channel: UpdateChannel::Dev,
+            ..UpdateConfig::default()
+        };
+        let stable_urls = [stable_server.url("/latest.json")];
+        let stable_refs: Vec<&str> = stable_urls.iter().map(String::as_str).collect();
+
+        let outcome = check_and_apply_for_config(
+            &cfg,
+            &dev_server.url("/latest-dev.json"),
+            &stable_refs,
+            data_dir.path(),
+            &exe,
+            &v("2.33.4"),
+            None,
+            TEST_PUBKEY,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            outcome,
+            Outcome::Applied {
+                from: "2.33.4".into(),
+                to: "2.33.5-dev.202611301351".into(),
+            }
+        );
+        assert_eq!(std::fs::read(&exe).unwrap(), TEST_BINARY);
+        assert_eq!(dev_server.hits(), 2, "dev manifest + dev payload");
+        assert_eq!(stable_server.hits(), 1, "stable manifest checked");
+        drop(dir);
+    }
+
+    #[tokio::test]
+    async fn dev_channel_picks_stable_when_stable_is_newer_than_dev() {
+        let key = host_platform_key();
+        let tgz = test_tgz();
+
+        let dev_key = key.clone();
+        let dev_server = spawn_mock_server(move |path| match path {
+            "/latest-dev.json" => (
+                200,
+                manifest_json(
+                    "2.33.5-dev.202611301351",
+                    &dev_key,
+                    "http://127.0.0.1:1/unused-dev",
+                    TEST_SIG,
+                ),
+            ),
+            _ => (404, Vec::new()),
+        })
+        .await;
+
+        let stable_payload = Arc::new(std::sync::OnceLock::<String>::new());
+        let stable_ref = Arc::clone(&stable_payload);
+        let stable_server = spawn_mock_server(move |path| match path {
+            "/latest.json" => (
+                200,
+                manifest_json("2.33.5", &key, stable_ref.get().unwrap(), TEST_SIG),
+            ),
+            "/stable.tar.gz" => (200, tgz.clone()),
+            _ => (404, Vec::new()),
+        })
+        .await;
+        stable_payload
+            .set(stable_server.url("/stable.tar.gz"))
+            .unwrap();
+
+        let (dir, exe) = installed();
+        let data_dir = tempfile::tempdir().unwrap();
+        let cfg = UpdateConfig {
+            channel: UpdateChannel::Dev,
+            ..UpdateConfig::default()
+        };
+        let stable_urls = [stable_server.url("/latest.json")];
+        let stable_refs: Vec<&str> = stable_urls.iter().map(String::as_str).collect();
+
+        let outcome = check_and_apply_for_config(
+            &cfg,
+            &dev_server.url("/latest-dev.json"),
+            &stable_refs,
+            data_dir.path(),
+            &exe,
+            &v("2.33.4"),
+            None,
+            TEST_PUBKEY,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            outcome,
+            Outcome::Applied {
+                from: "2.33.4".into(),
+                to: "2.33.5".into(),
+            }
+        );
+        assert_eq!(std::fs::read(&exe).unwrap(), TEST_BINARY);
+        assert_eq!(dev_server.hits(), 1, "dev manifest checked, payload skipped");
+        assert_eq!(stable_server.hits(), 2, "stable manifest + stable payload");
+        drop(dir);
+    }
+
+    #[tokio::test]
+    async fn dev_manifest_missing_platform_falls_back_to_stable_or_up_to_date() {
+        let key = host_platform_key();
+        let tgz = test_tgz();
+
+        // Dev manifest only contains another platform.
+        let dev_server = spawn_mock_server(|_| {
+            (
+                200,
+                manifest_json(
+                    "2.33.5-dev.202611301351",
+                    "cli-otheros-otherarch",
+                    "http://127.0.0.1:1/unused",
+                    TEST_SIG,
+                ),
+            )
+        })
+        .await;
+
+        // Case 1: stable has no newer version -> UpToDate.
+        let stable_same_key = key.clone();
+        let stable_same = spawn_mock_server(move |_| {
+            (
+                200,
+                manifest_json("2.33.4", &stable_same_key, "http://127.0.0.1:1/unused", TEST_SIG),
+            )
+        })
+        .await;
+        let (dir1, exe1) = installed();
+        let data_dir1 = tempfile::tempdir().unwrap();
+        let cfg = UpdateConfig {
+            channel: UpdateChannel::Dev,
+            ..UpdateConfig::default()
+        };
+        let urls1 = [stable_same.url("/latest.json")];
+        let refs1: Vec<&str> = urls1.iter().map(String::as_str).collect();
+        let outcome = check_and_apply_for_config(
+            &cfg,
+            &dev_server.url("/latest-dev.json"),
+            &refs1,
+            data_dir1.path(),
+            &exe1,
+            &v("2.33.4"),
+            None,
+            TEST_PUBKEY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, Outcome::UpToDate);
+        assert_eq!(std::fs::read(&exe1).unwrap(), b"old");
+        drop(dir1);
+
+        // Case 2: stable has a newer version for this platform -> installs stable.
+        let stable_payload = Arc::new(std::sync::OnceLock::<String>::new());
+        let stable_ref = Arc::clone(&stable_payload);
+        let stable_newer = spawn_mock_server(move |path| match path {
+            "/latest.json" => (
+                200,
+                manifest_json("2.33.5", &key, stable_ref.get().unwrap(), TEST_SIG),
+            ),
+            "/stable.tar.gz" => (200, tgz.clone()),
+            _ => (404, Vec::new()),
+        })
+        .await;
+        stable_payload
+            .set(stable_newer.url("/stable.tar.gz"))
+            .unwrap();
+        let (dir2, exe2) = installed();
+        let data_dir2 = tempfile::tempdir().unwrap();
+        let urls2 = [stable_newer.url("/latest.json")];
+        let refs2: Vec<&str> = urls2.iter().map(String::as_str).collect();
+        let outcome = check_and_apply_for_config(
+            &cfg,
+            &dev_server.url("/latest-dev.json"),
+            &refs2,
+            data_dir2.path(),
+            &exe2,
+            &v("2.33.4"),
+            None,
+            TEST_PUBKEY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Applied {
+                from: "2.33.4".into(),
+                to: "2.33.5".into(),
+            }
+        );
+        assert_eq!(std::fs::read(&exe2).unwrap(), TEST_BINARY);
+        drop(dir2);
+    }
+
+    #[tokio::test]
+    async fn stable_channel_switches_back_from_dev_but_refuses_normal_downgrade() {
+        let key = host_platform_key();
+        let tgz = test_tgz();
+        let payload = Arc::new(std::sync::OnceLock::<String>::new());
+        let payload_ref = Arc::clone(&payload);
+        let stable_server = spawn_mock_server(move |path| match path {
+            "/latest.json" => (
+                200,
+                manifest_json("2.33.4", &key, payload_ref.get().unwrap(), TEST_SIG),
+            ),
+            "/stable.tar.gz" => (200, tgz.clone()),
+            _ => (404, Vec::new()),
+        })
+        .await;
+        payload.set(stable_server.url("/stable.tar.gz")).unwrap();
+
+        let cfg = UpdateConfig {
+            channel: UpdateChannel::Stable,
+            ..UpdateConfig::default()
+        };
+        let urls = [stable_server.url("/latest.json")];
+        let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
+
+        // Running a `-dev.` build on `channel: stable` installs the lower same-major stable.
+        let (dir1, exe1) = installed();
+        let data_dir1 = tempfile::tempdir().unwrap();
+        let outcome = check_and_apply_for_config(
+            &cfg,
+            "http://127.0.0.1:1/unused-dev",
+            &refs,
+            data_dir1.path(),
+            &exe1,
+            &v("2.33.5-dev.202611301351"),
+            None,
+            TEST_PUBKEY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Applied {
+                from: "2.33.5-dev.202611301351".into(),
+                to: "2.33.4".into(),
+            }
+        );
+        assert_eq!(std::fs::read(&exe1).unwrap(), TEST_BINARY);
+        drop(dir1);
+
+        // Normal downgrade from stable 2.33.5 -> 2.33.4 stays refused.
+        let (dir2, exe2) = installed();
+        let data_dir2 = tempfile::tempdir().unwrap();
+        let outcome = check_and_apply_for_config(
+            &cfg,
+            "http://127.0.0.1:1/unused-dev",
+            &refs,
+            data_dir2.path(),
+            &exe2,
+            &v("2.33.5"),
+            None,
+            TEST_PUBKEY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, Outcome::UpToDate);
+        assert_eq!(std::fs::read(&exe2).unwrap(), b"old");
+        drop(dir2);
+    }
+
+    #[tokio::test]
+    async fn explicit_url_ignores_dev_channel() {
+        let key = host_platform_key();
+        let tgz = test_tgz();
+        let payload = Arc::new(std::sync::OnceLock::<String>::new());
+        let payload_ref = Arc::clone(&payload);
+        let custom = spawn_mock_server(move |path| match path {
+            "/custom.json" => (
+                200,
+                manifest_json("2.33.5", &key, payload_ref.get().unwrap(), TEST_SIG),
+            ),
+            "/payload.tar.gz" => (200, tgz.clone()),
+            _ => (404, Vec::new()),
+        })
+        .await;
+        payload.set(custom.url("/payload.tar.gz")).unwrap();
+
+        let dev_server = spawn_mock_server(|_| (200, Vec::new())).await;
+        let stable_server = spawn_mock_server(|_| (200, Vec::new())).await;
+
+        let cfg = UpdateConfig {
+            enabled: true,
+            url: Some(custom.url("/custom.json")),
+            interval_secs: None,
+            channel: UpdateChannel::Dev,
+        };
+        let (dir, exe) = installed();
+        let data_dir = tempfile::tempdir().unwrap();
+        let stable_urls = [stable_server.url("/latest.json")];
+        let stable_refs: Vec<&str> = stable_urls.iter().map(String::as_str).collect();
+
+        let outcome = check_and_apply_for_config(
+            &cfg,
+            &dev_server.url("/latest-dev.json"),
+            &stable_refs,
+            data_dir.path(),
+            &exe,
+            &v("2.33.4"),
+            None,
+            TEST_PUBKEY,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            outcome,
+            Outcome::Applied {
+                from: "2.33.4".into(),
+                to: "2.33.5".into(),
+            }
+        );
+        assert_eq!(custom.hits(), 2);
+        assert_eq!(dev_server.hits(), 0, "explicit url must not contact dev");
+        assert_eq!(
+            stable_server.hits(),
+            0,
+            "explicit url must not contact stable"
+        );
+        drop(dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settings_set_persists_updates_actor_and_triggers_immediate_check() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let attached = Arc::new(AtomicUsize::new(0));
+        let (rt, actor, _dir) = spawn_test_actor(false, Arc::clone(&attached)).await;
+        let checks = Arc::new(AtomicUsize::new(0));
+        let checks_bg = Arc::clone(&checks);
+        let seen_channel = Arc::new(std::sync::Mutex::new(None::<UpdateChannel>));
+        let seen_bg = Arc::clone(&seen_channel);
+        let actor_for_loop = actor.clone();
+
+        let task = tokio::spawn(run_tick_loop(
+            rt.clone(),
+            actor.clone(),
+            EVERY,
+            0,
+            move |_applied| {
+                let checks_bg = Arc::clone(&checks_bg);
+                let seen_bg = Arc::clone(&seen_bg);
+                let actor = actor_for_loop.clone();
+                async move {
+                    let ConfigSnapshot(cfg) = actor.ask(GetConfig).await.unwrap();
+                    *seen_bg.lock().unwrap() = Some(cfg.channel);
+                    checks_bg.fetch_add(1, Ordering::SeqCst);
+                    Ok(Outcome::UpToDate)
+                }
+            },
+        ));
+        settle().await;
+        assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+        let before = settings_get_with(&rt, Some(&actor)).await.unwrap();
+        assert_eq!(
+            before,
+            UpdateSettings {
+                channel: UpdateChannel::Stable,
+                enabled: true,
+            }
+        );
+
+        let after = settings_set_with(&rt, Some(&actor), UpdateChannel::Dev)
+            .await
+            .unwrap();
+        assert_eq!(
+            after,
+            UpdateSettings {
+                channel: UpdateChannel::Dev,
+                enabled: true,
+            }
+        );
+
+        // Persisted to <data_dir>/config.yaml.
+        let yaml = std::fs::read_to_string(rt.data_dir.join("config.yaml")).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed["update"]["channel"].as_str(), Some("dev"));
+
+        // Immediate check ran without advancing past FIRST_CHECK.
+        settle().await;
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+        assert_eq!(*seen_channel.lock().unwrap(), Some(UpdateChannel::Dev));
+
+        rt.shutdown.cancel();
+        assert!(!task.await.unwrap());
     }
 }

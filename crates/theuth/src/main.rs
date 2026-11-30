@@ -128,6 +128,9 @@ struct Cli {
     /// refusing when no terminal can ask `wait / stop / cancel` (171 §5.3 F6).
     #[arg(long, requires = "update")]
     stop_cells: bool, // 171:A1
+    /// With `--update`: override `update.channel` (`stable` | `dev`) for this run only.
+    #[arg(long, requires = "update", value_name = "CHANNEL")]
+    channel: Option<update::UpdateChannel>,
     /// Print the app library compatibility hash this binary was built with and
     /// exit (46 §2.1): the updater checks a staged `theuth-app-parser-<hash>` helper
     /// against it. Before config, logging or any plugin.
@@ -1842,7 +1845,10 @@ async fn run() -> anyhow::Result<()> {
         std::process::exit(code);
     }
     if cli.update {
-        let cfg: update::UpdateConfig = config.extract_inner("update").unwrap_or_default();
+        let mut cfg: update::UpdateConfig = config.extract_inner("update").unwrap_or_default();
+        if let Some(channel) = cli.channel {
+            cfg.channel = channel;
+        }
         return update_cli(&cfg, &data_dir, cli.stop_cells).await;
     }
     if let Some(prefix) = cli.decision_export {

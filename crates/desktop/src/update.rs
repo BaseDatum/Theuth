@@ -2,7 +2,7 @@
 //! and installs at quit, after the sidecar is stopped. Nothing here opens a
 //! window; the webview only receives `update-ready`.
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
+use std::cmp::Ordering;
 use std::path::Path;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 use std::path::PathBuf;
@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Emitter, Manager, Url, Wry};
-use tauri_plugin_updater::{Config, Update, UpdaterExt};
+use tauri_plugin_updater::{Config, Update, UpdaterBuilder, UpdaterExt};
+
+/// Dev channel manifest URL on self-hosted S3 (mirrors `update::DEV_URL`).
+const DEV_URL: &str = "https://s3.rwx.dev/theuth/releases/latest-dev.json";
 
 /// Fallback manifest URLs tried in order on download failure (mirrors `update::DEFAULT_URLS`
 /// after GitHub and entries 2–3 of `tauri.conf.json`: Wasabi S3 first, then self-hosted S3).
@@ -20,6 +23,156 @@ const FALLBACK_URLS: &[&str] = &[
     "https://s3.us-central-1.wasabisys.com/theuth-releases/latest.json",
     "https://s3.rwx.dev/theuth/releases/latest.json",
 ];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Channel {
+    #[default]
+    Stable,
+    Dev,
+}
+
+fn parse_channel(raw: &str) -> Channel {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "dev" => Channel::Dev,
+        _ => Channel::Stable,
+    }
+}
+
+fn configured_channel(data_dir: &Path) -> Channel {
+    if let Ok(env) = std::env::var("THEUTH_UPDATE__CHANNEL")
+        && !env.trim().is_empty()
+    {
+        return parse_channel(&env);
+    }
+    configured_channel_from_file(data_dir)
+}
+
+fn configured_channel_from_file(data_dir: &Path) -> Channel {
+    std::fs::read_to_string(data_dir.join("config.yaml"))
+        .ok()
+        .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok())
+        .and_then(|v| v.get("update")?.get("channel")?.as_str().map(parse_channel))
+        .unwrap_or(Channel::Stable)
+}
+
+fn configured_url(data_dir: &Path) -> Option<Url> {
+    if let Ok(raw) = std::env::var("THEUTH_UPDATE_URL") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return trimmed.parse::<Url>().ok();
+        }
+    }
+    std::fs::read_to_string(data_dir.join("config.yaml"))
+        .ok()
+        .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok())
+        .and_then(|v| {
+            v.get("update")?
+                .get("url")?
+                .as_str()
+                .map(str::trim)
+                .map(str::to_owned)
+        })
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<Url>().ok())
+}
+
+/// Shared version-selection rule (mirrors `update::is_candidate`):
+/// - Always install strictly newer versions with the same major.
+/// - On `Stable`, allow switching back from a `-dev*` pre-release to a same-major
+///   stable (non-prerelease) build even when it compares lower.
+fn should_install_parts(
+    current_major: u64,
+    current_pre: &str,
+    remote_major: u64,
+    remote_pre: &str,
+    remote_gt_current: bool,
+    remote_ne_current: bool,
+    channel: Channel,
+) -> bool {
+    if remote_gt_current && remote_major == current_major {
+        return true;
+    }
+    channel == Channel::Stable
+        && current_pre.starts_with("dev")
+        && remote_pre.is_empty()
+        && remote_major == current_major
+        && remote_ne_current
+}
+
+/// SemVer 2.0.0 comparison for choosing the higher candidate between dev and stable manifests.
+fn compare_semver(a: &str, b: &str) -> Ordering {
+    fn parse(raw: &str) -> Option<((u64, u64, u64), Option<&str>)> {
+        let no_build = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+        let no_build = no_build.split('+').next().unwrap_or(no_build);
+        let (core, pre) = match no_build.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (no_build, None),
+        };
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next()?.parse().ok()?;
+        let patch = parts.next()?.parse().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(((major, minor, patch), pre))
+    }
+
+    let (Some((ca, pa)), Some((cb, pb))) = (parse(a), parse(b)) else {
+        return a.cmp(b);
+    };
+    match ca.cmp(&cb) {
+        Ordering::Equal => match (pa, pb) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(pa), Some(pb)) => {
+                let mut ia = pa.split('.');
+                let mut ib = pb.split('.');
+                loop {
+                    match (ia.next(), ib.next()) {
+                        (None, None) => return Ordering::Equal,
+                        (None, Some(_)) => return Ordering::Less,
+                        (Some(_), None) => return Ordering::Greater,
+                        (Some(xa), Some(xb)) => {
+                            let ord = match (xa.parse::<u64>(), xb.parse::<u64>()) {
+                                (Ok(na), Ok(nb)) => na.cmp(&nb),
+                                (Ok(_), Err(_)) => Ordering::Less,
+                                (Err(_), Ok(_)) => Ordering::Greater,
+                                (Err(_), Err(_)) => xa.cmp(xb),
+                            };
+                            if ord != Ordering::Equal {
+                                return ord;
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        other => other,
+    }
+}
+
+fn builder_for_channel(app: &AppHandle, channel: Channel) -> UpdaterBuilder {
+    app.updater_builder()
+        .version_comparator(move |current, release| {
+            should_install_parts(
+                current.major,
+                current.pre.as_str(),
+                release.version.major,
+                release.version.pre.as_str(),
+                release.version > current,
+                release.version != current,
+                channel,
+            )
+        })
+}
+
+fn clear_pending(app: &AppHandle) {
+    if let Ok(mut p) = app.state::<Pending>().update.lock() {
+        *p = None;
+    }
+}
 
 /// A verified update waiting for `RunEvent::Exit` (39 §3.3: bytes stay in memory).
 /// `restart`: Settings › General asked to install now; the quit handshake relaunches instead of exiting.
@@ -34,11 +187,19 @@ const FIRST_CHECK: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const JITTER_MAX_SECS: u64 = 5 * 60;
 
-/// The updater plugin with the 39 §1.7 rule: never downgrade, never cross a major.
+/// The updater plugin with the 39 §1.7 rule (plus dev→stable switch-back on stable).
 pub fn plugin() -> TauriPlugin<Wry, Config> {
     tauri_plugin_updater::Builder::new()
         .default_version_comparator(|current, release| {
-            release.version > current && release.version.major == current.major
+            should_install_parts(
+                current.major,
+                current.pre.as_str(),
+                release.version.major,
+                release.version.pre.as_str(),
+                release.version > current,
+                release.version != current,
+                Channel::Stable,
+            )
         })
         .build()
 }
@@ -72,18 +233,102 @@ fn is_held(app: &AppHandle, version: &str) -> bool {
 /// One check: manifest → compare → download (minisign-verified) → park in [`Pending`].
 /// `Some(version)` when an update is parked (now or from an earlier check), `None` when current.
 async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
-    // 39 §7: `THEUTH_UPDATE_URL` points a scratch bucket; default is tauri.conf.json.
-    let override_url = std::env::var("THEUTH_UPDATE_URL")
-        .ok()
-        .and_then(|s| s.parse::<Url>().ok());
+    // Re-read `<data_dir>/config.yaml` on every check so channel changes take effect
+    // without restarting the desktop app.
+    let data_dir = crate::launch::data_dir();
+    let channel = configured_channel(&data_dir);
+
+    // 39 §7: explicit `THEUTH_UPDATE_URL` or `update.url` overrides everything regardless of channel.
+    let override_url = configured_url(&data_dir);
     let has_override = override_url.is_some();
-    let builder = match override_url {
-        Some(url) => app.updater_builder().endpoints(vec![url])?,
-        None => app.updater_builder(),
+
+    let (mut update, from_dev) = if let Some(url) = override_url {
+        let Some(u) = builder_for_channel(app, channel)
+            .endpoints(vec![url])?
+            .build()?
+            .check()
+            .await?
+        else {
+            clear_pending(app);
+            return Ok(None);
+        };
+        (u, false)
+    } else if channel == Channel::Dev {
+        let dev_url: Url = DEV_URL.parse()?;
+        let (dev_candidate, dev_ok, dev_err) = match builder_for_channel(app, Channel::Dev)
+            .endpoints(vec![dev_url])?
+            .build()?
+            .check()
+            .await
+        {
+            Ok(Some(u)) => (Some(u), true, None),
+            Ok(None) => (None, true, None),
+            Err(
+                tauri_plugin_updater::Error::TargetNotFound(_)
+                | tauri_plugin_updater::Error::TargetsNotFound(_),
+            ) => {
+                tracing::debug!("update: dev manifest has no entry for this platform");
+                (None, true, None)
+            }
+            Err(e) => {
+                tracing::debug!("update: dev manifest check failed: {e}");
+                (None, false, Some(e))
+            }
+        };
+
+        let (stable_candidate, stable_ok, stable_err) =
+            match builder_for_channel(app, Channel::Dev).build()?.check().await {
+                Ok(Some(u)) => (Some(u), true, None),
+                Ok(None) => (None, true, None),
+                Err(
+                    tauri_plugin_updater::Error::TargetNotFound(_)
+                    | tauri_plugin_updater::Error::TargetsNotFound(_),
+                ) => (None, true, None),
+                Err(e) => {
+                    tracing::debug!("update: stable manifest check failed: {e}");
+                    (None, false, Some(e))
+                }
+            };
+
+        match (dev_candidate, stable_candidate) {
+            (Some(dev), Some(stable)) => {
+                if compare_semver(&dev.version, &stable.version).is_gt() {
+                    (dev, true)
+                } else {
+                    (stable, false)
+                }
+            }
+            (Some(dev), None) => (dev, true),
+            (None, Some(stable)) => (stable, false),
+            (None, None) => {
+                if dev_ok || stable_ok {
+                    clear_pending(app);
+                    return Ok(None);
+                }
+                match (dev_err, stable_err) {
+                    (Some(de), Some(se)) => {
+                        anyhow::bail!("dev check failed ({de}); stable check failed ({se})")
+                    }
+                    (Some(e), None) | (None, Some(e)) => return Err(e.into()),
+                    (None, None) => {
+                        clear_pending(app);
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    } else {
+        let Some(u) = builder_for_channel(app, Channel::Stable)
+            .build()?
+            .check()
+            .await?
+        else {
+            clear_pending(app);
+            return Ok(None);
+        };
+        (u, false)
     };
-    let Some(mut update) = builder.build()?.check().await? else {
-        return Ok(None);
-    };
+
     if is_held(app, &update.version) {
         return Ok(Some(update.version));
     }
@@ -91,7 +336,7 @@ async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
     let bytes = match update.download(|_, _| {}, || {}).await {
         Ok(bytes) => bytes,
         Err(primary_err) => {
-            if has_override {
+            if has_override || from_dev {
                 return Err(primary_err.into());
             }
             // Start after whichever fallback host already served the failed download,
@@ -120,8 +365,7 @@ async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
                     "update: download of {} failed; falling back to {fallback_str}",
                     update.version
                 );
-                let fallback_update = match app
-                    .updater_builder()
+                let fallback_update = match builder_for_channel(app, channel)
                     .endpoints(vec![fallback_url])?
                     .build()?
                     .check()
@@ -562,5 +806,73 @@ mod tests {
         assert_eq!(args[2], OsStr::new("theuth-relaunch"));
         assert_eq!(args[3], OsStr::new("4242"));
         assert_eq!(args[4], bundle.as_os_str());
+    }
+
+    #[test]
+    fn configured_channel_reads_config_yaml_and_defaults_stable() {
+        let dir = scratch("channel");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(configured_channel_from_file(&dir), Channel::Stable);
+
+        std::fs::write(dir.join("config.yaml"), "update:\n  channel: dev\n").unwrap();
+        assert_eq!(configured_channel_from_file(&dir), Channel::Dev);
+
+        std::fs::write(dir.join("config.yaml"), "update:\n  channel: stable\n").unwrap();
+        assert_eq!(configured_channel_from_file(&dir), Channel::Stable);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compare_semver_orders_dev_and_stable_correctly() {
+        assert_eq!(
+            compare_semver("2.33.5-dev.202611301351", "2.33.4"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_semver("2.33.5-dev.202611301351", "2.33.5"),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_semver("2.33.5-dev.202611301351", "2.33.5-dev.202611301400"),
+            Ordering::Less
+        );
+        assert_eq!(compare_semver("2.33.5", "2.33.5"), Ordering::Equal);
+    }
+
+    #[test]
+    fn should_install_parts_enforces_switch_back_and_no_normal_downgrade() {
+        // Switch-back: -dev* -> lower same-major stable on Stable channel.
+        assert!(should_install_parts(
+            2,
+            "dev.202611301351",
+            2,
+            "",
+            false,
+            true,
+            Channel::Stable,
+        ));
+        // No switch-back on Dev channel.
+        assert!(!should_install_parts(
+            2,
+            "dev.202611301351",
+            2,
+            "",
+            false,
+            true,
+            Channel::Dev,
+        ));
+        // Normal downgrade stays refused.
+        assert!(!should_install_parts(2, "", 2, "", false, true, Channel::Stable));
+        // Cross-major stays refused.
+        assert!(!should_install_parts(
+            2,
+            "dev.202611301351",
+            3,
+            "",
+            true,
+            true,
+            Channel::Stable,
+        ));
     }
 }
