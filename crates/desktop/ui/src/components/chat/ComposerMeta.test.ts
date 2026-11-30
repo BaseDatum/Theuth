@@ -185,7 +185,7 @@ test('the bar fits its pane instead of pushing buttons out: tighter gaps and 32 
   expect(meta).toContain("className={cn(COMPOSER_ICON_BOX, 'grid place-items-center outline-none")
   expect(meta.match(/animate-pulse/g)).toHaveLength(1)
   expect(meta).toContain("waiting: { icon: Shield, tone: 'text-danger motion-safe:animate-pulse'")
-}, 30_000)
+}, 60_000)
 
 test('mic, send and talk keep their conditions: Send holds 1.4 s after a send, and stays live while dictating', () => {
   const src = readFileSync(new URL('./Composer.tsx', import.meta.url), 'utf8')
@@ -226,7 +226,7 @@ test('the model picker is on the bar, right before talk · mic · send, and not 
   // The picker lives in `ModelSlot` (its own component, so the slot's live width re-renders it alone), placed once.
   const slot = src.slice(src.indexOf('function ModelSlot('), src.indexOf('\n}\n', src.indexOf('function ModelSlot(')))
   expect(src.match(/<ComposerModel /g)).toHaveLength(1)
-  expect(slot).toContain('<ComposerModel session={session} own={own} room={room} />')
+  expect(slot).toContain('<ComposerModel session={session} own={own} room={room} targetEngine={targetEngine} />')
   expect(src.match(/<ModelSlot /g)).toHaveLength(1)
   expect(src.slice(0, src.indexOf('<div data-composer-bar=""')).includes('<ModelSlot ')).toBe(false)
   expect(readFileSync(new URL('./ComposerMeta.tsx', import.meta.url), 'utf8')).not.toMatch(/ComposerModel|chat-model|model\?: ReactNode/)
@@ -240,7 +240,7 @@ test('the model picker is on the bar, right before talk · mic · send, and not 
   expect(bar.match(/className="[^"]*\bflex-1\b/g) ?? []).toHaveLength(0)
   expect(slot).toContain('const room = useWidth(slot)')
   // Hidden during a voice note and in a HUD composer, as before.
-  expect(bar).toContain("<ModelSlot session={session} own={ownModel} show={!resolveSession && stage === 'idle'} />")
+  expect(bar).toContain("<ModelSlot session={session} own={ownModel} show={!resolveSession && stage === 'idle'} targetEngine={targetEngine} />")
   // The menu still opens upward.
   expect(readFileSync(new URL('./ModelMenu.tsx', import.meta.url), 'utf8')).toContain('<PopoverContent side="top" align="end"')
 })

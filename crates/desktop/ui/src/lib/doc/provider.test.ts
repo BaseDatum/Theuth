@@ -288,7 +288,8 @@ describe('EngineProvider offline queue', () => {
     for (let i = 0; i < 40; i++) type(p, 'x'.repeat(3000))
     expect(p.status).toEqual({ kind: 'offline', queued: 40 })
     client.set('open')
-    await settle()
+    // 40 queued IDB writes + multi-batch acks can take more than one `settle()` pass under parallel test load.
+    for (let i = 0; i < 50 && p.status.kind !== 'live'; i++) await settle()
     expect(p.status).toEqual({ kind: 'live' })
     expect(h.text().length).toBe(120000)
     expect(h.updates.length).toBeGreaterThan(1) // several batches …

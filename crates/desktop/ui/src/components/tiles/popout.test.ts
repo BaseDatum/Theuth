@@ -1,8 +1,30 @@
-import { createContext, createElement, type ReactNode } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { Writable } from 'node:stream'
+import { createContext, createElement, type ReactElement, type ReactNode } from 'react'
+import { renderToPipeableStream } from 'react-dom/server'
 import { afterEach, expect, test, vi } from 'vitest'
 import type * as Popout from '@/lib/popout'
 import type { Tile } from '@/lib/tiles'
+
+/** Render a React tree including `React.lazy` / `Suspense` boundaries to HTML in Node. */
+function renderAsync(el: ReactElement): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let html = ''
+    const out = new Writable({
+      write(chunk, _enc, cb) {
+        html += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
+        cb()
+      },
+    })
+    const { pipe } = renderToPipeableStream(el, {
+      onAllReady() {
+        out.on('finish', () => resolve(html))
+        pipe(out)
+      },
+      onShellError: reject,
+      onError: reject,
+    })
+  })
+}
 
 // Every tile kind's header must carry Open in new window. `TileFrame` is replaced by a probe that records the `popOut`
 // it was handed; the kinds' bodies are stubs (what they draw is not under test, only the header contract).
@@ -84,12 +106,18 @@ vi.mock('@tanstack/react-router', async (original) => ({
 }))
 vi.mock('@/components/chat/SessionMenu', () => ({ PROMPT_NOTE: '', PromptBody: Stub }))
 vi.mock('@/components/library/Skills', () => ({ SkillBody: Stub }))
+vi.mock('@/components/tasks/TaskModal', () => ({ CreateTaskForm: Stub }))
 vi.mock('@/components/tasks/graph/TaskGraph', () => ({ TaskGraph: Stub }))
+vi.mock('@/lib/rpc', async (original) => ({
+  ...(await original<typeof import('@/lib/rpc')>()),
+  useApi: () => ({ cancel_job: async () => {}, terminal_cancel: async () => {} }),
+}))
 vi.mock('@/components/chat/TerminalViewer', () => ({
   FocusWindowButton: Stub,
   Terminal: Stub,
   TerminalScreen: Stub,
   TerminalSelect: Stub,
+  useNodeTerminalPoppedElsewhere: () => null,
   usePoppedElsewhere: () => false,
   useTerminals: () => [{ session: 's1', id: 'j1' }],
 }))
@@ -111,6 +139,7 @@ const SAMPLES: Record<string, unknown> = {
   'job-terminal': { session: 's1', job: 'j2', label: 'vim' },
   media: { item: { key: 'o0', name: 'chart.png', path: '/tmp/chart.png', image: true, pdf: false }, session: 's1', active: true },
   memory: {},
+  'new-task': { project: 'theuth' },
   note: { doc: 'd1', title: 'Plan' },
   plugin: { plugin: 'demo', placement: 'panel' },
   prompt: {},
@@ -166,7 +195,7 @@ test('every registered tile kind has a sample here (a new kind must be added, an
 test.each(Object.keys(SAMPLES))('the %s tile header carries Open in new window, and it opens a window that shows the same thing', async (kind) => {
   const store = memoryStorage()
   vi.stubGlobal('localStorage', store)
-  const html = renderToStaticMarkup(createElement('div', null, TILE_KINDS[kind]!.render({ tile: tileOf(kind), first: false, close() {} })))
+  const html = await renderAsync(createElement('div', null, TILE_KINDS[kind]!.render({ tile: tileOf(kind), first: false, close() {} })))
   expect(html).toContain('data-popout="yes"')
   // The window's promise, not fire-and-forget: the frame closes the tile only once it resolved (`popOutAndClose`).
   const opening = probe.popOut?.()
@@ -185,13 +214,13 @@ test.each(Object.keys(SAMPLES))('the %s tile header carries Open in new window, 
   else expect(popoutTarget(popoutUrl(target))).toEqual(target)
 })
 
-test("a draft's Context tile pops out too", () => {
-  const html = renderToStaticMarkup(createElement('div', null, TILE_KINDS.memory!.render({ tile: tileOf('memory', 'draft:1234'), first: false, close() {} })))
+test("a draft's Context tile pops out too", async () => {
+  const html = await renderAsync(createElement('div', null, TILE_KINDS.memory!.render({ tile: tileOf('memory', 'draft:1234'), first: false, close() {} })))
   expect(html).toContain('data-popout="yes"')
 })
 
-test('the popped tile window draws the kind over the props; gone props or an unknown kind say so', () => {
-  expect(renderToStaticMarkup(createElement(PoppedTile, { kind: 'media', session: 's1', props: SAMPLES.media }))).toContain('data-title="chart.png"')
-  expect(renderToStaticMarkup(createElement(PoppedTile, { kind: 'media', session: 's1', props: undefined }))).toContain('data-title="Closed"')
-  expect(renderToStaticMarkup(createElement(PoppedTile, { kind: 'nope', session: 's1', props: {} }))).toContain('data-title="Closed"')
+test('the popped tile window draws the kind over the props; gone props or an unknown kind say so', async () => {
+  expect(await renderAsync(createElement(PoppedTile, { kind: 'media', session: 's1', props: SAMPLES.media }))).toContain('data-title="chart.png"')
+  expect(await renderAsync(createElement(PoppedTile, { kind: 'media', session: 's1', props: undefined }))).toContain('data-title="Closed"')
+  expect(await renderAsync(createElement(PoppedTile, { kind: 'nope', session: 's1', props: {} }))).toContain('data-title="Closed"')
 })
