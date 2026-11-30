@@ -851,7 +851,11 @@ mod tests {
         assert!(bad.contains("not-a-uuid"), "got: {bad}");
 
         // Non-session paths pass through unchanged without touching the session lookup.
-        for path in ["/tasks", "/notes/abc-123?tab=outline", "/settings/appearance"] {
+        for path in [
+            "/tasks",
+            "/notes/abc-123?tab=outline",
+            "/settings/appearance",
+        ] {
             let resolved = resolve_view_path_with(path, |_| async {
                 panic!("lookup must not run for non-session path {path}");
             })

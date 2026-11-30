@@ -601,7 +601,11 @@ impl Tool for WriteFile {
         crate::seat::refuse_internal_state(&cx.resources.root, &path)?;
         let prepared = crate::tx::prepare(&cx, Self::NAME, vec![path.clone()]).await;
         crate::edit::write_atomic(&path, a.content.as_bytes()).await?;
-        crate::tx::commit(prepared, vec![(path.clone(), a.content.as_bytes().to_vec())]).await;
+        crate::tx::commit(
+            prepared,
+            vec![(path.clone(), a.content.as_bytes().to_vec())],
+        )
+        .await;
         let mut out = ToolOutput::ok(head);
         out.structured = Some(write_structured(&shown, bytes, !replaced, &diff));
         crate::textref::stamp(&mut out, cx.session, &path, &shown, a.content.as_bytes());

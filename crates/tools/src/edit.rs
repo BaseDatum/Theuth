@@ -734,7 +734,11 @@ async fn edit_file(path: &Path, ops: &[Op], cx: &ToolCx) -> anyhow::Result<ToolO
     }
     let prepared = crate::tx::prepare(cx, Edit::NAME, vec![path.to_path_buf()]).await;
     write_atomic(path, out.as_bytes()).await?;
-    crate::tx::commit(prepared, vec![(path.to_path_buf(), out.as_bytes().to_vec())]).await;
+    crate::tx::commit(
+        prepared,
+        vec![(path.to_path_buf(), out.as_bytes().to_vec())],
+    )
+    .await;
     let plural = if replacements == 1 { "" } else { "s" };
     let tier_note = if tier == Tier::Exact {
         String::new()

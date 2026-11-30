@@ -371,7 +371,11 @@ struct Written {
 /// Write `docs` all-or-nothing (§5), record their snapshots for `cx.session`
 /// and their CoW transaction pre-images under `cx.resources`.
 /// Unchanged documents are not written but still reported.
-async fn write_docs(cx: &ToolCx, tool: &'static str, docs: &[&Doc]) -> anyhow::Result<Vec<Written>> {
+async fn write_docs(
+    cx: &ToolCx,
+    tool: &'static str,
+    docs: &[&Doc],
+) -> anyhow::Result<Vec<Written>> {
     let session = cx.session;
     let rendered: Vec<Vec<u8>> = docs.iter().map(|d| d.render()).collect();
     let plan: Vec<Planned> = docs
