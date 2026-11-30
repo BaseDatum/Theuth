@@ -355,13 +355,21 @@ just release-dev cli      # CLI tarball only for this host's OS/arch (macOS or L
 just release-dev app      # macOS only: .app.tar.gz + CLI tarball (skips notarization)
 ```
 
-Dry run (builds, signs, and prints the uploads and manifest without writing to
-S3):
+Dry run or plan (no S3 writes / no git mutation or build):
 
 ```sh
-just release-dev cli --dry-run
-# or: THEUTH_DEV_DRY_RUN=1 just release-dev
+just release-dev cli --plan           # print worktree, commit, target dir, version, payloads and exit
+just release-dev cli --dry-run        # build, sign, and render manifest without uploading to S3
+just release-dev app --include-dirty  # include uncommitted tracked changes on top of HEAD
+# env equivalents: THEUTH_DEV_DRY_RUN=1, THEUTH_DEV_INCLUDE_DIRTY=1
 ```
+
+Builds happen from `HEAD` in a dedicated, persistent worktree at
+`~/Develop/skymoore/theuth-devbuild` (override with `THEUTH_DEV_BUILD_DIR`) so
+your main checkout is never modified and concurrent builds there are untouched.
+The first build is cold (~15 min); later builds reuse its `target/`
+incrementally. Pass `--include-dirty` (or `THEUTH_DEV_INCLUDE_DIRTY=1`) to apply
+uncommitted tracked changes from your checkout onto `HEAD` in that worktree.
 
 What it does:
 
@@ -369,10 +377,12 @@ What it does:
    `[workspace.package].version` in `Cargo.toml` (e.g., `2.33.4` →
    `2.33.5-dev.202611301351`), so the dev build sorts above the stable version
    it was built from and below the next stable release.
-2. Temporarily writes that version into `Cargo.toml`, `Cargo.lock`, and
-   `crates/desktop/tauri.conf.json`, runs the release build (macOS `app` uses
-   Developer ID signing when `THEUTH_SIGN_IDENTITY` is set, else ad-hoc, and
-   skips notarization), and restores all three files on every exit path.
+2. Checks out `HEAD` in the persistent dev worktree (applying uncommitted
+   tracked changes if `--include-dirty` is set), stamps the dev version only in
+   the worktree's `Cargo.toml`, `Cargo.lock`, and `crates/desktop/tauri.conf.json`,
+   runs the release build (macOS `app` uses Developer ID signing when
+   `THEUTH_SIGN_IDENTITY` is set, else ad-hoc, and skips notarization), and
+   restores the worktree's version files on exit.
 3. Signs each payload with `cargo tauri signer sign`, uploads payload + `.sig`
    to `s3://theuth/releases/dev/<version>/`, downloads them back from the public
    URL to verify the signature, and writes `releases/latest-dev.json` last with
