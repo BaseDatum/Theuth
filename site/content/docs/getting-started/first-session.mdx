@@ -8,7 +8,7 @@ description: A guided first conversation with theuth on the desktop app and in t
 You need two things:
 
 - theuth installed (`t` on your PATH for the terminal, or the desktop app); see [Installation](/docs/getting-started/installation).
-- One model provider configured: an API key in the vault (`t --secret-set anthropic`, `/secrets` in the terminal, or the **Secrets** page under Library in the desktop sidebar), a subscription login (`/login`), a local model server (Settings › Models › Providers › Local servers), or the provider's environment variable (`ANTHROPIC_API_KEY`, …). Until one exists, `/model` answers `no models: no provider is configured`. [Models and providers](/docs/getting-started/models) covers every option.
+- One model provider configured: an API key in the vault (`t --secret-set anthropic`, `/secrets` in the terminal, or the **Secrets** page in the desktop sidebar), a subscription login (`/login`), a local model server (Settings › Models › Providers › Local servers), or the provider's environment variable (`ANTHROPIC_API_KEY`, …). Until one exists, `/model` answers `no models: no provider is configured`. [Models and providers](/docs/getting-started/models) covers every option.
 
 Everything theuth keeps lives in `~/.theuth` (relocate it with `--data-dir` or `THEUTH_DATA_DIR`). The directory and its skeleton are created on first run.
 
@@ -17,7 +17,7 @@ Everything theuth keeps lives in `~/.theuth` (relocate it with `--data-dir` or `
 **Terminal.** Run `t` in the directory you want to work in. There is no welcome screen: the transcript holds one line, `theuth <version>`, above a one-line header, the input box, and a status row:
 
 ```text
-theuth 2.27.3
+theuth 2.33.4
 
 anthropic/claude-sonnet-4-5  ·  ctx 0
 ╭──────────────────────────────────────────────╮
@@ -28,15 +28,17 @@ no session  idle
 
 The header shows the model, the reasoning effort when one is set (`· high`), and the context gauge. The status row says `no session` until you send your first message: a session is only created when the first input leaves the box. Type `/` to see every command with a one-line description (↑↓ move, ⇥ completes, ⏎ runs).
 
-**Desktop.** While the app starts, a *Starting theuth* card ticks through *Starting the engine*, *Connecting* and *Loading*, with the engine's launch log behind a disclosure. Once connected it opens on a new chat that asks *Where should we begin?*; **New chat** in the sidebar (or ⇧⌘O) brings you back to one. The model picker sits above the composer and already shows the default model. Under the composer are three options:
+**Desktop.** While the app starts, the startup screen streams live phases, step progress and elapsed time from `<data_dir>/startup.json` (with the engine's launch log behind a disclosure). On a first run (until `onboarding.completed` is set), an optional four-step **setup wizard** opens—**Welcome**, **Connect a model**, **Pick your default model**, and **Your first chat**—followed by an interactive guided tour and a sidebar **Get started** checklist. Pressing **Skip setup** or `Esc` closes the wizard and marks onboarding completed; you can replay it anytime from **Settings › General › App › Onboarding › Restart the welcome tour**.
+
+Once ready, the app opens on a new chat; **New chat** in the sidebar (or ⇧⌘O) brings you back to one. Chat controls—the `+` menu, MCP/tools picker, context gauge popover (with compact, shake and clear), approval shield, model picker, and action pills (artifacts, terminals, live browser, CodeMap, kernels, whiteboards)—sit in the **composer toolbar**. Below the composer on a new chat sit the creation options:
 
 - **Private** (the hat-and-glasses switch): a memory-only session that is deleted when you leave it; the app explains the terms and asks you to tick *I understand* the first time.
 - **∞** (Fractal context): every turn starts from a compressed view of the whole chat instead of compacting it; off by default for chats (`agent.endless.default_chat`, Settings › Agent › Context). See [Sessions](/docs/workspace/sessions).
-- **Project**: a label used to group sessions in the sidebar.
+- **Project**: pick or assign a [Project](/docs/workspace/projects) to group sessions in the sidebar.
+- **New chat on** (shown when other machines are paired in your [mesh](/docs/automation/mesh)): picks the machine the chat runs on (offline machines and peers still syncing mesh history cannot be picked) and a folder there—its default folder, one of its repositories, or **Browse**. That machine's models fill the picker. A private chat always runs on this machine.
+- **Harness** (shown when external ACP harnesses are configured on the target engine): starts the chat directly on native `theuth` or on an external coding harness such as Claude Code, Codex, OpenCode, omp or Antigravity. See [External harnesses](/docs/automation/harnesses).
 
-With other machines paired in your [mesh](/docs/automation/mesh), a **New chat on** row above the prompt picks the machine the chat runs on (offline machines and ones on an older theuth cannot be picked) and a folder there: its default folder, one of its repositories, or **Browse**. That machine's models fill the picker. A private chat always runs on this machine. Without paired machines the row is not shown.
-
-There is no setup wizard; if no provider is configured yet, the model picker is empty: add a key, log in or add a local server first (Settings › Models › Providers, or the Secrets page). As in the terminal, nothing exists on disk until the first send.
+As in the terminal, if you skip onboarding without adding a provider, the model picker stays empty until you add a key, log in or add a local server (**Settings › Models › Providers**, or **Secrets** in the sidebar), and nothing is saved on disk until your first send.
 
 The desktop app talks to a `t --headless` engine it starts for you (through your login shell, so the environment matches a terminal tab). If an engine is already running on the same data directory, such as a terminal `t`, it reuses that one instead.
 
@@ -45,7 +47,7 @@ The desktop app talks to a `t --headless` engine it starts for you (through your
 Every session runs on one model. New sessions start on the default, `agent.model` in `~/.theuth/config.yaml` (`anthropic/claude-sonnet-4-5` out of the box; on the desktop, Settings › Models › Defaults › **New sessions**). Choosing a model in a chat's picker, or on the new-chat screen before the first send, switches that chat only; the default stays where it is.
 
 - Terminal: `/model` opens a picker over the configured providers: favorites and the current model first, then one row per provider; ⏎ opens a provider, typing searches every model, ⇥ stars a favorite. Rows read `provider/model  name  200k`, with `· vision` on models that accept images and `· local` on local ones. `/model <provider/model>` switches directly. If the chosen model takes a reasoning effort, its effort chips open under it; `/effort [level|clear]` changes it later. The header reads, for example, `anthropic/claude-sonnet-4-5  ·  high  ·  ctx 12.3k / 200k (6%)  ·  cache 94%`.
-- Desktop: the model name in the chat header is the picker (*Search models*, favorites with stars, providers, and the effort chips under the chosen model). Next to it a pill shows `used/limit · pct%` of the context window and the last turn's prefix-cache hit rate; the narrow layout keeps the percentage only, and a Fractal context chat shows none. `/model` or `/effort` typed into the composer opens the same picker.
+- Desktop: the model name in the composer toolbar is the picker (*Search models*, favorites with stars, providers, and the effort chips under the chosen model). Beside it in the composer bar sits the context gauge button showing `used/limit · pct%` and prefix-cache hit rate (clicking opens a popover with **Compact**, **Shake** and **Clear**; a Fractal context chat shows its memory button instead). `/model` or `/effort` typed into the composer opens the same picker (and on a top-level ACP harness session, selects from that harness's own options).
 
 The context gauge turns yellow at 75 % and red at 90 %. By default theuth compacts the conversation on its own at 80 % (`agent.compact_at`), so you rarely hit the wall; [Sessions](/docs/workspace/sessions) explains compaction and Fractal context. Model ids, favorites, effort levels, subagent defaults and what happens when a provider is missing are in [Models and providers](/docs/getting-started/models).
 
@@ -65,7 +67,7 @@ Type a request and press **Enter**. Here is a small exchange in a Rust project, 
 ╚══════════════════════════════════════════════╝
 ```
 
-Reading `Cargo.toml` and the README needed no permission. Running a command did, so the turn paused on an approval box: press **y** to allow, **n** or **Esc** to deny; the model sees the denial and continues without the result. On the desktop the same request is a card headed `approval: shell (mutating)` with **Allow** / **Deny** buttons at the tool row, a `●N` **Pending approvals** button appears in the header while anything waits, and every waiting approval is also in the **Inbox** in the sidebar. There is no "always allow" button on either surface; the switches below are the way to stop prompts.
+Reading `Cargo.toml` and the README needed no permission. Running a command did, so the turn paused on an approval box: press **y** to allow, **n** or **Esc** to deny; the model sees the denial and continues without the result. On the desktop the same request is a card headed `approval: shell (mutating)` with **Allow** / **Deny** buttons at the tool row, the approval shield in the composer bar reflects this chat's approval level, and every waiting approval also lands in **Inbox** in the sidebar. There is no "always allow" button on either surface; the switches below are the way to stop prompts (tools marked **Always ask** still prompt regardless).
 
 After the command runs, the reply streams in as markdown with tool cards you can expand (Ctrl+O in the terminal, click on the desktop). While a turn runs, the agent keeps a one-line status of what it is doing (the `set_status` tool), shown above the desktop composer and in the terminal's activity row. The status row shows the short session id, a spinner while the turn runs, and the last turn's token counts (`1234↑ 310↓`). On the desktop, after a turn ends, *What's next?* offers two or three suggested follow-up messages above the input (`agent.suggestions`, Settings › Agent › Loop › *Next-step suggestions*).
 
@@ -80,7 +82,7 @@ Tools carry a risk: read-only tools run without asking, mutating and destructive
 | `/approvals off always` | no prompts anywhere; writes `tools.approvals: false` to `config.yaml` |
 | `/approvals on [always]` | the reverse |
 
-On the desktop, `/approvals` with no argument opens Settings › Agent › Approvals, where **Ask before risky tools** is the default for every chat; a chat overrides it from its session menu (*Approvals: Ask before risky tools*: On, Off or the machine default). The header shows `approvals off` while prompts are disabled. Turning prompts off means mutating and destructive tools run without you; keep it on until you trust what a session does. Some tools, such as publishing a public share, always need you in person whatever this switch says. Risk classes, per-tool overrides and MCP risk lines are in [Tools and permissions](/docs/reference/tools-permissions).
+On the desktop, `/approvals` with no argument opens **Settings › Agent › Approvals**, where **Ask before risky tools** is the default for every chat; a chat overrides it from the composer bar's approval shield or the session menu (*Approvals: Ask before risky tools*: On, Off or the machine default). Turning prompts off means mutating and destructive tools run without you; keep it on until you trust what a session does. Tools marked **Always ask** (harness-wide in `tools.always_ask` or per chat) and human-only actions such as publishing a public share still require your approval in person whatever this switch says. Risk classes, Always-Ask rules, tool categories and MCP risk lines are in [Tools and permissions](/docs/reference/tools-permissions).
 
 ## Where the agent works
 
@@ -92,9 +94,9 @@ The **Project** field (desktop) and `/project <label|off>` (terminal) are labels
 
 ## Attachments
 
-Images (PNG, JPEG, GIF, WebP, at most 5 MB each) and PDFs (at most 32 MB) travel with your message as native parts of the model request. Other file types are not accepted as attachments; point the model at them by path instead.
+Images (PNG, JPEG, GIF, WebP, at most 5 MB each) and PDFs (at most 32 MB) travel with your message as native parts of the model request. On the desktop you can also attach any other file type—the file is copied into the session's attachments and handed to the agent to read.
 
-- **Desktop:** drop files onto the composer, paste an image from the clipboard, or use the **+** button › **Attach file** (a dialog filtered to images and PDF; the same menu has **Attach…** for saved things, skills, **New note** and **Send to many…**). Each held file shows as a thumbnail (PDFs as a name chip) above the box with an × to remove it. In a private session, send the first message before attaching files.
+- **Desktop:** drop any file onto the composer, paste an image from the clipboard, or use the **+** button › **Attach file** (accepts any file type; the same menu has **Attach…** for saved things, **Terminal**, **New note**, **Skills** and **Prompts**; to broadcast to many chats use `/broadcast` or the sidebar action). Each held file shows as a thumbnail or file chip above the box with an × to remove it. In a private session, send the first message before attaching files.
 - **Terminal:** **Ctrl+V** attaches the clipboard image (not ⌘V: terminal paste carries text only, so a screenshot would paste nothing) and shows `[⎘ image 1: 1440×900]` in the box; dropping an image or PDF file onto the terminal window pastes its path, which theuth turns into an attachment the same way. A large text paste is held as `[⎘ paste 1: 69 lines]` instead of flooding the input.
 
 Saved things (notes, knowledge concepts, artifacts, past chats, meetings) attach by reference: `/attach [query]` in the terminal, **Attach…** or `@` in the desktop composer. The model gets a title and an id and reads what it needs. If your model cannot see images, attaching one tells you so and offers a vision fallback (`/vision`, Settings › Models › Helpers); see [Models and providers](/docs/getting-started/models).
