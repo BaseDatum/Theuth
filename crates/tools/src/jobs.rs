@@ -1971,7 +1971,8 @@ impl Message<ListJobs> for Jobs {
 
     async fn handle(&mut self, m: ListJobs, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         // 171 §12.1 inv. 3: kernel jobs are the user's, not the model's.
-        self.sessions
+        let mut out: Vec<JobView> = self
+            .sessions
             .get(&m.0)
             .map(|s| {
                 s.jobs
@@ -1980,7 +1981,44 @@ impl Message<ListJobs> for Jobs {
                     .map(|j| j.view(m.0))
                     .collect::<Vec<_>>()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        #[cfg(not(target_os = "ios"))]
+        {
+            let local_engine = self.local_engine();
+            let mut seen: std::collections::HashSet<String> =
+                out.iter().map(|j| j.id.0.clone()).collect();
+            for term in self.owner_terminals.values() {
+                if crate::pty::has_local_watcher(
+                    &term.watchers,
+                    m.0,
+                    self.mesh.as_ref(),
+                    &local_engine,
+                ) && seen.insert(term.id.clone())
+                {
+                    out.push(term.view(m.0));
+                }
+            }
+            for (&owner_session, sj) in &self.sessions {
+                if owner_session == m.0 {
+                    continue;
+                }
+                for j in &sj.jobs {
+                    if is_cell(j.name.as_deref()) || !j.on_pty {
+                        continue;
+                    }
+                    if crate::pty::has_local_watcher(
+                        &j.watchers,
+                        m.0,
+                        self.mesh.as_ref(),
+                        &local_engine,
+                    ) && seen.insert(j.id.0.clone())
+                    {
+                        out.push(j.view(m.0));
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -1988,20 +2026,61 @@ impl Message<JobCounts> for Jobs {
     type Reply = HashMap<SessionId, (u16, u16)>;
 
     async fn handle(&mut self, m: JobCounts, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        #[cfg(not(target_os = "ios"))]
+        let local_engine = self.local_engine();
         m.0.into_iter()
             .filter_map(|id| {
-                let s = self.sessions.get(&id)?;
                 let (mut jobs, mut ptys) = (0u16, 0u16);
+                let mut seen_ptys: std::collections::HashSet<&str> =
+                    std::collections::HashSet::new();
                 // 171F B15: a user-cell kernel is not the session's terminal.
-                for j in s
-                    .jobs
-                    .iter()
-                    .filter(|j| j.exit.is_none() && !is_cell(j.name.as_deref()))
+                if let Some(s) = self.sessions.get(&id) {
+                    for j in s
+                        .jobs
+                        .iter()
+                        .filter(|j| j.exit.is_none() && !is_cell(j.name.as_deref()))
+                    {
+                        if j.on_pty {
+                            if seen_ptys.insert(j.id.0.as_str()) {
+                                ptys = ptys.saturating_add(1);
+                            }
+                        } else {
+                            jobs = jobs.saturating_add(1);
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "ios"))]
                 {
-                    if j.on_pty {
-                        ptys = ptys.saturating_add(1);
-                    } else {
-                        jobs = jobs.saturating_add(1);
+                    for term in self.owner_terminals.values() {
+                        if term.exit.is_none()
+                            && crate::pty::has_local_watcher(
+                                &term.watchers,
+                                id,
+                                self.mesh.as_ref(),
+                                &local_engine,
+                            )
+                            && seen_ptys.insert(term.id.as_str())
+                        {
+                            ptys = ptys.saturating_add(1);
+                        }
+                    }
+                    for (&owner_session, s) in &self.sessions {
+                        if owner_session == id {
+                            continue;
+                        }
+                        for j in s.jobs.iter().filter(|j| {
+                            j.exit.is_none() && j.on_pty && !is_cell(j.name.as_deref())
+                        }) {
+                            if crate::pty::has_local_watcher(
+                                &j.watchers,
+                                id,
+                                self.mesh.as_ref(),
+                                &local_engine,
+                            ) && seen_ptys.insert(j.id.0.as_str())
+                            {
+                                ptys = ptys.saturating_add(1);
+                            }
+                        }
                     }
                 }
                 (jobs + ptys > 0).then_some((id, (jobs, ptys)))
@@ -2034,9 +2113,47 @@ impl Message<LiveCounts> for Jobs {
             {
                 let r = row(&mut rows, *session);
                 if j.on_pty {
-                    r.ptys.push(j.id.clone());
+                    if !r.ptys.contains(&j.id) {
+                        r.ptys.push(j.id.clone());
+                    }
                 } else {
                     r.jobs.push(j.id.clone());
+                }
+            }
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let local_engine = self.local_engine();
+            for term in self.owner_terminals.values() {
+                if term.exit.is_some() {
+                    continue;
+                }
+                let id = JobId(term.id.clone());
+                for w in lock(&term.watchers).iter() {
+                    if crate::pty::is_local_watcher(w, self.mesh.as_ref(), &local_engine) {
+                        let r = row(&mut rows, w.session);
+                        if !r.ptys.contains(&id) {
+                            r.ptys.push(id.clone());
+                        }
+                    }
+                }
+            }
+            for (&owner_session, s) in &self.sessions {
+                for j in s
+                    .jobs
+                    .iter()
+                    .filter(|j| j.exit.is_none() && j.on_pty && !is_cell(j.name.as_deref()))
+                {
+                    for w in lock(&j.watchers).iter() {
+                        if w.session != owner_session
+                            && crate::pty::is_local_watcher(w, self.mesh.as_ref(), &local_engine)
+                        {
+                            let r = row(&mut rows, w.session);
+                            if !r.ptys.contains(&j.id) {
+                                r.ptys.push(j.id.clone());
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -3077,16 +3194,21 @@ impl Tool for JobsTool {
             Err(kameo::error::SendError::HandlerError(e)) => return Ok(ToolOutput::err(e)),
             Err(e) => anyhow::bail!("jobs actor: {e}"),
         };
-        let listed_term_ids: std::collections::HashSet<&str> = terminals
-            .iter()
-            .filter(|t| matches!(t.opener, crate::pty::TerminalOpener::Agent { session } if session == cx.session))
-            .map(|t| t.id.as_str())
+        let retained_local_ptys: std::collections::HashSet<String> = self
+            .0
+            .ask(crate::pty::ListTerminals {
+                sessions: vec![cx.session],
+            })
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.id.0)
             .collect();
         let non_pty: Vec<JobView> = if args.engine.is_some() {
             Vec::new()
         } else {
             jobs.into_iter()
-                .filter(|j| !j.pty || !listed_term_ids.contains(j.id.0.as_str()))
+                .filter(|j| !j.pty || !retained_local_ptys.contains(j.id.0.as_str()))
                 .collect()
         };
         let mut lines = Vec::new();

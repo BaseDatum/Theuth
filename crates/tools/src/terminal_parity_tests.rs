@@ -1942,3 +1942,360 @@ async fn lookup_terminal_returns_owner_and_agent_metadata() {
         })
         .await;
 }
+
+/// Full self-started parity for attached terminals (both owner-opened and
+/// opened by another session):
+/// - `ListJobs`, `ListTerminals`, `JobCounts`, `LiveCounts`, and `jobs()`
+///   surface attached terminals just like self-started PTYs without duplicating;
+/// - `PtyScreen`, `PtyInput`, `PtyResize`, and `PtyAttach` work directly on
+///   attached terminals for the watching session;
+/// - live `JobEvent::{Started, Screen, Idle, Finished}` bus events update UI
+///   status dashes in real time;
+/// - `session_engine = Some("local")` delivers `<job_idle>` and `<job_result>`
+///   locally without being dropped as a remote peer;
+/// - `cancel_job` keeps the one agreed exception (`Risk::Destructive` +
+///   `human_only`), suppresses `<job_result>` for the cancelling session, and
+///   still publishes `JobEvent::Finished { inline: true }` for UI cleanup.
+#[tokio::test]
+async fn attached_terminal_full_listing_counts_pty_stream_and_bus_event_parity() {
+    let f = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
+    f.jobs
+        .tell(SetOwnerIdle(Duration::from_secs(1)))
+        .await
+        .unwrap();
+
+    let rec = Recorder::default();
+    let notices = Arc::clone(&rec.notices);
+    let rec_actor = Recorder::spawn(rec);
+    f.jobs
+        .ask(InstallActivity(ActivitySink::new(rec_actor)))
+        .await
+        .unwrap();
+
+    let (start, _, _, _, jobs_tool, cancel_tool) = pty_tools(&f);
+    let owner_session = f.session;
+    let watcher_session = SessionId::new();
+
+    // 1) Open an owner terminal AND another session's PTY job.
+    let owner_id = f
+        .jobs
+        .ask(OpenOwnerTerminal {
+            id: Some("owner-parity".into()),
+            name: Some("Owner Shell".into()),
+            program: Some(PathBuf::from("/bin/sh")),
+            argv: Some(vec!["-c".into(), "cat; exit 17".into()]),
+            cwd: Some(f.dir.clone()),
+            rows: 24,
+            cols: 80,
+        })
+        .await
+        .unwrap();
+
+    let agent_out = Tool::call(&start, start_args("cat; exit 0"), cx(&f, owner_session))
+        .await
+        .unwrap();
+    assert!(!agent_out.is_error, "{}", agent_out.content);
+    let other_agent_id = f
+        .jobs
+        .ask(crate::ListJobs(owner_session))
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("other session job")
+        .id
+        .0;
+
+    // 2) Attach `watcher_session` to BOTH terminals — passing `Some("local")` on the
+    //    owner terminal to cover local-engine normalization.
+    f.jobs
+        .ask(AttachWatcher {
+            id: owner_id.clone(),
+            engine: None,
+            session: watcher_session,
+            session_engine: Some("local".into()),
+            arm_idle: true,
+        })
+        .await
+        .unwrap();
+    f.jobs
+        .ask(AttachWatcher {
+            id: other_agent_id.clone(),
+            engine: None,
+            session: watcher_session,
+            session_engine: None,
+            arm_idle: true,
+        })
+        .await
+        .unwrap();
+
+    // Bus received `JobEvent::Started { pty: true }` for `watcher_session` on both!
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let started_ids: Vec<String> = f
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                JobEvent::Started {
+                    session,
+                    id,
+                    pty: true,
+                    ..
+                } if *session == watcher_session => Some(id.0.clone()),
+                _ => None,
+            })
+            .collect();
+        if started_ids.contains(&owner_id) && started_ids.contains(&other_agent_id) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected JobEvent::Started for both attached terminals, got {started_ids:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 3) Per-session listing & counts parity (even though watcher_session opened 0 jobs!).
+    let list_jobs = f.jobs.ask(crate::ListJobs(watcher_session)).await.unwrap();
+    let listed_job_ids: Vec<&str> = list_jobs.iter().map(|j| j.id.0.as_str()).collect();
+    assert!(
+        listed_job_ids.contains(&owner_id.as_str())
+            && listed_job_ids.contains(&other_agent_id.as_str()),
+        "ListJobs must include both attached terminals: {listed_job_ids:?}"
+    );
+    assert!(list_jobs.iter().all(|j| j.pty && j.state == "running"));
+
+    let list_terms = f
+        .jobs
+        .ask(crate::ListTerminals {
+            sessions: vec![watcher_session],
+        })
+        .await
+        .unwrap();
+    let listed_term_ids: Vec<&str> = list_terms.iter().map(|t| t.id.0.as_str()).collect();
+    assert!(
+        listed_term_ids.contains(&owner_id.as_str())
+            && listed_term_ids.contains(&other_agent_id.as_str()),
+        "ListTerminals must include both attached terminals: {listed_term_ids:?}"
+    );
+
+    let counts = f
+        .jobs
+        .ask(crate::JobCounts(vec![watcher_session]))
+        .await
+        .unwrap();
+    assert_eq!(
+        counts.get(&watcher_session),
+        Some(&(0, 2)),
+        "JobCounts must count attached running terminals as PTYs"
+    );
+
+    let live_rows = f.jobs.ask(crate::LiveCounts).await.unwrap();
+    let watcher_row = live_rows
+        .iter()
+        .find(|r| r.session == watcher_session)
+        .expect("LiveCounts must include watcher_session");
+    assert!(
+        watcher_row.ptys.contains(&JobId(owner_id.clone()))
+            && watcher_row.ptys.contains(&JobId(other_agent_id.clone())),
+        "LiveCounts.ptys must list attached terminals: {:?}",
+        watcher_row.ptys
+    );
+
+    // `jobs()` tool must NOT duplicate attached terminals into non-PTY `jobs`.
+    let jobs_out = Tool::call(&jobs_tool, JobsArgs::default(), cx(&f, watcher_session))
+        .await
+        .unwrap();
+    assert!(!jobs_out.is_error, "{}", jobs_out.content);
+    let non_pty = jobs_out.structured.as_ref().unwrap()["jobs"]
+        .as_array()
+        .unwrap();
+    assert!(
+        non_pty.is_empty(),
+        "attached PTYs must not duplicate into non-PTY jobs table: {non_pty:?}"
+    );
+
+    // 4) Interactive UI PTY messages (`PtyAttach`, `PtyResize`, `PtyInput`, `PtyScreen`)
+    //    all work seamlessly on attached terminals using `watcher_session`.
+    for tid in [&owner_id, &other_agent_id] {
+        let attached = f
+            .jobs
+            .ask(crate::PtyAttach {
+                session: watcher_session,
+                id: JobId(tid.clone()),
+                size: Some((30, 100)),
+            })
+            .await
+            .unwrap();
+        assert_eq!((attached.rows, attached.cols), (30, 100));
+        f.jobs
+            .ask(crate::PtyResize {
+                session: watcher_session,
+                id: JobId(tid.clone()),
+                rows: 25,
+                cols: 90,
+            })
+            .await
+            .unwrap();
+        f.jobs
+            .ask(crate::PtyInput {
+                session: watcher_session,
+                id: JobId(tid.clone()),
+                text: Some("PARITY_PING\n".into()),
+                keys: vec![],
+            })
+            .await
+            .unwrap();
+        let scr = f
+            .jobs
+            .ask(crate::PtyScreen {
+                session: watcher_session,
+                id: JobId(tid.clone()),
+                viewport: crate::PtyViewport::Live,
+                if_revision: None,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(scr, crate::PtyScreenReply::Updated(_)));
+    }
+
+    // 5) Live `JobEvent::Screen` + `<job_idle>` (both `Notice::TerminalIdle` AND bus `JobEvent::Idle`)
+    //    arrive for `watcher_session` on the owner terminal (with `session_engine: Some("local")`).
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        let got_notice_idle = notices.lock().unwrap().iter().any(|n| {
+            matches!(
+                n,
+                Notice::TerminalIdle {
+                    session,
+                    event: JobEvent::Idle { id, .. },
+                } if *session == watcher_session && id.0 == owner_id
+            )
+        });
+        let got_bus_screen = f.events.lock().unwrap().iter().any(|e| {
+            matches!(
+                e,
+                JobEvent::Screen { session, id, .. } if *session == watcher_session && id.0 == owner_id
+            )
+        });
+        let got_bus_idle = f.events.lock().unwrap().iter().any(|e| {
+            matches!(
+                e,
+                JobEvent::Idle { session, id, .. } if *session == watcher_session && id.0 == owner_id
+            )
+        });
+        if got_notice_idle && got_bus_screen && got_bus_idle {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected Screen + TerminalIdle + bus JobEvent::Idle for watcher_session; notices={:?}",
+            notices.lock().unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 6) Exit owner terminal via Ctrl-D -> both `Notice::TerminalResult` (exit 17) AND bus `JobEvent::Finished` arrive.
+    f.jobs
+        .ask(crate::PtyInput {
+            session: watcher_session,
+            id: JobId(owner_id.clone()),
+            text: None,
+            keys: vec![Key::CtrlD],
+        })
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let got_notice = notices.lock().unwrap().iter().any(|n| {
+            matches!(
+                n,
+                Notice::TerminalResult {
+                    session,
+                    event: JobEvent::Finished {
+                        id,
+                        exit: JobExit::Exited(17),
+                        inline: false,
+                        ..
+                    },
+                } if *session == watcher_session && id.0 == owner_id
+            )
+        });
+        let got_bus = f.events.lock().unwrap().iter().any(|e| {
+            matches!(
+                e,
+                JobEvent::Finished {
+                    session,
+                    id,
+                    exit: JobExit::Exited(17),
+                    inline: false,
+                    ..
+                } if *session == watcher_session && id.0 == owner_id
+            )
+        });
+        if got_notice && got_bus {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected TerminalResult + bus Finished for owner terminal exit"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 7) `cancel_job` keeps the one agreed exception on attached foreign terminals,
+    //    suppresses `<job_result>` for the cancelling watcher, and still emits
+    //    `JobEvent::Finished { inline: true }` so the UI clears the status dash.
+    let cancel_args = CancelJobArgs {
+        id: other_agent_id.clone(),
+        engine: None,
+    };
+    assert_eq!(
+        Tool::risk_for(&cancel_tool, watcher_session, &cancel_args),
+        Risk::Destructive
+    );
+    assert!(Tool::human_only_for_session(
+        &cancel_tool,
+        Some(watcher_session),
+        &cancel_args
+    ));
+    let cancel_out = Tool::call(&cancel_tool, cancel_args, cx(&f, watcher_session))
+        .await
+        .unwrap();
+    assert!(!cancel_out.is_error, "{}", cancel_out.content);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let got_inline_bus = f.events.lock().unwrap().iter().any(|e| {
+            matches!(
+                e,
+                JobEvent::Finished {
+                    session,
+                    id,
+                    inline: true,
+                    ..
+                } if *session == watcher_session && id.0 == other_agent_id
+            )
+        });
+        if got_inline_bus {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected inline JobEvent::Finished on bus after watcher cancel_job"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !notices.lock().unwrap().iter().any(|n| matches!(
+            n,
+            Notice::TerminalResult {
+                session,
+                event: JobEvent::Finished { id, .. },
+            } if *session == watcher_session && id.0 == other_agent_id
+        )),
+        "cancelling watcher must not receive <job_result> after cancel_job"
+    );
+}

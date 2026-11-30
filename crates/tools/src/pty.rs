@@ -1508,6 +1508,7 @@ pub(crate) struct OwnerTerminal {
     pub(crate) command: String,
     pub(crate) cwd: PathBuf,
     pub(crate) started: Instant,
+    pub(crate) started_ms: i64,
     pub(crate) exit: Option<JobExit>,
     pub(crate) secs: u64,
     pub(crate) ended_ms: Option<i64>,
@@ -1531,6 +1532,31 @@ impl OwnerTerminal {
             self.secs
         } else {
             self.started.elapsed().as_secs()
+        }
+    }
+
+    /// Snapshot as a per-session [`crate::jobs::JobView`] for an attached
+    /// session, matching [`Job::view`] field-for-field.
+    pub(crate) fn view(&self, session: SessionId) -> crate::jobs::JobView {
+        crate::jobs::JobView {
+            session,
+            id: JobId(self.id.clone()),
+            command: self.command.clone(),
+            state: self.state(),
+            secs: self.secs(),
+            log: PathBuf::new(),
+            tail: self.pty.screen().0.join("\n"),
+            name: self.name.clone(),
+            pty: true,
+            exit_code: match self.exit {
+                Some(JobExit::Exited(code)) => Some(i32::from(code)),
+                _ => None,
+            },
+            started_ms: Some(self.started_ms),
+            ended_ms: self.ended_ms,
+            kind: Some(JobKind::Pty.as_str().to_owned()),
+            call_id: None,
+            log_bytes: None,
         }
     }
 
@@ -1674,6 +1700,49 @@ impl Live {
     }
 }
 
+/// Resolve a watcher's `session_engine` to `Some(remote_peer)` only when it
+/// targets a genuinely remote mesh engine; `None`, `""`, `"local"`, the local
+/// engine id/name, or any value when no mesh is installed all normalize to
+/// `None` (local).
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn resolve_watcher_peer(
+    session_engine: Option<&str>,
+    mesh: Option<&Arc<dyn TerminalMesh>>,
+    local_engine: &str,
+) -> Option<String> {
+    let eng = session_engine.map(str::trim).filter(|e| !e.is_empty())?;
+    if eng.eq_ignore_ascii_case("local")
+        || (!local_engine.is_empty() && eng == local_engine)
+    {
+        return None;
+    }
+    match mesh {
+        Some(m) => m.resolve_engine(eng).ok().flatten(),
+        None => None,
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn is_local_watcher(
+    w: &TerminalWatch,
+    mesh: Option<&Arc<dyn TerminalMesh>>,
+    local_engine: &str,
+) -> bool {
+    resolve_watcher_peer(w.session_engine.as_deref(), mesh, local_engine).is_none()
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn has_local_watcher(
+    watchers: &Mutex<Vec<TerminalWatch>>,
+    session: SessionId,
+    mesh: Option<&Arc<dyn TerminalMesh>>,
+    local_engine: &str,
+) -> bool {
+    lock(watchers)
+        .iter()
+        .any(|w| w.session == session && is_local_watcher(w, mesh, local_engine))
+}
+
 #[cfg(not(target_os = "ios"))]
 fn register_watcher(
     watchers: &Mutex<Vec<TerminalWatch>>,
@@ -1681,25 +1750,33 @@ fn register_watcher(
     session_engine: Option<String>,
     arm_idle: bool,
     pty: &PtyHandle,
-) {
-    {
+    mesh: Option<&Arc<dyn TerminalMesh>>,
+    local_engine: &str,
+) -> (bool, bool) {
+    let normalized = resolve_watcher_peer(session_engine.as_deref(), mesh, local_engine);
+    let is_local = normalized.is_none();
+    let added = {
         let mut list = lock(watchers);
-        if let Some(existing) = list
-            .iter_mut()
-            .find(|w| w.session == session && w.session_engine == session_engine)
-        {
+        if let Some(existing) = list.iter_mut().find(|w| {
+            w.session == session
+                && resolve_watcher_peer(w.session_engine.as_deref(), mesh, local_engine)
+                    == normalized
+        }) {
             existing.armed_idle |= arm_idle;
+            false
         } else {
             list.push(TerminalWatch {
                 session,
-                session_engine,
+                session_engine: normalized,
                 armed_idle: arm_idle,
             });
+            true
         }
-    }
+    };
     if arm_idle {
         pty.touch(true);
     }
+    (added, is_local)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -1793,7 +1870,32 @@ impl Jobs {
                 ));
             }
             if let Some(session_engine) = attach_as {
-                register_watcher(&term.watchers, session, session_engine, true, &term.pty);
+                let local_engine = self.local_engine();
+                let (added, is_local) = register_watcher(
+                    &term.watchers,
+                    session,
+                    session_engine,
+                    true,
+                    &term.pty,
+                    self.mesh.as_ref(),
+                    &local_engine,
+                );
+                if added && is_local {
+                    let rt = self.rt.clone();
+                    let ev = JobEvent::Started {
+                        session,
+                        id: JobId(term.id.clone()),
+                        command: term.command.clone(),
+                        call_id: String::new(),
+                        log: PathBuf::new(),
+                        name: term.name.clone(),
+                        pty: true,
+                        kind: JobKind::Pty,
+                    };
+                    tokio::spawn(async move {
+                        rt.publish(ev).await;
+                    });
+                }
             }
             return Ok(Live {
                 session,
@@ -1831,7 +1933,32 @@ impl Jobs {
                     ));
                 };
                 if let Some(session_engine) = attach_as {
-                    register_watcher(&job.watchers, session, session_engine, true, pty);
+                    let local_engine = self.local_engine();
+                    let (added, is_local) = register_watcher(
+                        &job.watchers,
+                        session,
+                        session_engine,
+                        true,
+                        pty,
+                        self.mesh.as_ref(),
+                        &local_engine,
+                    );
+                    if added && is_local {
+                        let rt = self.rt.clone();
+                        let ev = JobEvent::Started {
+                            session,
+                            id: job.id.clone(),
+                            command: job.command.clone(),
+                            call_id: String::new(),
+                            log: job.log_path.clone(),
+                            name: job.name.clone(),
+                            pty: true,
+                            kind: JobKind::Pty,
+                        };
+                        tokio::spawn(async move {
+                            rt.publish(ev).await;
+                        });
+                    }
                 }
                 return Ok(Live {
                     session: owner_session,
@@ -2625,12 +2752,14 @@ impl Message<OpenOwnerTerminal> for Jobs {
         let cancel = Arc::new(Cancel::default());
         let watchers: Arc<Mutex<Vec<TerminalWatch>>> = Arc::default();
         let started = Instant::now();
+        let started_ms = chrono::Utc::now().timestamp_millis();
         let (chunk_tx, rx) = mpsc::channel(64);
         std::thread::spawn(move || read_loop(s.reader, &chunk_tx));
         let idle_after = (!self.owner_idle.is_zero()).then_some(self.owner_idle);
         self.owner_gen = self.owner_gen.wrapping_add(1);
         let generation = self.owner_gen;
         let task = tokio::spawn(run_owner(OwnerRun {
+            rt: self.rt.clone(),
             me: ctx.actor_ref().clone(),
             id: id.clone(),
             generation,
@@ -2658,6 +2787,7 @@ impl Message<OpenOwnerTerminal> for Jobs {
                 command,
                 cwd,
                 started,
+                started_ms,
                 exit: None,
                 secs: 0,
                 ended_ms: None,
@@ -2992,18 +3122,35 @@ impl Message<AttachWatcher> for Jobs {
                 return reply;
             }
         }
+        let local_engine = self.local_engine();
         if let Some(term) = self.owner_terminals.get(&term_id).or_else(|| {
             self.owner_terminals
                 .values()
                 .find(|t| t.exit.is_none() && t.name.as_deref() == Some(term_id.as_str()))
         }) {
-            register_watcher(
+            let (added, is_local) = register_watcher(
                 &term.watchers,
                 m.session,
                 m.session_engine,
                 m.arm_idle,
                 &term.pty,
+                self.mesh.as_ref(),
+                &local_engine,
             );
+            if added && is_local && term.exit.is_none() {
+                self.rt
+                    .publish(JobEvent::Started {
+                        session: m.session,
+                        id: JobId(term.id.clone()),
+                        command: term.command.clone(),
+                        call_id: String::new(),
+                        log: PathBuf::new(),
+                        name: term.name.clone(),
+                        pty: true,
+                        kind: JobKind::Pty,
+                    })
+                    .await;
+            }
             tx.send(Ok(()));
             return reply;
         }
@@ -3016,7 +3163,29 @@ impl Message<AttachWatcher> for Jobs {
                 if owner_session != m.session
                     && let Some(pty) = &job.pty
                 {
-                    register_watcher(&job.watchers, m.session, m.session_engine, m.arm_idle, pty);
+                    let (added, is_local) = register_watcher(
+                        &job.watchers,
+                        m.session,
+                        m.session_engine,
+                        m.arm_idle,
+                        pty,
+                        self.mesh.as_ref(),
+                        &local_engine,
+                    );
+                    if added && is_local && job.exit.is_none() {
+                        self.rt
+                            .publish(JobEvent::Started {
+                                session: m.session,
+                                id: job.id.clone(),
+                                command: job.command.clone(),
+                                call_id: String::new(),
+                                log: job.log_path.clone(),
+                                name: job.name.clone(),
+                                pty: true,
+                                kind: JobKind::Pty,
+                            })
+                            .await;
+                    }
                 }
                 tx.send(Ok(()));
                 return reply;
@@ -3103,17 +3272,20 @@ impl Message<ListTerminals> for Jobs {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         // 171: kernels are not inline terminals (a viewer must not resize one).
-        m.sessions
-            .iter()
-            .filter_map(|s| self.sessions.get(s).map(|sj| (*s, sj)))
-            .flat_map(|(session, sj)| {
-                sj.jobs.iter().filter_map(move |j| {
+        let local_engine = self.local_engine();
+        let mut out = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for &session in &m.sessions {
+            if let Some(sj) = self.sessions.get(&session) {
+                for j in &sj.jobs {
                     if jobs::is_cell(j.name.as_deref()) {
-                        return None;
+                        continue;
                     }
-                    j.pty.as_ref().map(|p| {
+                    if let Some(p) = &j.pty
+                        && seen.insert(j.id.0.clone())
+                    {
                         let (rows, cols) = p.size();
-                        TerminalSummary {
+                        out.push(TerminalSummary {
                             session,
                             id: j.id.clone(),
                             name: j.name.clone(),
@@ -3123,11 +3295,59 @@ impl Message<ListTerminals> for Jobs {
                             cols,
                             revision: p.revision(),
                             epoch: None,
-                        }
-                    })
-                })
-            })
-            .collect()
+                        });
+                    }
+                }
+            }
+        }
+        for &session in &m.sessions {
+            for term in self.owner_terminals.values() {
+                if has_local_watcher(&term.watchers, session, self.mesh.as_ref(), &local_engine)
+                    && seen.insert(term.id.clone())
+                {
+                    let (rows, cols) = term.pty.size();
+                    out.push(TerminalSummary {
+                        session,
+                        id: JobId(term.id.clone()),
+                        name: term.name.clone(),
+                        command: term.command.clone(),
+                        state: term.state(),
+                        rows,
+                        cols,
+                        revision: term.pty.revision(),
+                        epoch: None,
+                    });
+                }
+            }
+            for (&owner_session, sj) in &self.sessions {
+                if owner_session == session {
+                    continue;
+                }
+                for j in &sj.jobs {
+                    if jobs::is_cell(j.name.as_deref()) {
+                        continue;
+                    }
+                    if let Some(p) = &j.pty
+                        && has_local_watcher(&j.watchers, session, self.mesh.as_ref(), &local_engine)
+                        && seen.insert(j.id.0.clone())
+                    {
+                        let (rows, cols) = p.size();
+                        out.push(TerminalSummary {
+                            session,
+                            id: j.id.clone(),
+                            name: j.name.clone(),
+                            command: j.command.clone(),
+                            state: j.state(),
+                            rows,
+                            cols,
+                            revision: p.revision(),
+                            epoch: None,
+                        });
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -3165,9 +3385,15 @@ impl Message<PtyScreen> for Jobs {
             }));
             return reply;
         }
-        let Some(pty) = job.and_then(|j| j.pty.as_ref()) else {
-            tx.send(Ok(PtyScreenReply::Unavailable));
-            return reply;
+        let pty = match job.and_then(|j| j.pty.as_ref()).map(Arc::clone) {
+            Some(p) => p,
+            None => match self.pty_handle(m.session, &m.id, false) {
+                Ok(p) => p,
+                Err(_) => {
+                    tx.send(Ok(PtyScreenReply::Unavailable));
+                    return reply;
+                }
+            },
         };
         let revision = pty.revision();
         if m.if_revision == Some(revision) {
@@ -3200,7 +3426,8 @@ impl Message<PtyScreen> for Jobs {
 
 #[cfg(not(target_os = "ios"))]
 impl Jobs {
-    /// The handle of a PTY job by exact id; `running` also refuses a finished one.
+    /// The handle of a PTY job (owned by `session`, or an attached owner/other-session
+    /// terminal watched by `session`) by exact id; `running` also refuses a finished one.
     fn pty_handle(
         &self,
         session: SessionId,
@@ -3211,12 +3438,40 @@ impl Jobs {
             .sessions
             .get(&session)
             .and_then(|s| s.jobs.iter().find(|j| j.id == *id));
-        match job {
-            None => Err("no such job".to_owned()),
-            Some(Job { exit: Some(e), .. }) if running => Err(format!("{id} {e}")),
-            Some(Job { pty: None, .. }) => Err(format!("{id} is not a PTY job")),
-            Some(Job { pty: Some(p), .. }) => Ok(Arc::clone(p)),
+        if let Some(job) = job {
+            return match job {
+                Job { exit: Some(e), .. } if running => Err(format!("{id} {e}")),
+                Job { pty: None, .. } => Err(format!("{id} is not a PTY job")),
+                Job { pty: Some(p), .. } => Ok(Arc::clone(p)),
+            };
         }
+        let local_engine = self.local_engine();
+        if let Some(term) = self.owner_terminals.get(&id.0)
+            && has_local_watcher(&term.watchers, session, self.mesh.as_ref(), &local_engine)
+        {
+            if running && let Some(e) = &term.exit {
+                return Err(format!("{id} {e}"));
+            }
+            return Ok(Arc::clone(&term.pty));
+        }
+        for (&owner_session, sj) in &self.sessions {
+            if owner_session == session {
+                continue;
+            }
+            if let Some(job) = sj
+                .jobs
+                .iter()
+                .find(|j| j.id == *id && !jobs::is_cell(j.name.as_deref()))
+                && has_local_watcher(&job.watchers, session, self.mesh.as_ref(), &local_engine)
+            {
+                return match job {
+                    Job { exit: Some(e), .. } if running => Err(format!("{id} {e}")),
+                    Job { pty: None, .. } => Err(format!("{id} is not a PTY job")),
+                    Job { pty: Some(p), .. } => Ok(Arc::clone(p)),
+                };
+            }
+        }
+        Err("no such job".to_owned())
     }
 }
 
@@ -3842,19 +4097,66 @@ fn qualify_event_id(event: &mut JobEvent, local_engine: &str) {
     }
 }
 
+/// Publish `JobEvent::Screen` to every local attached watcher session (skipping
+/// `skip_sessions`, e.g. an agent PTY's owning session which already published
+/// its own screen event).
 #[cfg(not(target_os = "ios"))]
+async fn publish_screen_to_watchers(
+    rt: &Runtime,
+    watchers: &Mutex<Vec<TerminalWatch>>,
+    mesh_cell: &Mutex<Option<Arc<dyn TerminalMesh>>>,
+    skip_sessions: &[SessionId],
+    id: &JobId,
+    rows: &[String],
+    cursor: (u16, u16),
+) {
+    let mesh = lock(mesh_cell).clone();
+    let local_engine = mesh.as_ref().map(|m| m.local_engine()).unwrap_or_default();
+    let sessions: Vec<SessionId> = {
+        let list = lock(watchers);
+        list.iter()
+            .filter(|w| {
+                !skip_sessions.contains(&w.session)
+                    && is_local_watcher(w, mesh.as_ref(), &local_engine)
+            })
+            .map(|w| w.session)
+            .collect()
+    };
+    for session in sessions {
+        rt.publish(JobEvent::Screen {
+            session,
+            id: id.clone(),
+            rows: rows.to_vec(),
+            cursor,
+        })
+        .await;
+    }
+}
+
+/// Deliver an idle or exit wake-up to every attached watcher session.
+///
+/// - `skip_all`: sessions skipped completely (e.g. an agent PTY's own session,
+///   which already received its model wake and bus event directly).
+/// - `skip_model_wake`: sessions that explicitly cancelled the terminal via
+///   `cancel_job` — they receive NO `<job_result>` model wake-up, but local UI
+///   still receives `JobEvent::Finished { inline: true, .. }` to clear status
+///   dashes (matching self-started PTY cancellation).
+#[cfg(not(target_os = "ios"))]
+#[allow(clippy::too_many_arguments)]
 async fn deliver_wake_to_watchers(
+    rt: &Runtime,
     watchers: &Mutex<Vec<TerminalWatch>>,
     activity_cell: &Mutex<Option<crate::ActivitySink>>,
     mesh_cell: &Mutex<Option<Arc<dyn TerminalMesh>>>,
-    exclude: &[SessionId],
+    skip_all: &[SessionId],
+    skip_model_wake: &[SessionId],
     is_idle: bool,
     make_event: impl Fn(SessionId) -> JobEvent,
 ) {
     let targets: Vec<TerminalWatch> = {
         let list = lock(watchers);
         list.iter()
-            .filter(|w| !exclude.contains(&w.session) && (!is_idle || w.armed_idle))
+            .filter(|w| !skip_all.contains(&w.session) && (!is_idle || w.armed_idle))
             .cloned()
             .collect()
     };
@@ -3865,12 +4167,14 @@ async fn deliver_wake_to_watchers(
     let mesh = lock(mesh_cell).clone();
     let local_engine = mesh.as_ref().map(|m| m.local_engine()).unwrap_or_default();
     for w in targets {
+        let model_suppressed = skip_model_wake.contains(&w.session);
         let mut event = make_event(w.session);
-        let remote_peer = w
-            .session_engine
-            .as_deref()
-            .filter(|e| !e.is_empty() && *e != local_engine.as_str());
+        let remote_peer =
+            resolve_watcher_peer(w.session_engine.as_deref(), mesh.as_ref(), &local_engine);
         if let Some(peer) = remote_peer {
+            if model_suppressed {
+                continue;
+            }
             if let Some(m) = &mesh {
                 qualify_event_id(&mut event, &local_engine);
                 let wake = if is_idle {
@@ -3884,27 +4188,37 @@ async fn deliver_wake_to_watchers(
                         event,
                     }
                 };
-                if let Err(e) = m.deliver_wake(peer, wake).await {
+                if let Err(e) = m.deliver_wake(&peer, wake).await {
                     tracing::warn!(
-                        peer,
+                        peer = %peer,
                         session = %w.session,
                         "remote terminal wake failed: {e}"
                     );
                 }
             }
-        } else if let Some(s) = &sink {
-            let notice = if is_idle {
-                crate::Notice::TerminalIdle {
-                    session: w.session,
-                    event,
+        } else {
+            if model_suppressed {
+                if let JobEvent::Finished { inline, .. } = &mut event {
+                    *inline = true;
+                    rt.publish(event).await;
                 }
-            } else {
-                crate::Notice::TerminalResult {
-                    session: w.session,
-                    event,
-                }
-            };
-            s.notify(notice);
+                continue;
+            }
+            rt.publish(event.clone()).await;
+            if let Some(s) = &sink {
+                let notice = if is_idle {
+                    crate::Notice::TerminalIdle {
+                        session: w.session,
+                        event,
+                    }
+                } else {
+                    crate::Notice::TerminalResult {
+                        session: w.session,
+                        event,
+                    }
+                };
+                s.notify(notice);
+            }
         }
     }
 }
@@ -3920,6 +4234,7 @@ fn has_armed_watcher(watchers: &Mutex<Vec<TerminalWatch>>) -> bool {
 /// block turn settlement).
 #[cfg(not(target_os = "ios"))]
 struct OwnerRun {
+    rt: Runtime,
     me: ActorRef<Jobs>,
     id: String,
     generation: u64,
@@ -3998,9 +4313,11 @@ async fn run_owner(mut o: OwnerRun) {
             let command = o.command.clone();
             let name = o.name.clone();
             deliver_wake_to_watchers(
+                &o.rt,
                 &o.watchers,
                 &o.activity_cell,
                 &o.mesh_cell,
+                &[],
                 &[],
                 true,
                 move |session| JobEvent::Idle {
@@ -4045,10 +4362,20 @@ async fn run_owner(mut o: OwnerRun) {
             },
             () = o.pty.idle_wake.notified(), if idle.is_some() => {}
             _ = tick.tick(), if dirty => {
-                let (rows, _) = o.pty.screen();
+                let (rows, cursor) = o.pty.screen();
                 if let Some(i) = &mut idle {
                     i.saw(&rows);
                 }
+                publish_screen_to_watchers(
+                    &o.rt,
+                    &o.watchers,
+                    &o.mesh_cell,
+                    &[],
+                    &JobId(o.id.clone()),
+                    &rows,
+                    cursor,
+                )
+                .await;
                 dirty = false;
             }
             _ = tree_tick.tick(), if watched && idle.is_some() && !dirty => {
@@ -4070,9 +4397,11 @@ async fn run_owner(mut o: OwnerRun) {
                     let command = o.command.clone();
                     let name = o.name.clone();
                     deliver_wake_to_watchers(
+                        &o.rt,
                         &o.watchers,
                         &o.activity_cell,
                         &o.mesh_cell,
+                        &[],
                         &[],
                         true,
                         move |session| JobEvent::Idle {
@@ -4101,7 +4430,7 @@ async fn run_owner(mut o: OwnerRun) {
     o.pty.release();
     lock(&o.log).close();
 
-    let (rows, _cursor) = o.pty.screen();
+    let (rows, cursor) = o.pty.screen();
     let screen = rows.join("\n");
     let secs = o.started.elapsed().as_secs();
     *lock(&o.pty.exit) = Some(exit.clone());
@@ -4122,22 +4451,36 @@ async fn run_owner(mut o: OwnerRun) {
         })
         .await;
 
+    let id = JobId(o.id);
+    publish_screen_to_watchers(
+        &o.rt,
+        &o.watchers,
+        &o.mesh_cell,
+        &[],
+        &id,
+        &rows,
+        cursor,
+    )
+    .await;
+
     // Deliver `<job_result>` to attached sessions (excluding a session that
-    // explicitly cancelled this terminal via `cancel_job` and got the tool reply).
-    let mut exclude = Vec::new();
+    // explicitly cancelled this terminal via `cancel_job` and got the tool reply;
+    // its UI still receives `JobEvent::Finished { inline: true }` to clear dashes).
+    let mut skip_model_wake = Vec::new();
     if origin == Some(CancelOrigin::Tool)
         && let Some(by) = o.cancel.by_session()
     {
-        exclude.push(by);
+        skip_model_wake.push(by);
     }
     let output = origin.map_or(screen, |orig| orig.notice().to_owned());
-    let id = JobId(o.id);
     let command = o.command;
     deliver_wake_to_watchers(
+        &o.rt,
         &o.watchers,
         &o.activity_cell,
         &o.mesh_cell,
-        &exclude,
+        &[],
+        &skip_model_wake,
         false,
         move |session| JobEvent::Finished {
             session,
@@ -4180,10 +4523,12 @@ async fn nudge_model(j: &Run, nudge: u32, quiet_secs: u64, why: String) {
     let command = j.command.clone();
     let name = j.name.clone();
     deliver_wake_to_watchers(
+        &j.rt,
         &j.watchers,
         &j.activity_cell,
         &j.mesh_cell,
         &[j.session],
+        &[],
         true,
         move |session| JobEvent::Idle {
             session,
@@ -4292,6 +4637,18 @@ async fn run(mut j: Run) {
                 if let Some(i) = &mut idle {
                     i.saw(&rows);
                 }
+                if !j.cell {
+                    publish_screen_to_watchers(
+                        &j.rt,
+                        &j.watchers,
+                        &j.mesh_cell,
+                        &[j.session],
+                        &j.id,
+                        &rows,
+                        cursor,
+                    )
+                    .await;
+                }
                 j.rt.publish(JobEvent::Screen { session: j.session, id: j.id.clone(), rows, cursor }).await;
                 dirty = false;
             }
@@ -4379,6 +4736,18 @@ async fn run(mut j: Run) {
     row.exit = Some(exit.clone());
     row.settled_ms = Some(chrono::Utc::now().timestamp_millis());
     j.journal.job(row).await;
+    if !j.cell {
+        publish_screen_to_watchers(
+            &j.rt,
+            &j.watchers,
+            &j.mesh_cell,
+            &[j.session],
+            &j.id,
+            &rows,
+            cursor,
+        )
+        .await;
+    }
     j.rt.publish(JobEvent::Screen {
         session: j.session,
         id: j.id.clone(),
@@ -4417,19 +4786,22 @@ async fn run(mut j: Run) {
         .await;
     j.rt.publish(event).await;
     if !j.cell {
-        let mut exclude = vec![j.session];
+        let mut skip_model_wake = Vec::new();
         if origin == Some(CancelOrigin::Tool)
             && let Some(by) = j.cancel.by_session()
+            && by != j.session
         {
-            exclude.push(by);
+            skip_model_wake.push(by);
         }
         let id = j.id;
         let command = j.command;
         deliver_wake_to_watchers(
+            &j.rt,
             &j.watchers,
             &j.activity_cell,
             &j.mesh_cell,
-            &exclude,
+            &[j.session],
+            &skip_model_wake,
             false,
             move |session| JobEvent::Finished {
                 session,

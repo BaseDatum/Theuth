@@ -801,15 +801,48 @@ impl EngineApiServer for Server {
                 id.0 = format!("{}:{}", sender.0, id.0);
             }
         }
-        let notice = match wake {
-            TerminalWake::Idle { session, event } => Notice::TerminalIdle { session, event },
-            TerminalWake::Result { session, event } => Notice::TerminalResult { session, event },
+        let (bus_event, notice) = match wake {
+            TerminalWake::Idle { session, event } => (
+                redact_job_event(&event),
+                Notice::TerminalIdle { session, event },
+            ),
+            TerminalWake::Result { session, event } => (
+                redact_job_event(&event),
+                Notice::TerminalResult { session, event },
+            ),
         };
+        self.rt.publish(bus_event).await;
         if let Ok(Some(agents)) = ActorRef::<crate::Agents>::lookup(crate::AGENT_ACTOR) {
             let _ = agents.tell(notice).await;
         }
         Ok(())
     }
+}
+
+fn redact_job_event(event: &tools::JobEvent) -> tools::JobEvent {
+    let mut scrubbed = event.clone();
+    match &mut scrubbed {
+        tools::JobEvent::Idle {
+            command,
+            name,
+            output,
+            ..
+        } => {
+            *command = tools::secrets::redact(command).into_owned();
+            *name = name
+                .as_deref()
+                .map(|n| tools::secrets::redact(n).into_owned());
+            *output = tools::secrets::redact(output).into_owned();
+        }
+        tools::JobEvent::Finished {
+            command, output, ..
+        } => {
+            *command = tools::secrets::redact(command).into_owned();
+            *output = tools::secrets::redact(output).into_owned();
+        }
+        _ => {}
+    }
+    scrubbed
 }
 
 /// Build this domain's RPC module.

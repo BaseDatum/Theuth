@@ -1320,6 +1320,15 @@ impl Message<SetPtyIdle> for ToolRegistry {
 
     async fn handle(&mut self, m: SetPtyIdle, _: &mut Context<Self, Self::Reply>) {
         self.pty_idle.store(m.seconds, Ordering::SeqCst);
+        #[cfg(not(target_os = "ios"))]
+        if let Ok(Some(jobs)) = ActorRef::<crate::jobs::Jobs>::lookup(crate::jobs::JOBS_ACTOR) {
+            let idle = if m.seconds == 0 {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(m.seconds.max(10))
+            };
+            let _ = jobs.tell(crate::jobs::SetOwnerIdle(idle)).await;
+        }
         if let Err(e) = runtime::write_config_value(
             &self.config_path,
             "tools",

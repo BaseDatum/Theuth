@@ -1991,7 +1991,8 @@ impl Agents {
                 return Ok(*sid);
             }
         }
-        let (text, announced_terminals) = if channel.is_none() {
+        let is_owner_input = channel.is_none();
+        let (text, announced_terminals) = if is_owner_input {
             self.prepare_attached_terminals(sid, &text)
         } else {
             (text, Vec::new())
@@ -2010,6 +2011,39 @@ impl Agents {
         .await?;
         if !announced_terminals.is_empty() {
             self.commit_announced_terminals(sid, &announced_terminals);
+            // Unified terminals parity: ensure root uncapped sessions (including
+            // external ACP harnesses, which do not run `loop_::take_input`)
+            // subscribe to `<job_idle>`/`<job_result>` wake-ups for any
+            // `[attached terminal …]` markers on owner-authored user inputs.
+            if is_owner_input
+                && self.sessions.get(&sid).is_none_or(|l| l.parent.is_none())
+                && !self.remote_parent.contains_key(&sid)
+                && !self.caps.contains_key(&sid)
+                && let Ok(Some(jobs)) = ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
+                && jobs.is_alive()
+            {
+                let ids = announced_terminals.clone();
+                tokio::spawn(async move {
+                    for id in ids {
+                        if let Err(e) = jobs
+                            .ask(tools::AttachWatcher {
+                                id: id.clone(),
+                                engine: None,
+                                session: sid,
+                                session_engine: None,
+                                arm_idle: true,
+                            })
+                            .await
+                        {
+                            tracing::debug!(
+                                session = %sid,
+                                terminal = %id,
+                                "supervisor attached terminal watcher registration skipped: {e}"
+                            );
+                        }
+                    }
+                });
+            }
         }
         if let Some(id) = id {
             self.seen.insert(id, (sid, Instant::now()));
@@ -20966,6 +21000,99 @@ pub(crate) mod tests {
         assert_eq!(texts[4], "from slack", "channel inputs stay untouched");
         assert_eq!(crate::attach::terminal_ids(&texts[5]), vec!["xeus:main"]);
         assert_eq!(crate::attach::parse(&texts[5]).body, "owner message");
+    }
+
+    /// Parity check: an attached terminal's `<job_idle>` and `<job_result>`
+    /// notices produce the exact same wrapped XML payload delivered to the
+    /// session as a self-started PTY job's `Notice::JobIdle` /
+    /// `Settle::FinishedWithResult`, and `JobCounts` feeds `SessionActivity.ptys`.
+    #[tokio::test]
+    async fn attached_terminal_wakeup_format_matches_own_pty_job() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (own_s, _) = in_turn(&mut a).await;
+        let (att_s, _) = in_turn(&mut a).await;
+        a.parking.insert(own_s, Vec::new());
+        a.parking.insert(att_s, Vec::new());
+
+        let op = tools::Operation {
+            id: tools::Activity::untracked(own_s, tools::Kind::Command("pty")).id(),
+            owner: own_s,
+            kind: tools::Kind::Command("pty"),
+        };
+        a.ledger.admit_op(&op);
+
+        // 1) `<job_idle>` parity: Notice::JobIdle vs Notice::TerminalIdle.
+        let idle_ev = |session| JobEvent::Idle {
+            session,
+            id: JobId("t1".into()),
+            command: "/bin/zsh -l".into(),
+            name: Some("build".into()),
+            quiet_secs: 60,
+            secs: 120,
+            nudge: 1,
+            user_typed_secs: None,
+            output: "$ \ncursor: row 1 col 3".into(),
+            why: "foreground shell idle".into(),
+        };
+        a.notice(Notice::JobIdle {
+            op: op.id,
+            event: idle_ev(own_s),
+        })
+        .await;
+        a.notice(Notice::TerminalIdle {
+            session: att_s,
+            event: idle_ev(att_s),
+        })
+        .await;
+
+        // 2) `<job_result>` parity: Settle::FinishedWithResult vs Notice::TerminalResult.
+        let fin_ev = |session| JobEvent::Finished {
+            session,
+            id: JobId("t1".into()),
+            command: "/bin/zsh -l".into(),
+            exit: JobExit::Exited(0),
+            secs: 125,
+            output: "done\n".into(),
+            inline: false,
+            pty: true,
+            kind: JobKind::Pty,
+        };
+        a.settle(Settle::FinishedWithResult {
+            op: op.id,
+            result: fin_ev(own_s),
+        })
+        .await;
+        a.notice(Notice::TerminalResult {
+            session: att_s,
+            event: fin_ev(att_s),
+        })
+        .await;
+
+        let routed = |a: &Agents, s: SessionId| -> Vec<String> {
+            a.parking
+                .get(&s)
+                .unwrap()
+                .iter()
+                .filter_map(|h| match h {
+                    Held::Routed { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let own_texts = routed(&a, own_s);
+        let att_texts = routed(&a, att_s);
+        assert_eq!(own_texts.len(), 2);
+        assert_eq!(att_texts.len(), 2);
+        assert_eq!(
+            own_texts[0], att_texts[0],
+            "attached <job_idle> must match self-started <job_idle>"
+        );
+        assert_eq!(
+            own_texts[1], att_texts[1],
+            "attached <job_result> must match self-started <job_result>"
+        );
+        assert!(att_texts[0].contains("<job_idle "), "{}", att_texts[0]);
+        assert!(att_texts[1].contains("<job_result "), "{}", att_texts[1]);
     }
 
     /// 62 §3.2: a root whose model is idle but that owns a running PTY is
