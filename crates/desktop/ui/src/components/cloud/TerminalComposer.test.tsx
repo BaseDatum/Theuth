@@ -16,11 +16,15 @@ import { useConnection } from '@/store/connection'
 import { useSessions } from '@/store/sessions'
 import { terminalKey, useTerminalSessions } from '@/store/terminals'
 import { NodeTerminal } from './NodeTerminal'
+import { parse } from '@/lib/attach'
 import {
+  TERMINAL_COMPOSER_META,
   isSessionOnEngine,
   resolveShellCwd,
   sendTerminalMessage,
   sessionsForEngine,
+  terminalComposerRef,
+  withTerminalAttachment,
 } from './terminal-composer-model'
 
 const mocks = vi.hoisted(() => ({
@@ -125,6 +129,87 @@ describe('terminal-composer-model pure helpers', () => {
     ).toBeNull()
   })
 
+  it('withTerminalAttachment prepends a valid terminal marker, includes screen() guidance, and never duplicates', () => {
+    const markerLine = `[attached terminal xeus:main "Build shell" · Xeus · ${TERMINAL_COMPOSER_META}]`
+    const first = withTerminalAttachment("what's going on here?", {
+      engine: 'xeus',
+      shell: 'main',
+      title: 'Build shell',
+      node: 'Xeus',
+      selfId: 'local-1',
+    })
+    expect(first).toBe(`${markerLine}\nwhat's going on here?`)
+    expect(parse(first)).toEqual({
+      refs: [
+        {
+          kind: 'terminal',
+          id: 'xeus:main',
+          title: 'Build shell',
+          meta: `Xeus · ${TERMINAL_COMPOSER_META}`,
+        },
+      ],
+      body: "what's going on here?",
+    })
+
+    // Node equal to title is not repeated; newlines and `]` are sanitized so the grammar round-trips.
+    const sameTitle = terminalComposerRef({ engine: 'xeus', shell: 'main', title: 'Xeus', node: 'Xeus' })
+    expect(sameTitle.meta).toBe(TERMINAL_COMPOSER_META)
+    const dirty = withTerminalAttachment('hi', {
+      engine: 'xeus',
+      shell: 'term-1',
+      title: 'Build\n"prod"',
+      node: 'Xeus]box',
+    })
+    const parsedDirty = parse(dirty)
+    expect(parsedDirty.refs).toHaveLength(1)
+    expect(parsedDirty.refs[0]?.title).toBe('Build "prod"')
+    expect(parsedDirty.refs[0]?.meta).not.toContain(']')
+    expect(parsedDirty.body).toBe('hi')
+
+    // Local / unqualified engine uses bare shell id and deduplicates across local/selfId spellings.
+    const localBare = withTerminalAttachment('status?', {
+      engine: 'local',
+      shell: 'term-9',
+      title: 'MacBook terminal',
+      node: 'MacBook',
+      selfId: 'local-1',
+    })
+    expect(parse(localBare).refs[0]?.id).toBe('term-9')
+    const alreadySelf = `[attached terminal local-1:term-9 "MacBook terminal" · MacBook]\nstatus?`
+    expect(
+      withTerminalAttachment(alreadySelf, {
+        engine: 'local',
+        shell: 'term-9',
+        title: 'MacBook terminal',
+        node: 'MacBook',
+        selfId: 'local-1',
+      }),
+    ).toBe(alreadySelf)
+    expect(
+      withTerminalAttachment(first, {
+        engine: 'xeus',
+        shell: 'main',
+        title: 'Build shell',
+        node: 'Xeus',
+      }),
+    ).toBe(first)
+
+    // Preserves other attachments and still attaches when a different terminal is present.
+    const withNoteAndOther = '[attached note n1 "Runbook"]\n[attached terminal atlas:sh-1 "Atlas"]\ncompare'
+    const combined = withTerminalAttachment(withNoteAndOther, {
+      engine: 'xeus',
+      shell: 'main',
+      title: 'Build shell',
+      node: 'Xeus',
+    })
+    expect(parse(combined).refs.map((r) => `${r.kind}:${r.id}`)).toEqual([
+      'terminal:xeus:main',
+      'note:n1',
+      'terminal:atlas:sh-1',
+    ])
+    expect(parse(combined).body).toBe('compare')
+  })
+
   it('sendTerminalMessage creates on engine with shell cwd, falls back on old peer, handles harness, and sends to existing', async () => {
     const createSession = vi.fn(async () => 'new-s1')
     const sendInput = vi.fn(async () => 'new-s1')
@@ -139,6 +224,9 @@ describe('terminal-composer-model pure helpers', () => {
       },
       {
         engine: 'xeus',
+        shell: 'main',
+        title: 'Xeus',
+        node: 'Xeus',
         session: null,
         running: false,
         text: 'check build',
@@ -157,7 +245,8 @@ describe('terminal-composer-model pure helpers', () => {
         retention: 'durable',
       }),
     )
-    expect(sendInput).toHaveBeenCalledWith('new-s1', 'check build', ['/tmp/a.png'], 'cid-1')
+    const expectedXeusMarker = `[attached terminal xeus:main "Xeus" · ${TERMINAL_COMPOSER_META}]`
+    expect(sendInput).toHaveBeenCalledWith('new-s1', `${expectedXeusMarker}\ncheck build`, ['/tmp/a.png'], 'cid-1')
 
     // Old remote peer where shell_cwd throws: falls back silently to cwd: null (home)
     createSession.mockClear()
@@ -173,6 +262,8 @@ describe('terminal-composer-model pure helpers', () => {
       },
       {
         engine: 'old-node',
+        shell: 'main',
+        title: 'old-node',
         session: null,
         running: false,
         text: 'hello',
@@ -181,6 +272,12 @@ describe('terminal-composer-model pure helpers', () => {
       },
     )
     expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ engine: 'old-node', cwd: null }))
+    expect(sendInput).toHaveBeenCalledWith(
+      'new-s1',
+      `[attached terminal old-node:main "old-node" · ${TERMINAL_COMPOSER_META}]\nhello`,
+      [],
+      'cid-2',
+    )
 
     // Harness session passes harness and suppresses native model/effort in create_session
     createSession.mockClear()
@@ -199,6 +296,9 @@ describe('terminal-composer-model pure helpers', () => {
       },
       {
         engine: 'xeus',
+        shell: 'main',
+        title: 'Xeus',
+        node: 'Xeus',
         session: null,
         running: false,
         text: 'fix tests',
@@ -219,26 +319,46 @@ describe('terminal-composer-model pure helpers', () => {
     )
     expect(setHarnessOption).toHaveBeenCalledWith('new-s1', 'model', 'opus')
 
-    // Existing idle session: sendInput only, no createSession or shellCwd
+    // Existing idle session: sendInput only, no createSession or shellCwd; always includes terminal marker.
     createSession.mockClear()
     sendInput.mockClear()
     const shellCwd = vi.fn(async () => '/unused')
     const resExisting = await sendTerminalMessage(
       { shellCwd, createSession, sendInput, steer },
-      { engine: 'xeus', session: 's-exist', running: false, text: 'follow up', files: [], clientId: 'cid-4' },
+      {
+        engine: 'xeus',
+        shell: 'main',
+        title: 'Xeus',
+        node: 'Xeus',
+        session: 's-exist',
+        running: false,
+        text: 'follow up',
+        files: [],
+        clientId: 'cid-4',
+      },
     )
     expect(resExisting).toEqual({ session: 's-exist', created: false })
     expect(shellCwd).not.toHaveBeenCalled()
     expect(createSession).not.toHaveBeenCalled()
-    expect(sendInput).toHaveBeenCalledWith('s-exist', 'follow up', [], 'cid-4')
+    expect(sendInput).toHaveBeenCalledWith('s-exist', `${expectedXeusMarker}\nfollow up`, [], 'cid-4')
 
-    // Existing running session: steer
+    // Existing running session: steer also includes terminal marker.
     steer.mockClear()
     await sendTerminalMessage(
       { shellCwd, createSession, sendInput, steer },
-      { engine: 'xeus', session: 's-exist', running: true, text: 'change course', files: [], clientId: 'cid-5' },
+      {
+        engine: 'xeus',
+        shell: 'main',
+        title: 'Xeus',
+        node: 'Xeus',
+        session: 's-exist',
+        running: true,
+        text: 'change course',
+        files: [],
+        clientId: 'cid-5',
+      },
     )
-    expect(steer).toHaveBeenCalledWith('s-exist', 'change course', 'cid-5', [])
+    expect(steer).toHaveBeenCalledWith('s-exist', `${expectedXeusMarker}\nchange course`, 'cid-5', [])
   })
 })
 
@@ -402,7 +522,7 @@ describe('NodeTerminal + TerminalComposer DOM integration', () => {
     expect(calls.find((c) => c[0] === 'send_input')).toEqual([
       'send_input',
       'new-term-session',
-      'debug the failing test',
+      `[attached terminal xeus:main "Xeus" · ${TERMINAL_COMPOSER_META}]\ndebug the failing test`,
       [],
       null,
       expect.any(String),
@@ -464,7 +584,20 @@ describe('NodeTerminal + TerminalComposer DOM integration', () => {
     expect(calls.find((c) => c[0] === 'send_input')).toEqual([
       'send_input',
       's-xeus-1',
-      'run cargo check',
+      `[attached terminal xeus:main "Xeus" · ${TERMINAL_COMPOSER_META}]\nrun cargo check`,
+      [],
+      null,
+      expect.any(String),
+    ])
+
+    // Sending a second message from the terminal composer must ALSO carry the terminal reference.
+    await typeInComposer("what's going on here?")
+    await click(el.querySelector('[data-terminal-composer] button[aria-label="Send"]'))
+    await vi.waitFor(() => expect(calls.filter((c) => c[0] === 'send_input')).toHaveLength(2))
+    expect(calls.filter((c) => c[0] === 'send_input')[1]).toEqual([
+      'send_input',
+      's-xeus-1',
+      `[attached terminal xeus:main "Xeus" · ${TERMINAL_COMPOSER_META}]\nwhat's going on here?`,
       [],
       null,
       expect.any(String),

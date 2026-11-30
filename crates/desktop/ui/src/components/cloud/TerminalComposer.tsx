@@ -15,6 +15,7 @@ import { useLoadedSession, useTurnReply } from '@/components/chat/floating/useTu
 import { useMesh } from '@/components/tasks/queries'
 import { useTileHost } from '@/components/tiles/host'
 import { useDrafts } from '@/lib/drafts'
+import { useEngineLabel } from '@/lib/owner'
 import { usePanes } from '@/lib/panes'
 import { openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -97,6 +98,7 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
   const qc = useQueryClient()
   const navigate = useNavigate()
   const tileHost = useTileHost()
+  const engineLabel = useEngineLabel(engine)
   const { data: mesh } = useMesh()
   const canList = useQuerySupport(['list_sessions'])
 
@@ -240,6 +242,10 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
       },
       {
         engine,
+        shell,
+        title,
+        node: engineLabel || undefined,
+        selfId: mesh?.self_id ?? null,
         session,
         running,
         text: m.text,

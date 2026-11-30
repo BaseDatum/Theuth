@@ -112,11 +112,12 @@ pub use mcp::{
 pub use proctree::{PtyThresholds, TreeQuiet};
 pub use pty::{
     AttachWatcher, Cell, CloseOwnerTerminal, Color, DetachWatchers, Key, ListAllTerminals,
-    ListRunningOwnerTerminals, ListTerminals, OpenOwnerTerminal, OwnerTerminalAttach,
-    OwnerTerminalCwd, OwnerTerminalInput, OwnerTerminalResize, PtyAttach, PtyAttached, PtyChunk,
-    PtyInput, PtyOut, PtyPage, PtyResize, PtyScreen, PtyScreenReply, PtyViewport, ScreenArgs,
-    SendArgs, Signal, Style, StyledRun, TerminalInfo, TerminalMesh, TerminalOpener,
-    TerminalSummary, TerminalWake, TerminalWatch, WaitArgs, parse_terminal_target,
+    ListRunningOwnerTerminals, ListTerminals, LookupTerminal, OpenOwnerTerminal,
+    OwnerTerminalAttach, OwnerTerminalCwd, OwnerTerminalInput, OwnerTerminalResize, PtyAttach,
+    PtyAttached, PtyChunk, PtyInput, PtyOut, PtyPage, PtyResize, PtyScreen, PtyScreenReply,
+    PtyViewport, ScreenArgs, SendArgs, Signal, Style, StyledRun, TerminalInfo, TerminalMesh,
+    TerminalMeta, TerminalOpener, TerminalSummary, TerminalWake, TerminalWatch, WaitArgs,
+    parse_terminal_target,
 };
 pub use registry::{
     ActivityRecipient, AppInvoke, AppInvoked, ApprovalsState, CheckFence, DescribeTools,

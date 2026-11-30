@@ -43,9 +43,9 @@ use tools::shell_registry::{
 };
 use tools::{
     AttachWatcher, CancelJob, CancelOrigin, CloseOwnerTerminal, JOBS_ACTOR, JobExit, JobId, Jobs,
-    Key, ListAllTerminals, ListRunningOwnerTerminals, Notice, OpenOwnerTerminal,
+    Key, ListAllTerminals, ListRunningOwnerTerminals, LookupTerminal, Notice, OpenOwnerTerminal,
     OwnerTerminalAttach, OwnerTerminalCwd, OwnerTerminalInput, OwnerTerminalResize, PtyAttached,
-    PtyChunk, PtyOut, SendArgs, TerminalInfo, TerminalWake, ToolOutput, WaitArgs,
+    PtyChunk, PtyOut, SendArgs, TerminalInfo, TerminalMeta, TerminalWake, ToolOutput, WaitArgs,
 };
 
 /// `engine_logs` lines when `tail` is unset.
@@ -422,17 +422,25 @@ impl EngineApiServer for Server {
     ) -> RpcResult<()> {
         rpc_core::owner(ext)?;
         if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
-            return forward::call_peer(ext, &peer, "shell_close", (&shell,)).await;
+            forward::call_peer::<()>(ext, &peer, "shell_close", (&shell,)).await?;
+            let qualified = if shell.contains(':') {
+                shell
+            } else {
+                format!("{}:{shell}", peer.0)
+            };
+            forget_attached_terminal(qualified).await;
+            return Ok(());
         }
         if let Ok(Some(jobs)) = ActorRef::<Jobs>::lookup(JOBS_ACTOR) {
             let _ = jobs
                 .ask(CloseOwnerTerminal {
-                    id: shell,
+                    id: shell.clone(),
                     origin: CancelOrigin::Ui,
                     by_session: None,
                 })
                 .await;
         }
+        forget_attached_terminal(shell).await;
         Ok(())
     }
 
@@ -716,24 +724,59 @@ impl EngineApiServer for Server {
     ) -> RpcResult<()> {
         rpc_core::owner(ext)?;
         if let Some(peer) = forward::engine_peer(ext, engine.as_deref()).await? {
-            return forward::call_peer(
+            forward::call_peer::<()>(
                 ext,
                 &peer,
                 "terminal_watch",
                 (&id, session, &session_engine, arm_idle, None::<String>),
             )
-            .await;
+            .await?;
+            if session_is_local(&session_engine) {
+                let (_, peer_names) = crate::communication::mesh::engine_names().await;
+                let node = crate::communication::mesh::engine_name(&peer_names, &peer.0);
+                let qualified_id = if id.contains(':') {
+                    id
+                } else {
+                    format!("{}:{id}", peer.0)
+                };
+                let title = if node.is_empty() {
+                    qualified_id.clone()
+                } else {
+                    format!("{node} terminal")
+                };
+                record_attached_terminal(
+                    session,
+                    crate::attach::AttachedTerminal {
+                        id: qualified_id,
+                        title,
+                        node: (!node.is_empty()).then_some(node),
+                    },
+                )
+                .await;
+            }
+            return Ok(());
         }
-        lookup::<Jobs>(JOBS_ACTOR)?
-            .ask(AttachWatcher {
-                id,
-                engine: None,
-                session,
-                session_engine: Some(session_engine),
-                arm_idle,
-            })
-            .await
-            .map_err(map_jobs_err)
+        let jobs = lookup::<Jobs>(JOBS_ACTOR)?;
+        jobs.ask(AttachWatcher {
+            id: id.clone(),
+            engine: None,
+            session,
+            session_engine: Some(session_engine.clone()),
+            arm_idle,
+        })
+        .await
+        .map_err(map_jobs_err)?;
+        if session_is_local(&session_engine) {
+            let meta = jobs
+                .ask(LookupTerminal { id: id.clone() })
+                .await
+                .ok()
+                .flatten();
+            let (self_name, _) = crate::communication::mesh::engine_names().await;
+            let attached = build_local_attached_terminal(&id, meta.as_ref(), &self_name);
+            record_attached_terminal(session, attached).await;
+        }
+        Ok(())
     }
 
     async fn terminal_wake(&self, ext: &Extensions, mut wake: TerminalWake) -> RpcResult<()> {
@@ -773,6 +816,90 @@ impl EngineApiServer for Server {
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::DescribedModule::new(EngineApiServer::into_rpc(server), rpc_descriptors())
         .expect("agent RPC descriptors")
+}
+
+fn session_is_local(session_engine: &str) -> bool {
+    let trimmed = session_engine.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
+        return true;
+    }
+    let Some(self_id) = mesh::self_id().filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    if trimmed == self_id {
+        return true;
+    }
+    let self_name = mesh::self_name();
+    !self_name.is_empty() && trimmed == self_name
+}
+
+fn build_local_attached_terminal(
+    raw_id: &str,
+    meta: Option<&TerminalMeta>,
+    self_name: &str,
+) -> crate::attach::AttachedTerminal {
+    let self_id = mesh::self_id();
+    build_local_attached_terminal_with(raw_id, meta, self_id.as_deref(), self_name)
+}
+
+fn build_local_attached_terminal_with(
+    raw_id: &str,
+    meta: Option<&TerminalMeta>,
+    self_id: Option<&str>,
+    self_name: &str,
+) -> crate::attach::AttachedTerminal {
+    let term_id = meta.map_or(raw_id, |m| m.id.as_str());
+    let engine_id = meta
+        .map(|m| m.engine.trim())
+        .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("local"))
+        .map(str::to_owned)
+        .or_else(|| {
+            self_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"))
+                .map(str::to_owned)
+        });
+    let qualified_id = if term_id.contains(':') {
+        term_id.to_owned()
+    } else if let Some(ref eng) = engine_id {
+        format!("{eng}:{term_id}")
+    } else {
+        term_id.to_owned()
+    };
+    let node_name = self_name.trim();
+    let title = meta
+        .and_then(|m| m.name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if !node_name.is_empty() {
+                format!("{node_name} terminal")
+            } else {
+                term_id.to_owned()
+            }
+        });
+    crate::attach::AttachedTerminal {
+        id: qualified_id,
+        title,
+        node: (!node_name.is_empty()).then(|| node_name.to_owned()),
+    }
+}
+
+async fn record_attached_terminal(session: SessionId, terminal: crate::attach::AttachedTerminal) {
+    if let Ok(Some(agents)) = ActorRef::<crate::Agents>::lookup(crate::AGENT_ACTOR) {
+        let _ = agents
+            .ask(crate::supervisor::RecordAttachedTerminal { session, terminal })
+            .await;
+    }
+}
+
+async fn forget_attached_terminal(id: String) {
+    if let Ok(Some(agents)) = ActorRef::<crate::Agents>::lookup(crate::AGENT_ACTOR) {
+        let _ = agents
+            .ask(crate::supervisor::ForgetAttachedTerminal { id })
+            .await;
+    }
 }
 
 /// The last `n` lines of the newest `theuth.log.*` in `dir` (the daily
@@ -2140,5 +2267,40 @@ mod tests {
         let mut got = [0u8; 12];
         remote.read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"RFB 003.008\n");
+    }
+
+    #[test]
+    fn build_local_attached_terminal_qualifies_id_and_fallback_title() {
+        let named = TerminalMeta {
+            id: "term-1".into(),
+            name: Some("Build shell".into()),
+            command: "/bin/zsh -l".into(),
+            engine: "xeus".into(),
+        };
+        let got = build_local_attached_terminal_with("Build shell", Some(&named), None, "Xeus");
+        assert_eq!(got.id, "xeus:term-1");
+        assert_eq!(got.title, "Build shell");
+        assert_eq!(got.node.as_deref(), Some("Xeus"));
+
+        let unnamed_local = TerminalMeta {
+            id: "main".into(),
+            name: None,
+            command: "/bin/zsh -l".into(),
+            engine: String::new(),
+        };
+        let got_local =
+            build_local_attached_terminal_with("main", Some(&unnamed_local), None, "MacBook");
+        assert_eq!(got_local.id, "main");
+        assert_eq!(got_local.title, "MacBook terminal");
+        assert_eq!(got_local.node.as_deref(), Some("MacBook"));
+
+        let got_mesh = build_local_attached_terminal_with(
+            "main",
+            Some(&unnamed_local),
+            Some("mac-1"),
+            "MacBook",
+        );
+        assert_eq!(got_mesh.id, "mac-1:main");
+        assert_eq!(got_mesh.title, "MacBook terminal");
     }
 }

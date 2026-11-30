@@ -247,6 +247,140 @@ fn quoted(s: &str) -> Option<(String, &str)> {
     None
 }
 
+/// Details appended to a server-injected `[attached terminal …]` marker so the
+/// model knows this terminal was attached to the session and should be read
+/// with `screen()` for context.
+pub const ATTACHED_TERMINAL_META: &str =
+    "attached to this session; read with screen() for context";
+
+/// Metadata for a terminal attached to a session, used to format
+/// `[attached terminal <id> "<title>" · <details>]` markers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachedTerminal {
+    /// Canonical id passed to `screen()` (`<engine>:<id>` or `<id>`).
+    pub id: String,
+    /// Human-readable terminal title.
+    pub title: String,
+    /// Optional machine/node display name.
+    pub node: Option<String>,
+}
+
+/// Canonical `(engine, shell)` identity for deduplicating terminal references.
+/// Bare `<id>`, `local:<id>`, and `<local_engine>:<id>` all normalize to
+/// `(None, <id>)` so local terminals never duplicate across spellings.
+pub fn canonical_terminal_key<'a>(
+    id: &'a str,
+    local_engine: Option<&str>,
+) -> (Option<&'a str>, &'a str) {
+    let trimmed = id.trim();
+    if let Some((eng, shell)) = trimmed.split_once(':') {
+        let eng = eng.trim();
+        let shell = shell.trim();
+        if !eng.is_empty() && !shell.is_empty() {
+            if eng.eq_ignore_ascii_case("local")
+                || local_engine.is_some_and(|me| !me.is_empty() && me == eng)
+            {
+                return (None, shell);
+            }
+            return (Some(eng), shell);
+        }
+    }
+    (None, trimmed)
+}
+
+fn sanitize_single_line(s: &str) -> String {
+    s.replace(['\r', '\n'], " ").trim().to_owned()
+}
+
+fn sanitize_meta(s: &str) -> String {
+    s.replace(['\r', '\n'], " ")
+        .replace(']', "")
+        .trim()
+        .to_owned()
+}
+
+/// Format an [`AttachedTerminal`] as a valid [`AttachRef`] whose marker line
+/// round-trips through [`parse_line`] and tells the model to inspect it with
+/// `screen()`.
+pub fn terminal_attach_ref(term: &AttachedTerminal) -> AttachRef {
+    let id = term
+        .id
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_");
+    let node = term
+        .node
+        .as_deref()
+        .map(sanitize_meta)
+        .filter(|s| !s.is_empty());
+    let title = {
+        let t = sanitize_single_line(&term.title);
+        if !t.is_empty() {
+            t
+        } else if let Some(ref n) = node {
+            format!("{n} terminal")
+        } else {
+            id.clone()
+        }
+    };
+    let meta = match node {
+        Some(ref n) if !n.eq_ignore_ascii_case(&title) => {
+            format!("{n} · {ATTACHED_TERMINAL_META}")
+        }
+        _ => ATTACHED_TERMINAL_META.to_owned(),
+    };
+    AttachRef {
+        kind: Kind::Terminal,
+        id,
+        title,
+        meta,
+    }
+}
+
+/// Prepend `[attached terminal …]` lines for any `terminals` not already
+/// present as leading markers on `text`. Preserves a leading `<time …/>`
+/// stamp when present and deduplicates by [`canonical_terminal_key`].
+pub fn prepend_attached_terminals(
+    text: &str,
+    terminals: &[AttachedTerminal],
+    local_engine: Option<&str>,
+) -> String {
+    if terminals.is_empty() {
+        return text.to_owned();
+    }
+    let rest = crate::clock::strip(text);
+    let prefix = &text[..text.len() - rest.len()];
+    let mut seen: std::collections::HashSet<(Option<String>, String)> = parse(rest)
+        .refs
+        .into_iter()
+        .filter(|r| r.kind == Kind::Terminal)
+        .map(|r| {
+            let (e, s) = canonical_terminal_key(&r.id, local_engine);
+            (e.map(str::to_owned), s.to_owned())
+        })
+        .collect();
+    let mut lines = Vec::new();
+    for term in terminals {
+        if term.id.trim().is_empty() {
+            continue;
+        }
+        let (e, s) = canonical_terminal_key(&term.id, local_engine);
+        let key = (e.map(str::to_owned), s.to_owned());
+        if seen.insert(key) {
+            lines.push(marker(&terminal_attach_ref(term)));
+        }
+    }
+    if lines.is_empty() {
+        return text.to_owned();
+    }
+    let joined = lines.join("\n");
+    if rest.is_empty() {
+        format!("{prefix}{joined}")
+    } else {
+        format!("{prefix}{joined}\n{rest}")
+    }
+}
+
 /// Terminal ids attached on a user message (after stripping any leading
 /// `<time/>` wrapper), in arrival order and deduplicated.
 pub fn terminal_ids(text: &str) -> Vec<String> {
@@ -611,5 +745,92 @@ mod tests {
         );
         assert_eq!(terminal_ids(&with_clock), vec!["eng123:main", "local-1"]);
         assert!(terminal_ids("plain body [attached terminal nope \"x\"]").is_empty());
+    }
+
+    #[test]
+    fn attached_terminal_formatting_and_deduped_prepending() {
+        let remote = AttachedTerminal {
+            id: "xeus:main".into(),
+            title: "Build \"shell\"\nprod".into(),
+            node: Some("Xeus]".into()),
+        };
+        let r = terminal_attach_ref(&remote);
+        assert_eq!(r.kind, Kind::Terminal);
+        assert_eq!(r.id, "xeus:main");
+        assert_eq!(r.title, "Build \"shell\" prod");
+        assert_eq!(
+            r.meta,
+            format!("Xeus · {ATTACHED_TERMINAL_META}")
+        );
+        let line = marker(&r);
+        assert_eq!(parse_line(&line), Some(r));
+
+        // Node name matching title is not repeated in meta.
+        let same_node = AttachedTerminal {
+            id: "xeus:main".into(),
+            title: "Xeus".into(),
+            node: Some("xeus".into()),
+        };
+        assert_eq!(terminal_attach_ref(&same_node).meta, ATTACHED_TERMINAL_META);
+
+        // Prepending adds the marker before existing attachments and preserves leading `<time/>`.
+        let with_note = "[attached note n1 \"Plan\"]\nwhat's going on here?";
+        let injected = prepend_attached_terminals(
+            with_note,
+            std::slice::from_ref(&same_node),
+            Some("mac-1"),
+        );
+        let parsed = parse(&injected);
+        assert_eq!(parsed.refs.len(), 2);
+        assert_eq!(parsed.refs[0].kind, Kind::Terminal);
+        assert_eq!(parsed.refs[0].id, "xeus:main");
+        assert!(parsed.refs[0].meta.contains("screen()"));
+        assert_eq!(parsed.refs[1].kind, Kind::Note);
+        assert_eq!(parsed.body, "what's going on here?");
+
+        let stamped = "<time now=\"2026-11-30 12:00 +00:00 (Mon)\"/>\nwhat's going on here?";
+        let stamped_injected =
+            prepend_attached_terminals(stamped, std::slice::from_ref(&same_node), Some("mac-1"));
+        assert!(stamped_injected.starts_with("<time now=\"2026-11-30 12:00 +00:00 (Mon)\"/>\n[attached terminal xeus:main "));
+        assert_eq!(terminal_ids(&stamped_injected), vec!["xeus:main"]);
+
+        // Already present (exact or local spelling equivalence) is never duplicated.
+        assert_eq!(
+            prepend_attached_terminals(&injected, std::slice::from_ref(&same_node), Some("mac-1")),
+            injected
+        );
+        let local_bare = AttachedTerminal {
+            id: "term-1".into(),
+            title: "MacBook terminal".into(),
+            node: Some("MacBook".into()),
+        };
+        let local_qualified_msg =
+            "[attached terminal mac-1:term-1 \"MacBook\" · sent from this terminal]\nstatus?";
+        assert_eq!(
+            prepend_attached_terminals(
+                local_qualified_msg,
+                std::slice::from_ref(&local_bare),
+                Some("mac-1")
+            ),
+            local_qualified_msg
+        );
+        let local_prefix_msg =
+            "[attached terminal local:term-1 \"MacBook\" · sent from this terminal]\nstatus?";
+        assert_eq!(
+            prepend_attached_terminals(
+                local_prefix_msg,
+                std::slice::from_ref(&local_bare),
+                Some("mac-1")
+            ),
+            local_prefix_msg
+        );
+
+        // A different terminal is still injected alongside an already-present one.
+        let both = prepend_attached_terminals(
+            local_qualified_msg,
+            &[local_bare, same_node],
+            Some("mac-1"),
+        );
+        assert_eq!(terminal_ids(&both), vec!["xeus:main", "mac-1:term-1"]);
     }
 }

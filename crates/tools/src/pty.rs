@@ -1468,6 +1468,27 @@ pub struct AttachWatcher {
 /// engine (called when sessions are deleted so closed/deleted chats never wake).
 pub struct DetachWatchers(pub Vec<SessionId>);
 
+/// `ask` → `Option<TerminalMeta>`: lightweight metadata for one local terminal
+/// (owner terminal or agent PTY job) without snapshotting its screen.
+pub struct LookupTerminal {
+    /// Terminal id (bare id, running owner terminal name, or `<engine>:<id>`).
+    pub id: String,
+}
+
+/// Lightweight metadata for an open local terminal, used to format
+/// `[attached terminal …]` markers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalMeta {
+    /// Resolved terminal id on this engine.
+    pub id: String,
+    /// Optional human-readable name set when the terminal/job was created.
+    pub name: Option<String>,
+    /// Command running in the terminal.
+    pub command: String,
+    /// Local engine id reported by [`Jobs::local_engine`] (may be empty).
+    pub engine: String,
+}
+
 /// Internal `tell` from `run_owner` when an owner terminal exits.
 #[cfg(not(target_os = "ios"))]
 struct OwnerTerminalFinished {
@@ -3028,6 +3049,47 @@ impl kameo::message::Message<DetachWatchers> for crate::jobs::Jobs {
                 }
             }
         }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<LookupTerminal> for Jobs {
+    type Reply = Option<TerminalMeta>;
+
+    async fn handle(
+        &mut self,
+        m: LookupTerminal,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (_, term_id) = parse_terminal_target(None, &m.id).ok()?;
+        let engine = self.local_engine();
+        if let Some(term) = self.owner_terminals.get(&term_id).or_else(|| {
+            self.owner_terminals
+                .values()
+                .find(|t| t.exit.is_none() && t.name.as_deref() == Some(term_id.as_str()))
+        }) {
+            return Some(TerminalMeta {
+                id: term.id.clone(),
+                name: term.name.clone(),
+                command: term.command.clone(),
+                engine,
+            });
+        }
+        for sj in self.sessions.values() {
+            if let Some(job) = sj
+                .jobs
+                .iter()
+                .find(|j| j.id.0 == term_id && !jobs::is_cell(j.name.as_deref()) && j.pty.is_some())
+            {
+                return Some(TerminalMeta {
+                    id: job.id.0.clone(),
+                    name: job.name.clone(),
+                    command: job.command.clone(),
+                    engine,
+                });
+            }
+        }
+        None
     }
 }
 
@@ -5125,10 +5187,10 @@ mod ios {
 
     use super::{
         AttachWatcher, CellForeground, CellKill, CloseOwnerTerminal, ListAllTerminals,
-        ListRunningOwnerTerminals, ListTerminals, OpenOwnerTerminal, OwnerTerminalAttach,
-        OwnerTerminalCwd, OwnerTerminalInput, OwnerTerminalResize, PtyAttach, PtyAttached,
-        PtyInput, PtyResize, PtyScreen, PtyScreenReply, Screen, SendInput, StartPty, TerminalInfo,
-        TerminalSummary, Wait,
+        ListRunningOwnerTerminals, ListTerminals, LookupTerminal, OpenOwnerTerminal,
+        OwnerTerminalAttach, OwnerTerminalCwd, OwnerTerminalInput, OwnerTerminalResize, PtyAttach,
+        PtyAttached, PtyInput, PtyResize, PtyScreen, PtyScreenReply, Screen, SendInput, StartPty,
+        TerminalInfo, TerminalMeta, TerminalSummary, Wait,
     };
     use crate::ToolOutput;
     use crate::jobs::Jobs;
@@ -5352,6 +5414,18 @@ mod ios {
             _: &mut Context<Self, Self::Reply>,
         ) -> Self::Reply {
             Err(UNSUPPORTED.to_owned())
+        }
+    }
+
+    impl Message<LookupTerminal> for Jobs {
+        type Reply = Option<TerminalMeta>;
+
+        async fn handle(
+            &mut self,
+            _: LookupTerminal,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            None
         }
     }
 }

@@ -234,6 +234,11 @@ pub struct Agents {
     /// the picker falls back to them when a listing fails. Dropped on logout / removal.
     cursor_models: HashMap<String, Vec<cursor::Model>>,
     sessions: HashMap<SessionId, Live>,
+    /// Terminals attached to each session (via `terminal_watch` or prior
+    /// `[attached terminal …]` user markers), in attach order. Entries with
+    /// `announced == false` are injected once into the session's next
+    /// owner-authored user message unless that message already carries them.
+    attached_terminals: HashMap<SessionId, Vec<TrackedTerminal>>,
     /// Sessions with a turn in flight (from `TurnStarted`/`TurnFinished`).
     running: HashSet<SessionId>,
     /// 146: the boot pass's ACP respawn queue and counts, until settled.
@@ -1986,6 +1991,11 @@ impl Agents {
                 return Ok(*sid);
             }
         }
+        let (text, announced_terminals) = if channel.is_none() {
+            self.prepare_attached_terminals(sid, &text)
+        } else {
+            (text, Vec::new())
+        };
         // A failure was published as `AgentEvent::Error` on `sid` already; it
         // is not remembered, so the retry routes.
         self.input(
@@ -1998,10 +2008,114 @@ impl Agents {
             delivery,
         )
         .await?;
+        if !announced_terminals.is_empty() {
+            self.commit_announced_terminals(sid, &announced_terminals);
+        }
         if let Some(id) = id {
             self.seen.insert(id, (sid, Instant::now()));
         }
         Ok(sid)
+    }
+
+    fn local_terminal_engine(&self) -> Option<String> {
+        mesh::self_id()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let eng = self.store.engine();
+                (!eng.is_empty()).then(|| eng.to_owned())
+            })
+    }
+
+    fn record_attached_terminal(
+        &mut self,
+        session: SessionId,
+        terminal: crate::attach::AttachedTerminal,
+    ) {
+        if terminal.id.trim().is_empty() {
+            return;
+        }
+        let local = self.local_terminal_engine();
+        let (new_eng, new_shell) =
+            crate::attach::canonical_terminal_key(&terminal.id, local.as_deref());
+        let list = self.attached_terminals.entry(session).or_default();
+        if let Some(existing) = list.iter_mut().find(|t| {
+            crate::attach::canonical_terminal_key(&t.terminal.id, local.as_deref())
+                == (new_eng, new_shell)
+        }) {
+            if existing.terminal.title.is_empty() && !terminal.title.is_empty() {
+                existing.terminal.title = terminal.title;
+            }
+            if existing.terminal.node.is_none() && terminal.node.is_some() {
+                existing.terminal.node = terminal.node;
+            }
+            return;
+        }
+        list.push(TrackedTerminal {
+            terminal,
+            announced: false,
+        });
+    }
+
+    fn forget_attached_terminal(&mut self, id: &str) {
+        if id.trim().is_empty() {
+            return;
+        }
+        let local = self.local_terminal_engine();
+        let (eng, shell) = crate::attach::canonical_terminal_key(id, local.as_deref());
+        self.attached_terminals.retain(|_, list| {
+            list.retain(|t| {
+                crate::attach::canonical_terminal_key(&t.terminal.id, local.as_deref())
+                    != (eng, shell)
+            });
+            !list.is_empty()
+        });
+    }
+
+    fn prepare_attached_terminals(&self, session: SessionId, text: &str) -> (String, Vec<String>) {
+        let local = self.local_terminal_engine();
+        let pending: Vec<crate::attach::AttachedTerminal> = self
+            .attached_terminals
+            .get(&session)
+            .map(|list| {
+                list.iter()
+                    .filter(|t| !t.announced)
+                    .map(|t| t.terminal.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let injected = if pending.is_empty() {
+            text.to_owned()
+        } else {
+            crate::attach::prepend_attached_terminals(text, &pending, local.as_deref())
+        };
+        let present = crate::attach::terminal_ids(&injected);
+        (injected, present)
+    }
+
+    fn commit_announced_terminals(&mut self, session: SessionId, ids: &[String]) {
+        let local = self.local_terminal_engine();
+        let list = self.attached_terminals.entry(session).or_default();
+        for id in ids {
+            if id.trim().is_empty() {
+                continue;
+            }
+            let (eng, shell) = crate::attach::canonical_terminal_key(id, local.as_deref());
+            if let Some(existing) = list.iter_mut().find(|t| {
+                crate::attach::canonical_terminal_key(&t.terminal.id, local.as_deref())
+                    == (eng, shell)
+            }) {
+                existing.announced = true;
+            } else {
+                list.push(TrackedTerminal {
+                    terminal: crate::attach::AttachedTerminal {
+                        id: id.clone(),
+                        title: String::new(),
+                        node: None,
+                    },
+                    announced: true,
+                });
+            }
+        }
     }
 
     /// A session-scoped failure outside any turn: recorded behind the last
@@ -4356,13 +4470,14 @@ impl Message<UseSkill> for Agents {
     type Reply = Result<SessionId, String>;
 
     async fn handle(&mut self, m: UseSkill, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let text = skills::use_text(&self.skills_dir(), &m.names, &m.args)?;
         // Routed, never a waiter's answer: a skill body is not a reply. The
         // id makes the queue/inject lifecycle visible to UIs (they did not type it).
         // The user asked for it: a fresh request (47 §4.5).
         let sid = m.session.unwrap_or_default();
+        let (args, announced_terminals) = self.prepare_attached_terminals(sid, &m.args);
+        let text = skills::use_text(&self.skills_dir(), &m.names, &args)?;
         // A routing failure is an `AgentEvent::Error` on `sid`, as before.
-        let _ = self
+        if self
             .input(
                 sid,
                 Some(InputId::new()),
@@ -4372,8 +4487,50 @@ impl Message<UseSkill> for Agents {
                 InputOrigin::External,
                 Delivery::Steer,
             )
-            .await;
+            .await
+            .is_ok()
+            && !announced_terminals.is_empty()
+        {
+            self.commit_announced_terminals(sid, &announced_terminals);
+        }
         Ok(sid)
+    }
+}
+
+/// Record that `terminal` was attached to `session` (e.g. via `terminal_watch`)
+/// so the session's next owner user message announces it if not already present.
+pub struct RecordAttachedTerminal {
+    /// Session watching the terminal.
+    pub session: SessionId,
+    /// Terminal metadata for `[attached terminal …]` formatting.
+    pub terminal: crate::attach::AttachedTerminal,
+}
+
+/// Forget a closed terminal from every session's attached-terminal tracking.
+pub struct ForgetAttachedTerminal {
+    /// Terminal id (`<id>` or `<engine>:<id>`).
+    pub id: String,
+}
+
+#[derive(Clone, Debug)]
+struct TrackedTerminal {
+    terminal: crate::attach::AttachedTerminal,
+    announced: bool,
+}
+
+impl Message<RecordAttachedTerminal> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: RecordAttachedTerminal, _: &mut Context<Self, Self::Reply>) {
+        self.record_attached_terminal(m.session, m.terminal);
+    }
+}
+
+impl Message<ForgetAttachedTerminal> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: ForgetAttachedTerminal, _: &mut Context<Self, Self::Reply>) {
+        self.forget_attached_terminal(&m.id);
     }
 }
 
@@ -11127,6 +11284,7 @@ impl Message<DeleteSession> for Agents {
             self.desk_efforts.remove(id);
             self.parked.remove(id);
             self.parking.remove(id);
+            self.attached_terminals.remove(id);
             if let Some(live) = self.sessions.remove(id) {
                 live.actor.kill().await;
             }
@@ -14363,6 +14521,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             auth,
             endless: endless.clone(),
             sessions: HashMap::new(),
+            attached_terminals: HashMap::new(),
             running: HashSet::new(),
             #[cfg(not(target_os = "ios"))]
             boot: None,
@@ -14995,6 +15154,7 @@ impl Agents {
             self.caps.remove(&id);
             self.requested_models.remove(&id);
             self.remote_parent.remove(&id);
+            self.attached_terminals.remove(&id);
             self.bound.retain(|(s, _), _| *s != id);
             self.delivered.retain(|(s, _), _| *s != id);
             self.turn_text.retain(|(s, _), _| *s != id);
@@ -15601,6 +15761,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         auth,
         endless,
         sessions: HashMap::new(),
+        attached_terminals: HashMap::new(),
         desk_models: HashMap::new(),
         desk_efforts: HashMap::new(),
         running: HashSet::new(),
@@ -20625,6 +20786,186 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert!(a.last_input.contains_key(&p), "a fresh id routes");
+    }
+
+    /// Server-side safeguard: attaching a terminal to a session injects its
+    /// `[attached terminal …]` marker once into the next owner user message
+    /// (unless that message already carries it), never duplicates across
+    /// repeated `terminal_watch` calls, announces newly attached terminals
+    /// separately, preserves pending announcements across failed sends, and
+    /// ignores channel inputs.
+    #[tokio::test]
+    async fn attached_terminal_announces_once_and_dedupes_on_human_input() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (p, _) = in_turn(&mut a).await;
+
+        let delivered_texts = |a: &Agents| -> Vec<String> {
+            a.parking
+                .get(&p)
+                .map(|held| {
+                    held.iter()
+                        .filter_map(|h| match h {
+                            Held::Routed { text, .. } => Some(text.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
+        // 0) Failed send (rejected file attachment) must NOT mark the attached terminal announced.
+        a.record_attached_terminal(
+            p,
+            crate::attach::AttachedTerminal {
+                id: "xeus:main".into(),
+                title: "Build shell".into(),
+                node: Some("Xeus".into()),
+            },
+        );
+        let err = a
+            .human_input(
+                Some(p),
+                Some(InputId::new()),
+                "broken send".into(),
+                vec![PathBuf::from("/nonexistent/theuth-attach-test.png")],
+                None,
+                Delivery::Steer,
+            )
+            .await;
+        assert!(err.is_err(), "bad file must fail before marking announced");
+
+        // Park routed inputs on `p` so every delivered `Held::Routed.text` is captured deterministically.
+        a.parking.insert(p, Vec::new());
+
+        // 1) First successful owner message (e.g. from regular chat pane) gets `[attached terminal …]`.
+        a.human_input(
+            Some(p),
+            Some(InputId::new()),
+            "what's going on here?".into(),
+            vec![],
+            None,
+            Delivery::Steer,
+        )
+        .await
+        .unwrap();
+        let texts = delivered_texts(&a);
+        assert_eq!(texts.len(), 1);
+        let parsed = crate::attach::parse(&texts[0]);
+        assert_eq!(parsed.refs.len(), 1);
+        assert_eq!(parsed.refs[0].kind, crate::attach::Kind::Terminal);
+        assert_eq!(parsed.refs[0].id, "xeus:main");
+        assert_eq!(parsed.refs[0].title, "Build shell");
+        assert!(
+            parsed.refs[0].meta.contains("screen()"),
+            "{:?}",
+            parsed.refs[0]
+        );
+        assert_eq!(parsed.body, "what's going on here?");
+
+        // 2) Re-attaching the same terminal (e.g. UI remount) and sending another plain message
+        //    must NOT re-announce T1.
+        a.record_attached_terminal(
+            p,
+            crate::attach::AttachedTerminal {
+                id: "xeus:main".into(),
+                title: "Build shell".into(),
+                node: Some("Xeus".into()),
+            },
+        );
+        a.human_input(
+            Some(p),
+            Some(InputId::new()),
+            "run tests next".into(),
+            vec![],
+            None,
+            Delivery::Steer,
+        )
+        .await
+        .unwrap();
+        let texts = delivered_texts(&a);
+        assert_eq!(texts.len(), 2);
+        assert_eq!(texts[1], "run tests next");
+
+        // 3) Attaching a second terminal T2 while the UI ALSO sends T2's marker must NOT duplicate
+        //    T2, AND marks T2 announced so the following plain message does not re-inject it.
+        a.record_attached_terminal(
+            p,
+            crate::attach::AttachedTerminal {
+                id: "xeus:term-2".into(),
+                title: "Logs".into(),
+                node: Some("Xeus".into()),
+            },
+        );
+        let ui_msg = "[attached terminal xeus:term-2 \"Logs\" · Xeus · sent from this terminal; read with screen() for context]\ncheck stderr";
+        a.human_input(
+            Some(p),
+            Some(InputId::new()),
+            ui_msg.into(),
+            vec![],
+            None,
+            Delivery::Steer,
+        )
+        .await
+        .unwrap();
+        a.human_input(
+            Some(p),
+            Some(InputId::new()),
+            "plain follow up".into(),
+            vec![],
+            None,
+            Delivery::Steer,
+        )
+        .await
+        .unwrap();
+        let texts = delivered_texts(&a);
+        assert_eq!(texts.len(), 4);
+        assert_eq!(texts[2], ui_msg, "no duplicate when UI already attached T2");
+        assert_eq!(
+            texts[3], "plain follow up",
+            "T2 already announced via UI message"
+        );
+
+        // 4) Closing/forgetting T1 and attaching it again announces T1 on the next owner message,
+        //    and a channel input does NOT consume that announcement.
+        a.forget_attached_terminal("xeus:main");
+        a.record_attached_terminal(
+            p,
+            crate::attach::AttachedTerminal {
+                id: "xeus:main".into(),
+                title: "Fresh shell".into(),
+                node: Some("Xeus".into()),
+            },
+        );
+        a.human_input(
+            Some(p),
+            Some(InputId::new()),
+            "from slack".into(),
+            vec![],
+            Some(ChannelOrigin {
+                via: crate::communication::ChannelVia::Slack,
+                chat: crate::communication::ChannelChat::Dm,
+                from: None,
+                title: None,
+            }),
+            Delivery::Steer,
+        )
+        .await
+        .unwrap();
+        a.human_input(
+            Some(p),
+            Some(InputId::new()),
+            "owner message".into(),
+            vec![],
+            None,
+            Delivery::Steer,
+        )
+        .await
+        .unwrap();
+        let texts = delivered_texts(&a);
+        assert_eq!(texts.len(), 6);
+        assert_eq!(texts[4], "from slack", "channel inputs stay untouched");
+        assert_eq!(crate::attach::terminal_ids(&texts[5]), vec!["xeus:main"]);
+        assert_eq!(crate::attach::parse(&texts[5]).body, "owner message");
     }
 
     /// 62 §3.2: a root whose model is idle but that owns a running PTY is

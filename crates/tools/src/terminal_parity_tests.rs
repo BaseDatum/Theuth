@@ -1885,3 +1885,60 @@ async fn open_owner_terminal_rejects_agent_job_id_collision() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn lookup_terminal_returns_owner_and_agent_metadata() {
+    let f = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
+    let owner_id = f
+        .jobs
+        .ask(OpenOwnerTerminal {
+            id: Some("term-meta-1".into()),
+            name: Some("Deploy shell".into()),
+            program: Some(PathBuf::from("/bin/sh")),
+            argv: Some(vec!["-c".into(), "sleep 30".into()]),
+            cwd: Some(f.dir.clone()),
+            rows: 24,
+            cols: 80,
+        })
+        .await
+        .unwrap();
+
+    let by_id = f
+        .jobs
+        .ask(crate::LookupTerminal {
+            id: owner_id.clone(),
+        })
+        .await
+        .unwrap()
+        .expect("owner terminal found by id");
+    assert_eq!(by_id.id, "term-meta-1");
+    assert_eq!(by_id.name.as_deref(), Some("Deploy shell"));
+
+    let by_name = f
+        .jobs
+        .ask(crate::LookupTerminal {
+            id: "Deploy shell".into(),
+        })
+        .await
+        .unwrap()
+        .expect("owner terminal found by running name");
+    assert_eq!(by_name.id, "term-meta-1");
+
+    let missing = f
+        .jobs
+        .ask(crate::LookupTerminal {
+            id: "does-not-exist".into(),
+        })
+        .await
+        .unwrap();
+    assert!(missing.is_none());
+
+    let _ = f
+        .jobs
+        .ask(CloseOwnerTerminal {
+            id: owner_id,
+            origin: CancelOrigin::Ui,
+            by_session: None,
+        })
+        .await;
+}
