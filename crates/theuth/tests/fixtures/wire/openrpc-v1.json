@@ -25207,6 +25207,32 @@
               "data"
             ],
             "type": "object"
+          },
+          {
+            "description": "Mesh metadata (`mesh_name`), node names, `hub_pref`, or `class` changed\n(locally or via replication).",
+            "properties": {
+              "data": {
+                "properties": {
+                  "reason": {
+                    "description": "What changed (`mesh_name`, `rename`, `hub_pref`, `class`, `hub_force`, `replica`, …).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "changed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "data"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -25448,6 +25474,32 @@
               },
               "type": {
                 "const": "pair",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Mesh metadata (`mesh_name`), node names, `hub_pref`, or `class` changed\n(locally or via replication).",
+            "properties": {
+              "data": {
+                "properties": {
+                  "reason": {
+                    "description": "What changed (`mesh_name`, `rename`, `hub_pref`, `class`, `hub_force`, `replica`, …).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "changed",
                 "type": "string"
               }
             },
@@ -114916,6 +114968,40 @@
         ],
         "type": "object"
       },
+      "method.nodes.input.EngineClass": {
+        "description": "What kind of machine an engine runs on; feeds the stability score.",
+        "oneOf": [
+          {
+            "const": "server",
+            "description": "Always on, no battery, no sleep.",
+            "type": "string"
+          },
+          {
+            "const": "desktop",
+            "description": "Mains-powered, may sleep.",
+            "type": "string"
+          },
+          {
+            "const": "laptop",
+            "description": "Battery, sleeps, roams.",
+            "type": "string"
+          },
+          {
+            "const": "container",
+            "description": "Container on a server (as `Server` for the score, but marked).",
+            "type": "string"
+          },
+          {
+            "const": "vm",
+            "description": "A VM on another engine's machine (79); ranks with Laptop.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.nodes.input.EngineId": {
+        "description": "An engine's identity: its iroh endpoint id (an Ed25519 public key) as text.",
+        "type": "string"
+      },
       "method.nodes.input.HubPref": {
         "description": "How willing an engine is to hold the hub lease (67 §4.5, decision 5).",
         "oneOf": [
@@ -115167,6 +115253,11 @@
             ],
             "description": "Machine class."
           },
+          "class_pinned": {
+            "default": false,
+            "description": "True when `mesh.class` is explicitly pinned in config (false = auto-detected).",
+            "type": "boolean"
+          },
           "display": {
             "description": "Has a display (browser, screenshots).",
             "type": "boolean"
@@ -115186,6 +115277,15 @@
             "default": "",
             "description": "Hostname, distinct from the mesh name; `\"\"` from an older engine.",
             "type": "string"
+          },
+          "hub_pref": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.output.HubPref"
+              }
+            ],
+            "default": "eligible",
+            "description": "This engine's configured hub preference (`mesh.hub`), replicated via `engine_stats`.\nDefaults to `HubPref::Eligible` when deserialised from an older engine."
           },
           "id": {
             "allOf": [
@@ -115231,7 +115331,9 @@
           "os",
           "os_name",
           "arch",
-          "host"
+          "host",
+          "hub_pref",
+          "class_pinned"
         ],
         "type": "object"
       },
@@ -115486,6 +115588,26 @@
             ],
             "description": "Replication counters; `None` until the replica plugin syncs over this mesh."
           },
+          "self_class_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.output.EngineClass"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This engine's explicit `mesh.class` override, or `None` when auto-detected."
+          },
+          "self_hub_pref": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.output.HubPref"
+              }
+            ],
+            "default": "eligible",
+            "description": "This engine's own `mesh.hub` preference (`prefer` | `eligible` | `never`)."
+          },
           "self_id": {
             "allOf": [
               {
@@ -115526,7 +115648,8 @@
           "messaging_off",
           "nearby",
           "quarantined",
-          "docs_homes_on"
+          "docs_homes_on",
+          "self_hub_pref"
         ],
         "type": "object"
       },
@@ -116342,6 +116465,11 @@
             ],
             "description": "Machine class."
           },
+          "class_pinned": {
+            "default": false,
+            "description": "True when `mesh.class` is explicitly pinned in config (false = auto-detected).",
+            "type": "boolean"
+          },
           "display": {
             "description": "Has a display (browser, screenshots).",
             "type": "boolean"
@@ -116361,6 +116489,15 @@
             "default": "",
             "description": "Hostname, distinct from the mesh name; `\"\"` from an older engine.",
             "type": "string"
+          },
+          "hub_pref": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.receiver.HubPref"
+              }
+            ],
+            "default": "eligible",
+            "description": "This engine's configured hub preference (`mesh.hub`), replicated via `engine_stats`.\nDefaults to `HubPref::Eligible` when deserialised from an older engine."
           },
           "id": {
             "allOf": [
@@ -116652,6 +116789,26 @@
               }
             ],
             "description": "Replication counters; `None` until the replica plugin syncs over this mesh."
+          },
+          "self_class_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.receiver.EngineClass"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This engine's explicit `mesh.class` override, or `None` when auto-detected."
+          },
+          "self_hub_pref": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.receiver.HubPref"
+              }
+            ],
+            "default": "eligible",
+            "description": "This engine's own `mesh.hub` preference (`prefer` | `eligible` | `never`)."
           },
           "self_id": {
             "allOf": [
@@ -164698,6 +164855,32 @@
       "x-theuth-owner": "nodes"
     },
     {
+      "name": "mesh_force_hub",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.nodes.input.EngineId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.nodes.output.LeaseState"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.nodes.receiver.LeaseState"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "nodes"
+    },
+    {
       "name": "mesh_nearby",
       "paramStructure": "by-position",
       "params": [],
@@ -164898,6 +165081,39 @@
       "x-theuth-owner": "nodes"
     },
     {
+      "name": "mesh_set_class",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "class",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.input.EngineClass"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.nodes.output.EngineClass"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.nodes.receiver.EngineClass"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "nodes"
+    },
+    {
       "name": "mesh_set_hub",
       "paramStructure": "by-position",
       "params": [
@@ -164913,10 +165129,10 @@
       "result": {
         "name": "result",
         "schema": {
-          "type": "null"
+          "$ref": "#/components/schemas/method.nodes.output.LeaseState"
         },
         "x-theuth-receiverSchema": {
-          "type": "null"
+          "$ref": "#/components/schemas/method.nodes.receiver.LeaseState"
         }
       },
       "x-theuth-audience": "owner",
@@ -164951,6 +165167,32 @@
         },
         "x-theuth-receiverSchema": {
           "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "nodes"
+    },
+    {
+      "name": "mesh_set_name",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "string"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "string"
         }
       },
       "x-theuth-audience": "owner",

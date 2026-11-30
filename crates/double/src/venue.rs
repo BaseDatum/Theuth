@@ -167,6 +167,8 @@ mod tests {
             os_name: String::new(),
             arch: String::new(),
             host: String::new(),
+            hub_pref: HubPref::Eligible,
+            class_pinned: false,
         }
     }
 

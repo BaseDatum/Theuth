@@ -148,6 +148,7 @@ meeting.events#TopicAdded public
 meeting.events#TopicRemoved public
 meeting.events#Upcoming public strip=event.description,event.join_url
 meeting.events#Utterance dropped
+mesh.events#changed public
 mesh.events#lease public
 mesh.events#nearby public
 mesh.events#pair dropped

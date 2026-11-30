@@ -140,6 +140,8 @@ mod tests {
             nearby: true,
             quarantined: vec![],
             docs_homes_on: false,
+            self_hub_pref: mesh::HubPref::Eligible,
+            self_class_override: None,
         }
     }
 
