@@ -52,8 +52,16 @@ fn send_refusal(status: u16, body: &str, file: bool) -> ExtError {
                 .into(),
         );
     }
-    if lower.contains("storage") || lower.contains("limit") || lower.contains("too large") {
-        return ExtError::Denied(format!("the server refused the file: {msg}"));
+    if lower.contains("storage")
+        || lower.contains("limit")
+        || lower.contains("too large")
+        || (!file && lower.contains("maximum length"))
+    {
+        return ExtError::Denied(if file {
+            format!("the server refused the file: {msg}")
+        } else {
+            format!("the server refused the text Send (try `as_file` for longer text): {msg}")
+        });
     }
     if lower.contains("31 days") || lower.contains("deletion date") {
         return ExtError::Denied("delete must be within 31 days".into());
@@ -447,7 +455,25 @@ mod tests {
             r#"{"message":"Send storage limit exceeded with this file"}"#,
             true,
         );
-        assert!(matches!(&quota, ExtError::Denied(m) if m.contains("storage limit")));
+        assert!(
+            matches!(&quota, ExtError::Denied(m) if m.starts_with("the server refused the file:") && m.contains("storage limit"))
+        );
+        let text_limit = send_refusal(
+            400,
+            r#"{"message":"Text exceeds the limit"}"#,
+            false,
+        );
+        assert!(
+            matches!(&text_limit, ExtError::Denied(m) if m.contains("the server refused the text Send") && m.contains("as_file") && !m.contains("refused the file"))
+        );
+        let text_max_len = send_refusal(
+            400,
+            r#"{"message":"The field Text must be a string with a maximum length of 1000."}"#,
+            false,
+        );
+        assert!(
+            matches!(&text_max_len, ExtError::Denied(m) if m.contains("the server refused the text Send") && m.contains("as_file"))
+        );
         let far = send_refusal(
             400,
             r#"{"message":"You cannot have a Send with a deletion date that far into the future. Adjust the Deletion Date to a value less than 31 days from now and try again."}"#,
