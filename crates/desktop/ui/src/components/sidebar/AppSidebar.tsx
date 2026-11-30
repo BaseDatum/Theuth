@@ -11,7 +11,7 @@ import { requirements as costsRequirements } from '@/components/costs/requiremen
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Bot, ChartColumn, FolderKanban, Inbox, Library, ListTodo, Lock, Megaphone, PanelLeft, Plus, Settings, SquarePen, StickyNote, Users } from 'lucide-react'
+import { Bot, ChartColumn, FolderKanban, Inbox, Library, ListTodo, Lock, Megaphone, PanelLeft, Plus, Settings, SquarePen, StickyNote } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
@@ -35,7 +35,6 @@ import { openNewTaskModal } from '@/components/tasks/TaskModal'
 import { createNote } from '@/components/notes/create'
 import { openCreatedInPane, useCreateDrag, useSessionDrag, useViewDrag } from '@/components/chat/Panes'
 import { AttentionBadge } from '@/components/hud/AttentionBadge'
-import { useCanRecord } from '@/components/meeting/MeetingList'
 import { settings } from '@/components/chat/slash'
 import { errorText } from '@/components/settings/shared'
 import { Checklist } from '@/components/onboarding/Checklist'
@@ -54,7 +53,7 @@ import { cn } from '@/lib/utils'
 import type { DocSummary } from "@/rpc/bindings/method.agent.output"
 import { CreateTerminalRail, TerminalsRow } from './CreateTerminal'
 import { Desks } from './Desks'
-import { ICON_COUNT, ICON_MARK, ICON_PLUS, RAIL_ITEM, RailSections, useSettledRail } from './Rail'
+import { ICON_COUNT, ICON_PLUS, RAIL_ITEM, RailSections, useSettledRail } from './Rail'
 import { SearchTrigger } from './SearchTrigger'
 import { SessionList } from './SessionList'
 import { SidebarPopoutButton } from './SidebarPopoutButton'
@@ -100,7 +99,7 @@ function RailTip({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * Left sidebar & collapsed icon rail: Inbox, Workspace, Chat, Task, Agents, Projects, Terminals, Note, Meeting, Boards,
+ * Left sidebar & collapsed icon rail: Inbox, Workspace, Chat, Task, Agents, Projects, Terminals, Note, Boards,
  * Decks, Secrets, Library, Costs, then Desks, plugin items, the chat list, and Settings; Search sits in the header
  * beside the toggle (49 §5.1). 97: the Agents pages and Library pages are grouped under their rows; the page under them
  * carries the tab band (`SectionBand`), so the rail stays short.
@@ -126,8 +125,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const search = useRouterState({ select: (s) => (s.location as { search?: Record<string, unknown> }).search })
   const section = sectionOf(pathname)
-  // 97: the Meeting row starts a recording, which only this Mac's own daemon can do; elsewhere the row is noise.
-  const canRecord = useCanRecord()
   useEffect(() => {
     if (isMobile) setOpenMobile(false)
   }, [href, isMobile, setOpenMobile])
@@ -160,7 +157,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const dragLibrary = useViewDrag(libraryTab?.to ?? '/artifacts', 'Library')
   const dragProjects = useViewDrag(projectsTab?.to ?? '/projects', 'Projects')
   const dragCosts = useViewDrag('/costs', 'Costs')
-  const dragMeeting = useViewDrag('/meetings/new', 'Meeting')
   const dragSettings = useViewDrag('/settings/appearance', 'Settings')
   // The Chat row's ▸ ("New chat on", only with peers) sits at the right edge; the popout button moves left of it.
   const peers = machineRows(useMesh().data).length > 0
@@ -328,16 +324,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 </button>
               </RailTip>
             </Capability>
-            {canRecord && (
-              <RailTip label="Meeting">
-                <Link to="/meetings/new" aria-label="Meeting" className={RAIL_ITEM} data-active={section === 'meeting' || undefined} {...dragMeeting}>
-                  <span className="relative inline-flex">
-                    <Users className="size-[18px]" />
-                    <span className={cn(ICON_MARK, 'bg-danger')} aria-hidden />
-                  </span>
-                </Link>
-              </RailTip>
-            )}
             <Capability required={whiteboardRequirements} hide>
               <WhiteboardsRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Boards">{t}</RailTip>} />
             </Capability>
@@ -502,7 +488,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                   createNoteAndOpen.mutate({})
                 }}
               >
-                {/* Label in a span (see the Meeting row); the plus sits on the icon wrapper, same corner as the Meeting dot. */}
+                {/* Label in a span so the menu button's `[&>span:last-child]:truncate` (overflow hidden) hits it, not the icon wrapper whose plus overhangs. */}
                 <span className="relative inline-flex">
                   <StickyNote className="size-4" />
                   <Plus className={cn(ICON_PLUS, NOTE_PLUS)} strokeWidth={3.5} aria-hidden />
@@ -512,22 +498,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </SidebarMenuButton>
             <SidebarPopoutButton target={() => { if (!createNoteAndOpen.isPending) createNoteAndOpen.mutate({ popout: true }) }} className="top-2 right-2" />
           </SidebarMenuItem></Capability>
-          {canRecord && (
-            <SidebarMenuItem className="group/popout-row">
-              <SidebarMenuButton asChild isActive={section === 'meeting'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-                <Link to="/meetings/new" {...dragMeeting}>
-                  {/* The label is a span so the menu button's `[&>span:last-child]:truncate` (overflow hidden) hits it, not the icon wrapper whose dot overhangs. */}
-                  <span className="relative inline-flex">
-                    <Users className="size-4" />
-                    <span className={cn(ICON_MARK, 'bg-danger')} aria-hidden />
-                  </span>
-                  <span>Meeting</span>
-                </Link>
-              </SidebarMenuButton>
-              {/* The row opens the start form, so its window is the form; Start there starts the meeting, as in the shell. */}
-              <SidebarPopoutButton target={{ kind: 'page', path: '/meetings/new' }} className="top-2 right-2" />
-            </SidebarMenuItem>
-          )}
           <Capability required={whiteboardRequirements} hide><WhiteboardsRow className="h-9 rounded-[10px] px-2.5" /></Capability>
           <Capability required={deckRequirements} hide><DecksRow className="h-9 rounded-[10px] px-2.5" /></Capability>
           <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-secrets">

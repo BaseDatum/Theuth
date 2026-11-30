@@ -34,7 +34,6 @@ vi.mock('@/components/link/EngineSwitcher', () => ({ EngineSwitcher: () => null 
 vi.mock('@/components/hud/AttentionBadge', () => ({ AttentionBadge: () => null }))
 vi.mock('@/components/chat/BroadcastDialog', () => ({ BroadcastDialog: () => null, openBroadcastDialog: vi.fn() }))
 vi.mock('@/components/chat/NewChatPane', () => ({ NewChatOnMenu: () => null, machineRows: () => [], openNewChat: vi.fn() }))
-vi.mock('@/components/meeting/MeetingList', () => ({ useCanRecord: () => true }))
 vi.mock('./SearchTrigger', () => ({ SearchTrigger: () => null }))
 vi.mock('./SessionList', () => ({ SessionList: () => null }))
 vi.mock('./Desks', () => ({ Desks: () => null }))
@@ -85,18 +84,20 @@ test('expanded sidebar and collapsed rail follow the exact top-to-bottom order, 
     'Projects',
     'Terminals',
     'Note',
-    'Meeting',
     'Boards',
     'Decks',
     'Secrets',
     'Library',
     'Costs',
   ])
-  // No Talk entry anywhere in the sidebar; Whiteboards is renamed to Boards.
+  // No Talk or Meeting entry anywhere in the sidebar; Whiteboards is renamed to Boards.
   expect(contentRows).not.toContain('Talk')
+  expect(contentRows).not.toContain('Meeting')
   expect(contentRows).not.toContain('Whiteboards')
   expect(document.querySelector('[aria-label="Whiteboards"]')).toBeNull()
   expect(document.querySelector('[aria-label="Talk"]')).toBeNull()
+  expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
+  expect(document.querySelector('a[href="/meetings/new"]')).toBeNull()
   expect(document.querySelector('[aria-label="Boards"]')).not.toBeNull()
   // No terminal button beside New chat inside the Chat row.
   const chatItem = row('Chat').item
@@ -126,7 +127,6 @@ test('expanded sidebar and collapsed rail follow the exact top-to-bottom order, 
     'Projects',
     'Terminals',
     'New note',
-    'Meeting',
     'Boards',
     'Decks',
     'Secrets',
@@ -134,6 +134,7 @@ test('expanded sidebar and collapsed rail follow the exact top-to-bottom order, 
     'Costs',
   ])
   expect(document.querySelector('[aria-label="Talk"]')).toBeNull()
+  expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
   expect(document.querySelector('[aria-label="Whiteboards"]')).toBeNull()
   expect(document.querySelector('[aria-label="Create terminal"]')).toBeNull()
 })
@@ -145,7 +146,6 @@ test('every page row pops its own route alone; the click on the button never nav
     ['Chat', '/new'],
     ['Agents', '/agents'],
     ['Projects', '/tasks'],
-    ['Meeting', '/meetings/new'],
     ['Secrets', '/secrets'],
     ['Library', '/artifacts'],
     ['Costs', '/costs'],
@@ -178,10 +178,11 @@ test('collapsed on a desktop: the icon rail, its toggle expanding it again; expa
   expect(document.querySelector('[data-sidebar="menu-item"]')).toBeNull()
   expect(document.querySelector('[data-rail-sections]')).not.toBeNull()
   const labels = [...document.querySelectorAll<HTMLElement>('[data-slot="sidebar"] [aria-label]')].map((el) => el.getAttribute('aria-label'))
-  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'New chat', 'New task', 'Agents', 'Projects', 'Terminals', 'New note', 'Meeting', 'Boards', 'Decks', 'Secrets', 'Library', 'Costs', 'Settings'])
+  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'New chat', 'New task', 'Agents', 'Projects', 'Terminals', 'New note', 'Boards', 'Decks', 'Secrets', 'Library', 'Costs', 'Settings'])
     expect(labels).toContain(name)
   expect(labels).not.toContain('Talk')
   expect(labels).not.toContain('Talk (running)')
+  expect(labels).not.toContain('Meeting')
   expect(labels).not.toContain('Whiteboards')
   // No popout buttons, no "New chat on" in the rail.
   expect(document.querySelector('button[aria-label="Open in new window"]')).toBeNull()
@@ -327,7 +328,7 @@ test('New task sits directly below Chat and opens the global task modal from exp
   expect(openNewTaskModal).toHaveBeenCalledTimes(2)
 })
 
-test('every sidebar row (all 13 in order + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
+test('every sidebar row (all 12 in order + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
   type Expected =
     | { kind: 'view'; path: string; title: string }
     | { kind: 'draft'; title: string }
@@ -345,7 +346,6 @@ test('every sidebar row (all 13 in order + Settings) is a drag source with the r
     { expanded: () => row('Projects').item.querySelector('a')!, railLabel: 'Projects', expected: { kind: 'view', path: '/tasks', title: 'Projects' } },
     { expanded: () => row('Terminals').item.querySelector('button')!, railLabel: 'Terminals', expected: { kind: 'deferred', title: 'New terminal' } },
     { expanded: () => row('Note').item.querySelector('button')!, railLabel: 'New note', expected: { kind: 'deferred', title: 'New note' } },
-    { expanded: () => row('Meeting').item.querySelector('a')!, railLabel: 'Meeting', expected: { kind: 'view', path: '/meetings/new', title: 'Meeting' } },
     { expanded: () => row('Boards').item.querySelector('button')!, railLabel: 'Boards', expected: { kind: 'view', path: '/whiteboards', title: 'Boards' } },
     { expanded: () => row('Decks').item.querySelector('button')!, railLabel: 'Decks', expected: { kind: 'view', path: '/decks', title: 'Decks' } },
     { expanded: () => row('Secrets').item.querySelector('a')!, railLabel: 'Secrets', expected: { kind: 'view', path: '/secrets', title: 'Secrets' } },
