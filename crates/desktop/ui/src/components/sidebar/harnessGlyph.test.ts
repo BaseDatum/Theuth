@@ -27,7 +27,7 @@ test('harness keys resolve case-insensitively by prefix, ignore an @node suffix,
   expect(harnessKey('agy')).toBe('antigravity')
   expect(harnessKey('agy-acp')).toBe('antigravity')
   expect(harnessKey('agy@studio')).toBe('antigravity')
-  expect(harnessKey('gemini-cli')).toBe('terminal')
+  expect(harnessKey('gemini-cli')).toBe('gemini')
   expect(harnessKey('rfd')).toBe('terminal')
   expect(harnessKey('@P50')).toBe('theuth')
 })
@@ -72,4 +72,119 @@ test('shortModel drops the provider path and date suffixes, dots split versions 
   expect(shortModel('qwen/qwen3-coder-480b-a35b')).toBe('qwen3-coder-480b-a35b')
   expect(shortModel('')).toBe('')
   expect(shortModel(null)).toBe('')
+})
+
+// Full supported harness catalog (native + configured agents.yaml + public ACP registry), excluding opencode
+// which is maintained on a separate branch.
+const SUPPORTED_HARNESSES = [
+  'theuth',
+  'omp',
+  'agy',
+  'agoragentic-acp',
+  'amp-acp',
+  'antigravity-acp',
+  'auggie',
+  'autohand',
+  'bob',
+  'claude-acp',
+  'cline',
+  'codebuddy-code',
+  'codex-acp',
+  'cortex-code',
+  'corust-agent',
+  'crow-cli',
+  'cursor',
+  'deepagents',
+  'devin',
+  'dimcode',
+  'dirac',
+  'factory-droid',
+  'fast-agent',
+  'gemini',
+  'github-copilot-cli',
+  'glm-acp-agent',
+  'goose',
+  'grok-build',
+  'harn',
+  'junie',
+  'kilo',
+  'kimchi',
+  'kimi',
+  'kimi-code',
+  'kiro',
+  'minimax-code',
+  'minion-code',
+  'mistral-vibe',
+  'muse-code',
+  'nova',
+  'pi-acp',
+  'poolside',
+  'qoder',
+  'qwen-code',
+  'sigit',
+  'stakpak',
+  'vtcode',
+] as const
+
+test('every supported harness resolves to a dedicated non-fallback glyph (including @node suffixes)', () => {
+  for (const id of SUPPORTED_HARNESSES) {
+    const resolved = harnessKey(id)
+    expect(resolved, `harness ${id} must not fall back to terminal`).not.toBe('terminal')
+    expect(harnessKey(`${id}@P50`), `harness ${id}@P50 must resolve identically`).toBe(resolved)
+
+    const svg = renderToStaticMarkup(createElement(HarnessGlyph, { agent: id, animate: true, className: 'size-3.5' }))
+    expect(svg, `harness ${id} must render an <svg>`).toMatch(/^<svg/)
+    expect(svg, `harness ${id} must not render generic Terminal`).not.toContain('lucide-terminal')
+    expect(svg, `harness ${id} must not render generic Bot`).not.toContain('lucide-bot')
+    expect(svg, `harness ${id} must not render generic Cpu`).not.toContain('lucide-cpu')
+    expect(svg).toContain('viewBox="0 0 24 24"')
+    expect(svg).toContain('size-3.5')
+
+    if (id !== 'theuth') {
+      expect(svg).toContain('stroke="currentColor"')
+      expect(svg).toContain('fill="none"')
+      expect(svg).not.toContain('theta-glyph')
+    }
+  }
+})
+
+test('known harness aliases and @node forms resolve to their canonical marks without false positives', () => {
+  const aliases: readonly [string, string][] = [
+    ['agy', 'antigravity'],
+    ['antigravity-acp', 'antigravity'],
+    ['antigravity', 'antigravity'],
+    ['agy@studio', 'antigravity'],
+    ['claude-acp', 'claude'],
+    ['claude-code', 'claude'],
+    ['claude-agent-acp', 'claude'],
+    ['codex', 'codex'],
+    ['codex-acp', 'codex'],
+    ['codex@P50', 'codex'],
+    ['omp', 'omp'],
+    ['omp@P50', 'omp'],
+    ['oh-my-pi', 'omp'],
+    ['gemini', 'gemini'],
+    ['gemini-cli', 'gemini'],
+    ['gemini-cli@xeus', 'gemini'],
+    ['github-copilot-cli', 'github-copilot'],
+    ['copilot', 'github-copilot'],
+    ['amp', 'amp'],
+    ['amp-acp', 'amp'],
+    ['kimi', 'kimi'],
+    ['kimi-code', 'kimi'],
+    ['qwen', 'qwen'],
+    ['qwen-code', 'qwen'],
+    ['pi', 'pi'],
+    ['pi-acp', 'pi'],
+    ['pi@studio', 'pi'],
+    ['factory-droid', 'factory'],
+    ['droid', 'factory'],
+    ['mistral-vibe', 'mistral'],
+    ['vibe', 'mistral'],
+    ['pigeon', 'terminal'],
+    ['unknown-custom-harness', 'terminal'],
+  ]
+  for (const [input, expected] of aliases) {
+    expect(harnessKey(input), `${input} → ${expected}`).toBe(expected)
+  }
 })
