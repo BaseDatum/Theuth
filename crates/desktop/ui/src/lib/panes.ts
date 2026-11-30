@@ -110,6 +110,33 @@ export type WorkspaceRecord = {
   color?: string
   /** Saved Trellis layout document; `null` means an empty workspace (no panes). */
   layout: LayoutDocument | null
+  /** Last non-pane full-screen route visited in this workspace (e.g. `/tasks`, `/attention`, `/notes/abc`). */
+  route?: string
+}
+
+const IGNORED_WORKSPACE_ROUTE_PREFIXES = ['/link', '/share', '/pty', '/tile', '/web'] as const
+
+/** Classify a router href for workspace route memory: pane routes clear it, transient/popout routes are ignored,
+ * and normal full-screen routes are saved on the active workspace. */
+function parseWorkspaceHref(
+  href: string | null | undefined,
+): { kind: 'pane' } | { kind: 'ignored' } | { kind: 'route'; href: string } {
+  if (POPOUT || !href || typeof href !== 'string') return { kind: 'ignored' }
+  const trimmed = href.trim()
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return { kind: 'ignored' }
+  const q = trimmed.indexOf('?')
+  const h = trimmed.indexOf('#')
+  const pathEnd = q >= 0 && h >= 0 ? Math.min(q, h) : q >= 0 ? q : h
+  const pathname = pathEnd >= 0 ? trimmed.slice(0, pathEnd) : trimmed
+  const search = q >= 0 ? trimmed.slice(q, h >= 0 && h > q ? h : undefined) : ''
+  if (search && new URLSearchParams(search).has('window')) return { kind: 'ignored' }
+  if (pathname === '/workspace' || pathname.startsWith('/workspace/') || pathname === '/c' || pathname.startsWith('/c/')) {
+    return { kind: 'pane' }
+  }
+  if (pathname === '/' || IGNORED_WORKSPACE_ROUTE_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
+    return { kind: 'ignored' }
+  }
+  return { kind: 'route', href: trimmed }
 }
 
 type PersistedWorkspaces = {
@@ -205,14 +232,18 @@ function loadWorkspaces(): { workspaces: WorkspaceRecord[]; activeId: string } {
           seen.add(id)
           const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : DEFAULT_WORKSPACE_NAME
           const color = typeof item.color === 'string' && item.color.trim() ? item.color.trim() : undefined
+          const parsedRoute = parseWorkspaceHref(typeof item.route === 'string' ? item.route : undefined)
+          const route = parsedRoute.kind === 'route' ? parsedRoute.href : undefined
           const layout = normalizeDoc(item.layout)
-          workspaces.push({ id, name, ...(color ? { color } : {}), layout })
+          workspaces.push({ id, name, ...(color ? { color } : {}), ...(route ? { route } : {}), layout })
         }
         if (workspaces.length > 0) {
           const activeId =
             typeof parsed.activeId === 'string' && workspaces.some((w) => w.id === parsed.activeId)
               ? parsed.activeId
               : workspaces[0]!.id
+          const active = workspaces.find((w) => w.id === activeId)
+          syncLegacyStorage(active?.layout ?? null)
           return { workspaces, activeId }
         }
       }
@@ -222,6 +253,7 @@ function loadWorkspaces(): { workspaces: WorkspaceRecord[]; activeId: string } {
   }
   const migrated = defaultWorkspaceState(parseLegacyLayout())
   persistWorkspaces(migrated.workspaces, migrated.activeId)
+  syncLegacyStorage(migrated.workspaces[0]?.layout ?? null)
   return migrated
 }
 
@@ -319,6 +351,8 @@ type PanesStore = {
   deleteWorkspace(id: string): boolean
   /** Reorder a workspace in the list (updates ⌘1…⌘9 numbering). */
   reorderWorkspace(fromIndex: number, toIndex: number): boolean
+  /** Record (or clear, when `href` is `null` or a pane route) the last full-screen route on the active workspace. */
+  setActiveWorkspaceRoute(href: string | null): void
 }
 
 /** Nested calls into the workspace made by this facade: Trellis's own focus events are not user picks then. */
@@ -551,13 +585,15 @@ function refocus(id: string, panel?: string): string | null {
   return to
 }
 
-/** Without a workspace: `ids` leave the persisted document (and the mirror). */
-function forget(ids: readonly string[]): void {
+/** Without a workspace: `ids` leave the persisted document (and the mirror). Layout-induced closes (`byLayout`,
+ * e.g. `closeAllTiles` on a phone crossing) drop the in-memory mirror without wiping the saved workspace layout. */
+function forget(ids: readonly string[], byLayout = false): void {
   const s = usePanes.getState()
   if (!ids.some((id) => s.views[id] || s.leaves.includes(id))) return
   const views = { ...s.views }
   for (const id of ids) delete views[id]
   usePanes.setState({ leaves: s.leaves.filter((l) => !ids.includes(l)), views })
+  if (byLayout) return
   editStored((doc) => {
     for (const id of ids) delete doc.views[id]
     return doc
@@ -576,10 +612,10 @@ let relayout = false
 
 /** Close `ids` for good: through the workspace when one is mounted, else in the persisted document. A tile closed
  * through the workspace is remembered (`closed`) unless `remember` is false; `byLayout` marks closes the user did not
- * ask for (the layout stopped tiling), which `onPaneClosed` hooks do not see. */
+ * ask for (the layout stopped tiling), which `onPaneClosed` hooks do not see and which do not wipe persisted tiles. */
 export function closeLeaves(ids: readonly string[], remember = true, byLayout = false): void {
   const { ws } = usePanes.getState()
-  if (!ws) return forget(ids)
+  if (!ws) return forget(ids, byLayout)
   if (!remember) for (const id of ids) unrecorded.add(id)
   relayout = byLayout
   try {
@@ -859,6 +895,26 @@ export const usePanes = create<PanesStore>()((set, get) => ({
     persistWorkspaces(next, activeWorkspaceId)
     return true
   },
+  setActiveWorkspaceRoute(href) {
+    const { workspaces, activeWorkspaceId } = get()
+    const idx = workspaces.findIndex((w) => w.id === activeWorkspaceId)
+    if (idx < 0) return
+    const current = workspaces[idx]!
+    const parsed = href === null ? ({ kind: 'pane' } as const) : parseWorkspaceHref(href)
+    if (parsed.kind === 'ignored') return
+    const nextRoute = parsed.kind === 'route' ? parsed.href : undefined
+    if (current.route === nextRoute) return
+    let updated: WorkspaceRecord
+    if (nextRoute) {
+      updated = { ...current, route: nextRoute }
+    } else {
+      const { route: _removed, ...rest } = current
+      updated = rest
+    }
+    const next = workspaces.map((w, i) => (i === idx ? updated : w))
+    set({ workspaces: next })
+    persistWorkspaces(next, activeWorkspaceId)
+  },
 }))
 
 /**
@@ -917,11 +973,11 @@ export function revealView(leaf: string): void {
 }
 
 /** `closed` runs when pane `leaf` is closed for good on purpose (its ×, ⌥⌘W, a layout op) in `ws` — never on the
- * workspace unmounting (another page) nor the layout closing it (`closeLeaves`' `byLayout`: the phone layout). Returns
- * the unsubscribe. */
+ * workspace unmounting (another page), a workspace switch (`switchWorkspace`), nor the layout closing it
+ * (`closeLeaves`' `byLayout`: the phone layout). Returns the unsubscribe. */
 export function onPaneClosed(ws: WorkspaceHandle, leaf: string, closed: () => void): () => void {
   return ws.on('close', (v: ViewInfo) => {
-    if (v.id === leaf && !relayout) closed()
+    if (v.id === leaf && !relayout && !switchingWorkspace) closed()
   })
 }
 
@@ -1035,7 +1091,7 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
     }
     const { closed } = usePanes.getState()
     if (closed.some((c) => snap.document.views[c.leaf])) usePanes.setState({ closed: closed.filter((c) => !snap.document.views[c.leaf]) })
-    if (!switchingWorkspace && !snap.dragging) {
+    if (!switchingWorkspace && !relayout && !snap.dragging) {
       saveActiveWorkspaceLayout(normalizeDoc(snap.document))
     }
   }
@@ -1075,12 +1131,13 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
     }),
     // Trellis emits `close` before its change, so `homes` and `slots` still hold where the view sat.
     ws.on('close', (v: ViewInfo) => {
-      if (isWeb(v.id) && !useWebViews.getState().views[webId(v.id)]?.popped) useWebViews.getState().close(webId(v.id))
       const panel = homes.get(v.id)
       const slot = slots.get(v.id)
       homes.delete(v.id)
       slots.delete(v.id)
       used.delete(v.id)
+      if (switchingWorkspace) return
+      if (isWeb(v.id) && !useWebViews.getState().views[webId(v.id)]?.popped) useWebViews.getState().close(webId(v.id))
       const remember = !unrecorded.delete(v.id)
       if (remember && isTile(v.id) && panel && slot) {
         const entry: ClosedTile = { leaf: v.id, spec: { type: v.type, params: v.params }, title: slot.title, panelId: panel, index: slot.index }
@@ -1118,6 +1175,7 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
     window.removeEventListener('pointerdown', down, true)
     ws.element.removeEventListener('click', tabClick)
     if (usePanes.getState().ws !== ws) return
+    wanted = null
     try {
       const doc = ws.getDocument()
       mirror(doc)
@@ -1131,6 +1189,18 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
     }
     usePanes.setState({ ws: null, dragging: false, zooming: false })
   }
+}
+
+/** Normalized saved layout of the active workspace, or `null` when empty. */
+export function activeWorkspaceLayout(): LayoutDocument | null {
+  const { workspaces, activeWorkspaceId } = usePanes.getState()
+  const active = workspaces.find((w) => w.id === activeWorkspaceId)
+  return active ? normalizeDoc(active.layout) : null
+}
+
+/** Write the active workspace's saved layout into Trellis's `STORAGE_KEY` (`theuth.panes`) before mount. */
+export function syncActiveWorkspaceStorage(): void {
+  syncLegacyStorage(activeWorkspaceLayout())
 }
 
 /** Save `layout` onto the active workspace in store + `WORKSPACES_STORAGE_KEY`. */
@@ -1148,6 +1218,7 @@ export function hydrateWorkspaces(): { workspaces: WorkspaceRecord[]; activeId: 
   const loaded = loadWorkspaces()
   const active = loaded.workspaces.find((w) => w.id === loaded.activeId)
   const doc = active?.layout ?? null
+  syncLegacyStorage(doc)
   usePanes.setState({ workspaces: loaded.workspaces, activeWorkspaceId: loaded.activeId })
   if (usePanes.getState().ws === null) {
     if (doc) mirror(doc)
@@ -1167,7 +1238,7 @@ export function resetPanes(): void {
 
 /** `fn` applied to the persisted document; a garbled one is removed. */
 function editStored(fn: (doc: LayoutDocument) => LayoutDocument): void {
-  if (!PERSIST) return
+  if (!PERSIST || relayout) return
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return
@@ -1190,19 +1261,29 @@ function editStored(fn: (doc: LayoutDocument) => LayoutDocument): void {
 /**
  * Before a workspace mounts on the persisted layout: views of another engine, web frames whose page this window no
  * longer holds (a restart), and — once the engine's session list is known (`sessions`) — chats and frames of sessions
- * that no longer exist are dropped (a draft's are kept). A garbled or stale document is removed, so the workspace
- * starts from its default: the route's single chat.
+ * that no longer exist are dropped (a draft's and `keep`'s are kept). A garbled or stale document is removed, so the
+ * workspace starts from its default: the route's single chat.
  */
-export function prepareStored(o: { engine: string; sessions: ReadonlySet<string> | null; types: ReadonlySet<string> }): void {
+export function prepareStored(o: {
+  engine: string
+  sessions: ReadonlySet<string> | null
+  types: ReadonlySet<string>
+  keep?: string | null
+}): void {
+  if (PERSIST && !safeGetItem(STORAGE_KEY)) {
+    const active = activeWorkspaceLayout()
+    if (active) syncLegacyStorage(active)
+  }
   editStored((doc) => {
     for (const [id, record] of Object.entries(doc.views)) {
       const owner = ownerOf(id, record)
       const standalone = isTile(id) && owner === ''
+      const kept = Boolean(o.keep) && owner === o.keep
       const gone =
         record.params?.engine !== o.engine ||
         !o.types.has(record.type) ||
         (isWeb(id) && !useWebViews.getState().views[webId(id)]) ||
-        (!standalone && o.sessions !== null && !isDraft(owner) && !o.sessions.has(owner))
+        (!standalone && !kept && o.sessions !== null && !isDraft(owner) && !o.sessions.has(owner))
       if (gone) delete doc.views[id]
     }
     return doc

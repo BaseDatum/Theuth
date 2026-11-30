@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { TileFrame } from '@/components/tiles/TileFrame'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { STORAGE_KEY, tileLeaf, usePanes } from '@/lib/panes'
+import { hydrateWorkspaces, isDraft, placePayload, STORAGE_KEY, tileLeaf, usePanes, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
 import { untile } from '@/lib/panes.testing'
 import { closeTile, openTile, tileId } from '@/lib/tiles'
 import { Panes } from './Panes'
@@ -29,19 +29,23 @@ function Probe({ id }: { id: string }) {
 beforeEach(() => {
   Object.assign(globalThis, { AbortController: window.AbortController, AbortSignal: window.AbortSignal })
   localStorage.removeItem(STORAGE_KEY)
+  localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  hydrateWorkspaces()
   for (const k of Object.keys(mounts)) delete mounts[k]
   navigate.mockClear()
 })
 afterEach(() => {
   untile()
+  localStorage.removeItem(STORAGE_KEY)
+  localStorage.removeItem(WORKSPACES_STORAGE_KEY)
   document.body.innerHTML = ''
 })
 
-const mount = async (session: string) => {
+const mount = async (session: string | null, kinds: readonly string[] = ['jobs', 'prompt', 'view']) => {
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
-  const tree = (s: string) =>
-    h(QueryClientProvider, { client: new QueryClient() }, h(SidebarProvider, null, h(Panes, { session: s, kinds: ['jobs', 'prompt'], render: (id: string) => h(Probe, { id }) })))
+  const tree = (s: string | null) =>
+    h(QueryClientProvider, { client: new QueryClient() }, h(SidebarProvider, null, h(Panes, { session: s, kinds, render: (id: string) => h(Probe, { id }) })))
   await act(async () => root.render(tree(session)))
   return { host, root, pane: (leaf: string) => host.querySelector<HTMLElement>(`[data-pane="${leaf}"]`)! }
 }
@@ -134,5 +138,73 @@ test('the layout survives the panes unmounting (another page) and a sidebar drop
   expect(usePanes.getState().ws!.view('b')!.panelId).toBe(usePanes.getState().ws!.view(jobs)!.panelId)
   // Once per page mount; the drop mounts only `b`.
   expect(mounts).toEqual({ a: 2, [jobs]: 2, b: 1 })
+  await act(async () => root.unmount())
+})
+
+test('mount-time sync does not clobber theuth.workspaces when theuth.panes is missing or corrupted', async () => {
+  const first = await mount('a')
+  await act(async () => usePanes.getState().place('a', 'b', 'right'))
+  expect(usePanes.getState().leaves).toEqual(['a', 'b'])
+  await act(async () => first.root.unmount())
+
+  // Delete theuth.panes while theuth.workspaces still has Main [a, b].
+  localStorage.removeItem(STORAGE_KEY)
+  hydrateWorkspaces()
+  const second = await mount('a')
+  expect(usePanes.getState().leaves).toEqual(['a', 'b'])
+  await act(async () => second.root.unmount())
+
+  // Corrupt theuth.panes right before mounting (without re-hydrating): theuth.workspaces still wins.
+  localStorage.setItem(STORAGE_KEY, '{corrupt json')
+  const third = await mount('a')
+  expect(usePanes.getState().leaves).toEqual(['a', 'b'])
+  await act(async () => third.root.unmount())
+})
+
+test('route transitions between /c/$session and /workspace preserve both workspaces exactly', async () => {
+  const tasksLeaf = tileLeaf(tileId('view', '', '/tasks'))
+  const costsLeaf = tileLeaf(tileId('view', '', '/costs'))
+
+  const mainMount = await mount('a')
+  await act(async () => void placePayload('a', { kind: 'view', path: '/tasks', title: 'Tasks' }, 'right'))
+  expect(usePanes.getState().leaves).toEqual(['a', tasksLeaf])
+
+  // Create a view-only second workspace and transition from /c/a to /workspace (unmount + remount with session=null).
+  let reviewId = ''
+  await act(async () => {
+    reviewId = usePanes.getState().createWorkspace('Review').id
+    placePayload('', { kind: 'view', path: '/costs', title: 'Costs' }, 'right')
+  })
+  expect(usePanes.getState().leaves).toEqual([costsLeaf])
+  await act(async () => mainMount.root.unmount())
+
+  const reviewMount = await mount(null)
+  expect(usePanes.getState().leaves).toEqual([costsLeaf])
+
+  // Switch back to Main and transition from /workspace to /c/a.
+  await act(async () => void usePanes.getState().switchWorkspaceByIndex(0))
+  await act(async () => reviewMount.root.unmount())
+
+  const backMain = await mount('a')
+  expect(usePanes.getState().leaves).toEqual(['a', tasksLeaf])
+
+  // Switch back to Review and transition from /c/a to /workspace again.
+  await act(async () => void usePanes.getState().switchWorkspace(reviewId))
+  await act(async () => backMain.root.unmount())
+
+  const backReview = await mount(null)
+  expect(usePanes.getState().leaves).toEqual([costsLeaf])
+  await act(async () => backReview.root.unmount())
+})
+
+test('EmptyWorkspace "+ New chat" places a draft pane when a Trellis workspace is mounted', async () => {
+  const { host, root } = await mount(null)
+  expect(usePanes.getState().leaves).toEqual([])
+  const newChatBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('New chat'))!
+  expect(newChatBtn).toBeDefined()
+  await act(async () => newChatBtn.click())
+  expect(usePanes.getState().leaves).toHaveLength(1)
+  expect(isDraft(usePanes.getState().leaves[0])).toBe(true)
+  expect(navigate).not.toHaveBeenCalled()
   await act(async () => root.unmount())
 })

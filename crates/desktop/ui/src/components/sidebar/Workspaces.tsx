@@ -50,7 +50,7 @@ export function WorkspaceRow({ className }: { className?: string }) {
         aria-label="Workspace"
         onClick={() => {
           if (isMobile) setOpenMobile(false)
-          navigateToWorkspace(navigate, active)
+          navigateToWorkspace(navigate, active, { ignoreRoute: true })
         }}
         onContextMenu={(e) => {
           e.preventDefault()
@@ -200,7 +200,7 @@ export function WorkspaceRail({ itemClass, wrap }: { itemClass: string; wrap(tri
               // Mouse click opens the active workspace immediately; touch/keyboard toggles the popover.
               if (e.detail > 0 && window.matchMedia?.('(pointer: fine)')?.matches) {
                 setOpen(false)
-                navigateToWorkspace(navigate, active)
+                navigateToWorkspace(navigate, active, { ignoreRoute: true })
               }
             }}
             onContextMenu={(e) => {

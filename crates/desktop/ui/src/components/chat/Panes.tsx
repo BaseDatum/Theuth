@@ -11,6 +11,7 @@ import { active } from '@/store/engine-scope'
 import { TileHost } from '@/components/tiles/host'
 import { useEngines } from '@/link/engines'
 import {
+  activeWorkspaceLayout,
   attachWorkspace,
   CHAT,
   chatLeaves,
@@ -32,6 +33,7 @@ import {
   reopenClosed,
   shown,
   storedChatLeaves,
+  syncActiveWorkspaceStorage,
   PERSIST,
   STORAGE_KEY,
   tileType,
@@ -58,13 +60,29 @@ import * as talk from '@/lib/talk'
 /** Minimal router navigate signature needed to re-enter the chat workspace when `ws === null`. */
 export type PaneNavigate = (opts: { to: '/c/$session'; params: { session: string } }) => unknown
 
-/** Minimal router navigate signature for opening a named workspace (chat route or `/workspace` when empty/view-only). */
-export type WorkspaceNavigate = (opts: { to: '/c/$session'; params: { session: string } } | { to: '/workspace' }) => unknown
+type WorkspaceNavigateCall = (
+  opts: { to: '/c/$session'; params: { session: string } } | { to: '/workspace' } | { href: string },
+) => unknown
 
-/** Navigate to the workspace view showing `record` (or the active workspace): `/c/<chat>` if it holds a valid chat, else `/workspace`. */
-export function navigateToWorkspace(navigate: WorkspaceNavigate, record?: WorkspaceRecord | null): void {
+/** Minimal router navigate signature for opening a named workspace (chat route, `/workspace`, or a remembered full-screen route). */
+export type WorkspaceNavigate = ReturnType<typeof useNavigate> | WorkspaceNavigateCall
+
+/** Navigate to the workspace view showing `record` (or the active workspace): its saved full-screen route when set
+ * (unless `opts.ignoreRoute`), else `/c/<chat>` if it holds a valid chat, else `/workspace`. */
+export function navigateToWorkspace(
+  navigate: WorkspaceNavigate,
+  record?: WorkspaceRecord | null,
+  opts?: { ignoreRoute?: boolean },
+): void {
+  const go = navigate as WorkspaceNavigateCall
   const { ws, leaves, focused, workspaces, activeWorkspaceId } = usePanes.getState()
   const targetRecord = record ?? workspaces.find((w) => w.id === activeWorkspaceId) ?? null
+
+  if (!opts?.ignoreRoute && targetRecord?.route && targetRecord.route.startsWith('/')) {
+    void go({ href: targetRecord.route })
+    return
+  }
+
   const sessions = active().qc.getQueryData<SessionSummary[]>(queryKeys.sessions) ?? []
   const listed = new Set(sessions.map((s) => s.id))
   const ok = (s: string): boolean => !isDraft(s) && (listed.size === 0 || listed.has(s))
@@ -77,8 +95,8 @@ export function navigateToWorkspace(navigate: WorkspaceNavigate, record?: Worksp
     chat = workspaceChatLeaves(targetRecord).find(ok) ?? null
   }
 
-  if (chat) void navigate({ to: '/c/$session', params: { session: chat } })
-  else void navigate({ to: '/workspace' })
+  if (chat) void go({ to: '/c/$session', params: { session: chat } })
+  else void go({ to: '/workspace' })
 }
 
 /** Best chat session id to route to when re-entering the workspace from a full-screen page (`ws === null`). */
@@ -391,9 +409,16 @@ function Tiled({ session, kinds, icons, render }: { session: string | null; kind
 function Prepared(p: { session: string | null; types: string[]; icons: Icons; sessions: string[] | null; render: Render; navigate(session: string): void }) {
   const { session, types, icons, sessions, render, navigate } = p
   const engine = useEngines((s) => s.active)
-  // Once, before the workspace reads the persisted layout (its mount, below).
-  useState(() => PERSIST && prepareStored({ engine, sessions: sessions && new Set(sessions), types: new Set(types) }))
-  const [initial] = useState(() => (session ? L.view(CHAT, { id: session, params: { engine } }) : null))
+  // Once, before the workspace reads the persisted layout (its mount, below): `theuth.workspaces` is the source of truth.
+  const [initial] = useState(() => {
+    if (PERSIST) {
+      syncActiveWorkspaceStorage()
+      prepareStored({ engine, sessions: sessions && new Set(sessions), types: new Set(types), keep: session })
+      const saved = activeWorkspaceLayout()
+      if (saved) return saved
+    }
+    return session ? L.view(CHAT, { id: session, params: { engine } }) : null
+  })
   const go = useRef(navigate)
   go.current = navigate
   // ⌘⇧T (Settings › Shortcuts): the last closed tile reopens where it was.
@@ -498,7 +523,11 @@ function EmptyWorkspace() {
           <button
             type="button"
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-fg-primary shadow-xs hover:bg-accent"
-            onClick={() => void navigate({ to: '/new' })}
+            onClick={() => {
+              const { ws, place } = usePanes.getState()
+              if (ws) place('', newDraft(), 'right')
+              else void navigate({ to: '/new' })
+            }}
           >
             <Plus className="size-3.5" /> New chat
           </button>

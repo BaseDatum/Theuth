@@ -12,7 +12,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { useSidebar } from '@/components/ui/sidebar'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { revealSection } from '@/lib/sidebar-reveal'
-import { chatLeaves, CHAT, isDraft, PERSIST, STORAGE_KEY, usePanes } from '@/lib/panes'
+import { chatLeaves, isDraft, storedChatLeaves, usePanes } from '@/lib/panes'
 import { live, notAdvisor, notStudy, rootOf } from '@/lib/session-tree'
 import { isHarnessSession } from '@/lib/sessionCaps'
 import { HarnessGlyph } from './harnessGlyph'
@@ -534,15 +534,9 @@ function SectionDot({ section, subs, running }: { section: RailSection; subs: Re
 const newest = (ids: readonly string[], sessions: readonly SessionSummary[]): string | undefined =>
   sessions.filter((s) => ids.includes(s.id)).sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]?.id
 
-/** The chat leaves of the layout `Panes` persisted (`theuth.panes`), for when no workspace has mounted since the load. */
+/** The chat leaves of the active workspace's persisted layout, for when no workspace has mounted since the load. */
 export function storedChats(): string[] {
-  if (!PERSIST) return []
-  try {
-    const doc = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as { views?: Record<string, { type?: string }> } | null
-    return Object.entries(doc?.views ?? {}).flatMap(([id, v]) => (v?.type === CHAT ? [id] : []))
-  } catch {
-    return []
-  }
+  return storedChatLeaves()
 }
 
 /**

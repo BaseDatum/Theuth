@@ -9,9 +9,15 @@ import { WorkspaceHost } from './WorkspaceSwitcher'
 import { WorkspacesRailMenu } from './Workspaces'
 
 const navigate = vi.hoisted(() => vi.fn())
+const routerEnv = vi.hoisted(() => ({ present: false, pathname: '/', searchStr: '' }))
 vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<object>()),
   useNavigate: () => navigate,
+  useRouter: () => (routerEnv.present ? {} : undefined),
+  useRouterState: (opts?: { select?: (s: { location: { pathname: string; searchStr: string } }) => unknown }) => {
+    const state = { location: { pathname: routerEnv.pathname, searchStr: routerEnv.searchStr } }
+    return opts?.select ? opts.select(state) : state
+  },
 }))
 
 let unmount = async () => {}
@@ -34,6 +40,9 @@ beforeEach(() => {
   localStorage.removeItem(WORKSPACES_STORAGE_KEY)
   hydrateWorkspaces()
   navigate.mockClear()
+  routerEnv.present = false
+  routerEnv.pathname = '/'
+  routerEnv.searchStr = ''
 })
 
 afterEach(async () => {
@@ -172,4 +181,57 @@ test('WorkspacesRailMenu lists all workspaces with ⌘N hints and switches on cl
   await act(async () => buttons[1]!.click())
   expect(onSelect).toHaveBeenCalledExactlyOnceWith(list[1])
   await act(async () => root.unmount())
+})
+
+test('switching via WorkspaceHost restores a workspace saved full-screen route', async () => {
+  tiling(['a'])
+  const review = usePanes.getState().createWorkspace('Review')
+  usePanes.getState().setActiveWorkspaceRoute('/tasks')
+  usePanes.getState().switchWorkspaceByIndex(0)
+  await mountHost()
+
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('theuth:switch-workspace', { detail: { index: 1 } }))
+  })
+  expect(usePanes.getState().activeWorkspaceId).toBe(review.id)
+  expect(navigate).toHaveBeenCalledWith({ href: '/tasks' })
+})
+
+test('WorkspaceHost tracks router pathname per workspace, ignores transient routes, and clears on pane routes', async () => {
+  tiling(['a'])
+  const review = usePanes.getState().createWorkspace('Review')
+  routerEnv.present = true
+  routerEnv.pathname = '/tasks'
+  routerEnv.searchStr = '?filter=mine'
+
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const renderHost = () => act(async () => root.render(h(SidebarProvider, { defaultOpen: true }, h(WorkspaceHost))))
+  unmount = async () => act(async () => root.unmount())
+
+  await renderHost()
+  expect(usePanes.getState().workspaces.find((w) => w.id === review.id)?.route).toBe('/tasks?filter=mine')
+
+  // Transient / popout routes are ignored.
+  routerEnv.pathname = '/link'
+  routerEnv.searchStr = ''
+  await renderHost()
+  expect(usePanes.getState().workspaces.find((w) => w.id === review.id)?.route).toBe('/tasks?filter=mine')
+
+  // Switch to Main (panes [a]), router lands on /c/a -> Main has no saved route, Review keeps /tasks?filter=mine.
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('theuth:switch-workspace', { detail: { index: 0 } }))
+  })
+  expect(navigate).toHaveBeenCalledWith({ to: '/c/$session', params: { session: 'a' } })
+  routerEnv.pathname = '/c/a'
+  await renderHost()
+  expect(usePanes.getState().workspaces.find((w) => w.id === 'main')?.route).toBeUndefined()
+  expect(usePanes.getState().workspaces.find((w) => w.id === review.id)?.route).toBe('/tasks?filter=mine')
+
+  // Switch back to Review -> navigates directly to /tasks?filter=mine.
+  navigate.mockClear()
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('theuth:switch-workspace', { detail: { index: 1 } }))
+  })
+  expect(navigate).toHaveBeenCalledWith({ href: '/tasks?filter=mine' })
 })

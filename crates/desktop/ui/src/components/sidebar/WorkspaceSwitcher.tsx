@@ -1,4 +1,4 @@
-import { useNavigate } from '@tanstack/react-router'
+import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
 import { Check, Pencil, Plus, Search, Trash2 } from 'lucide-react'
 import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { navigateToWorkspace } from '@/components/chat/Panes'
@@ -25,6 +25,22 @@ function shortcutHintFor(index: number): string | null {
 function paneCountLabel(count: number): string {
   if (count === 0) return 'Empty'
   return count === 1 ? '1 pane' : `${count} panes`
+}
+
+/** Keeps the active workspace's remembered full-screen route in sync with the outer router (no-op outside RouterProvider). */
+function WorkspaceRouteTracker() {
+  const router = useRouter({ warn: false })
+  return router ? <ActiveWorkspaceRouteSync /> : null
+}
+
+function ActiveWorkspaceRouteSync() {
+  const href = useRouterState({
+    select: (s) => `${s.location.pathname}${s.location.searchStr ?? ''}`,
+  })
+  useEffect(() => {
+    usePanes.getState().setActiveWorkspaceRoute(href)
+  }, [href])
+  return null
 }
 
 /** Mounted once in `__root`: owns the workspace switcher palette (`⌘\``), new-workspace dialog (`⌘⇧N`), and `⌘1`…`⌘9` switching. */
@@ -67,6 +83,7 @@ export function WorkspaceHost() {
 
   return (
     <>
+      <WorkspaceRouteTracker />
       <WorkspaceSwitcherDialog
         open={switcherOpen}
         onOpenChange={setSwitcherOpen}

@@ -1,10 +1,15 @@
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { useEngines } from '@/link/engines'
+import { navigateToWorkspace } from '@/components/chat/Panes'
 import {
   applyLayoutOp,
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_NAME,
   hydrateWorkspaces,
   nextWorkspaceName,
+  onPaneClosed,
+  placePayload,
+  prepareStored,
   STORAGE_KEY,
   tileLeaf,
   usePanes,
@@ -13,8 +18,9 @@ import {
   workspaceChatLeaves,
   workspacePaneCount,
 } from './panes'
-import { tiling, untile } from './panes.testing'
-import { openTile, tileId } from './tiles'
+import { tiling, TYPES, untile } from './panes.testing'
+import { closeAllTiles, openTile, tileId } from './tiles'
+import { useWebViews, webLeaf } from './web-views'
 
 const leaves = () => usePanes.getState().leaves
 
@@ -209,4 +215,122 @@ test('dropping a sidebar payload onto an empty active workspace places it direct
   // Main was untouched by the drop into Empty.
   usePanes.getState().switchWorkspaceByIndex(0)
   expect(leaves()).toEqual(['a'])
+})
+
+test('web views, talk panes, and closed list survive switching workspaces and back', () => {
+  const ws = tiling(['a'])
+  useWebViews.setState({
+    views: {
+      w1: { id: 'w1', session: 'a', url: 'https://example.com/', title: 'Example', current: 'https://example.com/', loading: false },
+    },
+  })
+  usePanes.getState().place('a', webLeaf('w1'), 'right')
+  placePayload('a', { kind: 'view', path: '/talk/a', title: 'Talk' }, 'bottom')
+  const talkLeaf = tileLeaf(tileId('view', '', '/talk/a'))
+  const jobsLeaf = tileLeaf(openTile({ kind: 'jobs', host: 'a', props: {} })!)
+
+  const talkClosed = vi.fn()
+  const offTalk = onPaneClosed(ws, talkLeaf, talkClosed)
+  try {
+    expect(leaves()).toEqual(expect.arrayContaining(['a', webLeaf('w1'), talkLeaf, jobsLeaf]))
+
+    // Switch to a new workspace: outgoing web view is NOT closed, Talk pane does NOT fire onPaneClosed,
+    // and incoming workspace's closed list stays empty.
+    usePanes.getState().createWorkspace('Review')
+    expect(useWebViews.getState().views.w1).toBeDefined()
+    expect(talkClosed).not.toHaveBeenCalled()
+    expect(usePanes.getState().closed).toEqual([])
+
+    // Switch back to Main: all panes including web view, Talk, and jobs return intact.
+    usePanes.getState().switchWorkspaceByIndex(0)
+    expect(leaves()).toEqual(expect.arrayContaining(['a', webLeaf('w1'), talkLeaf, jobsLeaf]))
+    expect(useWebViews.getState().views.w1).toBeDefined()
+    expect(talkClosed).not.toHaveBeenCalled()
+    expect(usePanes.getState().closed).toEqual([])
+  } finally {
+    offTalk()
+    useWebViews.setState({ views: {} })
+  }
+})
+
+test('closeAllTiles (byLayout = true) does not wipe persisted workspace tiles', () => {
+  tiling(['a'])
+  const jobsLeaf = tileLeaf(openTile({ kind: 'jobs', host: 'a', props: {} })!)
+  expect(leaves()).toEqual(['a', jobsLeaf])
+
+  // Mounted path (`relayout = true` in sync()): persisted workspace retains the tile.
+  closeAllTiles()
+  expect(leaves()).toEqual(['a'])
+  const persistedMounted = JSON.parse(localStorage.getItem(WORKSPACES_STORAGE_KEY)!)
+  expect(Object.keys(persistedMounted.workspaces[0].layout.views)).toEqual(expect.arrayContaining(['a', jobsLeaf]))
+  expect(Object.keys(usePanes.getState().workspaces[0]!.layout!.views)).toEqual(expect.arrayContaining(['a', jobsLeaf]))
+
+  // Unmounted path (`ws === null`, e.g. phone layout crossing): forget(ids, byLayout=true) keeps persisted tiles.
+  untile()
+  localStorage.removeItem(STORAGE_KEY)
+  localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  hydrateWorkspaces()
+  tiling(['a'])
+  const jobsLeaf2 = tileLeaf(openTile({ kind: 'jobs', host: 'a', props: {} })!)
+  // Simulate React unmounting <Tiled> before useEffect([isMobile]) calls closeAllTiles()
+  const docBefore = usePanes.getState().workspaces[0]!.layout!
+  expect(Object.keys(docBefore.views)).toEqual(expect.arrayContaining(['a', jobsLeaf2]))
+  usePanes.setState({ ws: null })
+  closeAllTiles()
+  expect(leaves()).toEqual(['a'])
+  const persistedUnmounted = JSON.parse(localStorage.getItem(WORKSPACES_STORAGE_KEY)!)
+  expect(Object.keys(persistedUnmounted.workspaces[0].layout.views)).toEqual(expect.arrayContaining(['a', jobsLeaf2]))
+})
+
+test('full-screen routes are remembered per workspace, persisted, cleared on pane routes, and ignore transient/popout routes', () => {
+  tiling(['a'])
+  const ws2 = usePanes.getState().createWorkspace('Review')
+  expect(usePanes.getState().activeWorkspaceId).toBe(ws2.id)
+
+  // Normal full-screen route is recorded on active workspace.
+  usePanes.getState().setActiveWorkspaceRoute('/tasks')
+  expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBe('/tasks')
+
+  // Transient / auth / popout routes are never recorded and do not overwrite the saved route.
+  for (const ignored of ['/link', '/link/abc', '/share', '/share/xyz', '/pty/s1/j1', '/tile/jobs/s1', '/web/w1', '/tasks?window=popout-page-tasks', '/']) {
+    usePanes.getState().setActiveWorkspaceRoute(ignored)
+    expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBe('/tasks')
+  }
+
+  // Switch to Main and back to Review -> navigateToWorkspace restores /tasks.
+  usePanes.getState().switchWorkspaceByIndex(0)
+  const nav = vi.fn()
+  const backReview = usePanes.getState().switchWorkspace(ws2.id)!
+  navigateToWorkspace(nav, backReview)
+  expect(nav).toHaveBeenCalledExactlyOnceWith({ href: '/tasks' })
+
+  // ignoreRoute bypasses the saved route and returns to workspace panes (/workspace when empty).
+  nav.mockClear()
+  navigateToWorkspace(nav, backReview, { ignoreRoute: true })
+  expect(nav).toHaveBeenCalledExactlyOnceWith({ to: '/workspace' })
+
+  // Route survives persistence / reload via hydrateWorkspaces().
+  untile()
+  const reloaded = hydrateWorkspaces()
+  expect(reloaded.workspaces.find((w) => w.id === ws2.id)?.route).toBe('/tasks')
+
+  // Navigating to a pane route (/c/* or /workspace) clears the remembered route.
+  usePanes.getState().setActiveWorkspaceRoute('/c/a')
+  expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBeUndefined()
+  usePanes.getState().setActiveWorkspaceRoute('/attention?filter=unread')
+  expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBe('/attention?filter=unread')
+  usePanes.getState().setActiveWorkspaceRoute('/workspace')
+  expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBeUndefined()
+})
+
+test('prepareStored with keep preserves a fresh session and its tiles even when not yet in sessions cache', () => {
+  tiling(['new-s'])
+  const jobsLeaf = tileLeaf(openTile({ kind: 'jobs', host: 'new-s', props: {} })!)
+  usePanes.getState().place('new-s', 'deleted-s', 'right')
+  untile()
+
+  const engine = useEngines.getState().active
+  prepareStored({ engine, sessions: new Set(['other']), types: new Set(TYPES), keep: 'new-s' })
+  tiling([], { persisted: true })
+  expect(leaves()).toEqual(['new-s', jobsLeaf])
 })
