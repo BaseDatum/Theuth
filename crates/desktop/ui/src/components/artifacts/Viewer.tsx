@@ -31,7 +31,8 @@ import { extOf, fmtBytes, isLocal, readBytes } from '@/lib/files'
 import { touch } from '@/lib/platform'
 import { isIosDevice } from '@/lib/ios-zoom-guard'
 import { isMacDesktop } from '@/lib/hotkeys'
-import { isSoloPopout, openPopout } from '@/lib/popout'
+import { PopoutLoadingPhase } from '@/components/launch/PopoutLoadingScreen'
+import { POPOUT, isSoloPopout, openPopout } from '@/lib/popout'
 import { privateOwner } from '@/lib/private'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { isSearchDestination, useSearchOrigin } from '@/lib/search'
@@ -356,10 +357,10 @@ const Pdf = ({ a }: { a: Artifact }) => (touch() ? <PdfPages path={a.path} sessi
 
 /** The viewer for one artifact by kind (35 §3.2); the panel and the explorer both render through it. `fill`: the view is a tile, sheet or window body of definite height, so a `text` artifact's code block fills it and
  * scrolls inside instead of keeping streamdown's 400 px cap (an inline card or preview leaves it off). */
-export function ArtifactView({ artifact, className, fill = false }: { artifact: Artifact; className?: string; fill?: boolean }) {
+export function ArtifactView({ artifact, className, fill = false, popped = false }: { artifact: Artifact; className?: string; fill?: boolean; popped?: boolean }) {
   return (
     <div className={className}>
-      <Body a={artifact} fill={fill} />
+      <Body a={artifact} fill={fill} popped={popped} />
     </div>
   )
 }
@@ -417,11 +418,12 @@ function HtmlBody({ a, text }: { a: Artifact; text: string | null }) {
   )
 }
 
-function Body({ a, fill }: { a: Artifact; fill: boolean }) {
+function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean }) {
   const api = useApi()
   const active = useEngines((s) => s.active)
   const owner = privateOwner(a.session)
-  const text = useText(TEXT_KINDS[a.kind] && a.kind !== 'app' ? a.path : null, owner)
+  const [textRetry, setTextRetry] = useState(0)
+  const text = useText(TEXT_KINDS[a.kind] && a.kind !== 'app' ? a.path : null, owner, textRetry)
   // The explorer addresses one version: the view is pinned to it (46 §3.3), unlike the chat panel's latest mode.
   if (a.kind === 'app') return <AppView session={a.session} artifact={a} className="h-full" />
   if (a.kind === 'image' || a.kind === 'svg') {
@@ -462,8 +464,24 @@ function Body({ a, fill }: { a: Artifact; fill: boolean }) {
       </div>
     )
   }
-  if (text === null) return <div className="m-6 h-64 animate-pulse rounded-xl bg-layer-2" />
-  if (text === '') return <div className="p-6 text-sm text-danger">could not load {a.name}</div>
+  const subject = a.kind === 'mermaid' ? 'diagram' : a.title || 'artifact'
+  if (text === null) {
+    if (popped) return <PopoutLoadingPhase target={POPOUT} subject={subject} onRetry={() => setTextRetry((n) => n + 1)} />
+    return <div className="m-6 h-64 animate-pulse rounded-xl bg-layer-2" />
+  }
+  if (text === '') {
+    if (popped) {
+      return (
+        <PopoutLoadingPhase
+          target={POPOUT}
+          subject={subject}
+          error={`Could not load ${a.name}`}
+          onRetry={() => setTextRetry((n) => n + 1)}
+        />
+      )
+    }
+    return <div className="p-6 text-sm text-danger">could not load {a.name}</div>
+  }
   switch (a.kind) {
     case 'markdown':
       return <Markdown text={text} />
@@ -522,6 +540,7 @@ export function Viewer() {
   const heading = useSearchFocus<HTMLHeadingElement>(matched, record.isSuccess)
 
   if (record.isPending) {
+    if (popped) return <PopoutLoadingPhase target={POPOUT} onRetry={() => void record.refetch()} />
     return (
       <Frame>
         <div className="mx-auto w-full max-w-[768px] space-y-3 p-6">
@@ -534,6 +553,9 @@ export function Viewer() {
   }
   if (record.isError) {
     // The exact record or nothing: no sibling version or same-name artifact stands in (49 §7).
+    if (popped) {
+      return <PopoutLoadingPhase target={POPOUT} error={record.error.message} onRetry={() => void record.refetch()} />
+    }
     return (
       <Frame>
         <div className="m-auto flex flex-col items-center gap-3 p-6 text-center">
@@ -592,7 +614,7 @@ export function Viewer() {
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col overflow-auto">
           {matched && <Matched a={a} query={matched.query} />}
-          <ArtifactView artifact={a} fill className={textual ? cn('mx-auto w-full max-w-[768px]', a.kind === 'text' && 'min-h-0 flex-1') : 'min-h-0 flex-1'} />
+          <ArtifactView artifact={a} fill popped={popped} className={textual ? cn('mx-auto w-full max-w-[768px]', a.kind === 'text' && 'min-h-0 flex-1') : 'min-h-0 flex-1'} />
           {/* Under `lg` the details have no room beside the body; they follow it instead, toggled by the same action. */}
           {railOpen && (
             <section className="border-t border-border-subtle lg:hidden">

@@ -4,3 +4,196 @@
    nonce there makes browsers ignore `'unsafe-inline'` — which xterm's injected stylesheets need (PTY-COLOR). */
 html { background: #e8dcc8 }
 html:where(.dark) { background: #12100e }
+
+/* Pre-JS pop-out splash (`index.html` `.popout-boot`): hidden everywhere except pop-out windows
+   (`html[data-popout-boot]` set by `theme.js`). Styled to match `LaunchCard` (`components/launch/LaunchCard.tsx`)
+   pixel-for-pixel so the handoff to React has zero layout shift. */
+.popout-boot {
+  display: none;
+}
+
+html[data-popout-boot] body {
+  margin: 0;
+}
+
+html[data-popout-boot] .popout-boot {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100dvh;
+  width: 100%;
+  padding: 16px;
+  background: #e8dcc8;
+  color: #1a1612;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+html.dark[data-popout-boot] .popout-boot {
+  background: #12100e;
+  color: #e8dcc8;
+}
+
+.popout-boot-card {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  max-width: 440px;
+  padding: 24px;
+  border-radius: 12px;
+  border: 1px solid #d4c4a880;
+  background: #f3eadf;
+  box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+}
+
+html.dark .popout-boot-card {
+  border-color: #2a241c99;
+  background: #1c1915;
+}
+
+.popout-boot-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.popout-boot-icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  color: #1d5f82;
+}
+
+html.dark .popout-boot-icon {
+  color: #52a2cc;
+}
+
+.popout-boot-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+}
+
+.popout-boot-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.popout-boot-step {
+  display: flex;
+  gap: 12px;
+}
+
+.popout-boot-step-icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.popout-boot-step-active .popout-boot-step-icon {
+  color: #1d5f82;
+}
+
+html.dark .popout-boot-step-active .popout-boot-step-icon {
+  color: #52a2cc;
+}
+
+.popout-boot-step-pending {
+  color: #8f7f6a;
+}
+
+html.dark .popout-boot-step-pending {
+  color: #9a8b72;
+}
+
+.popout-boot-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.popout-boot-step-label {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.popout-boot-step-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: #6b5e4f;
+}
+
+html.dark .popout-boot-step-detail {
+  color: #c9b89a;
+}
+
+.popout-boot-step-detail:empty,
+.popout-boot-actions:empty {
+  display: none;
+}
+
+.popout-boot-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.popout-boot-failed .popout-boot-icon,
+.popout-boot-failed .popout-boot-step-active .popout-boot-step-icon,
+.popout-boot-failed .popout-boot-step-active .popout-boot-step-label {
+  color: #8f2f1f;
+}
+
+html.dark .popout-boot-failed .popout-boot-icon,
+html.dark .popout-boot-failed .popout-boot-step-active .popout-boot-step-icon,
+html.dark .popout-boot-failed .popout-boot-step-active .popout-boot-step-label {
+  color: #d95038;
+}
+
+.popout-boot-failed .popout-boot-spin {
+  animation: none;
+}
+
+.popout-boot-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  padding: 8px 16px;
+  font: 500 14px/20px inherit;
+  cursor: pointer;
+  background: #1d5f82;
+  color: #e8dcc8;
+}
+
+html.dark .popout-boot-btn {
+  background: #52a2cc;
+  color: #12100e;
+}
+
+@keyframes popout-boot-spin {
+  to { transform: rotate(360deg); }
+}
+
+.popout-boot-spin {
+  animation: popout-boot-spin 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popout-boot-spin {
+    animation: none;
+  }
+}

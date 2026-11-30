@@ -22,8 +22,9 @@ import {
   Terminal,
   Workflow,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo } from 'react'
-import { closePopout } from '@/lib/popout'
+import { lazy, Suspense, useContext, useEffect, useMemo } from 'react'
+import { PopoutErrorBoundary, PopoutLoadingPhase } from '@/components/launch/PopoutLoadingScreen'
+import { POPOUT, closePopout } from '@/lib/popout'
 import { closeTile, type Tile, tileId, useTile } from '@/lib/tiles'
 import { viewTitle } from '@/lib/view-title'
 import { useSessions } from '@/store/sessions'
@@ -46,7 +47,16 @@ import type {
 import { TileAlone, TileFrame } from './TileFrame'
 import type { TileKind, TileRender } from './types'
 
-function TileLoading({ title, first, onClose }: { title: string; first: boolean; onClose(): void }) {
+function TileLoading({ tile, title, first, onClose }: { tile: Tile; title: string; first: boolean; onClose(): void }) {
+  if (useContext(TileAlone)) {
+    return (
+      <PopoutLoadingPhase
+        target={POPOUT ?? { kind: 'tile', tile: tile.kind, session: tile.session, props: tile.props }}
+        titleAttr={title}
+        onClose={onClose}
+      />
+    )
+  }
   return (
     <TileFrame title={title} first={first} onClose={onClose}>
       <div className="flex flex-1 items-center justify-center text-xs text-fg-tertiary">Loading…</div>
@@ -69,7 +79,7 @@ function lazyTile<K extends string>(
   return {
     title,
     render: (p) => (
-      <Suspense fallback={<TileLoading title={title(p.tile)} first={p.first} onClose={p.close} />}>
+      <Suspense fallback={<TileLoading tile={p.tile} title={title(p.tile)} first={p.first} onClose={p.close} />}>
         <LazyBody {...p} />
       </Suspense>
     ),
@@ -182,5 +192,12 @@ export function PoppedTile({ kind: name, session, props }: { kind: string; sessi
       </TileAlone>
     )
   }
-  return <TileAlone value>{kind.render({ tile, first: true, close: closePopout })}</TileAlone>
+  const target = POPOUT ?? { kind: 'tile' as const, tile: name, session, props }
+  return (
+    <TileAlone value>
+      <PopoutErrorBoundary target={target} onClose={closePopout}>
+        {kind.render({ tile, first: true, close: closePopout })}
+      </PopoutErrorBoundary>
+    </TileAlone>
+  )
 }

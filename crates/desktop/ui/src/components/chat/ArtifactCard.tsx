@@ -142,7 +142,7 @@ export const relistArtifacts = (
 
 /** Text of an engine file, `null` while loading (including the wait for a down socket to reopen), `''` on failure.
  * `session` names a private owner (`privateOwner`, 51 §4.2); durable reads leave it out. */
-export function useText(path: string | null, session?: string): string | null {
+export function useText(path: string | null, session?: string, retry = 0): string | null {
   const api = useApi();
   const client = useConnection((s) => s.client);
   const [text, setText] = useState<string | null>(null);
@@ -157,7 +157,7 @@ export function useText(path: string | null, session?: string): string | null {
     return () => {
       live = false;
     };
-  }, [api, client, path, session]);
+  }, [api, client, path, session, retry]);
   return text;
 }
 
