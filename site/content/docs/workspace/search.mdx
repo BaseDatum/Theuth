@@ -89,7 +89,7 @@ Neighbours that are easy to confuse with it:
 - `nb_search` searches notes, boards, meeting notes, sources, insights and notebook descriptions at block level with the same hybrid index, and can be narrowed to given notebooks, documents or block kinds. Its hits carry the `theuth://` link the agent cites. See [Notebooks](/docs/workspace/notebooks).
 - `search_web` searches the internet, below.
 
-`search`, `peek_memory` and the `knowledge_*` tools form the **Knowledge and search** category under Settings › Tools › Builtins, where you can switch them off (see [Tools and permissions](/docs/reference/tools-permissions)).
+`search`, `peek_memory` and the `knowledge_*` tools belong to the high-level **Knowledge** category (`tcat:knowledge`) under Settings › Tools › **Categories** (and the **Knowledge and search** builtin group under Settings › Tools › **Builtins**), where you can switch them off (see [Tools and permissions](/docs/reference/tools-permissions)).
 
 ### From other tools
 
@@ -216,7 +216,7 @@ codeindex:
 
 ### CodeMap (desktop)
 
-The first time a `code_*` tool runs in a session, a **CodeMap** button appears in the chat header, the way the browser and terminal panels do; a dot on it means the agent made a call the map has not shown yet. It never opens itself. It opens as a resizable side pane (360 to 920 px), or as a tile when the chat sits in a pane layout; below 768 px it is a bottom sheet. The header shows the root (with a picker when the session touched several), `files · symbols` counts, a freshness chip (`fresh` or `stale · N pending`), the number of calls, and four tabs:
+The first time a `code_*` tool runs in a session, a **Code map** dash and tile appear in the composer activity bar above the input, alongside the browser and terminal panels; a dot on it means the agent made a call the map has not shown yet. It never opens itself. Click it (or drag the tile into a split) to open it as a resizable side pane (360 to 920 px) or tile; below 768 px it opens as a bottom sheet. The header shows the root (with a picker when the session touched several), `files · symbols` counts, a freshness chip (`fresh` or `stale · N pending`), the number of calls, and four tabs:
 
 - **map**: generated architecture diagrams. The code index decides the structure at no cost; on first open a model names, groups and describes the parts, charged to the session that opened it (*Generating the map in this session's cost…*). A tree of perspectives (always an overall architecture, plus the ones the code evidences) leads to drillable elements, each a small diagram with prose. Selecting one shows **Explain in chat**, **Snapshot to board**, **Regenerate element** and **Copy Mermaid**. `/` focuses **Find element or file…**. Stale elements are flagged with **Refresh now**. An `.omm/` directory already in the repository is read and shown as read-only perspectives. Narrow panes show the map as a list.
 - **here**: a tree of the directories, files and symbols the agent is working in; follows its tool calls;
