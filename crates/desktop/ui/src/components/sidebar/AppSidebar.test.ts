@@ -87,18 +87,20 @@ test('expanded sidebar and collapsed rail follow the exact top-to-bottom order, 
     'Note',
     'Boards',
     'Decks',
-    'Secrets',
     'Library',
     'Costs',
   ])
-  // No Talk or Meeting entry anywhere in the sidebar; Whiteboards is renamed to Boards.
+  // No Talk, Meeting, or Secrets entry anywhere in the sidebar; Whiteboards is renamed to Boards.
   expect(contentRows).not.toContain('Talk')
   expect(contentRows).not.toContain('Meeting')
+  expect(contentRows).not.toContain('Secrets')
   expect(contentRows).not.toContain('Whiteboards')
   expect(document.querySelector('[aria-label="Whiteboards"]')).toBeNull()
   expect(document.querySelector('[aria-label="Talk"]')).toBeNull()
   expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
+  expect(document.querySelector('[aria-label="Secrets"]')).toBeNull()
   expect(document.querySelector('a[href="/meetings/new"]')).toBeNull()
+  expect(document.querySelector('a[href="/secrets"]')).toBeNull()
   expect(document.querySelector('[aria-label="Boards"]')).not.toBeNull()
   // No terminal button beside New chat inside the Chat row.
   const chatItem = row('Chat').item
@@ -110,9 +112,6 @@ test('expanded sidebar and collapsed rail follow the exact top-to-bottom order, 
   expect(terminalsItem.querySelector('.lucide-terminal')).not.toBeNull()
   // Boards keeps its Presentation icon.
   expect(row('Boards').item.querySelector('.lucide-presentation')).not.toBeNull()
-  // Secrets links to /secrets with its Lock icon.
-  expect(row('Secrets').item.querySelector('a')!.getAttribute('href')).toBe('/secrets')
-  expect(row('Secrets').item.querySelector('a > svg')!.getAttribute('class')).toMatch(/\blucide-lock\b/)
 
   await unmount()
   await mount({ open: false })
@@ -130,12 +129,13 @@ test('expanded sidebar and collapsed rail follow the exact top-to-bottom order, 
     'New note',
     'Boards',
     'Decks',
-    'Secrets',
     'Library',
     'Costs',
   ])
   expect(document.querySelector('[aria-label="Talk"]')).toBeNull()
   expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
+  expect(document.querySelector('[aria-label="Secrets"]')).toBeNull()
+  expect(document.querySelector('a[href="/secrets"]')).toBeNull()
   expect(document.querySelector('[aria-label="Whiteboards"]')).toBeNull()
   expect(document.querySelector('[aria-label="Create terminal"]')).toBeNull()
 })
@@ -147,7 +147,6 @@ test('every page row pops its own route alone; the click on the button never nav
     ['Chat', '/new'],
     ['Agents', '/agents'],
     ['Projects', '/tasks'],
-    ['Secrets', '/secrets'],
     ['Library', '/artifacts'],
     ['Costs', '/costs'],
     ['Settings', '/settings/appearance'],
@@ -179,11 +178,12 @@ test('collapsed on a desktop: the icon rail, its toggle expanding it again; expa
   expect(document.querySelector('[data-sidebar="menu-item"]')).toBeNull()
   expect(document.querySelector('[data-rail-sections]')).not.toBeNull()
   const labels = [...document.querySelectorAll<HTMLElement>('[data-slot="sidebar"] [aria-label]')].map((el) => el.getAttribute('aria-label'))
-  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'New chat', 'New task', 'Agents', 'Projects', 'Terminals', 'New note', 'Boards', 'Decks', 'Secrets', 'Library', 'Costs', 'Settings'])
+  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'New chat', 'New task', 'Agents', 'Projects', 'Terminals', 'New note', 'Boards', 'Decks', 'Library', 'Costs', 'Settings'])
     expect(labels).toContain(name)
   expect(labels).not.toContain('Talk')
   expect(labels).not.toContain('Talk (running)')
   expect(labels).not.toContain('Meeting')
+  expect(labels).not.toContain('Secrets')
   expect(labels).not.toContain('Whiteboards')
   // No popout buttons, no "New chat on" in the rail.
   expect(document.querySelector('button[aria-label="Open in new window"]')).toBeNull()
@@ -329,7 +329,7 @@ test('New task sits directly below Chat and opens the global task modal from exp
   expect(openNewTaskModal).toHaveBeenCalledTimes(2)
 })
 
-test('every sidebar row (all 12 in order + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
+test('every sidebar row (all 11 in order + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
   type Expected =
     | { kind: 'view'; path: string; title: string }
     | { kind: 'draft'; title: string }
@@ -349,7 +349,6 @@ test('every sidebar row (all 12 in order + Settings) is a drag source with the r
     { expanded: () => row('Note').item.querySelector('button')!, railLabel: 'New note', expected: { kind: 'deferred', title: 'New note' } },
     { expanded: () => row('Boards').item.querySelector('button')!, railLabel: 'Boards', expected: { kind: 'view', path: '/whiteboards', title: 'Boards' } },
     { expanded: () => row('Decks').item.querySelector('button')!, railLabel: 'Decks', expected: { kind: 'view', path: '/decks', title: 'Decks' } },
-    { expanded: () => row('Secrets').item.querySelector('a')!, railLabel: 'Secrets', expected: { kind: 'view', path: '/secrets', title: 'Secrets' } },
     { expanded: () => row('Library').item.querySelector('a')!, railLabel: 'Library', expected: { kind: 'view', path: '/artifacts', title: 'Library' } },
     { expanded: () => row('Costs').item.querySelector('a')!, railLabel: 'Costs', expected: { kind: 'view', path: '/costs', title: 'Costs' } },
     { expanded: () => row('Settings').item.querySelector('button')!, railLabel: 'Settings', expected: { kind: 'view', path: '/settings/appearance', title: 'Settings' } },
@@ -405,7 +404,7 @@ test('every sidebar row (all 12 in order + Settings) is a drag source with the r
   }
 })
 
-test('pinned decks appear directly below Decks (and before Secrets) in both expanded sidebar and collapsed rail', async () => {
+test('pinned decks appear directly below Decks (and before Library) in both expanded sidebar and collapsed rail', async () => {
   await mount({
     open: true,
     seed: (qc) => {
@@ -460,11 +459,11 @@ test('pinned decks appear directly below Decks (and before Secrets) in both expa
     'Decks',
     'Ops',
     'Release Radar',
-    'Secrets',
+    'Library',
   ])
   expect(expandedRows).not.toContain('Scratchpad')
 
-  // Collapse to rail and verify pinned icons sit directly below Decks and before Secrets.
+  // Collapse to rail and verify pinned icons sit directly below Decks and before Library.
   await click(document.querySelector<HTMLButtonElement>('button[aria-label="Collapse sidebar"]')!)
   const navLabels = [
     ...document.querySelectorAll<HTMLElement>('nav[aria-label="Sidebar"] > a[aria-label], nav[aria-label="Sidebar"] > button[aria-label]'),
@@ -475,6 +474,6 @@ test('pinned decks appear directly below Decks (and before Secrets) in both expa
     'Decks',
     'Ops',
     'Release Radar',
-    'Secrets',
+    'Library',
   ])
 })

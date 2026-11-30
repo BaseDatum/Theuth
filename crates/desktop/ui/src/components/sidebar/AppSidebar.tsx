@@ -2,7 +2,6 @@ import { Capability } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 import { GROUPS, projectsLandingTab } from '@/lib/nav'
-import { secretsRequirements } from '@/components/library/requirements'
 import { requirements as noteRequirements } from '@/components/notes/requirements'
 import { requirements as whiteboardRequirements } from '@/components/whiteboard/requirements'
 import { requirements as deckRequirements } from '@/components/decks/requirements'
@@ -11,7 +10,7 @@ import { requirements as costsRequirements } from '@/components/costs/requiremen
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Bot, ChartColumn, FolderKanban, Inbox, Library, ListTodo, Lock, Megaphone, PanelLeft, Plus, Settings, SquarePen, StickyNote } from 'lucide-react'
+import { Bot, ChartColumn, FolderKanban, Inbox, Library, ListTodo, Megaphone, PanelLeft, Plus, Settings, SquarePen, StickyNote } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
@@ -100,7 +99,7 @@ function RailTip({ label, children }: { label: string; children: ReactNode }) {
 
 /**
  * Left sidebar & collapsed icon rail: Inbox, Workspace, Chat, Task, Agents, Projects, Terminals, Note, Boards,
- * Decks, Secrets, Library, Costs, then Desks, plugin items, the chat list, and Settings; Search sits in the header
+ * Decks, Library, Costs, then Desks, plugin items, the chat list, and Settings; Search sits in the header
  * beside the toggle (49 §5.1). 97: the Agents pages and Library pages are grouped under their rows; the page under them
  * carries the tab band (`SectionBand`), so the rail stays short.
  */
@@ -153,7 +152,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const dragNew = useSessionDrag(null, 'New chat')
   const dragInbox = useViewDrag('/attention', 'Inbox')
   const dragAgents = useViewDrag(agentsTab?.to ?? '/agents', 'Agents')
-  const dragSecrets = useViewDrag('/secrets', 'Secrets')
   const dragLibrary = useViewDrag(libraryTab?.to ?? '/artifacts', 'Library')
   const dragProjects = useViewDrag(projectsTab?.to ?? '/projects', 'Projects')
   const dragCosts = useViewDrag('/costs', 'Costs')
@@ -331,13 +329,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               <DecksRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Decks">{t}</RailTip>} />
               <PinnedDecksRail itemClass={RAIL_ITEM} wrap={(label, t) => <RailTip label={label}>{t}</RailTip>} />
             </Capability>
-            <Capability required={secretsRequirements} hide>
-              <RailTip label="Secrets">
-                <Link to="/secrets" aria-label="Secrets" className={RAIL_ITEM} data-active={section === 'secrets' || undefined} data-tour="nav-secrets" {...dragSecrets}>
-                  <Lock />
-                </Link>
-              </RailTip>
-            </Capability>
             {libraryTab && (
               <RailTip label="Library">
                 <Link to={libraryTab.to} aria-label="Library" className={RAIL_ITEM} data-active={section === 'library' || undefined} data-tour="nav-library" {...dragLibrary}>
@@ -504,14 +495,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             <DecksRow className="h-9 rounded-[10px] px-2.5" />
             <PinnedDecksRows className="h-9 rounded-[10px] px-2.5" />
           </Capability>
-          <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-secrets">
-            <SidebarMenuButton asChild isActive={section === 'secrets'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to="/secrets" {...dragSecrets}>
-                <Lock /> Secrets
-              </Link>
-            </SidebarMenuButton>
-            <SidebarPopoutButton target={{ kind: 'page', path: '/secrets' }} className="top-2 right-2" />
-          </SidebarMenuItem></Capability>
           {/* Artifacts first (Sky, 2026-09-27): the most-opened Library entry; `/library` redirects there too. */}
           {libraryTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-library">
             <SidebarMenuButton asChild isActive={section === 'library'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
