@@ -1,0 +1,175 @@
+import '../settings/test-dom'
+import { act, createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { SidebarProvider } from '@/components/ui/sidebar'
+import { hydrateWorkspaces, STORAGE_KEY, usePanes, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
+import { tiling, untile } from '@/lib/panes.testing'
+import { WorkspaceHost } from './WorkspaceSwitcher'
+import { WorkspacesRailMenu } from './Workspaces'
+
+const navigate = vi.hoisted(() => vi.fn())
+vi.mock('@tanstack/react-router', async (original) => ({
+  ...(await original<object>()),
+  useNavigate: () => navigate,
+}))
+
+let unmount = async () => {}
+
+async function mountHost() {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  await act(async () => {
+    root.render(h(SidebarProvider, { defaultOpen: true }, h(WorkspaceHost)))
+  })
+  unmount = async () => {
+    await act(async () => root.unmount())
+  }
+  return host
+}
+
+beforeEach(() => {
+  untile()
+  localStorage.removeItem(STORAGE_KEY)
+  localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+  hydrateWorkspaces()
+  navigate.mockClear()
+})
+
+afterEach(async () => {
+  await unmount()
+  untile()
+  document.body.innerHTML = ''
+  localStorage.removeItem(STORAGE_KEY)
+  localStorage.removeItem(WORKSPACES_STORAGE_KEY)
+})
+
+test('WorkspaceHost switches via theuth:switch-workspace, opens switcher via theuth:workspace-switcher, filters and switches on Enter', async () => {
+  tiling(['a'])
+  const review = usePanes.getState().createWorkspace('Review', { color: '#2563eb' })
+  usePanes.getState().switchWorkspaceByIndex(0)
+  await mountHost()
+
+  // ⌘2 event switches directly to Review (empty -> navigates to /workspace).
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('theuth:switch-workspace', { detail: { index: 1 } }))
+  })
+  expect(usePanes.getState().activeWorkspaceId).toBe(review.id)
+  expect(navigate).toHaveBeenCalledWith({ to: '/workspace' })
+
+  // ⌘` opens switcher palette; typing "mai" filters to Main and Enter switches back to Main (/c/a).
+  navigate.mockClear()
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))
+  })
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="Filter workspaces"]')!
+  expect(input).not.toBeNull()
+  expect(document.querySelectorAll('[data-workspace-item]').length).toBe(2)
+
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(input, 'mai')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(document.querySelectorAll('[data-workspace-item]').length).toBe(1)
+
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(usePanes.getState().activeWorkspaceId).toBe('main')
+  expect(navigate).toHaveBeenCalledWith({ to: '/c/$session', params: { session: 'a' } })
+})
+
+test('NewWorkspaceDialog defaults to "Workspace N", creates an EMPTY workspace, and activates it', async () => {
+  tiling(['a'])
+  await mountHost()
+
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('theuth:new-workspace'))
+  })
+  const nameInput = document.querySelector<HTMLInputElement>('#new-workspace-name')!
+  expect(nameInput).not.toBeNull()
+  expect(nameInput.value).toBe('Workspace 2')
+
+  await act(async () => {
+    const form = nameInput.closest('form')!
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  })
+
+  const state = usePanes.getState()
+  expect(state.workspaces.map((w) => w.name)).toEqual(['Main', 'Workspace 2'])
+  expect(state.activeWorkspaceId).toBe(state.workspaces[1]!.id)
+  expect(state.leaves).toEqual([])
+  expect(navigate).toHaveBeenCalledWith({ to: '/workspace' })
+})
+
+test('switcher supports rename, delete (disabled on last workspace), and right-click context menu', async () => {
+  await mountHost()
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))
+  })
+
+  // Only 1 workspace: delete button is disabled.
+  const delOnly = document.querySelector<HTMLButtonElement>('button[aria-label="Delete Main"]')!
+  expect(delOnly.disabled).toBe(true)
+
+  // Add a second workspace; now delete is enabled.
+  await act(async () => {
+    usePanes.getState().createWorkspace('Docs')
+  })
+  const delDocs = document.querySelector<HTMLButtonElement>('button[aria-label="Delete Docs"]')!
+  expect(delDocs.disabled).toBe(false)
+
+  // Right-click Docs item opens context menu with Rename and Delete.
+  const docsRow = document.querySelector<HTMLElement>('[data-workspace-item]:last-child')!
+  await act(async () => {
+    docsRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }))
+  })
+  const menu = document.querySelector('[data-workspace-context-menu]')!
+  expect(menu).not.toBeNull()
+  expect(menu.textContent).toContain('Rename')
+  expect(menu.textContent).toContain('Delete')
+
+  // Click Delete in context menu removes Docs and keeps Main.
+  const deleteMenuBtn = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) =>
+    b.textContent?.includes('Delete'),
+  )!
+  await act(async () => deleteMenuBtn.click())
+  expect(usePanes.getState().workspaces.map((w) => w.name)).toEqual(['Main'])
+
+  // Inline rename from the switcher row button updates the workspace name on Enter.
+  const renameBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Rename Main"]')!
+  await act(async () => renameBtn.click())
+  const renameInput = document.querySelector<HTMLInputElement>('input[aria-label="Rename Main"]')!
+  expect(renameInput).not.toBeNull()
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(renameInput, 'Primary')
+    renameInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(usePanes.getState().workspaces[0]!.name).toBe('Primary')
+})
+
+test('WorkspacesRailMenu lists all workspaces with ⌘N hints and switches on click', async () => {
+  const onSelect = vi.fn()
+  const onNew = vi.fn()
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const list = [
+    { id: 'main', name: 'Main', color: '#8f2f1f', layout: null },
+    { id: 'rev', name: 'Review', color: '#2563eb', layout: null },
+  ]
+  await act(async () => {
+    root.render(h(WorkspacesRailMenu, { workspaces: list, activeWorkspaceId: 'main', onSelect, onNew }))
+  })
+  const buttons = [...host.querySelectorAll<HTMLButtonElement>('[data-rail-workspace]')]
+  expect(buttons).toHaveLength(2)
+  expect(buttons[0]!.textContent).toContain('Main')
+  expect(buttons[1]!.textContent).toContain('Review')
+  await act(async () => buttons[1]!.click())
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(list[1])
+  await act(async () => root.unmount())
+})

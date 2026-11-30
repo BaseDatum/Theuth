@@ -72,11 +72,13 @@ test('expanded sidebar and collapsed rail follow the exact top-to-bottom order, 
     ...document.querySelectorAll<HTMLElement>('[data-sidebar="content"] [data-sidebar="menu-item"]'),
   ].map((el) => {
     const text = el.textContent?.trim() ?? ''
-    // Chat row includes the shortcut chord suffix; normalize to its leading label.
+    // Workspace includes the active workspace name hint; Chat includes its shortcut chord suffix.
+    if (text.startsWith('Workspace')) return 'Workspace'
     return text.startsWith('Chat') ? 'Chat' : text
   })
   expect(contentRows).toEqual([
     'Inbox',
+    'Workspace',
     'Chat',
     'Task',
     'Projects',
@@ -117,6 +119,7 @@ test('expanded sidebar and collapsed rail follow the exact top-to-bottom order, 
   ].map((el) => el.getAttribute('aria-label'))
   expect(navLabels).toEqual([
     'Inbox',
+    'Workspace',
     'New chat',
     'New task',
     'Projects',
@@ -162,7 +165,8 @@ test('no THEUTH home row: Inbox is the first row and nothing links to the retire
   await mount()
   const rows = [...document.querySelectorAll<HTMLElement>('[data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
   expect(rows[0]).toMatch(/^Inbox/)
-  expect(rows[1]).toMatch(/^Chat/)
+  expect(rows[1]).toMatch(/^Workspace/)
+  expect(rows[2]).toMatch(/^Chat/)
   expect(document.body.textContent).not.toContain('THEUTH')
   expect(document.querySelector('[aria-label="theuth home"]')).toBeNull()
   expect(document.querySelector('a[href="/"]')).toBeNull()
@@ -237,14 +241,39 @@ test('the rail\'s Chat opens a new chat', async () => {
   expect(openNewChat).toHaveBeenCalledExactlyOnceWith(navigate)
 })
 
-test('Inbox is the first row above Chat with the inbox tray icon (the route stays /attention)', async () => {
+test('Inbox is the first row, Workspace sits directly below Inbox with LayoutDashboard icon, and Chat follows Workspace', async () => {
   await mount()
   const rows = [...document.querySelectorAll<HTMLElement>('[data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
   const inbox = rows.findIndex((t) => t.startsWith('Inbox'))
   expect(inbox).toBe(0)
-  expect(rows[inbox + 1]).toMatch(/^Chat/)
+  expect(rows[inbox + 1]).toMatch(/^Workspace/)
+  expect(rows[inbox + 2]).toMatch(/^Chat/)
   expect(row('Inbox').item.querySelector('a')!.getAttribute('href')).toBe('/attention')
   expect(row('Inbox').item.querySelector('a > svg')!.getAttribute('class')).toMatch(/\blucide-inbox\b/)
+  const wsItem = row('Workspace').item
+  expect(wsItem.querySelector('.lucide-layout-dashboard')).not.toBeNull()
+  expect(wsItem.querySelector('[data-active-workspace-name]')?.textContent).toBe('Main')
+  // Clicking the Workspace row opens the active workspace view.
+  navigate.mockClear()
+  await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')!)
+  expect(navigate).toHaveBeenCalledTimes(1)
+  // Single row — workspaces are never listed as sub-rows in the sidebar.
+  expect(wsItem.querySelectorAll('li').length).toBe(0)
+  // Hover chevron and right-click open the switcher palette.
+  const switcherSpy = vi.fn()
+  window.addEventListener('theuth:workspace-switcher', switcherSpy)
+  try {
+    await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Switch workspace"]')!)
+    expect(switcherSpy).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      wsItem.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')!.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+      )
+    })
+    expect(switcherSpy).toHaveBeenCalledTimes(2)
+  } finally {
+    window.removeEventListener('theuth:workspace-switcher', switcherSpy)
+  }
 })
 
 test('every New chat press opens a fresh window (its own label); a second Costs press brings the same window forward', async () => {
