@@ -1214,7 +1214,7 @@ pub async fn reveal(
         .map_err(|e| e.to_string())?;
     if !settings.allow_reveal {
         return Err(format!(
-            "reveal is off for {conn} (Settings › Secrets › {conn} › Allow reveal)"
+            "reveal is off for {conn} (Settings › Security › Secrets › {conn} › Allow reveal)"
         ));
     }
     let ext = actor.ask(GetExternals).await.map_err(|e| e.to_string())?;

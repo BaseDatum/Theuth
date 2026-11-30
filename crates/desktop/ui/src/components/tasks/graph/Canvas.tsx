@@ -206,6 +206,7 @@ function Flow(p: CanvasProps) {
     <div
       ref={box}
       className="tg-canvas relative size-full"
+      data-pinch-zoom="exempt"
       onKeyDown={(e) => {
         if (e.key === 'Escape' && menu) {
           e.stopPropagation()

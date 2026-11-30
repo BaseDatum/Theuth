@@ -4,6 +4,7 @@ import { useTileHost } from '@/components/tiles/host'
 import { openMediaTile, refreshMediaTiles } from '@/components/tiles/open'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { PinchZoom } from '@/components/ui/pinch-zoom'
 import { pin, resolveDocument, resolveFile, unpin } from '@/lib/files'
 import { MeasuredContext, recall, remember } from '@/lib/measured'
 import { privateOwner } from '@/lib/private'
@@ -170,14 +171,20 @@ function OriginalImage({ item, session, fit }: { item: Item; session?: string; f
   if (src === null) return <div className="h-64 w-96 max-w-full animate-pulse rounded-xl bg-layer-2" />
   if (src === '') return <div className="rounded-xl bg-layer-1 px-4 py-3 text-sm text-fg-secondary">Preview unavailable: {item.name}</div>
   return (
-    <img
-      src={src}
-      alt={item.name}
-      className={cn(
-        'w-auto rounded-xl object-contain',
-        fit ? 'min-h-0 max-h-full max-w-full' : 'max-h-[calc(100dvh_-_8rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] max-w-[calc(100vw_-_2rem_-_env(safe-area-inset-left)_-_env(safe-area-inset-right))]',
-      )}
-    />
+    <PinchZoom
+      resetKey={src}
+      className={cn('rounded-xl', fit && 'flex min-h-0 size-full flex-1 items-center justify-center')}
+      contentClassName={fit ? 'flex size-full items-center justify-center' : undefined}
+    >
+      <img
+        src={src}
+        alt={item.name}
+        className={cn(
+          'w-auto rounded-xl object-contain',
+          fit ? 'min-h-0 max-h-full max-w-full' : 'max-h-[calc(100dvh_-_8rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] max-w-[calc(100vw_-_2rem_-_env(safe-area-inset-left)_-_env(safe-area-inset-right))]',
+        )}
+      />
+    </PinchZoom>
   )
 }
 

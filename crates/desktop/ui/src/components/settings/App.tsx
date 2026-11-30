@@ -3,10 +3,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getVersion } from '@tauri-apps/api/app'
 import { listen } from '@tauri-apps/api/event'
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart'
-import { LoaderCircle } from 'lucide-react'
-import { useEffect } from 'react'
-import { notify as toast } from '@/lib/notify'
-import { Row, Section, useAction } from '@/components/settings/shared'
+import { LoaderCircle, RefreshCw } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { notify } from '@/lib/notify'
+import { Row, Section, errorText, useAction } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Licences } from '@/components/settings/Licences'
@@ -14,6 +14,7 @@ import { isDesktop } from '@/lib/platform'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { checkUpdate, installUpdate, isTauri } from '@/lib/tauri'
 import { useUpdate } from '@/lib/update'
+import { cn } from '@/lib/utils'
 import { INITIAL, diagnostics } from '@/lib/link-status'
 import { LOCAL, useEngines } from '@/link/engines'
 import { useConnection } from '@/store/connection'
@@ -22,6 +23,15 @@ import { useOnboarding } from '@/lib/onboarding/state'
 
 const AUTOSTART = ['autostart'] as const
 const APP_VERSION = ['app-version'] as const
+
+type CheckOutcome =
+  | { kind: 'up-to-date'; version: string | null }
+  | { kind: 'ready'; version: string }
+  | { kind: 'error'; message: string }
+
+function formatVersion(version: string): string {
+  return `v${version.replace(/^v/i, '')}`
+}
 
 /** 188 A2: Settings › General › App — the desktop app, the node it talks to and the link to it. */
 export function App() {
@@ -40,6 +50,8 @@ export function App() {
   })
   // 39 §4.2: the bundle's version and the one that installs at quit.
   const pending = useUpdate((s) => s.pending)
+  const checkState = useUpdate((s) => s.checkState)
+  const [checkOutcome, setCheckOutcome] = useState<CheckOutcome | null>(null)
   const appVersion = useQuery({
     queryKey: APP_VERSION,
     queryFn: getVersion,
@@ -57,14 +69,42 @@ export function App() {
   const setAutostart = useAction((on: boolean) => (on ? enable() : disable()), {
     onSuccess: (_, on) => qc.setQueryData(AUTOSTART, on),
   })
-  const check = useAction(checkUpdate, {
-    onSuccess: (version) => {
-      useUpdate.setState({ pending: version })
-      if (!version) toast.message('Up to date')
+  const check = useAction(
+    async (_prevPending: string | null) => {
+      setCheckOutcome(null)
+      try {
+        return await checkUpdate()
+      } finally {
+        useUpdate.setState({ checkState: { phase: 'idle' } })
+      }
     },
-  })
+    {
+      onSuccess: (version, prevPending) => {
+        useUpdate.setState({ pending: version })
+        if (!version) {
+          const current = appVersion.data ?? null
+          setCheckOutcome({ kind: 'up-to-date', version: current })
+          notify.message(current ? `Up to date (${formatVersion(current)})` : 'Up to date')
+        } else if (version === prevPending) {
+          setCheckOutcome({ kind: 'up-to-date', version })
+          notify.message(`Up to date (${formatVersion(version)})`)
+        } else {
+          setCheckOutcome({ kind: 'ready', version })
+        }
+      },
+      onError: (e) => {
+        const message = errorText(e)
+        setCheckOutcome({ kind: 'error', message })
+        notify.error(message)
+      },
+    },
+  )
   const install = useAction(installUpdate)
   const { reset: resetInstall } = install
+  // Clear a prior check outcome when a new (possibly background) check begins.
+  useEffect(() => {
+    if (checkState.phase !== 'idle') setCheckOutcome(null)
+  }, [checkState.phase])
   // `install_update` answers before the quit handshake runs; `isSuccess` holds until the process is gone.
   // Cancelling the pre-quit sheet emits `quit-cancel`, which resets the button back to "Install and restart".
   useEffect(() => {
@@ -83,6 +123,38 @@ export function App() {
     }
   }, [desktop, resetInstall])
   const restarting = install.isPending || install.isSuccess
+  const checking = check.isPending || checkState.phase !== 'idle'
+  const statusLine = checking ? (
+    <div role="status" aria-live="polite" className="mt-1 flex items-center gap-1.5 text-xs text-fg-tertiary">
+      <LoaderCircle className="size-3 shrink-0 animate-spin" />
+      <span>
+        {checkState.phase === 'downloading'
+          ? `Downloading ${formatVersion(checkState.version)}…`
+          : 'Checking for updates…'}
+      </span>
+    </div>
+  ) : checkOutcome ? (
+    <div
+      role={checkOutcome.kind === 'error' ? 'alert' : 'status'}
+      aria-live="polite"
+      className={cn(
+        'mt-1 text-xs',
+        checkOutcome.kind === 'error'
+          ? 'text-danger'
+          : checkOutcome.kind === 'ready'
+            ? 'text-fg-secondary'
+            : 'text-fg-tertiary',
+      )}
+    >
+      {checkOutcome.kind === 'error'
+        ? checkOutcome.message
+        : checkOutcome.kind === 'ready'
+          ? `${formatVersion(checkOutcome.version)} ready to install`
+          : checkOutcome.version
+            ? `Up to date (${formatVersion(checkOutcome.version)})`
+            : 'Up to date'}
+    </div>
+  ) : null
 
   return (
     <>
@@ -91,14 +163,36 @@ export function App() {
           <Row label="Open at login" description={autostart.isError ? 'Unavailable outside the app.' : undefined}>
             <Switch checked={autostart.data ?? false} disabled={!autostart.isSuccess || setAutostart.isPending} onCheckedChange={(v) => setAutostart.mutate(v)} />
           </Row>
-          <Row label="App" description={pending ? `theuth ${appVersion.data ?? ''} · ${pending} installs when you quit` : `theuth ${appVersion.data ?? ''}`}>
+          <Row
+            label="App"
+            description={
+              <>
+                <div>{pending ? `theuth ${appVersion.data ?? ''} · ${pending} installs when you quit` : `theuth ${appVersion.data ?? ''}`}</div>
+                {statusLine}
+              </>
+            }
+          >
             {pending ? (
-              <Button variant="outline" size="sm" disabled={restarting} onClick={() => install.mutate(undefined)}>
-                {restarting && <LoaderCircle className="animate-spin" />} {restarting ? 'Restarting…' : 'Install and restart'}
-              </Button>
+              <>
+                <Button variant="outline" size="sm" disabled={checking || restarting} onClick={() => install.mutate(undefined)}>
+                  {restarting && <LoaderCircle className="size-3.5 animate-spin" />}
+                  {restarting ? 'Restarting…' : 'Install and restart'}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  aria-label="Check for a newer update"
+                  title="Check for a newer update"
+                  disabled={checking || restarting}
+                  onClick={() => check.mutate(pending)}
+                >
+                  <RefreshCw className={cn('size-3.5', checking && 'animate-spin')} />
+                </Button>
+              </>
             ) : (
-              <Button variant="outline" size="sm" disabled={check.isPending} onClick={() => check.mutate(undefined)}>
-                {check.isPending ? 'Checking…' : 'Check for updates'}
+              <Button variant="outline" size="sm" disabled={checking || restarting} onClick={() => check.mutate(null)}>
+                {checking && <LoaderCircle className="size-3.5 animate-spin" />}
+                {checking ? 'Checking…' : 'Check for updates'}
               </Button>
             )}
           </Row>
@@ -165,7 +259,7 @@ function LinkDiagnostics() {
     <Section
       title="Connection"
       actions={
-        <Button variant="outline" size="sm" onClick={() => navigator.clipboard.writeText(text).then(() => toast.message('Copied'), () => toast.error('Copy failed'))}>
+        <Button variant="outline" size="sm" onClick={() => navigator.clipboard.writeText(text).then(() => notify.message('Copied'), () => notify.error('Copy failed'))}>
           Copy diagnostics
         </Button>
       }

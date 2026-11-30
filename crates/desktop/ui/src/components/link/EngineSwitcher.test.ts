@@ -38,7 +38,8 @@ vi.mock('@/components/ui/dropdown-menu', async () => {
   }
 })
 
-const MACHINE_METHODS = ['config_flag_get', 'config_flag_set', 'mesh_rename', 'mesh_set_hub', 'mesh_set_nearby', 'mesh_status', 'sessions_status', 'vault_rotate', 'vault_rotation']
+const MACHINE_METHODS = ['config_flag_get', 'config_flag_set', 'mesh_rename', 'mesh_set_nearby', 'mesh_status', 'sessions_status']
+const MESH_METHODS = ['mesh_add', 'mesh_rename', 'mesh_set_hub', 'mesh_set_messaging', 'mesh_status', 'vault_rotate', 'vault_rotation']
 const makeDiscovery = (methods: readonly string[], phase: Discovery['phase'] = 'ready'): Discovery => ({
   phase,
   capabilities: null,
@@ -83,7 +84,7 @@ test('an engine without cloud nodes shows no entry', () => {
   expect(render().some((t) => t.includes('Add a cloud node'))).toBe(false)
 })
 
-test('Manage… opens devices on unpaired iOS and machine on iOS paired to a mesh hub', () => {
+test('Manage… opens devices on unpaired iOS and mesh on iOS paired to a mesh hub', () => {
   scope('local').connection.setState({ discovery: makeDiscovery([]) })
   render()
   const manage = [...host!.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((e) => e.textContent?.includes('Manage…'))!
@@ -93,25 +94,28 @@ test('Manage… opens devices on unpaired iOS and machine on iOS paired to a mes
   act(() => root?.unmount())
   host!.remove()
   env.engines = [{ id: 'mesh-1', kind: 'mesh', pairedAt: 1 }]
-  scope('mesh-1').connection.setState({ discovery: makeDiscovery(MACHINE_METHODS) })
+  scope('mesh-1').connection.setState({ discovery: makeDiscovery(MESH_METHODS) })
   render()
   const managePaired = [...host!.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((e) => e.textContent?.includes('Manage…'))!
   act(() => managePaired.click())
-  expect(env.navigate).toHaveBeenLastCalledWith({ to: '/settings/$tab', params: { tab: 'machine' }, search: {} })
+  expect(env.navigate).toHaveBeenLastCalledWith({ to: '/settings/$tab', params: { tab: 'mesh' }, search: {} })
 })
 
-test('manageSettingsTab: desktop stays on machine; paired hub opens machine; unpaired or incapable hub opens devices', () => {
+test('manageSettingsTab: desktop opens mesh; paired hub opens mesh; machine-only opens machine; unpaired or incapable hub opens devices', () => {
   const iosLocal = makeDiscovery([])
-  const hubReady = makeDiscovery(MACHINE_METHODS)
+  const hubReady = makeDiscovery(MESH_METHODS)
+  const machineOnly = makeDiscovery(MACHINE_METHODS)
   const hubConnecting = makeDiscovery([], 'connecting')
   const hubIncapable = makeDiscovery(['mesh_status'])
   const hubFailed = makeDiscovery([], 'failed')
 
-  expect(manageSettingsTab(true, iosLocal)).toBe('machine')
-  expect(manageSettingsTab(false, iosLocal, hubReady)).toBe('machine')
-  expect(manageSettingsTab(false, iosLocal, hubConnecting)).toBe('machine')
+  expect(manageSettingsTab(true, iosLocal)).toBe('mesh')
+  expect(manageSettingsTab(false, iosLocal, hubReady)).toBe('mesh')
+  expect(manageSettingsTab(false, iosLocal, hubConnecting)).toBe('mesh')
+  expect(manageSettingsTab(false, iosLocal, machineOnly)).toBe('machine')
   expect(manageSettingsTab(false, iosLocal, hubIncapable)).toBe('devices')
   expect(manageSettingsTab(false, iosLocal, hubFailed)).toBe('devices')
   expect(manageSettingsTab(false, iosLocal)).toBe('devices')
-  expect(manageSettingsTab(false, hubReady)).toBe('machine')
+  expect(manageSettingsTab(false, hubReady)).toBe('mesh')
+  expect(manageSettingsTab(false, machineOnly)).toBe('machine')
 })

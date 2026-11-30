@@ -518,10 +518,27 @@ pub struct ConfirmPeer {
     pub keep: bool,
 }
 
-/// `ask` → `Result<(), String>`: change this engine's lease preference; written
+/// `ask` → `Result<LeaseState, String>`: change this engine's lease preference; written
 /// to `mesh.hub` in config and advertised.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SetHubPref(pub HubPref);
+
+/// `ask` → `Result<String, String>`: set the mesh's display name (`mesh_meta["name"]`,
+/// replicated mesh-wide); returns the trimmed stored name.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetMeshName(pub String);
+
+/// `ask` → `Result<EngineClass, String>`: pin this engine's machine class (`Some`), or
+/// clear the override back to auto-detection (`None`); written to `mesh.class` in config.
+/// Returns the effective class.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SetClass(pub Option<EngineClass>);
+
+/// `ask` → `Result<LeaseState, String>`: force `EngineId` (self or reachable peer) to hold
+/// the hub lease immediately by writing replicated `mesh_meta["hub_force"]`, gossiping
+/// `ForceHub`, and re-running election.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ForceHub(pub EngineId);
 
 /// `ask` → `Result<String, String>`: a pairing string another engine can
 /// `t mesh add` (`t mesh pair`).
@@ -630,6 +647,10 @@ enum GossipMsg {
     LeaseRelease {
         id: EngineId,
     },
+    ForceHub {
+        target: EngineId,
+        at_ms: u64,
+    },
 }
 
 /// What this engine last heard from a peer.
@@ -662,6 +683,8 @@ struct Ctx {
     store: store::Store,
     net: Arc<Net>,
     events: broadcast::Sender<MeshEvent>,
+    gossip_tx: broadcast::Sender<GossipMsg>,
+    replica_handle: std::sync::OnceLock<replica::ReplicaHandle>,
     first_seen_ms: u64,
     started_ms: u64,
     live: Mutex<Live>,
@@ -683,6 +706,15 @@ impl Ctx {
             .map_err(|e| format!("write {}: {e}", self.config_path.display()))
     }
 
+    /// Capture pending replicated writes immediately when replica is attached.
+    async fn flush_replica(&self) {
+        if let Some(h) = self.replica_handle.get()
+            && let Err(e) = h.flush().await
+        {
+            tracing::debug!("mesh: replica flush: {e:#}");
+        }
+    }
+
     fn lease(&self) -> LeaseState {
         Self::lock(&self.live).lease.clone()
     }
@@ -698,22 +730,39 @@ impl Ctx {
             .meta_get("name")
             .await
             .map_err(|e| e.to_string())?;
+        // 183 §9.2: the replicated `engine_stats` rows.
+        let stats = self.store.stats().await.map_err(|e| e.to_string())?;
+        let hub_by_id: HashMap<&EngineId, HubPref> =
+            stats.iter().map(|s| (&s.id, s.hub_pref)).collect();
+        let peers = peers
+            .iter()
+            .map(|p| {
+                let mut peer = self.net.peer_of(p);
+                // Hydrate `hub_pref` from replicated `engine_stats` (fallback to `peers` table)
+                // so a peer's hub preference is never stale.
+                if let Some(&pref) = hub_by_id.get(&peer.id) {
+                    peer.hub_pref = pref;
+                }
+                peer
+            })
+            .collect();
         let cfg = self.cfg();
         Ok(MeshStatus {
             self_id: self.net.id.clone(),
             self_name: self.net.name(),
             mesh_name,
-            peers: peers.iter().map(|p| self.net.peer_of(p)).collect(),
+            peers,
             lease: self.lease(),
             traffic: self.net.traffic(),
             replica: replica::stats().await,
-            // 183 §9.2: the replicated `engine_stats` rows.
-            stats: self.store.stats().await.map_err(|e| e.to_string())?,
+            stats,
             relay: self.net.relay_state(),
             messaging_off: cfg.messaging_off.into_iter().map(EngineId).collect(),
             nearby: cfg.nearby,
             quarantined: self.net.quarantined().await.map_err(|e| e.to_string())?,
             docs_homes_on: self.docs_gate().await.homes_on,
+            self_hub_pref: cfg.hub,
+            self_class_override: cfg.class,
         })
     }
 
@@ -742,18 +791,20 @@ impl Ctx {
     /// carry liveness.
     async fn refresh_stats(&self) {
         let cfg = self.cfg();
+        let hub = cfg.hub;
         let (id, started, data_dir) = (
             self.net.id.clone(),
             self.started_ms,
             self.rt.data_dir.clone(),
         );
-        let Ok(s) = tokio::task::spawn_blocking(move || {
+        let Ok(mut s) = tokio::task::spawn_blocking(move || {
             stats::probe(id, started, &data_dir, &cfg.workspaces, cfg.class)
         })
         .await
         else {
             return;
         };
+        s.hub_pref = hub;
         if Self::lock(&self.live).self_stats == s {
             return;
         }
@@ -761,10 +812,12 @@ impl Ctx {
     }
 
     /// Write `s` as our `engine_stats` row (current `hub_pref`), remember it.
-    async fn write_stats(&self, s: EngineStats) {
+    async fn write_stats(&self, mut s: EngineStats) {
+        let hub_pref = self.cfg().hub;
+        s.hub_pref = hub_pref;
         match self
             .store
-            .put_stats(&s, self.cfg().hub, self.first_seen_ms, now_ms())
+            .put_stats(&s, hub_pref, self.first_seen_ms, now_ms())
             .await
         {
             Ok(hlc) => {
@@ -774,6 +827,7 @@ impl Ctx {
             }
             Err(e) => tracing::warn!("mesh: engine_stats: {e:#}"),
         }
+        self.flush_replica().await;
     }
 
     /// Election over the connected, heartbeating set (67 §4.3–§4.5). A peer
@@ -785,10 +839,11 @@ impl Ctx {
         let cfg = self.cfg();
         let lapse_ms = cfg.lapse_secs * 1000;
         let mut cands = Vec::new();
-        let (incumbent, self_stats, seen) = {
+        let (incumbent, incumbent_since_ms, self_stats, seen) = {
             let live = Self::lock(&self.live);
             (
                 live.lease.holder.clone(),
+                live.lease.since_ms,
                 live.self_stats.clone(),
                 live.seen.clone(),
             )
@@ -831,12 +886,23 @@ impl Ctx {
                 Err(e) => tracing::warn!("mesh: engine_stats for {id}: {e:#}"),
             }
         }
+        let force = self.store.hub_force_get().await.ok().flatten();
+        let forced_target = lease::active_force(
+            &cands,
+            incumbent.as_ref(),
+            incumbent_since_ms,
+            now,
+            force.as_ref(),
+        )
+        .map(|c| c.id.clone());
         let dual = incumbent.as_ref() == Some(&self.net.id) && !claimers.is_empty();
         // 182 S9: for its first `lapse` + 30 s a (re)started engine does not take
         // the lease from a connected holder that has been up longer — it follows
         // it; rank decides later, under the handover grace (no churn on restart).
-        // A `Prefer` engine follows only a `Prefer` elder.
-        let elder = (now.saturating_sub(self.started_ms) < lapse_ms + RESTART_HOLD_MS)
+        // A `Prefer` engine follows only a `Prefer` elder. An active `hub_force`
+        // bypasses the restart-elder hold.
+        let elder = (forced_target.is_none()
+            && now.saturating_sub(self.started_ms) < lapse_ms + RESTART_HOLD_MS)
             .then(|| lease::restart_elder(&cands, &claimers, cfg.hub, self.started_ms))
             .flatten();
         let holder = match elder {
@@ -844,18 +910,22 @@ impl Ctx {
             None => lease::resolve(
                 &cands,
                 incumbent.as_ref(),
+                incumbent_since_ms,
                 &self.net.id,
                 &claimers,
                 now,
                 cfg.probation_secs * 1000,
                 cfg.handover_secs * 1000,
+                force.as_ref(),
             ),
         };
         if holder == incumbent {
             return;
         }
+        let is_forced = forced_target.is_some() && holder == forced_target;
         let reason = match (&holder, &incumbent) {
             (None, _) => "none",
+            _ if is_forced => "force",
             // 182 D5: two holders met; the loser releases at once.
             _ if dual => "two holders",
             (Some(h), _)
@@ -869,9 +939,14 @@ impl Ctx {
             (Some(_), Some(inc)) if cands.iter().any(|c| &c.id == inc) => "handover",
             (Some(_), Some(_)) => hint,
         };
+        let since_ms = if is_forced {
+            now.max(force.as_ref().map_or(now, |f| f.at_ms))
+        } else {
+            now
+        };
         let lease = LeaseState {
             holder: holder.clone(),
-            since_ms: now,
+            since_ms,
             reason: reason.to_owned(),
         };
         Self::lock(&self.live).lease = lease.clone();
@@ -879,7 +954,7 @@ impl Ctx {
             "mesh: lease → {:?} ({reason})",
             holder.as_ref().map(|h| &h.0[..8.min(h.0.len())])
         );
-        if let Err(e) = self.store.lease_log(now, holder.as_ref(), reason).await {
+        if let Err(e) = self.store.lease_log(since_ms, holder.as_ref(), reason).await {
             tracing::warn!("mesh: lease_log: {e:#}");
         }
         self.emit(MeshEvent::Lease(lease)).await;
@@ -922,6 +997,7 @@ impl Ctx {
             return;
         };
         let (sender, mut receiver) = topic.split();
+        let mut gossip_out = self.gossip_tx.subscribe();
         let mut peer_events = self.net.subscribe_peers();
         let mut peers_gen = self.net.peers_gen.subscribe();
         let mut tick = tokio::time::interval(Duration::from_secs(self.cfg().heartbeat_secs.max(1)));
@@ -965,6 +1041,15 @@ impl Ctx {
                     warming = false;
                     self.recompute("start").await;
                 }
+                msg = gossip_out.recv() => match msg {
+                    Ok(m) => {
+                        if let Ok(bytes) = serde_json::to_vec(&m) {
+                            let _ = sender.broadcast(bytes.into()).await;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => {}
+                },
                 _ = tick.tick() => {
                     let now = now_ms();
                     let connected = self.net.connected();
@@ -996,6 +1081,13 @@ impl Ctx {
                         {
                             tracing::debug!("mesh: gossip about {id} via {} dropped: not paired", msg.delivered_from.fmt_short());
                         }
+                        Ok(GossipMsg::ForceHub { target, .. })
+                            if !self.net.is_paired(&msg.delivered_from)
+                                || (target != self.net.id
+                                    && !self.net.gossip_admits(&msg.delivered_from, &target)) =>
+                        {
+                            tracing::debug!("mesh: gossip ForceHub({target}) via {} dropped: not paired", msg.delivered_from.fmt_short());
+                        }
                         Ok(hb @ GossipMsg::Heartbeat { .. }) => {
                             self.on_heartbeat(hb);
                             // 182 D5: a starting engine elects on the first heartbeat (not the
@@ -1007,6 +1099,17 @@ impl Ctx {
                         Ok(GossipMsg::LeaseRelease { id }) => {
                             Self::lock(&self.live).seen.remove(&id);
                             self.recompute("release").await;
+                        }
+                        Ok(GossipMsg::ForceHub { target, at_ms }) => {
+                            let existing = self.store.hub_force_get().await.ok().flatten();
+                            if existing.is_none_or(|e| at_ms > e.at_ms)
+                                && let Err(e) = self.store.hub_force_set(&target, at_ms).await
+                            {
+                                tracing::warn!("mesh: hub_force_set: {e:#}");
+                            }
+                            warming = false;
+                            self.recompute("force").await;
+                            self.emit(MeshEvent::Changed { reason: "hub_force".into() }).await;
                         }
                         Err(e) => tracing::debug!("mesh: gossip payload: {e}"),
                     },
@@ -1199,7 +1302,7 @@ impl Message<ConfirmPeer> for Mesh {
 
 #[cfg(not(target_os = "ios"))]
 impl Message<SetHubPref> for Mesh {
-    type Reply = Result<(), String>;
+    type Reply = Result<LeaseState, String>;
 
     async fn handle(&mut self, m: SetHubPref, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         runtime::write_config_value(
@@ -1214,7 +1317,106 @@ impl Message<SetHubPref> for Mesh {
         let s = Ctx::lock(&self.ctx.live).self_stats.clone();
         self.ctx.write_stats(s).await;
         self.ctx.recompute("hub_pref").await;
-        Ok(())
+        self.ctx
+            .emit(MeshEvent::Changed {
+                reason: "hub_pref".into(),
+            })
+            .await;
+        Ok(self.ctx.lease())
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<SetMeshName> for Mesh {
+    type Reply = Result<String, String>;
+
+    async fn handle(&mut self, m: SetMeshName, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let name = m.0.trim();
+        if name.is_empty() {
+            return Err("a mesh needs a name".into());
+        }
+        self.ctx
+            .store
+            .meta_set("name", name)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        self.ctx.flush_replica().await;
+        self.ctx
+            .emit(MeshEvent::Changed {
+                reason: "mesh_name".into(),
+            })
+            .await;
+        Ok(name.to_owned())
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<SetClass> for Mesh {
+    type Reply = Result<EngineClass, String>;
+
+    async fn handle(&mut self, m: SetClass, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let val = m.0.map(store::class_str).unwrap_or("null");
+        self.ctx.write_config("class", val)?;
+        Ctx::lock(&self.ctx.cfg).class = m.0;
+        let class = tokio::task::spawn_blocking(move || stats::effective_class(m.0))
+            .await
+            .map_err(|e| format!("probe class: {e}"))?;
+        let mut s = Ctx::lock(&self.ctx.live).self_stats.clone();
+        s.class = class;
+        s.class_pinned = m.0.is_some();
+        self.ctx.write_stats(s).await;
+        self.ctx.recompute("class").await;
+        self.ctx
+            .emit(MeshEvent::Changed {
+                reason: "class".into(),
+            })
+            .await;
+        Ok(class)
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Message<ForceHub> for Mesh {
+    type Reply = Result<LeaseState, String>;
+
+    async fn handle(&mut self, m: ForceHub, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let target = m.0;
+        let is_self = target == self.ctx.net.id;
+        if !is_self {
+            let peers = self.ctx.store.peers().await.map_err(|e| format!("{e:#}"))?;
+            if !peers.iter().any(|p| p.id == target) {
+                return Err(format!("unknown machine {target}"));
+            }
+            if !self.ctx.net.connected().iter().any(|(id, _)| id == &target) {
+                return Err(format!("machine {target} is offline"));
+            }
+            // If `mesh_force_hub` just promoted a previously-`Never` peer to `Prefer`,
+            // wait briefly for its replicated `engine_stats.hub_pref` to land here.
+            for _ in 0..20 {
+                match self.ctx.store.candidate(&target, 0, now_ms()).await {
+                    Ok(Some(c)) if c.hub_pref != HubPref::Never => break,
+                    _ => tokio::time::sleep(Duration::from_millis(25)).await,
+                }
+            }
+        }
+        let at_ms = now_ms().max(self.ctx.lease().since_ms.saturating_add(1));
+        self.ctx
+            .store
+            .hub_force_set(&target, at_ms)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        self.ctx.flush_replica().await;
+        let _ = self.ctx.gossip_tx.send(GossipMsg::ForceHub {
+            target: target.clone(),
+            at_ms,
+        });
+        self.ctx.recompute("force").await;
+        self.ctx
+            .emit(MeshEvent::Changed {
+                reason: "hub_force".into(),
+            })
+            .await;
+        Ok(self.ctx.lease())
     }
 }
 
@@ -1341,7 +1543,7 @@ impl Message<Rename> for Mesh {
         if name.is_empty() {
             return Err("a machine needs a name".into());
         }
-        if m.id == self.ctx.net.id {
+        let r = if m.id == self.ctx.net.id {
             self.ctx
                 .write_config("name", &serde_json::json!(name).to_string())?;
             Ctx::lock(&self.ctx.cfg).name = name.to_owned();
@@ -1352,7 +1554,16 @@ impl Message<Rename> for Mesh {
         } else {
             self.ctx.net.rename_peer(&m.id, name).await
         }
-        .map_err(|e| format!("{e:#}"))
+        .map_err(|e| format!("{e:#}"));
+        if r.is_ok() {
+            self.ctx.flush_replica().await;
+            self.ctx
+                .emit(MeshEvent::Changed {
+                    reason: "rename".into(),
+                })
+                .await;
+        }
+        r
     }
 }
 
@@ -1547,6 +1758,7 @@ impl runtime::Plugin for MeshPlugin {
         let alone = store.peers().await.map(|p| p.is_empty()).unwrap_or(false);
 
         let (events, _) = broadcast::channel(256);
+        let (gossip_tx, _) = broadcast::channel(64);
         let started_ms = now_ms();
         let machine = platform::process::machine();
         let initial_class = cfg.class.unwrap_or(EngineClass::Desktop);
@@ -1564,6 +1776,8 @@ impl runtime::Plugin for MeshPlugin {
             os_name: machine.os_name.clone(),
             arch: machine.arch.into(),
             host: machine.host.clone(),
+            hub_pref: cfg.hub,
+            class_pinned: cfg.class.is_some(),
         };
         // Spawn `stats::probe` (`pmset` + git walk) asynchronously so it never blocks
         // `MeshPlugin::start`; the background attach task joins it and writes the full row.
@@ -1589,6 +1803,8 @@ impl runtime::Plugin for MeshPlugin {
             store,
             net: net.clone(),
             events,
+            gossip_tx,
+            replica_handle: std::sync::OnceLock::new(),
             first_seen_ms: identity.first_seen_ms,
             started_ms,
             live: Mutex::new(Live {
@@ -1643,6 +1859,7 @@ impl runtime::Plugin for MeshPlugin {
                         tracing::info!(
                             "mesh: peers/engine_stats/availability/mesh_meta replicated"
                         );
+                        let _ = c.replica_handle.set(h.clone());
                         handle = Some(h);
                     }
                     Err(e) => tracing::info!("mesh: replication unavailable ({e}); local only"),
@@ -1666,6 +1883,45 @@ impl runtime::Plugin for MeshPlugin {
                 if let Err(e) = h.restamp_own_stats(&id).await {
                     tracing::warn!("mesh: engine_stats restamp: {e:#}");
                 }
+                // Subscribe to incoming replicated updates so mesh_meta / engine_stats /
+                // peers changes trigger immediate lease recomputation + MeshEvent::Changed.
+                let mut feed = h.subscribe();
+                let own_origin = h.origin().clone();
+                let c2 = c.clone();
+                let stop = c.rt.shutdown.clone();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            () = stop.cancelled() => break,
+                            ev = feed.recv() => match ev {
+                                Ok(batch) => {
+                                    if batch.origin == own_origin {
+                                        continue;
+                                    }
+                                    let (need_recompute, reason) =
+                                        replica_change_effect(&batch.changes);
+                                    if need_recompute {
+                                        c2.recompute("replica").await;
+                                    }
+                                    if let Some(reason) = reason {
+                                        c2.emit(MeshEvent::Changed {
+                                            reason: reason.into(),
+                                        })
+                                        .await;
+                                    }
+                                }
+                                Err(broadcast::error::RecvError::Lagged(_)) => {
+                                    c2.recompute("replica").await;
+                                    c2.emit(MeshEvent::Changed {
+                                        reason: "replica".into(),
+                                    })
+                                    .await;
+                                }
+                                Err(broadcast::error::RecvError::Closed) => break,
+                            }
+                        }
+                    }
+                });
                 reannounce_on_connect_with(&c.rt, h, "engine_stats", "id = ?", id, None);
             }
         });
@@ -1794,6 +2050,63 @@ async fn tell_secrets_engine(rt: Runtime, id: EngineId) {
     {
         let _ = s.tell(secrets::SetEngine(id.0)).await;
     }
+}
+
+/// Classify an incoming replicated change batch for the mesh plugin.
+///
+/// Returns `(need_recompute, changed_reason)`:
+/// - `need_recompute`: whether the hub lease should be recomputed immediately
+/// - `changed_reason`: the `MeshEvent::Changed { reason }` to emit, if any
+#[cfg(any(not(target_os = "ios"), test))]
+fn replica_change_effect(changes: &[replica::Change]) -> (bool, Option<&'static str>) {
+    let mut need_recompute = false;
+    let mut reason: Option<&'static str> = None;
+    for ch in changes {
+        match ch.table.as_str() {
+            "mesh_meta" => match ch.pk.as_str() {
+                "hub_force" => {
+                    need_recompute = true;
+                    reason = Some("hub_force");
+                }
+                "name" => {
+                    reason = Some("mesh_name");
+                }
+                _ => {
+                    reason.get_or_insert("replica");
+                }
+            },
+            "engine_stats" => {
+                need_recompute = true;
+                match ch.column.as_deref() {
+                    Some("hub_pref") => reason = Some("hub_pref"),
+                    Some("class" | "class_pinned") => reason = Some("class"),
+                    _ => {
+                        reason.get_or_insert("replica");
+                    }
+                }
+            }
+            "peers" => match ch.column.as_deref() {
+                None => {
+                    need_recompute = true;
+                    reason.get_or_insert("replica");
+                }
+                Some("name") => {
+                    reason = Some("rename");
+                }
+                Some("hub_pref") => {
+                    need_recompute = true;
+                    reason = Some("hub_pref");
+                }
+                Some("removed_ms") => {
+                    need_recompute = true;
+                    reason.get_or_insert("replica");
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    (need_recompute, reason)
 }
 
 #[cfg(test)]
@@ -1963,5 +2276,60 @@ mod tests {
             "no frame from the holder yet"
         );
         assert!(!docs_homes_on(false, false, Some(true)), "own floor fails");
+    }
+
+    #[test]
+    fn mesh_event_changed_wire_shape() {
+        let ev = MeshEvent::Changed {
+            reason: "mesh_name".into(),
+        };
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "type": "changed",
+                "data": { "reason": "mesh_name" }
+            })
+        );
+    }
+
+    #[test]
+    fn replica_change_effect_classifies_mesh_tables() {
+        let mk = |table: &str, pk: &str, col: Option<&str>| replica::Change {
+            table: table.into(),
+            pk: pk.into(),
+            column: col.map(str::to_string),
+            value: None,
+            hlc: replica::Hlc {
+                wall_ms: 1,
+                counter: 0,
+                origin: replica::PeerId("p".into()),
+            },
+            deleted: false,
+        };
+        assert_eq!(
+            replica_change_effect(&[mk("mesh_meta", "name", Some("value"))]),
+            (false, Some("mesh_name"))
+        );
+        assert_eq!(
+            replica_change_effect(&[mk("mesh_meta", "hub_force", Some("value"))]),
+            (true, Some("hub_force"))
+        );
+        assert_eq!(
+            replica_change_effect(&[mk("engine_stats", "a", Some("hub_pref"))]),
+            (true, Some("hub_pref"))
+        );
+        assert_eq!(
+            replica_change_effect(&[mk("engine_stats", "a", Some("class"))]),
+            (true, Some("class"))
+        );
+        assert_eq!(
+            replica_change_effect(&[mk("peers", "a", Some("name"))]),
+            (false, Some("rename"))
+        );
+        assert_eq!(
+            replica_change_effect(&[mk("availability", "a", Some("state"))]),
+            (false, None)
+        );
     }
 }

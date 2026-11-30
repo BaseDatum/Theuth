@@ -97,7 +97,16 @@ pub trait NetworkApi {
     async fn mesh_add(&self, pairing: String) -> RpcResult<mesh::Peer>;
     /// This engine's hub lease preference (67 §4.5); written to `mesh.hub`.
     #[method(name = "mesh_set_hub")]
-    async fn mesh_set_hub(&self, pref: mesh::HubPref) -> RpcResult<()>;
+    async fn mesh_set_hub(&self, pref: mesh::HubPref) -> RpcResult<mesh::LeaseState>;
+    /// Rename the mesh itself (replicated `mesh_meta["name"]`, mesh-wide).
+    #[method(name = "mesh_set_name")]
+    async fn mesh_set_name(&self, name: String) -> RpcResult<String>;
+    /// Override this engine's machine class (`null` = auto); written to local config `mesh.class`.
+    #[method(name = "mesh_set_class")]
+    async fn mesh_set_class(&self, class: Option<mesh::EngineClass>) -> RpcResult<mesh::EngineClass>;
+    /// Make `id` (this engine or a reachable peer) the hub immediately.
+    #[method(name = "mesh_force_hub", with_extensions)]
+    async fn mesh_force_hub(&self, id: mesh::EngineId) -> RpcResult<mesh::LeaseState>;
     /// 183 §6.8: engines the Nearby browse sees, not paired; empty while no window is open.
     #[method(name = "mesh_nearby")]
     async fn mesh_nearby(&self) -> RpcResult<Vec<mesh::NearbyEngine>>;
@@ -238,8 +247,87 @@ impl NetworkApiServer for Server {
         send(&mesh_actor()?, mesh::AddPeer(pairing)).await
     }
 
-    async fn mesh_set_hub(&self, pref: mesh::HubPref) -> RpcResult<()> {
+    async fn mesh_set_hub(&self, pref: mesh::HubPref) -> RpcResult<mesh::LeaseState> {
         send(&mesh_actor()?, mesh::SetHubPref(pref)).await
+    }
+
+    async fn mesh_set_name(&self, name: String) -> RpcResult<String> {
+        send(&mesh_actor()?, mesh::SetMeshName(name)).await
+    }
+
+    async fn mesh_set_class(
+        &self,
+        class: Option<mesh::EngineClass>,
+    ) -> RpcResult<mesh::EngineClass> {
+        send(&mesh_actor()?, mesh::SetClass(class)).await
+    }
+
+    async fn mesh_force_hub(
+        &self,
+        ext: &Extensions,
+        id: mesh::EngineId,
+    ) -> RpcResult<mesh::LeaseState> {
+        let actor = mesh_actor()?;
+        let status = send(&actor, mesh::Status).await?;
+        let is_self = id == status.self_id;
+        let target_peer = if is_self {
+            None
+        } else {
+            let peer = status
+                .peers
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or_else(|| failed(format!("unknown machine {id}")))?;
+            if !peer.reachable {
+                return Err(failed(format!("machine {id} is offline")));
+            }
+            Some(peer)
+        };
+
+        // 1. Promote target to `prefer` (locally or via forwarded `mesh_set_hub`).
+        if is_self {
+            if status.self_hub_pref != mesh::HubPref::Prefer {
+                send(&actor, mesh::SetHubPref(mesh::HubPref::Prefer)).await?;
+            }
+        } else if let Some(peer) = target_peer
+            && peer.hub_pref != mesh::HubPref::Prefer
+        {
+            let res = forward::to_peer::<serde_json::Value>(
+                ext,
+                &mesh::PeerId(id.0.clone()),
+                "mesh_set_hub",
+                serde_json::json!({ "pref": mesh::HubPref::Prefer }),
+            )
+            .await?;
+            if res.is_none() {
+                return Err(failed(format!("machine {id} is offline")));
+            }
+        }
+
+        // 2. Demote other reachable `prefer` nodes to `eligible`.
+        if !is_self && status.self_hub_pref == mesh::HubPref::Prefer {
+            send(&actor, mesh::SetHubPref(mesh::HubPref::Eligible)).await?;
+        }
+        for peer in &status.peers {
+            if peer.id != id && peer.reachable && peer.hub_pref == mesh::HubPref::Prefer {
+                if let Err(e) = forward::to_peer::<serde_json::Value>(
+                    ext,
+                    &mesh::PeerId(peer.id.0.clone()),
+                    "mesh_set_hub",
+                    serde_json::json!({ "pref": mesh::HubPref::Eligible }),
+                )
+                .await
+                {
+                    tracing::warn!(
+                        peer = %peer.id,
+                        "mesh_force_hub: demote prefer peer failed: {e}"
+                    );
+                }
+            }
+        }
+
+        // 3. Write replicated `mesh_meta["hub_force"]`, gossip `ForceHub`, and recompute lease.
+        send(&actor, mesh::ForceHub(id)).await
     }
 
     // 183 Phase 2 (§10.1): one `ask` each; the mesh answers "not built yet" where

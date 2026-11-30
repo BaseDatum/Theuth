@@ -62,9 +62,11 @@ const SEALED_PREFIX: &str = "the vault is sealed";
 /// settings, `list_logins`, `list_secret_connections`, calendar sources whose URLs carry
 /// tokens, `sync_providers` / `apply_providers`), chat and session actions or content
 /// (`send_input`, `steer`, `desk_open`, `screen_context`, `list_sessions`, meetings,
-/// dictation history and audio, terminals, sandbox lifecycle), mesh and vault control
-/// (`mesh_set_*`, `mesh_rename`, `vault_*`), contacts and the pairing ceremonies, and plugin
-/// install/uninstall. The Vault tab forwards its own RPCs (`engine` param), not through here.
+/// dictation history and audio, terminals, sandbox lifecycle), mesh-wide and vault control
+/// (`mesh_set_messaging`, `mesh_set_nearby`, `mesh_set_name`, `mesh_force_hub`, `mesh_rename`,
+/// `vault_*`), contacts and the pairing ceremonies, and plugin install/uninstall. Per-node
+/// `mesh_set_hub` and `mesh_set_class` are forwardable so Settings › Network › Mesh can edit
+/// any reachable node. The Vault tab forwards its own RPCs (`engine` param), not through here.
 pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "a2a_export_put", "a2a_exports", "a2a_status", "add_acp", "autoresearch.mechanism",
     "autoresearch.settings.get", "autoresearch.settings.set", "calendar_settings_get",
@@ -80,7 +82,8 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "list_schedules", "list_tool_categories", "local_servers_probe", "mcp_server_audit",
     "meeting_live_diarization", "meeting_settings_get", "meeting_settings_set",
     "meeting_speaker_delete", "meeting_speakers", "meeting_template_delete", "meeting_template_put",
-    "meeting_template_reset", "meeting_templates", "mesh_status", "plugin_approve", "plugin_get",
+    "meeting_template_reset", "meeting_templates", "mesh_set_class", "mesh_set_hub", "mesh_status",
+    "plugin_approve", "plugin_get",
     "plugin_list", "plugin_logs", "plugin_restart", "plugin_set_enabled", "plugin_set_hidden",
     "plugin_set_order", "polish_effort", "polish_model", "provider_models", "refresh_all_models",
     "refresh_provider_models", "reload_a2a", "remove_acp", "remove_provider",
@@ -109,7 +112,8 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
 /// Substrings no allowlisted name may contain (227 §2 security review).
 pub const NEVER_FORWARDABLE: &[&str] = &[
     "send_input", "steer", "terminal", "audio", "meeting_get", "list_sessions", "vault_",
-    "mesh_set_", "contact_", "logout", "login", "secret", "token", "calendar_source",
+    "mesh_set_messaging", "mesh_set_nearby", "contact_", "logout", "login", "secret", "token",
+    "calendar_source",
 ];
 
 /// Whether `method` may run on another machine through [`MachinesApi::engine_call`].

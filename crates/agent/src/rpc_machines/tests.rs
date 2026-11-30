@@ -94,13 +94,21 @@ fn the_allowlist_is_sorted_and_carries_no_secret_values() {
         "get_external_settings", "sync_providers", "apply_providers", "contact_window",
         "mesh_pair_answer", "engine_call", "shutdown", "send_input", "steer", "desk_open",
         "sandbox_terminal", "sandbox_create", "dictation_audio_get", "meeting_get",
-        "list_sessions", "vault_rotate", "mesh_set_hub", "mesh_set_nearby", "mesh_rename",
-        "contact_remove", "logout", "calendar_sources", "calendar_source_add", "plugin_new",
-        "plugin_uninstall",
+        "list_sessions", "vault_rotate", "mesh_set_messaging", "mesh_set_nearby", "mesh_set_name",
+        "mesh_force_hub", "mesh_rename", "contact_remove", "logout", "calendar_sources",
+        "calendar_source_add", "plugin_new", "plugin_uninstall",
     ] {
         assert!(!forwardable(m), "{m} must not be forwardable");
     }
-    for m in ["set_model", "config_flag_set", "engine_caps", "list_prompt_sections", "info"] {
+    for m in [
+        "set_model",
+        "config_flag_set",
+        "engine_caps",
+        "list_prompt_sections",
+        "info",
+        "mesh_set_hub",
+        "mesh_set_class",
+    ] {
         assert!(forwardable(m), "{m}");
     }
 }

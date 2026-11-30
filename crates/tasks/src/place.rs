@@ -434,6 +434,8 @@ mod tests {
                 os_name: String::new(),
                 arch: String::new(),
                 host: String::new(),
+                hub_pref: mesh::HubPref::Eligible,
+                class_pinned: false,
             },
         }
     }

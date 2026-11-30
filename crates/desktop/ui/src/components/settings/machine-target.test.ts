@@ -146,7 +146,7 @@ test('resolveTabBinding: paired phone on LOCAL binds Network everywhere tabs to 
   const hubWithoutVms = discoveryWith(['mesh_status', 'link_status', 'a2a_status'])
 
   const machineTab = { id: 'machine', scope: 'machine' as const, required: { methods: ['mesh_status'] as const } }
-  const machinesTab = { id: 'machines', scope: 'everywhere' as const, required: { methods: ['mesh_status'] as const } }
+  const machinesTab = { id: 'mesh', scope: 'everywhere' as const, required: { methods: ['mesh_status'] as const } }
   const devicesTab = { id: 'devices', scope: 'everywhere' as const }
   const vmsTab = { id: 'vms', scope: 'machine' as const, required: { methods: ['sandbox_create'] as const } }
   const sharingTab = { id: 'shared', scope: 'everywhere' as const, required: { methods: ['mesh_status'] as const } }
@@ -280,10 +280,51 @@ test('resolveTabBinding: paired phone on LOCAL binds Network everywhere tabs to 
     }),
   ).toEqual({ aimed: null, scopeClient: 'hub-row', loading: false })
 
+  // Compute › Sandbox VMs binds to the hub by default, shows loading while connecting, respects explicit phone pick, and stays on phone when hub lacks sandbox_*.
+  expect(
+    resolveTabBinding({
+      categoryId: 'compute',
+      tab: vmsTab,
+      target: phone,
+      picked: null,
+      machines: [phone, hub],
+      active: LOCAL,
+      meshClient: 'hub-row',
+      discovery: iosDiscovery,
+      hubDiscovery,
+    }),
+  ).toEqual({ aimed: hub, scopeClient: null, loading: false })
+  expect(
+    resolveTabBinding({
+      categoryId: 'compute',
+      tab: vmsTab,
+      target: phone,
+      picked: null,
+      machines: [phone],
+      active: LOCAL,
+      meshClient: 'hub-row',
+      discovery: iosDiscovery,
+      hubDiscovery: hubConnecting,
+    }),
+  ).toEqual({ aimed: null, scopeClient: null, loading: true })
+  expect(
+    resolveTabBinding({
+      categoryId: 'compute',
+      tab: vmsTab,
+      target: phone,
+      picked: LOCAL,
+      machines: [phone, hub],
+      active: LOCAL,
+      meshClient: 'hub-row',
+      discovery: iosDiscovery,
+      hubDiscovery,
+    }),
+  ).toEqual({ aimed: phone, scopeClient: null, loading: false })
+
   // Hub that does not advertise VMs does not override aim.
   expect(
     resolveTabBinding({
-      categoryId: 'network',
+      categoryId: 'compute',
       tab: vmsTab,
       target: phone,
       picked: null,

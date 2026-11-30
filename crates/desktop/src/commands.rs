@@ -153,7 +153,7 @@ pub async fn open_window(
                 }
             })
             .build()
-            .map(drop)
+            .map(|win| crate::desktop_zoom::apply(&app, &win))
             .map_err(|e| e.to_string())
     })
     .await

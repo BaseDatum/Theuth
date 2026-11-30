@@ -82,9 +82,6 @@ export function destinationLine(d: DestinationView): string {
   return `Bitwarden · ${d.connection} › ${place} · ${d.replace ? 'replaces' : 'new'} ${kind} "${d.name}"`
 }
 
-/** Whether a file of `bytes` fits `send_max_file_mb` (D20). Unknown size: allowed, the engine checks again. */
-export const fileFits = (bytes: number | null, maxMb: number): boolean => bytes === null || bytes <= maxMb * 1024 * 1024
-
 /** The server's Premium refusal for a file Send (§12.3's mapped error). */
 export const premiumRefusal = (message: string): boolean => /file Sends need Premium/i.test(message)
 

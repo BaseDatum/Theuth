@@ -2,7 +2,13 @@ import '../components/settings/test-dom'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { useHotkeys, workspaceIndexFromKey } from './hotkeys'
+
+const mockInvoke = vi.fn().mockResolvedValue(1)
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (...args: unknown[]) => mockInvoke(...args),
+}))
+
+import { desktopZoomActionFromKey, useHotkeys, workspaceIndexFromKey } from './hotkeys'
 import { fallback, useShortcuts } from './shortcuts'
 
 function Host() {
@@ -12,10 +18,20 @@ function Host() {
 
 const origPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform')
 const origUA = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgent')
+const origTouchPoints = Object.getOwnPropertyDescriptor(Navigator.prototype, 'maxTouchPoints')
 
-function setPlatform(mac: boolean) {
+function setPlatform(mac: boolean, opts?: { tauri?: boolean; ios?: boolean }) {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: mac ? 'MacIntel' : 'Linux x86_64' })
-  Object.defineProperty(navigator, 'userAgent', { configurable: true, value: mac ? 'Macintosh' : 'X11; Linux x86_64' })
+  Object.defineProperty(navigator, 'userAgent', {
+    configurable: true,
+    value: opts?.ios ? 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' : mac ? 'Macintosh' : 'X11; Linux x86_64',
+  })
+  Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: opts?.ios ? 5 : 0 })
+  if (opts?.tauri) {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+  } else {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  }
 }
 
 let unmount = async () => {}
@@ -31,6 +47,7 @@ async function mountHost() {
 }
 
 beforeEach(() => {
+  mockInvoke.mockClear()
   setPlatform(true)
   useShortcuts.setState({
     chords: {
@@ -44,8 +61,10 @@ beforeEach(() => {
 afterEach(async () => {
   await unmount()
   document.body.innerHTML = ''
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
   if (origPlatform) Object.defineProperty(Navigator.prototype, 'platform', origPlatform)
   if (origUA) Object.defineProperty(Navigator.prototype, 'userAgent', origUA)
+  if (origTouchPoints) Object.defineProperty(Navigator.prototype, 'maxTouchPoints', origTouchPoints)
 })
 
 test('workspaceIndexFromKey maps Mod+1..9 to 0..8 on macOS and non-macOS and ignores invalid modifiers/keys', () => {
@@ -99,4 +118,70 @@ test('useHotkeys dispatches workspace switch (⌘1..⌘9), switcher (⌘`), and 
     window.removeEventListener('theuth:workspace-switcher', switcher)
     window.removeEventListener('theuth:new-workspace', created)
   }
+})
+
+test('desktopZoomActionFromKey matches Mod+=/+/-/0 and numpad on macOS and non-macOS', () => {
+  setPlatform(true)
+  expect(desktopZoomActionFromKey({ code: 'Equal', key: '=', metaKey: true, ctrlKey: false, shiftKey: false, altKey: false })).toBe('in')
+  expect(desktopZoomActionFromKey({ code: 'Equal', key: '+', metaKey: true, ctrlKey: false, shiftKey: true, altKey: false })).toBe('in')
+  expect(desktopZoomActionFromKey({ code: 'NumpadAdd', key: '+', metaKey: true, ctrlKey: false, shiftKey: false, altKey: false })).toBe('in')
+  expect(desktopZoomActionFromKey({ code: 'Minus', key: '-', metaKey: true, ctrlKey: false, shiftKey: false, altKey: false })).toBe('out')
+  expect(desktopZoomActionFromKey({ code: 'NumpadSubtract', key: '-', metaKey: true, ctrlKey: false, shiftKey: false, altKey: false })).toBe('out')
+  expect(desktopZoomActionFromKey({ code: 'Digit0', key: '0', metaKey: true, ctrlKey: false, shiftKey: false, altKey: false })).toBe('reset')
+  expect(desktopZoomActionFromKey({ code: 'Numpad0', key: '0', metaKey: true, ctrlKey: false, shiftKey: false, altKey: false })).toBe('reset')
+  // Reject wrong modifiers
+  expect(desktopZoomActionFromKey({ code: 'Equal', key: '=', metaKey: false, ctrlKey: true, shiftKey: false, altKey: false })).toBeNull()
+  expect(desktopZoomActionFromKey({ code: 'Equal', key: '=', metaKey: true, ctrlKey: false, shiftKey: false, altKey: true })).toBeNull()
+  expect(desktopZoomActionFromKey({ code: 'Minus', key: '_', metaKey: true, ctrlKey: false, shiftKey: true, altKey: false })).toBeNull()
+  expect(desktopZoomActionFromKey({ code: 'Digit0', key: ')', metaKey: true, ctrlKey: false, shiftKey: true, altKey: false })).toBeNull()
+
+  setPlatform(false)
+  expect(desktopZoomActionFromKey({ code: 'Equal', key: '=', metaKey: false, ctrlKey: true, shiftKey: false, altKey: false })).toBe('in')
+  expect(desktopZoomActionFromKey({ code: 'Equal', key: '+', metaKey: false, ctrlKey: true, shiftKey: true, altKey: false })).toBe('in')
+  expect(desktopZoomActionFromKey({ code: 'Minus', key: '-', metaKey: false, ctrlKey: true, shiftKey: false, altKey: false })).toBe('out')
+  expect(desktopZoomActionFromKey({ code: 'Digit0', key: '0', metaKey: false, ctrlKey: true, shiftKey: false, altKey: false })).toBe('reset')
+  expect(desktopZoomActionFromKey({ code: 'Equal', key: '=', metaKey: true, ctrlKey: false, shiftKey: false, altKey: false })).toBeNull()
+})
+
+test('useHotkeys invokes desktop_zoom on desktop Tauri (even inside inputs) and ignores on web/iOS', async () => {
+  // Desktop Linux (no native menu bar)
+  setPlatform(false, { tauri: true })
+  let host = await mountHost()
+  let input = host.querySelector('input')!
+  const zoomIn = new KeyboardEvent('keydown', { code: 'Equal', key: '=', ctrlKey: true, bubbles: true, cancelable: true })
+  input.dispatchEvent(zoomIn)
+  expect(zoomIn.defaultPrevented).toBe(true)
+  expect(mockInvoke).toHaveBeenLastCalledWith('desktop_zoom', { action: 'in' })
+
+  const zoomOut = new KeyboardEvent('keydown', { code: 'Minus', key: '-', ctrlKey: true, bubbles: true, cancelable: true })
+  input.dispatchEvent(zoomOut)
+  expect(zoomOut.defaultPrevented).toBe(true)
+  expect(mockInvoke).toHaveBeenLastCalledWith('desktop_zoom', { action: 'out' })
+
+  const zoomReset = new KeyboardEvent('keydown', { code: 'Digit0', key: '0', ctrlKey: true, bubbles: true, cancelable: true })
+  input.dispatchEvent(zoomReset)
+  expect(zoomReset.defaultPrevented).toBe(true)
+  expect(mockInvoke).toHaveBeenLastCalledWith('desktop_zoom', { action: 'reset' })
+  await unmount()
+
+  // Plain web browser: must NOT intercept (browser handles its own zoom)
+  mockInvoke.mockClear()
+  setPlatform(false, { tauri: false })
+  host = await mountHost()
+  input = host.querySelector('input')!
+  const webEvent = new KeyboardEvent('keydown', { code: 'Equal', key: '=', ctrlKey: true, bubbles: true, cancelable: true })
+  input.dispatchEvent(webEvent)
+  expect(webEvent.defaultPrevented).toBe(false)
+  expect(mockInvoke).not.toHaveBeenCalled()
+  await unmount()
+
+  // iOS Tauri: must NOT invoke desktop_zoom
+  mockInvoke.mockClear()
+  setPlatform(true, { tauri: true, ios: true })
+  host = await mountHost()
+  input = host.querySelector('input')!
+  const iosEvent = new KeyboardEvent('keydown', { code: 'Equal', key: '=', metaKey: true, bubbles: true, cancelable: true })
+  input.dispatchEvent(iosEvent)
+  expect(iosEvent.defaultPrevented).toBe(false)
+  expect(mockInvoke).not.toHaveBeenCalled()
 })

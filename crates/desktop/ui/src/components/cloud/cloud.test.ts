@@ -547,6 +547,7 @@ test('ready cloud node status comes from live mesh peer; absent peer says "not i
   const mesh = {
     self_id: 'self-1',
     self_name: 'laptop',
+    self_hub_pref: 'eligible' as const,
     mesh_name: 'home',
     peers: [{ id: 'peer-lan-1', name: 'lan-box', addrs: [], reachable: true, last_seen_ms: now, hub_pref: 'eligible' as const, path: 'lan' as const, rtt_ms: 12 }],
     lease: { holder: 'self-1', since_ms: now, reason: 'prefer' },

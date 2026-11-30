@@ -92,6 +92,7 @@ import { PillRow, SkillPicker, SkillsEntry } from './SkillPicker'
 import { SuffixList, SuffixScopes } from './SuffixPicker'
 import { CommunicationNotice, useCommunication } from './CommunicationNotice'
 import { useNextPick } from './NextSteps'
+import { requestFollowBottom } from './follow'
 import { ContextPicker } from './ContextPicker'
 import { MicButton } from './MicButton'
 import { useNoteRecorder } from './use-note-recorder'
@@ -1225,6 +1226,7 @@ export function Composer({
       if (!pick && session && skills.length) {
         const { text: words, files } = expand(line, pastes)
         mode(session)
+        requestFollowBottom(session)
         if (running && interject) await api.cancel(session, null, 'input')
         await sendParked(api, session, pinned ? compose([pinned], words) : words, suffixChat, files)
         reset()
@@ -1245,10 +1247,13 @@ export function Composer({
         useDrafts.getState().sending(draftKey, clientId)
       }
       if (deliver) {
+        requestFollowBottom(session)
         if (session && running && interject) await api.cancel(session, null, 'input')
         target = await deliver({ text: body, files, clientId })
+        if (target && target !== session) requestFollowBottom(target)
       } else if (session && running) {
         steered = true
+        requestFollowBottom(session)
         // 171F4 N7: the chip and then the `you` row show the attached files at once (the engine's echo has none).
         applyEvents([{ type: 'InputQueued', session, id: clientId, text: body, defer: false, files }])
         mode(session)
@@ -1256,6 +1261,7 @@ export function Composer({
         if (interject) await api.cancel(session, null, 'input')
         await deadline(api.steer(session, body, clientId, files))
       } else if (session) {
+        requestFollowBottom(session)
         markSent(session, body, files)
         mode(session)
         await deadline(api.send_input(session, body, files, null, clientId))
@@ -1263,6 +1269,7 @@ export function Composer({
         // 128 R6: the HUD's composer — the first send goes to an existing session named on demand (theuth's desk), not a new one.
         const id = await resolveSession()
         target = id
+        requestFollowBottom(id)
         markSent(id, body, files)
         mode(id)
         await deadline(api.send_input(id, body, files, null, clientId))
@@ -1302,6 +1309,7 @@ export function Composer({
                 : { ...FRESH, model: pick.model ?? defaultModel ?? '', effort: pick.effort ?? defaultEffort ?? null },
               'replace',
             )
+            requestFollowBottom(id)
             markSent(id, body, files)
             mode(id)
           },
@@ -1404,6 +1412,7 @@ export function Composer({
       const { applyEvents } = useSessions.getState()
       for (const { body, files } of inputs) {
         const id = crypto.randomUUID()
+        requestFollowBottom(session)
         applyEvents([{ type: 'InputQueued', session, id, text: body, defer: false, files }])
         await api.steer(session, body, id, files)
       }
@@ -1499,6 +1508,7 @@ export function Composer({
   const sendNote = (blob: Blob, ms: number) => {
     const into = !deliver && session ? session : null
     if (!usePendingNotes.getState().start(noteKey, { blob, ms, session: into })) toast.error('A voice note is still on its way')
+    else requestFollowBottom(into)
   }
   // Each attempt (the first, every Retry) runs once, in whichever mounted composer of the chat claims it.
   useEffect(() => {
