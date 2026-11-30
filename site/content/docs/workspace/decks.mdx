@@ -1,0 +1,131 @@
+---
+title: Decks
+description: Collaborative live dashboards and operational documents combining structured sections with review-gated Monty Python scripts that collect data and run interactive actions.
+---
+
+## What a Deck is
+
+A **Deck** is a live, collaborative workspace document that pairs visual sections with an isolated Monty Python script running inside your theuth engine. Unlike static notes or one-off HTML artifacts, a Deck can:
+
+- Combine **Markdown notes**, **json-render** visualizations, restricted **OpenUI** interfaces, and strict-CSP **HTML** sections in a grid layout that both you and your agents edit together.
+- Run a **review-gated Monty Python script** on a schedule (interval or cron), as a persistent cooperative stream, or on demand, with access to your configured tools and MCP servers.
+- Expose **declared interactive actions** (validated by JSON Schema) so buttons and controls inside the Deck trigger live Python handlers and return private per-caller results without leaking data to other viewers.
+- Stay live even when no window is open, evaluate sustained metric thresholds that trigger routines, and embed by reference onto a [Whiteboard](/docs/workspace/whiteboards).
+
+Decks are built directly into theuth — they are not external plugins (no `plugin.yaml`, external process, or build toolchain). For out-of-process extensions, see [Plugins](/docs/reference/plugins).
+
+## Opening and creating a Deck
+
+- **Sidebar:** click **Decks** in the sidebar (or the **Decks** icon in the collapsed icon rail) to open the quick menu: **New deck**, **Workspace Pulse (Example)**, recent Decks, and **All decks →** (`/decks`).
+- **Library:** open **Library › Decks** (`/decks`) to browse and manage Decks.
+- **Starter example:** creating a Deck with **Workspace Pulse (Example)** (or `deck_create { example: true }`) scaffolds a working Deck with hybrid sections and a review-gated example script so you can see how sections, live updates, and approvals fit together.
+- **From a chat:** ask an agent to build a Deck (guided by the binary-owned `decks` skill at `~/.theuth/skills/decks.md`), or open one in a workspace pane via `show_deck` or `show_view { path: "/decks/<id>" }`.
+
+## Sections and formats
+
+A Deck's visual layout is stored as a collaborative document (`DocKind::Deck`) with stable section IDs, short human aliases (`s1`, `s2`, …), 12-column grid spans (`col_span: 1..=12`), fractional ordering (moving a section touches only its own order key), optimistic concurrency (`expected_rev`), and per-section revision history (up to 50 revisions with author attribution).
+
+Supported section kinds:
+
+| Kind | What it renders |
+| --- | --- |
+| `note` | Static Markdown with `{{path\|default}}` live data interpolation from the section's `data_key` |
+| `json_render` | Native visualization components (charts, metrics, tables, timelines, plus Deck-specific `ActionButton`, `StreamControls`, and `ResultBanner`) with live data binding |
+| `openui` | Interactive OpenUI interface (up to 64 KiB) bound strictly to `deck_data`, `deck_status`, and the active approved script's declared actions |
+| `html` | Custom HTML/CSS/JS running inside a strict-CSP sandbox (`sandbox="allow-scripts"`, no network, no forms, no parent access), communicating through `window.theuthDeck` |
+
+Session-only artifact formats (`mermaid`, runnable [cells](/docs/workspace/cells), and whiteboards) are not supported inside Deck sections.
+
+## Live scripts, review gate, and trust
+
+Every Deck has its own isolated Monty session (`<data_dir>/decks/runtime/<session_id>.monty`) and isolated working directory (`<data_dir>/deck-work/<deck_id>`). Scripts implement bounded cooperative entrypoints:
+
+- `on_start(last_state)` — cold start and state restoration from the last durable checkpoint.
+- `on_step()` — one bounded streaming step.
+- `collect()` — scheduled (interval or cron) or one-shot data collection.
+- `on_action(action, args, ctx)` — handles declared interactive UI actions on the same live checkout.
+
+Inside Python, scripts use cooperative builtins (`deck_emit`, `deck_metric`, `deck_checkpoint`, `deck_sleep`, `deck_state`, `deck_last_snapshot`) alongside your normal tools and configured MCP servers (respecting tool approval policies, secret expansion, and automatic secret redaction).
+
+### Review gate (default)
+
+Visual edits to sections can never modify executable Python or self-approve a script. By default, every new or modified script proposed by an agent or UI (`deck_script_propose`) enters `pending_review` status:
+
+- Unapproved revisions are refused when starting or running a Deck.
+- Inspect the code, declared actions, schedule, and triggers in the Deck's Script drawer, then **Approve** (or **Reject**) it yourself. Approval is bound to the exact revision digest (`revision_sha256`).
+- After approving, starting or resuming recurring execution (`Start` / `Resume`) is an explicit owner action. Agent calls to `deck_runtime` are restricted to `pause`, `stop`, and `run_once`.
+- If a script invokes a tool that requires approval, the Deck transitions to `waiting_approval`, surfaces the normal approval card (in the Inbox and the Deck view), pauses interactive actions until you respond, and resumes cleanly afterward.
+
+### Permanent per-Deck owner trust (optional)
+
+On a Deck's **home engine**, you can optionally enable permanent per-Deck trust from the full-page Deck UI:
+
+- Subsequent script proposals on that Deck auto-approve (recorded with their SHA-256 digests in an immutable audit log) and run without per-tool approval prompts.
+- Non-bypassable safeguards stay active: `human_only` tools, [Always-Ask](/docs/reference/tools-permissions) overrides, hard risk caps, isolated `deck-work/<deck_id>` write roots, and secret redaction.
+- Trust is **strictly machine-local**: it never replicates across a mesh, never transfers when moving a Deck's home, and cannot be toggled by agents, embedded whiteboard cards, or non-home viewers.
+- Revoking trust immediately cancels in-flight execution and tool calls, restores approval prompts, stops the runtime (keeping the last snapshot visible), and returns future proposals to `pending_review`.
+
+### Snapshots, streaming, and failures
+
+- **Transient live frames** (`deck_emit(payload, durable=False)`) stream smoothly to open viewers and are coalesced per section without churning the collaborative document.
+- **Durable snapshots** (`deck_emit(payload, durable=True)`) persist atomically to SQLite and act as the last-good fallback.
+- If a scheduled collection or step fails, the Deck preserves its last-good snapshot, marks the runtime `stale` with a redacted error message, and backs off exponentially instead of wiping the dashboard.
+- Warm `.monty` heap restores verify the dump's SHA-256 against the active revision; any mismatch or corruption falls back cleanly to a cold `on_start(last_state)` from the last JSON checkpoint.
+
+## Mesh Decks
+
+In a [mesh](/docs/automation/mesh), a Deck's document and sections replicate across engines, while runtime execution, trust grants, triggers, and routine dispatch belong to a single authoritative **home engine**:
+
+- Non-home machines can view, subscribe to live updates, and keep seeing the last-good snapshot if the home engine goes offline, but cannot run interactive actions, change trust, or start a second runtime.
+- Additional mesh engines can be registered as authenticated **sources** that run local Monty collection against their own local tools and MCP servers, spooling events offline in SQLite and replaying them in order on reconnect (replayed events never trigger fresh sustained-threshold alerts).
+- Moving a Deck to a new home engine is an explicit cold-start operation that revokes local trust on the old home, clears heap dumps, verifies local tools/approvals, and requires an explicit owner start. There is no automatic failover.
+
+## Agent tools
+
+Agents manage Decks through 15 native tools (plus the binary-owned `decks` skill):
+
+| Tool | Risk | What it does |
+| --- | --- | --- |
+| `deck_list` | Read-only | List Decks with section counts, runtime state, staleness, and active/pending script revisions |
+| `deck_create` | Mutating | Create a new Deck (or scaffold `Workspace Pulse (Example)` with `example: true`) |
+| `deck_read` | Read-only | Read a Deck's sections (IDs, aliases, revisions), runtime health, script metadata, and latest frame/snapshot |
+| `deck_section_add` | Mutating | Add a `note`, `json_render`, `openui`, or `html` section |
+| `deck_section_patch` | Mutating | Update a section's title, content, `col_span`, or `data_key` (with optional `expected_rev`) |
+| `deck_section_move` | Mutating | Reorder a section to a new display index |
+| `deck_section_archive` | Mutating | Archive or unarchive a section while keeping its revision history |
+| `deck_section_history` | Read-only | Read per-section revision history and author attribution |
+| `deck_focus` | Read-only | Highlight/focus a section for the viewer (or clear focus) |
+| `deck_script_propose` | Mutating | Propose a Monty script revision with declared actions, schedule, and triggers (`pending_review` unless locally trusted) |
+| `deck_script_read` | Read-only | Read a script revision, declared actions, schedule, and review status |
+| `deck_script_run` | Mutating | Run one bounded collection step immediately on an approved script revision |
+| `deck_runtime` | Mutating | Pause, stop, or `run_once` on an approved Deck runtime (`start` and `resume` require owner UI control) |
+| `deck_interact` | Mutating | Invoke a declared interactive action (JSON-Schema validated, idempotent, private result) |
+| `show_deck` | Read-only | Open a Deck in the desktop workspace UI (`/decks/<id>`) |
+
+## Configuration
+
+Decks are enabled by default in `~/.theuth/config.yaml`:
+
+```yaml
+decks:
+  enabled: true   # false disables the Decks runtime, store, and deck_* tools
+```
+
+Deck metadata, snapshots, trust grants, and run logs live under `<data_dir>/decks/`; each Deck's isolated working directory is `<data_dir>/deck-work/<deck_id>`.
+
+## Caveats and limits
+
+- **HTML sections on web/relay:** in the desktop app, `html` sections run on the dedicated `theuth-page` protocol with strict per-section CSP allowing inline scripts inside an opaque sandbox. In the browser relay client, `srcDoc` frames inherit the relay's stricter CSP, so interactive inline scripts in `html` sections require the desktop app (prefer `json_render` or `openui` sections for full cross-client interactivity).
+- **Script editing:** owners review, approve, approve-and-start, and reject script revisions directly in the Deck UI; proposing new script revisions is currently done through an agent (`deck_script_propose`) rather than an inline code editor.
+- **Mesh triggers and delivery:** sustained metric triggers currently evaluate per-source scopes, and Mesh Decks provide at-least-once delivery with persistent deduplicated dispatch rather than distributed exactly-once execution.
+- **Whiteboard embedding:** Decks can be placed on a Whiteboard by an agent (`wb_place` with kind `deck`) and render live without mutating the whiteboard document; script approval and trust controls are only available in the full Deck view, never on embedded cards.
+- **Terminal:** the TUI does not render Deck dashboards; use the desktop or web app.
+
+## Related
+
+- [Whiteboards](/docs/workspace/whiteboards) — embed live Decks on a spatial canvas
+- [Apps](/docs/workspace/apps) — single-session OpenUI apps vs. persistent live Decks
+- [Documents, notes and boards](/docs/workspace/documents) — notes, artifacts, and explainer `board` notes
+- [Web views and tiles](/docs/workspace/web-views) — `show_deck` and `show_view`
+- [Security](/docs/reference/security) — review gates, machine-local trust, and CSP sandboxing
+- Source: `crates/decks/`, `crates/document/src/deck/`, `crates/desktop/ui/src/components/decks/`

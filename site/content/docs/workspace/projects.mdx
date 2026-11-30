@@ -1,0 +1,67 @@
+---
+title: Projects
+description: Group sessions, tasks, notes, boards, notebooks, and meetings under managed project records with descriptions, status, icons, colours, and metadata.
+---
+
+## What a project is
+
+A **Project** is a top-level grouping record in theuth that brings together everything belonging to one body of work:
+
+- **Chats** (root sessions and their subagent trees)
+- **Tasks** (the project's Kanban board and live dependency graph)
+- **Notes and explainer boards**
+- **Notebooks**
+- **Meetings**
+
+Each project carries a **name** (1–128 bytes, case preserved — the same label you pass to `/project <name>`, `task_create`, or note/notebook tools), plus an optional **description**, **status** (`active` or `archived`), **icon**, **colour**, and **metadata** (key/value string pairs such as a repository URL, default working directory, or external links). Project records replicate across your [mesh](/docs/automation/mesh).
+
+### Explicit vs. implicit projects
+
+If you already labelled chats, tasks, or notes with `/project <name>` or **Move to project** before creating a project record, theuth still lists that label on the Projects page as an **implicit** project (`implicit: true` in `project_list`). Opening it and saving a description, metadata, or style — or calling `project_update` — promotes it into a full project record.
+
+## Using Projects in the desktop app
+
+Click **Projects** in the sidebar to open the Projects area, whose top tab band switches between **Projects** (`/projects`) and **Tasks** (`/tasks`).
+
+- **Projects list (`/projects`):** shows every project with its icon, colour, name, description, status, and item counts, plus **New project** to create one.
+- **Project detail (`/projects/$name`):**
+  - Edit the **Description** (saves automatically on blur) and **Metadata** key/value rows (**Save metadata** / **Revert**).
+  - Change the **Icon & colour**, **Archive** / **Unarchive** the project, or **Delete** it from the header bar.
+  - Jump straight to the project's **Task board** (`/tasks?project=<name>`) or live dependency **Graph** (`/tasks/graph?project=<name>`), and browse the project's **Notes** and **Chats**.
+- **Sidebar grouping:** once any chat carries a project label, the sidebar chat list groups sessions under collapsible project headers (with **Ungrouped** last). The **Library › Notes** list groups notes the same way.
+- **Moving items:** use a chat row's `…` menu (**Move to project** / **Remove from project**), a note row's menu (**Move to project…**), the task modal's project selector, or `/project <name|off>` in chat or the terminal.
+
+## Deleting a project
+
+Deleting a project — from **Delete** on `/projects/$name` or through `project_delete` — **detaches** the label without deleting any of your work:
+
+- The project label is cleared from every session, task, note, board, notebook, and meeting that carried it (they remain intact and become ungrouped).
+- The project record itself (description, metadata, icon, colour) is removed.
+- Schedule files under `~/.theuth/schedules/` keep their `project:` YAML key untouched; edit those files manually if you want to remove the label there.
+
+## Agent tools
+
+Agents can inspect and manage projects through four tools:
+
+| Tool | Risk | What it does |
+| --- | --- | --- |
+| `project_list` | Read-only | List all projects with name, description, status (`active` \| `archived`), icon, colour, metadata, and `implicit` flag |
+| `project_create` | Mutating | Create a new project record (`name`, optional `description`, `icon`, `colour`, `metadata`). Fails if the project already exists |
+| `project_update` | Mutating | Update an existing project (or promote an implicit label). Omitted fields stay unchanged; empty string clears description/icon/colour; `metadata` replaces the whole map (`{}` clears it) |
+| `project_delete` | Destructive | Detach the project label from sessions, tasks, notes, boards, notebooks, and meetings, then delete the project record (returns counts detached per kind) |
+
+Agents can pass any project name returned by `project_list` as the `project` argument to `task_create`, `task_inbox`, `doc_create`, and notebook tools.
+
+## Caveats and limits
+
+- **Renaming:** projects cannot be renamed in place through `project_update` or the UI; create a new project and move items if you need a different name.
+- **Terminal:** in `t`, use `/project <label|off>` to tag or untag the current session's root; creating, editing metadata, archiving, or deleting project records is done in the desktop app or by asking an agent.
+
+## Related
+
+- [Tasks](/docs/automation/tasks) — project task boards, blockers, and the live task dependency graph (`/tasks/graph`)
+- [Sessions](/docs/workspace/sessions) — `/project` and project grouping in the sidebar
+- [Documents, notes and boards](/docs/workspace/documents) — project grouping for notes and boards
+- [Notebooks](/docs/workspace/notebooks) — assigning notebooks to a project
+- [Tools and permissions](/docs/reference/tools-permissions) — approval policy for `project_*` tools
+- Source: `crates/tasks/src/project_tools.rs`, `crates/desktop/ui/src/components/projects/`

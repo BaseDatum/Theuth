@@ -1,0 +1,140 @@
+---
+title: Whiteboards
+description: An infinite spatial canvas (labelled Boards in the sidebar) for thinking, comparing variants, and annotating with freehand ink alongside your agents.
+---
+
+## What a whiteboard is
+
+A **Whiteboard** is an infinite spatial canvas where you and your agents arrange versioned cards — HTML page mockups, diagrams, notes, code excerpts, diffs, images, terminals, web views, live tasks, live decks, and sticky notes — organized into frames and connected by explicit links.
+
+Linear chat works well for step-by-step coding and debugging, but design and architecture work branches: comparing variants side by side, keeping requirements visible while a mockup evolves, and pointing directly at what to change. On a whiteboard, cards stay where they are placed, refinements stack as versions on the same card, rejected directions stay dimmed with their reason, and freehand ink marks carry visual feedback straight to the agent.
+
+> **Boards in the sidebar vs. explainer `board` notes vs. Decks**
+>
+> - **Whiteboards** (labelled **Boards** in the sidebar, `/whiteboards`) are infinite canvases of cards, frames, links, and ink (`DocKind::Whiteboard`, `wb_*` tools).
+> - **Explainer boards** (`DocKind::Board`) are long-form, code-anchored notes that live under **Library › Notes** with a `board` badge. See [Documents, notes and boards](/docs/workspace/documents#explainer-boards-explanations-you-can-point-at).
+> - **Decks** (`/decks`) are live-updating operational dashboards backed by review-gated Monty Python scripts. See [Decks](/docs/workspace/decks).
+
+## Opening and creating a whiteboard
+
+- **Sidebar:** click **Boards** in the sidebar (or the **Boards** icon in the collapsed icon rail) to open the quick menu with **New whiteboard**, your recent whiteboards, and **All whiteboards →** (`/whiteboards`). Drag **Boards** or any whiteboard item onto the workspace to open it as a pane.
+- **Library:** open **Library › Whiteboards** (`/whiteboards`) to browse, rename, or delete whiteboards.
+- **From a chat:** ask an agent to create one (`wb_create`), or open an existing whiteboard beside the chat with `show_whiteboard`. An artifact card's menu also offers **Add to whiteboard…**, and a chat that creates, opens, or binds a whiteboard shows a **Whiteboard** entry in its composer activity bar.
+
+Opening a whiteboard from `/whiteboards/$id` fills the window or pane; opening it through `show_whiteboard` places it as a tile beside the chat on desktop (or full-window on iPad). Deleting sessions never deletes a whiteboard — whiteboards live independently in your document store (`~/.theuth/documents/<id>/`).
+
+## Cards, frames, and versions
+
+Every item on the canvas is a **card** with a kind, title, position, and state (`live`, `dimmed`, or `archived`):
+
+| Card kind | What it holds |
+| --- | --- |
+| `page` | A sandboxed live HTML mockup artifact rendered at a device viewport (`phone` 390×844, `tablet` 820×1180, `desktop` 1280×800, or `auto`) |
+| `diagram` | Inline `json-render`, `openui`, or `mermaid` diagram |
+| `note` | Live read view of a theuth note (`doc` id) |
+| `excerpt` | Highlighted lines of a file (`path#La-Lb`) |
+| `diff` | Commit, range, or captured working-tree diff |
+| `terminal` | Read-only mirror of a session terminal job |
+| `web` | Snapshot of a web URL |
+| `image` | An image artifact or file |
+| `sticky` | Inline markdown note (up to 280 characters), editable directly on the canvas |
+| `session` | Recent turns of a chat session |
+| `view` | A live app route (such as `/tasks/graph?project=…`) |
+| `task` | Live task card synced from the task store (state, title, owner, priority, blockers) |
+| `deck` | Live reference to a [Deck](/docs/workspace/decks) (streams updates in place without rewriting the whiteboard) |
+
+- **Version stacks:** refining a card (`wb_update`) pushes a new version onto the same card (`v2 of 2` scrubber) instead of littering the canvas. Sticky, note, diagram, and deck cards update in place.
+- **Frames:** group related cards (such as design variants at the same device preset) into a named region. Dragging a frame moves its member cards together.
+- **Dimming:** rejected or superseded directions are dimmed with a short reason tag (`wb_dim`) rather than deleted, so the canvas keeps the history of why a direction was dropped.
+- **Links:** explicit arrows (`solid` or `dashed`, with optional labels) drawn by dragging between card handles, using **Link** mode, or via `wb_link`. Hand-drawn ink is never auto-converted into links.
+
+### Interacting with live cards
+
+Live cards sit under a transparent shield so panning and zooming never get trapped inside an embedded frame:
+
+- **Single click / tap** selects a card and reveals its handles and **Open** button (which opens the full view in a side sheet or sibling pane).
+- **Double-click / double-tap** (or `Enter` on a selected card) *enters* a live card so clicks, scrolls, and typing go into the page, deck, or view inside. Click outside or press `Esc` to leave.
+
+## Canvas controls, ink, and Present mode
+
+A whiteboard keeps its chrome out of the way. In the bottom-right sits the translucent **composer pill** (showing the bound session and an input field). Click the pill's grabber or tap empty canvas to raise the control cluster:
+
+- **Ink tools** (pen, marker, eraser, colour) — draw directly over cards or empty canvas. On iPad, Apple Pencil draws immediately while fingers pan and zoom (two-finger tap undoes, three-finger tap redoes), and Pencil double-tap / squeeze switches tools. On desktop or web, pick a pen tool or press `P` to draw with the pointer.
+- **+ Add** — place a sticky, note, artifact, file excerpt, diff, terminal, web view, image, or clipboard item.
+- **Link** (`L`) — connect two cards explicitly.
+- **Frame** (`F`) — drag a named frame around cards.
+- **Select** (`V`) — lasso cards and ink to move, dim, delete, pin marks, or ask the agent about the selection.
+- **Fit** (`⌘0` / `Ctrl+0`), **Outline** (`O`), **Follow** (let the agent pan/zoom your view with `wb_focus`), **Undo / Redo**, and **Present** (`Shift+P`).
+
+### How ink reaches the agent
+
+Freehand strokes anchored to a card follow a simple lifecycle:
+
+1. **Fresh (100% opacity):** drawn on the canvas, not yet sent.
+2. **Sent (30% opacity):** when you send a message from the whiteboard composer, fresh strokes currently in view are bundled into **marks** and attached to your message as card snapshots (capped at 768 px on the long side) so the agent sees *where* you drew. Fresh strokes off screen stay unsent unless you include them from the composer tray.
+3. **Answered (hidden):** once the agent pushes a new version of that card (`wb_update`), resolves the mark (`wb_resolve`), or you send a follow-up turn, the mark hides so the canvas stays clean. Scrubbing back to an older version (or choosing **Show answered marks** in `⋯`) reveals earlier ink.
+4. **Pinned:** long-press or right-click a mark and choose **Pin** to keep it visible as a permanent annotation that is never re-sent or hidden.
+
+### Present mode and Outline view
+
+- **Present mode (`Shift+P`):** hides every piece of chrome (composer, cluster, outline, card handles), locks the canvas to pan/zoom only, and hides an idle cursor after 2 seconds. Press `Shift+P` or `Esc` to exit and restore your previous tool.
+- **Outline view (`O`):** a structured, keyboard- and screen-reader-accessible list of frames, rows, cards, and links. On phones, Whiteboards open in the Outline view by default.
+
+### Keyboard shortcuts (desktop)
+
+| Key | Action |
+| --- | --- |
+| `V` / `P` / `E` | Select / Pen / Eraser |
+| `L` / `F` / `N` | Link mode / Frame / New sticky |
+| `O` | Toggle Outline view |
+| `Shift+P` | Toggle Present mode (`Esc` exits) |
+| `Space` + drag | Pan canvas |
+| `⌘0` (`Ctrl+0`) | Zoom to fit |
+| `⌘↩` (`Ctrl+Enter`) | Focus whiteboard composer |
+| `Esc` | Exit Present mode, leave an entered card, or clear tool/chrome |
+
+## Collaborating with agents
+
+Sending a message from a whiteboard's composer — or attaching a whiteboard to any chat — **binds** that session to the whiteboard (many sessions can bind to the same whiteboard, and one session can bind to several).
+
+The engine keeps bound sessions up to date automatically without flooding context:
+
+- Once per context epoch, the engine injects a `<whiteboard>` outline listing frames, rows in reading order, cards, links, and active marks.
+- On subsequent turns, it injects a concise `<whiteboard_changes>` diff of what changed plus what is currently in view or selected.
+- Agent replies appear as a pinned bubble on the canvas (with **Undo this turn**, which reverts the agent's `wb_*` edits from that turn without touching your own work).
+- The binary-owned `whiteboard` skill (`~/.theuth/skills/whiteboard.md`) guides agents on version stacking, frames, and mark resolution.
+
+### Agent tools
+
+| Tool | Risk | What it does |
+| --- | --- | --- |
+| `wb_create` | Mutating | Create an empty whiteboard and bind it to the current session |
+| `wb_read` | Read-only | Read the whiteboard outline (or one frame in detail) |
+| `wb_card` | Read-only | Inspect one card's kind, state, version history, and source (or an older version) |
+| `wb_crop` | Read-only | Inspect the stored snapshot image of a card or a sent ink mark |
+| `wb_place` | Mutating | Place a new card (or a shimmering placeholder first, filled later by `wb_update`) |
+| `wb_update` | Mutating | Fill a placeholder, push a new card version, or update an in-place card; answers its sent marks |
+| `wb_link` | Mutating | Create an explicit link between two cards |
+| `wb_frame` | Mutating | Create a frame around cards or near a card, with optional shared device viewport preset |
+| `wb_dim` | Mutating | Dim rejected/superseded cards with a reason tag (or `undim: true`) |
+| `wb_resolve` | Mutating | Mark sent ink marks as answered without pushing a new card version |
+| `wb_remove` | Mutating | Archive cards (restorable) or delete links and frames (member cards stay) |
+| `wb_focus` | Mutating | Pan/zoom clients that have **Follow** enabled to a card or frame (with optional `spotlight`) |
+| `wb_export` | Mutating | Export the whiteboard outline as a note (`format: "note"`) with `theuth://whiteboards/` links |
+| `show_whiteboard` | Read-only | Open the whiteboard beside the chat (desktop) or full-window (iPad) and bind the chat to it |
+
+## Caveats and limits
+
+- **Export formats:** `wb_export` currently supports `format: "note"` only; PNG and PDF whiteboard export are not yet available.
+- **Vision requirement for ink:** if the bound session's model cannot view images and no `agent.vision_model` fallback is configured, the composer tray warns that marks are sent as captions only without pixels.
+- **Client-side snapshots:** card snapshots and mark images are captured by a connected desktop or iPad app; headless sessions can inspect stored card/mark snapshots via `wb_crop`, while arbitrary canvas region crops require a connected client.
+- **Document caps:** whiteboards inherit the document store's 8 MiB document cap and 48 KiB single-update cap. Whiteboards are homed on the machine that created them and are not movable between mesh machines yet.
+- **Terminal:** the TUI has no whiteboard canvas; use the desktop, iPad, or web app.
+
+## Related
+
+- [Documents, notes and boards](/docs/workspace/documents) — notes, artifacts, and code-explainer `board` notes
+- [Decks](/docs/workspace/decks) — live operational dashboards (embeddable as whiteboard cards)
+- [Web views and tiles](/docs/workspace/web-views) — `show_whiteboard`, `show_view`, and workspace panes
+- [Tools and permissions](/docs/reference/tools-permissions) — approval policy for `wb_*` tools
+- Source: `crates/document/src/wb/`, `crates/artifact/src/tileview.rs`, `crates/desktop/ui/src/components/whiteboard/`
