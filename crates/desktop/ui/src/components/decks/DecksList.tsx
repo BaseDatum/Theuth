@@ -1,30 +1,128 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Layers, MoreHorizontal, Pencil, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
+import {
+  AlertTriangle,
+  Copy,
+  Layers,
+  MoreHorizontal,
+  Palette,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+} from 'lucide-react'
 import { type KeyboardEvent, useState } from 'react'
 import { useViewDrag } from '@/components/chat/Panes'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
-import { ago } from '@/components/sidebar/AgentTree'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { notify } from '@/lib/notify'
 import { cn } from '@/lib/utils'
 import { useConnection } from '@/store/connection'
-import { type DeckSummary, safeIsoTimestamp } from './types'
-import { decksKey, useCreateDeck, useDecksList } from './useDeckLive'
+import {
+  formatLivePillLabel,
+  formatRelativeAge,
+  mapRuntimeStateToSummary,
+} from './deck-format'
+import { DeckPinDialog } from './DeckPinDialog'
+import { deckPinColorClass, deckPinIcon } from './DeckPinIcons'
+import type { DeckSummary, RuntimeSummaryState } from './types'
+import { decksKey, useCreateDeck, useDecksList, useSetDeckPin } from './useDeckLive'
 
 export const DECKS_BLURB =
-  'Collaborative live dashboards with independent sections, review-gated Monty streams, and interactive controls.'
+  'Decks are live dashboards that combine collaborative visuals with review-gated scripts to keep your metrics up to date.'
 
-function DeckRow({ d }: { d: DeckSummary }) {
+const PILL_TONE: Record<RuntimeSummaryState, { pill: string; dot: string }> = {
+  live: { pill: 'bg-success/15 text-success', dot: 'bg-success animate-pulse' },
+  paused: { pill: 'bg-warning/15 text-warning', dot: 'bg-warning' },
+  stopped: { pill: 'bg-layer-2 text-fg-tertiary', dot: 'bg-fg-tertiary/60' },
+  error: { pill: 'bg-danger/15 text-danger', dot: 'bg-danger' },
+  pending_review: { pill: 'bg-warning/20 text-warning', dot: 'bg-warning' },
+  idle: { pill: 'bg-info/15 text-info', dot: 'bg-info' },
+}
+
+function MiniSparkline({ values, live }: { values?: number[] | null; live: boolean }) {
+  if (!values || values.length < 2) {
+    // Cheap geometric thumbnail hinting at a dashboard layout without fake data.
+    return (
+      <div
+        aria-hidden
+        className="flex h-7 w-14 shrink-0 items-end gap-0.5 rounded-md border border-border-subtle bg-background/60 p-1"
+      >
+        <span className={cn('h-2.5 flex-1 rounded-[2px]', live ? 'bg-success/35' : 'bg-layer-2')} />
+        <span className={cn('h-4 flex-1 rounded-[2px]', live ? 'bg-success/55' : 'bg-layer-2')} />
+        <span className={cn('h-3 flex-1 rounded-[2px]', live ? 'bg-success/40' : 'bg-layer-2')} />
+        <span className={cn('h-5 flex-1 rounded-[2px]', live ? 'bg-success/65' : 'bg-layer-2')} />
+      </div>
+    )
+  }
+  const finite = values.filter((v) => typeof v === 'number' && Number.isFinite(v))
+  if (finite.length < 2) return null
+  const min = Math.min(...finite)
+  const max = Math.max(...finite)
+  const span = max - min || 1
+  const w = 56
+  const h = 24
+  const pad = 2
+  const points = finite
+    .map((v, i) => {
+      const x = pad + (i / (finite.length - 1)) * (w - pad * 2)
+      const y = h - pad - ((v - min) / span) * (h - pad * 2)
+      return `${x.toFixed(1)},${y.toFixed(1)}`
+    })
+    .join(' ')
+  return (
+    <svg
+      aria-hidden
+      viewBox={`0 0 ${w} ${h}`}
+      className="h-7 w-14 shrink-0 rounded-md border border-border-subtle bg-background/60 p-0.5"
+      data-deck-card-sparkline
+    >
+      <polyline
+        fill="none"
+        stroke="var(--chart-1, currentColor)"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={points}
+      />
+    </svg>
+  )
+}
+
+function DeckCard({ d }: { d: DeckSummary }) {
   const api = useConnection((s) => s.api)
   const qc = useQueryClient()
   const [renaming, setRenaming] = useState<string | null>(null)
+  const [pinDialogOpen, setPinDialogOpen] = useState(false)
+  const setDeckPin = useSetDeckPin()
   const title = d.title || 'Untitled Deck'
   const drag = useViewDrag(`/decks/${encodeURIComponent(d.id)}`, title)
-  const iso = safeIsoTimestamp(d.updated_ms)
+  const PinIcon = d.pin ? deckPinIcon(d.pin.icon) : null
+  const pinColor = deckPinColorClass(d.pin?.color)
+
+  const summaryState = mapRuntimeStateToSummary(
+    d.state,
+    Boolean(d.pending_rev && !d.active_rev),
+  )
+  const pillTone = PILL_TONE[summaryState]
+  const pillLabel = formatLivePillLabel({
+    state: summaryState,
+    interval_secs: d.interval_secs ?? null,
+    cron: d.cron ?? null,
+  })
+  const updatedLabel = formatRelativeAge(d.last_frame_at ?? d.updated_ms)
 
   const rename = useMutation({
     mutationFn: async (t: string) => {
@@ -61,88 +159,187 @@ function DeckRow({ d }: { d: DeckSummary }) {
     }
   }
 
+  const copyId = async () => {
+    try {
+      await navigator.clipboard.writeText(d.id)
+      notify('Copied Deck ID')
+    } catch {
+      notify.error('Could not copy Deck ID')
+    }
+  }
+
   return (
-    <li className="group flex items-center gap-2 rounded-[10px] px-2.5 hover:bg-layer-2">
-      <Layers className="size-4 shrink-0 text-fg-tertiary" />
+    <li className="group relative flex flex-col rounded-xl border border-border-subtle bg-layer-1/60 transition-colors hover:border-border hover:bg-layer-1">
       {renaming !== null ? (
-        <input
-          autoFocus
-          aria-label="Deck title"
-          className="min-w-0 flex-1 bg-transparent py-2.5 text-sm outline-none"
-          value={renaming}
-          onChange={(e) => setRenaming(e.target.value)}
-          onBlur={commit}
-          onKeyDown={onKeyDown}
-        />
+        <div className="p-3.5">
+          <input
+            autoFocus
+            aria-label="Deck title"
+            className="w-full rounded-md border border-fg-accent bg-background px-2 py-1 text-sm font-medium outline-none"
+            value={renaming}
+            onChange={(e) => setRenaming(e.target.value)}
+            onBlur={commit}
+            onKeyDown={onKeyDown}
+          />
+        </div>
       ) : (
         <Link
           to="/decks/$id"
           params={{ id: d.id }}
           {...drag}
-          className="flex min-w-0 flex-1 items-center gap-2.5 py-2.5 text-sm"
+          className="flex flex-1 flex-col gap-2.5 p-3.5 pr-10 text-left"
           data-deck-row={d.id}
         >
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="truncate font-medium">{title}</span>
-              <span
-                className={cn(
-                  'rounded-full px-1.5 py-0.5 text-[10px]',
-                  d.state === 'streaming'
-                    ? 'bg-success/15 text-success'
-                    : d.state === 'waiting_approval' || d.pending_rev
-                      ? 'bg-warning/15 text-warning'
-                      : 'bg-layer-2 text-fg-tertiary',
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PinIcon && (
+                  <PinIcon
+                    className={cn('size-3.5 shrink-0', pinColor ?? 'text-fg-secondary')}
+                    aria-label="Pinned to sidebar"
+                    data-deck-card-pinned={d.id}
+                  />
                 )}
-              >
-                {d.pending_rev && !d.active_rev ? 'pending review' : d.state}
-              </span>
-              {d.trusted && (
-                <span
-                  className="inline-flex items-center gap-0.5 rounded-full bg-fg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-fg-accent"
-                  data-deck-row-trusted
-                >
-                  <ShieldCheck className="size-3" /> Trusted
-                </span>
+                <span className="truncate text-sm font-semibold text-fg-primary">{title}</span>
+                {d.trusted && (
+                  <span
+                    className="inline-flex items-center gap-0.5 rounded-full bg-fg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-fg-accent"
+                    data-deck-row-trusted
+                  >
+                    <ShieldCheck className="size-3" /> Trusted
+                  </span>
+                )}
+              </div>
+              {d.description ? (
+                <p className="line-clamp-2 text-xs text-fg-tertiary">{d.description}</p>
+              ) : (
+                <p className="text-xs text-fg-tertiary/70">No description</p>
               )}
-              {d.stale && <span className="text-[10px] text-warning">stale</span>}
             </div>
-            {d.description && (
-              <p className="truncate text-xs text-fg-tertiary">{d.description}</p>
-            )}
+            <MiniSparkline values={d.spark} live={summaryState === 'live'} />
           </div>
-          <span className="shrink-0 text-xs text-fg-tertiary">
-            {d.section_count} {d.section_count === 1 ? 'section' : 'sections'}
-          </span>
-          {iso && (
-            <span className="shrink-0 text-xs text-fg-tertiary">
-              {ago(iso)}
+
+          <div className="mt-auto flex flex-wrap items-center gap-2 pt-1 text-[11px] text-fg-tertiary">
+            <span
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium',
+                pillTone.pill,
+              )}
+              data-deck-card-state={summaryState}
+            >
+              <span className={cn('size-1.5 rounded-full', pillTone.dot)} />
+              {pillLabel}
             </span>
-          )}
+            {d.stale && (
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-warning">
+                <AlertTriangle className="size-3" /> Stale
+              </span>
+            )}
+            <span className="ml-auto shrink-0">
+              {d.section_count} {d.section_count === 1 ? 'section' : 'sections'}
+              {updatedLabel ? ` · ${updatedLabel}` : ''}
+            </span>
+          </div>
         </Link>
       )}
-      {api && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Actions for ${title}`}
-              className="opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100"
-            >
-              <MoreHorizontal />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => setRenaming(d.title)}>
-              <Pencil /> Rename
-            </DropdownMenuItem>
-            <DropdownMenuItem variant="destructive" disabled={del.isPending} onSelect={() => del.mutate()}>
-              <Trash2 /> Delete
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+
+      {renaming === null && (
+        <div className="absolute top-2.5 right-2">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Actions for ${title}`}
+                className="opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100"
+              >
+                <MoreHorizontal />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {!d.pin ? (
+                <DropdownMenuItem onSelect={() => setPinDialogOpen(true)} data-deck-card-pin="pin">
+                  <Pin /> Pin to sidebar
+                </DropdownMenuItem>
+              ) : (
+                <>
+                  <DropdownMenuItem onSelect={() => setPinDialogOpen(true)} data-deck-card-pin="edit">
+                    <Palette /> Change pin icon…
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      setDeckPin.mutate(
+                        { deck_id: d.id, pinned: false },
+                        { onSuccess: () => notify('Unpinned from sidebar') },
+                      )
+                    }}
+                    data-deck-card-pin="unpin"
+                  >
+                    <PinOff /> Unpin from sidebar
+                  </DropdownMenuItem>
+                </>
+              )}
+              <DropdownMenuSeparator />
+              {api && (
+                <DropdownMenuItem onSelect={() => setRenaming(d.title)}>
+                  <Pencil /> Rename
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={() => void copyId()}>
+                <Copy /> Copy ID
+              </DropdownMenuItem>
+              {api && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    disabled={del.isPending}
+                    onSelect={() => del.mutate()}
+                  >
+                    <Trash2 /> Delete
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       )}
+
+      <DeckPinDialog
+        open={pinDialogOpen}
+        onOpenChange={setPinDialogOpen}
+        deckTitle={title}
+        pin={d.pin}
+        busy={setDeckPin.isPending}
+        onSave={(values) => {
+          setDeckPin.mutate(
+            {
+              deck_id: d.id,
+              pinned: true,
+              icon: values.icon,
+              color: values.color ?? '',
+              label: values.label ?? '',
+            },
+            {
+              onSuccess: () => {
+                setPinDialogOpen(false)
+                notify(d.pin ? 'Updated pinned deck' : 'Pinned to sidebar')
+              },
+            },
+          )
+        }}
+        onUnpin={() => {
+          setDeckPin.mutate(
+            { deck_id: d.id, pinned: false },
+            {
+              onSuccess: () => {
+                setPinDialogOpen(false)
+                notify('Unpinned from sidebar')
+              },
+            },
+          )
+        }}
+      />
     </li>
   )
 }
@@ -178,7 +375,7 @@ export function DecksList() {
             <Sparkles className="size-3.5" /> Workspace Pulse (Example)
           </Button>
           <Button
-            variant="ghost"
+            variant="default"
             size="sm"
             disabled={create.isPending}
             onClick={() => createAndOpen(false)}
@@ -188,18 +385,27 @@ export function DecksList() {
         </div>
       </SectionRow>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[768px] p-3">
+        <div className="mx-auto w-full max-w-[920px] p-4">
           {list.isPending && (
-            <div className="space-y-2 p-2">
-              <Skeleton className="h-10 w-2/3" />
-              <Skeleton className="h-10 w-1/2" />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Skeleton className="h-28 rounded-xl" />
+              <Skeleton className="h-28 rounded-xl" />
             </div>
           )}
           {list.isError && <p className="p-2 text-sm text-danger">{list.error.message}</p>}
           {list.data?.length === 0 && (
-            <div className="space-y-3 p-6 text-center text-sm text-fg-tertiary">
-              <p>No Decks yet. {DECKS_BLURB}</p>
-              <div className="flex justify-center gap-2">
+            <div
+              className="mx-auto my-10 max-w-md space-y-4 rounded-2xl border border-dashed border-border-subtle bg-layer-1/40 p-8 text-center"
+              data-decks-empty-state
+            >
+              <div className="mx-auto flex size-10 items-center justify-center rounded-xl bg-layer-2 text-fg-secondary">
+                <Layers className="size-5" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-fg-primary">No Decks yet</h2>
+                <p className="text-xs leading-relaxed text-fg-tertiary">{DECKS_BLURB}</p>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2">
                 <Button size="sm" onClick={() => createAndOpen(true)} disabled={create.isPending}>
                   <Sparkles className="size-3.5" /> Create Workspace Pulse (Example)
                 </Button>
@@ -210,9 +416,9 @@ export function DecksList() {
             </div>
           )}
           {list.data && list.data.length > 0 && (
-            <ul className="space-y-1">
+            <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2" data-decks-grid>
               {list.data.map((d) => (
-                <DeckRow key={d.id} d={d} />
+                <DeckCard key={d.id} d={d} />
               ))}
             </ul>
           )}

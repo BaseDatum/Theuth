@@ -742,16 +742,37 @@ the Linux platforms out of detection).
 ```yaml
 update:
   enabled: true            # check, verify, replace; false = the harness never touches the network for this
-  url: ~                   # single manifest URL override; unset tries GitHub Releases -> Wasabi S3 -> self-hosted S3
+  channel: stable          # stable | dev (default: stable)
+  url: ~                   # single manifest URL override; unset tracks the configured channel
   interval_secs: ~         # seconds between manifest checks (default 1800 = 30 min; clamped to minimum 60 s)
 ```
 
-Three keys, all with defaults; `THEUTH_UPDATE__ENABLED`, `THEUTH_UPDATE__URL`,
-`THEUTH_UPDATE__INTERVAL_SECS` via figment (00 §9). The desktop reads none of
-them (it is not a plugin, 25 §0.1); `THEUTH_UPDATE_URL` in its environment
-overrides the const for §12. No channel, no "ask me" mode. Channel comes back
-as `update.channel: prerelease` → `latest-prerelease.json` the day someone
-wants it; the script already writes it.
+Four keys, all with defaults; `THEUTH_UPDATE__ENABLED`,
+`THEUTH_UPDATE__CHANNEL`, `THEUTH_UPDATE__URL`, and
+`THEUTH_UPDATE__INTERVAL_SECS` via figment (00 §9). The CLI also accepts a
+one-off `t --update --channel dev` (or `stable`) without editing `config.yaml`,
+and the desktop exposes the channel under Settings › General › App › Update
+channel (`THEUTH_UPDATE_URL` in the desktop's environment still overrides the
+manifest URL for §12). No "ask me" mode.
+
+Channel behaviour:
+
+- **`stable` (default)**: tracks the stable manifest (`latest.json`, trying
+  GitHub Releases → Wasabi S3 → self-hosted S3 when `update.url` is unset).
+  Switching a machine that is running a `-dev.*` build back to `stable`
+  reinstalls the current stable release (the one exception to §1.7's
+  no-downgrade rule, so leaving `dev` does not strand the machine until the
+  next stable version).
+- **`dev`**: checks both `https://s3.rwx.dev/theuth/releases/latest-dev.json`
+  (S3 key `releases/latest-dev.json`, payloads under
+  `s3://theuth/releases/dev/<version>/`, same JSON shape, platform keys, and
+  minisign key as `latest.json`; may hold a single platform) and the stable
+  manifest, taking whichever version is higher under semver. Dev versions use
+  `<major>.<minor>.<patch+1>-dev.<YYYYMMDDHHMM>` (derived from
+  `[workspace.package].version` in `Cargo.toml`), which sorts above the stable
+  release it was built from and below the next stable release — so a later
+  stable still arrives automatically. Published locally per platform with
+  `scripts/release-dev.sh` (`just release-dev`).
 
 ## 8. Data on disk
 
@@ -814,8 +835,15 @@ apply new releases promptly instead of waiting 6+ hours.
   Intel Mac fails at resolution instead of at runtime.
 - **Linux desktop**: 25 is macOS-only. The CLI/service path (§3.2, §3.4)
   is the Linux story.
-- **Prerelease channel**: `update.channel`, one line in the plugin, one in
-  the desktop; the script already writes the file.
+- **Prerelease / dev channel**: the **`dev` channel** is built (§7):
+  `update.channel: stable | dev` (plus `t --update --channel dev` and Settings
+  › General › App › Update channel) reads
+  `https://s3.rwx.dev/theuth/releases/latest-dev.json`, takes the higher of
+  `latest-dev.json` and the stable manifest so later stable releases still
+  arrive, and reinstalls current stable when switching back from `-dev.*` to
+  `stable`. Local single-platform publishing runs via `just release-dev`
+  (`scripts/release-dev.sh`). A separate `prerelease` channel for
+  `latest-prerelease.json` (`THEUTH_RELEASE_PRERELEASE=1`) remains unsubscribed.
 - **Dual pubkey** for rotation: §6.
 - **Other package managers** (apt/dnf repos, AUR, nix): each is a
   "leave the file alone, tell the manager" branch like step H, plus a

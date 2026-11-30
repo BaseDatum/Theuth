@@ -263,6 +263,16 @@ release-add platforms:
 release-update:
     THEUTH_RELEASE_ADD=auto ./scripts/release-s3.sh
 
+# what = cli | app | auto (app on macOS, cli elsewhere). Pass --dry-run (or THEUTH_DEV_DRY_RUN=1) to skip S3 writes;
+# set THEUTH_DEV_VERSION=<ver> to merge a second platform into the live dev manifest.
+# Build, sign, and publish a one-platform "dev" channel update to S3 (releases/dev/<ver>/ + latest-dev.json).
+release-dev what="auto" *ARGS:
+    ./scripts/release-dev.sh {{what}} {{ARGS}}
+
+# Inspect the live dev-channel update manifest.
+dev-manifest:
+    curl -s https://s3.rwx.dev/theuth/releases/latest-dev.json | jq .
+
 # Every model file the daemon loads (pocket-tts, parakeet-tdt, nemotron-streaming-en, nemotron-diarization,
 # pyannote/wespeaker, laya decision checkpoints) under ${THEUTH_DATA_DIR:-~/.theuth}/models: missing → fetched from
 # its documented origin (HF_TOKEN for gated repos), present with a Hugging Face origin → compared with `main`

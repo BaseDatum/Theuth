@@ -10,11 +10,13 @@
 
 #![allow(missing_docs)]
 
+pub mod binding;
 pub mod example;
 pub mod hub;
 pub mod mesh;
 pub mod model;
 pub mod owner;
+pub mod render;
 pub mod rpc;
 pub mod runtime;
 pub mod store;
@@ -34,21 +36,30 @@ pub use mesh::{
     TriggerEvidenceDecision, TriggerFireState, classify_trigger_evidence,
 };
 pub use model::{
-    DeckChanged, DeckDetail, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot, DeckSummary,
-    DeckTrustAuditEvent, DeckTrustState, DeclaredAction, InteractErrorCode, InteractResponse,
-    LiveFrame, MetricSample, MetricValue, PendingApproval, RuntimeControlOp, RuntimeState,
-    ScriptMode, ScriptRevision, ScriptStatus, TriggerOp, TriggerResetMode, TriggerSpec,
+    BindStatus, DeckChanged, DeckDetail, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot,
+    DeckSummary, DeckTrustAuditEvent, DeckTrustState, DeclaredAction, ElementBindEntry,
+    InteractErrorCode, InteractResponse, LastErrorInfo, LiveFrame, MetricSample, MetricValue,
+    PendingApproval, RunOnceToolResult, RuntimeControlOp, RuntimeState, RuntimeSummary,
+    RuntimeSummaryState, ScriptCheckResult, ScriptMode, ScriptRevision, ScriptStatus,
+    ScriptTypeError, SectionBindReport, TriggerOp, TriggerResetMode, TriggerSpec,
 };
 pub use owner::{DECKS_ACTOR, DeckApprovalWatcher, DeckSupervisor, SetDeckTrustMsg};
+pub use render::{
+    DeckRenderAnswer, DeckRenderId, DeckRenderRequested, DeckRenderResolved,
+    DeckRenderSectionAnswer, DeckRenderSectionInput, DeckRenderSectionReport, DeckRenderToolResult,
+};
 pub use rpc::rpc_module;
 pub use tools::DECKS_SKILL;
 
 /// Declare wire contracts emitted by the Decks plugin.
 /// Note: high-frequency live frames NEVER cross the global `RuntimeWire` — only coarse `DeckChanged`
-/// list notifications do; live frames travel over per-Deck bounded `deck_subscribe` channels.
+/// list notifications and internal `deck_render` request/resolve handshakes do; live frames travel
+/// over per-Deck bounded `deck_subscribe` channels.
 pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     use wire::RuntimeWire as _;
-    rt.register_wire_event::<DeckChanged>().await
+    rt.register_wire_event::<DeckChanged>().await?;
+    rt.register_wire_event::<render::DeckRenderRequested>().await?;
+    rt.register_wire_event::<render::DeckRenderResolved>().await
 }
 
 /// First-class native Decks plugin.
@@ -3190,6 +3201,7 @@ async def on_action(action, args, ctx):
                 },
                 last_snapshot: None,
                 live_frame: None,
+                next_run_at: None,
             },
         );
         let id1 = ::tools::ApprovalId(uuid::Uuid::new_v4());
@@ -3324,6 +3336,7 @@ async def on_action(action, args, ctx):
                 title: "Note".into(),
                 content: "hello".into(),
                 col_span: Some(12),
+                height: None,
                 data_key: None,
                 index: None,
                 by: Principal::Owner { device: None },
@@ -3419,6 +3432,7 @@ async def on_action(action, args, ctx):
                 None,
                 Some("metrics".into()),
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3432,6 +3446,7 @@ async def on_action(action, args, ctx):
                 SectionKind::Openui,
                 "Too Big".into(),
                 "a".repeat(MAX_OPENUI_CONTENT_BYTES + 1),
+                None,
                 None,
                 None,
                 None,
@@ -4429,6 +4444,168 @@ async def on_step():
         let structured = ok.structured.expect("structured receipt");
         assert_eq!(structured["deck_id"], json!(created.doc.doc_id));
         assert_eq!(structured["pane"], json!("v42"));
+    }
+
+    #[derive(kameo::Actor)]
+    struct CaptureDeckRenderReq(
+        tokio::sync::mpsc::UnboundedSender<crate::render::DeckRenderRequested>,
+    );
+
+    impl kameo::message::Message<crate::render::DeckRenderRequested> for CaptureDeckRenderReq {
+        type Reply = ();
+        async fn handle(
+            &mut self,
+            m: crate::render::DeckRenderRequested,
+            _: &mut kameo::message::Context<Self, ()>,
+        ) {
+            let _ = self.0.send(m);
+        }
+    }
+
+    #[tokio::test]
+    async fn deck_render_tool_fails_fast_when_disconnected_and_attaches_images_on_mock_answer() {
+        use base64::Engine as _;
+
+        // Minimal 1x1 PNG.
+        const TINY_PNG: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        let h = setup_harness().await;
+        crate::tools::register(&h.registry, h.sup.clone(), h.rt.clone()).await;
+
+        let created = h
+            .sup
+            .ask(CreateDeckMsg {
+                title: Some("Render Test Deck".into()),
+                description: None,
+                example: false,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let deck_id = created.doc.doc_id.clone();
+
+        let sec = h
+            .sup
+            .ask(crate::owner::SectionAddMsg {
+                deck_id: deck_id.clone(),
+                kind: document::deck::SectionKind::JsonRender,
+                title: "KPI Strip".into(),
+                content: r#"{"root":"m","elements":{"m":{"type":"Metric","props":{"label":"OK","value":"1"}}}}"#.into(),
+                col_span: Some(12),
+                height: None,
+                data_key: None,
+                index: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+
+        let session = ::runtime::SessionId::new();
+
+        // 1. Out-of-bounds width fails cleanly before touching renderer.
+        let bad_width = h
+            .registry
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "c-width".into(),
+                name: "deck_render".into(),
+                args: json!({ "deck_id": deck_id, "width": 100 }),
+                session,
+                quiet: false,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(bad_width.is_error);
+        assert!(bad_width.content.contains("240–1600"), "{}", bad_width.content);
+
+        // 2. Disconnected -> fails fast with "no renderer connected".
+        crate::render::set_test_feed_override(Some(false));
+        let disconnected = h
+            .registry
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "c-disc".into(),
+                name: "deck_render".into(),
+                args: json!({ "deck_id": deck_id }),
+                session,
+                quiet: false,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(disconnected.is_error);
+        assert!(
+            disconnected.content.contains("no renderer connected"),
+            "{}",
+            disconnected.content
+        );
+
+        // 3. Connected -> publishes DeckRenderRequested, accepts mock answer, attaches PNG image + runtime_summary.
+        crate::render::set_test_feed_override(Some(true));
+        let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel();
+        let cap = CaptureDeckRenderReq::spawn(CaptureDeckRenderReq(req_tx));
+        h.rt.subscribe::<CaptureDeckRenderReq, crate::render::DeckRenderRequested>(&cap)
+            .await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+
+        let invoke_fut = h
+            .registry
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "c-ok".into(),
+                name: "deck_render".into(),
+                args: json!({ "deck_id": deck_id, "section_id": sec.alias, "width": 800, "appearance": "dark" }),
+                session,
+                quiet: false,
+            }))
+            .send();
+        let answer_fut = async {
+            let req = req_rx.recv().await.expect("DeckRenderRequested");
+            assert_eq!(req.width, 800);
+            assert_eq!(req.appearance, Some(crate::render::Appearance::Dark));
+            assert_eq!(req.sections.len(), 1);
+            assert_eq!(req.sections[0].section_id, sec.id);
+            assert!(crate::render::answer(
+                req.id,
+                crate::render::DeckRenderAnswer::Started {
+                    client: crate::render::Client::Desktop
+                }
+            ));
+            assert!(crate::render::answer(
+                req.id,
+                crate::render::DeckRenderAnswer::Done {
+                    client: crate::render::Client::Desktop,
+                    sections: vec![crate::render::DeckRenderSectionAnswer {
+                        section_id: sec.id.clone(),
+                        title: sec.title.clone(),
+                        kind: document::deck::SectionKind::JsonRender,
+                        height: 210,
+                        png_base64: Some(base64::engine::general_purpose::STANDARD.encode(TINY_PNG)),
+                        errors: vec![],
+                        bind_status: crate::model::BindStatus::Static,
+                    }],
+                }
+            ));
+        };
+
+        let (res, ()) = tokio::join!(invoke_fut, answer_fut);
+        crate::render::set_test_feed_override(None);
+
+        let out = res.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(out.files.len(), 1, "expected 1 attached PNG file");
+        assert!(out.files[0].exists());
+        let structured = out.structured.expect("structured output");
+        assert_eq!(structured["width"], 800);
+        assert_eq!(structured["sections"][0]["height"], 210);
+        assert_eq!(structured["sections"][0]["image_index"], 1);
+        assert!(structured["runtime_summary"]["state"].is_string());
     }
 
 
@@ -7426,6 +7603,594 @@ async def on_action(action, args, ctx):
         );
         assert!(!h.shared.store.is_trusted(&deck_id).await.unwrap());
     }
+
+    // ---- Test: Section-scoped deck_emit merges into last-good snapshot & survives cold start ----
+    #[tokio::test]
+    async fn section_scoped_deck_emit_merges_and_survives_cold_start() {
+        let h = setup_harness().await;
+        let deck_id = new_deck(&h, "Section Scoped Emit").await;
+
+        let script = r#"
+step = 0
+async def on_start(last_state):
+    global step
+    if isinstance(last_state, dict):
+        step = int(last_state.get("step", 0))
+
+async def on_step():
+    global step
+    step += 1
+    deck_checkpoint({"step": step})
+    if step == 1:
+        deck_emit({"total": 100}, durable=True, section="kpis")
+    elif step == 2:
+        deck_emit([{"label": "Mon", "value": 5}], durable=True, section="daily")
+    else:
+        deck_emit({"total": 250}, durable=True, section="kpis")
+"#;
+        let rev = h
+            .sup
+            .ask(ProposeScriptMsg {
+                deck_id: deck_id.clone(),
+                code: script.into(),
+                declared_actions: vec![],
+                triggers: vec![],
+                mode: ScriptMode::Hybrid,
+                interval_secs: Some(60),
+                schedule_cron: None,
+                proposed_by: "owner".into(),
+                change_summary: "section emits".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+        h.sup
+            .ask(ApproveScriptMsg {
+                deck_id: deck_id.clone(),
+                rev: rev.rev,
+                expected_digest: rev.revision_sha256.clone(),
+                approved_by: "owner".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+
+        for _ in 0..3 {
+            h.sup
+                .ask(RuntimeControlMsg {
+                    deck_id: deck_id.clone(),
+                    op: RuntimeControlOp::RunOnce,
+                })
+                .send()
+                .await
+                .unwrap();
+        }
+
+        let detail = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let snap = detail.last_snapshot.as_ref().expect("merged snapshot");
+        assert_eq!(snap.data["kpis"]["total"], 250);
+        assert_eq!(snap.data["daily"][0]["label"], "Mon");
+        assert_eq!(snap.data["daily"][0]["value"], 5);
+
+        // Simulate cold start: open fresh DeckStore & DeckSupervisor against same data_dir.
+        let fresh_store = DeckStore::open(&h._tmp.path().join("data")).await.unwrap();
+        let fresh_pool = agent::repl::test_pool(2).await.expect("pool");
+        let (fresh_sup_inst, _fresh_shared) = DeckSupervisor::new(
+            fresh_store,
+            h.rt.clone(),
+            h.doc_actor.clone(),
+            h.registry.clone(),
+            Some(fresh_pool),
+        );
+        let fresh_sup = DeckSupervisor::spawn(fresh_sup_inst);
+        let cold_detail = fresh_sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let cold_snap = cold_detail
+            .last_snapshot
+            .as_ref()
+            .expect("cold start snapshot");
+        assert_eq!(cold_snap.data["kpis"]["total"], 250);
+        assert_eq!(cold_snap.data["daily"][0]["value"], 5);
+    }
+
+    // ---- Test: deck_script_check type-check, real tools dry-run, no writes, and parity ----
+    #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+    struct EchoMetricArgs {
+        label: String,
+    }
+    struct EchoMetricTool;
+
+    #[async_trait::async_trait]
+    impl Tool for EchoMetricTool {
+        const NAME: &'static str = "echo_metric";
+        const RISK: Risk = Risk::ReadOnly;
+        const RETURNS: &'static str = "dict";
+        type Args = EchoMetricArgs;
+
+        fn description(&self) -> String {
+            "Return a live metric dict for Deck dry-run tests.".into()
+        }
+
+        async fn call(&self, a: EchoMetricArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+            Ok(ToolOutput {
+                structured: Some(json!({ "label": a.label, "value": 42 })),
+                ..ToolOutput::ok("ok")
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn deck_script_check_type_errors_real_tools_no_writes_and_parity() {
+        let h = setup_harness().await;
+        h.registry
+            .ask(RegisterTool(Arc::new(EchoMetricTool)))
+            .await
+            .unwrap();
+
+        let deck_id = new_deck(&h, "Check Deck").await;
+        // Add a json_render section with element bind and a note with dot-path interpolation.
+        h.sup
+            .ask(crate::owner::SectionAddMsg {
+                deck_id: deck_id.clone(),
+                kind: document::deck::SectionKind::JsonRender,
+                title: "KPIs".into(),
+                content: json!({
+                    "root": "grid",
+                    "elements": {
+                        "grid": { "type": "MetricGrid", "bind": "kpis", "props": { "items": [] } }
+                    }
+                })
+                .to_string(),
+                col_span: Some(6),
+                height: Some(300),
+                data_key: None,
+                index: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        h.sup
+            .ask(crate::owner::SectionAddMsg {
+                deck_id: deck_id.clone(),
+                kind: document::deck::SectionKind::Note,
+                title: "Summary".into(),
+                content: "Metric: {{meta.label}} = {{meta.value}}".into(),
+                col_span: Some(6),
+                height: None,
+                data_key: None,
+                index: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+
+        // 1. Type-check parity: deck_repl_config uses identical type_check settings to session_repl_config.
+        let rec = h.shared.store.get_deck(&deck_id).await.unwrap().unwrap();
+        let d_cfg = crate::runtime::deck_repl_config(&h.registry, rec.session_id).await;
+        let s_specs = agent::repl::session_tool_specs(&h.registry, rec.session_id).await;
+        let s_cfg = agent::repl::session_repl_config(&s_specs, "", agent::repl::MAX_MEMORY);
+        assert_eq!(d_cfg.type_check, s_cfg.type_check);
+        assert!(d_cfg.type_check);
+
+        // 2. Type error is caught with structured line & message before proposal/approval.
+        let bad_type_code = r#"
+async def on_step():
+    x: None | str | int = None
+    bad = x + "s"
+    deck_emit({"v": bad})
+"#;
+        let res_type = h
+            .sup
+            .ask(crate::owner::ScriptCheckMsg {
+                deck_id: deck_id.clone(),
+                code: bad_type_code.into(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(!res_type.ok);
+        assert!(
+            !res_type.type_errors.is_empty(),
+            "expected structured type_errors"
+        );
+        assert!(res_type.type_errors[0].line.is_some());
+        assert!(res_type.exception.is_none());
+        assert!(res_type.frame.is_none());
+
+        // 3. Runtime exception is returned in `exception` without mutating deck state.
+        let bad_rt_code = r#"
+async def on_step():
+    raise RuntimeError("dry run boom")
+"#;
+        let res_exc = h
+            .sup
+            .ask(crate::owner::ScriptCheckMsg {
+                deck_id: deck_id.clone(),
+                code: bad_rt_code.into(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(!res_exc.ok);
+        assert!(res_exc.type_errors.is_empty());
+        assert!(
+            res_exc
+                .exception
+                .as_deref()
+                .unwrap_or("")
+                .contains("dry run boom")
+        );
+
+        // 4. Valid script calling a real tool succeeds with frame + bind_report, writing NOTHING.
+        let good_code = r#"
+async def on_step():
+    res = await echo_metric(label="MRR")
+    deck_emit({
+        "kpis": [{"label": res["label"], "value": str(res["value"])}],
+        "meta": res,
+    }, durable=True)
+"#;
+        let res_ok = h
+            .sup
+            .ask(crate::owner::ScriptCheckMsg {
+                deck_id: deck_id.clone(),
+                code: good_code.into(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            res_ok.ok,
+            "expected ok check, got type_errors={:?} exc={:?}",
+            res_ok.type_errors, res_ok.exception
+        );
+        let frame = res_ok.frame.as_ref().expect("dry-run frame");
+        assert_eq!(frame["meta"]["value"], 42);
+        assert_eq!(res_ok.bind_report.len(), 2);
+        assert!(
+            res_ok
+                .bind_report
+                .iter()
+                .all(|b| b.status == crate::model::BindStatus::Bound)
+        );
+
+        // Verify ZERO writes to Deck state (no snapshot, no script, no error persisted).
+        let after = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(after.last_snapshot.is_none());
+        assert!(after.live_frame.is_none());
+        assert!(after.active_script.is_none());
+        assert!(after.pending_script.is_none());
+        assert_eq!(
+            after.runtime_summary.state,
+            crate::model::RuntimeSummaryState::Idle
+        );
+    }
+
+    // ---- Test: deck_schedule_set without re-review, runtime_summary.last_error, section delete/purge ----
+    #[tokio::test]
+    async fn schedule_set_runtime_summary_last_error_and_section_delete_purge() {
+        let h = setup_harness().await;
+        let deck_id = new_deck(&h, "Controls & Summary").await;
+
+        let s1 = h
+            .sup
+            .ask(crate::owner::SectionAddMsg {
+                deck_id: deck_id.clone(),
+                kind: document::deck::SectionKind::Html,
+                title: "Widget".into(),
+                content: "<script>window.theuthDeck.onData(()=>{})</script>".into(),
+                col_span: Some(6),
+                height: Some(360),
+                data_key: None,
+                index: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(s1.height, Some(360));
+
+        let script = r#"
+async def on_step():
+    raise RuntimeError("upstream 503 failure")
+"#;
+        let rev = h
+            .sup
+            .ask(ProposeScriptMsg {
+                deck_id: deck_id.clone(),
+                code: script.into(),
+                declared_actions: vec![],
+                triggers: vec![],
+                mode: ScriptMode::Oneshot,
+                interval_secs: Some(60),
+                schedule_cron: None,
+                proposed_by: "owner".into(),
+                change_summary: "v1".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+
+        // While pending_review, runtime_summary reports pending_review.
+        let pending_detail = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            pending_detail.runtime_summary.state,
+            crate::model::RuntimeSummaryState::PendingReview
+        );
+
+        h.sup
+            .ask(ApproveScriptMsg {
+                deck_id: deck_id.clone(),
+                rev: rev.rev,
+                expected_digest: rev.revision_sha256.clone(),
+                approved_by: "owner".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+
+        // Out-of-bounds schedule_set rejected (< 5s or > 24h).
+        assert!(
+            h.sup
+                .ask(crate::owner::ScheduleSetMsg {
+                    deck_id: deck_id.clone(),
+                    interval_secs: Some(4),
+                    cron: None,
+                })
+                .send()
+                .await
+                .is_err()
+        );
+        assert!(
+            h.sup
+                .ask(crate::owner::ScheduleSetMsg {
+                    deck_id: deck_id.clone(),
+                    interval_secs: Some(86_401),
+                    cron: None,
+                })
+                .send()
+                .await
+                .is_err()
+        );
+
+        // Valid schedule_set changes cadence WITHOUT re-review.
+        let summary = h
+            .sup
+            .ask(crate::owner::ScheduleSetMsg {
+                deck_id: deck_id.clone(),
+                interval_secs: Some(15),
+                cron: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(summary.interval_secs, Some(15));
+        assert_eq!(summary.cron, None);
+
+        // RunOnce triggers failure -> runtime_summary.last_error carries message, timestamp, and line.
+        let _ = h
+            .sup
+            .ask(RuntimeControlMsg {
+                deck_id: deck_id.clone(),
+                op: RuntimeControlOp::RunOnce,
+            })
+            .send()
+            .await;
+
+        let err_detail = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            err_detail.runtime_summary.state,
+            crate::model::RuntimeSummaryState::Error
+        );
+        assert_eq!(err_detail.runtime_summary.interval_secs, Some(15));
+        assert!(err_detail.pending_script.is_none());
+        let le = err_detail
+            .runtime_summary
+            .last_error
+            .as_ref()
+            .expect("structured last_error");
+        assert!(le.message.contains("upstream 503 failure"), "{}", le.message);
+        assert!(!le.at.is_empty());
+        assert!(le.line.is_some(), "expected source line in {:?}", le);
+
+        // SectionDelete refuses active section, succeeds after archive.
+        assert!(
+            h.sup
+                .ask(crate::owner::SectionDeleteMsg {
+                    deck_id: deck_id.clone(),
+                    section_id: s1.id.clone(),
+                    by: Principal::Owner { device: None },
+                })
+                .send()
+                .await
+                .is_err()
+        );
+        h.sup
+            .ask(crate::owner::SectionArchiveMsg {
+                deck_id: deck_id.clone(),
+                section_id: s1.id.clone(),
+                archived: true,
+                expected_rev: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let purged = h
+            .sup
+            .ask(crate::owner::ArchivedPurgeMsg {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(purged, vec![s1.id]);
+    }
+
+    #[tokio::test]
+    async fn deck_pin_set_persists_orders_updates_and_unpins() {
+        let h = setup_harness().await;
+        let deck_a = new_deck(&h, "Ops Pulse").await;
+        let deck_b = new_deck(&h, "Release Radar").await;
+
+        // Initially unpinned in deck_list.
+        let listed = h
+            .sup
+            .ask(crate::owner::ListDecks { limit: None })
+            .send()
+            .await
+            .unwrap();
+        assert!(listed.iter().all(|d| d.pin.is_none()));
+
+        // Pin deck_a with defaults -> layout-dashboard, order 0.
+        let pinned_a = h
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_a.clone(),
+                pinned: true,
+                icon: None,
+                color: None,
+                label: None,
+                order: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        let pin_a = pinned_a.pin.expect("deck_a should be pinned");
+        assert_eq!(pin_a.icon, crate::model::DEFAULT_PIN_ICON);
+        assert_eq!(pin_a.color, None);
+        assert_eq!(pin_a.label, None);
+        assert_eq!(pin_a.order, 0);
+
+        // Pin deck_b with custom icon/color/label -> auto-appends with order 1.
+        let pinned_b = h
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_b.clone(),
+                pinned: true,
+                icon: Some("rocket".into()),
+                color: Some("faience".into()),
+                label: Some("Releases".into()),
+                order: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        let pin_b = pinned_b.pin.expect("deck_b should be pinned");
+        assert_eq!(pin_b.icon, "rocket");
+        assert_eq!(pin_b.color.as_deref(), Some("faience"));
+        assert_eq!(pin_b.label.as_deref(), Some("Releases"));
+        assert_eq!(pin_b.order, 1);
+
+        // Partial update preserves existing icon/color/label when None, and clears label when Some("").
+        let updated_b = h
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_b.clone(),
+                pinned: true,
+                icon: None,
+                color: None,
+                label: Some("".into()),
+                order: Some(0),
+            })
+            .send()
+            .await
+            .unwrap();
+        let pin_b2 = updated_b.pin.expect("deck_b remains pinned");
+        assert_eq!(pin_b2.icon, "rocket");
+        assert_eq!(pin_b2.color.as_deref(), Some("faience"));
+        assert_eq!(pin_b2.label, None);
+        assert_eq!(pin_b2.order, 0);
+
+        // Exposed in deck_list and persists on store reopen.
+        let listed2 = h
+            .sup
+            .ask(crate::owner::ListDecks { limit: None })
+            .send()
+            .await
+            .unwrap();
+        let found_b = listed2.iter().find(|d| d.id == deck_b).unwrap();
+        assert_eq!(found_b.pin, Some(pin_b2.clone()));
+
+        let reopened = DeckStore::open(&h._tmp.path().join("data")).await.unwrap();
+        let rec_b = reopened.get_deck(&deck_b).await.unwrap().unwrap();
+        assert_eq!(rec_b.pin, Some(pin_b2));
+
+        // Rejects invalid icon key.
+        let bad = h
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_a.clone(),
+                pinned: true,
+                icon: Some("bad icon!".into()),
+                color: None,
+                label: None,
+                order: None,
+            })
+            .send()
+            .await;
+        assert!(bad.is_err());
+
+        // Unpin clears pin fields.
+        let unpinned_a = h
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_a.clone(),
+                pinned: false,
+                icon: None,
+                color: None,
+                label: None,
+                order: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unpinned_a.pin, None);
+    }
 }
 
 #[cfg(test)]
@@ -7872,5 +8637,26 @@ mod unit_tests {
             err.contains("revision_sha256 integrity verification"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn rpc_descriptors_include_new_live_deck_methods() {
+        let descs = crate::rpc::rpc_descriptors();
+        let names: Vec<&str> = descs.methods.iter().map(|d| d.name).collect();
+        for expected in [
+            "deck_pin_set",
+            "deck_schedule_set",
+            "deck_script_check",
+            "deck_section_delete",
+            "deck_archived_purge",
+            "deck_runtime_control",
+            "deck_get",
+            "answer_deck_render",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "missing RPC descriptor `{expected}` in {names:?}"
+            );
+        }
     }
 }

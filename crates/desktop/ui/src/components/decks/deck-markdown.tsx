@@ -1,7 +1,10 @@
+import { code } from '@streamdown/code'
 import { type ComponentProps, useMemo } from 'react'
-import { type Components, Streamdown, defaultRehypePlugins } from 'streamdown'
+import { type Components, type PluginConfig, Streamdown, defaultRehypePlugins } from 'streamdown'
 import type { PluggableList } from 'unified'
+import { MermaidFence } from '@/components/chat/Mermaid'
 import { rehypePlugins } from '@/components/chat/MessageAssistant'
+import { JsonRenderFence } from '@/components/chat/surface/JsonRenderFence'
 import { MarkdownTd } from '@/components/chat/surface/registry'
 import { lookupPath } from './DeckSurfaceSection'
 
@@ -51,7 +54,7 @@ function formatMarkdownValue(val: unknown, fallback?: string): string {
 
 /**
  * Single-pass `{{path|default}}` interpolation for Deck Markdown/Note sections.
- * Prototype-safe via `lookupPath`; never re-interpolates substituted strings.
+ * Supports dot paths (`a.b.0.c`), prototype-safe via `lookupPath`, and never re-interpolates substituted strings.
  */
 export function interpolateDeckMarkdown(template: string, data: unknown): string {
   if (!template.includes('{{')) return template
@@ -158,15 +161,28 @@ export const deckMarkdownComponents: Components = {
 }
 
 /**
+ * Module-scoped Streamdown plugins for Deck notes: renders fenced `json-render` and `mermaid`
+ * blocks as diagrams (after `{{a.b}}` interpolation has been applied).
+ */
+export const deckMarkdownPlugins: PluginConfig = {
+  code,
+  renderers: [
+    { language: 'json-render', component: JsonRenderFence },
+    { language: 'mermaid', component: MermaidFence },
+  ],
+}
+
+/**
  * Restricted static Markdown renderer shared by Deck `note` sections and Deck OpenUI
  * `MarkDownRenderer` components: `mode="static"`, `skipHtml`, no raw HTML parsing,
- * external image blocking, and safe `http(s)`-only links.
+ * external image blocking, safe `http(s)`-only links, and fenced `json-render`/`mermaid` diagrams.
  */
 export function DeckMarkdown({ children, className }: { children: string; className?: string }) {
   return (
     <Streamdown
       mode="static"
       skipHtml
+      plugins={deckMarkdownPlugins}
       rehypePlugins={DECK_MARKDOWN_REHYPE}
       components={deckMarkdownComponents}
       className={

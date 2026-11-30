@@ -18,21 +18,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tools::{RegisterPrompt, RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
 
-use crate::model::{DeclaredAction, RuntimeControlOp, ScriptMode, TriggerSpec};
+use crate::model::{
+    BindStatus, DeclaredAction, RunOnceToolResult, RuntimeControlOp, ScriptMode, TriggerSpec,
+};
 use crate::owner::{
-    CreateDeckMsg, DeckSupervisor, FocusSectionMsg, GetDeck, InteractMsg, ListDecks,
-    ProposeScriptMsg, ReadScriptMsg, RuntimeControlMsg, SectionAddMsg, SectionArchiveMsg,
-    SectionHistoryMsg, SectionMoveMsg, SectionPatchMsg,
+    ArchivedPurgeMsg, CreateDeckMsg, DeckSupervisor, FocusSectionMsg, GetDeck, InteractMsg,
+    ListDecks, ProposeScriptMsg, ReadScriptMsg, RuntimeControlMsg, ScriptCheckMsg, SectionAddMsg,
+    SectionArchiveMsg, SectionDeleteMsg, SectionHistoryMsg, SectionMoveMsg, SectionPatchMsg,
 };
 
 /// Embedded onboarding & authoring guide for Decks (installed into `<data_dir>/skills/decks.md`).
 pub const DECKS_SKILL: &str = include_str!("../decks.md");
 
 const PROMPT_REMINDER: &str = "\
-Decks are native collaborative live documents (sections: `json_render`, `note`, `html`, `openui` [64 KiB cap]; review-gated Monty scripts + host triggers; full session/MCP tools; load skill `decks` / `skills/decks.md` for full guide). \
-Use `deck_list`, `deck_create`, `deck_read`, `deck_section_*`, `deck_script_propose/read/run`, `deck_runtime`, `deck_interact`, and `show_deck`. \
-In default reviewed mode, `deck_script_propose` enters `pending_review` until the owner approves in the Deck UI (or auto-approves if the owner granted machine-local Deck trust); agents cannot grant trust or start/resume recurring schedules; never fabricate connected data (label example data clearly). \
-Session-only artifact adapters (`mermaid`, `cells`, whiteboard-in-Deck) are unsupported in Decks.";
+Decks are native collaborative live documents (sections: `json_render`, `openui` [64 KiB cap], `note`, strict-CSP `html`; load skill `decks` for the live binding contract & examples). \
+Use `deck_list`, `deck_create`, `deck_read` (returns `runtime_summary` + `bind_report`), `deck_render` (renders sections offscreen to PNG images + render/console errors + bind_status + rendered height + `runtime_summary` without borrowing the user's screen), `deck_section_add/patch/move/archive/delete/history`, `deck_archived_purge`, `deck_script_check/propose/read/run`, `deck_runtime`, `deck_interact`, and `show_deck`. \
+Happy path: `deck_create` -> add sections with bindings -> `deck_script_check(deck_id, code)` (dry-run type check + 1 step + bind_report, no approval needed) -> `deck_script_propose` -> `deck_read` & `deck_render` (inspect visual PNGs, render errors, bind status, and runtime health). \
+In default reviewed mode, `deck_script_propose` enters `pending_review` until the owner approves in the Deck UI (or auto-approves under machine-local Deck trust); agents cannot grant trust or start/resume recurring schedules; never fabricate connected data.";
 
 #[derive(Clone)]
 pub struct DecksTools {
@@ -57,13 +59,17 @@ pub async fn register(reg: &ActorRef<ToolRegistry>, actor: ActorRef<DeckSupervis
         Arc::new(DeckSectionPatchTool(t.clone())),
         Arc::new(DeckSectionMoveTool(t.clone())),
         Arc::new(DeckSectionArchiveTool(t.clone())),
+        Arc::new(DeckSectionDeleteTool(t.clone())),
+        Arc::new(DeckArchivedPurgeTool(t.clone())),
         Arc::new(DeckSectionHistoryTool(t.clone())),
         Arc::new(DeckFocusTool(t.clone())),
+        Arc::new(DeckScriptCheckTool(t.clone())),
         Arc::new(DeckScriptProposeTool(t.clone())),
         Arc::new(DeckScriptReadTool(t.clone())),
         Arc::new(DeckScriptRunTool(t.clone())),
         Arc::new(DeckRuntimeTool(t.clone())),
         Arc::new(DeckInteractTool(t.clone())),
+        Arc::new(DeckRenderTool(t.clone())),
         Arc::new(ShowDeckTool(t)),
     ];
     for tool in tools {
@@ -230,7 +236,7 @@ impl Tool for DeckReadTool {
     type Args = DeckReadArgs;
 
     fn description(&self) -> String {
-        "Read a Deck's collaborative sections (with stable IDs, aliases, and revs), runtime health, active/pending script metadata, and latest snapshot/live frame.".into()
+        "Read a Deck's sections (stable IDs, aliases, revs, height), runtime_summary (state, cadence, next_run_at, last_frame_at, last_error), per-section bind_report, active/pending scripts, and latest snapshot/frame.".into()
     }
 
     async fn call(&self, a: DeckReadArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -245,12 +251,24 @@ impl Tool for DeckReadTool {
             .send()
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let bound_n = detail
+            .bind_report
+            .iter()
+            .filter(|b| b.status == BindStatus::Bound)
+            .count();
+        let issues_n = detail
+            .bind_report
+            .iter()
+            .filter(|b| matches!(b.status, BindStatus::MissingKey | BindStatus::Unsupported))
+            .count();
         let text = format!(
-            "Deck {:?} ({}): {} active section(s), state={:?}, stale={}, active_rev={:?}, pending_rev={:?}",
+            "Deck {:?} ({}): {} active section(s) (bound={}, issues={}), state={:?}, stale={}, active_rev={:?}, pending_rev={:?}",
             detail.doc.title,
             detail.doc.doc_id,
             detail.doc.sections.len(),
-            detail.runtime.state,
+            bound_n,
+            issues_n,
+            detail.runtime_summary.state,
             detail.runtime.stale,
             detail.runtime.active_rev,
             detail.runtime.pending_rev
@@ -269,12 +287,15 @@ pub struct DeckSectionAddArgs {
     /// Section kind: `json_render`, `note`, `html`, or `openui` (restricted OpenUI Lang, 64 KiB cap).
     pub kind: SectionKind,
     pub title: String,
-    /// Section body (`json-render` JSON, markdown note, strict-CSP HTML, or restricted OpenUI Lang source).
+    /// Section body (`json-render` JSON with optional element `bind`, markdown note with `{{path}}`/fenced `json-render`/`mermaid`, strict-CSP HTML with `window.theuthDeck`, or OpenUI Lang using `$deck_data`/`$deck_status`).
     pub content: String,
     /// Grid column span (1..=12).
     #[serde(default)]
     pub col_span: Option<u32>,
-    /// Optional snapshot/frame key to bind into this section.
+    /// Optional height cap in pixels (`80..=2000`; omitted auto-sizes up to 2000 px).
+    #[serde(default)]
+    pub height: Option<u32>,
+    /// Optional dot path into the live frame (`kpis`, `raw.daily`, `rows.0.name`); slices `json_render` (or replaces spec if `{root, elements}`) and `openui` `$deck_data`.
     #[serde(default)]
     pub data_key: Option<String>,
     /// Optional insertion position (0-based among active sections).
@@ -292,7 +313,7 @@ impl Tool for DeckSectionAddTool {
     type Args = DeckSectionAddArgs;
 
     fn description(&self) -> String {
-        "Add one collaborative section (json_render, note, strict-CSP html, or restricted openui [64 KiB cap]) to a Deck without rewriting other sections.".into()
+        "Add one Deck section (`json_render`: `data_key` + element `bind` paths; `openui`: `$deck_data`/`$deck_status`; `note`: `{{path}}` + fenced `json-render`/`mermaid`; `html`: `window.theuthDeck` + theme vars, auto-sized up to optional `height` 80-2000 px).".into()
     }
 
     async fn call(&self, a: DeckSectionAddArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -305,6 +326,7 @@ impl Tool for DeckSectionAddTool {
                 title: a.title,
                 content: a.content,
                 col_span: a.col_span,
+                height: a.height,
                 data_key: a.data_key,
                 index: a.index,
                 by: agent_principal(&cx),
@@ -332,6 +354,15 @@ where
     Option::<String>::deserialize(deserializer).map(Some)
 }
 
+fn deserialize_optional_nullable_u32<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<u32>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u32>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct DeckSectionPatchArgs {
     pub deck_id: String,
@@ -346,7 +377,13 @@ pub struct DeckSectionPatchArgs {
     pub content: Option<String>,
     #[serde(default)]
     pub col_span: Option<u32>,
-    /// Omit to keep unchanged; pass `null` or `""` (or `clear_data_key: true`) to clear; pass a key name to set.
+    /// Omit to keep unchanged; pass `80..=2000` to set height cap px; pass `null` or `clear_height: true` to clear.
+    #[serde(default, deserialize_with = "deserialize_optional_nullable_u32")]
+    pub height: Option<Option<u32>>,
+    /// Explicitly clear `height` (cannot be combined with a non-null `height`).
+    #[serde(default)]
+    pub clear_height: Option<bool>,
+    /// Omit to keep unchanged; pass `null` or `""` (or `clear_data_key: true`) to clear; pass a dot bind path to set.
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     pub data_key: Option<Option<String>>,
     /// Explicitly clear `data_key` (cannot be combined with a non-empty `data_key`).
@@ -366,7 +403,7 @@ impl Tool for DeckSectionPatchTool {
     type Args = DeckSectionPatchArgs;
 
     fn description(&self) -> String {
-        "Patch one Deck section locally (never whole-document rewrite). Pass expected_rev for optimistic concurrency.".into()
+        "Patch one Deck section in-place (title, content, col_span, height 80-2000 px, or dot-path data_key) without rewriting other sections. Pass expected_rev for CAS; verify bindings with deck_read or deck_script_check.".into()
     }
 
     async fn call(&self, a: DeckSectionPatchArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -382,6 +419,14 @@ impl Tool for DeckSectionPatchTool {
         } else {
             a.data_key
         };
+        let height = if a.clear_height == Some(true) {
+            if a.height.is_some_and(|inner| inner.is_some()) {
+                anyhow::bail!("cannot set height and clear_height=true simultaneously");
+            }
+            Some(None)
+        } else {
+            a.height
+        };
         let sec = self
             .0
             .actor
@@ -392,6 +437,7 @@ impl Tool for DeckSectionPatchTool {
                 title: a.title,
                 content: a.content,
                 col_span: a.col_span,
+                height,
                 data_key,
                 summary: a.summary,
                 by: agent_principal(&cx),
@@ -509,6 +555,94 @@ impl Tool for DeckSectionArchiveTool {
 }
 
 // ---------------------------------------------------------------------------
+// deck_section_delete
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DeckSectionDeleteArgs {
+    pub deck_id: String,
+    /// Archived section ID or alias (must be archived first via `deck_section_archive`).
+    pub section_id: String,
+}
+
+pub struct DeckSectionDeleteTool(DecksTools);
+
+#[async_trait::async_trait]
+impl Tool for DeckSectionDeleteTool {
+    const NAME: &'static str = "deck_section_delete";
+    const RISK: Risk = Risk::Mutating;
+    const RETURNS: &'static str = "dict";
+    type Args = DeckSectionDeleteArgs;
+
+    fn description(&self) -> String {
+        "Permanently delete an already-archived Deck section (refuses active sections; archive first with deck_section_archive).".into()
+    }
+
+    async fn call(&self, a: DeckSectionDeleteArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let deck_id = clean_deck_id(&a.deck_id);
+        let deleted_id = self
+            .0
+            .actor
+            .ask(SectionDeleteMsg {
+                deck_id: deck_id.clone(),
+                section_id: a.section_id,
+                by: agent_principal(&cx),
+            })
+            .send()
+            .await
+            .map_err(map_doc_send_err)?;
+        Ok(structured(
+            format!("Permanently deleted archived section {deleted_id} from deck {deck_id}"),
+            &json!({ "deck_id": deck_id, "deleted_section_id": deleted_id }),
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// deck_archived_purge
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DeckArchivedPurgeArgs {
+    pub deck_id: String,
+}
+
+pub struct DeckArchivedPurgeTool(DecksTools);
+
+#[async_trait::async_trait]
+impl Tool for DeckArchivedPurgeTool {
+    const NAME: &'static str = "deck_archived_purge";
+    const RISK: Risk = Risk::Mutating;
+    const RETURNS: &'static str = "dict";
+    type Args = DeckArchivedPurgeArgs;
+
+    fn description(&self) -> String {
+        "Permanently delete all archived sections in a Deck (leaves active sections untouched).".into()
+    }
+
+    async fn call(&self, a: DeckArchivedPurgeArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let deck_id = clean_deck_id(&a.deck_id);
+        let deleted_ids = self
+            .0
+            .actor
+            .ask(ArchivedPurgeMsg {
+                deck_id: deck_id.clone(),
+                by: agent_principal(&cx),
+            })
+            .send()
+            .await
+            .map_err(map_doc_send_err)?;
+        Ok(structured(
+            format!(
+                "Purged {} archived section(s) from deck {deck_id}",
+                deleted_ids.len()
+            ),
+            &json!({ "deck_id": deck_id, "deleted_section_ids": deleted_ids }),
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // deck_section_history
 // ---------------------------------------------------------------------------
 
@@ -592,6 +726,73 @@ impl Tool for DeckFocusTool {
 }
 
 // ---------------------------------------------------------------------------
+// deck_script_check
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DeckScriptCheckArgs {
+    pub deck_id: String,
+    /// Candidate Monty Python source to type-check and dry-run one collection step against.
+    pub code: String,
+}
+
+pub struct DeckScriptCheckTool(DecksTools);
+
+#[async_trait::async_trait]
+impl Tool for DeckScriptCheckTool {
+    const NAME: &'static str = "deck_script_check";
+    const RISK: Risk = Risk::ReadOnly;
+    const RETURNS: &'static str = "dict";
+    type Args = DeckScriptCheckArgs;
+
+    fn description(&self) -> String {
+        "Dry-run check candidate Deck script code before deck_script_propose: runs the exact approval-time type check + one collection step with real tools, writes nothing, requires no approval, and returns {ok, type_errors, exception, frame, bind_report}.".into()
+    }
+
+    async fn call(&self, a: DeckScriptCheckArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let deck_id = clean_deck_id(&a.deck_id);
+        let res = self
+            .0
+            .actor
+            .ask(ScriptCheckMsg {
+                deck_id: deck_id.clone(),
+                code: a.code,
+                by: agent_principal(&cx),
+            })
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let bound_n = res
+            .bind_report
+            .iter()
+            .filter(|b| b.status == BindStatus::Bound)
+            .count();
+        let issues_n = res
+            .bind_report
+            .iter()
+            .filter(|b| matches!(b.status, BindStatus::MissingKey | BindStatus::Unsupported))
+            .count();
+        let text = if res.ok {
+            format!(
+                "Script check passed for deck {deck_id}: 0 type errors, 0 exceptions, bind_report(bound={bound_n}, issues={issues_n})."
+            )
+        } else if !res.type_errors.is_empty() {
+            format!(
+                "Script check failed for deck {deck_id}: {} type error(s): {}",
+                res.type_errors.len(),
+                res.type_errors[0].message
+            )
+        } else {
+            format!(
+                "Script check failed for deck {deck_id}: {}",
+                res.exception.as_deref().unwrap_or("unknown error")
+            )
+        };
+        Ok(structured(text, &res))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // deck_script_propose
 // ---------------------------------------------------------------------------
 
@@ -634,7 +835,7 @@ impl Tool for DeckScriptProposeTool {
     type Args = DeckScriptProposeArgs;
 
     fn description(&self) -> String {
-        "Propose a new Monty script revision (with optional declared actions and host triggers targeting existing routines) for a Deck. Enters `pending_review` in default reviewed mode until the owner approves it in the Deck UI (or auto-approves if the owner granted machine-local Deck trust).".into()
+        "Propose a Monty script revision (validate first with deck_script_check). Use deck_emit(payload, durable=True, section=...) for section-scoped last-good snapshots. Enters pending_review until owner approves (or auto-approves under owner Deck trust).".into()
     }
 
     async fn call(&self, a: DeckScriptProposeArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -739,6 +940,89 @@ pub struct DeckScriptRunArgs {
 
 pub struct DeckScriptRunTool(DecksTools);
 
+async fn run_once_with_report(
+    tools: &DecksTools,
+    deck_id: String,
+    by: Principal,
+) -> anyhow::Result<ToolOutput> {
+    let run_res = tools
+        .actor
+        .ask(RuntimeControlMsg {
+            deck_id: deck_id.clone(),
+            op: RuntimeControlOp::RunOnce,
+        })
+        .send()
+        .await;
+
+    let (status_opt, error_opt) = match run_res {
+        Ok(st) => (Some(st), None),
+        Err(kameo::error::SendError::HandlerError(msg)) => (None, Some(msg)),
+        Err(e) => anyhow::bail!("{e}"),
+    };
+
+    let detail = match tools
+        .actor
+        .ask(GetDeck {
+            deck_id: deck_id.clone(),
+            by,
+        })
+        .send()
+        .await
+    {
+        Ok(d) => d,
+        Err(e) => {
+            if let Some(err) = error_opt {
+                anyhow::bail!("{err}");
+            }
+            anyhow::bail!("{e}");
+        }
+    };
+
+    let status = status_opt.unwrap_or(detail.runtime);
+    let frame = match (&detail.live_frame, &detail.last_snapshot) {
+        (Some(lf), Some(snap)) => {
+            if (lf.run_epoch, lf.seq) >= (snap.run_epoch, snap.seq) {
+                Some(lf.data.clone())
+            } else {
+                Some(snap.data.clone())
+            }
+        }
+        (Some(lf), None) => Some(lf.data.clone()),
+        (None, Some(snap)) => Some(snap.data.clone()),
+        (None, None) => None,
+    };
+    let payload = RunOnceToolResult {
+        status,
+        frame,
+        bind_report: detail.bind_report,
+        error: error_opt.clone(),
+    };
+    if let Some(err) = error_opt {
+        let text = format!(
+            "RunOnce failed on deck {} (stale={}): {}",
+            payload.status.deck_id, payload.status.stale, err
+        );
+        return Ok(ToolOutput {
+            structured: serde_json::to_value(&payload).ok(),
+            ..ToolOutput::err(text)
+        });
+    }
+    let text = format!(
+        "Executed one step on deck {} (state={:?}, step_count={}, stale={}, bound={}/{})",
+        payload.status.deck_id,
+        payload.status.state,
+        payload.status.step_count,
+        payload.status.stale,
+        payload
+            .bind_report
+            .iter()
+            .filter(|b| b.status == BindStatus::Bound)
+            .count(),
+        payload.bind_report.len()
+    );
+    Ok(structured(text, &payload))
+}
+
 #[async_trait::async_trait]
 impl Tool for DeckScriptRunTool {
     const NAME: &'static str = "deck_script_run";
@@ -747,27 +1031,11 @@ impl Tool for DeckScriptRunTool {
     type Args = DeckScriptRunArgs;
 
     fn description(&self) -> String {
-        "Run one bounded collection step immediately on a Deck's APPROVED script revision (refuses pending_review revisions).".into()
+        "Run one bounded collection step immediately on an APPROVED Deck script (returns status, frame, bind_report, error). Use deck_script_check to test unapproved code.".into()
     }
 
-    async fn call(&self, a: DeckScriptRunArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        let status = self
-            .0
-            .actor
-            .ask(RuntimeControlMsg {
-                deck_id: clean_deck_id(&a.deck_id),
-                op: RuntimeControlOp::RunOnce,
-            })
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(structured(
-            format!(
-                "Executed one step on deck {} (state={:?}, step_count={}, stale={})",
-                status.deck_id, status.state, status.step_count, status.stale
-            ),
-            &status,
-        ))
+    async fn call(&self, a: DeckScriptRunArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        run_once_with_report(&self.0, clean_deck_id(&a.deck_id), agent_principal(&cx)).await
     }
 }
 
@@ -813,18 +1081,19 @@ impl Tool for DeckRuntimeTool {
     type Args = DeckRuntimeArgs;
 
     fn description(&self) -> String {
-        "Control a Deck's runtime lifecycle (`pause`, `stop`, `run_once`). Only owner-approved script revisions may run; recurring `start` and `resume` require explicit human owner control.".into()
+        "Control a Deck's runtime (`pause`, `stop`, `run_once`). `run_once` executes an approved script and returns {frame, bind_report, error}; recurring `start`/`resume` require human owner control. Use deck_script_check for unapproved code.".into()
     }
 
-    async fn call(&self, a: DeckRuntimeArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+    async fn call(&self, a: DeckRuntimeArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let deck_id = clean_deck_id(&a.deck_id);
+        if a.op == AgentRuntimeOp::RunOnce {
+            return run_once_with_report(&self.0, deck_id, agent_principal(&cx)).await;
+        }
         let op: RuntimeControlOp = a.op.into();
         let status = self
             .0
             .actor
-            .ask(RuntimeControlMsg {
-                deck_id: clean_deck_id(&a.deck_id),
-                op,
-            })
+            .ask(RuntimeControlMsg { deck_id, op })
             .send()
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -906,6 +1175,120 @@ impl Tool for DeckInteractTool {
             )
         };
         Ok(structured(text, &resp))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// deck_render
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DeckRenderArgs {
+    /// Deck ID (or `/decks/<id>` / `theuth://decks/<id>`).
+    pub deck_id: String,
+    /// Optional section ID or alias (e.g. `s1`) to render only one section. Omit to render all active sections (capped at 12).
+    #[serde(default)]
+    pub section_id: Option<String>,
+    /// Offscreen render width in CSS px (`240..=1600`, default `960`).
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// Appearance palette (`dark` or `light`). Default: the connected client's current appearance.
+    #[serde(default)]
+    pub appearance: Option<crate::render::Appearance>,
+}
+
+pub struct DeckRenderTool(DecksTools);
+
+#[async_trait::async_trait]
+impl Tool for DeckRenderTool {
+    const NAME: &'static str = "deck_render";
+    const RISK: Risk = Risk::ReadOnly;
+    const DIRECT: bool = true;
+    const RETURNS: &'static str = "dict";
+    type Args = DeckRenderArgs;
+
+    fn description(&self) -> String {
+        "Render a live Deck's sections offscreen in the connected desktop/web app WITHOUT borrowing the user's screen, and return per-section PNG screenshots (attached as images), console/render errors (json-render validation, OpenUI parse/runtime, HTML `kind:\"error\"`), bind status, rendered height, plus the deck-level `runtime_summary`. Capped at 12 sections per call (pass `section_id` to focus one section); `width` 240–1600 (default 960). Fails fast with \"no renderer connected\" when no desktop or web client is open."
+            .into()
+    }
+
+    async fn call(&self, a: DeckRenderArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let width = a.width.unwrap_or(crate::render::DEFAULT_WIDTH);
+        if !crate::render::WIDTH.contains(&width) {
+            return Ok(ToolOutput::err(format!(
+                "deck_render: width must be {}–{} (got {width})",
+                crate::render::WIDTH.start(),
+                crate::render::WIDTH.end()
+            )));
+        }
+
+        let deck_id = clean_deck_id(&a.deck_id);
+        let detail = self
+            .0
+            .actor
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: agent_principal(&cx),
+            })
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        let (sections, total_matching) =
+            match crate::render::select_sections(&detail, a.section_id.as_deref()) {
+                Ok(v) => v,
+                Err(msg) => return Ok(ToolOutput::err(msg)),
+            };
+
+        let image_dir = cx.resources.dir("images").join(cx.session.to_string());
+        if sections.is_empty() {
+            return Ok(crate::render::build_tool_output(
+                &detail,
+                &sections,
+                total_matching,
+                width,
+                None,
+                Vec::new(),
+                &image_dir,
+            ));
+        }
+
+        let req = crate::render::RenderRequest {
+            session: cx.session,
+            deck_id: detail.doc.doc_id.clone(),
+            title: detail.doc.title.clone(),
+            width,
+            appearance: a.appearance,
+            frame: crate::render::latest_frame(&detail),
+            last_frame_at: detail.runtime_summary.last_frame_at.clone(),
+            runtime: detail.runtime.clone(),
+            active_script: detail.active_script.clone(),
+            sections: sections.clone(),
+        };
+
+        let out = match crate::render::render(&self.0.rt, req).await {
+            crate::render::Outcome::Done {
+                sections: rendered,
+                client,
+            } => crate::render::build_tool_output(
+                &detail,
+                &sections,
+                total_matching,
+                width,
+                Some(client),
+                rendered,
+                &image_dir,
+            ),
+            crate::render::Outcome::NoRenderer => ToolOutput::err(crate::render::NO_RENDERER_MSG),
+            crate::render::Outcome::Failed(reason) => {
+                ToolOutput::err(format!("deck_render: {reason}"))
+            }
+            crate::render::Outcome::Cancelled => ToolOutput::err("deck_render: cancelled"),
+            crate::render::Outcome::TimedOut => ToolOutput::err(
+                "deck_render: render timed out after 20 s waiting for the client to finish capturing sections",
+            ),
+        };
+        Ok(out)
     }
 }
 

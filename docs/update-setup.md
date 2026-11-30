@@ -334,3 +334,103 @@ Tick each on the first release and after any change to `crates/update`,
   `releases/<ver>/`, or `brew reinstall theuth` / `brew reinstall --cask theuth`
   (the tap points at the new objects). Every install after that
   self-updates again. This is the scenario §2 step 4 exists to prevent.
+
+## 9. Dev channel
+
+Fast, local, one-platform builds published to
+`https://s3.rwx.dev/theuth/releases/latest-dev.json` (payloads under
+`s3://theuth/releases/dev/<version>/`) using the same minisign key
+(`THEUTH_UPDATE_KEY`) and S3 credentials as stable releases. `scripts/release-dev.sh`
+never writes `latest.json` or `latest-prerelease.json` and never touches the
+Homebrew tap, GitHub Releases, or Wasabi.
+
+### Publish one platform
+
+From a checkout with `.env.signing` configured (or `THEUTH_UPDATE_KEY` and
+`AWS_*` exported):
+
+```sh
+just release-dev          # auto: macOS desktop .app + CLI on macOS; CLI tarball on Linux
+just release-dev cli      # CLI tarball only for this host's OS/arch (macOS or Linux)
+just release-dev app      # macOS only: .app.tar.gz + CLI tarball (notarized by default)
+```
+
+Dry run or plan (no S3 writes / no git mutation or build):
+
+```sh
+just release-dev cli --plan           # print worktree, commit, target dir, version, payloads and exit
+just release-dev cli --dry-run        # build, sign, and render manifest without uploading to S3
+just release-dev app --include-dirty  # include uncommitted tracked changes on top of HEAD
+just release-dev app --no-notarize    # skip notarization (only for machines installing via the updater)
+# env equivalents: THEUTH_DEV_DRY_RUN=1, THEUTH_DEV_INCLUDE_DIRTY=1, THEUTH_DEV_NOTARIZE=0
+```
+
+Builds happen from `HEAD` in a dedicated, persistent worktree at
+`~/Develop/skymoore/theuth-devbuild` (override with `THEUTH_DEV_BUILD_DIR`) so
+your main checkout is never modified and concurrent builds there are untouched.
+The first build is cold (~15 min); later builds reuse its `target/`
+incrementally. Pass `--include-dirty` (or `THEUTH_DEV_INCLUDE_DIRTY=1`) to apply
+uncommitted tracked changes from your checkout onto `HEAD` in that worktree.
+Notarization is on by default for `app` builds (~5–10 min via `scripts/notarize-macos.sh`, outside the build lock); pass `--no-notarize` (or `THEUTH_DEV_NOTARIZE=0`) to skip it.
+
+What it does:
+
+1. Computes `<major>.<minor>.<patch+1>-dev.<YYYYMMDDHHMM>` (UTC) from
+   `[workspace.package].version` in `Cargo.toml` (e.g., `2.33.4` →
+   `2.33.5-dev.202611301351`), so the dev build sorts above the stable version
+   it was built from and below the next stable release.
+2. Checks out `HEAD` in the persistent dev worktree (applying uncommitted
+   tracked changes if `--include-dirty` is set), stamps the dev version only in
+   the worktree's `Cargo.toml`, `Cargo.lock`, and `crates/desktop/tauri.conf.json`,
+   runs the release build (macOS `app` uses Developer ID signing and notarization
+   by default when `THEUTH_SIGN_IDENTITY` is set, else ad-hoc with a warning),
+   and restores the worktree's version files on exit.
+3. Signs each payload with `cargo tauri signer sign`, uploads payload + `.sig`
+   to `s3://theuth/releases/dev/<version>/`, downloads them back from the public
+   URL to verify the signature, and writes `releases/latest-dev.json` last with
+   `Cache-Control: no-cache`.
+
+### Add a second platform to the same version
+
+A dev manifest may hold a single platform. To publish a second host's platform
+under the same dev version (for example, adding `cli-linux-x86_64` from a Linux
+box after publishing macOS):
+
+```sh
+THEUTH_DEV_VERSION=2.33.5-dev.202611301351 just release-dev cli
+```
+
+When `THEUTH_DEV_VERSION` matches the version currently live in
+`latest-dev.json`, `scripts/release-dev.sh` merges the newly uploaded platform
+key(s) into the live manifest instead of replacing it.
+
+### Switch a machine to dev and back
+
+- **Config (persistent)**: add `channel: dev` under `update:` in
+  `~/.theuth/config.yaml` (or set `THEUTH_UPDATE__CHANNEL=dev`), or switch in
+  desktop **Settings › General › App › Update channel**.
+- **CLI one-off** (without changing config):
+
+  ```sh
+  t --update --channel dev
+  ```
+
+While on `dev`, the updater takes the higher of `latest-dev.json` and the
+stable manifest, so a newer stable release still arrives automatically.
+
+To switch back to `stable`, set `update.channel: stable` (or remove the key, or
+switch in Settings › General › App › Update channel), or run:
+
+```sh
+t --update --channel stable
+```
+
+Switching a machine running a `-dev.*` build back to `stable` reinstalls the
+current stable release.
+
+### Check what's live
+
+```sh
+just dev-manifest
+# = curl -s https://s3.rwx.dev/theuth/releases/latest-dev.json | jq .
+```

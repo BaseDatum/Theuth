@@ -43,4 +43,4 @@ export const CONN_DEFAULTS: ConnSettings = {
   allow_reveal: true,
 }
 
-export const EXTERNAL_DEFAULTS: ExternalSettings = { send_max_file_mb: 100, copy_link_needs_press: true, timeout_secs: 20 }
+export const EXTERNAL_DEFAULTS: ExternalSettings = { copy_link_needs_press: true, timeout_secs: 20 }

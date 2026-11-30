@@ -424,17 +424,17 @@ function ChatCell({ code, language, isIncomplete, ordinals, ordinal }: CustomRen
   const act = (f: () => Promise<unknown>) => {
     if (!liveRef) return
     setNotice(liveRef, null)
-    f().then(
+    return f().then(
       () => refresh(scopeOf(liveRef)),
       (e: unknown) => {
         setNotice(liveRef, errorText(e))
-        void refresh(scopeOf(liveRef))
+        return refresh(scopeOf(liveRef))
       },
     )
   }
   // `confirmed` only from the presses past a warning: Run anyway, the second ►, the danger confirm (or its "Don't ask again").
   // `at`: the code the press was made on (a danger ask's press-time code, M1), so what was confirmed is what runs.
-  const run = (mode: CellRunMode, next?: boolean, confirmed = false, at?: string) => {
+  const runWith = (mode: CellRunMode, next?: boolean, confirmed = false, at?: string) => {
     if (!liveRef) return
     const text = at === undefined ? edited : at === spec.code ? null : at
     // `seen` (§3.4, D3): the digest of the text on screen; the engine refuses a mismatch with "this cell changed". A
@@ -443,19 +443,20 @@ function ChatCell({ code, language, isIncomplete, ordinals, ordinal }: CustomRen
       const seen = replacement ? replacement.digest : await digest(code)
       return press(mintId('r_'), (id) => api.cell_run(liveRef, seen, mode, id, text, null, confirmed))
     })()
-    act(() => pressed)
+    const settled = act(() => pressed)
     if (next) {
       // §11.7 Shift+Enter: focus moves to the next cell.
       const all = [...document.querySelectorAll<HTMLElement>('[data-cell] .cm-content')]
       const here = document.activeElement?.closest('[data-cell]')
       all[all.findIndex((el) => el.closest('[data-cell]') === here) + 1]?.focus()
     }
-    // 171F4 T2-6: the editor's line/selection mark settles on the run this resolves to.
-    return pressed
+    return { pressed, settled }
   }
+  // 171F4 T2-6: the editor's line/selection mark settles on the run this resolves to.
+  const run = (mode: CellRunMode, next?: boolean, confirmed = false, at?: string) => runWith(mode, next, confirmed, at)?.pressed
   const callbacks = {
     // The edited text rides the component's own edit state (F4).
-    onRun: (mode: CellRunMode, confirmed?: boolean) => run(mode, false, confirmed),
+    onRun: (mode: CellRunMode, confirmed?: boolean) => runWith(mode, false, confirmed)?.settled,
     onStop: (kill: boolean) => {
       if (latest) act(() => api.cell_stop(latest.id, kill))
     },

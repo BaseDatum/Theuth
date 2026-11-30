@@ -42,7 +42,7 @@ export const GROUPS: Record<Group, readonly { to: Tab; label: string; icon: Luci
     { required: skillsRequirements, to: '/skills', label: 'Skills', icon: Sparkles },
     { required: notesRequirements, to: '/notes', label: 'Notes', icon: StickyNote },
     // 218: a canvas for thinking with the agent (mocks, diagrams, notes, Pencil marks); its own `whiteboard` doc kind.
-    { required: whiteboardRequirements, to: '/whiteboards', label: 'Whiteboards', icon: Presentation },
+    { required: whiteboardRequirements, to: '/whiteboards', label: 'Boards', icon: Presentation },
     // 229: collaborative live Decks with review-gated Monty streams & interactive sections.
     { required: deckRequirements, to: '/decks', label: 'Decks', icon: Layers },
     { required: notebooksRequirements, to: '/notebooks', label: 'Notebooks', icon: Notebook },

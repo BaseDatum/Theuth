@@ -292,6 +292,7 @@ function Flow(p: CanvasProps) {
         ref={box}
         className="size-full"
         data-lod={lod}
+        data-pinch-zoom="exempt"
         onFocus={(e) => {
           const id = (e.target as HTMLElement).closest?.('.react-flow__node-session')?.getAttribute('data-id')
           setHover(id ?? null)

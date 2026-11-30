@@ -1,5 +1,5 @@
 import { QueryObserver, useQueryClient } from '@tanstack/react-query'
-import { RouterProvider, createMemoryHistory, createRouter } from '@tanstack/react-router'
+import { type ErrorComponentProps, RouterProvider, createMemoryHistory, createRouter } from '@tanstack/react-router'
 import { TrayIcon } from '@tauri-apps/api/tray'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut'
@@ -9,6 +9,7 @@ import { ATTENTION_KEY } from '@/components/hud/queries'
 import { QuitOverlay, useQuit } from '@/components/launch/QuitOverlay'
 import { PreQuit, confirmQuit, tauriShellQuit } from '@/components/cells/QuitSheet'
 import { type RelaunchHow, StartupScreen } from '@/components/launch/StartupScreen'
+import { PopoutBootPlaceholder, PopoutConnectScreen, PopoutLoadingPhase } from '@/components/launch/PopoutLoadingScreen'
 import { PairScreen } from '@/components/link/PairScreen'
 import { AlertNotifier } from '@/lib/alerts'
 import { describe } from '@/lib/describe'
@@ -30,6 +31,7 @@ import { WHITEBOARD_VIEW_OPENED } from '@/components/whiteboard/wire'
 import { closeAllTiles, closeSessionTiles } from '@/lib/tiles'
 import { AgentTileBanner } from '@/components/chat/AgentTileBanner'
 import { forgetArtifact } from '@/lib/artifact-cache'
+import { installDeckRender } from '@/components/decks/deck-render-client'
 import { installFenceSnapshot } from '@/lib/fence-snapshot'
 import { installLayoutAgent } from '@/lib/layout-agent'
 import { installPagePreview } from '@/lib/page-preview'
@@ -94,9 +96,35 @@ const CLIENT_TAG = ISLAND ? 'island' : POPOUT ? 'popout' : isIos() ? 'ios-main' 
 /** 176 U4: a reconnect or a hidden spell shorter than this skips `info` and the liveness `list_sessions`. */
 const CHEAP_GAP_MS = 30_000
 
+function PopoutRoutePending() {
+  return <PopoutLoadingPhase target={POPOUT} fullScreen />
+}
+
+function PopoutRouteError({ error, reset }: ErrorComponentProps) {
+  return (
+    <PopoutLoadingPhase
+      target={POPOUT}
+      fullScreen
+      error={error instanceof Error ? error.message : String(error)}
+      onRetry={() => {
+        reset()
+        void router.invalidate()
+      }}
+    />
+  )
+}
+
 const router = createRouter({
   routeTree,
   history: ISLAND || OVERLAY ? createMemoryHistory({ initialEntries: [ISLAND ? '/island' : '/overlay'] }) : undefined,
+  ...(POPOUT
+    ? {
+        defaultPendingMs: 0,
+        defaultPendingMinMs: 0,
+        defaultPendingComponent: PopoutRoutePending,
+        defaultErrorComponent: PopoutRouteError,
+      }
+    : {}),
 })
 
 declare module '@tanstack/react-router' {
@@ -745,7 +773,7 @@ function useNodeTerminalPopoutCleanup(st: Stores): void {
   }, [st])
 }
 
-function Shell({ engine, onRelaunch }: { engine: string; onRelaunch(how?: RelaunchHow): void }) {
+function Shell({ engine, onRelaunch, onRetry }: { engine: string; onRelaunch(how?: RelaunchHow): void; onRetry(): void }) {
   const refused = useEngines((s) => s.presence[engine] === 'refused')
   const ready = useConnection((s) => routerMounted(s, engine === LOCAL, refused))
   useInvalidateOn()
@@ -760,6 +788,8 @@ function Shell({ engine, onRelaunch }: { engine: string; onRelaunch(how?: Relaun
       <RouterProvider router={router} />
       <UnlockHost />
     </>
+  ) : POPOUT ? (
+    <PopoutConnectScreen engine={engine} target={POPOUT} onRetry={onRetry} />
   ) : (
     <StartupScreen onRelaunch={onRelaunch} onQuit={() => void quit()} />
   )
@@ -790,6 +820,7 @@ export function App() {
 function Main() {
   // 222: the first boot and a `join` connect (joining a start in flight); `relaunch` asks the shell, `force` insists.
   const [attempt, setAttempt] = useState<{ how: 'connect' | RelaunchHow }>({ how: 'connect' })
+  const [remoteRetry, setRemoteRetry] = useState(0)
   const hydrated = useEngines((s) => s.hydrated)
   const engines = useEngines((s) => s.engines)
   const active = useEngines((s) => s.active)
@@ -806,6 +837,7 @@ function Main() {
   // 120 §11.3: only the main window renders `page_preview` requests; a popout or the island would race it.
   useEffect(() => (AUX ? undefined : installPagePreview()), [])
   useEffect(() => (AUX ? undefined : installFenceSnapshot()), [])
+  useEffect(() => (AUX ? undefined : installDeckRender()), [])
   useEffect(() => (AUX ? undefined : installLayoutAgent((href) => void router.navigate({ href }), () => router.state.location.href)), [])
   // 209 §4.5: the device's tile store is one for every window; only the main window pushes it.
   useEffect(() => (AUX ? undefined : startWebProfileSync()), [])
@@ -859,7 +891,7 @@ function Main() {
       links.delete(id)
       dropScope(id)
     }
-  }, [hydrated, engines])
+  }, [hydrated, engines, remoteRetry])
 
   // Switching moves the subscription; the tree below remounts under the new provider. The engine left
   // behind misses every event from here, so its transcripts go stale until it is shown again (48 §5)
@@ -897,13 +929,28 @@ function Main() {
   // 51 §8.3: one router-level owner; `reload()` marks slices stale only, the private record (memory-only) survives a reconnect.
   usePrivateOwner(router)
 
+  const retryEngine = (id: string) => {
+    if (id === LOCAL) {
+      setAttempt({ how: 'join' })
+      return
+    }
+    const ctl = links.get(id)
+    if (ctl) {
+      ctl.abort()
+      links.delete(id)
+    }
+    setRemoteRetry((n) => n + 1)
+  }
+
   return (
     <>
       {needsPairing ? (
         <PairScreen />
-      ) : engine === null ? null : (
+      ) : engine === null || (POPOUT !== null && !hydrated && !hasLocal()) ? (
+        POPOUT ? <PopoutBootPlaceholder target={POPOUT} /> : null
+      ) : (
         <EngineProvider key={engine} engine={engine}>
-          <Shell engine={engine} onRelaunch={(how = 'relaunch') => setAttempt({ how })} />
+          <Shell engine={engine} onRelaunch={(how = 'relaunch') => setAttempt({ how })} onRetry={() => retryEngine(engine)} />
         </EngineProvider>
       )}
       {/* 209 §9: an agent acting on a tile no frame of this window shows, in the windows `startWebViewAgent` runs in. */}

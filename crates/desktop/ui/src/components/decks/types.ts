@@ -32,6 +32,8 @@ export type DeckSection = {
   title: string
   content: string
   col_span: number
+  /** Optional explicit max height in px (80–2000), stored like col_span. */
+  height?: number | null
   data_key?: string | null
   archived: boolean
   rev: number
@@ -40,6 +42,42 @@ export type DeckSection = {
   created_by: string
   updated_at: number
   updated_by: string
+}
+
+export type BindStatus = 'bound' | 'missing_key' | 'unsupported' | 'no_frame' | 'static'
+
+export type ElementBindReport = {
+  element: string
+  path: string
+  status: BindStatus
+}
+
+export type SectionBindReport = {
+  section_id: string
+  title: string
+  kind: SectionKind
+  bind: string | null
+  status: BindStatus
+  last_frame_at?: string | null
+  detail?: string | null
+  binds?: ElementBindReport[]
+}
+
+export type RuntimeSummaryState = 'live' | 'paused' | 'stopped' | 'error' | 'pending_review' | 'idle'
+
+export type RuntimeSummaryError = {
+  message: string
+  at?: string | null
+  line?: number | null
+}
+
+export type DeckRuntimeSummary = {
+  state: RuntimeSummaryState
+  interval_secs?: number | null
+  cron?: string | null
+  next_run_at?: string | null
+  last_frame_at?: string | null
+  last_error?: RuntimeSummaryError | null
 }
 
 export type DeckFocus = {
@@ -283,6 +321,13 @@ export function safeIsoTimestamp(ms: unknown): string | null {
   }
 }
 
+export type DeckPin = {
+  icon: string
+  color?: string | null
+  label?: string | null
+  order: number
+}
+
 export type DeckSummary = {
   id: string
   title: string
@@ -295,12 +340,20 @@ export type DeckSummary = {
   active_rev?: number | null
   pending_rev?: number | null
   home_engine_id?: string | null
+  pin?: DeckPin | null
   updated_ms: number
+  interval_secs?: number | null
+  cron?: string | null
+  last_frame_at?: string | null
+  last_error?: string | null
+  spark?: number[] | null
 }
 
 export type DeckDetail = {
   doc: DeckDocSnapshot
   runtime: DeckRuntimeStatus
+  runtime_summary?: DeckRuntimeSummary | null
+  bind_report?: SectionBindReport[] | null
   active_script?: ScriptRevision | null
   pending_script?: ScriptRevision | null
   last_snapshot?: DeckSnapshot | null

@@ -16,6 +16,9 @@ pub const MAX_ACTION_NAME_BYTES: usize = 64;
 pub const MAX_CHANGE_SUMMARY_BYTES: usize = 1024;
 pub const MIN_INTERVAL_SECS: u64 = 1;
 pub const MAX_INTERVAL_SECS: u64 = 86_400 * 30;
+/// Owner `deck_schedule_set` cadence bounds: 5 seconds to 24 hours.
+pub const MIN_SCHEDULE_INTERVAL_SECS: u64 = 5;
+pub const MAX_SCHEDULE_INTERVAL_SECS: u64 = 86_400;
 pub const MAX_ACTION_RESULT_BYTES: usize = 256 * 1024;
 
 /// Upper bounds for Deck triggers and `deck_metric(...)` ingestion.
@@ -28,6 +31,12 @@ pub const MAX_TRIGGER_SUSTAIN_SECS: u64 = 86_400 * 7;
 pub const MAX_TRIGGER_COOLDOWN_SECS: u64 = 86_400 * 30;
 pub const MAX_METRICS_PER_TURN: usize = 64;
 pub const MAX_METRIC_META_BYTES: usize = 2048;
+
+/// Default icon key and validation bounds for sidebar-pinned Decks.
+pub const DEFAULT_PIN_ICON: &str = "layout-dashboard";
+pub const MAX_PIN_ICON_BYTES: usize = 64;
+pub const MAX_PIN_COLOR_BYTES: usize = 32;
+pub const MAX_PIN_LABEL_CHARS: usize = 80;
 
 /// Clamp a script's polling/step interval into the safe bounded range `[1s, 30d]`.
 pub fn clamp_interval_secs(secs: u64) -> u64 {
@@ -470,6 +479,17 @@ pub struct InteractResponse {
     pub script_rev: u64,
 }
 
+/// Sidebar pin presentation metadata for a Deck (owner-only, persisted in `deck_meta`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeckPin {
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub order: i64,
+}
+
 /// Summary row for listing Decks (left rail popover & `/decks`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeckSummary {
@@ -488,7 +508,111 @@ pub struct DeckSummary {
     pub pending_rev: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_engine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<DeckPin>,
     pub updated_ms: i64,
+}
+
+/// Binding health status for a Deck section or `json_render` element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BindStatus {
+    Bound,
+    MissingKey,
+    Unsupported,
+    NoFrame,
+    Static,
+}
+
+/// Element-level data binding entry inside a `json_render` section.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ElementBindEntry {
+    pub element: String,
+    pub path: String,
+    pub status: BindStatus,
+}
+
+/// Per-section data binding status computed by the backend against the latest frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SectionBindReport {
+    pub section_id: String,
+    pub title: String,
+    pub kind: SectionKind,
+    /// Primary bind path (`data_key`), or `null` when using whole frame / templates / static.
+    pub bind: Option<String>,
+    pub status: BindStatus,
+    pub last_frame_at: Option<String>,
+    pub detail: Option<String>,
+    /// Element-level `bind` paths inside `json_render` sections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binds: Vec<ElementBindEntry>,
+}
+
+/// Coarse human-facing runtime state for `runtime_summary`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeSummaryState {
+    Live,
+    Paused,
+    Stopped,
+    Error,
+    PendingReview,
+    Idle,
+}
+
+/// Structured last runtime error with human-readable message, timestamp, and optional source line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LastErrorInfo {
+    pub message: String,
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
+/// Concise UI- and agent-facing runtime summary exposed on `deck_get` / `deck_read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RuntimeSummary {
+    pub state: RuntimeSummaryState,
+    pub interval_secs: Option<u64>,
+    pub cron: Option<String>,
+    pub next_run_at: Option<String>,
+    pub last_frame_at: Option<String>,
+    pub last_error: Option<LastErrorInfo>,
+}
+
+/// One Monty/ty type-check diagnostic returned by `deck_script_check`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScriptTypeError {
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// Dry-run result of `deck_script_check(deck_id, code)`: type check + one step with real tools, no writes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScriptCheckResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub type_errors: Vec<ScriptTypeError>,
+    pub exception: Option<String>,
+    pub frame: Option<Value>,
+    #[serde(default)]
+    pub bind_report: Vec<SectionBindReport>,
+}
+
+/// Result returned by agent `deck_runtime(op="run_once")` / `deck_script_run`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RunOnceToolResult {
+    #[serde(flatten)]
+    pub status: DeckRuntimeStatus,
+    pub frame: Option<Value>,
+    #[serde(default)]
+    pub bind_report: Vec<SectionBindReport>,
+    pub error: Option<String>,
 }
 
 /// Full Deck detail payload for `/decks/$id` and `deck_get`.
@@ -496,6 +620,11 @@ pub struct DeckSummary {
 pub struct DeckDetail {
     pub doc: DeckDocSnapshot,
     pub runtime: DeckRuntimeStatus,
+    /// Human- and UI-friendly runtime summary including cadence, next run, last frame, and structured last error.
+    pub runtime_summary: RuntimeSummary,
+    /// Backend-computed live data binding report for every active section.
+    #[serde(default)]
+    pub bind_report: Vec<SectionBindReport>,
     /// Machine-local trust grant state for this Deck (never replicated via CRDT).
     #[serde(default)]
     pub trust: DeckTrustState,

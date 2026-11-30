@@ -23,6 +23,7 @@ import { useScope } from '@/store/engine-scope'
 import { useSessionField, useSessions } from '@/store/sessions'
 import { CitationLink, CitationsProvider, References } from './Citations'
 import { openContextPicker } from './ContextPicker'
+import { requestFollowBottom } from './follow'
 import { MermaidFence } from './Mermaid'
 import { Reserve } from './Reserve'
 import { RemovedFence, ShakeFenceContext, pieceOf, shakeFences } from './ShakeFence'
@@ -229,6 +230,7 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
  * (nothing was cut there). */
 export function rewind(session: string, turn: number, rpc: () => Promise<unknown>) {
   const reload = () => window.dispatchEvent(new Event('theuth:reload-session'))
+  requestFollowBottom(session)
   useSessions.getState().truncate(session, turn)
   routed(session, async () => (await rpc(), true)).then(
     (ran) => ran || reload(),

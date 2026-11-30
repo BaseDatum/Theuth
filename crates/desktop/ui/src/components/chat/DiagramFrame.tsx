@@ -120,6 +120,7 @@ export function Surface({
   return (
     <div
       ref={ref}
+      data-pinch-zoom="exempt"
       role="application"
       aria-label="Diagram; drag to pan, scroll or pinch to zoom, double-click to reset"
       className={cn('relative cursor-grab overflow-hidden select-none active:cursor-grabbing', fill ? 'h-full' : 'min-h-28')}

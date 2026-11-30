@@ -620,11 +620,12 @@ describe('HTML parity (Promise action correlation, bounded height-sync, theme fo
     expect(nonceMatch).toBeTruthy()
     const nonce = nonceMatch![1]!
 
-    // Verify bridge script exposes Promise action, onTheme, getTheme, and resize reporting.
+    // Verify bridge script exposes Promise action, onTheme, getTheme, onStatus, and height reporting.
     expect(srcDoc).toContain('action_result')
     expect(srcDoc).toContain('onTheme')
     expect(srcDoc).toContain('getTheme')
-    expect(srcDoc).toContain('kind: "resize"')
+    expect(srcDoc).toContain('onStatus')
+    expect(srcDoc).toContain('kind: "height"')
 
     const posted: unknown[] = []
     const fakeWin = {

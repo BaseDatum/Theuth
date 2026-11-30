@@ -26,7 +26,7 @@ export function LinkPhoneDialog() {
   const navigate = useNavigate()
   const can = useQuerySupport(['device_pair_start'])
   const close = () => useLinkPhone.setState({ open: false })
-  const go = (tab: 'machines' | 'slack') => {
+  const go = (tab: 'mesh' | 'slack') => {
     close()
     void settings(navigate, tab)
   }
@@ -36,7 +36,7 @@ export function LinkPhoneDialog() {
         {open && (can ? <Pairing onDone={close} /> : <Unsupported />)}
         <DialogFooter className="flex-row flex-wrap gap-2 border-t border-border-subtle pt-5 sm:justify-start">
           <span className="w-full text-[13px] text-fg-tertiary">Other ways in</span>
-          <Button variant="outline" size="sm" onClick={() => go('machines')}>
+          <Button variant="outline" size="sm" onClick={() => go('mesh')}>
             <Monitor /> Another computer
           </Button>
           <Button variant="outline" size="sm" onClick={() => go('slack')}>

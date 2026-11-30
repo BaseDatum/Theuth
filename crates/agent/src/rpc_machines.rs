@@ -62,9 +62,11 @@ const SEALED_PREFIX: &str = "the vault is sealed";
 /// settings, `list_logins`, `list_secret_connections`, calendar sources whose URLs carry
 /// tokens, `sync_providers` / `apply_providers`), chat and session actions or content
 /// (`send_input`, `steer`, `desk_open`, `screen_context`, `list_sessions`, meetings,
-/// dictation history and audio, terminals, sandbox lifecycle), mesh and vault control
-/// (`mesh_set_*`, `mesh_rename`, `vault_*`), contacts and the pairing ceremonies, and plugin
-/// install/uninstall. The Vault tab forwards its own RPCs (`engine` param), not through here.
+/// dictation history and audio, terminals, sandbox lifecycle), mesh-wide and vault control
+/// (`mesh_set_messaging`, `mesh_set_nearby`, `mesh_set_name`, `mesh_force_hub`, `mesh_rename`,
+/// `vault_*`), contacts and the pairing ceremonies, and plugin install/uninstall. Per-node
+/// `mesh_set_hub` and `mesh_set_class` are forwardable so Settings › Network › Mesh can edit
+/// any reachable node. The Vault tab forwards its own RPCs (`engine` param), not through here.
 pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "a2a_export_put",
     "a2a_exports",
@@ -126,6 +128,8 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "meeting_template_put",
     "meeting_template_reset",
     "meeting_templates",
+    "mesh_set_class",
+    "mesh_set_hub",
     "mesh_status",
     "plugin_approve",
     "plugin_get",
@@ -235,7 +239,8 @@ pub const NEVER_FORWARDABLE: &[&str] = &[
     "meeting_get",
     "list_sessions",
     "vault_",
-    "mesh_set_",
+    "mesh_set_messaging",
+    "mesh_set_nearby",
     "contact_",
     "logout",
     "login",

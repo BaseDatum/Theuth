@@ -40,7 +40,8 @@ use tools::{
     ToolRegistry,
 };
 
-use crate::hub::{DeckHub, MAX_SNAPSHOT_BYTES};
+use crate::binding::{compute_bind_report, extract_error_line, merge_section_payload};
+use crate::hub::{DeckHub, MAX_LIVE_FRAME_BYTES, MAX_SNAPSHOT_BYTES};
 use crate::mesh::{
     DeckMeshStatus, DeckMoveHomeResult, DeckSourceEvent, DeckSourceStatus, IngestSourceAck,
     IngestStatus, MAX_SOURCE_INGEST_PER_SEC, SourceEventKind, SourceHealthState,
@@ -49,8 +50,9 @@ use crate::mesh::{
 };
 use crate::model::{
     DeckChanged, DeckDetail, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot, DeckSummary,
-    DeckTrustState, DeclaredAction, InteractErrorCode, InteractResponse, LiveFrame,
-    MAX_INTERVAL_SECS, MetricSample, PendingApproval, RuntimeControlOp, RuntimeState, ScriptMode,
+    DeckTrustState, DeclaredAction, InteractErrorCode, InteractResponse, LastErrorInfo, LiveFrame,
+    MAX_INTERVAL_SECS, MAX_SCRIPT_CODE_BYTES, MetricSample, PendingApproval, RuntimeControlOp,
+    RuntimeState, RuntimeSummary, RuntimeSummaryState, ScriptCheckResult, ScriptMode,
     ScriptRevision, ScriptStatus, TriggerSpec, canonical_json_string, clamp_interval_secs,
 };
 use crate::runtime::{
@@ -79,6 +81,7 @@ pub struct LiveDeckCache {
     pub status: DeckRuntimeStatus,
     pub last_snapshot: Option<DeckSnapshot>,
     pub live_frame: Option<LiveFrame>,
+    pub next_run_at: Option<String>,
 }
 
 /// Shared state read by the approval/delete watcher, `DeckSupervisor`, and per-Deck owners.
@@ -465,6 +468,10 @@ enum OwnerCmd {
         script: ScriptRevision,
         auto_start: bool,
     },
+    ScheduleUpdated {
+        interval_secs: Option<u64>,
+        cron: Option<String>,
+    },
     TrustChanged {
         trusted: bool,
     },
@@ -711,11 +718,8 @@ impl DeckSupervisor {
                 .flatten(),
             None => None,
         };
-        let schedule = active.as_ref().and_then(|s| {
-            s.schedule_cron
-                .clone()
-                .or_else(|| s.interval_secs.map(|secs| format!("every {secs}s")))
-        });
+        let (eff_interval, eff_cron) = rec.effective_schedule(active.as_ref());
+        let schedule = eff_cron.or_else(|| eff_interval.map(|secs| format!("every {secs}s")));
         let script_ref = DeckScriptRef {
             active_rev: rec.active_rev,
             pending_rev: rec.pending_rev,
@@ -840,7 +844,11 @@ struct DeckOwner {
     last_error: Option<String>,
     last_error_at: Option<String>,
     consecutive_failures: u32,
+    schedule_override: bool,
+    schedule_interval_secs: Option<u64>,
+    schedule_cron: Option<String>,
     next_wake: Option<Instant>,
+    next_run_at: Option<String>,
 }
 
 impl DeckOwner {
@@ -896,7 +904,11 @@ impl DeckOwner {
             last_error: log.last_error,
             last_error_at: log.last_error_at,
             consecutive_failures: log.consecutive_failures,
+            schedule_override: rec.schedule_override,
+            schedule_interval_secs: rec.schedule_interval_secs,
+            schedule_cron: rec.schedule_cron,
             next_wake: None,
+            next_run_at: None,
         };
         owner.sync_live_cache();
         Ok(owner)
@@ -947,6 +959,7 @@ impl DeckOwner {
                 status,
                 last_snapshot: self.last_snapshot.clone(),
                 live_frame: self.live_frame.clone(),
+                next_run_at: self.next_run_at.clone(),
             },
         );
     }
@@ -962,6 +975,7 @@ impl DeckOwner {
                 status: st.clone(),
                 last_snapshot: self.last_snapshot.clone(),
                 live_frame: self.live_frame.clone(),
+                next_run_at: self.next_run_at.clone(),
             },
         );
         self.shared
@@ -1009,7 +1023,7 @@ impl DeckOwner {
                             }
                         }
                         _ = tokio::time::sleep_until(deadline) => {
-                            self.next_wake = None;
+                            self.clear_next_wake();
                             if self.shared.is_deleted(&self.deck_id) {
                                 deleted = true;
                                 break;
@@ -1056,7 +1070,7 @@ impl DeckOwner {
                 return CmdFlow::Stop;
             }
             OwnerCmd::Delete => {
-                self.next_wake = None;
+                self.clear_next_wake();
                 self.live_frame = None;
                 self.run_epoch += 1;
                 self.state = RuntimeState::Stopped;
@@ -1103,6 +1117,24 @@ impl DeckOwner {
                     self.handle_revision_approved(script, auto_start).await;
                 }
             }
+            OwnerCmd::ScheduleUpdated {
+                interval_secs,
+                cron,
+            } => {
+                if !self.shared.is_deleted(&self.deck_id) {
+                    self.schedule_override = true;
+                    self.schedule_interval_secs = interval_secs;
+                    self.schedule_cron = cron;
+                    if matches!(
+                        self.state,
+                        RuntimeState::Streaming | RuntimeState::ScheduledIdle
+                    ) && let Some(script) = self.active_script.clone()
+                    {
+                        self.schedule_next_wake(&script, None);
+                    }
+                    self.broadcast_status();
+                }
+            }
             OwnerCmd::TrustChanged { trusted } => {
                 if !self.shared.is_deleted(&self.deck_id) {
                     // Enabling trust must preserve current script activity (never auto-start a paused Deck).
@@ -1123,6 +1155,9 @@ impl DeckOwner {
     async fn refresh_scripts_from_store(&mut self) -> Result<(), String> {
         if let Ok(Some(rec)) = self.shared.store.get_deck(&self.deck_id).await {
             self.pending_rev = rec.pending_rev;
+            self.schedule_override = rec.schedule_override;
+            self.schedule_interval_secs = rec.schedule_interval_secs;
+            self.schedule_cron = rec.schedule_cron;
         }
         match self.shared.store.get_active_script(&self.deck_id).await {
             Ok(active) => {
@@ -1134,6 +1169,19 @@ impl DeckOwner {
                 Err(format!("{e:#}"))
             }
         }
+    }
+
+    fn clear_next_wake(&mut self) {
+        self.next_wake = None;
+        self.next_run_at = None;
+    }
+
+    fn set_next_wake_delta(&mut self, delta: Duration) {
+        let clamped = delta.min(Duration::from_secs(MAX_INTERVAL_SECS));
+        self.next_wake = Instant::now().checked_add(clamped);
+        self.next_run_at = chrono::Duration::from_std(clamped)
+            .ok()
+            .map(|d| (Utc::now() + d).to_rfc3339());
     }
 
     async fn bump_epoch(&mut self) -> u64 {
@@ -1153,7 +1201,7 @@ impl DeckOwner {
     /// - Under permanent Deck trust, `auto_start` mirrors the prior enabled schedule/stream state:
     ///   if previously streaming/scheduled, activates immediately; if paused/stopped, stays stopped.
     async fn handle_revision_approved(&mut self, script: ScriptRevision, auto_start: bool) {
-        self.next_wake = None;
+        self.clear_next_wake();
         self.active_script = Some(script);
         let _ = self.refresh_scripts_from_store().await;
 
@@ -1179,7 +1227,7 @@ impl DeckOwner {
     /// `last_snapshot` visible and intact.
     async fn handle_trust_revoked(&mut self) {
         self.trusted = false;
-        self.next_wake = None;
+        self.clear_next_wake();
         if let Some(checkout) = self.checkout.take() {
             drop(checkout);
         }
@@ -1263,7 +1311,7 @@ impl DeckOwner {
                     ScriptMode::Streaming | ScriptMode::Hybrid => RuntimeState::Streaming,
                 };
                 // Execute first step right away so callers see fresh data immediately.
-                self.next_wake = None;
+                self.clear_next_wake();
                 let step_err = self.execute_one_step(&script, turn_epoch).await;
                 if step_err.as_deref() == Some(DECK_TURN_CANCELLED) {
                     return Err(DECK_TURN_CANCELLED.into());
@@ -1285,7 +1333,7 @@ impl DeckOwner {
             }
             RuntimeControlOp::Pause => {
                 // Retain live checkout & Python globals; only pause periodic stepping.
-                self.next_wake = None;
+                self.clear_next_wake();
                 let _ = self
                     .shared
                     .store
@@ -1309,7 +1357,7 @@ impl DeckOwner {
                 self.resume_stream(&script).await
             }
             RuntimeControlOp::Stop => {
-                self.next_wake = None;
+                self.clear_next_wake();
                 let _ = self
                     .shared
                     .store
@@ -1398,7 +1446,7 @@ impl DeckOwner {
             ScriptMode::Streaming | ScriptMode::Hybrid => RuntimeState::Streaming,
         };
         // Wake immediately on next loop turn to advance the resumed checkout.
-        self.next_wake = Some(Instant::now());
+        self.set_next_wake_delta(Duration::ZERO);
         self.broadcast_status();
         Ok(self.status())
     }
@@ -1452,16 +1500,29 @@ impl DeckOwner {
     fn schedule_backoff(&mut self) {
         let shift = self.consecutive_failures.min(6);
         let secs = (1u64 << shift).clamp(2, 60);
-        self.next_wake = checked_wake(Duration::from_secs(secs));
+        self.set_next_wake_delta(Duration::from_secs(secs));
+    }
+
+    fn effective_schedule(&self, script: &ScriptRevision) -> (Option<u64>, Option<String>) {
+        if self.schedule_override {
+            (self.schedule_interval_secs, self.schedule_cron.clone())
+        } else {
+            (script.interval_secs, script.schedule_cron.clone())
+        }
     }
 
     fn schedule_next_wake(&mut self, script: &ScriptRevision, sleep_override: Option<f64>) {
-        if let Some(secs) = sleep_override {
+        let (eff_interval, eff_cron) = self.effective_schedule(script);
+        // When owner explicitly configured a cadence via `deck_schedule_set`, honour that over
+        // `deck_sleep(...)`; otherwise let cooperative `deck_sleep(...)` win as before.
+        if !self.schedule_override
+            && let Some(secs) = sleep_override
+        {
             let clamped = secs.clamp(0.1, 3600.0);
-            self.next_wake = checked_wake(Duration::from_secs_f64(clamped));
+            self.set_next_wake_delta(Duration::from_secs_f64(clamped));
             return;
         }
-        if let Some(expr) = script.schedule_cron.as_deref()
+        if let Some(expr) = eff_cron.as_deref()
             && let Ok(cron) = croner::Cron::from_str(expr)
             && let Ok(next_dt) = cron.find_next_occurrence(&Utc::now(), false)
         {
@@ -1472,15 +1533,25 @@ impl DeckOwner {
                     Duration::from_secs(1),
                     Duration::from_secs(MAX_INTERVAL_SECS),
                 );
-            self.next_wake = checked_wake(delta);
+            self.set_next_wake_delta(delta);
             return;
         }
-        let raw_interval = script.interval_secs.unwrap_or(match script.mode {
+        if let Some(secs) = eff_interval {
+            let interval = clamp_interval_secs(secs);
+            self.set_next_wake_delta(Duration::from_secs(interval));
+            return;
+        }
+        if let Some(secs) = sleep_override {
+            let clamped = secs.clamp(0.1, 3600.0);
+            self.set_next_wake_delta(Duration::from_secs_f64(clamped));
+            return;
+        }
+        let raw_interval = match script.mode {
             ScriptMode::Streaming | ScriptMode::Hybrid => 3,
             ScriptMode::Oneshot => 60,
-        });
+        };
         let interval = clamp_interval_secs(raw_interval);
-        self.next_wake = checked_wake(Duration::from_secs(interval));
+        self.set_next_wake_delta(Duration::from_secs(interval));
     }
 
     async fn ensure_checkout(
@@ -1991,13 +2062,33 @@ impl DeckOwner {
         self.seq += 1;
         let now = Utc::now().to_rfc3339();
         if emit.durable {
+            let merged_data = match emit.section.as_deref() {
+                Some(sec_key) => {
+                    let base = self.last_snapshot.as_ref().map(|s| &s.data);
+                    let merged = merge_section_payload(base, sec_key, emit.data);
+                    let encoded_len = serde_json::to_vec(&merged)
+                        .map(|b| b.len())
+                        .unwrap_or(usize::MAX);
+                    if encoded_len > MAX_SNAPSHOT_BYTES {
+                        let err = format!(
+                            "merged durable snapshot ({encoded_len} bytes) exceeds limit ({MAX_SNAPSHOT_BYTES} bytes)"
+                        );
+                        tracing::warn!(deck = %self.deck_id, "{err}");
+                        self.record_failure(&err).await;
+                        self.broadcast_status();
+                        return;
+                    }
+                    merged
+                }
+                None => emit.data,
+            };
             let snap = DeckSnapshot {
                 snapshot_id: format!("snap_{}", uuid::Uuid::now_v7().simple()),
                 deck_id: self.deck_id.clone(),
                 script_rev: script.rev,
                 run_epoch: self.run_epoch,
                 seq: self.seq,
-                data: emit.data,
+                data: merged_data,
                 section: emit.section,
                 created_at: now.clone(),
             };
@@ -2019,12 +2110,34 @@ impl DeckOwner {
                 .hub
                 .broadcast(&self.deck_id, DeckRuntimeEvent::Snapshot { snapshot: snap });
         } else {
+            let frame_data = match emit.section.as_deref() {
+                Some(sec_key) => {
+                    let base = self
+                        .live_frame
+                        .as_ref()
+                        .map(|f| &f.data)
+                        .or_else(|| self.last_snapshot.as_ref().map(|s| &s.data));
+                    let merged = merge_section_payload(base, sec_key, emit.data);
+                    let encoded_len = serde_json::to_vec(&merged)
+                        .map(|b| b.len())
+                        .unwrap_or(usize::MAX);
+                    if encoded_len > MAX_LIVE_FRAME_BYTES {
+                        tracing::warn!(
+                            deck = %self.deck_id,
+                            "merged live frame ({encoded_len} bytes) exceeds limit ({MAX_LIVE_FRAME_BYTES} bytes); dropping"
+                        );
+                        return;
+                    }
+                    merged
+                }
+                None => emit.data,
+            };
             let frame = LiveFrame {
                 deck_id: self.deck_id.clone(),
                 script_rev: script.rev,
                 run_epoch: self.run_epoch,
                 seq: self.seq,
-                data: emit.data,
+                data: frame_data,
                 section: emit.section,
                 emitted_at: now,
             };
@@ -2331,11 +2444,6 @@ enum CmdFlow {
     Deleted,
 }
 
-fn checked_wake(delta: Duration) -> Option<Instant> {
-    let clamped = delta.min(Duration::from_secs(MAX_INTERVAL_SECS));
-    Instant::now().checked_add(clamped)
-}
-
 fn validate_action_args(decl: &DeclaredAction, args: &Value) -> Result<(), String> {
     let validator = jsonschema::validator_for(&decl.schema)
         .map_err(|e| format!("invalid action schema for {:?}: {e}", decl.name))?;
@@ -2369,6 +2477,16 @@ impl Message<ListDecks> for DeckSupervisor {
             .await
             .map_err(|e| format!("{e}"))?;
 
+        let meta_by_id: HashMap<String, DeckRecord> = self
+            .shared
+            .store
+            .list_decks()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.deck_id.clone(), r))
+            .collect();
+
         let mut out = Vec::with_capacity(docs.len());
         for d in docs {
             let id = d.id.as_str().to_owned();
@@ -2377,6 +2495,7 @@ impl Message<ListDecks> for DeckSupervisor {
             }
             let (status, _, _) = self.get_runtime_snapshot(&id).await?;
             let doc_snap = self.read_doc(&id, Principal::Helper).await.ok();
+            let pin = meta_by_id.get(&id).and_then(|r| r.pin.clone());
             out.push(DeckSummary {
                 id,
                 title: d.title,
@@ -2392,6 +2511,7 @@ impl Message<ListDecks> for DeckSupervisor {
                 pending_rev: status.pending_rev,
                 home_engine_id: status.mesh.as_ref().map(|m| m.home_engine_id.clone()),
                 trusted: status.trusted,
+                pin,
                 updated_ms: d.updated_ms,
             });
         }
@@ -2461,6 +2581,74 @@ impl Message<GetDeck> for DeckSupervisor {
 }
 
 impl DeckSupervisor {
+    pub(crate) fn effective_frame<'a>(
+        last_snapshot: Option<&'a DeckSnapshot>,
+        live_frame: Option<&'a LiveFrame>,
+    ) -> (Option<&'a Value>, Option<&'a str>) {
+        match (live_frame, last_snapshot) {
+            (Some(lf), Some(snap)) => {
+                if (lf.run_epoch, lf.seq) >= (snap.run_epoch, snap.seq) {
+                    (Some(&lf.data), Some(lf.emitted_at.as_str()))
+                } else {
+                    (Some(&snap.data), Some(snap.created_at.as_str()))
+                }
+            }
+            (Some(lf), None) => (Some(&lf.data), Some(lf.emitted_at.as_str())),
+            (None, Some(snap)) => (Some(&snap.data), Some(snap.created_at.as_str())),
+            (None, None) => (None, None),
+        }
+    }
+
+    pub(crate) fn build_runtime_summary(
+        runtime: &DeckRuntimeStatus,
+        rec: Option<&DeckRecord>,
+        active_script: Option<&ScriptRevision>,
+        pending_script: Option<&ScriptRevision>,
+        next_run_at: Option<String>,
+        last_frame_at: Option<String>,
+    ) -> RuntimeSummary {
+        let (interval_secs, cron) = match rec {
+            Some(r) => r.effective_schedule(active_script),
+            None => (
+                active_script.and_then(|s| s.interval_secs),
+                active_script.and_then(|s| s.schedule_cron.clone()),
+            ),
+        };
+        let last_error = runtime.last_error.as_ref().map(|msg| LastErrorInfo {
+            message: msg.clone(),
+            at: runtime.last_error_at.clone().unwrap_or_default(),
+            line: extract_error_line(msg),
+        });
+        let state = match runtime.state {
+            RuntimeState::Streaming | RuntimeState::Starting | RuntimeState::ScheduledIdle => {
+                RuntimeSummaryState::Live
+            }
+            RuntimeState::Paused | RuntimeState::WaitingApproval => RuntimeSummaryState::Paused,
+            RuntimeState::Error => RuntimeSummaryState::Error,
+            RuntimeState::Stopped => {
+                if active_script.is_none() {
+                    if pending_script.is_some() {
+                        RuntimeSummaryState::PendingReview
+                    } else {
+                        RuntimeSummaryState::Idle
+                    }
+                } else if last_error.is_some() && runtime.consecutive_failures > 0 {
+                    RuntimeSummaryState::Error
+                } else {
+                    RuntimeSummaryState::Stopped
+                }
+            }
+        };
+        RuntimeSummary {
+            state,
+            interval_secs,
+            cron,
+            next_run_at,
+            last_frame_at,
+            last_error,
+        }
+    }
+
     pub(crate) async fn build_detail(
         &mut self,
         deck_id: &str,
@@ -2468,6 +2656,13 @@ impl DeckSupervisor {
     ) -> Result<DeckDetail, String> {
         let mut doc = self.read_doc(deck_id, by).await?;
         let (mut runtime, last_snapshot, live_frame) = self.get_runtime_snapshot(deck_id).await?;
+        let next_run_at = self
+            .shared
+            .live_cache
+            .lock()
+            .get(deck_id)
+            .and_then(|c| c.next_run_at.clone());
+        let rec = self.shared.store.get_deck(deck_id).await.ok().flatten();
         let active_script = self
             .shared
             .store
@@ -2493,13 +2688,25 @@ impl DeckSupervisor {
             .await
             .unwrap_or_default();
         runtime.trusted = trust.trusted;
+
+        let (frame_val, last_frame_at_str) =
+            Self::effective_frame(last_snapshot.as_ref(), live_frame.as_ref());
+        let bind_report = compute_bind_report(&doc.sections, frame_val, last_frame_at_str);
+        let runtime_summary = Self::build_runtime_summary(
+            &runtime,
+            rec.as_ref(),
+            active_script.as_ref(),
+            pending_script.as_ref(),
+            next_run_at,
+            last_frame_at_str.map(str::to_owned),
+        );
+
         // Reconcile Yjs mirror `doc.script_ref` with authoritative SQLite state so callers never
         // observe stale active/pending revision metadata if a previous mirror write lagged or failed.
-        let schedule = active_script.as_ref().and_then(|s| {
-            s.schedule_cron
-                .clone()
-                .or_else(|| s.interval_secs.map(|secs| format!("every {secs}s")))
-        });
+        let schedule = runtime_summary
+            .cron
+            .clone()
+            .or_else(|| runtime_summary.interval_secs.map(|secs| format!("every {secs}s")));
         doc.script_ref = DeckScriptRef {
             active_rev: active_script.as_ref().map(|s| s.rev),
             pending_rev: pending_script.as_ref().map(|s| s.rev),
@@ -2510,6 +2717,8 @@ impl DeckSupervisor {
         Ok(DeckDetail {
             doc,
             runtime,
+            runtime_summary,
+            bind_report,
             active_script,
             pending_script,
             last_snapshot,
@@ -2671,6 +2880,7 @@ pub struct SectionAddMsg {
     pub title: String,
     pub content: String,
     pub col_span: Option<u32>,
+    pub height: Option<u32>,
     pub data_key: Option<String>,
     pub index: Option<usize>,
     pub by: Principal,
@@ -2693,6 +2903,7 @@ impl Message<SectionAddMsg> for DeckSupervisor {
                     title: m.title,
                     content: m.content,
                     col_span: m.col_span,
+                    height: m.height,
                     data_key: m.data_key,
                     index: m.index,
                 },
@@ -2717,6 +2928,7 @@ pub struct SectionPatchMsg {
     pub title: Option<String>,
     pub content: Option<String>,
     pub col_span: Option<u32>,
+    pub height: Option<Option<u32>>,
     pub data_key: Option<Option<String>>,
     pub summary: Option<String>,
     pub by: Principal,
@@ -2740,6 +2952,7 @@ impl Message<SectionPatchMsg> for DeckSupervisor {
                     title: m.title,
                     content: m.content,
                     col_span: m.col_span,
+                    height: m.height,
                     data_key: m.data_key,
                     summary: m.summary,
                 },
@@ -2829,6 +3042,310 @@ impl Message<SectionArchiveMsg> for DeckSupervisor {
             }
             _ => Err(DeckDocError::Internal("unexpected reply".into())),
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SectionDeleteMsg {
+    pub deck_id: String,
+    pub section_id: String,
+    pub by: Principal,
+}
+
+impl Message<SectionDeleteMsg> for DeckSupervisor {
+    type Reply = Result<String, DeckDocError>;
+
+    async fn handle(
+        &mut self,
+        m: SectionDeleteMsg,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        match self
+            .doc_op(
+                &m.deck_id,
+                m.by,
+                DeckOp::SectionDelete {
+                    section_id: m.section_id,
+                },
+            )
+            .await?
+        {
+            DeckCallReply::Deleted(mut ids) => {
+                let deleted = ids.pop().unwrap_or_default();
+                let title = self.deck_title(&m.deck_id).await;
+                self.publish_changed(&m.deck_id, title, false).await;
+                Ok(deleted)
+            }
+            _ => Err(DeckDocError::Internal("unexpected reply".into())),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ArchivedPurgeMsg {
+    pub deck_id: String,
+    pub by: Principal,
+}
+
+impl Message<ArchivedPurgeMsg> for DeckSupervisor {
+    type Reply = Result<Vec<String>, DeckDocError>;
+
+    async fn handle(
+        &mut self,
+        m: ArchivedPurgeMsg,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        match self.doc_op(&m.deck_id, m.by, DeckOp::ArchivedPurge).await? {
+            DeckCallReply::Deleted(ids) => {
+                if !ids.is_empty() {
+                    let title = self.deck_title(&m.deck_id).await;
+                    self.publish_changed(&m.deck_id, title, false).await;
+                }
+                Ok(ids)
+            }
+            _ => Err(DeckDocError::Internal("unexpected reply".into())),
+        }
+    }
+}
+
+/// Owner-only cadence update for an approved Deck script without requiring re-review.
+#[derive(Clone, Debug)]
+pub struct ScheduleSetMsg {
+    pub deck_id: String,
+    pub interval_secs: Option<u64>,
+    pub cron: Option<String>,
+}
+
+impl Message<ScheduleSetMsg> for DeckSupervisor {
+    type Reply = Result<RuntimeSummary, String>;
+
+    async fn handle(
+        &mut self,
+        m: ScheduleSetMsg,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let doc = self.verify_deck_exists(&m.deck_id).await?;
+        let _ = self.require_home(&m.deck_id).await?;
+        let rec = self
+            .shared
+            .store
+            .set_schedule(&m.deck_id, m.interval_secs, m.cron)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let active_script = self
+            .shared
+            .store
+            .get_active_script(&m.deck_id)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let pending_script = self
+            .shared
+            .store
+            .get_pending_script(&m.deck_id)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+
+        if let Some(tx) = self.owners.get(&m.deck_id).cloned()
+            && !tx.is_closed()
+        {
+            let cmd = OwnerCmd::ScheduleUpdated {
+                interval_secs: rec.schedule_interval_secs,
+                cron: rec.schedule_cron.clone(),
+            };
+            if let Err(mpsc::error::TrySendError::Full(cmd)) = tx.try_send(cmd) {
+                tokio::spawn(async move {
+                    let _ = tx.send(cmd).await;
+                });
+            }
+        }
+        self.mirror_script_ref(&m.deck_id).await;
+        let (runtime, last_snapshot, live_frame) = self.get_runtime_snapshot(&m.deck_id).await?;
+        let next_run_at = self
+            .shared
+            .live_cache
+            .lock()
+            .get(&m.deck_id)
+            .and_then(|c| c.next_run_at.clone());
+        let (_, last_frame_at) =
+            Self::effective_frame(last_snapshot.as_ref(), live_frame.as_ref());
+        let summary = Self::build_runtime_summary(
+            &runtime,
+            Some(&rec),
+            active_script.as_ref(),
+            pending_script.as_ref(),
+            next_run_at,
+            last_frame_at.map(str::to_owned),
+        );
+        self.publish_changed(&m.deck_id, doc.title, false).await;
+        Ok(summary)
+    }
+}
+
+/// Owner-only sidebar pin update persisted on `deck_meta`.
+#[derive(Clone, Debug)]
+pub struct PinSetMsg {
+    pub deck_id: String,
+    pub pinned: bool,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub label: Option<String>,
+    pub order: Option<i64>,
+}
+
+impl Message<PinSetMsg> for DeckSupervisor {
+    type Reply = Result<DeckSummary, String>;
+
+    async fn handle(&mut self, m: PinSetMsg, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let doc = self.verify_deck_exists(&m.deck_id).await?;
+        let rec = self
+            .shared
+            .store
+            .set_pin(&m.deck_id, m.pinned, m.icon, m.color, m.label, m.order)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let (status, _, _) = self.get_runtime_snapshot(&m.deck_id).await?;
+        self.publish_changed(&m.deck_id, doc.title.clone(), false)
+            .await;
+        Ok(DeckSummary {
+            id: m.deck_id,
+            title: doc.title,
+            description: doc.description,
+            section_count: doc.sections.len(),
+            session_id: status.session_id,
+            state: status.state,
+            stale: status.stale,
+            trusted: status.trusted,
+            active_rev: status.active_rev,
+            pending_rev: status.pending_rev,
+            home_engine_id: status.mesh.as_ref().map(|mesh| mesh.home_engine_id.clone()),
+            pin: rec.pin,
+            updated_ms: Utc::now().timestamp_millis(),
+        })
+    }
+}
+
+/// Ephemeral no-write dry-run check of candidate Deck script code:
+/// identical Monty/ty type check + one collection step with real tools + bind report.
+#[derive(Clone, Debug)]
+pub struct ScriptCheckMsg {
+    pub deck_id: String,
+    pub code: String,
+    pub by: Principal,
+}
+
+impl Message<ScriptCheckMsg> for DeckSupervisor {
+    type Reply = kameo::reply::DelegatedReply<Result<ScriptCheckResult, String>>;
+
+    async fn handle(
+        &mut self,
+        m: ScriptCheckMsg,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx_reply) = ctx.reply_sender();
+        let Some(tx_reply) = tx_reply else {
+            return reply;
+        };
+        if m.code.len() > MAX_SCRIPT_CODE_BYTES {
+            tx_reply.send(Err(format!(
+                "script code ({} bytes) exceeds cap ({MAX_SCRIPT_CODE_BYTES} bytes)",
+                m.code.len()
+            )));
+            return reply;
+        }
+        let doc = match self.read_doc(&m.deck_id, m.by).await {
+            Ok(d) => d,
+            Err(e) => {
+                tx_reply.send(Err(e));
+                return reply;
+            }
+        };
+        let rec = match self.shared.store.get_deck(&m.deck_id).await {
+            Ok(Some(r)) => r,
+            Ok(None) => match self.shared.store.ensure_deck(&m.deck_id).await {
+                Ok(r) => r,
+                Err(e) => {
+                    tx_reply.send(Err(format!("{e:#}")));
+                    return reply;
+                }
+            },
+            Err(e) => {
+                tx_reply.send(Err(format!("{e:#}")));
+                return reply;
+            }
+        };
+        self.shared.register_session(&m.deck_id, rec.session_id);
+        let work_dir = match self.shared.store.deck_work_dir_path(&m.deck_id) {
+            Ok(p) => p,
+            Err(e) => {
+                tx_reply.send(Err(format!("{e:#}")));
+                return reply;
+            }
+        };
+        let spill_root = self.shared.store.spill_dir();
+        let last_state = self
+            .shared
+            .store
+            .get_checkpoint(&m.deck_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|c| c.state)
+            .unwrap_or(Value::Null);
+        let last_snapshot = self
+            .shared
+            .store
+            .get_last_snapshot(&m.deck_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|s| s.data)
+            .unwrap_or(Value::Null);
+        let turn_cx = TurnContext {
+            last_state,
+            last_snapshot,
+        };
+        let pool = match self.resolve_pool().await {
+            Ok(p) => p,
+            Err(e) => {
+                tx_reply.send(Err(e));
+                return reply;
+            }
+        };
+        let registry = self.shared.registry.clone();
+        let session_id = rec.session_id;
+        let code = m.code;
+        tokio::spawn(async move {
+            let cancel = CancellationToken::new();
+            let res = DeckCheckout::dry_run_check(
+                pool,
+                registry,
+                session_id,
+                &work_dir,
+                &spill_root,
+                &code,
+                &turn_cx,
+                &cancel,
+            )
+            .await
+            .map(|out| {
+                let checked_at = out.frame.as_ref().map(|_| Utc::now().to_rfc3339());
+                let bind_report = compute_bind_report(
+                    &doc.sections,
+                    out.frame.as_ref(),
+                    checked_at.as_deref(),
+                );
+                let ok = out.type_errors.is_empty() && out.exception.is_none();
+                ScriptCheckResult {
+                    ok,
+                    type_errors: out.type_errors,
+                    exception: out.exception,
+                    frame: out.frame,
+                    bind_report,
+                }
+            });
+            tx_reply.send(res);
+        });
+        reply
     }
 }
 

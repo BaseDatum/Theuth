@@ -5,6 +5,15 @@ import { notify } from '@/lib/notify'
 import { receiveResult } from '@/rpc/bindings/receive'
 import { useConnection } from '@/store/connection'
 import { onTopic } from '@/store/sessions'
+import {
+  deckArchivedPurge,
+  deckPinSet,
+  deckScheduleSet,
+  deckSectionDelete,
+  isDeckRpcMethodSupported,
+  type DeckPinSetParams,
+  type DeckRpcClientLike,
+} from './deck-rpc'
 import { generateDeckNonce } from './deck-html-bridge'
 import type {
   DeckDetail,
@@ -258,15 +267,25 @@ function makeRequestId(): string {
   return `req-${generateDeckNonce()}`
 }
 
-/** Query the list of Decks; refreshes on coarse `decks.changed@1` events. */
+/** Query the list of Decks; refreshes on coarse `decks.changed@1` and deck `document.changed@1` events. */
 export function useDecksList(limit = 50, enabled = true) {
   const client = useConnection((s) => s.client)
   const api = useConnection((s) => s.api)
   const qc = useQueryClient()
   useEffect(() => {
-    return onTopic('decks.changed@1', () => {
+    const offDeck = onTopic('decks.changed@1', () => {
       void qc.invalidateQueries({ queryKey: decksKey })
     })
+    const offDoc = onTopic('document.changed@1', (payload) => {
+      const ev = payload as { kind?: string } | null
+      if (!ev?.kind || ev.kind === 'deck') {
+        void qc.invalidateQueries({ queryKey: decksKey })
+      }
+    })
+    return () => {
+      offDeck()
+      offDoc()
+    }
   }, [qc])
   return useQuery({
     enabled: Boolean((api || client) && enabled),
@@ -274,6 +293,86 @@ export function useDecksList(limit = 50, enabled = true) {
     queryFn: () =>
       api?.deck_list ? api.deck_list(limit) : callDeck<DeckSummary[]>(client!, 'deck_list', [limit]),
     staleTime: 10_000,
+  })
+}
+
+/** Pin, customize, reorder, or unpin a Deck in the left sidebar (`deck_pin_set`). */
+export function useSetDeckPin() {
+  const client = useConnection((s) => s.client)
+  const api = useConnection((s) => s.api)
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (params: DeckPinSetParams): Promise<DeckSummary> => {
+      if (api?.deck_pin_set) {
+        return api.deck_pin_set(
+          params.deck_id,
+          params.pinned,
+          params.icon ?? null,
+          params.color ?? null,
+          params.label ?? null,
+          params.order ?? null,
+        )
+      }
+      const outcome = await deckPinSet(client as DeckRpcClientLike | null, params)
+      if (!outcome.supported) {
+        throw new Error(outcome.reason)
+      }
+      return outcome.data
+    },
+    onMutate: async (params) => {
+      await qc.cancelQueries({ queryKey: decksKey })
+      const snapshots = qc.getQueriesData<DeckSummary[]>({ queryKey: decksKey })
+      qc.setQueriesData<DeckSummary[]>({ queryKey: decksKey }, (rows) => {
+        if (!rows) return rows
+        const maxOrder = rows.reduce((acc, r) => (r.pin ? Math.max(acc, r.pin.order) : acc), -1)
+        return rows.map((row) => {
+          if (row.id !== params.deck_id) return row
+          if (!params.pinned) return { ...row, pin: null }
+          const prev = row.pin
+          const nextIcon =
+            params.icon !== undefined && params.icon !== null && params.icon.trim() !== ''
+              ? params.icon.trim()
+              : (prev?.icon ?? 'layout-dashboard')
+          const nextColor =
+            params.color === undefined
+              ? (prev?.color ?? null)
+              : params.color === null
+                ? (prev?.color ?? null)
+                : params.color.trim() || null
+          const nextLabel =
+            params.label === undefined
+              ? (prev?.label ?? null)
+              : params.label === null
+                ? (prev?.label ?? null)
+                : params.label.trim() || null
+          const nextOrder =
+            params.order !== undefined && params.order !== null
+              ? params.order
+              : (prev?.order ?? maxOrder + 1)
+          return {
+            ...row,
+            pin: { icon: nextIcon, color: nextColor, label: nextLabel, order: nextOrder },
+          }
+        })
+      })
+      return { snapshots }
+    },
+    onSuccess: (summary) => {
+      qc.setQueriesData<DeckSummary[]>({ queryKey: decksKey }, (rows) =>
+        rows ? rows.map((r) => (r.id === summary.id ? { ...r, ...summary } : r)) : rows,
+      )
+    },
+    onError: (err, _params, ctx) => {
+      if (ctx?.snapshots) {
+        for (const [key, data] of ctx.snapshots) {
+          qc.setQueryData(key, data)
+        }
+      }
+      notify.error(err instanceof Error ? err.message : String(err))
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: decksKey })
+    },
   })
 }
 
@@ -360,6 +459,16 @@ export type DeckLiveState = {
   sectionArchive(section_id: string, archived: boolean, expected_rev?: number | null): Promise<DeckSection>
   sectionHistory(section_id: string): Promise<SectionRevision[]>
   focusSection(section_id: string | null): Promise<void>
+  /** Optional owner RPCs (may degrade gracefully when server does not implement them yet). */
+  setSchedule?(intervalSecs: number | null, cron: string | null): Promise<boolean>
+  sectionDelete?(section_id: string): Promise<boolean>
+  archivedPurge?(): Promise<boolean>
+  renameDeck?(title: string): Promise<void>
+  capabilities?: {
+    scheduleSet: boolean
+    sectionDelete: boolean
+    archivedPurge: boolean
+  }
 }
 
 /**
@@ -407,6 +516,7 @@ export function useDeckLive(deckId: string, pinnedSnapshotId?: string): DeckLive
   const [controlBusy, setControlBusy] = useState(false)
   const [subscriptionError, setSubscriptionError] = useState<string | null>(null)
   const [subscriptionClosed, setSubscriptionClosed] = useState<string | null>(null)
+  const [, setCapabilityTick] = useState(0)
 
   const deckIdRef = useRef(deckId)
   deckIdRef.current = deckId
@@ -896,7 +1006,7 @@ export function useDeckLive(deckId: string, pinnedSnapshotId?: string): DeckLive
             setPendingApproval(st.pending_approval ?? null)
           }
         }
-        notify(`Approved script rev ${rev}${andStart ? ' and started Deck' : ''}`)
+        notify(`Approved Revision ${rev}${andStart ? ' and started Deck' : ''}`)
         return approved
       } catch (e) {
         notify.error(e instanceof Error ? e.message : String(e))
@@ -921,7 +1031,7 @@ export function useDeckLive(deckId: string, pinnedSnapshotId?: string): DeckLive
           : await callDeck<ScriptRevision>(client!, 'deck_script_reject', [targetDeckId, rev, reason ?? null])
         void qc.invalidateQueries({ queryKey: deckDetailKey(targetDeckId) })
         void qc.invalidateQueries({ queryKey: decksKey })
-        notify(`Rejected script rev ${rev}`)
+        notify(`Rejected Revision ${rev}`)
         return rejected
       } catch (e) {
         notify.error(e instanceof Error ? e.message : String(e))
@@ -1121,6 +1231,99 @@ export function useDeckLive(deckId: string, pinnedSnapshotId?: string): DeckLive
     [api, client, deckId, qc],
   )
 
+  const rpcClient = client as DeckRpcClientLike | null | undefined
+
+  const setSchedule = useCallback(
+    async (intervalSecs: number | null, cron: string | null): Promise<boolean> => {
+      if (!deckId) return false
+      const targetDeckId = deckId
+      try {
+        const res = await deckScheduleSet(rpcClient, {
+          deck_id: targetDeckId,
+          interval_secs: intervalSecs,
+          cron,
+        })
+        if (!res.supported) {
+          setCapabilityTick((t) => t + 1)
+          return false
+        }
+        if (res.data?.runtime && deckIdRef.current === targetDeckId) {
+          setRuntime((prev) => (shouldApplyRuntimeStatus(prev, res.data.runtime!) ? res.data.runtime! : prev))
+        }
+        void qc.invalidateQueries({ queryKey: deckDetailKey(targetDeckId) })
+        void qc.invalidateQueries({ queryKey: decksKey })
+        return true
+      } catch (e) {
+        notify.error(e instanceof Error ? e.message : String(e))
+        return false
+      }
+    },
+    [rpcClient, deckId, qc],
+  )
+
+  const sectionDelete = useCallback(
+    async (section_id: string): Promise<boolean> => {
+      if (!deckId) return false
+      const targetDeckId = deckId
+      try {
+        const res = await deckSectionDelete(rpcClient, targetDeckId, section_id)
+        if (!res.supported) {
+          setCapabilityTick((t) => t + 1)
+          return false
+        }
+        void qc.invalidateQueries({ queryKey: deckDetailKey(targetDeckId) })
+        return true
+      } catch (e) {
+        notify.error(e instanceof Error ? e.message : String(e))
+        return false
+      }
+    },
+    [rpcClient, deckId, qc],
+  )
+
+  const archivedPurge = useCallback(async (): Promise<boolean> => {
+    if (!deckId) return false
+    const targetDeckId = deckId
+    try {
+      const res = await deckArchivedPurge(rpcClient, targetDeckId)
+      if (!res.supported) {
+        setCapabilityTick((t) => t + 1)
+        return false
+      }
+      void qc.invalidateQueries({ queryKey: deckDetailKey(targetDeckId) })
+      return true
+    } catch (e) {
+      notify.error(e instanceof Error ? e.message : String(e))
+      return false
+    }
+  }, [rpcClient, deckId, qc])
+
+  const renameDeck = useCallback(
+    async (title: string): Promise<void> => {
+      const trimmed = title.trim()
+      if (!trimmed || !deckId) return
+      const targetDeckId = deckId
+      try {
+        if (api?.doc_rename) {
+          await api.doc_rename(targetDeckId, trimmed)
+        } else if (client) {
+          await callDeck<void>(client, 'doc_rename', [targetDeckId, trimmed])
+        }
+        void qc.invalidateQueries({ queryKey: deckDetailKey(targetDeckId) })
+        void qc.invalidateQueries({ queryKey: decksKey })
+      } catch (e) {
+        notify.error(e instanceof Error ? e.message : String(e))
+      }
+    },
+    [api, client, deckId, qc],
+  )
+
+  const capabilities = {
+    scheduleSet: isDeckRpcMethodSupported(rpcClient, 'deck_schedule_set'),
+    sectionDelete: isDeckRpcMethodSupported(rpcClient, 'deck_section_delete'),
+    archivedPurge: isDeckRpcMethodSupported(rpcClient, 'deck_archived_purge'),
+  }
+
   const detailSnap = detailForDeck?.last_snapshot ?? null
   const detailFrame = detailForDeck?.live_frame ?? null
   const detailSnapSec = detailSnap?.section?.trim() || null
@@ -1201,5 +1404,10 @@ export function useDeckLive(deckId: string, pinnedSnapshotId?: string): DeckLive
     sectionArchive,
     sectionHistory,
     focusSection,
+    setSchedule,
+    sectionDelete,
+    archivedPurge,
+    renameDeck,
+    capabilities,
   }
 }

@@ -35,7 +35,7 @@ use std::sync::{Arc, OnceLock};
 
 use runtime::Runtime;
 
-pub use config::{EdgeChoice, Expiry, ShareConfig};
+pub use config::{EdgeChoice, EdgeSummary, Expiry, ShareConfig};
 pub use engine::{Engine, Hooks, Published};
 pub use model::{Share, ShareChanged, ShareStatus, ShareTraffic};
 

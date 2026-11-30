@@ -309,7 +309,7 @@ test('191 D8 Contacts: their machines (one that left struck through, muted), Pai
   // Alert: the contact still works (its menu stays), Remove and the way to unpair one of ours.
   const carol = rowOf('roster we never signed')
   expect(carol.querySelector('[role=status]')!.className).toContain('text-destructive')
-  expect(buttonsIn(carol)).toEqual(['Network › Machines', 'Remove…', 'carol: Rename · Block · Remove', 'Rename', 'Choose what carol may reach…', 'Block…', 'Remove…'])
+  expect(buttonsIn(carol)).toEqual(['Network › Mesh', 'Remove…', 'carol: Rename · Block · Remove', 'Rename', 'Choose what carol may reach…', 'Block…', 'Remove…'])
   // Refused: Remove only; nothing shared is offered.
   const dave = rowOf("cannot verify this contact's machines")
   expect(dave.querySelector('[role=status]')!.className).toContain('text-destructive')
@@ -325,7 +325,7 @@ test('191 D8 Contacts: their machines (one that left struck through, muted), Pai
   expect(document.querySelectorAll('div.border-b')).toHaveLength(4)
 })
 
-test('191 D8 Contacts: Remove on a refused row names its record, on all your machines, with the rogue-machine line; the alert links to Machines; Block is on all your machines', async () => {
+test('191 D8 Contacts: Remove on a refused row names its record, on all your machines, with the rogue-machine line; the alert links to Mesh; Block is on all your machines', async () => {
   api.contact_list.mockImplementation(async () => ROWS)
   await mount(createElement(Contacts))
   await run(() => rowOf("cannot verify this contact's machines").querySelector('button')!.click())
@@ -335,8 +335,8 @@ test('191 D8 Contacts: Remove on a refused row names its record, on all your mac
   expect(dialog()).toContain('Ask dave to remove you too, then pair again. Until they do, the removed machine may still reach them.')
   await click('Remove')
   await vi.waitFor(() => expect(api.contact_remove).toHaveBeenCalledWith('r-dave', false))
-  await click('Network › Machines')
-  expect(navigate).toHaveBeenCalledWith({ to: '/settings/$tab', params: { tab: 'machines' } })
+  await click('Network › Mesh')
+  expect(navigate).toHaveBeenCalledWith({ to: '/settings/$tab', params: { tab: 'mesh' } })
   await run(() => [...rowOf('Paired on studio').querySelectorAll('button')].find((b) => b.textContent === 'Block…')!.click())
   expect(dialog()).toContain('bob is refused on all your machines from now on')
   expect(dialog()).not.toContain('Ask bob to remove you too')

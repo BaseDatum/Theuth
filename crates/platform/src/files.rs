@@ -17,20 +17,37 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
+/// How [`clone_or_copy_private`] duplicated a file's contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloneMethod {
+    /// Filesystem copy-on-write clone (APFS `clonefile`, Linux `FICLONE`).
+    Reflink,
+    /// Regular byte copy fallback (cross-mount, non-CoW filesystem, or unsupported OS).
+    Copy,
+}
+
 /// Write `bytes` to a unique `.<file name>.<pid>.<n>.tmp` beside `path`, then
 /// rename it over `path` (the same rename as [`write_private`]); the temp is
 /// removed on error. No directory creation, no fsync, no chmod: the umask
 /// default, as `fs::write` plus `rename`.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomic_with(path, bytes, false)
+    write_atomic_inner(path, bytes, false, None)
 }
 
 /// [`write_atomic`] with `sync_data` on the temp before the rename.
 pub fn write_atomic_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomic_with(path, bytes, true)
+    write_atomic_inner(path, bytes, true, None)
 }
 
-fn write_atomic_with(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
+/// [`write_atomic`] setting `mode` (Unix permission bits, e.g. `0o600` or
+/// `0o755`) on the temp file before renaming over `path`, so sensitive files
+/// never briefly appear with looser umask permissions. `mode` is ignored on
+/// Windows.
+pub fn write_atomic_with_mode(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+    write_atomic_inner(path, bytes, false, mode)
+}
+
+fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool, mode: Option<u32>) -> io::Result<()> {
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -43,10 +60,13 @@ fn write_atomic_with(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
     ));
     let tmp = path.with_file_name(name);
     let written = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = imp::create_temp(&tmp, mode)?;
         f.write_all(bytes)?;
         if sync {
             f.sync_data()?;
+        }
+        if let Some(m) = mode {
+            imp::set_file_mode(&tmp, m)?;
         }
         Ok(())
     })();
@@ -55,6 +75,19 @@ fn write_atomic_with(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
+}
+
+/// Duplicate `src` into a brand-new owner-only file at `dst` (which must not
+/// already exist), using an OS copy-on-write clone where supported (APFS
+/// `clonefile` on macOS, `FICLONE` on Linux) and falling back cleanly to a
+/// regular copy on cross-mount or non-CoW filesystems.
+pub fn clone_or_copy_private(src: &Path, dst: &Path) -> io::Result<CloneMethod> {
+    imp::clone_or_copy_private(src, dst)
+}
+
+/// Unix permission bits (`mode & 0o7777`) of `path`; `None` on Windows.
+pub fn file_mode(path: &Path) -> io::Result<Option<u32>> {
+    imp::file_mode(path)
 }
 
 /// Create `path` owner-only with `bytes`; `AlreadyExists` when it is there
@@ -97,6 +130,8 @@ mod imp {
     use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
     use std::path::Path;
 
+    use super::CloneMethod;
+
     pub fn create(path: &Path, new: bool, bytes: &[u8]) -> io::Result<()> {
         let mut open = std::fs::OpenOptions::new();
         open.write(true).mode(0o600);
@@ -106,6 +141,96 @@ mod imp {
             open.create(true).truncate(true);
         }
         open.open(path)?.write_all(bytes)
+    }
+
+    pub fn create_temp(path: &Path, mode: Option<u32>) -> io::Result<std::fs::File> {
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        if let Some(m) = mode {
+            open.mode(m & 0o777);
+        }
+        open.open(path)
+    }
+
+    pub fn file_mode(path: &Path) -> io::Result<Option<u32>> {
+        Ok(Some(std::fs::metadata(path)?.permissions().mode() & 0o7777))
+    }
+
+    pub fn set_file_mode(path: &Path, mode: u32) -> io::Result<()> {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o7777))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn copy_private(src: &Path, dst: &Path) -> io::Result<CloneMethod> {
+        let mut s = std::fs::File::open(src)?;
+        let mut d = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dst)?;
+        if let Err(e) = io::copy(&mut s, &mut d) {
+            drop(d);
+            let _ = std::fs::remove_file(dst);
+            return Err(e);
+        }
+        Ok(CloneMethod::Copy)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn clone_or_copy_private(src: &Path, dst: &Path) -> io::Result<CloneMethod> {
+        let (Ok(src_c), Ok(dst_c)) = (
+            std::ffi::CString::new(src.as_os_str().as_bytes()),
+            std::ffi::CString::new(dst.as_os_str().as_bytes()),
+        ) else {
+            return copy_private(src, dst);
+        };
+        // SAFETY: both paths are valid NUL-terminated C strings.
+        if unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) } == 0 {
+            if let Err(e) = restrict(dst, false) {
+                let _ = std::fs::remove_file(dst);
+                return Err(e);
+            }
+            return Ok(CloneMethod::Reflink);
+        }
+        let err = io::Error::last_os_error();
+        if matches!(
+            err.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists
+        ) {
+            return Err(err);
+        }
+        copy_private(src, dst)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn clone_or_copy_private(src: &Path, dst: &Path) -> io::Result<CloneMethod> {
+        use std::os::fd::AsRawFd as _;
+
+        // `_IOW(0x94, 9, int)` on Linux (x86_64, aarch64, riscv64, etc.).
+        const FICLONE: libc::c_ulong = 0x4004_9409;
+
+        let mut s = std::fs::File::open(src)?;
+        let mut d = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dst)?;
+        // SAFETY: both file descriptors are valid and open for the duration of the ioctl.
+        let rc = unsafe { libc::ioctl(d.as_raw_fd(), FICLONE as _, s.as_raw_fd()) };
+        if rc == 0 {
+            return Ok(CloneMethod::Reflink);
+        }
+        if let Err(e) = io::copy(&mut s, &mut d) {
+            drop(d);
+            let _ = std::fs::remove_file(dst);
+            return Err(e);
+        }
+        Ok(CloneMethod::Copy)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn clone_or_copy_private(src: &Path, dst: &Path) -> io::Result<CloneMethod> {
+        copy_private(src, dst)
     }
 
     pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
@@ -268,6 +393,35 @@ mod imp {
         f.write_all(bytes)
     }
 
+    pub fn create_temp(path: &Path, _mode: Option<u32>) -> io::Result<std::fs::File> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+    }
+
+    pub fn file_mode(_: &Path) -> io::Result<Option<u32>> {
+        Ok(None)
+    }
+
+    pub fn set_file_mode(_: &Path, _mode: u32) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn clone_or_copy_private(src: &Path, dst: &Path) -> io::Result<super::CloneMethod> {
+        let mut s = std::fs::File::open(src)?;
+        let mut d = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dst)?;
+        if let Err(e) = restrict(dst, false).and_then(|()| io::copy(&mut s, &mut d).map(|_| ())) {
+            drop(d);
+            let _ = std::fs::remove_file(dst);
+            return Err(e);
+        }
+        Ok(super::CloneMethod::Copy)
+    }
+
     /// `MoveFileExW(REPLACE_EXISTING)` under the hood; a destination held
     /// open by an indexer or AV is a sharing violation for a moment.
     pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
@@ -427,6 +581,42 @@ mod tests {
             !writable(&d.join("missing")),
             "missing child path must not be writable"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn clone_or_copy_private_clones_bytes_is_owner_only_and_refuses_overwrite() {
+        let d = scratch("clone");
+        private_dir(&d).unwrap();
+        let src = d.join("src.conf");
+        std::fs::write(&src, b"Host prod\n  User deploy\n").unwrap();
+        let dst = d.join("dst.blob");
+        let _method = clone_or_copy_private(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"Host prod\n  User deploy\n");
+        // Modifying src after clone must not mutate dst (independent copy or CoW).
+        std::fs::write(&src, b"changed").unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"Host prod\n  User deploy\n");
+        // Refuses to overwrite an existing destination.
+        let err = clone_or_copy_private(&src, &dst).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        #[cfg(unix)]
+        {
+            assert_eq!(file_mode(&dst).unwrap(), Some(0o600));
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_atomic_with_mode_preserves_explicit_unix_mode() {
+        let d = scratch("mode");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("script.sh");
+        write_atomic_with_mode(&p, b"#!/bin/sh\necho hi\n", Some(0o750)).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"#!/bin/sh\necho hi\n");
+        #[cfg(unix)]
+        {
+            assert_eq!(file_mode(&p).unwrap(), Some(0o750));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }

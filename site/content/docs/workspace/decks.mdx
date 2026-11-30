@@ -17,6 +17,7 @@ Decks are built directly into theuth — they are not external plugins (no `plug
 ## Opening and creating a Deck
 
 - **Sidebar:** click **Decks** in the sidebar (or the **Decks** icon in the collapsed icon rail) to open the quick menu: **New deck**, **Workspace Pulse (Example)**, recent Decks, and **All decks →** (`/decks`).
+- **Pinning to the sidebar:** choose **Pin to sidebar** from a Deck's header overflow menu, its card menu on `/decks`, or the sidebar **Decks** popover to add a one-click shortcut directly under **Decks** (and as an icon button in the collapsed rail). Pick any Lucide icon, an optional accent colour, and an optional short label override; right-click a pinned Deck to change its icon, rename its label, move it up or down, or unpin it. Pins are stored on the engine (`deck_meta`) so they survive restarts and follow you across devices, show the Deck's live/error status dot, and can be dragged into workspace panes or Mod-/middle-clicked to open beside.
 - **Library:** open **Library › Decks** (`/decks`) to browse and manage Decks.
 - **Starter example:** creating a Deck with **Workspace Pulse (Example)** (or `deck_create { example: true }`) scaffolds a working Deck with hybrid sections and a review-gated example script so you can see how sections, live updates, and approvals fit together.
 - **From a chat:** ask an agent to build a Deck (guided by the binary-owned `decks` skill at `~/.theuth/skills/decks.md`), or open one in a workspace pane via `show_deck` or `show_view { path: "/decks/<id>" }`.
@@ -35,6 +36,34 @@ Supported section kinds:
 | `html` | Custom HTML/CSS/JS running inside a strict-CSP sandbox (`sandbox="allow-scripts"`, no network, no forms, no parent access), communicating through `window.theuthDeck` |
 
 Session-only artifact formats (`mermaid`, runnable [cells](/docs/workspace/cells), and whiteboards) are not supported inside Deck sections.
+
+## Live data binding
+
+A Deck's script calls `deck_emit(payload)`; that payload is the **frame**. Each section picks the part of the frame it shows with a **bind path**, a dot path such as `kpis`, `raw.daily` or `rows.0.name` (empty means the whole frame).
+
+| Kind | How it takes live data |
+| --- | --- |
+| `json_render` | `data_key` selects a slice. A full spec at that path replaces the authored one; otherwise any element can carry `"bind": "<path>"` — objects merge over its props, arrays fill its list (`items`, `rows`, `series`, `values`), scalars fill `value` or `text`. |
+| `openui` | The frame (or the `data_key` slice) is the state `$deck_data`; runtime status is `$deck_status`. |
+| `note` | `{{a.b}}` interpolation; fenced `json-render` and `mermaid` blocks render as diagrams. |
+| `html` | `window.theuthDeck.onData(fn)` fires with the last-good frame and every new one; theme variables (`--primary`, `--chart-1..6`, …) are injected; the frame grows to its content up to the section `height` (80–2000 px, default cap 2000). |
+
+`deck_emit(payload, durable=True, section="s3")` stores last-good data for that section only and never replaces other sections' data.
+
+Every section reports whether its binding works — **bound**, **waiting for data**, **key missing**, or **unsupported** — in `deck_read` (`bind_report`) and as a badge in the Deck view's Inspect mode. Render errors show inside the section instead of a blank card.
+
+### Building a live Deck (agents)
+
+1. `deck_create`, then add sections with bind paths.
+2. `deck_script_check(deck_id, code)` — the same type check as approval plus a dry run of one step with real tools; returns the frame and the bind report, writes nothing, needs no approval.
+3. `deck_script_propose`, then the owner approves (or the Deck is trusted).
+4. `deck_render(deck_id)` — a picture of each section rendered offscreen in the open app, with its errors and bind status (needs a desktop or web client connected; `html` sections capture their rendered pixels — including `<canvas>` charts and inline SVG — via a bridge-assisted self-snapshot inside their opaque sandbox without loosening CSP).
+
+## Controlling a live Deck
+
+The Deck header shows the title (click to rename), a state pill — *Live · every 30 s*, *Paused*, *Stopped*, *Error*, *Awaiting your approval*, *Idle* — with "updated N s ago" and the next run, and controls for **Pause/Resume**, **Run now** and the **interval** (5 s to 1 h, custom, or manual). Changing the interval does not need a new review. A failing script shows its message and line in a banner with a retry. IDs stay out of sight; **Copy ID** is in the overflow menu.
+
+Archived sections collect under **Archived (n)** with *Restore*, *Delete permanently*, and *Delete all archived*.
 
 ## Live scripts, review gate, and trust
 
@@ -82,7 +111,7 @@ In a [mesh](/docs/automation/mesh), a Deck's document and sections replicate acr
 
 ## Agent tools
 
-Agents manage Decks through 15 native tools (plus the binary-owned `decks` skill):
+Agents manage Decks through 18 native tools (plus the binary-owned `decks` skill):
 
 | Tool | Risk | What it does |
 | --- | --- | --- |
@@ -90,7 +119,7 @@ Agents manage Decks through 15 native tools (plus the binary-owned `decks` skill
 | `deck_create` | Mutating | Create a new Deck (or scaffold `Workspace Pulse (Example)` with `example: true`) |
 | `deck_read` | Read-only | Read a Deck's sections (IDs, aliases, revisions), runtime health, script metadata, and latest frame/snapshot |
 | `deck_section_add` | Mutating | Add a `note`, `json_render`, `openui`, or `html` section |
-| `deck_section_patch` | Mutating | Update a section's title, content, `col_span`, or `data_key` (with optional `expected_rev`) |
+| `deck_section_patch` | Mutating | Update a section's title, content, `col_span`, `height`, or `data_key` (with optional `expected_rev`) |
 | `deck_section_move` | Mutating | Reorder a section to a new display index |
 | `deck_section_archive` | Mutating | Archive or unarchive a section while keeping its revision history |
 | `deck_section_history` | Read-only | Read per-section revision history and author attribution |
@@ -100,6 +129,9 @@ Agents manage Decks through 15 native tools (plus the binary-owned `decks` skill
 | `deck_script_run` | Mutating | Run one bounded collection step immediately on an approved script revision |
 | `deck_runtime` | Mutating | Pause, stop, or `run_once` on an approved Deck runtime (`start` and `resume` require owner UI control) |
 | `deck_interact` | Mutating | Invoke a declared interactive action (JSON-Schema validated, idempotent, private result) |
+| `deck_script_check` | Read-only | Type-check and dry-run a script with real tools; returns the frame and bind report, no approval, no writes |
+| `deck_render` | Read-only | Render each section offscreen in the connected app and return its picture, errors and bind status |
+| `deck_section_delete` | Mutating | Permanently delete an archived section |
 | `show_deck` | Read-only | Open a Deck in the desktop workspace UI (`/decks/<id>`) |
 
 ## Configuration

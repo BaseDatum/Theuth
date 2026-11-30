@@ -9,6 +9,7 @@ import { createRoot } from 'react-dom/client'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { isGuest } from '@/link/guest'
 import { notify } from '@/lib/notify'
+import { installIosZoomGuard } from '@/lib/ios-zoom-guard'
 import { installMacStrayKeyGuard } from '@/lib/mac-stray-key-text'
 import { initHardwareKeyboard } from '@/lib/mobile'
 import { container, markContainer } from '@/lib/platform'
@@ -22,6 +23,7 @@ trackViewport()
 markContainer()
 initHardwareKeyboard()
 installMacStrayKeyGuard()
+installIosZoomGuard()
 // The webview has no popup handler, so `window.open` (Streamdown's link-safety modal, etc.) is a silent no-op; hand it to the system browser.
 if (container() !== 'web') {
   window.open = (url) => {
@@ -36,10 +38,35 @@ if (!root) throw new Error('#root missing')
 const loadApp = isGuest()
   ? import('@/components/share/GuestApp').then((m) => m.GuestApp)
   : import('@/App').then((m) => m.App)
-void loadApp.then((Entry) => {
-  createRoot(root).render(
-    <StrictMode>
-      <Entry />
-    </StrictMode>,
-  )
-})
+void loadApp.then(
+  (Entry) => {
+    delete document.documentElement.dataset.popoutBoot
+    createRoot(root).render(
+      <StrictMode>
+        <Entry />
+      </StrictMode>,
+    )
+  },
+  (err: unknown) => {
+    const boot = root.querySelector('.popout-boot')
+    if (!boot || !document.documentElement.dataset.popoutBoot) {
+      console.error('Failed to load application', err)
+      return
+    }
+    const subject = document.documentElement.dataset.popoutSubject || 'window'
+    boot.classList.add('popout-boot-failed')
+    const titleEl = document.getElementById('popout-boot-title')
+    if (titleEl) titleEl.textContent = `Could not open ${subject}`
+    const detailEl = boot.querySelector('.popout-boot-step-detail')
+    if (detailEl) detailEl.textContent = err instanceof Error ? err.message : String(err)
+    const actionsEl = boot.querySelector('.popout-boot-actions')
+    if (actionsEl) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'popout-boot-btn'
+      btn.textContent = 'Retry'
+      btn.addEventListener('click', () => location.reload())
+      actionsEl.replaceChildren(btn)
+    }
+  },
+)

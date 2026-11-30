@@ -8,6 +8,7 @@ import { MutationCache, QueryClient, useQuery } from '@tanstack/react-query'
 import { createContext, type ReactNode, useContext, useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import type { SetOnAllRequest } from '@/components/settings/copy/SetOnAllSheet'
+import { isHubFallbackCategory } from '@/components/settings/scope'
 import type { SettingsTab } from '@/components/settings/types'
 import { forEngine, isEngineCallError } from '@/lib/engine-call'
 import { type Machine, useMeshMachines } from '@/lib/mesh-machines'
@@ -140,17 +141,17 @@ export type TabBindingInput = {
 
 const isPending = (d: Discovery): boolean => d.phase === 'connecting' || d.phase === 'discovering'
 
-/** Whether `discovery` itself can serve a Network tab (`devices` needs `link_status` for NodeSide; others use `tab.required`). */
-function activeServesNetworkTab(tab: Pick<SettingsTab, 'id' | 'required'>, discovery: Discovery): boolean {
+/** Whether `discovery` itself can serve a Network/Compute tab (`devices` needs `link_status` for NodeSide; others use `tab.required`). */
+function activeServesHubTab(tab: Pick<SettingsTab, 'id' | 'required'>, discovery: Discovery): boolean {
   const req = tab.required ?? (tab.id === 'devices' ? { methods: ['link_status'] as const } : undefined)
   return !req || supports(discovery, req)
 }
 
 /**
  * How SettingsPage binds a tab's body when a paired hub (`meshClient`) differs from the active engine:
- * - Non-Network tabs, `meshClient === active`, or tabs the active engine already serves: standard `aimedAt(tab, target)`.
- * - `everywhere` Network tabs (`machines`, `devices`): wrap in `StoresProvider stores={scope(meshClient)}` (`aimed: null`).
- * - `machine` Network tabs (`machine`, `messaging`, `vms`): when `picked === null` (default) and the hub can serve it,
+ * - Other categories, `meshClient === active`, or tabs the active engine already serves: standard `aimedAt(tab, target)`.
+ * - `everywhere` Network tabs (`mesh`, `devices`): wrap in `StoresProvider stores={scope(meshClient)}` (`aimed: null`).
+ * - `machine` Network and Compute tabs (`machine`, `messaging`, `vms`): when `picked === null` (default) and the hub can serve it,
  *   aim at the hub's own machine (`client === meshClient && !forwarded`), running directly on the hub without `engine_call`.
  *   An explicit user pick (`picked !== null`, including This iPhone) is never overridden.
  */
@@ -166,7 +167,7 @@ export function resolveTabBinding({
   hubDiscovery,
 }: TabBindingInput): TabBinding {
   const defaultAimed = aimedAt(tab, target)
-  if (categoryId !== 'network' || meshClient === active || !hubDiscovery || activeServesNetworkTab(tab, discovery)) {
+  if (!isHubFallbackCategory(categoryId) || meshClient === active || !hubDiscovery || activeServesHubTab(tab, discovery)) {
     return { aimed: defaultAimed, scopeClient: null, loading: false }
   }
   if (tab.scope === 'everywhere') {

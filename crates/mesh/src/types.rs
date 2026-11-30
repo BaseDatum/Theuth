@@ -70,7 +70,10 @@ pub enum HubPref {
 }
 
 /// What kind of machine an engine runs on; feeds the stability score.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+    kameo::Reply,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "lowercase")]
 pub enum EngineClass {
@@ -227,6 +230,13 @@ pub struct EngineStats {
     /// Hostname, distinct from the mesh name; `""` from an older engine.
     #[serde(default)]
     pub host: String,
+    /// This engine's configured hub preference (`mesh.hub`), replicated via `engine_stats`.
+    /// Defaults to `HubPref::Eligible` when deserialised from an older engine.
+    #[serde(default)]
+    pub hub_pref: HubPref,
+    /// True when `mesh.class` is explicitly pinned in config (false = auto-detected).
+    #[serde(default)]
+    pub class_pinned: bool,
 }
 
 /// The training-grade accelerator an engine advertises (126 §8.4), detected
@@ -294,6 +304,12 @@ pub enum MeshEvent {
     Nearby(Vec<NearbyEngine>),
     /// 183 §6.8: a ceremony started, its code, or its outcome.
     Pair(PairCeremony),
+    /// Mesh metadata (`mesh_name`), node names, `hub_pref`, or `class` changed
+    /// (locally or via replication).
+    Changed {
+        /// What changed (`mesh_name`, `rename`, `hub_pref`, `class`, `hub_force`, `replica`, …).
+        reason: String,
+    },
 }
 
 impl wire::WireEvent for MeshEvent {
@@ -366,6 +382,13 @@ pub struct MeshStatus {
     /// note's Move to ▸ item reads it. `false` from a pre-184 engine.
     #[serde(default)]
     pub docs_homes_on: bool,
+    /// This engine's own `mesh.hub` preference (`prefer` | `eligible` | `never`).
+    #[serde(default)]
+    pub self_hub_pref: HubPref,
+    /// This engine's explicit `mesh.class` override, or `None` when auto-detected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub self_class_override: Option<EngineClass>,
 }
 
 /// 184 §8.1: reply to [`crate::DocsGate`].

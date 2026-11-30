@@ -131,7 +131,25 @@ export function analyzeDeckOpenUISource(
     }
   }
 
-  const checked = check(trimmed, tools)
+  let checked = check(trimmed, tools)
+  // Contract: `$deck_data` and `$deck_status` are always available as live Deck state.
+  // Declaring `$deck_data = {}` / `$deck_status = {}` validates directly; if a section references
+  // them without explicit declarations, synthesize empty defaults so both styles work seamlessly.
+  const missingDeckState: string[] = []
+  for (const d of checked.diagnostics) {
+    if (d.code === 'state-undeclared') {
+      if (d.message.startsWith('"$deck_data"') && !missingDeckState.includes('$deck_data')) {
+        missingDeckState.push('$deck_data')
+      }
+      if (d.message.startsWith('"$deck_status"') && !missingDeckState.includes('$deck_status')) {
+        missingDeckState.push('$deck_status')
+      }
+    }
+  }
+  if (missingDeckState.length > 0) {
+    const prelude = missingDeckState.map((name) => `${name} = {}`).join('\n')
+    checked = check(`${prelude}\n${trimmed}`, tools)
+  }
   const diagnostics: Diagnostic[] = [...checked.diagnostics]
   const toolsByName = new Map(tools.map((t) => [t.name, t]))
 

@@ -2156,9 +2156,11 @@ impl Message<Launch<StartPty>> for Jobs {
         // `Finished`, no blocker.
         if let Some(name) = &m.args.name
             && let Some(j) = self.sessions.get(&m.session).and_then(|s| {
-                s.jobs
-                    .iter()
-                    .find(|j| j.exit.is_none() && j.name.as_deref() == Some(name))
+                s.jobs.iter().find(|j| {
+                    j.exit.is_none()
+                        && j.pty.as_ref().is_none_or(|p| p.exit().is_none())
+                        && j.name.as_deref() == Some(name)
+                })
             })
         {
             return Err(format!(

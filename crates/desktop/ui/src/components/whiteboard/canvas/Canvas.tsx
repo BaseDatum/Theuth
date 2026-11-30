@@ -1154,7 +1154,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const cursor = readOnly || spaceHeld ? undefined : mode === 'draw' ? 'ink' : mode === 'erase' ? 'erase' : undefined
   return (
     <Ctx.Provider value={ctx}>
-      <div ref={wrap} className={cls} data-mode={mode} data-cursor={cursor}>
+      <div ref={wrap} className={cls} data-mode={mode} data-cursor={cursor} data-pinch-zoom="exempt">
         <ReactFlow
           nodes={nodes}
           edges={edges}

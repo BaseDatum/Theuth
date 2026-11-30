@@ -91,8 +91,6 @@ impl Default for ConnSettings {
 pub struct ExternalSettings {
     /// Every backend call runs under this bound (221 §4).
     pub timeout_secs: u64,
-    /// Largest file a Send uploads; the server's own limit still applies.
-    pub send_max_file_mb: u64,
     /// `copy_send_link` from a non-press caller raises a human-only card.
     pub copy_link_needs_press: bool,
 }
@@ -101,7 +99,6 @@ impl Default for ExternalSettings {
     fn default() -> Self {
         Self {
             timeout_secs: 20,
-            send_max_file_mb: 100,
             copy_link_needs_press: true,
         }
     }
@@ -152,7 +149,6 @@ pub fn loosens(
         }
         // A shorter recovery window is looser.
         "delete_recovery_days" => num(new) < num(old),
-        "send_max_file_mb" => num(new) > num(old),
         "write_scope" => {
             old.as_str() == Some("personal") && new.as_str() == Some("personal_and_org")
         }
@@ -232,11 +228,7 @@ mod tests {
         ("send_link_to_agent", "true"),
         ("allow_reveal", "false"),
     ];
-    const HARNESS: &[(&str, &str)] = &[
-        ("timeout_secs", "45"),
-        ("send_max_file_mb", "500"),
-        ("copy_link_needs_press", "false"),
-    ];
+    const HARNESS: &[(&str, &str)] = &[("timeout_secs", "45"), ("copy_link_needs_press", "false")];
 
     fn check_keys<T>(table: &[(&str, &str)])
     where
@@ -310,5 +302,22 @@ mod tests {
         let back: ConnectionConfig =
             serde_yaml::from_str(&serde_yaml::to_string(&c).unwrap()).unwrap();
         assert_eq!(back, c);
+    }
+
+    #[test]
+    fn old_config_with_send_max_file_mb_still_loads() {
+        let parsed: ExternalSettings =
+            serde_yaml::from_str("send_max_file_mb: 100\ncopy_link_needs_press: false\n").unwrap();
+        assert_eq!(
+            parsed,
+            ExternalSettings {
+                timeout_secs: 20,
+                copy_link_needs_press: false,
+            }
+        );
+        let only_old: ExternalSettings = serde_yaml::from_str("send_max_file_mb: 250\n").unwrap();
+        assert_eq!(only_old, ExternalSettings::default());
+        assert!(set(&ExternalSettings::default(), "send_max_file_mb", 500.into()).is_err());
+        assert!(loosens("send_max_file_mb", &100.into(), &500.into()).is_err());
     }
 }

@@ -53,15 +53,19 @@ test('223 projects group: Projects then Tasks; Tasks active under /tasks/abc, Pr
   expect(active(render('projects'))).toEqual(['Projects'])
 })
 
-test('library group: nine tabs (Skills after Knowledge, Sky 2026-11-11; Notebooks after Notes, 144; Whiteboards, 218; Decks, 229), Meetings active under /meetings/briefs', () => {
+test('library group: nine tabs (Skills after Knowledge, Sky 2026-11-11; Notebooks after Notes, 144; Boards for /whiteboards, 218; Decks, 229), Meetings active under /meetings/briefs', () => {
   env.pathname = '/meetings/briefs'
   const html = render('library')
   expect(tabs(html)).toBe(9)
   expect(active(html)).toEqual(['Meetings'])
   expect(html).toContain('title="Artifacts"')
+  expect(html).toContain('title="Boards"')
+  expect(html).not.toContain('title="Whiteboards"')
   expect(html).toContain('title="Decks"')
   expect(html).not.toContain('title="Autoresearch"')
   expect(html).not.toContain('title="Tools"')
+  env.pathname = '/whiteboards'
+  expect(active(render('library'))).toEqual(['Boards'])
 })
 
 test('no tab active on a foreign path', () => {

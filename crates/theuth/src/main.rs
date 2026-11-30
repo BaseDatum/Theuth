@@ -13,6 +13,7 @@ mod secret_cli;
 mod service;
 mod startup_dag;
 mod subsystems;
+mod tx_cli;
 mod vault_cli;
 #[cfg(test)]
 mod wire_discovery_tests;
@@ -127,6 +128,9 @@ struct Cli {
     /// refusing when no terminal can ask `wait / stop / cancel` (171 §5.3 F6).
     #[arg(long, requires = "update")]
     stop_cells: bool, // 171:A1
+    /// With `--update`: override `update.channel` (`stable` | `dev`) for this run only.
+    #[arg(long, requires = "update", value_name = "CHANNEL")]
+    channel: Option<update::UpdateChannel>,
     /// Print the app library compatibility hash this binary was built with and
     /// exit (46 §2.1): the updater checks a staged `theuth-app-parser-<hash>` helper
     /// against it. Before config, logging or any plugin.
@@ -236,6 +240,11 @@ enum Cmd {
     Vault {
         #[command(subcommand)]
         cmd: vault_cli::VaultCmd,
+    },
+    /// Per-file copy-on-write transactions recorded by builtin file tools: list, show, undo, prune.
+    Tx {
+        #[command(subcommand)]
+        cmd: tx_cli::TxCmd,
     },
 }
 
@@ -364,10 +373,31 @@ enum MeshCmd {
         /// Engine id (see `t mesh status`).
         id: String,
     },
-    /// This engine's willingness to hold the hub lease.
+    /// Rename the mesh itself (replicated across every machine).
+    Name {
+        /// New mesh name.
+        name: String,
+    },
+    /// Set a machine's willingness to hold the hub lease (this engine by default).
     Hub {
         /// prefer | eligible | never
         pref: String,
+        /// Target machine name or id (default: this engine).
+        #[arg(long, value_name = "NAME|ID")]
+        node: Option<String>,
+    },
+    /// Make a machine (name or id) the hub immediately.
+    HubNow {
+        /// Machine name or id (see `t mesh status`).
+        node: String,
+    },
+    /// Set a machine's class override (this engine by default).
+    Class {
+        /// auto | server | desktop | laptop | container | vm
+        class: String,
+        /// Target machine name or id (default: this engine).
+        #[arg(long, value_name = "NAME|ID")]
+        node: Option<String>,
     },
     /// Devices paired to this mesh (design doc 69): list, pair, revoke, rename.
     Devices {
@@ -577,11 +607,75 @@ async fn cmd_67(data_dir: &Path, config: &Figment, cmd: Cmd) -> anyhow::Result<(
                 return make_engine(data_dir, config, client, target).await;
             }
             MeshCmd::Remove { id } => client.request("mesh_remove", rpc_params![id]).await,
-            MeshCmd::Hub { pref } => {
+            MeshCmd::Name { name } => client.request("mesh_set_name", rpc_params![name]).await,
+            MeshCmd::Hub { pref, node } => {
                 let pref: mesh::HubPref =
-                    serde_json::from_value(serde_json::Value::String(pref))
+                    serde_json::from_value(serde_json::Value::String(pref.to_lowercase()))
                         .map_err(|_| anyhow::anyhow!("hub: expected prefer|eligible|never"))?;
-                client.request("mesh_set_hub", rpc_params![pref]).await
+                match node {
+                    None => client.request("mesh_set_hub", rpc_params![pref]).await,
+                    Some(q) => {
+                        let (id, is_self) = resolve_mesh_node(&client, &q).await?;
+                        if is_self {
+                            client.request("mesh_set_hub", rpc_params![pref]).await
+                        } else {
+                            client
+                                .request(
+                                    "engine_call",
+                                    rpc_params![
+                                        id,
+                                        "mesh_set_hub",
+                                        serde_json::json!({ "pref": pref })
+                                    ],
+                                )
+                                .await
+                        }
+                    }
+                }
+            }
+            MeshCmd::HubNow { node } => {
+                let (id, _) = resolve_mesh_node(&client, &node).await?;
+                client.request("mesh_force_hub", rpc_params![id]).await
+            }
+            MeshCmd::Class { class, node } => {
+                let lower = class.to_lowercase();
+                let override_class: Option<mesh::EngineClass> = if lower == "auto" {
+                    None
+                } else {
+                    Some(
+                        serde_json::from_value(serde_json::Value::String(lower)).map_err(|_| {
+                            anyhow::anyhow!(
+                                "class: expected auto|server|desktop|laptop|container|vm"
+                            )
+                        })?,
+                    )
+                };
+                match node {
+                    None => {
+                        client
+                            .request("mesh_set_class", rpc_params![override_class])
+                            .await
+                    }
+                    Some(q) => {
+                        let (id, is_self) = resolve_mesh_node(&client, &q).await?;
+                        if is_self {
+                            client
+                                .request("mesh_set_class", rpc_params![override_class])
+                                .await
+                        } else {
+                            client
+                                .request(
+                                    "engine_call",
+                                    rpc_params![
+                                        id,
+                                        "mesh_set_class",
+                                        serde_json::json!({ "class": override_class })
+                                    ],
+                                )
+                                .await
+                        }
+                    }
+                }
             }
             MeshCmd::Devices { cmd } => match cmd {
                 DevicesCmd::List => client.request("devices_list", rpc_params![]).await,
@@ -701,6 +795,7 @@ async fn cmd_67(data_dir: &Path, config: &Figment, cmd: Cmd) -> anyhow::Result<(
         Cmd::Dreaming { .. } => unreachable!("t dreaming runs without an engine"),
         Cmd::Plugin { .. } => unreachable!("t plugin is served by plugin_cli::run"),
         Cmd::Vault { .. } => unreachable!("t vault is served by vault_cli::run"),
+        Cmd::Tx { .. } => unreachable!("t tx is served by tx_cli::run"),
     };
     match r {
         Ok(v) => {
@@ -713,6 +808,64 @@ async fn cmd_67(data_dir: &Path, config: &Figment, cmd: Cmd) -> anyhow::Result<(
         }
         Err(e) => Err(e.into()),
     }
+}
+
+/// Resolve a CLI `<name|id>` argument against `mesh_status`, returning `(engine_id, is_self)`.
+/// Matches exact id, exact name, case-insensitive name, or unique id prefix.
+async fn resolve_mesh_node<C: jsonrpsee::core::client::ClientT>(
+    client: &C,
+    query: &str,
+) -> anyhow::Result<(String, bool)> {
+    use jsonrpsee::rpc_params;
+
+    let q = query.trim();
+    if q.is_empty() {
+        anyhow::bail!("machine name or id cannot be empty");
+    }
+    let status: mesh::MeshStatus = client.request("mesh_status", rpc_params![]).await?;
+    let mut nodes: Vec<(String, String, bool)> = Vec::with_capacity(1 + status.peers.len());
+    nodes.push((status.self_id.0.clone(), status.self_name.clone(), true));
+    for p in status.peers {
+        nodes.push((p.id.0, p.name, false));
+    }
+
+    if let Some((id, _, is_self)) = nodes.iter().find(|(id, _, _)| id == q) {
+        return Ok((id.clone(), *is_self));
+    }
+    let pick = |matches: Vec<&(String, String, bool)>| -> anyhow::Result<Option<(String, bool)>> {
+        match matches.as_slice() {
+            [] => Ok(None),
+            [(id, _, is_self)] => Ok(Some((id.clone(), *is_self))),
+            many => {
+                let ids: Vec<&str> = many.iter().map(|(id, _, _)| id.as_str()).collect();
+                anyhow::bail!(
+                    "ambiguous machine '{q}' (matches {}); pass the full engine id",
+                    ids.join(", ")
+                );
+            }
+        }
+    };
+    if let Some(found) = pick(nodes.iter().filter(|(_, n, _)| n == q).collect())? {
+        return Ok(found);
+    }
+    if let Some(found) = pick(
+        nodes
+            .iter()
+            .filter(|(_, n, _)| n.eq_ignore_ascii_case(q))
+            .collect(),
+    )? {
+        return Ok(found);
+    }
+    let q_low = q.to_lowercase();
+    if let Some(found) = pick(
+        nodes
+            .iter()
+            .filter(|(id, _, _)| id.to_lowercase().starts_with(&q_low))
+            .collect(),
+    )? {
+        return Ok(found);
+    }
+    anyhow::bail!("unknown machine '{q}' (see `t mesh status`)")
 }
 
 /// `t mesh add --ssh|--docker`: bring-up runs in this process (progress on
@@ -1417,6 +1570,11 @@ tools:
     destructive: ask
   # approvals: false   # never prompt; `/approvals off always` writes this
   # pty_shell: ~        # program for `start` PTY jobs; default $SHELL, on Windows pwsh.exe else powershell.exe (58 §0.3)
+  # tx:                 # per-file copy-on-write pre-image checkpoints (`t tx list` / `t tx undo`)
+  #   enabled: true
+  #   max_entries: 500
+  #   max_bytes: 268435456
+  #   max_age_days: 30
 
 # secrets:                   # design doc 37; `/secrets`, Settings › Secrets, `t --secret-set`
 #   key_store: auto          # auto | keychain | file | sealed — how the vault key opens at boot (225); auto = keychain, else <data_dir>/secrets.key (0600) with a warning; sealed = never a key file: master password / device unlock only (`t vault`)
@@ -1805,6 +1963,7 @@ async fn run() -> anyhow::Result<()> {
             },
         }) if k8s.k8s && k8s.dry_run => return k8s_cli::dry_run(&k8s, name, image).await,
         Some(Cmd::Vault { cmd }) => return vault_cli::run(&data_dir, &config, cmd).await,
+        Some(Cmd::Tx { cmd }) => return tx_cli::run(&data_dir, &config, cmd),
         Some(cmd) => return cmd_67(&data_dir, &config, cmd).await,
         None => {}
     }
@@ -1829,7 +1988,10 @@ async fn run() -> anyhow::Result<()> {
         std::process::exit(code);
     }
     if cli.update {
-        let cfg: update::UpdateConfig = config.extract_inner("update").unwrap_or_default();
+        let mut cfg: update::UpdateConfig = config.extract_inner("update").unwrap_or_default();
+        if let Some(channel) = cli.channel {
+            cfg.channel = channel;
+        }
         return update_cli(&cfg, &data_dir, cli.stop_cells).await;
     }
     if let Some(prefix) = cli.decision_export {

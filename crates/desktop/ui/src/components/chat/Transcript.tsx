@@ -1,5 +1,5 @@
 import { defaultRangeExtractor, type Range, type VirtualItem, type Virtualizer, useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, ChevronDown, ChevronUp } from 'lucide-react'
+import { ArrowDown, ChevronDown, ChevronUp, FoldHorizontal, UnfoldHorizontal } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,7 @@ import { bucket, counters, estimateRow, heights, MeasuredContext, persist, remem
 import { useNudges } from '@/lib/nudges'
 import { useApi } from '@/lib/rpc'
 import { useToolRuns } from '@/lib/tool-runs'
+import { useTranscriptWidth } from '@/lib/transcript-width'
 import { cn } from '@/lib/utils'
 import { type Prompt, useApprovals, useAsks, useSecretRequests } from '@/store/approvals'
 import { useElementForms } from '@/store/element-forms'
@@ -28,6 +29,7 @@ import { type Anchor, step } from './scroll-anchor'
 import { motionAllowed } from '@/lib/animations'
 import { LiveRowTracker } from './entrance'
 import { ToolRunCard } from './ToolRunCard'
+import { useTranscriptFollow } from './follow'
 import { settleOn, takeJump, useTranscriptJump } from './jump'
 import { followContent, followViewport } from './viewport-follow'
 import { NextSteps, useNextPick, useNextSteps } from './NextSteps'
@@ -43,14 +45,33 @@ const TOP = 200
 const REST = 200
 /** Upper bound of the slack (px). */
 const SLACK_MAX = 40_000
-/** Content width (px) assumed before the column is measured: the `md:max-w-[768px]` column minus `px-4`. */
+/** Content width (px) assumed before the column is measured: the `md:max-w-[768px]` (or wide `md:max-w-[1229px]`) column minus `px-4`. */
 const DEFAULT_WIDTH = 736
+const WIDE_DEFAULT_WIDTH = 1197
 
 type Scroller = Virtualizer<HTMLDivElement, Element>
 
-/** Pure pin transition on a non-programmatic scroll event: upward scroll always unsticks; downward scroll re-pins only within `repinGap`; unchanged `scrollTop` (layout growth / viewport shrink) never unsticks. */
-export function nextStuckOnScroll(stuck: boolean, prevTop: number, top: number, gap: number, repinGap = REPIN_GAP): boolean {
-  if (top < prevTop) return false
+/**
+ * Pure pin transition on a non-programmatic scroll event:
+ * - upward scroll unsticks immediately, EXCEPT when the browser clamped a pinned view downward because
+ *   `maxTop = scrollHeight - clientHeight` shrank (e.g. NextSteps unmounting, an over-estimated bubble measuring
+ *   shorter, or the composer shrinking after send) and the view is still at the new bottom (`gap <= 2`);
+ * - downward scroll re-pins only within `repinGap`;
+ * - unchanged `scrollTop` (layout growth / viewport shrink) never unsticks.
+ */
+export function nextStuckOnScroll(
+  stuck: boolean,
+  prevTop: number,
+  top: number,
+  gap: number,
+  repinGap = REPIN_GAP,
+  prevMaxTop?: number,
+  maxTop?: number,
+): boolean {
+  if (top < prevTop) {
+    if (stuck && prevMaxTop !== undefined && maxTop !== undefined && maxTop < prevMaxTop && gap <= 2) return true
+    return false
+  }
   if (top > prevTop && gap <= repinGap) return true
   return stuck
 }
@@ -230,6 +251,9 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   // 135 §2: the content column's width bucket; heights are remembered and recalled per session at this bucket.
   const column = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
+  const wide = useTranscriptWidth((s) => s.wide)
+  const toggleWide = useTranscriptWidth((s) => s.toggle)
+  const [canWiden, setCanWiden] = useState(false)
   const [width, setWidth] = useState(0)
   const widthRef = useRef(0)
   /** Row keys resized since the last remember pass (every size change passes through the predicate). */
@@ -253,10 +277,15 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   const programmatic = useRef<{ target: number; seq: number } | null>(null)
   const progSeq = useRef(0)
   const lastScrollTop = useRef(0)
+  const lastMaxTop = useRef(0)
   const stats = useRef({ absorbed: 0, wrote: 0, renders: 0 })
 
   const setPinned = useCallback((next: boolean) => {
     stuck.current = next
+    if (next) {
+      anchor.current = null
+      anchorEl.current = null
+    }
     setUnstuck(!next)
   }, [])
 
@@ -265,16 +294,26 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     const clamped = Math.max(0, Math.min(top, maxTop))
     if (Math.abs(el.scrollTop - clamped) < 0.5) {
       lastScrollTop.current = el.scrollTop
+      lastMaxTop.current = maxTop
       return
     }
     const seq = ++progSeq.current
     programmatic.current = { target: clamped, seq }
     el.scrollTop = clamped
     lastScrollTop.current = el.scrollTop
+    lastMaxTop.current = maxTop
     requestAnimationFrame(() => {
       if (programmatic.current?.seq === seq) programmatic.current = null
     })
   }, [])
+
+  const pinToBottom = useCallback(() => {
+    setPinned(true)
+    const el = ref.current
+    if (!el) return
+    writeScrollTop(el, el.scrollHeight)
+    height.current = el.scrollHeight
+  }, [setPinned, writeScrollTop])
 
   const collapse = useToolRuns((s) => s.collapse)
   const pinnedThinking = useToolRuns((s) => s.pinned)
@@ -294,15 +333,16 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   // deltas never invalidate cached row measurements.
   const getItemKey = useCallback((i: number) => rowsRef.current[i]?.key ?? i, [width])
   const known = useMemo(() => (width ? heights(session, width).h : null), [session, width])
+  const defaultWidth = !compact && wide ? WIDE_DEFAULT_WIDTH : DEFAULT_WIDTH
   const estimateSize = useCallback(
     (i: number): number => {
       const row = rowsRef.current[i]
       if (!row) return 96
       const w = widthRef.current || width
       const h = w && w !== width ? heights(session, w).h : known
-      return h?.get(row.key) ?? estimateRow(row, (w || DEFAULT_WIDTH) - 32)
+      return h?.get(row.key) ?? estimateRow(row, (w || defaultWidth) - 32)
     },
-    [session, width, known],
+    [session, width, known, defaultWidth],
   )
   const getScrollElement = useCallback(() => ref.current, [])
   if (import.meta.env.DEV) stats.current.renders++
@@ -345,6 +385,8 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   /** §3.3: every size change comes here before the library decides whether to write `scrollTop`. */
   const predicate = (item: VirtualItem, delta: number, inst: Scroller): boolean => {
     fresh.current.add(String(item.key))
+    // While pinned at bottom, bottom-following owns `scrollTop`; never let a stale top anchor mutate slack or scrollTop.
+    if (stuck.current) return false
     const a = anchor.current
     let moved = 0
     const rowEl = inst.elementsCache.get(item.key)
@@ -400,6 +442,29 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   v.shouldAdjustScrollPositionOnItemSizeChange = predicate
   const totalSize = v.getTotalSize()
 
+  // Re-pin to bottom when the user sends a message from any composer for this session (explicit signal, plus
+  // fallback detection for a newly appended user message or voice note). Runs before `followContent` so the
+  // same commit immediately pins and follows.
+  const followNonce = useTranscriptFollow((s) => s.by[session] ?? 0)
+  const tailEntry = entries[entries.length - 1]
+  const prevSendRef = useRef<{ session: string; followNonce: number; id: string | null; count: number; notes: number }>({
+    session,
+    followNonce,
+    id: tailEntry?.id ?? null,
+    count: entries.length,
+    notes: notes.length,
+  })
+  useLayoutEffect(() => {
+    const prev = prevSendRef.current
+    const tailId = tailEntry?.id ?? null
+    const sameSession = prev.session === session
+    const requested = sameSession && followNonce !== prev.followNonce
+    const sentUser = sameSession && tailEntry?.kind === 'user' && tailId !== prev.id && entries.length > prev.count && prev.count > 0
+    const sentNote = sameSession && notes.length > prev.notes
+    prevSendRef.current = { session, followNonce, id: tailId, count: entries.length, notes: notes.length }
+    if (requested || sentUser || sentNote) pinToBottom()
+  }, [session, followNonce, tailEntry?.id, tailEntry?.kind, entries.length, notes.length, pinToBottom])
+
   // Pinned: whenever the content grows (deltas, measurements) the view lands at the bottom.
   // Scroll-only renders leave it alone so a small upward scroll is not undone.
   // The "Next:" suggestions are content too (the last item, read by this component so their arrival re-renders it).
@@ -410,8 +475,11 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     height.current = followContent(el, stuck.current, height.current)
     if (el.scrollTop !== prevTop) {
       const seq = ++progSeq.current
-      programmatic.current = { target: el.scrollTop, seq }
-      lastScrollTop.current = el.scrollTop
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+      const clampedTop = Math.min(el.scrollTop, maxTop)
+      programmatic.current = { target: clampedTop, seq }
+      lastScrollTop.current = clampedTop
+      lastMaxTop.current = maxTop
       requestAnimationFrame(() => {
         if (programmatic.current?.seq === seq) programmatic.current = null
       })
@@ -438,13 +506,18 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     const el = ref.current
     if (!el) return
     let last = el.clientHeight
+    setCanWiden(el.clientWidth > 800)
     const ro = new ResizeObserver(() => {
+      setCanWiden(el.clientWidth > 800)
       const prevTop = el.scrollTop
       last = followViewport(el, stuck.current, last)
       if (el.scrollTop !== prevTop) {
         const seq = ++progSeq.current
-        programmatic.current = { target: el.scrollTop, seq }
-        lastScrollTop.current = el.scrollTop
+        const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+        const clampedTop = Math.min(el.scrollTop, maxTop)
+        programmatic.current = { target: clampedTop, seq }
+        lastScrollTop.current = clampedTop
+        lastMaxTop.current = maxTop
         requestAnimationFrame(() => {
           if (programmatic.current?.seq === seq) programmatic.current = null
         })
@@ -453,27 +526,6 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-  // Re-pin to bottom when the user sends a new message or voice note in this session.
-  const tailEntry = entries[entries.length - 1]
-  const prevSendRef = useRef<{ session: string; id: string | null; count: number; notes: number }>({
-    session,
-    id: tailEntry?.id ?? null,
-    count: entries.length,
-    notes: notes.length,
-  })
-  useLayoutEffect(() => {
-    const prev = prevSendRef.current
-    const tailId = tailEntry?.id ?? null
-    const sameSession = prev.session === session
-    const sentUser = sameSession && tailEntry?.kind === 'user' && tailId !== prev.id && entries.length > prev.count && prev.count > 0
-    const sentNote = sameSession && notes.length > prev.notes
-    prevSendRef.current = { session, id: tailId, count: entries.length, notes: notes.length }
-    if ((sentUser || sentNote) && ref.current) {
-      setPinned(true)
-      writeScrollTop(ref.current, ref.current.scrollHeight)
-      height.current = ref.current.scrollHeight
-    }
-  }, [session, tailEntry?.id, tailEntry?.kind, entries.length, notes.length, setPinned, writeScrollTop])
   // Apply pending absolute `scrollTop` (positive rest write or prepend overflow) in the same commit as moved positions.
   useLayoutEffect(() => {
     const el = ref.current
@@ -678,16 +730,20 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     const el = ref.current
     if (!el) return
     const top = el.scrollTop
-    const gap = el.scrollHeight - top - el.clientHeight
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+    const gap = maxTop - top
     if (programmatic.current !== null && (Math.abs(top - programmatic.current.target) <= 2 || (stuck.current && gap <= REPIN_GAP))) {
       programmatic.current = null
       lastScrollTop.current = top
+      lastMaxTop.current = maxTop
       setAt(v.getVirtualItemForOffset(top + el.clientHeight / 2)?.index ?? 0)
       return
     }
     const prevTop = lastScrollTop.current
+    const prevMaxTop = lastMaxTop.current
     lastScrollTop.current = top
-    const nextStuck = nextStuckOnScroll(stuck.current, prevTop, top, gap)
+    lastMaxTop.current = maxTop
+    const nextStuck = nextStuckOnScroll(stuck.current, prevTop, top, gap, REPIN_GAP, prevMaxTop, maxTop)
     if (nextStuck !== stuck.current) setPinned(nextStuck)
     setAt(v.getVirtualItemForOffset(top + el.clientHeight / 2)?.index ?? 0)
     if (!tracking.current) tracking.current = requestAnimationFrame(() => track())
@@ -765,6 +821,8 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     )
   }
   const measured = useMemo(() => (width ? { session, width } : null), [session, width])
+  const widthCap = wide ? 'md:max-w-[1229px]' : 'md:max-w-[768px]'
+  const widthLabel = wide ? 'Standard width' : 'Wide layout'
   return (
     <div className="relative min-h-0 flex-1">
       {/* Never a page-wide horizontal scroll: long words wrap (inherited; `pre` and `nowrap` cells keep scrolling inside their own boxes). */}
@@ -772,7 +830,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
         <div ref={contentRef}>
           <div
             ref={column}
-            className={cn('relative w-full', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')}
+            className={cn('relative w-full', compact ? 'px-2' : 'mx-auto px-4', !compact && widthCap)}
             style={{ height: totalSize }}
           >
             <MeasuredContext value={measured}>
@@ -785,15 +843,15 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
             </MeasuredContext>
           </div>
           {notes.map(([key, n]) => (
-            <PendingNoteBubble key={n.id} noteKey={key} note={n} className={cn('w-full', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')} />
+            <PendingNoteBubble key={n.id} noteKey={key} note={n} className={cn('w-full', compact ? 'px-2' : 'mx-auto px-4', !compact && widthCap)} />
           ))}
           {suggestions && (
-            <div data-next-slot="" className={cn('w-full pt-1 pb-3', compact ? 'px-2' : 'mx-auto md:max-w-[768px] px-4')}>
+            <div data-next-slot="" className={cn('w-full pt-1 pb-3', compact ? 'px-2' : 'mx-auto px-4', !compact && widthCap)}>
               <NextSteps items={suggestions} onPick={(text) => useNextPick.getState().pick(session, text)} />
             </div>
           )}
           {(running || activity !== 'idle') && (
-            <div className={cn('flex w-full items-center gap-2 py-3 text-sm text-fg-secondary', compact ? 'px-4' : 'mx-auto md:max-w-[768px] px-8')}>
+            <div className={cn('flex w-full items-center gap-2 py-3 text-sm text-fg-secondary', compact ? 'px-4' : 'mx-auto px-8', !compact && widthCap)}>
               <ActivityIndicator activity={activity} />
               {statusLine(activity, statusText, visionStatus) || WORD[activity]}
             </div>
@@ -806,13 +864,26 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
           variant="outline"
           className="absolute bottom-3 left-1/2 size-9 -translate-x-1/2 rounded-full shadow-sm"
           aria-label="Scroll to bottom"
-          onClick={() => {
-            setPinned(true)
-            if (ref.current) writeScrollTop(ref.current, ref.current.scrollHeight)
-          }}
+          onClick={pinToBottom}
         >
           <ArrowDown />
         </Button>
+      )}
+      {!compact && canWiden && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-pressed={wide}
+              aria-label={widthLabel}
+              onClick={toggleWide}
+              className="absolute bottom-3 left-3 z-10 flex size-6 items-center justify-center rounded-full border border-border-subtle bg-layer-1/80 text-fg-tertiary shadow-xs backdrop-blur-sm transition-colors hover:bg-surface-hover hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring touch-manipulation after:absolute after:-inset-2"
+            >
+              {wide ? <FoldHorizontal className="size-3.5" /> : <UnfoldHorizontal className="size-3.5" />}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="right">{widthLabel}</TooltipContent>
+        </Tooltip>
       )}
     </div>
   )
