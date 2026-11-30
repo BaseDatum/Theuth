@@ -4,22 +4,25 @@
 // the machines and the certificate state.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy } from 'lucide-react'
+import { CircleOff, Copy, Globe, Server } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { stopAllShares, stopShare } from '@/components/public-share/actions'
 import { PasswordOnce, useSharePassword } from '@/components/public-share/PasswordOnce'
-import { type EdgeState, type Expiry, type HeldName, type NameCheck, type PublishArgs, isNotOnEngine, namesApi, shareApi, useShareMethod } from '@/components/public-share/wire'
-import { Empty, Row, Section, errorText, useAction } from '@/components/settings/shared'
+import { type EdgeState, type EdgeSummary, type Expiry, type HeldName, type NameCheck, type PublishArgs, type ShareSettings, isNotOnEngine, namesApi, shareApi, useShareMethod } from '@/components/public-share/wire'
+import { Dot, Empty, Row, Section, errorText, useAction } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { openExternal } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
 import { type Machines, activeShares, edgePendingLabel, machineLabel, servedBy, sourceLabel, stateLabel, termsRefusal, termsToast, timeLeft, usePublicShares } from '@/store/public-shares'
 
 const SETTINGS_KEY = ['share-settings'] as const
 const TERMS_KEY = ['share-terms'] as const
+const NAMES_KEY = ['share-names'] as const
 
 /** TERMS-FIRST: a Sharing action's failure. A terms refusal (the engine's `accept the terms of … first`, or a raw edge
  * `terms_required`) opens the Terms row's Accept step and says so in plain words; anything else toasts as usual. */
@@ -163,26 +166,198 @@ export function SharingTab() {
   )
 }
 
+export type EdgeMode = 'default' | 'custom' | 'none'
+
+/** Map `ShareSettings.edge` (`default`, `none`, or a `theuthedge…` ticket) to the chooser mode. */
+export function edgeModeOf(edge: string | undefined): EdgeMode {
+  if (!edge || edge === 'default') return 'default'
+  if (edge === 'none') return 'none'
+  return 'custom'
+}
+
+/** Client-side check on a pasted custom edge ticket before calling `share_settings_set`: `null` = looks valid. */
+export function edgeTicketProblem(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return 'Paste a share edge ticket starting with theuthedge'
+  if (/\s/.test(trimmed)) return 'Tickets cannot contain spaces or line breaks'
+  if (!trimmed.startsWith('theuthedge')) return 'Edge tickets start with theuthedge'
+  if (trimmed.length <= 'theuthedge'.length) return 'Paste the full theuthedge… ticket'
+  return null
+}
+
+/** Compact summary of the active edge ticket, available even while disconnected. */
+export function edgeSummaryText(summary: EdgeSummary | null | undefined): string | null {
+  if (!summary) return null
+  const parts = [`key ${summary.endpoint_id}…`]
+  if (summary.relay_host) parts.push(`relay ${summary.relay_host}`)
+  if (summary.has_invite) parts.push('with invite')
+  return parts.join(' · ')
+}
+
+/** Settings › Sharing › Domains › Edge: choose between the default edge, a self-hosted `theuthedge…` ticket, or Off.
+ * Persists in `share.sqlite` via `share_settings_set(null, choice)` (owner press) and restarts the edge client live. */
+export function EdgeSection({ settings, loading }: { settings: ShareSettings | undefined; loading: boolean }) {
+  const status = usePublicShares((s) => s.status)
+  const savedEdge = settings?.edge
+  const savedMode = edgeModeOf(savedEdge)
+  const [mode, setMode] = useState<EdgeMode>(savedMode)
+  const [ticket, setTicket] = useState(savedMode === 'custom' && savedEdge ? savedEdge : '')
+
+  useEffect(() => {
+    setMode(savedMode)
+    setTicket(savedMode === 'custom' && savedEdge ? savedEdge : '')
+  }, [savedEdge, savedMode])
+
+  const save = useAction((next: string) => shareApi().share_settings_set(null, next), {
+    keys: [SETTINGS_KEY, TERMS_KEY, NAMES_KEY],
+    onSuccess: (_res, next) => {
+      usePublicShares.getState().askTerms(null)
+      toast.success(
+        next === 'default'
+          ? 'Using theuth default edge'
+          : next === 'none'
+            ? 'Sharing edge turned off'
+            : 'Using self-hosted edge',
+      )
+    },
+  })
+
+  const trimmed = ticket.trim()
+  const problem = mode === 'custom' ? edgeTicketProblem(ticket) : null
+  const choice = mode === 'default' ? 'default' : mode === 'none' ? 'none' : trimmed
+  const dirty = savedEdge !== undefined && choice !== savedEdge
+  const edgeName = status?.domain ?? 'the edge'
+  const summary = edgeSummaryText(settings?.edge_summary)
+  const attached = status?.state.state === 'attached'
+  const connectionText =
+    savedMode === 'none' && !status?.domain
+      ? 'No sharing edge configured'
+      : status
+        ? `${edgeName} · ${edgeStateLabel(status.state)}`
+        : 'Not contacted yet'
+
+  return (
+    <Section title="Edge">
+      <Row
+        label="Sharing edge"
+        description={
+          <div className="space-y-0.5">
+            <span data-edge-status="" className="flex items-center gap-1.5">
+              <Dot on={attached} />
+              {connectionText}
+            </span>
+            {summary && (
+              <span data-edge-summary="" className="block font-mono text-xs text-fg-tertiary">
+                {summary}
+              </span>
+            )}
+          </div>
+        }
+        wide
+      >
+        <div className="flex w-full flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              value={mode}
+              aria-label="Sharing edge"
+              disabled={loading || save.isPending}
+              onValueChange={(v) => {
+                if (!v) return
+                setMode(v as EdgeMode)
+                if (save.error) save.reset()
+              }}
+            >
+              <ToggleGroupItem value="default">
+                <Globe className="size-3.5" />
+                theuth default edge
+              </ToggleGroupItem>
+              <ToggleGroupItem value="custom">
+                <Server className="size-3.5" />
+                Self-hosted edge
+              </ToggleGroupItem>
+              <ToggleGroupItem value="none">
+                <CircleOff className="size-3.5" />
+                Off
+              </ToggleGroupItem>
+            </ToggleGroup>
+            <Button
+              size="sm"
+              disabled={loading || savedEdge === undefined || !dirty || save.isPending || problem !== null}
+              onClick={() => save.mutate(choice)}
+            >
+              {save.isPending ? 'Saving…' : 'Save'}
+            </Button>
+            {dirty && !save.isPending && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setMode(savedMode)
+                  setTicket(savedMode === 'custom' && savedEdge ? savedEdge : '')
+                  if (save.error) save.reset()
+                }}
+              >
+                Cancel
+              </Button>
+            )}
+          </div>
+
+          {mode === 'custom' && (
+            <div className="space-y-1.5">
+              <Textarea
+                dictate={false}
+                rows={2}
+                aria-label="Edge ticket"
+                placeholder="theuthedge…"
+                value={ticket}
+                disabled={loading || save.isPending}
+                aria-invalid={trimmed.length > 0 && problem !== null ? true : undefined}
+                className="font-mono text-xs"
+                onChange={(e) => {
+                  setTicket(e.target.value)
+                  if (save.error) save.reset()
+                }}
+              />
+              <p className="text-[13px] text-fg-secondary">
+                Run <code className="font-mono text-xs">theuth-share-edge --config &lt;path&gt; ticket</code> on your server (include an invite ticket if{' '}
+                <code className="font-mono text-xs">admission: invite</code> is enabled). See <code className="font-mono text-xs">deploy/share-edge/README.md</code>.
+              </p>
+              {trimmed.length > 0 && problem && (
+                <p role="alert" data-edge-problem="" className="text-sm text-danger">
+                  {problem}
+                </p>
+              )}
+            </div>
+          )}
+
+          {save.error && (
+            <p role="alert" data-edge-error="" className="text-sm text-danger">
+              {errorText(save.error)}
+            </p>
+          )}
+        </div>
+      </Row>
+      {status?.clock_off_ms != null && (
+        <p className="py-2 text-sm text-danger">
+          This machine’s clock is {Math.round(Math.abs(status.clock_off_ms) / 60_000)} min off the edge’s; sharing may fail until it is corrected.
+        </p>
+      )}
+    </Section>
+  )
+}
+
 /** 213 §2 tab 6: the edge and its connection, terms, held names, the mesh's machines, certificate and clock warnings. */
 export function DomainsTab() {
   const { supported, settings } = useShareSettings()
-  const status = usePublicShares((s) => s.status)
   const shares = usePublicShares((s) => s.shares)
   if (!supported) return <Empty>{NO_PLUGIN}</Empty>
   const enabled = settings.data?.enabled ?? false
-  const edgeName = status?.domain ?? 'the edge'
   return (
     <>
-      <Section title="Edge">
-        <Row label="Edge" description={settings.data ? (settings.data.edge === 'default' ? 'The default edge' : settings.data.edge === 'none' ? 'None' : 'Custom edge ticket') : '…'}>
-          <span className="text-sm text-fg-secondary">{status ? `${edgeName} · ${edgeStateLabel(status.state)}` : 'Not contacted yet'}</span>
-        </Row>
-        {status?.clock_off_ms != null && (
-          <p className="py-2 text-sm text-danger">
-            This machine’s clock is {Math.round(Math.abs(status.clock_off_ms) / 60_000)} min off the edge’s; sharing may fail until it is corrected.
-          </p>
-        )}
-      </Section>
+      <EdgeSection settings={settings.data} loading={settings.isLoading} />
 
       <TermsSection enabled={enabled} />
 
@@ -277,8 +452,6 @@ function eta(s: number): string {
   if (s < 2 * 86_400) return `${Math.round(s / 3600)} h`
   return `${Math.round(s / 86_400)} days`
 }
-
-const NAMES_KEY = ['share-names'] as const
 
 /** The availability of `name` as the owner types (debounced), `null` while not asked yet. */
 function useNameCheck(name: string): { name: string; result: NameCheck | null; error: unknown } | null {

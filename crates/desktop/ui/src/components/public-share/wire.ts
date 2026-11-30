@@ -13,7 +13,7 @@ import { useConnection } from '@/store/connection'
 export type { EdgeState, ShareStatus } from '@/rpc/bindings/event.share_2estatus.output'
 export type { ShareTraffic } from '@/rpc/bindings/event.share_2etraffic.output'
 export type { ShareChanged } from '@/rpc/bindings/event.share_2echanged.output'
-export type { HeldName, NameCheck, NameReleasedInfo, Published, Share, ShareSettings, ShareState, Source as ShareSource, Stopped } from '@/rpc/bindings/method.share.output'
+export type { EdgeSummary, HeldName, NameCheck, NameReleasedInfo, Published, Share, ShareSettings, ShareState, Source as ShareSource, Stopped } from '@/rpc/bindings/method.share.output'
 export type { Expiry, PublishArgs } from '@/rpc/bindings/method.share.input'
 
 /** The connected engine's typed API. Throws when not connected (callers catch and toast). */
