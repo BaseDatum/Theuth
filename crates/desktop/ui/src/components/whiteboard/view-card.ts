@@ -7,12 +7,14 @@ import { viewTitle } from '@/lib/view-title'
 
 /** `/whiteboards/<id>` is refused: a whiteboard inside one of its own cards would hold itself. */
 const NESTED_BOARD = /^\/whiteboards\/[^/?#]+/
+/** `/c/<id>` is a workspace chat pane, not an embeddable whiteboard view card. */
+const CHAT_ROUTE = /^\/c\/[^/?#]+/
 
 /** The path a `view` card shows, normalized, or null when it is not one of the app's view routes. */
 export function viewCardPath(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length > 512) return null
   const v = validateViewPath(raw)
-  return v.ok && !NESTED_BOARD.test(v.normalized) ? v.normalized : null
+  return v.ok && !NESTED_BOARD.test(v.normalized) && !CHAT_ROUTE.test(v.normalized) ? v.normalized : null
 }
 
 /** The task graph of `project` (`null`: every project). */
