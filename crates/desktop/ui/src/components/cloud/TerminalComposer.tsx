@@ -7,7 +7,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { emitTo } from '@tauri-apps/api/event'
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { ChevronDown, ChevronUp, MessageSquare } from 'lucide-react'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { HarnessBar } from '@/components/chat/NewChatPane'
 import { FloatingComposerDock } from '@/components/chat/floating/FloatingComposerDock'
 import { shortName, useSessionTitle } from '@/components/chat/floating/SessionChip'
@@ -23,6 +23,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 import { useSessionField, useSessions } from '@/store/sessions'
+import { terminalKey, useTerminalSessions } from '@/store/terminals'
 import { sendTerminalMessage, sessionsForEngine, terminalComposerPlaceholder } from './terminal-composer-model'
 
 export type TerminalComposerProps = {
@@ -111,9 +112,90 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
     [sessionsQuery.data, engine, mesh?.self_id],
   )
 
-  const [session, setSession] = useState<string | null>(null)
-  const [collapsed, setCollapsed] = useState(false)
+  const connState = useConnection((s) => s.state)
+  const discovery = useConnection((s) => s.discovery)
+
+  const key = terminalKey({ engine, shell })
+  const session = useTerminalSessions((s) => s.byTerminal[key]?.session ?? null)
+  const collapsed = useTerminalSessions((s) => s.byTerminal[key]?.collapsed ?? false)
+  const setSession = useCallback(
+    (next: string | null) => useTerminalSessions.getState().setSession(key, next),
+    [key],
+  )
+  const setCollapsed = useCallback(
+    (next: boolean) => useTerminalSessions.getState().setCollapsed(key, next),
+    [key],
+  )
+
   const createdSessionRef = useRef<string | null>(null)
+  const justCreatedRef = useRef<string | null>(null)
+  const sessionsDataRef = useRef(sessionsQuery.data)
+  sessionsDataRef.current = sessionsQuery.data
+  const selfIdRef = useRef(mesh?.self_id)
+  selfIdRef.current = mesh?.self_id
+  const watchedRef = useRef<string | null>(null)
+
+  const watchTerminal = useCallback(
+    (sessionId: string) => {
+      const { state, discovery: currentDiscovery } = useConnection.getState()
+      if (state !== 'open') return
+      if (
+        typeof api.terminal_watch !== 'function' ||
+        !supports(currentDiscovery, { methods: ['terminal_watch'] })
+      ) {
+        return
+      }
+      const sessionOwner = sessionsDataRef.current?.find((s) => s.id === sessionId)?.owner
+      const sessionEngine = sessionOwner || engine || selfIdRef.current || ''
+      watchedRef.current = `${engine}:${shell}:${sessionId}`
+      try {
+        const pending = api.terminal_watch(shell, sessionId, sessionEngine, true, engine || null)
+        if (pending && typeof pending.catch === 'function') void pending.catch(() => undefined)
+      } catch {
+        // Best-effort backend wake-up registration; swallow errors on unsupported/offline peers.
+      }
+    },
+    [api, engine, shell],
+  )
+
+  // Clear persisted attachment when the loaded session list shows the session is deleted or archived.
+  useEffect(() => {
+    if (!session || !sessionsQuery.isSuccess || sessionsQuery.isFetching || !sessionsQuery.data) return
+    const match = sessionsQuery.data.find((s) => s.id === session)
+    if (match) {
+      if (justCreatedRef.current === session) justCreatedRef.current = null
+      if (match.archived) setSession(null)
+      return
+    }
+    if (justCreatedRef.current !== session) {
+      setSession(null)
+    }
+  }, [session, sessionsQuery.data, sessionsQuery.isFetching, sessionsQuery.isSuccess, setSession])
+
+  // Re-register backend wake-up when mounting/reconnecting with a persisted attached session.
+  useEffect(() => {
+    if (connState !== 'open' || !session) {
+      watchedRef.current = null
+      return
+    }
+    const watchKey = `${engine}:${shell}:${session}`
+    if (watchedRef.current === watchKey) return
+    if (sessionsQuery.isSuccess && !sessionsQuery.isFetching && sessionsQuery.data) {
+      const match = sessionsQuery.data.find((s) => s.id === session)
+      if (match?.archived || (!match && justCreatedRef.current !== session)) return
+    }
+    watchTerminal(session)
+  }, [
+    connState,
+    discovery,
+    engine,
+    session,
+    sessionsQuery.data,
+    sessionsQuery.isFetching,
+    sessionsQuery.isSuccess,
+    shell,
+    watchTerminal,
+  ])
 
   useLoadedSession(session)
   const running = (useSessionField(session ?? '', 'running') ?? false) as boolean
@@ -140,10 +222,10 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
 
   const deliver = async (m: { text: string; files: string[]; clientId: string }): Promise<string> => {
     dismiss()
-    const discovery = useConnection.getState().discovery
+    const currentDiscovery = useConnection.getState().discovery
     const canShellCwd =
       typeof api.shell_cwd === 'function' &&
-      (discovery.phase === 'legacy' || supports(discovery, { methods: ['shell_cwd'] }))
+      (currentDiscovery.phase === 'legacy' || supports(currentDiscovery, { methods: ['shell_cwd'] }))
     const draft = useDrafts.getState()
     const harness = draft.settings.create?.harness ?? null
 
@@ -175,7 +257,9 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
     const created = createdSessionRef.current === targetSession
     createdSessionRef.current = null
     if (created) {
+      justCreatedRef.current = targetSession
       setSession(targetSession)
+      watchTerminal(targetSession)
       useSessions.getState().ensure(targetSession)
       useDrafts.getState().resetPick()
       if (useDrafts.getState().settings.create?.harness) {
@@ -216,8 +300,15 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
         bound: machineSessions,
         boundLabel: title ? `On ${title}` : 'On this machine',
         recent: [],
-        onPick: (s) => setSession(s),
-        onNew: () => setSession(null),
+        onPick: (s) => {
+          justCreatedRef.current = null
+          setSession(s)
+          watchTerminal(s)
+        },
+        onNew: () => {
+          justCreatedRef.current = null
+          setSession(null)
+        },
         onOpen: openSession,
         canvasSelector: '.xterm',
       }}

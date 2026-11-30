@@ -14,6 +14,7 @@ import type * as Discovery from '@/rpc/discovery'
 import type { EntryInfo, SessionSummary } from '@/rpc/bindings/method.agent.output'
 import { useConnection } from '@/store/connection'
 import { useSessions } from '@/store/sessions'
+import { terminalKey, useTerminalSessions } from '@/store/terminals'
 import { NodeTerminal } from './NodeTerminal'
 import {
   isSessionOnEngine,
@@ -248,6 +249,7 @@ describe('NodeTerminal + TerminalComposer DOM integration', () => {
   let sessionsList: SessionSummary[]
   let acpEntries: EntryInfo[]
   let shellCwdAnswer: () => Promise<string | null>
+  let terminalWatchAnswer: (...a: unknown[]) => unknown
   const origPanes = usePanes.getState()
 
   beforeEach(() => {
@@ -257,6 +259,7 @@ describe('NodeTerminal + TerminalComposer DOM integration', () => {
     mocks.isPopout.mockReturnValue(false)
     mocks.isTauri.mockReturnValue(false)
     mocks.getByLabel.mockResolvedValue({ show: mocks.mainShow, setFocus: mocks.mainFocus })
+    useTerminalSessions.getState().reset()
     sessionsList = [
       sess('s-xeus-1', { owner: 'xeus', title: 'Xeus Build', updated_at: '2026-11-29T05:00:00Z' }),
       sess('s-atlas-1', { owner: 'atlas', title: 'Atlas Unrelated', updated_at: '2026-11-29T08:00:00Z' }),
@@ -265,6 +268,7 @@ describe('NodeTerminal + TerminalComposer DOM integration', () => {
       { key: 'claude', command: 'claude-agent-acp', description: 'Claude Code', status: 'ok', args: [], env: {}, skills_dir: null } as unknown as EntryInfo,
     ]
     shellCwdAnswer = async () => '/Users/sky/Develop/theuth'
+    terminalWatchAnswer = () => null
 
     const answers: Record<string, (...a: unknown[]) => unknown> = {
       list_models: () => [
@@ -285,6 +289,7 @@ describe('NodeTerminal + TerminalComposer DOM integration', () => {
       steer: () => null,
       engine_shell: () => ({ engine: 'xeus', shell: 'main' }),
       shell_close: () => null,
+      terminal_watch: (...a: unknown[]) => terminalWatchAnswer(...a),
     }
 
     mocks.api = new Proxy(
@@ -313,6 +318,7 @@ describe('NodeTerminal + TerminalComposer DOM integration', () => {
     act(() => root.unmount())
     el.remove()
     document.body.innerHTML = ''
+    useTerminalSessions.getState().reset()
     usePanes.setState(origPanes)
   })
 
@@ -488,5 +494,177 @@ describe('NodeTerminal + TerminalComposer DOM integration', () => {
       model: null,
       effort: null,
     })
+  })
+
+  it('remembers attached session and collapsed state across unmount/remount and isolates other terminals', async () => {
+    await mount(
+      h(
+        InsideTileProvider,
+        { children: h(NodeTerminal, { engine: 'xeus', shell: 'main', name: 'Xeus' }) },
+      ),
+    )
+
+    // Opening the session dropdown alone must NOT call terminal_watch.
+    await click(el.querySelector('button[aria-label="New session. Choose a session"]'))
+    await vi.waitFor(() => {
+      expect(document.querySelector('ul[aria-label="Sessions"]')?.textContent).toContain('Xeus Build')
+    })
+    expect(calls.filter((c) => c[0] === 'terminal_watch')).toHaveLength(0)
+
+    // Explicitly picking a session persists it and registers terminal_watch once.
+    const existingBtn = Array.from(document.querySelectorAll('ul[aria-label="Sessions"] button')).find((b) =>
+      b.textContent?.includes('Xeus Build'),
+    )
+    await click(existingBtn ?? null)
+    expect(calls.filter((c) => c[0] === 'terminal_watch')).toEqual([
+      ['terminal_watch', 'main', 's-xeus-1', 'xeus', true, 'xeus'],
+    ])
+
+    // Collapse composer too, then unmount.
+    await click(el.querySelector('button[aria-label="Collapse composer"]'))
+    expect(el.querySelector('[data-terminal-composer-collapsed]')).not.toBeNull()
+    act(() => root.unmount())
+    el.remove()
+
+    // Remount the same terminal: collapsed pill remembers Xeus Build and re-registers terminal_watch.
+    calls = []
+    await mount(
+      h(
+        InsideTileProvider,
+        { children: h(NodeTerminal, { engine: 'xeus', shell: 'main', name: 'Xeus' }) },
+      ),
+    )
+    await vi.waitFor(() => {
+      expect(el.querySelector('[data-terminal-composer-collapsed]')?.textContent).toContain('Xeus Build')
+    })
+    expect(calls.filter((c) => c[0] === 'terminal_watch')).toEqual([
+      ['terminal_watch', 'main', 's-xeus-1', 'xeus', true, 'xeus'],
+    ])
+
+    await click(el.querySelector('button[aria-label="Expand composer"]'))
+    expect(el.querySelector('button[aria-label="Session: Xeus Build. Change session"]')).not.toBeNull()
+
+    // A different shell on the same engine stays unattached and expanded.
+    act(() => root.unmount())
+    el.remove()
+    await mount(
+      h(
+        InsideTileProvider,
+        { children: h(NodeTerminal, { engine: 'xeus', shell: 'other-shell', name: 'Xeus' }) },
+      ),
+    )
+    expect(el.querySelector('[data-terminal-composer]')).not.toBeNull()
+    expect(el.querySelector('button[aria-label="New session. Choose a session"]')).not.toBeNull()
+  })
+
+  it('clears a persisted session when list_sessions shows it is deleted or archived', async () => {
+    const key = terminalKey({ engine: 'xeus', shell: 'main' })
+    useTerminalSessions.getState().setSession(key, 's-deleted')
+
+    await mount(
+      h(
+        InsideTileProvider,
+        { children: h(NodeTerminal, { engine: 'xeus', shell: 'main', name: 'Xeus' }) },
+      ),
+    )
+
+    await vi.waitFor(() => {
+      expect(useTerminalSessions.getState().byTerminal[key]).toBeUndefined()
+      expect(el.querySelector('button[aria-label="New session. Choose a session"]')).not.toBeNull()
+    })
+
+    // Also clears an explicitly archived session.
+    act(() => root.unmount())
+    el.remove()
+    sessionsList = [
+      ...sessionsList,
+      sess('s-archived', { owner: 'xeus', title: 'Old Session', archived: true }),
+    ]
+    useTerminalSessions.getState().setSession(key, 's-archived')
+
+    await mount(
+      h(
+        InsideTileProvider,
+        { children: h(NodeTerminal, { engine: 'xeus', shell: 'main', name: 'Xeus' }) },
+      ),
+    )
+
+    await vi.waitFor(() => {
+      expect(useTerminalSessions.getState().byTerminal[key]).toBeUndefined()
+      expect(el.querySelector('button[aria-label="New session. Choose a session"]')).not.toBeNull()
+    })
+  })
+
+  it('calls terminal_watch on new session send, skips when unsupported, and swallows RPC errors', async () => {
+    // 1) New session created on send registers terminal_watch once.
+    await mount(
+      h(
+        InsideTileProvider,
+        { children: h(NodeTerminal, { engine: 'xeus', shell: 'main', name: 'Xeus' }) },
+      ),
+    )
+    await typeInComposer('run tests')
+    await click(el.querySelector('[data-terminal-composer] button[aria-label="Send"]'))
+    await vi.waitFor(() => expect(calls.some((c) => c[0] === 'terminal_watch')).toBe(true))
+    expect(calls.filter((c) => c[0] === 'terminal_watch')).toEqual([
+      ['terminal_watch', 'main', 'new-term-session', 'xeus', true, 'xeus'],
+    ])
+    expect(useTerminalSessions.getState().byTerminal[terminalKey({ engine: 'xeus', shell: 'main' })]?.session).toBe(
+      'new-term-session',
+    )
+
+    // 2) Skips terminal_watch cleanly when unsupported by discovery.
+    act(() => root.unmount())
+    el.remove()
+    calls = []
+    mocks.capsAll = false
+    useTerminalSessions.getState().reset()
+    useConnection.setState({
+      discovery: {
+        ...useConnection.getState().discovery,
+        phase: 'legacy',
+        unavailable: new Set(['terminal_watch']),
+      },
+    })
+    await mount(
+      h(
+        InsideTileProvider,
+        { children: h(NodeTerminal, { engine: 'xeus', shell: 'main', name: 'Xeus' }) },
+      ),
+    )
+    await click(el.querySelector('button[aria-label="New session. Choose a session"]'))
+    await vi.waitFor(() => {
+      expect(document.querySelector('ul[aria-label="Sessions"]')?.textContent).toContain('Xeus Build')
+    })
+    const pickBtn = Array.from(document.querySelectorAll('ul[aria-label="Sessions"] button')).find((b) =>
+      b.textContent?.includes('Xeus Build'),
+    )
+    await click(pickBtn ?? null)
+    expect(calls.filter((c) => c[0] === 'terminal_watch')).toHaveLength(0)
+
+    // 3) Swallows errors if terminal_watch rejects.
+    act(() => root.unmount())
+    el.remove()
+    calls = []
+    mocks.capsAll = true
+    useConnection.setState({
+      discovery: {
+        ...useConnection.getState().discovery,
+        phase: 'legacy',
+        unavailable: new Set(),
+      },
+    })
+    terminalWatchAnswer = () => Promise.reject(new Error('method not found'))
+    useTerminalSessions.getState().setSession(terminalKey({ engine: 'xeus', shell: 'main' }), 's-xeus-1')
+    await mount(
+      h(
+        InsideTileProvider,
+        { children: h(NodeTerminal, { engine: 'xeus', shell: 'main', name: 'Xeus' }) },
+      ),
+    )
+    await vi.waitFor(() => expect(calls.some((c) => c[0] === 'terminal_watch')).toBe(true))
+    expect(useTerminalSessions.getState().byTerminal[terminalKey({ engine: 'xeus', shell: 'main' })]?.session).toBe(
+      's-xeus-1',
+    )
   })
 })
