@@ -1555,7 +1555,7 @@ async fn parity_list_same_set_and_remote_engine_all_actions() {
                 Notice::TerminalIdle {
                     session,
                     event: JobEvent::Idle { id, .. },
-                } if *session == local.session && id.0 == "rterm"
+                } if *session == local.session && id.0 == "remote-box:rterm"
             )
         });
         if got_remote_idle {
@@ -1615,6 +1615,272 @@ async fn parity_list_same_set_and_remote_engine_all_actions() {
             id: "local-owner".into(),
             origin: CancelOrigin::Shutdown,
             by_session: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// Regression (review #4): remote `<job_idle>` and `<job_result>` wake-ups
+/// qualify the terminal id with `<engine>:<id>` so follow-up tool calls route
+/// back to the remote peer rather than the watching session's local engine.
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_wake_carries_engine_qualified_id() {
+    let local = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
+    let remote = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
+
+    let rec = Recorder::default();
+    let notices = Arc::clone(&rec.notices);
+    let rec_ref = Recorder::spawn(rec);
+    let local_sink = ActivitySink::new(rec_ref);
+    local
+        .jobs
+        .tell(InstallActivity(local_sink.clone()))
+        .await
+        .unwrap();
+    remote
+        .jobs
+        .tell(SetOwnerIdle(Duration::from_secs(1)))
+        .await
+        .unwrap();
+
+    let remote_wakes: Arc<Mutex<Vec<(String, TerminalWake)>>> = Arc::default();
+    let local_mesh: Arc<dyn TerminalMesh> = Arc::new(MockMesh {
+        local_name: "local-box".into(),
+        remote_name: "remote-box".into(),
+        remote_jobs: remote.jobs.clone(),
+        local_sink: local_sink.clone(),
+        remote_wakes: Arc::clone(&remote_wakes),
+    });
+    let remote_mesh: Arc<dyn TerminalMesh> = Arc::new(MockMesh {
+        local_name: "remote-box".into(),
+        remote_name: "local-box".into(),
+        remote_jobs: local.jobs.clone(),
+        local_sink: local_sink.clone(),
+        remote_wakes: Arc::clone(&remote_wakes),
+    });
+    local
+        .jobs
+        .tell(InstallTerminalMesh(local_mesh))
+        .await
+        .unwrap();
+    remote
+        .jobs
+        .tell(InstallTerminalMesh(remote_mesh))
+        .await
+        .unwrap();
+
+    remote
+        .jobs
+        .ask(OpenOwnerTerminal {
+            id: Some("main".into()),
+            name: None,
+            program: Some(PathBuf::from("/bin/sh")),
+            argv: Some(vec!["-c".into(), "echo hi; sleep 2; exit 0".into()]),
+            cwd: Some(remote.dir.clone()),
+            rows: 24,
+            cols: 80,
+        })
+        .await
+        .unwrap();
+
+    local
+        .jobs
+        .ask(AttachWatcher {
+            id: "remote-box:main".into(),
+            engine: None,
+            session: local.session,
+            session_engine: None,
+            arm_idle: true,
+        })
+        .await
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let got_result = notices.lock().unwrap().iter().any(|n| {
+            matches!(
+                n,
+                Notice::TerminalResult {
+                    session,
+                    event: JobEvent::Finished { id, .. },
+                } if *session == local.session && id.0 == "remote-box:main"
+            )
+        });
+        if got_result {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected qualified remote-box:main result wake; wakes={:?}, notices={:?}",
+            remote_wakes.lock().unwrap(),
+            notices.lock().unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Regression (review #6): a delayed `OwnerTerminalFinished` from a closed
+/// owner terminal must not mark a newly reopened owner terminal of the same id
+/// as exited/killed or leak its process.
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_owner_terminal_finished_does_not_poison_reopened_terminal() {
+    let f = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
+    // Trap HUP and TERM so terminate_owner_gracefully waits ~700ms before SIGKILL.
+    f.jobs
+        .ask(OpenOwnerTerminal {
+            id: Some("reopen-me".into()),
+            name: None,
+            program: Some(PathBuf::from("/bin/sh")),
+            argv: Some(vec!["-c".into(), "trap '' HUP TERM; sleep 30".into()]),
+            cwd: Some(f.dir.clone()),
+            rows: 24,
+            cols: 80,
+        })
+        .await
+        .unwrap();
+    let old_pid = f
+        .jobs
+        .ask(crate::pty::OwnerTerminalPid("reopen-me".into()))
+        .await
+        .unwrap()
+        .expect("old owner terminal pid");
+
+    // Close the first instance (fires cancel; run_owner takes ~700ms to finish)
+    // and immediately reopen the same id.
+    let closed = f
+        .jobs
+        .ask(CloseOwnerTerminal {
+            id: "reopen-me".into(),
+            origin: CancelOrigin::Ui,
+            by_session: None,
+        })
+        .await
+        .unwrap();
+    assert!(closed);
+
+    f.jobs
+        .ask(OpenOwnerTerminal {
+            id: Some("reopen-me".into()),
+            name: None,
+            program: Some(PathBuf::from("/bin/sh")),
+            argv: Some(vec!["-c".into(), "echo FRESH_LIVE; sleep 30".into()]),
+            cwd: Some(f.dir.clone()),
+            rows: 24,
+            cols: 80,
+        })
+        .await
+        .unwrap();
+    let new_pid = f
+        .jobs
+        .ask(crate::pty::OwnerTerminalPid("reopen-me".into()))
+        .await
+        .unwrap()
+        .expect("new owner terminal pid");
+    assert_ne!(old_pid, new_pid);
+
+    // Wait long enough for the old run_owner to finish SIGKILL + send stale OwnerTerminalFinished.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    // The reopened terminal must still be running (not poisoned to killed).
+    let list = f
+        .jobs
+        .ask(ListAllTerminals {
+            engine: None,
+            include_remote: false,
+        })
+        .await
+        .unwrap();
+    let term = list
+        .iter()
+        .find(|t| t.id == "reopen-me")
+        .expect("reopened terminal must still be present");
+    assert_eq!(
+        term.state, "running",
+        "stale OwnerTerminalFinished poisoned reopened terminal: {term:?}"
+    );
+    assert_eq!(
+        f.jobs
+            .ask(crate::pty::OwnerTerminalPid("reopen-me".into()))
+            .await
+            .unwrap(),
+        Some(new_pid)
+    );
+
+    // Clean up.
+    f.jobs
+        .ask(CloseOwnerTerminal {
+            id: "reopen-me".into(),
+            origin: CancelOrigin::Shutdown,
+            by_session: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// Regression (review #13): opening an owner terminal with an id already used
+/// by an agent job is rejected and does not overwrite agent ownership.
+#[cfg(unix)]
+#[tokio::test]
+async fn open_owner_terminal_rejects_agent_job_id_collision() {
+    let f = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
+    let (start, _, _, _, _, cancel_tool) = pty_tools(&f);
+
+    let out = Tool::call(&start, start_args("sleep 30"), cx(&f, f.session))
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", out.content);
+    let agent_id = f
+        .jobs
+        .ask(crate::ListJobs(f.session))
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("agent job listed")
+        .id
+        .0;
+
+    let err = f
+        .jobs
+        .ask(OpenOwnerTerminal {
+            id: Some(agent_id.clone()),
+            name: None,
+            program: Some(PathBuf::from("/bin/sh")),
+            argv: Some(vec!["-c".into(), "sleep 30".into()]),
+            cwd: Some(f.dir.clone()),
+            rows: 24,
+            cols: 80,
+        })
+        .await
+        .expect_err("colliding owner terminal id must be rejected");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("already used by an agent job"),
+        "unexpected error: {msg}"
+    );
+
+    // Ownership must still belong to the agent session (not overwritten to Owner).
+    let cancel_args = CancelJobArgs {
+        id: agent_id.clone(),
+        engine: None,
+    };
+    assert_eq!(
+        Tool::risk_for(&cancel_tool, f.session, &cancel_args),
+        Risk::Mutating,
+        "agent's own job must not be misclassified as foreign/destructive after rejected collision"
+    );
+    assert!(
+        !Tool::human_only_for_session(&cancel_tool, Some(f.session), &cancel_args),
+        "agent's own job must not require owner confirmation after rejected collision"
+    );
+
+    f.jobs
+        .ask(CancelJob {
+            session: f.session,
+            id: JobId(agent_id),
+            origin: CancelOrigin::Shutdown,
         })
         .await
         .unwrap();

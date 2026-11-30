@@ -1,8 +1,8 @@
 //! PTY jobs (design doc 22): `start` / `send` / `screen` / `wait` run a command
 //! on a pseudo-terminal as a job on the [`Jobs`] actor (14) and show the model a
-//! rendered 120×40 screen instead of the raw bytes. Same `j{n}` id, log file,
-//! `jobs` / `cancel_job` and `<job_result>`; stdin, a screen and no deadline
-//! are what differ (22 §1).
+//! rendered terminal screen at its current dimensions instead of the raw bytes.
+//! Same `j{n}` id, log file, `jobs` / `cancel_job` and `<job_result>`; stdin, a
+//! screen and no deadline are what differ (22 §1).
 
 #[cfg(not(target_os = "ios"))]
 use std::borrow::Cow;
@@ -52,21 +52,21 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, oneshot};
 use tokio::sync::{broadcast, mpsc};
 
+use crate::ToolOutput;
 use crate::activity::Activity;
 #[cfg(not(target_os = "ios"))]
 use crate::activity::{self, Kind, Tracked};
 #[cfg(not(target_os = "ios"))]
 use crate::jobs::{
-    self, Cancel, CancelOrigin, Finished, Job, JobEvent, Jobs, Launch, Log, Lost, admit_job, lock,
-    sep,
+    self, Cancel, Finished, Job, JobEvent, Jobs, Launch, Log, Lost, admit_job, lock, sep,
 };
-use crate::jobs::{JobExit, JobId};
+use crate::jobs::{CancelOrigin, JobExit, JobId};
 #[cfg(not(target_os = "ios"))]
 use crate::journal::{JobKind, JobRow, JobState, Journal, PtyScreenRow, WaitKind, WaitRow};
 #[cfg(not(target_os = "ios"))]
 use crate::proctree::{PtyThresholds, TreeQuiet};
 #[cfg(not(target_os = "ios"))]
-use crate::{Risk, Tool, ToolCx, ToolOutput};
+use crate::{Risk, Tool, ToolCx};
 
 /// Screen height at `start` (22 §1.9); a viewer may resize it (`pty_resize`).
 #[cfg(not(target_os = "ios"))]
@@ -198,7 +198,7 @@ pub enum TerminalOpener {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, kameo::Reply)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TerminalInfo {
-    /// Engine-unique stable terminal id (`j1`, `default`, etc.).
+    /// Engine-unique stable terminal id (`j1`, `main`, etc.).
     pub id: String,
     /// Who opened this terminal.
     pub opener: TerminalOpener,
@@ -365,7 +365,7 @@ pub fn parse_terminal_target(
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(tag = "anchor", rename_all = "snake_case")]
 pub enum PtyViewport {
-    /// The 40 live rows.
+    /// The current live screen rows.
     Live,
     /// `height` (≤ 80) scrollback rows whose bottom is `offset` rows above
     /// the live screen's top; clamped to what is retained.
@@ -507,7 +507,7 @@ pub struct Cell {
 /// Arguments for [`StartTool`] (22 §2.1).
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct StartArgs {
-    /// Command line, run by `$SHELL -lc` on a 120×40 pseudo-terminal.
+    /// Command line, run by `$SHELL -lc` on a pseudo-terminal.
     pub command: String,
     /// Label; `send`/`screen`/`wait` accept it as `id` in place of `j{n}`.
     /// Unique among the session's running jobs.
@@ -540,7 +540,7 @@ pub struct Ready {
 /// Arguments for [`SendTool`] (22 §2.1).
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SendArgs {
-    /// Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).
+    /// Terminal id (`j4`, `main`, job `name`, or `<engine>:<id>`).
     pub id: String,
     /// Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.
     #[serde(default)]
@@ -558,7 +558,7 @@ pub struct SendArgs {
 /// Arguments for [`ScreenTool`].
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ScreenArgs {
-    /// Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).
+    /// Terminal id (`j4`, `main`, job `name`, or `<engine>:<id>`).
     pub id: String,
     /// Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.
     #[serde(default)]
@@ -568,7 +568,7 @@ pub struct ScreenArgs {
 /// Arguments for [`WaitTool`] (22 §2.1).
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct WaitArgs {
-    /// Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).
+    /// Terminal id (`j4`, `main`, job `name`, or `<engine>:<id>`).
     pub id: String,
     /// Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.
     #[serde(default)]
@@ -1347,7 +1347,7 @@ pub struct SendInput {
 pub struct Screen {
     /// Calling session.
     pub session: SessionId,
-    /// Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).
+    /// Terminal id (`j4`, `main`, job `name`, or `<engine>:<id>`).
     pub id: String,
     /// Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.
     pub engine: Option<String>,
@@ -1371,7 +1371,7 @@ pub struct Wait {
 /// owner terminal backed by [`PtyHandle`] inside [`Jobs`]. Never creates a
 /// session, chat, SQLite job row, or blocking `Activity` guard.
 pub struct OpenOwnerTerminal {
-    /// Optional terminal id (defaults to `"default"`).
+    /// Optional terminal id (defaults to `"main"`).
     pub id: Option<String>,
     /// Optional program override (defaults to the platform login shell).
     pub program: Option<PathBuf>,
@@ -1464,10 +1464,16 @@ pub struct AttachWatcher {
     pub arm_idle: bool,
 }
 
+/// `tell` / `ask`: remove `sessions` from every terminal's watcher list on this
+/// engine (called when sessions are deleted so closed/deleted chats never wake).
+pub struct DetachWatchers(pub Vec<SessionId>);
+
 /// Internal `tell` from `run_owner` when an owner terminal exits.
 #[cfg(not(target_os = "ios"))]
 struct OwnerTerminalFinished {
     id: String,
+    generation: u64,
+    pid: u32,
     exit: JobExit,
     secs: u64,
 }
@@ -1476,6 +1482,7 @@ struct OwnerTerminalFinished {
 #[cfg(not(target_os = "ios"))]
 pub(crate) struct OwnerTerminal {
     pub(crate) id: String,
+    pub(crate) generation: u64,
     pub(crate) name: Option<String>,
     pub(crate) command: String,
     pub(crate) cwd: PathBuf,
@@ -2519,6 +2526,15 @@ impl Message<OpenOwnerTerminal> for Jobs {
         let id =
             m.id.unwrap_or_else(|| crate::shell_registry::DEFAULT_SHELL_ID.to_owned());
         crate::shell_registry::validate_id(&id)?;
+        if self
+            .sessions
+            .values()
+            .any(|sj| sj.jobs.iter().any(|j| j.id.0 == id))
+        {
+            return Err(format!(
+                "terminal id `{id}` is already used by an agent job"
+            ));
+        }
         if !(2..=ROWS_MAX).contains(&m.rows) || !(10..=COLS_MAX).contains(&m.cols) {
             return Err(format!(
                 "size {}x{} out of range (10..={COLS_MAX} x 2..={ROWS_MAX})",
@@ -2589,9 +2605,12 @@ impl Message<OpenOwnerTerminal> for Jobs {
         let (chunk_tx, rx) = mpsc::channel(64);
         std::thread::spawn(move || read_loop(s.reader, &chunk_tx));
         let idle_after = (!self.owner_idle.is_zero()).then_some(self.owner_idle);
+        self.owner_gen = self.owner_gen.wrapping_add(1);
+        let generation = self.owner_gen;
         let task = tokio::spawn(run_owner(OwnerRun {
             me: ctx.actor_ref().clone(),
             id: id.clone(),
+            generation,
             command: command.clone(),
             name: m.name.clone(),
             pty: Arc::clone(&pty),
@@ -2611,6 +2630,7 @@ impl Message<OpenOwnerTerminal> for Jobs {
             id.clone(),
             OwnerTerminal {
                 id: id.clone(),
+                generation,
                 name: m.name,
                 command,
                 cwd,
@@ -2635,7 +2655,10 @@ impl Message<OwnerTerminalFinished> for Jobs {
     type Reply = ();
 
     async fn handle(&mut self, m: OwnerTerminalFinished, _: &mut Context<Self, Self::Reply>) {
-        if let Some(term) = self.owner_terminals.get_mut(&m.id) {
+        if let Some(term) = self.owner_terminals.get_mut(&m.id)
+            && term.generation == m.generation
+            && term.pty.pid == m.pid
+        {
             term.exit = Some(m.exit);
             term.secs = m.secs;
             term.ended_ms = Some(chrono::Utc::now().timestamp_millis());
@@ -2981,6 +3004,31 @@ impl Message<AttachWatcher> for Jobs {
     }
 }
 
+impl kameo::message::Message<DetachWatchers> for crate::jobs::Jobs {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: DetachWatchers,
+        _: &mut kameo::message::Context<Self, Self::Reply>,
+    ) {
+        if m.0.is_empty() {
+            return;
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            for term in self.owner_terminals.values() {
+                lock(&term.watchers).retain(|w| !m.0.contains(&w.session));
+            }
+            for sj in self.sessions.values() {
+                for job in &sj.jobs {
+                    lock(&job.watchers).retain(|w| !m.0.contains(&w.session));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(not(target_os = "ios"))]
 impl Message<ListTerminals> for Jobs {
     type Reply = Vec<TerminalSummary>;
@@ -3218,10 +3266,10 @@ struct Spawned {
 }
 
 /// 22 §4.1: [`platform::pty_command`] (`$SHELL -lc <command>` on Unix) — or
-/// `program` verbatim (171 §5.2) — on a fresh 120×40 pty (`setsid` +
-/// `TIOCSCTTY` in the child; ConPTY on Windows), log file created, the
-/// child's tree adopted. A `cell` job inherits nothing: `args.env` is the
-/// whole kernel environment (171 §5.4).
+/// `program` verbatim (171 §5.2) — on a fresh pty (initially `COLS×ROWS`,
+/// resized to the viewer; `setsid` + `TIOCSCTTY` in the child; ConPTY on
+/// Windows), log file created, the child's tree adopted. A `cell` job inherits
+/// nothing: `args.env` is the whole kernel environment (171 §5.4).
 #[cfg(not(target_os = "ios"))]
 fn spawn(
     dir: &Path,
@@ -3715,7 +3763,21 @@ impl Message<CellForeground> for Jobs {
 /// `exclude`, e.g. the owning session or the session that explicitly cancelled
 /// the terminal via `cancel_job`). Local sessions receive [`Notice::TerminalIdle`]
 /// or [`Notice::TerminalResult`] directly via the [`ActivitySink`]; remote
-/// sessions receive [`TerminalWake`] over [`TerminalMesh::wake`].
+/// sessions receive [`TerminalWake`] over [`TerminalMesh::deliver_wake`].
+#[cfg(not(target_os = "ios"))]
+fn qualify_event_id(event: &mut JobEvent, local_engine: &str) {
+    if local_engine.is_empty() {
+        return;
+    }
+    let id = match event {
+        JobEvent::Idle { id, .. } | JobEvent::Finished { id, .. } => id,
+        _ => return,
+    };
+    if !id.0.contains(':') {
+        id.0 = format!("{local_engine}:{}", id.0);
+    }
+}
+
 #[cfg(not(target_os = "ios"))]
 async fn deliver_wake_to_watchers(
     watchers: &Mutex<Vec<TerminalWatch>>,
@@ -3739,13 +3801,14 @@ async fn deliver_wake_to_watchers(
     let mesh = lock(mesh_cell).clone();
     let local_engine = mesh.as_ref().map(|m| m.local_engine()).unwrap_or_default();
     for w in targets {
-        let event = make_event(w.session);
+        let mut event = make_event(w.session);
         let remote_peer = w
             .session_engine
             .as_deref()
             .filter(|e| !e.is_empty() && *e != local_engine.as_str());
         if let Some(peer) = remote_peer {
             if let Some(m) = &mesh {
+                qualify_event_id(&mut event, &local_engine);
                 let wake = if is_idle {
                     TerminalWake::Idle {
                         session: w.session,
@@ -3795,6 +3858,7 @@ fn has_armed_watcher(watchers: &Mutex<Vec<TerminalWatch>>) -> bool {
 struct OwnerRun {
     me: ActorRef<Jobs>,
     id: String,
+    generation: u64,
     command: String,
     name: Option<String>,
     pty: Arc<PtyHandle>,
@@ -3987,6 +4051,8 @@ async fn run_owner(mut o: OwnerRun) {
     let _ =
         o.me.tell(OwnerTerminalFinished {
             id: o.id.clone(),
+            generation: o.generation,
+            pid: o.pty.pid,
             exit: exit.clone(),
             secs,
         })

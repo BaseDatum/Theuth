@@ -1,10 +1,12 @@
-//! In-memory interactive shell registry for engine/node terminals.
+//! Login-shell resolution, id validation, and working-directory helpers for
+//! owner-opened interactive terminals.
 //!
-//! Completely independent of [`crate::Jobs`], sessions, sqlite, `<job_result>`,
-//! and `THEUTH_AGENT_PTY`: a node terminal is a plain interactive login shell
-//! keyed by a short shell id (default `"main"`). Closing the terminal window
-//! removes the entry and sends `SIGHUP` to its process group (escalating if a
-//! child ignores `SIGHUP`) so no shell leaks.
+//! Owner terminals live inside [`crate::Jobs`] beside agent PTY jobs so every
+//! terminal tool works uniformly across both, while remaining sessionless:
+//! opening one creates no session, chat, SQLite job row, `THEUTH_AGENT_PTY`
+//! env var, or unattached `<job_result>`. Closing the terminal removes the
+//! entry and sends `SIGHUP` to its process group (escalating if a child
+//! ignores `SIGHUP`) so no shell leaks.
 
 use std::path::{Path, PathBuf};
 

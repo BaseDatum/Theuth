@@ -318,7 +318,7 @@ pub enum JobEvent {
         session: SessionId,
         /// Job.
         id: JobId,
-        /// Non-blank prefix of the 40 screen rows.
+        /// Non-blank prefix of the screen rows.
         rows: Vec<String>,
         /// `(row, col)`, zero-based.
         cursor: (u16, u16),
@@ -1273,6 +1273,11 @@ pub struct Jobs {
     /// a session or `Activity` guard unless watched.
     #[cfg(not(target_os = "ios"))]
     pub(crate) owner_terminals: HashMap<String, crate::pty::OwnerTerminal>,
+    /// Monotonic generation counter stamped on each opened owner terminal so a
+    /// delayed `OwnerTerminalFinished` from a closed/replaced shell cannot
+    /// poison a newly opened terminal with the same id.
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) owner_gen: u64,
     /// Idle threshold for watched owner terminals (`tools.pty_idle_secs`, default 60s).
     #[cfg(not(target_os = "ios"))]
     pub(crate) owner_idle: Duration,
@@ -1342,6 +1347,8 @@ impl Jobs {
             next_job: 0,
             #[cfg(not(target_os = "ios"))]
             owner_terminals: HashMap::new(),
+            #[cfg(not(target_os = "ios"))]
+            owner_gen: 0,
             #[cfg(not(target_os = "ios"))]
             owner_idle: Duration::from_secs(60),
             mesh: None,
@@ -1507,6 +1514,7 @@ impl Jobs {
         }
     }
 
+    #[cfg(not(target_os = "ios"))]
     pub(crate) fn local_engine(&self) -> String {
         self.mesh
             .as_ref()
@@ -3107,7 +3115,7 @@ impl Tool for JobsTool {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct CancelJobArgs {
     /// Job or terminal id from `start`, `shell`, `jobs`, or an attached terminal
-    /// (e.g. `j3`, `default`, or `<engine>:<id>`).
+    /// (e.g. `j3`, `main`, or `<engine>:<id>`).
     pub id: String,
     /// Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.
     #[serde(default)]

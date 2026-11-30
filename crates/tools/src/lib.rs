@@ -110,7 +110,7 @@ pub use mcp::{
 };
 pub use proctree::{PtyThresholds, TreeQuiet};
 pub use pty::{
-    AttachWatcher, Cell, CloseOwnerTerminal, Color, Key, ListAllTerminals,
+    AttachWatcher, Cell, CloseOwnerTerminal, Color, DetachWatchers, Key, ListAllTerminals,
     ListRunningOwnerTerminals, ListTerminals, OpenOwnerTerminal, OwnerTerminalAttach,
     OwnerTerminalCwd, OwnerTerminalInput, OwnerTerminalResize, PtyAttach, PtyAttached, PtyChunk,
     PtyInput, PtyOut, PtyPage, PtyResize, PtyScreen, PtyScreenReply, PtyViewport, ScreenArgs,
