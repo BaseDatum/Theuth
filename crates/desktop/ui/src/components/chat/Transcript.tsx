@@ -251,7 +251,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   // 135 §2: the content column's width bucket; heights are remembered and recalled per session at this bucket.
   const column = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
-  const wide = useTranscriptWidth((s) => s.wide)
+  const wide = useTranscriptWidth((s) => s.by[session] === true)
   const toggleWide = useTranscriptWidth((s) => s.toggle)
   const [canWiden, setCanWiden] = useState(false)
   const [width, setWidth] = useState(0)
@@ -876,7 +876,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
               type="button"
               aria-pressed={wide}
               aria-label={widthLabel}
-              onClick={toggleWide}
+              onClick={() => toggleWide(session)}
               className="absolute bottom-3 left-3 z-10 flex size-6 items-center justify-center rounded-full border border-border-subtle bg-layer-1/80 text-fg-tertiary shadow-xs backdrop-blur-sm transition-colors hover:bg-surface-hover hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring touch-manipulation after:absolute after:-inset-2"
             >
               {wide ? <FoldHorizontal className="size-3.5" /> : <UnfoldHorizontal className="size-3.5" />}
