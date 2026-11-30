@@ -63,6 +63,8 @@ pub mod secrets;
 #[cfg(not(target_os = "ios"))]
 pub mod shell;
 pub mod shell_registry;
+#[cfg(all(test, not(target_os = "ios")))]
+mod terminal_parity_tests;
 pub mod text;
 pub mod textref;
 pub mod tx;
@@ -72,9 +74,9 @@ pub use activity::{
     Settle, Tracked,
 };
 pub use approval::{
-    AlwaysAskWhy, Approval, ApprovalId, ApprovalRequested, ApprovalResolved, Approved, Decision, Dismiss,
-    ForgetSession, PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve, ResolveBy,
-    approved, approved_scope, ask_human_only, ask_human_only_on, pending_human_only,
+    AlwaysAskWhy, Approval, ApprovalId, ApprovalRequested, ApprovalResolved, Approved, Decision,
+    Dismiss, ForgetSession, PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve,
+    ResolveBy, approved, approved_scope, ask_human_only, ask_human_only_on, pending_human_only,
 };
 pub use ask::{
     Answer, AnswerAsk, AnswerAskBy, AskId, AskRequested, AskResolved, AskUser, Choice, LeaveAsk,
@@ -90,9 +92,12 @@ pub use categories::{
 };
 pub use communication::{CommunicationAccess, Disabled};
 pub use jobs::CloseSessions;
+#[cfg(not(target_os = "ios"))]
+pub use jobs::SetOwnerIdle;
 pub use jobs::{
-    Adopt, CancelJob, CancelOrigin, InstallActivity, JOBS_ACTOR, JobCounts, JobEvent, JobExit,
-    JobId, JobView, Jobs, ListJobs, LiveCounts, LiveCountsRow,
+    Adopt, CancelJob, CancelOrigin, InstallActivity, InstallTerminalMesh, JOBS_ACTOR, JobCounts,
+    JobEvent, JobExit, JobId, JobView, Jobs, ListJobs, LiveCounts, LiveCountsRow,
+    format_terminal_rows,
 };
 pub use journal::{
     Answerer, InstallJournal, JobKind, JobRow, JobState, Journal, NoopJournal, PtyScreenRow,
@@ -106,8 +111,12 @@ pub use mcp::{
 };
 pub use proctree::{PtyThresholds, TreeQuiet};
 pub use pty::{
-    Cell, Color, Key, ListTerminals, PtyAttach, PtyAttached, PtyChunk, PtyInput, PtyOut, PtyPage,
-    PtyResize, PtyScreen, PtyScreenReply, PtyViewport, Style, StyledRun, TerminalSummary,
+    AttachWatcher, Cell, CloseOwnerTerminal, Color, DetachWatchers, Key, ListAllTerminals,
+    ListRunningOwnerTerminals, ListTerminals, OpenOwnerTerminal, OwnerTerminalAttach,
+    OwnerTerminalCwd, OwnerTerminalInput, OwnerTerminalResize, PtyAttach, PtyAttached, PtyChunk,
+    PtyInput, PtyOut, PtyPage, PtyResize, PtyScreen, PtyScreenReply, PtyViewport, ScreenArgs,
+    SendArgs, Signal, Style, StyledRun, TerminalInfo, TerminalMesh, TerminalOpener,
+    TerminalSummary, TerminalWake, TerminalWatch, WaitArgs, parse_terminal_target,
 };
 pub use registry::{
     ActivityRecipient, AppInvoke, AppInvoked, ApprovalsState, CheckFence, DescribeTools,
@@ -462,8 +471,21 @@ pub trait Tool: Send + Sync + 'static {
         Self::HUMAN_ONLY
     }
 
-    /// Whether [`Tool::human_only_for`] reads the call's arguments: only then are they
-    /// deserialised at the gate. Default `false`.
+    /// Whether [`Tool::risk_for`] reads the call's session/arguments to escalate risk above
+    /// [`Tool::RISK`]. Default `false`.
+    const RISK_PER_CALL: bool = false;
+
+    /// Effective risk for one call: a tool may escalate above [`Tool::RISK`] based on the
+    /// calling `session` and `args` (e.g. `cancel_job` closing a terminal the calling session
+    /// did not open). Asked only when [`Tool::RISK_PER_CALL`] is set. Must be cheap and
+    /// synchronous. Default: [`Tool::RISK`].
+    fn risk_for(&self, session: SessionId, args: &Self::Args) -> Risk {
+        let _ = (session, args);
+        Self::RISK
+    }
+
+    /// Whether [`Tool::human_only_for`] / [`Tool::human_only_for_session`] reads the call's
+    /// arguments: only then are they deserialised at the gate. Default `false`.
     const HUMAN_ONLY_PER_CALL: bool = false;
 
     /// [`Tool::human_only`] for one call: a tool may decide from its arguments (221 D17:
@@ -473,6 +495,14 @@ pub trait Tool: Send + Sync + 'static {
     fn human_only_for(&self, args: &Self::Args) -> bool {
         let _ = args;
         self.human_only()
+    }
+
+    /// Session-aware form of [`Tool::human_only_for`]: used when owner-only gating depends on
+    /// whether the calling `session` owns the target (e.g. `cancel_job` on a foreign terminal).
+    /// Asked only when [`Tool::HUMAN_ONLY_PER_CALL`] is set. Default: [`Tool::human_only_for`].
+    fn human_only_for_session(&self, session: Option<SessionId>, args: &Self::Args) -> bool {
+        let _ = session;
+        self.human_only_for(args)
     }
 
     /// Whether [`Tool::approval_preview`] has anything to add: only then are a call's arguments
@@ -535,6 +565,11 @@ pub trait ErasedTool: Send + Sync + 'static {
         let _ = (session, args);
         false
     }
+    /// [`Tool::risk_for`] on raw args; args that do not parse fall back to `base`.
+    fn risk_for(&self, session: SessionId, base: Risk, args: &serde_json::Value) -> Risk {
+        let _ = (session, args);
+        base
+    }
     /// [`Tool::APPROVED_BY_CARD`]. MCP tools keep the default `false`.
     fn approved_by_card(&self) -> bool {
         false
@@ -548,6 +583,11 @@ pub trait ErasedTool: Send + Sync + 'static {
     fn human_only_for(&self, args: &serde_json::Value) -> bool {
         let _ = args;
         self.human_only()
+    }
+    /// [`Tool::human_only_for_session`] on raw args. Default: [`Self::human_only_for`].
+    fn human_only_for_session(&self, session: Option<SessionId>, args: &serde_json::Value) -> bool {
+        let _ = session;
+        self.human_only_for(args)
     }
     /// [`Tool::approval_preview`] on raw args; args that do not parse have none (the call fails
     /// on them anyway). MCP tools keep the default: none.
@@ -593,6 +633,16 @@ impl<T: Tool> ErasedTool for T {
                 .is_ok_and(|a| Tool::credentialed(self, session, &a))
     }
 
+    fn risk_for(&self, session: SessionId, base: Risk, args: &serde_json::Value) -> Risk {
+        if !T::RISK_PER_CALL {
+            return base;
+        }
+        match <T::Args as serde::Deserialize>::deserialize(args) {
+            Ok(a) => base.max(Tool::risk_for(self, session, &a)),
+            Err(_) => base,
+        }
+    }
+
     fn approved_by_card(&self) -> bool {
         T::APPROVED_BY_CARD
     }
@@ -607,6 +657,16 @@ impl<T: Tool> ErasedTool for T {
         }
         match <T::Args as serde::Deserialize>::deserialize(args) {
             Ok(a) => Tool::human_only_for(self, &a),
+            Err(_) => Tool::human_only(self),
+        }
+    }
+
+    fn human_only_for_session(&self, session: Option<SessionId>, args: &serde_json::Value) -> bool {
+        if !T::HUMAN_ONLY_PER_CALL {
+            return Tool::human_only(self);
+        }
+        match <T::Args as serde::Deserialize>::deserialize(args) {
+            Ok(a) => Tool::human_only_for_session(self, session, &a),
             Err(_) => Tool::human_only(self),
         }
     }

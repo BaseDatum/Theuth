@@ -1,11 +1,11 @@
 use crate as agent;
 use agent::rpc_forward as forward;
+use agent::rpc_support::RpcServerExt;
 #[cfg(not(target_os = "ios"))]
 use agent::supervisor::{ChildResumed, HarnessHook, HarnessOptions, ResumeChild, SetHarnessOption};
 #[cfg(not(target_os = "ios"))]
 use agent::{
-    AcpLogin, AddAcp, AwsProfiles, ListAcp, ListAwsProfiles, ListRegistry, RemoveAcp,
-    SetAwsProfile,
+    AcpLogin, AddAcp, AwsProfiles, ListAcp, ListAwsProfiles, ListRegistry, RemoveAcp, SetAwsProfile,
 };
 use agent::{
     AddProvider, AdvisorDefaults, AdvisorStatus, AdvisorStatusOf, Agents, CancelLogin,
@@ -19,9 +19,8 @@ use agent::{
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, ask};
 use runtime::SessionId;
-use rpc_core::{ask, Server};
-use agent::rpc_support::RpcServerExt;
 
 /// Settings RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "agent", descriptors = rpc_descriptors, audience = "owner")]
@@ -434,7 +433,6 @@ pub trait AgentSettingsApi {
 
 #[async_trait]
 impl AgentSettingsApiServer for Server {
-
     async fn compact_style(&self) -> RpcResult<CompactStyle> {
         ask::<Agents, _>(agent::AGENT_ACTOR, GetCompactStyle).await
     }
@@ -448,7 +446,14 @@ impl AgentSettingsApiServer for Server {
     }
 
     async fn set_auto_archive(&self, enabled: bool, after_secs: u64) -> RpcResult<()> {
-        ask::<Agents, _>(agent::AGENT_ACTOR, agent::SetAutoArchive { enabled, after_secs }).await
+        ask::<Agents, _>(
+            agent::AGENT_ACTOR,
+            agent::SetAutoArchive {
+                enabled,
+                after_secs,
+            },
+        )
+        .await
     }
 
     async fn set_max_tool_rounds(&self, rounds: u32) -> RpcResult<()> {

@@ -940,10 +940,9 @@ impl Store {
             .await?;
         #[cfg(not(target_os = "ios"))]
         let clock = {
-            let (last_hlc,): (Option<String>,) =
-                sqlx::query_as("SELECT MAX(hlc) FROM session_log")
-                    .fetch_one(&read)
-                    .await?;
+            let (last_hlc,): (Option<String>,) = sqlx::query_as("SELECT MAX(hlc) FROM session_log")
+                .fetch_one(&read)
+                .await?;
             let last = last_hlc
                 .as_deref()
                 .and_then(replica::Hlc::parse)
@@ -3735,11 +3734,12 @@ impl Store {
 
     /// Lightweight `(id, parent)` projection of `sessions` for startup
     /// topology loading (avoids `list_sessions`'s recursive ancestor CTEs).
-    pub async fn list_session_parents(&self) -> anyhow::Result<Vec<(SessionId, Option<SessionId>)>> {
-        let rows: Vec<(String, Option<String>)> =
-            sqlx::query_as("SELECT id, parent FROM sessions")
-                .fetch_all(&self.read)
-                .await?;
+    pub async fn list_session_parents(
+        &self,
+    ) -> anyhow::Result<Vec<(SessionId, Option<SessionId>)>> {
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT id, parent FROM sessions")
+            .fetch_all(&self.read)
+            .await?;
         rows.into_iter()
             .map(|(id, parent)| {
                 let id = id.parse().context("bad session id")?;
@@ -5211,7 +5211,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
 
         assert_eq!(store.effective_mesh_id(root_a).await.unwrap(), None);
         assert_eq!(
-            store.set_mesh_id(child_a, Some("mesh-alpha")).await.unwrap(),
+            store
+                .set_mesh_id(child_a, Some("mesh-alpha"))
+                .await
+                .unwrap(),
             root_a
         );
         assert_eq!(
@@ -5223,7 +5226,13 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             Some("mesh-alpha")
         );
         assert_eq!(
-            store.session(child_a).await.unwrap().unwrap().mesh_id.as_deref(),
+            store
+                .session(child_a)
+                .await
+                .unwrap()
+                .unwrap()
+                .mesh_id
+                .as_deref(),
             Some("mesh-alpha")
         );
 
@@ -9394,7 +9403,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         let new = "run ```bash\n#| cwd: /tmp\nls\n```";
         for (at, expected) in [(seq, "stale"), (user, "hi"), (seq + 9, old)] {
             assert_eq!(
-                store.replace_assistant_text(id, at, expected, new).await.unwrap(),
+                store
+                    .replace_assistant_text(id, at, expected, new)
+                    .await
+                    .unwrap(),
                 None
             );
         }
@@ -9418,7 +9430,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         );
         // The old text no longer matches: a second swap from it is refused.
         assert_eq!(
-            store.replace_assistant_text(id, seq, old, "x").await.unwrap(),
+            store
+                .replace_assistant_text(id, seq, old, "x")
+                .await
+                .unwrap(),
             None
         );
     }

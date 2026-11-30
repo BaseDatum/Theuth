@@ -68,29 +68,23 @@ use crate::lifecycle::{
 use crate::loop_::{
     CancelPeerScope, CancelTurn, CatalogChanged, CompactNow, CompactionOverride,
     ContextBreakdownNow, ContextHistoryNow, ContextItemsNow, GetToolset, HarvestNow, IsRunning,
-    PEER_INTAKE, PeerInput, PromoteFence, QueuedInputs, QuietInput, RedoTurn, RemoveContextNow, ResetRuntimeNow,
-    RestartTurn, ResumedTurn, Session, SessionState, SetBudgetNow, SetCompactionOverride,
-    SetMemoryNow, SetPendingEffort, SetTalking, SetTitlePin, SetToolsetOverride,
-    SuppressPeerInputs, SwitchModel, TrimTurn, UndoTurn, UserInput, WithdrawInput, prompt_blocks,
-    text_of, user_text_of,
+    PEER_INTAKE, PeerInput, PromoteFence, QueuedInputs, QuietInput, RedoTurn, RemoveContextNow,
+    ResetRuntimeNow, RestartTurn, ResumedTurn, Session, SessionState, SetBudgetNow,
+    SetCompactionOverride, SetMemoryNow, SetPendingEffort, SetTalking, SetTitlePin,
+    SetToolsetOverride, SuppressPeerInputs, SwitchModel, TrimTurn, UndoTurn, UserInput,
+    WithdrawInput, prompt_blocks, text_of, user_text_of,
 };
 use crate::peers::{
     DiscoverPeersTool, ListModelsTool, Nodes, PeerMessageTool, SendMessageTool, SpawnSubagentTool,
     StopSubagentTool, WaitPeerTool, node_lines,
 };
 use crate::private::Scratch;
+use crate::skills::{self, AddSkillTool, LoadSkillTool, RemoveSkillTool};
 #[cfg(not(target_os = "ios"))]
 use crate::skills::{AddSkillRepoTool, RemoveSkillRepoTool, SyncSkillsTool};
-use crate::skills::{self, AddSkillTool, LoadSkillTool, RemoveSkillTool};
 use crate::store::communication::{AcceptExchange, CommError};
 use crate::store::{self, Epoch, Store};
 use crate::user::{MessageUserTool, USER_ACTOR, UserChannels};
-#[cfg(not(target_os = "ios"))]
-use crate::{
-    AcpLogin, AddAcp, AddSkillRepo, AwsProfiles, ListAcp, ListAwsProfiles, ListRegistry, ModelRole,
-    Polish, PolishReply, RemoveAcp, RemoveSkillRepo, Rewrite, SetAwsProfile, SyncSkills,
-    cost::CallKind, polish,
-};
 use crate::{
     AGENT_ACTOR, AddProvider, AddSkill, AgentConfig, AgentEvent, AgentInfo, AgentState,
     AncestorInfo, Ancestors, ArchiveSession, BroadcastOutcome, BroadcastReceipt, BroadcastRequest,
@@ -110,6 +104,12 @@ use crate::{
     SetTitleModel, SetToolset, SetVisionModel, ShowPrompt, SideCall, SideCallable, SideReply,
     SkillBody, SkillMeta, Steer, TALK_COALESCE_MS, TALK_PARK_CAP_MS, TalkLive, TrimAssistant, Undo,
     UseSkill, UserRenameSession, Withdraw, effort_of,
+};
+#[cfg(not(target_os = "ios"))]
+use crate::{
+    AcpLogin, AddAcp, AddSkillRepo, AwsProfiles, ListAcp, ListAwsProfiles, ListRegistry, ModelRole,
+    Polish, PolishReply, RemoveAcp, RemoveSkillRepo, Rewrite, SetAwsProfile, SyncSkills,
+    cost::CallKind, polish,
 };
 use crate::{
     AdvisorConfig, DurableStore, GetPolishModel, SessionCostQuery, SessionKind, SetPolishModel,
@@ -1140,7 +1140,9 @@ impl Agents {
                 // dead one another test's runtime left registered (that failed every new root).
                 if parent.is_none()
                     && desk.is_none()
-                    && let Some(reg) = crate::communication::network::tool_registry().ok().flatten()
+                    && let Some(reg) = crate::communication::network::tool_registry()
+                        .ok()
+                        .flatten()
                 {
                     let defaults = reg.ask(DefaultHiddenCategories).await?;
                     if !defaults.is_empty() {
@@ -1485,16 +1487,16 @@ impl Agents {
                                     harness = %engine,
                                     "failed to extract antigravity plugin: {e}"
                                 );
-                            } else if let Some(home) = std::env::home_dir() {
-                                if let Err(e) = crate::harness_plugins::install_antigravity_plugin(
+                            } else if let Some(home) = std::env::home_dir()
+                                && let Err(e) = crate::harness_plugins::install_antigravity_plugin(
                                     &plugin_root,
                                     &home,
-                                ) {
-                                    tracing::warn!(
-                                        harness = %engine,
-                                        "failed to install antigravity plugin: {e}"
-                                    );
-                                }
+                                )
+                            {
+                                tracing::warn!(
+                                    harness = %engine,
+                                    "failed to install antigravity plugin: {e}"
+                                );
                             }
                         }
                     }
@@ -1511,7 +1513,10 @@ impl Agents {
                 let proc_cfg = entry_cfg
                     .config()
                     .env("THEUTH_SESSION_ID", id.to_string())
-                    .env("THEUTH_DATA_DIR", abs_data_dir.to_string_lossy().into_owned())
+                    .env(
+                        "THEUTH_DATA_DIR",
+                        abs_data_dir.to_string_lossy().into_owned(),
+                    )
                     .env("THEUTH_BIN", theuth_bin)
                     .env("THEUTH_HARNESS", engine.to_owned())
                     .env("THEUTH_PARENT", parent_env);
@@ -3232,7 +3237,9 @@ fn mcp_shim(
             args.push(glob.to_owned());
         }
     }
-    Ok(McpServer::Stdio(McpServerStdio::new("theuth", exe).args(args)))
+    Ok(McpServer::Stdio(
+        McpServerStdio::new("theuth", exe).args(args),
+    ))
 }
 
 #[cfg(all(test, not(target_os = "ios")))]
@@ -3245,9 +3252,17 @@ fn mcp_shim_only_passes_allow_flags_when_non_empty() {
     let McpServer::Stdio(plain) = mcp_shim(dir, id, &[]).unwrap() else {
         panic!("expected stdio");
     };
-    assert!(!plain.args.iter().any(|a| a == "--allow"), "{:?}", plain.args);
+    assert!(
+        !plain.args.iter().any(|a| a == "--allow"),
+        "{:?}",
+        plain.args
+    );
 
-    let allow = vec!["knowledge_*".to_owned(), "  ".to_owned(), "task_*".to_owned()];
+    let allow = vec![
+        "knowledge_*".to_owned(),
+        "  ".to_owned(),
+        "task_*".to_owned(),
+    ];
     let McpServer::Stdio(with_allow) = mcp_shim(dir, id, &allow).unwrap() else {
         panic!("expected stdio");
     };
@@ -3870,64 +3885,163 @@ impl Message<Settle> for Agents {
 }
 
 impl Agents {
-    /// A quiet PTY job wakes its owner (61 §1.8): the same wrap-cap-inject
-    /// path as a result, under the op's network scope, while the operation
-    /// is still admitted. A late notice for a retired op is dropped: nothing
-    /// is owed.
+    /// A quiet PTY job or watched terminal wakes its session (61 §1.8): the
+    /// same wrap-cap-inject path as a result. Agent PTY jobs check that the
+    /// owning `Operation` is still admitted; owner/watched terminal notices
+    /// carry no blocking `Activity` operation guard and deliver directly to
+    /// the attached session.
     async fn notice(&mut self, m: Notice) {
-        let Notice::JobIdle {
-            op,
-            event:
-                JobEvent::Idle {
+        match m {
+            Notice::JobIdle {
+                op,
+                event:
+                    JobEvent::Idle {
+                        session,
+                        id,
+                        command,
+                        name,
+                        quiet_secs,
+                        secs,
+                        nudge,
+                        user_typed_secs,
+                        output,
+                        why,
+                    },
+            } => {
+                if self.ledger.op_owner(op).is_none() {
+                    tracing::info!(%op, "idle notice for a settled job dropped");
+                    return;
+                }
+                // L1 (171 inv. 3): a user-cell kernel waiting on its user is no `<job_idle>`.
+                if name
+                    .as_deref()
+                    .is_some_and(|n| n.starts_with(CELL_JOB_PREFIX))
+                    || self.cell_jobs.is_cell(session, &id)
+                {
+                    return;
+                }
+                let text = spill::cap(
                     session,
-                    id,
-                    command,
-                    name,
+                    &format!("job-{id}-idle"),
+                    &output,
+                    self.cfg.max_tool_output_chars,
+                    &self.rt.data_dir.join("spill"),
+                );
+                let wrapped = job_idle(
+                    &id,
+                    &command,
+                    name.as_deref(),
                     quiet_secs,
                     secs,
                     nudge,
                     user_typed_secs,
-                    output,
-                    why,
-                },
-        } = m
-        else {
-            return;
-        };
-        if self.ledger.op_owner(op).is_none() {
-            tracing::info!(%op, "idle notice for a settled job dropped");
-            return;
+                    &why,
+                    &text,
+                    chrono::Local::now(),
+                );
+                let scope = self.network_operation_scope(op);
+                self.inject(session, &format!("job {id}"), text, wrapped, scope)
+                    .await;
+            }
+            Notice::TerminalIdle {
+                session,
+                event:
+                    JobEvent::Idle {
+                        id,
+                        command,
+                        name,
+                        quiet_secs,
+                        secs,
+                        nudge,
+                        user_typed_secs,
+                        output,
+                        why,
+                        ..
+                    },
+            } => {
+                if self.closing.contains(&session)
+                    || (!self.sessions.contains_key(&session)
+                        && !matches!(self.store.session(session).await, Ok(Some(_))))
+                {
+                    tracing::info!(%session, %id, "terminal idle wake for unknown or deleted session dropped");
+                    return;
+                }
+                if name
+                    .as_deref()
+                    .is_some_and(|n| n.starts_with(CELL_JOB_PREFIX))
+                    || self.cell_jobs.is_cell(session, &id)
+                {
+                    return;
+                }
+                let output = tools::secrets::redact(&self.redact(&output)).into_owned();
+                let command = tools::secrets::redact(&self.redact(&command)).into_owned();
+                let name = name.map(|n| tools::secrets::redact(&self.redact(&n)).into_owned());
+                let text = spill::cap(
+                    session,
+                    &format!("job-{id}-idle"),
+                    &output,
+                    self.cfg.max_tool_output_chars,
+                    &self.rt.data_dir.join("spill"),
+                );
+                let wrapped = job_idle(
+                    &id,
+                    &command,
+                    name.as_deref(),
+                    quiet_secs,
+                    secs,
+                    nudge,
+                    user_typed_secs,
+                    &why,
+                    &text,
+                    chrono::Local::now(),
+                );
+                self.inject(session, &format!("job {id}"), text, wrapped, None)
+                    .await;
+            }
+            Notice::TerminalResult {
+                session,
+                event:
+                    JobEvent::Finished {
+                        id,
+                        command,
+                        exit,
+                        secs,
+                        output,
+                        inline: false,
+                        kind,
+                        ..
+                    },
+            } => {
+                if self.closing.contains(&session)
+                    || (!self.sessions.contains_key(&session)
+                        && !matches!(self.store.session(session).await, Ok(Some(_))))
+                {
+                    tracing::info!(%session, %id, "terminal result wake for unknown or deleted session dropped");
+                    return;
+                }
+                let output = tools::secrets::redact(&self.redact(&output)).into_owned();
+                let command = tools::secrets::redact(&self.redact(&command)).into_owned();
+                let text = spill::cap(
+                    session,
+                    &format!("job-{id}"),
+                    &output,
+                    self.cfg.max_tool_output_chars,
+                    &self.rt.data_dir.join("spill"),
+                );
+                let wrapped = job_result(
+                    &id,
+                    &command,
+                    &exit,
+                    secs,
+                    &text,
+                    kind,
+                    chrono::Local::now(),
+                );
+                self.inject(session, &format!("job {id}"), text, wrapped, None)
+                    .await;
+            }
+            _ => {}
         }
-        // L1 (171 inv. 3): a user-cell kernel waiting on its user is no `<job_idle>`.
-        if name
-            .as_deref()
-            .is_some_and(|n| n.starts_with(CELL_JOB_PREFIX))
-            || self.cell_jobs.is_cell(session, &id)
-        {
-            return;
-        }
-        let text = spill::cap(
-            session,
-            &format!("job-{id}-idle"),
-            &output,
-            self.cfg.max_tool_output_chars,
-            &self.rt.data_dir.join("spill"),
-        );
-        let wrapped = job_idle(
-            &id,
-            &command,
-            name.as_deref(),
-            quiet_secs,
-            secs,
-            nudge,
-            user_typed_secs,
-            &why,
-            &text,
-            chrono::Local::now(),
-        );
-        let scope = self.network_operation_scope(op);
-        self.inject(session, &format!("job {id}"), text, wrapped, scope)
-            .await;
     }
 }
 
@@ -4465,7 +4579,11 @@ impl Message<EditTurn> for Agents {
 impl Message<CellPromote> for Agents {
     type Reply = kameo::reply::DelegatedReply<Result<crate::rpc_turns::CellPromotion, String>>;
 
-    async fn handle(&mut self, m: CellPromote, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        m: CellPromote,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let actor = match self
@@ -4837,8 +4955,7 @@ impl Agents {
             }
         }
 
-        if child_row.observed.as_ref().is_some_and(|o| o.can_cancel) && self.live(child).is_none()
-        {
+        if child_row.observed.as_ref().is_some_and(|o| o.can_cancel) && self.live(child).is_none() {
             self.cancel_observed(child_row.clone()).await;
             child_stopped = true;
         }
@@ -9349,13 +9466,13 @@ impl Message<ShowPrompt> for Agents {
             let runtime_header = if prompt_state.is_disabled("core.runtime") {
                 Some("")
             } else {
-                prompt_state.overrides.get("core.runtime").map(String::as_str)
+                prompt_state
+                    .overrides
+                    .get("core.runtime")
+                    .map(String::as_str)
             };
-            let runtime_block = repl::prompt_block_with_header(
-                &specs,
-                self.cfg.runtime_only,
-                runtime_header,
-            );
+            let runtime_block =
+                repl::prompt_block_with_header(&specs, self.cfg.runtime_only, runtime_header);
             if !runtime_block.is_empty() {
                 prompt.push_str("\n\n");
                 prompt.push_str(&runtime_block);
@@ -11018,6 +11135,11 @@ impl Message<DeleteSession> for Agents {
             // with its tree's scratch root).
             crate::loop_::endless_tools::forget(&self.rt.data_dir.join("zoom"), *id);
         }
+        if let Ok(Some(jobs)) = ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
+            && jobs.is_alive()
+        {
+            let _ = jobs.tell(tools::DetachWatchers(ids.clone())).await;
+        }
         self.communication_changed(Some(m.session)).await;
         let removed = self
             .store
@@ -11557,11 +11679,7 @@ pub struct HarnessHook {
 impl Message<HarnessHook> for Agents {
     type Reply = Result<(), String>;
 
-    async fn handle(
-        &mut self,
-        m: HarnessHook,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, m: HarnessHook, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let row = self.stored(m.session).await?;
         if row.agent.is_none() {
             return Err("not an external harness session".into());
@@ -12015,7 +12133,10 @@ impl Agents {
         // `configured` reads the gateways too: take what is needed and release the lock.
         let (hide_google, mut custom): (bool, HashSet<String>) = {
             let gateways = self.auth.gateways.read().unwrap_or_else(|e| e.into_inner());
-            (google_shadowed(&gateways), gateways.keys().cloned().collect())
+            (
+                google_shadowed(&gateways),
+                gateways.keys().cloned().collect(),
+            )
         };
         custom.extend(
             self.auth
@@ -14346,7 +14467,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         let shutdown = rt.shutdown.clone();
         tokio::spawn(async move {
             tokio::select! {
-                () = shutdown.cancelled() => return,
+                () = shutdown.cancelled() => (),
                 res = endless.resume_all() => match res {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(pumps = n, "endless: resumed"),
@@ -14403,12 +14524,25 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         {
             Ok(()) => {
                 // 109: journal seam — installed before anything can be resumed.
-                if let Ok(store) = agents.ask(DurableStore).await {
+                let local_store_engine = if let Ok(store) = agents.ask(DurableStore).await {
+                    let eng = store.engine().to_owned();
                     let _ = reg
                         .ask(tools::InstallJournal(Arc::new(
                             crate::durability::journal::StoreJournal(Arc::new(store)),
                         )))
                         .await;
+                    Some(eng)
+                } else {
+                    None
+                };
+                if let Some(jobs) = rt.lookup_when::<tools::Jobs>(tools::JOBS_ACTOR).await
+                    && let Err(e) = jobs
+                        .ask(tools::InstallTerminalMesh(
+                            crate::shells::AgentTerminalMesh::production(local_store_engine),
+                        ))
+                        .await
+                {
+                    tracing::warn!("terminal mesh bridge not installed: {e}");
                 }
                 let _ = agents.tell(ActivityRegistered).await;
             }
@@ -15698,9 +15832,13 @@ pub(crate) mod tests {
 
     /// Whether a Google key env var is set (process-global, not exercised).
     fn google_env() -> bool {
-        ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"]
-            .iter()
-            .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+        [
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GOOGLE_GENERATIVE_AI_API_KEY",
+        ]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
     }
 
     /// The built-in `google` row stores its key under `google`; the older
@@ -16809,16 +16947,13 @@ pub(crate) mod tests {
         let dir = scratch.path().to_path_buf();
         let msg = ChatMessage::user(MessageContent::from_parts(vec![
             ContentPart::Text("take a look".into()),
-            ContentPart::Text(
-                "the user attached: /work/readme.md\n\n```md\n# Title\n```".into(),
-            ),
-            ContentPart::Text(
-                "the user attached: /work/icon.svg\n\n```svg\n<svg/>\n```".into(),
-            ),
+            ContentPart::Text("the user attached: /work/readme.md\n\n```md\n# Title\n```".into()),
+            ContentPart::Text("the user attached: /work/icon.svg\n\n```svg\n<svg/>\n```".into()),
             ContentPart::Text("the user attached: /work/archive.zip".into()),
         ]));
         let owner = ContextOwner::Message { seq: 0 };
-        let ctx = crate::context::entry(owner, &msg, &crate::context::Mask::default(), true, vec![]);
+        let ctx =
+            crate::context::entry(owner, &msg, &crate::context::Mask::default(), true, vec![]);
         let messages = vec![(0, msg)];
         let entries = BTreeMap::from([(0, ctx)]);
         let mut history: Vec<HistoryEntry> = render_with(
@@ -20191,6 +20326,261 @@ pub(crate) mod tests {
             [("job j4".to_owned(), ">>>\ncursor: row 1 col 5".to_owned())],
             "one delivery, for the live op only"
         );
+    }
+
+    /// Unified terminals: `Notice::TerminalIdle` and `Notice::TerminalResult`
+    /// deliver `<job_idle>` and `<job_result>` to an attached session without
+    /// requiring or leaving behind a blocking `Operation` guard in the ledger.
+    #[tokio::test]
+    async fn terminal_idle_and_result_notices_inject_without_blocking_op() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = Sink::spawn_with_mailbox(Sink(Arc::clone(&seen)), runtime::subscriber_mailbox());
+        a.rt.subscribe::<Sink, AgentEvent>(&sink).await;
+        let (p, t) = in_turn(&mut a).await;
+
+        assert_eq!(a.ledger.activity(p), None, "no blocking op before notices");
+
+        a.notice(Notice::TerminalIdle {
+            session: p,
+            event: JobEvent::Idle {
+                session: p,
+                id: JobId("main".into()),
+                command: "/bin/zsh".into(),
+                name: Some("main".into()),
+                quiet_secs: 60,
+                secs: 120,
+                nudge: 1,
+                user_typed_secs: None,
+                output: "$ \ncursor: row 1 col 3".into(),
+                why: String::new(),
+            },
+        })
+        .await;
+        let why_idle = a.ledger.activity(p).unwrap();
+        assert!(why_idle.ends_with(&format!("pending on {p}")), "{why_idle}");
+        a.ledger.consumed(InputConsumed {
+            session: p,
+            id: pending_ticket(&why_idle),
+            turn: t,
+        });
+        assert_eq!(
+            a.ledger.activity(p),
+            None,
+            "owner terminal idle leaves no blocking op guard"
+        );
+
+        a.notice(Notice::TerminalResult {
+            session: p,
+            event: JobEvent::Finished {
+                session: p,
+                id: JobId("main".into()),
+                command: "/bin/zsh".into(),
+                exit: JobExit::Exited(7),
+                secs: 125,
+                output: "bye\n".into(),
+                inline: false,
+                pty: true,
+                kind: JobKind::Pty,
+            },
+        })
+        .await;
+        let why_done = a.ledger.activity(p).unwrap();
+        assert!(why_done.ends_with(&format!("pending on {p}")), "{why_done}");
+        a.ledger.consumed(InputConsumed {
+            session: p,
+            id: pending_ticket(&why_done),
+            turn: t,
+        });
+        assert_eq!(
+            a.ledger.activity(p),
+            None,
+            "owner terminal exit leaves no blocking op guard"
+        );
+
+        let _ = sink
+            .ask(AgentEvent::TitleChanged {
+                session: p,
+                title: String::new(),
+                tags: Vec::new(),
+            })
+            .await;
+        let delivered: Vec<(String, String)> = seen
+            .lock()
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::MessageDelivered {
+                    session,
+                    from,
+                    text,
+                    ..
+                } if *session == p => Some((from.clone(), text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            delivered,
+            [
+                ("job main".to_owned(), "$ \ncursor: row 1 col 3".to_owned()),
+                ("job main".to_owned(), "bye\n".to_owned()),
+            ],
+            "both idle and exit wake-ups delivered to the attached session"
+        );
+    }
+
+    /// Regression (review #3): a deleted or unknown session must never be
+    /// resurrected as a brand-new chat when a terminal idle/result wake arrives.
+    #[tokio::test]
+    async fn deleted_session_not_resurrected_by_terminal_wake() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let deleted = SessionId::new();
+        a.store
+            .create_session(deleted, "openai/textonly", None, None, None)
+            .await
+            .unwrap();
+        assert!(a.store.session(deleted).await.unwrap().is_some());
+        a.store.delete_session(deleted).await.unwrap();
+        assert!(a.store.session(deleted).await.unwrap().is_none());
+
+        a.notice(Notice::TerminalIdle {
+            session: deleted,
+            event: JobEvent::Idle {
+                session: deleted,
+                id: JobId("main".into()),
+                command: "/bin/zsh".into(),
+                name: Some("main".into()),
+                quiet_secs: 60,
+                secs: 120,
+                nudge: 1,
+                user_typed_secs: None,
+                output: "$ \n".into(),
+                why: String::new(),
+            },
+        })
+        .await;
+        a.notice(Notice::TerminalResult {
+            session: deleted,
+            event: JobEvent::Finished {
+                session: deleted,
+                id: JobId("main".into()),
+                command: "/bin/zsh".into(),
+                exit: JobExit::Exited(0),
+                secs: 125,
+                output: "done\n".into(),
+                inline: false,
+                pty: true,
+                kind: JobKind::Pty,
+            },
+        })
+        .await;
+
+        assert!(
+            !a.sessions.contains_key(&deleted),
+            "deleted session must not be spawned in memory"
+        );
+        assert!(
+            a.store.session(deleted).await.unwrap().is_none(),
+            "deleted session must not be resurrected in SQLite"
+        );
+        assert_eq!(a.ledger.activity(deleted), None);
+    }
+
+    /// Regression (review #5): incoming remote terminal wake-ups (`TerminalIdle`
+    /// and `TerminalResult`) are redacted against the local vault before
+    /// spilling, wrapping, or injecting into the watching session.
+    #[tokio::test]
+    async fn remote_terminal_wake_is_redacted_against_local_vault() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let vault = Arc::new(
+            secrets::Vault::open(&a.rt.data_dir, secrets::KeyStore::File)
+                .await
+                .unwrap(),
+        );
+        let secret_val = "sk-local-vault-secret-9876543210";
+        vault
+            .set("local_api_key", secret_val, None, "test")
+            .await
+            .unwrap();
+        a.auth.vault = Some(vault);
+
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = Sink::spawn_with_mailbox(Sink(Arc::clone(&seen)), runtime::subscriber_mailbox());
+        a.rt.subscribe::<Sink, AgentEvent>(&sink).await;
+        let (p, t) = in_turn(&mut a).await;
+
+        a.notice(Notice::TerminalIdle {
+            session: p,
+            event: JobEvent::Idle {
+                session: p,
+                id: JobId("peer-1:main".into()),
+                command: format!("export TOKEN={secret_val} && bash"),
+                name: Some("main".into()),
+                quiet_secs: 60,
+                secs: 120,
+                nudge: 1,
+                user_typed_secs: None,
+                output: format!("leaked={secret_val}\ncursor: row 2 col 1"),
+                why: String::new(),
+            },
+        })
+        .await;
+        let why_idle = a.ledger.activity(p).unwrap();
+        a.ledger.consumed(InputConsumed {
+            session: p,
+            id: pending_ticket(&why_idle),
+            turn: t,
+        });
+
+        a.notice(Notice::TerminalResult {
+            session: p,
+            event: JobEvent::Finished {
+                session: p,
+                id: JobId("peer-1:main".into()),
+                command: format!("curl -H 'Authorization: {secret_val}'"),
+                exit: JobExit::Exited(0),
+                secs: 125,
+                output: format!("response had {secret_val}"),
+                inline: false,
+                pty: true,
+                kind: JobKind::Pty,
+            },
+        })
+        .await;
+        let why_done = a.ledger.activity(p).unwrap();
+        a.ledger.consumed(InputConsumed {
+            session: p,
+            id: pending_ticket(&why_done),
+            turn: t,
+        });
+
+        let _ = sink
+            .ask(AgentEvent::TitleChanged {
+                session: p,
+                title: String::new(),
+                tags: Vec::new(),
+            })
+            .await;
+        let delivered: Vec<String> = seen
+            .lock()
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::MessageDelivered { session, text, .. } if *session == p => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(delivered.len(), 2, "{delivered:?}");
+        for text in &delivered {
+            assert!(
+                !text.contains(secret_val),
+                "local vault secret leaked in terminal wake: {text}"
+            );
+            assert!(
+                text.contains("local_api_key") || text.contains("[REDACTED"),
+                "expected redacted marker in wake text: {text}"
+            );
+        }
     }
 
     /// An input no runner ever held (rejected attachment) leaves nothing pending.
@@ -26115,7 +26505,10 @@ done
         assert!(!row.builtin && row.supports_login && row.refreshable && !row.configured);
         assert_eq!(row.models, a.provider_info("anthropic").unwrap().models);
         assert!(a.catalog.get("anthropic-work/claude-opus-5-5").is_some());
-        vault.set("anthropic-work", "k", None, "test").await.unwrap();
+        vault
+            .set("anthropic-work", "k", None, "test")
+            .await
+            .unwrap();
         assert!(a.provider_info("anthropic-work").unwrap().configured);
         vault.delete("anthropic-work").await.unwrap();
 
@@ -26133,8 +26526,14 @@ done
         listed(&mut a, "anthropic-work");
         a.reload_catalog().await;
         assert!(a.catalog.get("anthropic-work/zz-listed").is_some());
-        let r = a.reset_provider_models(Some("anthropic-work")).await.unwrap();
-        assert_eq!((r.len(), r[0].removed.as_slice()), (1, &["zz-listed".to_owned()][..]));
+        let r = a
+            .reset_provider_models(Some("anthropic-work"))
+            .await
+            .unwrap();
+        assert_eq!(
+            (r.len(), r[0].removed.as_slice()),
+            (1, &["zz-listed".to_owned()][..])
+        );
         assert!(a.catalog.get("anthropic-work/zz-listed").is_none());
         // No key: a refresh is that reset.
         listed(&mut a, "anthropic-work");
@@ -26147,7 +26546,10 @@ done
         a.reload_catalog().await;
         let r = a.reset_provider_models(None).await.unwrap();
         assert!(r.iter().any(|r| r.provider.name == "cursor"));
-        assert!(r.iter().any(|r| r.provider.name == "anthropic-work" && !r.removed.is_empty()));
+        assert!(
+            r.iter()
+                .any(|r| r.provider.name == "anthropic-work" && !r.removed.is_empty())
+        );
         assert!(a.reset_provider_models(Some("nope")).await.is_err());
         // Cursor lists live: a refresh only reloads.
         let r = a.refresh_provider_models("cursor").await.unwrap();
@@ -26428,7 +26830,9 @@ done
         let priv_open = open_private(&agents, 42, CancellationToken::new()).await;
         let priv_child = SessionId::new();
         let priv_store = agents
-            .ask(With(move |a: &mut Agents| a.store_for(priv_open.root).clone()))
+            .ask(With(move |a: &mut Agents| {
+                a.store_for(priv_open.root).clone()
+            }))
             .await
             .unwrap();
         priv_store
@@ -26436,7 +26840,7 @@ done
                 priv_child,
                 "m",
                 Some(priv_open.root),
-                Some("priv-kid".into()),
+                Some("priv-kid"),
                 None,
             )
             .await
@@ -26482,15 +26886,15 @@ done
 
         let (still_queued, leaked) = agents
             .ask(With(move |a: &mut Agents| {
-                (
-                    a.queued.contains_key(&y),
-                    a.stopped_by_parent.contains(&y),
-                )
+                (a.queued.contains_key(&y), a.stopped_by_parent.contains(&y))
             }))
             .await
             .unwrap();
         assert!(!still_queued);
-        assert!(!leaked, "dropped queued spawn must not linger in stopped_by_parent");
+        assert!(
+            !leaked,
+            "dropped queued spawn must not linger in stopped_by_parent"
+        );
 
         // Let x finish normally so it becomes idle, then stop it.
         agents.tell(finished(x)).await.unwrap();
@@ -26558,7 +26962,10 @@ done
 
         // Spawn a queued grandchild under x and queue a follow-up input onto x.
         let (_, g, g_queued) = agents.ask(spawn(x, "g", "grandwork")).await.unwrap();
-        assert!(g_queued.is_some(), "grandchild waits on tree's single permit");
+        assert!(
+            g_queued.is_some(),
+            "grandchild waits on tree's single permit"
+        );
 
         agents
             .ask(Deliver {
@@ -26616,7 +27023,10 @@ done
             .await
             .unwrap();
         assert!(!g_queued_now, "grandchild should have been dropped");
-        assert!(!has_wait, "parent's wait_peer on stopped child should be cleared");
+        assert!(
+            !has_wait,
+            "parent's wait_peer on stopped child should be cleared"
+        );
         assert!(x_marked, "active child must be marked in stopped_by_parent");
 
         // Queued follow-up on x is drained (0 queued inputs on x's actor).
@@ -26676,10 +27086,13 @@ done
         crate::with_test_registry(async {
             let (_scratch, mut a) = agents_with(true).await;
             let jobs = jobs_on(&a.rt);
-            let parent = a.new_root(None, PeerScope::Owner, None, None).await.unwrap();
+            let parent = a
+                .new_root(None, PeerScope::Owner, None, None)
+                .await
+                .unwrap();
             let child = SessionId::new();
             a.store
-                .create_session(child, "m", Some(parent), Some("worker".into()), None)
+                .create_session(child, "m", Some(parent), Some("worker"), None)
                 .await
                 .unwrap();
             let far = Utc::now().timestamp() + 600;
@@ -26761,7 +27174,7 @@ done
         // 1. Local AcpChild (warm/idle): `force: true` sends Shutdown immediately.
         let local_id = SessionId::new();
         store
-            .create_session(local_id, "omp", Some(p), Some("local-acp".into()), None)
+            .create_session(local_id, "omp", Some(p), Some("local-acp"), None)
             .await
             .unwrap();
         let entries: std::collections::BTreeMap<String, acp::Entry> =
@@ -26829,9 +27242,11 @@ done
 
         // 3. Watch-only observed child with `can_cancel == false`: `observed_unsupported`.
         let remote_actor = agents
-            .ask(With(move |a: &mut Agents| match &a.sessions[&remote_id].actor {
-                LiveActor::Acp(a) => a.clone(),
-                LiveActor::Native(_) => unreachable!(),
+            .ask(With(move |a: &mut Agents| {
+                match &a.sessions[&remote_id].actor {
+                    LiveActor::Acp(a) => a.clone(),
+                    LiveActor::Native(_) => unreachable!(),
+                }
             }))
             .await
             .unwrap();
@@ -26839,10 +27254,7 @@ done
         ann.title = Some("Watcher".into());
         ann.can_cancel = Some(false);
         ann.state = Some(acp::ChildState::Running);
-        remote_actor
-            .tell(acp::Update::Subagent(ann))
-            .await
-            .unwrap();
+        remote_actor.tell(acp::Update::Subagent(ann)).await.unwrap();
         let ev = next_event(
             &mut rx,
             |e| matches!(e, AgentEvent::ObservedChildChanged { parent, .. } if *parent == remote_id),
@@ -26971,7 +27383,7 @@ for line in sys.stdin:
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn create_session_acp_harness_forwards_options_attaches_notebook_sets_owner_scope_and_rejects_unsupported()
-    {
+     {
         let (_scratch, a) = agents().await;
         let store = a.store.clone();
         let rt = a.rt.clone();

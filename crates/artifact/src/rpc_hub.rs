@@ -1,11 +1,11 @@
 use crate as artifact;
-use std::path::PathBuf;
+use artifact::rpc_support::artifact;
+use document::rpc_support::{doc_send, documents, member_outcome, principal};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
-use rpc_core::{send, failed, owner, Server};
-use artifact::rpc_support::artifact;
-use document::rpc_support::{doc_send, documents, member_outcome, principal};
+use rpc_core::{Server, failed, owner, send};
+use std::path::PathBuf;
 
 /// Hub RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "artifact", descriptors = rpc_descriptors, audience = "owner")]
@@ -26,7 +26,6 @@ pub trait ArtifactHubApi {
 
 #[async_trait]
 impl ArtifactHubApiServer for Server {
-
     async fn doc_export(
         &self,
         ext: &Extensions,

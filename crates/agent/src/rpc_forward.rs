@@ -46,7 +46,10 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 /// Async artifact fetch using the borrowed transport and forwarding preference.
 pub type FetchAttachment = for<'a> fn(
-    &'a dyn Transport, &'a Path, &'a str, Option<&'a PeerId>,
+    &'a dyn Transport,
+    &'a Path,
+    &'a str,
+    Option<&'a PeerId>,
 ) -> futures::future::BoxFuture<'a, anyhow::Result<PathBuf>>;
 
 /// 199 P2: fetch `(holder, id)` into this data dir's `files/cache/`, verified against
@@ -84,9 +87,10 @@ pub fn install_forward_hooks(hooks: ForwardHooks) {
 }
 
 pub(crate) fn hooks() -> &'static ForwardHooks {
-    HOOKS.get().expect("rpc forwarding hooks must be installed before dispatch")
+    HOOKS
+        .get()
+        .expect("rpc forwarding hooks must be installed before dispatch")
 }
-
 
 /// JSON-RPC error code: the session's owner cannot be reached (or taken from).
 /// `data` is a [`FrontDoorError`] in serde's external enum form:
@@ -161,8 +165,11 @@ pub enum FrontDoorError {
 
 /// Auxiliary client error contract; RpcResult success metadata cannot carry it.
 pub fn client_error_schema() -> serde_json::Value {
-    schemars::generate::SchemaSettings::draft07().for_serialize().into_generator()
-        .into_root_schema_for::<FrontDoorError>().to_value()
+    schemars::generate::SchemaSettings::draft07()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<FrontDoorError>()
+        .to_value()
 }
 
 /// Where a session-mutating call goes (183 §4.1).
@@ -191,14 +198,10 @@ pub struct ByName<'a>(pub &'a [PathBuf]);
 
 impl Serialize for ByName<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_seq(
-            self.0
-                .iter()
-                .map(|f| match (hooks().attachment_name)(f) {
-                    Some(name) => Path::new("attachments").join(name),
-                    None => f.clone(),
-                }),
-        )
+        s.collect_seq(self.0.iter().map(|f| match (hooks().attachment_name)(f) {
+            Some(name) => Path::new("attachments").join(name),
+            None => f.clone(),
+        }))
     }
 }
 
@@ -223,9 +226,7 @@ pub async fn resolve_files(
         None => None,
     };
     let Some(t) = transport else {
-        return Err(rpc_core::failed(
-            "attachments: unavailable: no peer has it",
-        ));
+        return Err(rpc_core::failed("attachments: unavailable: no peer has it"));
     };
     resolve_files_via(ext, t.as_ref(), data_dir, files).await
 }
@@ -415,10 +416,12 @@ pub(crate) async fn transport() -> Option<Arc<dyn Transport>> {
 }
 
 /// Where a call naming engine `engine` runs: `None` here (`engine` unset,
-/// empty, this engine `me`, or the request was itself `forwarded`), else
-/// that peer. The pure decision behind [`engine_peer`].
+/// empty, `"local"`, this engine `me`, or the request was itself `forwarded`),
+/// else that peer. The pure decision behind [`engine_peer`].
 pub fn engine_target(engine: Option<&str>, forwarded: bool, me: &str) -> Option<PeerId> {
-    let engine = engine.filter(|e| !e.is_empty())?;
+    let engine = engine
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && *e != "local")?;
     (!forwarded && engine != me).then(|| PeerId(engine.to_owned()))
 }
 
@@ -426,11 +429,14 @@ pub fn engine_target(engine: Option<&str>, forwarded: bool, me: &str) -> Option<
 /// `None` to run here.
 pub async fn engine_peer(ext: &Extensions, engine: Option<&str>) -> RpcResult<Option<PeerId>> {
     let forwarded = ext.get::<Forwarded>().is_some();
-    if forwarded || engine.is_none_or(str::is_empty) {
+    if forwarded || engine.is_none_or(|e| e.trim().is_empty() || e.trim() == "local") {
         return Ok(None);
     }
     let store = rpc_core::ask::<Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
-    Ok(engine_target(engine, forwarded, store.engine()))
+    let Some(peer) = engine_target(engine, forwarded, store.engine()) else {
+        return Ok(None);
+    };
+    Ok(crate::shells::resolve_target(Some(&peer.0)).await)
 }
 
 /// [`to_peer`] where the peer must answer: one it cannot reach from here is
@@ -441,7 +447,19 @@ pub async fn call_peer<T: DeserializeOwned>(
     method: &str,
     params: impl Serialize,
 ) -> RpcResult<T> {
-    match to_peer(ext, peer, method, params).await? {
+    call_peer_within(ext, peer, method, params, TIMEOUT).await
+}
+
+/// [`call_peer`] waiting `wait` for the answer (e.g. a remote `terminal_wait`
+/// whose timeout exceeds [`TIMEOUT`]).
+pub async fn call_peer_within<T: DeserializeOwned>(
+    ext: &Extensions,
+    peer: &PeerId,
+    method: &str,
+    params: impl Serialize,
+    wait: Duration,
+) -> RpcResult<T> {
+    match to_peer_within(ext, peer, method, params, wait).await? {
         Some(v) => Ok(v),
         None => Err(unreachable(peer.0.clone(), "not connected").await),
     }
@@ -598,8 +616,12 @@ pub async fn forward_within(
 /// each with one dispatch of `methods` as the internal peer, marked
 /// [`Forwarded`] with the opening peer. `methods` is the full API ([`crate::methods`]).
 pub async fn serve(rt: Runtime, transport: Arc<dyn Transport>, mut methods: jsonrpsee::Methods) {
-    methods.extensions_mut().insert(rpc_core::RpcPeer::internal());
-    methods.extensions_mut().insert(rpc_core::DiscoveryView::Mesh);
+    methods
+        .extensions_mut()
+        .insert(rpc_core::RpcPeer::internal());
+    methods
+        .extensions_mut()
+        .insert(rpc_core::DiscoveryView::Mesh);
     loop {
         let accepted = tokio::select! {
             () = rt.shutdown.cancelled() => return,
@@ -850,5 +872,3 @@ mod tests {
         let _ = server.await;
     }
 }
-
-

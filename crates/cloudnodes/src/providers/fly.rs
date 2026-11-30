@@ -51,7 +51,11 @@ fn live_volume(v: &Value) -> bool {
 
 impl Fly {
     /// A client for `token` in `org` (`None` omits `org_slug` so an org-scoped token works).
-    pub fn new(token: Zeroizing<String>, org: Option<String>, transport: Arc<dyn Transport>) -> Self {
+    pub fn new(
+        token: Zeroizing<String>,
+        org: Option<String>,
+        transport: Arc<dyn Transport>,
+    ) -> Self {
         Self {
             api: Api::new("Fly.io", API, token, transport),
             org: org.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
@@ -118,10 +122,9 @@ impl Provider for Fly {
             .await?
         {
             (200, v) => {
-                if let (Some(want), Some(got)) = (
-                    self.org.as_deref(),
-                    v["organization"]["slug"].as_str(),
-                ) && got != want
+                if let (Some(want), Some(got)) =
+                    (self.org.as_deref(), v["organization"]["slug"].as_str())
+                    && got != want
                 {
                     return Err(CloudError(format!(
                         "Fly.io: app {app} belongs to organization {got}, not {want}"
@@ -146,12 +149,9 @@ impl Provider for Fly {
         }
         say(Stage::Server, &format!("App {app}"));
         let existing = if app_exists {
-            self.items(&app, "volumes")
-                .await?
-                .into_iter()
-                .find(|v| {
-                    live_volume(v) && v["name"] == VOLUME && v["region"] == req.region.as_str()
-                })
+            self.items(&app, "volumes").await?.into_iter().find(|v| {
+                live_volume(v) && v["name"] == VOLUME && v["region"] == req.region.as_str()
+            })
         } else {
             None
         };
@@ -384,7 +384,12 @@ impl Provider for Fly {
             for _ in 0..self.pace.tries {
                 let (status, _) = self
                     .api
-                    .call_any("DELETE", &format!("/apps/{app}/volumes/{id}"), None, &vol_ok)
+                    .call_any(
+                        "DELETE",
+                        &format!("/apps/{app}/volumes/{id}"),
+                        None,
+                        &vol_ok,
+                    )
                     .await?;
                 if status != 409 && status != 412 {
                     deleted = true;
@@ -417,8 +422,12 @@ mod tests {
     const TICKET: &str = "1.ABCDEFGHIJKLMNOP234567";
 
     fn client(t: &Arc<FakeTransport>) -> Fly {
-        Fly::new(Zeroizing::new("fo1_tok".into()), Some("acme".into()), t.clone())
-            .with_pace(Pace::NOW)
+        Fly::new(
+            Zeroizing::new("fo1_tok".into()),
+            Some("acme".into()),
+            t.clone(),
+        )
+        .with_pace(Pace::NOW)
     }
 
     fn req() -> CreateReq {
@@ -460,8 +469,8 @@ mod tests {
         // Bare fm2_ macaroon -> prefixed with `FlyV1 `, never `Bearer`.
         let t = FakeTransport::new();
         t.on("GET", "/apps", 200, json!({"apps": []}));
-        let c = Fly::new(Zeroizing::new("fm2_lJPECtest".into()), None, t.clone())
-            .with_pace(Pace::NOW);
+        let c =
+            Fly::new(Zeroizing::new("fm2_lJPECtest".into()), None, t.clone()).with_pace(Pace::NOW);
         c.list().await.unwrap();
         assert_eq!(t.auth_headers(), [Some("FlyV1 fm2_lJPECtest".to_owned())]);
 
@@ -473,7 +482,12 @@ mod tests {
 
         // DigitalOcean token -> stays `Bearer`.
         let t = FakeTransport::new();
-        t.on("GET", "/account", 200, json!({"account": {"status": "active"}}));
+        t.on(
+            "GET",
+            "/account",
+            200,
+            json!({"account": {"status": "active"}}),
+        );
         DigitalOcean::new(Zeroizing::new("dop_v1_tok".into()), t.clone())
             .account()
             .await
@@ -530,10 +544,7 @@ mod tests {
             json!({"cpu_kind": "shared", "cpus": 1, "memory_mb": 2048})
         );
         assert_eq!(cfg["env"], json!({"THEUTH_NODE_NAME": "lab"}));
-        assert_eq!(
-            cfg["mounts"],
-            json!([{"volume": "vol_1", "path": "/data"}])
-        );
+        assert_eq!(cfg["mounts"], json!([{"volume": "vol_1", "path": "/data"}]));
         assert_eq!(cfg["restart"], json!({"policy": "always"}));
         assert_eq!(
             cfg["processes"],
@@ -548,12 +559,20 @@ mod tests {
         assert_eq!(cfg["files"][0]["mode"], 0o444);
         let raw = cfg["files"][0]["raw_value"].as_str().unwrap();
         assert_eq!(
-            base64::engine::general_purpose::STANDARD.decode(raw).unwrap(),
+            base64::engine::general_purpose::STANDARD
+                .decode(raw)
+                .unwrap(),
             TICKET.as_bytes()
         );
         for r in &reqs {
             assert!(!r.url.contains(TICKET));
-            assert!(!r.json.as_ref().map(Value::to_string).unwrap_or_default().contains(TICKET));
+            assert!(
+                !r.json
+                    .as_ref()
+                    .map(Value::to_string)
+                    .unwrap_or_default()
+                    .contains(TICKET)
+            );
         }
     }
 
@@ -594,8 +613,16 @@ mod tests {
             .on("POST", "/machines", 200, json!({"id": "m2"}));
         let created = c.create(&req(), &|_, _| {}).await.unwrap();
         assert_eq!(created.volume_id.as_deref(), Some("vol_kept"));
-        assert!(!t.lines().iter().any(|l| l.starts_with("POST ") && l.ends_with("/v1/apps")));
-        assert!(!t.lines().iter().any(|l| l.starts_with("POST ") && l.ends_with("/volumes")));
+        assert!(
+            !t.lines()
+                .iter()
+                .any(|l| l.starts_with("POST ") && l.ends_with("/v1/apps"))
+        );
+        assert!(
+            !t.lines()
+                .iter()
+                .any(|l| l.starts_with("POST ") && l.ends_with("/volumes"))
+        );
     }
 
     #[tokio::test]
@@ -691,25 +718,62 @@ mod tests {
         let old = c.app("old");
         let machine = json!({"id": "m1", "state": "started", "region": "lhr",
             "config": {"image": ENGINE_IMAGE, "guest": {"cpu_kind": "shared", "cpus": 1, "memory_mb": 2048}}});
-        t.on("GET", "/apps?org_slug=acme", 200, json!({"apps": [{"name": app}, {"name": old}, {"name": "other-app"}]}))
-            .on("GET", &format!("/apps/{app}/machines"), 200, json!([machine]))
-            .on("GET", &format!("/apps/{app}/volumes"), 200, json!([{"id": "v1", "name": "theuth_data", "size_gb": 10, "region": "lhr"}]))
-            .on("GET", &format!("/apps/{old}/machines"), 200, json!([]))
-            .on("GET", &format!("/apps/{old}/volumes"), 200, json!([{"id": "v2", "name": "theuth_data", "size_gb": 20, "region": "ams"}]))
-            .on("POST", "/restart", 200, json!({}))
-            .on("POST", "/machines/m1", 200, json!({"id": "m1"}));
+        t.on(
+            "GET",
+            "/apps?org_slug=acme",
+            200,
+            json!({"apps": [{"name": app}, {"name": old}, {"name": "other-app"}]}),
+        )
+        .on(
+            "GET",
+            &format!("/apps/{app}/machines"),
+            200,
+            json!([machine]),
+        )
+        .on(
+            "GET",
+            &format!("/apps/{app}/volumes"),
+            200,
+            json!([{"id": "v1", "name": "theuth_data", "size_gb": 10, "region": "lhr"}]),
+        )
+        .on("GET", &format!("/apps/{old}/machines"), 200, json!([]))
+        .on(
+            "GET",
+            &format!("/apps/{old}/volumes"),
+            200,
+            json!([{"id": "v2", "name": "theuth_data", "size_gb": 20, "region": "ams"}]),
+        )
+        .on("POST", "/restart", 200, json!({}))
+        .on("POST", "/machines/m1", 200, json!({"id": "m1"}));
         let l = c.list().await.unwrap();
         assert_eq!(l.len(), 2);
-        assert_eq!((l[0].name.as_str(), l[0].memory_gb, l[0].volume_only), ("lab", Some(2), false));
-        assert_eq!((l[1].name.as_str(), l[1].volume_gb, l[1].volume_only), ("old", Some(20), true));
+        assert_eq!(
+            (l[0].name.as_str(), l[0].memory_gb, l[0].volume_only),
+            ("lab", Some(2), false)
+        );
+        assert_eq!(
+            (l[1].name.as_str(), l[1].volume_gb, l[1].volume_only),
+            ("old", Some(20), true)
+        );
         c.restart("lab").await.unwrap();
         assert_eq!(c.resize("lab", 4).await.unwrap(), "shared-cpu-2x");
-        let r = t.requests().into_iter().rfind(|r| r.method == "POST").unwrap();
+        let r = t
+            .requests()
+            .into_iter()
+            .rfind(|r| r.method == "POST")
+            .unwrap();
         assert!(r.url.ends_with(&format!("/apps/{app}/machines/m1")));
         let cfg = &r.json.unwrap()["config"];
-        assert_eq!(cfg["guest"], json!({"cpu_kind": "shared", "cpus": 2, "memory_mb": 4096}));
+        assert_eq!(
+            cfg["guest"],
+            json!({"cpu_kind": "shared", "cpus": 2, "memory_mb": 4096})
+        );
         assert_eq!(cfg["image"], ENGINE_IMAGE);
-        assert!(t.lines().iter().any(|l| l.ends_with("/machines/m1/restart")));
+        assert!(
+            t.lines()
+                .iter()
+                .any(|l| l.ends_with("/machines/m1/restart"))
+        );
     }
 
     #[tokio::test]
@@ -726,9 +790,24 @@ mod tests {
                     {"id": "m_dying", "state": "destroying"}
                 ]),
             )
-            .on("GET", "/volumes", 200, json!([{"id": "v1", "state": "created"}]))
-            .once("DELETE", "/volumes/v1", 409, json!({"error": "volume attached"}))
-            .once("DELETE", "/volumes/v1", 412, json!({"error": "precondition failed"}))
+            .on(
+                "GET",
+                "/volumes",
+                200,
+                json!([{"id": "v1", "state": "created"}]),
+            )
+            .once(
+                "DELETE",
+                "/volumes/v1",
+                409,
+                json!({"error": "volume attached"}),
+            )
+            .once(
+                "DELETE",
+                "/volumes/v1",
+                412,
+                json!({"error": "precondition failed"}),
+            )
             .on("DELETE", "/", 200, Value::Null);
             t
         };
@@ -746,8 +825,16 @@ mod tests {
         assert!(calls.iter().any(|l| l.ends_with("/machines/m1?force=true")));
         assert!(!calls.iter().any(|l| l.contains("m_gone")));
         assert!(!calls.iter().any(|l| l.contains("m_dying")));
-        let vol_deletes = calls.iter().filter(|l| l.contains("DELETE ") && l.ends_with("/volumes/v1")).count();
+        let vol_deletes = calls
+            .iter()
+            .filter(|l| l.contains("DELETE ") && l.ends_with("/volumes/v1"))
+            .count();
         assert_eq!(vol_deletes, 3, "retried 409 and 412 then succeeded");
-        assert!(calls.last().unwrap().starts_with("DELETE https://api.machines.dev/v1/apps/theuth-lab-"));
+        assert!(
+            calls
+                .last()
+                .unwrap()
+                .starts_with("DELETE https://api.machines.dev/v1/apps/theuth-lab-")
+        );
     }
 }

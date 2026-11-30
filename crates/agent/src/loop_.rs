@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use crate::repl::MontyPool as Pool;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::StreamExt;
@@ -48,7 +49,6 @@ use kameo::error::ActorStopReason;
 use kameo::message::{Context, Message};
 use knowledge::{HarvestResult, KNOWLEDGE_ACTOR, Knowledge, KnowledgeActor, Put, Source};
 use models::Resolved;
-use crate::repl::MontyPool as Pool;
 use runtime::{InputId, Runtime, SessionId, TurnId};
 use sha2::Digest as _;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
@@ -61,9 +61,8 @@ use tools::{
 use uuid::Uuid;
 
 use crate::advisor::{self, ADVISORS_ACTOR, Advisors};
-use crate::cell_nudge;
-use crate::rpc_turns::{CellPromotion, PromoteOutcome};
 use crate::backend::{Backend, natural_stop};
+use crate::cell_nudge;
 use crate::communication::{
     Generation, PeerConsumed, PeerIntakeFailed, PeerRecord, PeerTurnFinished,
 };
@@ -83,12 +82,13 @@ use crate::endless::{Endless, MemoryMode, SetMode, UnitFilter, ViewRender};
 use crate::frame::{self, Frame, Transport};
 use crate::peers::SpawnSubagentTool;
 use crate::repl::{self, Repl, RunCx};
+use crate::rpc_turns::{CellPromotion, PromoteOutcome};
 use crate::snap;
 use crate::store::Store;
 use crate::store::communication::CommError;
 use crate::store::durability::BatchRow;
-use crate::supervisor::{Auth, PeerContext, Roster};
 use crate::suggest;
+use crate::supervisor::{Auth, PeerContext, Roster};
 use crate::title;
 use crate::vision::{self, VisionImage, VisionSource, VisionStatus};
 use crate::{
@@ -892,7 +892,11 @@ impl Actor for Session {
     ) -> Result<(), Infallible> {
         self.shared.closed.cancel();
         let detached = |s: &mut SessionState| {
-            [s.title_task.take(), s.suggest_task.take(), s.harvest_task.take()]
+            [
+                s.title_task.take(),
+                s.suggest_task.take(),
+                s.harvest_task.take(),
+            ]
         };
         for task in self.state.as_mut().into_iter().flat_map(detached).flatten() {
             task.abort();
@@ -5252,6 +5256,20 @@ impl Turn {
             // the `tool_use` row) → per-call rule, then the message; present
             // (the kill fell after it) → the next round.
             LastStep::ToolBatch { .. } => {
+                // Preserve the resumed batch's status-nudge count across a
+                // restart so the next round matches an uninterrupted turn.
+                if plan.calls.iter().any(|c| c.name == status::NAME) {
+                    self.state.tool_calls_since_status = 0;
+                    self.state.status_quiet = false;
+                } else {
+                    self.state.tool_calls_since_status += plan
+                        .calls
+                        .iter()
+                        .filter(|c| {
+                            ![todo::NAME, status::NAME, repl::NAME].contains(&c.name.as_str())
+                        })
+                        .count() as u32;
+                }
                 let dangling = self.dangling_calls();
                 if dangling.is_empty() || !same_calls(&dangling, &plan.calls) {
                     self.report(plan, Vec::new(), Vec::new()).await;
@@ -6069,7 +6087,10 @@ impl Turn {
         let notebooks_override = if prompt_state.is_disabled("core.notebooks") {
             Some("")
         } else {
-            prompt_state.overrides.get("core.notebooks").map(String::as_str)
+            prompt_state
+                .overrides
+                .get("core.notebooks")
+                .map(String::as_str)
         };
         let blocks = crate::notebooks::prompt_blocks_with(
             prompt_blocks(prompts, toolset.as_ref(), attended),
@@ -6193,7 +6214,10 @@ impl Turn {
             let runtime_header = if prompt_state.is_disabled("core.runtime") {
                 Some("")
             } else {
-                prompt_state.overrides.get("core.runtime").map(String::as_str)
+                prompt_state
+                    .overrides
+                    .get("core.runtime")
+                    .map(String::as_str)
             };
             let runtime_block = self.pinned_index(repl::prompt_block_with_header(
                 &specs,
@@ -6709,6 +6733,51 @@ impl Turn {
         for name in names {
             self.note_skill(name).await;
         }
+        // Unified terminals (review #12): any `[attached terminal <id> …]`
+        // marker on an owner-authored turn input (opener, coalesced, or
+        // steered mid-turn) attaches this session as a wake-up watcher on that
+        // terminal (local or remote), without creating a blocking Activity
+        // operation guard. Non-owner inputs (peers, contacts/scoped, channels,
+        // subagents, capped turns, advisories, replays) are never allowed to
+        // subscribe a session to terminal wake-ups.
+        let owner_terminal_ids = if self.turn.is_some()
+            && self.shared.depth == 0
+            && self.scope.cap.is_none()
+            && input.peer.is_none()
+            && input.scope.is_none()
+            && input.channel.is_none()
+            && input.advisory.is_none()
+            && input.replay.is_none()
+        {
+            crate::attach::terminal_ids(&input.text)
+        } else {
+            Vec::new()
+        };
+        if !owner_terminal_ids.is_empty()
+            && let Some(jobs) = kameo::actor::ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
+                .ok()
+                .flatten()
+            && jobs.is_alive()
+        {
+            for id in owner_terminal_ids {
+                if let Err(e) = jobs
+                    .ask(tools::AttachWatcher {
+                        id: id.clone(),
+                        engine: None,
+                        session: self.shared.id,
+                        session_engine: None,
+                        arm_idle: true,
+                    })
+                    .await
+                {
+                    tracing::debug!(
+                        session = %self.shared.id,
+                        terminal = %id,
+                        "attached terminal watcher registration skipped: {e}"
+                    );
+                }
+            }
+        }
         let ticket = input.ticket;
         let peer = input.peer.take();
         let replayed = input.replay.is_some();
@@ -7151,13 +7220,6 @@ impl Turn {
             }
             Some(registry) => {
                 self.rebase(registry).await;
-                // 109 §4.1: a resumed turn's journal replaces `repair_dangling`
-                // (a fresh turn settled what an earlier process left open in
-                // `run` / `start_turn`, before its inputs).
-                let mut first = match &plan {
-                    Some(plan) => self.resume_prelude(registry, turn, plan).await,
-                    None => None,
-                };
                 self.state.todo_touched_round = 0;
                 self.state.status = None;
                 self.state.tool_calls_since_status = 0;
@@ -7165,6 +7227,13 @@ impl Turn {
                 self.state.knowledge_hinted_round = 0;
                 self.state.surface_rounds = 0;
                 self.state.cell_rounds = 0;
+                // 109 §4.1: a resumed turn's journal replaces `repair_dangling`
+                // (a fresh turn settled what an earlier process left open in
+                // `run` / `start_turn`, before its inputs).
+                let mut first = match &plan {
+                    Some(plan) => self.resume_prelude(registry, turn, plan).await,
+                    None => None,
+                };
                 let mut rounds = 0u32;
                 self.landing = false;
                 loop {
@@ -7496,7 +7565,13 @@ impl Turn {
         self.state.suggest_task = Some(tokio::spawn(async move {
             let reply = match side
                 .short(true)
-                .call(model, suggest::SYSTEM, digest, SUGGEST_TIMEOUT, CallKind::Title)
+                .call(
+                    model,
+                    suggest::SYSTEM,
+                    digest,
+                    SUGGEST_TIMEOUT,
+                    CallKind::Title,
+                )
                 .await
             {
                 Ok(r) => r.text,
@@ -10882,33 +10957,9 @@ fn is_archive(path: &Path, header: &[u8], mime: &mime_guess::Mime) -> bool {
     if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
         let lower = name.to_ascii_lowercase();
         for suffix in [
-            ".tar.gz",
-            ".tgz",
-            ".tar.bz2",
-            ".tbz2",
-            ".tar.xz",
-            ".txz",
-            ".tar.zst",
-            ".tar",
-            ".zip",
-            ".gz",
-            ".bz2",
-            ".xz",
-            ".zst",
-            ".7z",
-            ".rar",
-            ".dmg",
-            ".iso",
-            ".cab",
-            ".lz4",
-            ".lzma",
-            ".jar",
-            ".war",
-            ".ear",
-            ".apk",
-            ".ipa",
-            ".deb",
-            ".rpm",
+            ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".tar", ".zip",
+            ".gz", ".bz2", ".xz", ".zst", ".7z", ".rar", ".dmg", ".iso", ".cab", ".lz4", ".lzma",
+            ".jar", ".war", ".ear", ".apk", ".ipa", ".deb", ".rpm",
         ] {
             if lower.ends_with(suffix) {
                 return true;
@@ -11081,10 +11132,7 @@ fn is_text_candidate(path: &Path, mime: &mime_guess::Mime) -> bool {
     if mime.type_() == mime_guess::mime::TEXT {
         return true;
     }
-    if matches!(
-        mime.suffix().map(|s| s.as_str()),
-        Some("json" | "xml")
-    ) {
+    if matches!(mime.suffix().map(|s| s.as_str()), Some("json" | "xml")) {
         return true;
     }
     matches!(
@@ -11424,7 +11472,8 @@ pub(crate) fn user_text_of(content: &MessageContent) -> String {
     let mut out = String::new();
     for (i, part) in content.iter().enumerate() {
         match part {
-            ContentPart::Text(t) if i > 0 && crate::context::parse_text_attachment(t).is_some() => {}
+            ContentPart::Text(t) if i > 0 && crate::context::parse_text_attachment(t).is_some() => {
+            }
             ContentPart::Text(t) => out.push_str(t),
             ContentPart::Binary(b) => binary_tag(&mut out, b),
             ContentPart::ToolResponse(r) => {
@@ -12007,21 +12056,39 @@ mod tests {
         // Default `nudge_max: 0`: more than the old three, each long out of the cooldown.
         let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
         for d in ["a", "b", "c", "d"] {
-            assert!(turn.shared.nudges.lock().take(d, 0, Duration::ZERO, long_ago));
+            assert!(
+                turn.shared
+                    .nudges
+                    .lock()
+                    .take(d, 0, Duration::ZERO, long_ago)
+            );
         }
         assert!(turn.nudge_wanted().await, "unlimited");
         // An attempt just now arms the 20 s default cooldown; giving it back clears it.
-        assert!(turn.shared.nudges.lock().take("e", 0, Duration::ZERO, Instant::now()));
+        assert!(
+            turn.shared
+                .nudges
+                .lock()
+                .take("e", 0, Duration::ZERO, Instant::now())
+        );
         assert!(!turn.nudge_wanted().await, "cooling down");
         turn.shared.nudges.lock().give_back("e");
-        assert!(turn.nudge_wanted().await, "the stale attempt left no cooldown");
+        assert!(
+            turn.nudge_wanted().await,
+            "the stale attempt left no cooldown"
+        );
         // A positive `nudge_max` stays a ceiling.
         let cfg = figment::Figment::new().merge(figment::providers::Serialized::defaults(
             serde_json::json!({"cells": {"nudge_max": 5}}),
         ));
         turn.shared.rt = Runtime::new(cfg, h.dir.clone());
         assert!(turn.nudge_wanted().await, "4 of 5");
-        assert!(turn.shared.nudges.lock().take("f", 5, Duration::ZERO, long_ago));
+        assert!(
+            turn.shared
+                .nudges
+                .lock()
+                .take("f", 5, Duration::ZERO, long_ago)
+        );
         assert!(!turn.nudge_wanted().await, "cap");
     }
 
@@ -12126,7 +12193,10 @@ mod tests {
             .unwrap();
             let mut h = Harness::new(Fake::harvest_held(Duration::ZERO)).await;
             let reply = "Run this yourself:\n\n```bash\nsudo systemctl restart x\n```\n";
-            h.store.append(h.id, &ChatMessage::user("restart x")).await.unwrap();
+            h.store
+                .append(h.id, &ChatMessage::user("restart x"))
+                .await
+                .unwrap();
             let seq = h
                 .store
                 .append(h.id, &ChatMessage::assistant(reply))
@@ -12141,7 +12211,11 @@ mod tests {
                 .await;
             let nudges = session.shared.nudges.clone();
             let armed = Instant::now();
-            assert!(nudges.lock().take("auto", 1, Duration::from_secs(20), armed));
+            assert!(
+                nudges
+                    .lock()
+                    .take("auto", 1, Duration::from_secs(20), armed)
+            );
             let actor = {
                 use kameo::actor::Spawn as _;
                 Session::spawn(session)
@@ -12155,7 +12229,11 @@ mod tests {
                 reason: "user",
             };
             let out = actor.ask(promote("pwd")).await.unwrap();
-            assert_eq!(out.outcome, PromoteOutcome::NotFound, "neither cap nor cooldown");
+            assert_eq!(
+                out.outcome,
+                PromoteOutcome::NotFound,
+                "neither cap nor cooldown"
+            );
             let book = || {
                 let b = nudges.lock();
                 (b.count(), b.last())
@@ -12181,7 +12259,11 @@ mod tests {
                 (out.outcome, out.detail.as_deref()),
                 (PromoteOutcome::Stale, Some(BUSY))
             );
-            assert_eq!(book(), (1, Some(armed)), "a manual stale gives nothing back");
+            assert_eq!(
+                book(),
+                (1, Some(armed)),
+                "a manual stale gives nothing back"
+            );
             h.drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
                 .await;
         });
@@ -15409,8 +15491,11 @@ mod tests {
         let png = dir.join("shot.png");
         let mut png_bytes = Vec::new();
         let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
-        img.write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
-            .unwrap();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
         std::fs::write(&png, &png_bytes).unwrap();
         match attachment_part(&png).await.unwrap() {
             ContentPart::Binary(b) => {

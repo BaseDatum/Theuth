@@ -553,8 +553,15 @@ impl Harness {
     }
 
     /// A turn over the session's current frame, as `Session::start_turn` builds one.
+    /// Disables detached "What's next?" suggestion side-calls so scripted fake
+    /// providers and request-count assertions see only the test's own calls;
+    /// tests of suggestions pass an explicit `AgentConfig` to [`Harness::turn_with`].
     pub(super) async fn turn(&self, main: &str, cancel: CancellationToken) -> (Turn, TurnId) {
-        self.turn_with(main, cancel, AgentConfig::default()).await
+        let cfg = AgentConfig {
+            suggestions: false,
+            ..AgentConfig::default()
+        };
+        self.turn_with(main, cancel, cfg).await
     }
 
     /// [`Harness::turn`] of a session started under `cfg`.
@@ -603,8 +610,13 @@ impl Harness {
     }
 
     /// [`Harness::actor`] with a configured default compaction style (`agent.compact_style`).
+    /// Disables detached suggestion side-calls for deterministic fake-provider tests.
     pub(super) async fn actor_styled(&self, main: &str, style: CompactStyle) -> ActorRef<Session> {
-        self.actor_with(main, style, AgentConfig::default()).await
+        let cfg = AgentConfig {
+            suggestions: false,
+            ..AgentConfig::default()
+        };
+        self.actor_with(main, style, cfg).await
     }
 
     /// [`Harness::actor_styled`] under `cfg`.
@@ -1982,24 +1994,31 @@ async fn summariser_refusal_and_compact_after_restart() {
     assert_eq!(with_images(&reqs[before..]), 0, "{reqs:#?}");
 }
 
-/// An attachment whose bytes are not the image its name says becomes the
-/// "unreadable" note, never an image part a provider would reject.
+/// An attachment whose bytes are not the image its name says becomes a safe
+/// text note/pointer (never an image part a provider would reject), and a
+/// corrupted file with PNG magic becomes an unreadable note.
 async fn unreadable_attachment_becomes_a_note() {
     let mut h = Harness::new(fake()).await;
     let junk = h.dir.join("junk.png");
     std::fs::write(&junk, b"not a png at all").unwrap();
+    let corrupt = h.dir.join("corrupt.png");
+    std::fs::write(&corrupt, b"\x89PNG\r\n\x1a\nnot valid png chunks").unwrap();
     let (turn, tid) = h.turn("openai/eyes", CancellationToken::new()).await;
-    turn.run(tid, vec![h.input_files("See attached.", vec![junk])])
-        .await;
+    turn.run(
+        tid,
+        vec![h.input_files("See attached.", vec![junk, corrupt])],
+    )
+    .await;
     let events = h.drain().await;
     assert_eq!(stop_reason(&events), "stop");
     let reqs = h.requests().await;
     assert_eq!(with_images(&reqs), 0);
     let text = all_text(&reqs[0]);
     assert!(
-        text.contains("junk.png unreadable: image/png is not a supported image"),
+        text.contains("the user attached:") && text.contains("junk.png"),
         "{text}"
     );
+    assert!(text.contains("corrupt.png unreadable:"), "{text}");
 }
 
 /// Re-picking a model (`set_model` → `SwitchModel`) is the undo for its

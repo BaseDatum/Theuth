@@ -157,6 +157,54 @@ export function stashTileProps(t: PopoutTarget, store: Storage | undefined = glo
   }
 }
 
+const nodeTerminalPopoutListeners = new Set<() => void>()
+const notifyNodeTerminalPopouts = () => {
+  for (const fn of nodeTerminalPopoutListeners) fn()
+}
+
+/** Subscribe to in-window changes to `node-terminal-popout:` marks. */
+export function onNodeTerminalPopoutChange(cb: () => void): () => void {
+  nodeTerminalPopoutListeners.add(cb)
+  return () => {
+    nodeTerminalPopoutListeners.delete(cb)
+  }
+}
+
+const normTerminalEngine = (engine?: string | null): string => {
+  const trimmed = (engine ?? '').trim()
+  return trimmed === 'local' ? '' : trimmed
+}
+
+/** Find an open `node-terminal-popout:` mark matching `shell` (and optional `engine`). */
+export function findNodeTerminalPopout(
+  shell: string,
+  engine?: string,
+  store: Storage | undefined = globalThis.localStorage,
+): { label: string; engine: string; shell: string } | null {
+  if (!store || !shell) return null
+  const want = normTerminalEngine(engine)
+  try {
+    for (let i = 0; i < store.length; i++) {
+      const key = store.key(i)
+      if (!key || !key.startsWith(NODE_TERMINAL_PREFIX)) continue
+      const raw = store.getItem(key)
+      if (!raw) continue
+      const parsed = JSON.parse(raw) as { engine?: unknown; shell?: unknown }
+      if (parsed.shell !== shell || typeof parsed.engine !== 'string') continue
+      if (normTerminalEngine(parsed.engine) === want) {
+        return {
+          label: key.slice(NODE_TERMINAL_PREFIX.length),
+          engine: parsed.engine,
+          shell: parsed.shell,
+        }
+      }
+    }
+  } catch {
+    // ignore storage/parse errors
+  }
+  return null
+}
+
 /** Record `{ engine, shell }` for a node-terminal popout label so the main window can end the remote shell on `popout-closed`. */
 export function registerNodeTerminalPopout(
   label: string,
@@ -169,6 +217,7 @@ export function registerNodeTerminalPopout(
   } catch {
     // ignore storage errors
   }
+  notifyNodeTerminalPopouts()
 }
 
 /** Consume and remove the `{ engine, shell }` recorded for a closed node-terminal popout label. */
@@ -181,6 +230,7 @@ export function takeNodeTerminalPopout(
     const raw = store.getItem(NODE_TERMINAL_PREFIX + label)
     if (!raw) return null
     store.removeItem(NODE_TERMINAL_PREFIX + label)
+    notifyNodeTerminalPopouts()
     const parsed = JSON.parse(raw) as { engine?: unknown; shell?: unknown }
     return typeof parsed.engine === 'string' && typeof parsed.shell === 'string'
       ? { engine: parsed.engine, shell: parsed.shell }

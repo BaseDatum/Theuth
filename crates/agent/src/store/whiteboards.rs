@@ -40,7 +40,11 @@ impl Store {
     }
 
     /// Remove the binding of `session`'s root to `whiteboard`; idempotent. `true` when a row went.
-    pub async fn unbind_whiteboard(&self, session: SessionId, whiteboard: &str) -> anyhow::Result<bool> {
+    pub async fn unbind_whiteboard(
+        &self,
+        session: SessionId,
+        whiteboard: &str,
+    ) -> anyhow::Result<bool> {
         let root = self.root_of(session).await?;
         let mut tx = self.begin_write().await?;
         let done = sqlx::query(
@@ -125,12 +129,27 @@ mod tests {
     async fn bind_unbind_root_resolved() {
         let (store, _dir) = fresh().await;
         let (root, child, other) = (SessionId::new(), SessionId::new(), SessionId::new());
-        store.create_session(root, "m", None, None, None).await.unwrap();
-        store.create_session(child, "m", Some(root), None, None).await.unwrap();
-        store.create_session(other, "m", None, None, None).await.unwrap();
+        store
+            .create_session(root, "m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(child, "m", Some(root), None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(other, "m", None, None, None)
+            .await
+            .unwrap();
         let wb = "019a0000-0000-7000-8000-000000000001";
-        assert!(store.bind_whiteboard(child, wb, "marker").await.unwrap(), "first bind is new");
-        assert!(!store.bind_whiteboard(root, wb, "composer").await.unwrap(), "same root: an upsert");
+        assert!(
+            store.bind_whiteboard(child, wb, "marker").await.unwrap(),
+            "first bind is new"
+        );
+        assert!(
+            !store.bind_whiteboard(root, wb, "composer").await.unwrap(),
+            "same root: an upsert"
+        );
         store.bind_whiteboard(other, wb, "tool").await.unwrap();
         assert_eq!(store.whiteboards_of(child).await.unwrap().len(), 1);
         assert_eq!(store.whiteboards_of(root).await.unwrap()[0].0, wb);
@@ -145,7 +164,10 @@ mod tests {
         assert!(sessions.contains(&root) && sessions.contains(&other));
         assert!(!sessions.contains(&child), "rows hold the root");
         assert!(store.unbind_whiteboard(child, wb).await.unwrap());
-        assert!(!store.unbind_whiteboard(child, wb).await.unwrap(), "idempotent");
+        assert!(
+            !store.unbind_whiteboard(child, wb).await.unwrap(),
+            "idempotent"
+        );
         assert!(store.whiteboards_of(root).await.unwrap().is_empty());
         assert_eq!(store.forget_whiteboard(wb).await.unwrap(), 1);
         assert!(store.sessions_of_whiteboard(wb).await.unwrap().is_empty());

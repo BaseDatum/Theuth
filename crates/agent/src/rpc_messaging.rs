@@ -1,17 +1,21 @@
 use crate as agent;
-use agent::rpc_forward as forward;
-use agent::{Agents, AnswerPeerRequest, CommunicationState, GetCommunication, GetPeerMessage, ListPeerMessages, ListPeers, PeerMessagePage, PeerPage, PeerReceipt, PeerRecord, PeerScope, SetCommunication, SetPeerScope};
-use jsonrpsee::Extensions;
-use jsonrpsee::core::{RpcResult, async_trait};
-use jsonrpsee::proc_macros::rpc;
-use runtime::SessionId;
-use uuid::Uuid;
-use rpc_core::{ask, Server};
-use agent::rpc_support::RpcServerExt;
 use agent::communication::files::{
     self, ContactFile, ContactFileThumbnail, NoticeAdmission, NoticeStatus, holder, notices,
 };
+use agent::rpc_forward as forward;
+use agent::rpc_support::RpcServerExt;
+use agent::{
+    Agents, AnswerPeerRequest, CommunicationState, GetCommunication, GetPeerMessage,
+    ListPeerMessages, ListPeers, PeerMessagePage, PeerPage, PeerReceipt, PeerRecord, PeerScope,
+    SetCommunication, SetPeerScope,
+};
+use jsonrpsee::Extensions;
+use jsonrpsee::core::{RpcResult, async_trait};
+use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, ask};
+use runtime::SessionId;
 use std::path::PathBuf;
+use uuid::Uuid;
 
 /// Messaging RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "agent", descriptors = rpc_descriptors, audience = "owner")]
@@ -150,7 +154,6 @@ pub trait AgentMessagingApi {
 
 #[async_trait]
 impl AgentMessagingApiServer for Server {
-
     async fn get_communication(
         &self,
         ext: &Extensions,
@@ -232,8 +235,7 @@ impl AgentMessagingApiServer for Server {
             },
             async {
                 self.authorize_fwd(ext, session).await?;
-                if let Some(r) =
-                    forward::route(ext, session, "peer_message", (session, id)).await?
+                if let Some(r) = forward::route(ext, session, "peer_message", (session, id)).await?
                 {
                     return Ok(r);
                 }
@@ -654,9 +656,11 @@ mod tests {
                 .unwrap(),
             9
         );
-        let e = local_first(async { Err::<u8, _>(err(-32000)) }, async { Err(err(-32010)) })
-            .await
-            .unwrap_err();
+        let e = local_first(async { Err::<u8, _>(err(-32000)) }, async {
+            Err(err(-32010))
+        })
+        .await
+        .unwrap_err();
         assert_eq!(e.code(), -32010);
     }
 

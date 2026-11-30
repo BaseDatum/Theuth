@@ -301,7 +301,12 @@ pub struct Mark {
 
 impl Mark {
     fn line(&self, n: u32) -> String {
-        format!("m{n} on {}{SEP}{}{}", self.on, self.state.as_str(), self.rest)
+        format!(
+            "m{n} on {}{SEP}{}{}",
+            self.on,
+            self.state.as_str(),
+            self.rest
+        )
     }
 
     /// Parses what follows `mN on `.
@@ -502,7 +507,12 @@ pub fn diff(old: &Facts, new: &Facts) -> Vec<String> {
             None => push(2, 'f', *n, format!("+{}", fr.line(*n))),
             Some(o) => {
                 if o.title != fr.title {
-                    push(1, 'f', *n, format!("~f{n} retitled {}", quote(&fr.title, 80)));
+                    push(
+                        1,
+                        'f',
+                        *n,
+                        format!("~f{n} retitled {}", quote(&fr.title, 80)),
+                    );
                 }
                 if o.preset != fr.preset {
                     let p = fr.preset.as_deref().unwrap_or("none");
@@ -526,7 +536,12 @@ pub fn diff(old: &Facts, new: &Facts) -> Vec<String> {
         };
         let filled = o.state == CardState::Placeholder && c.state != CardState::Placeholder;
         if filled {
-            push(1, 'c', *n, format!("~c{n} filled v{}", c.versions.unwrap_or(1)));
+            push(
+                1,
+                'c',
+                *n,
+                format!("~c{n} filled v{}", c.versions.unwrap_or(1)),
+            );
         } else if o.versions != c.versions
             && let (Some(a), Some(b)) = (o.versions, c.versions)
         {
@@ -538,13 +553,21 @@ pub fn diff(old: &Facts, new: &Facts) -> Vec<String> {
                 1,
                 'c',
                 *n,
-                format!("~c{n} dimmed {}", quote(c.tag.as_deref().unwrap_or(""), 120)),
+                format!(
+                    "~c{n} dimmed {}",
+                    quote(c.tag.as_deref().unwrap_or(""), 120)
+                ),
             ),
             CardState::Live if state_changed && !filled => push(1, 'c', *n, format!("~c{n} live")),
             _ => {}
         }
         if o.title != c.title {
-            push(1, 'c', *n, format!("~c{n} retitled {}", quote(&c.title, 80)));
+            push(
+                1,
+                'c',
+                *n,
+                format!("~c{n} retitled {}", quote(&c.title, 80)),
+            );
         }
         if o.at != c.at
             && let (Some((op, or)), Some((np, nr))) = (o.at, c.at)
@@ -577,7 +600,10 @@ pub fn diff(old: &Facts, new: &Facts) -> Vec<String> {
                         1,
                         'l',
                         *n,
-                        format!("~l{n} relabelled {}", quote(l.label.as_deref().unwrap_or(""), 80)),
+                        format!(
+                            "~l{n} relabelled {}",
+                            quote(l.label.as_deref().unwrap_or(""), 80)
+                        ),
                     );
                 }
             }
@@ -950,7 +976,9 @@ pub fn marker_refusal(owner: bool, doc: &MarkerDoc) -> Option<String> {
         return Some("the input is not the owner's".into());
     }
     match doc {
-        MarkerDoc::Readable { whiteboard: false, .. } => Some("not a whiteboard".into()),
+        MarkerDoc::Readable {
+            whiteboard: false, ..
+        } => Some("not a whiteboard".into()),
         MarkerDoc::Readable { trashed: true, .. } => Some("in the trash".into()),
         MarkerDoc::Readable { .. } => None,
         MarkerDoc::Unreadable(e) => Some(e.clone()),
@@ -1046,7 +1074,13 @@ pub async fn bound(store: &Store, session: SessionId, input: &str, owner: bool) 
 pub fn unavailable_line(id: &str, why: &str) -> String {
     let why: String = why
         .chars()
-        .map(|c| if c == '\n' || c == '"' || c == '<' || c == '>' { ' ' } else { c })
+        .map(|c| {
+            if c == '\n' || c == '"' || c == '<' || c == '>' {
+                ' '
+            } else {
+                c
+            }
+        })
         .take(160)
         .collect();
     format!(
@@ -1057,7 +1091,10 @@ pub fn unavailable_line(id: &str, why: &str) -> String {
 }
 
 /// The [`unavailable_line`]s not yet said in this context (`history`), in order.
-pub fn unavailable_messages<S: AsRef<str>>(failed: &[(String, String)], history: &[S]) -> Vec<String> {
+pub fn unavailable_messages<S: AsRef<str>>(
+    failed: &[(String, String)],
+    history: &[S],
+) -> Vec<String> {
     failed
         .iter()
         .filter(|(id, _)| {
@@ -1209,8 +1246,12 @@ impl kameo::message::Message<WbStore> for crate::Agents {
 
 /// The store for `session` through the agent actor.
 async fn store_of(session: Option<SessionId>) -> Result<Store, String> {
-    let agents = rpc_core::lookup::<crate::Agents>(crate::AGENT_ACTOR).map_err(|e| e.message().to_owned())?;
-    agents.ask(WbStore(session)).await.map_err(|e| e.to_string())
+    let agents = rpc_core::lookup::<crate::Agents>(crate::AGENT_ACTOR)
+        .map_err(|e| e.message().to_owned())?;
+    agents
+        .ask(WbStore(session))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The document hook (§3.5): `wb_*` writes, `wb_create` and `show_whiteboard` bind their session,

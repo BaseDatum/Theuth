@@ -267,3 +267,12 @@ test('a chat seeded from a schedule fire is named for its schedule, never the wr
   expect(cleanTitle('<schedule name="morning-br…')).toBe('morning-br')
   expect(chatName({ title: '<schedule name="" at="x">', created_at: '2026-11-09T01:55:00Z' })).toBe('<schedule name="" at="x">')
 })
+
+test('terminal attach refs use bare shell id when unmeshed/local and canonical engine:shell when meshed', () => {
+  const unmeshed = toRef({ kind: 'terminal', terminal: { engine: '', shell: 'main', name: 'Local shell', node: '' } }, new Date())
+  expect(unmeshed.id).toBe('main')
+  const localTag = toRef({ kind: 'terminal', terminal: { engine: 'local', shell: 'j1', name: 'Job 1', node: '' } }, new Date())
+  expect(localTag.id).toBe('j1')
+  const meshed = toRef({ kind: 'terminal', terminal: { engine: 'peer-1', shell: 'main', name: 'Node shell', node: 'peer-1' } }, new Date())
+  expect(meshed.id).toBe('peer-1:main')
+})

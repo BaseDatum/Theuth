@@ -692,7 +692,9 @@ fn xai_wants_monthly(credits: &Value, now_ms: u64) -> bool {
 
 /// `{"val": n}`, xAI's amount wrapper.
 fn xai_val(c: &Value, key: &str) -> Option<f64> {
-    c.get(key).and_then(|v| f64_at(v, "val")).filter(|v| *v >= 0.0)
+    c.get(key)
+        .and_then(|v| f64_at(v, "val"))
+        .filter(|v| *v >= 0.0)
 }
 
 /// SuperGrok usage: the weekly credit percent (missing = 0 while the period
@@ -734,16 +736,21 @@ pub(crate) fn parse_xai(
                     n => n,
                 };
                 let pct = f64_at(p, "usagePercent").unwrap_or(0.0);
-                data.windows
-                    .push(window(format!("weekly:{name}"), format!("Weekly · {name}"), pct));
+                data.windows.push(window(
+                    format!("weekly:{name}"),
+                    format!("Weekly · {name}"),
+                    pct,
+                ));
             }
         }
     }
     if let Some(m) = monthly.and_then(|m| m.get("config"))
         && let (Some(limit), Some(used)) = (xai_val(m, "monthlyLimit"), xai_val(m, "used"))
         && limit > 0.0
-        && let (Some(start), Some(end)) =
-            (iso_ms(m, "billingPeriodStart"), iso_ms(m, "billingPeriodEnd"))
+        && let (Some(start), Some(end)) = (
+            iso_ms(m, "billingPeriodStart"),
+            iso_ms(m, "billingPeriodEnd"),
+        )
         && end > start
     {
         data.windows.push(UsageWindow {
@@ -759,9 +766,8 @@ pub(crate) fn parse_xai(
         return Err("xAI billing: unexpected response shape".into());
     }
     data.limited = data.windows.iter().any(|w| w.used_fraction >= 1.0)
-        && xai_val(c, "onDemandCap").is_none_or(|cap| {
-            cap <= xai_val(c, "onDemandUsed").unwrap_or(0.0)
-        });
+        && xai_val(c, "onDemandCap")
+            .is_none_or(|cap| cap <= xai_val(c, "onDemandUsed").unwrap_or(0.0));
     Ok(data)
 }
 
@@ -1025,8 +1031,19 @@ mod tests {
         }});
         assert!(!xai_wants_monthly(&weekly, now));
         let d = parse_xai(&weekly, None, now).unwrap();
-        let w: Vec<_> = d.windows.iter().map(|w| (w.label.as_str(), w.used_fraction)).collect();
-        assert_eq!(w, [("Weekly", 0.11), ("Weekly · Grok Build", 0.09), ("Weekly · API", 0.02)]);
+        let w: Vec<_> = d
+            .windows
+            .iter()
+            .map(|w| (w.label.as_str(), w.used_fraction))
+            .collect();
+        assert_eq!(
+            w,
+            [
+                ("Weekly", 0.11),
+                ("Weekly · Grok Build", 0.09),
+                ("Weekly · API", 0.02)
+            ]
+        );
         assert_eq!(d.windows[0].window_secs, Some(604_800));
         assert!(!d.limited);
 
@@ -1041,11 +1058,17 @@ mod tests {
             "billingPeriodStart": "2026-07-01T00:00:00+00:00", "billingPeriodEnd": "2026-08-01T00:00:00+00:00"}});
         let d = parse_xai(&unified, Some(&monthly), now).unwrap();
         assert_eq!(d.windows.len(), 1);
-        assert_eq!((d.windows[0].label.as_str(), d.windows[0].used_fraction), ("Monthly", 0.11));
+        assert_eq!(
+            (d.windows[0].label.as_str(), d.windows[0].used_fraction),
+            ("Monthly", 0.11)
+        );
 
         // A fresh week with nothing spent yet reads 0, not an error.
         let fresh = json!({"config": {"currentPeriod": weekly["config"]["currentPeriod"].clone()}});
-        assert_eq!(parse_xai(&fresh, None, now).unwrap().windows[0].used_fraction, 0.0);
+        assert_eq!(
+            parse_xai(&fresh, None, now).unwrap().windows[0].used_fraction,
+            0.0
+        );
         assert!(parse_xai(&json!({"config": {}}), None, now).is_err());
     }
 

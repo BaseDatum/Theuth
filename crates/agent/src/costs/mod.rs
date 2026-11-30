@@ -105,10 +105,14 @@ pub(crate) fn model_id(raw: &str) -> &str {
 /// report `provider/model` and are not listed.
 fn harness_vendor(harness: &str) -> Option<&'static str> {
     let h = harness.to_ascii_lowercase();
-    [("claude", "anthropic"), ("codex", "openai"), ("gemini", "google")]
-        .into_iter()
-        .find(|(k, _)| h.contains(k))
-        .map(|(_, p)| p)
+    [
+        ("claude", "anthropic"),
+        ("codex", "openai"),
+        ("gemini", "google"),
+    ]
+    .into_iter()
+    .find(|(k, _)| h.contains(k))
+    .map(|(_, p)| p)
 }
 
 /// A harness-reported model id qualified with its vendor's provider when it

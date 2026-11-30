@@ -1,13 +1,13 @@
 use crate as agent;
-use crate::{Agents, NewRootSession, PeerScope, Authorize, Authorized};
 use crate::rpc_forward as forward;
+use crate::{Agents, Authorize, Authorized, NewRootSession, PeerScope};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::RpcResult;
 use jsonrpsee::types::ErrorObjectOwned;
-use runtime::SessionId;
-use rpc_core::{ask, peer, Server};
 use kameo::error::SendError;
-use rpc_core::{failed, lookup, NOT_RUNNING};
+use rpc_core::{NOT_RUNNING, failed, lookup};
+use rpc_core::{Server, ask, peer};
+use runtime::SessionId;
 use tools::{JOBS_ACTOR, JobId, Jobs, PtyAttach};
 
 /// The owner console's root: `NewRootSession { scope: Owner }`, trusted
@@ -56,11 +56,7 @@ impl RpcServerExt for Server {
     /// The one admission check (51 §4.2): the calling connection may act on
     /// `session`. Durable sessions admit any authenticated peer; a private
     /// one only its owner; unknown or closing ids fail closed.
-    async fn authorize(
-        &self,
-        ext: &Extensions,
-        session: SessionId,
-    ) -> RpcResult<Authorized> {
+    async fn authorize(&self, ext: &Extensions, session: SessionId) -> RpcResult<Authorized> {
         let peer = peer(ext)?.id();
         ask::<Agents, _>(
             agent::AGENT_ACTOR,
@@ -74,11 +70,7 @@ impl RpcServerExt for Server {
 
     /// `authorize` when a session is named; `None` is the caller's own root
     /// or the global scope, nothing to admit.
-    async fn authorize_opt(
-        &self,
-        ext: &Extensions,
-        session: Option<SessionId>,
-    ) -> RpcResult<()> {
+    async fn authorize_opt(&self, ext: &Extensions, session: Option<SessionId>) -> RpcResult<()> {
         if let Some(s) = session {
             self.authorize(ext, s).await?;
         }
@@ -90,11 +82,7 @@ impl RpcServerExt for Server {
     /// for us whose row is not here yet is admitted (durable chats only, see
     /// `create_session`), since the call goes to that engine, which admits
     /// it. Every other handler keeps the strict check and fails closed.
-    async fn authorize_fwd(
-        &self,
-        ext: &Extensions,
-        session: SessionId,
-    ) -> RpcResult<()> {
+    async fn authorize_fwd(&self, ext: &Extensions, session: SessionId) -> RpcResult<()> {
         peer(ext)?;
         if let Some(forward::Expected { here: false, .. }) = forward::expected(ext, session).await?
         {
@@ -114,7 +102,6 @@ impl RpcServerExt for Server {
         }
         Ok(())
     }
-
 }
 
 /// `PtyAttach` as an RPC result; `size` resizes a running job first.

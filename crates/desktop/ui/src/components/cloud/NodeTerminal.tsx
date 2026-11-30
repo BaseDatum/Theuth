@@ -7,7 +7,7 @@ import { useInsideTile, useTileClose } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
 import { useOptionalSidebar } from '@/components/ui/sidebar'
 import { useEngineLabel } from '@/lib/owner'
-import { closePopout, isPopout, popoutLabel, registerNodeTerminalPopout } from '@/lib/popout'
+import { closePopout, isPopout, popoutLabel, registerNodeTerminalPopout, takeNodeTerminalPopout } from '@/lib/popout'
 import { useApi } from '@/lib/rpc'
 import { headerToggle } from '@/lib/sidebar-corner'
 import { isTauri } from '@/lib/tauri'
@@ -60,6 +60,7 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
     const end = () => {
       if (closedRef.current) return
       closedRef.current = true
+      takeNodeTerminalPopout(label)
       void api.shell_close(shell, engine).catch(() => undefined)
     }
     window.addEventListener('pagehide', end)

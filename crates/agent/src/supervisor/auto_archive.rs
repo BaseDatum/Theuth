@@ -78,7 +78,11 @@ async fn live_job_sessions() -> Option<HashSet<SessionId>> {
 impl Message<AutoArchiveRound> for Agents {
     type Reply = ();
 
-    async fn handle(&mut self, AutoArchiveRound(data): AutoArchiveRound, _: &mut Context<Self, ()>) {
+    async fn handle(
+        &mut self,
+        AutoArchiveRound(data): AutoArchiveRound,
+        _: &mut Context<Self, ()>,
+    ) {
         let Some((jobs, rows)) = data else {
             tracing::debug!("auto-archive: jobs did not answer; skipped this round");
             return;
@@ -211,7 +215,17 @@ mod tests {
     async fn sweep_archives_only_idle_plain_roots() {
         let (_scratch, mut a) = super::super::tests::agents_with(false).await;
         let ids: Vec<SessionId> = (0..8).map(|_| SessionId::new()).collect();
-        let [old, old_child, desk, pinned, running, jobbed, recent, busy_tree] = ids[..] else {
+        let [
+            old,
+            old_child,
+            desk,
+            pinned,
+            running,
+            jobbed,
+            recent,
+            busy_tree,
+        ] = ids[..]
+        else {
             unreachable!()
         };
         let busy_child = SessionId::new();
@@ -226,7 +240,10 @@ mod tests {
             (busy_tree, None),
             (busy_child, Some(busy_tree)),
         ] {
-            a.store.create_session(id, "m", parent, None, None).await.unwrap();
+            a.store
+                .create_session(id, "m", parent, None, None)
+                .await
+                .unwrap();
         }
         let month_ago = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
         for id in [old, old_child, desk, pinned, running, jobbed, busy_tree] {
@@ -245,7 +262,10 @@ mod tests {
             enabled: false,
             ..AutoArchiveConfig::default()
         };
-        assert!(a.auto_archive_round(&jobs).await.is_empty(), "off archives nothing");
+        assert!(
+            a.auto_archive_round(&jobs).await.is_empty(),
+            "off archives nothing"
+        );
 
         Arc::make_mut(&mut a.cfg).auto_archive = AutoArchiveConfig::default();
         assert_eq!(a.auto_archive_round(&jobs).await, vec![old]);

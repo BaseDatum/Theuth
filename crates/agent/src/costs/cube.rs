@@ -8,7 +8,8 @@ use std::sync::Arc;
 use super::place::{Piece, place};
 use super::{
     CostBasis, CostCallsQuery, CostCells, CostCube, CostCubeCursor, CostCubeMeta, CostModel,
-    CostReason, CostRoot, CostRootEntry, Prices, harness_model, hour_of, hour_text, model_id, model_name, ms,
+    CostReason, CostRoot, CostRootEntry, Prices, harness_model, hour_of, hour_text, model_id,
+    model_name, ms,
 };
 use crate::cost::SpendOwnerKind;
 use crate::store::Store;
@@ -222,13 +223,15 @@ impl Cube {
             .filter(|k| in_flight.contains(&k.5))
             .map(|k| k.0)
             .min();
-        let min_lookback_hour =
-            hour_of(self.last_refresh_ms.saturating_sub(MAX_IN_FLIGHT_LOOKBACK_MS));
+        let min_lookback_hour = hour_of(
+            self.last_refresh_ms
+                .saturating_sub(MAX_IN_FLIGHT_LOOKBACK_MS),
+        );
         let capped_in_flight = oldest_in_flight
             .map(|h| h.max(min_lookback_hour))
             .unwrap_or(u32::MAX);
-        let from_hour = hour_of(self.last_refresh_ms.saturating_sub(SETTLE_WINDOW_MS))
-            .min(capped_in_flight);
+        let from_hour =
+            hour_of(self.last_refresh_ms.saturating_sub(SETTLE_WINDOW_MS)).min(capped_in_flight);
         let from_text = super::ms_text(u64::from(from_hour) * 3_600_000);
         let from_text = &from_text[..13];
         let dirty: Vec<String> = dirty.into_iter().collect();

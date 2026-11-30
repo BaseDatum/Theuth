@@ -1,13 +1,13 @@
 use crate as agent;
-use std::path::PathBuf;
 use agent::context::save_blob;
+use agent::rpc_attachments::decode_attachment;
+use agent::rpc_support::RpcServerExt;
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, failed};
 use runtime::SessionId;
-use rpc_core::{failed, Server};
-use agent::rpc_attachments::decode_attachment;
-use agent::rpc_support::RpcServerExt;
+use std::path::PathBuf;
 
 /// Artifacts RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "agent", descriptors = rpc_descriptors, audience = "owner")]
@@ -34,7 +34,6 @@ pub trait AgentArtifactsApi {
 
 #[async_trait]
 impl AgentArtifactsApiServer for Server {
-
     async fn put_session_attachment(
         &self,
         ext: &Extensions,

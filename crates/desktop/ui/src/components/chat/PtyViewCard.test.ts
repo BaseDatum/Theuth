@@ -88,3 +88,35 @@ test('with no tile host Open pops the terminal out, never tiling', async () => {
   expect(tileIds()).toEqual([])
   await act(async () => root.unmount())
 })
+
+test('owner and remote PTY receipts preserve engine and ownerTerminal for Open and pop-out', async () => {
+  const ownerReceipt = 'pty view opened · Build shell · tile pty:s1/main?engine=peer-1&owner=1\nThe user can type into this terminal and the tile resizes it; you keep using screen()/send() as before.'
+  expect(ptyCall(tool({ result: result(ownerReceipt) }))).toEqual({
+    title: 'Build shell',
+    job: { session: 's1', job: 'main' },
+    pty: true,
+    finished: false,
+    engine: 'peer-1',
+    ownerTerminal: true,
+  })
+  const { el, root } = await mount(h(PtyViewCard, { tool: tool({ result: result(ownerReceipt) }) }), 's1')
+  await act(async () => openButton(el).click())
+  const id = tileId('job-terminal', 's1', 'peer-1:main')
+  expect(usePanes.getState().leaves).toEqual(['s1', tileLeaf(id)])
+  expect(tileProps(id)).toEqual({
+    session: 's1',
+    job: 'main',
+    label: 'Build shell',
+    engine: 'peer-1',
+    ownerTerminal: true,
+  })
+  const popBtn = el.querySelector('button[aria-label="Open in new window"]') as HTMLButtonElement
+  await act(async () => popBtn.click())
+  expect(openPopout).toHaveBeenCalledWith({
+    kind: 'node-terminal',
+    engine: 'peer-1',
+    shell: 'main',
+    name: 'Build shell',
+  })
+  await act(async () => root.unmount())
+})

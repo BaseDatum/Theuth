@@ -10,10 +10,13 @@ import type { DiffSpec } from '@/rpc/bindings/method.artifact.input'
 
 /** `PtyViewOpened`: job `job` beside `session`'s chat, labelled `title`: a PTY as its interactive terminal tile, a
  * background (`shell()`) job as its read-only live log tile. */
-export function ptyViewOpened(e: { session: string; job: string; title: string; pty: boolean }, visible: boolean): void {
+export function ptyViewOpened(
+  e: { session: string; job: string; title: string; pty: boolean; engine?: string | null; owner_terminal?: boolean },
+  visible: boolean,
+): void {
   if (!visible || !tileable(e.session)) return
   const ref = { session: e.session, job: e.job }
-  if (e.pty) openJobTerminalTile(e.session, ref, e.title)
+  if (e.pty) openJobTerminalTile(e.session, ref, e.title, { engine: e.engine ?? undefined, ownerTerminal: e.owner_terminal })
   else openJobLogTile(e.session, ref, e.title)
 }
 

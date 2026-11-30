@@ -1,14 +1,19 @@
 use crate as agent;
 use agent::rpc_forward as forward;
-use agent::{AgentInfo, Agents, DeleteSession, ListAgents, ListSessions, LoadSession, Loaded, PinSession, UserRenameSession, SessionSummary, CloseResult, LeaveSession, ListProjectStyles, ProjectStyle, ResumePrivate, SessionCost, SessionCostQuery, SessionOpen, SetProjectStyle, SetSessionProject, SpendReport, SpendReportQuery};
+use agent::rpc_session_state::RpcSessionTrackExt;
+use agent::rpc_support::RpcServerExt;
+use agent::rpc_support::{cost_service, owner_root};
+use agent::{
+    AgentInfo, Agents, CloseResult, DeleteSession, LeaveSession, ListAgents, ListProjectStyles,
+    ListSessions, LoadSession, Loaded, PinSession, ProjectStyle, ResumePrivate, SessionCost,
+    SessionCostQuery, SessionOpen, SessionSummary, SetProjectStyle, SetSessionProject, SpendReport,
+    SpendReportQuery, UserRenameSession,
+};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, ask, failed, peer};
 use runtime::SessionId;
-use rpc_core::{ask, failed, peer, Server};
-use agent::rpc_support::{owner_root, cost_service};
-use agent::rpc_support::RpcServerExt;
-use agent::rpc_session_state::RpcSessionTrackExt;
 
 /// Sessions RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "agent", descriptors = rpc_descriptors, audience = "owner")]
@@ -122,7 +127,6 @@ pub trait AgentSessionsApi {
 
 #[async_trait]
 impl AgentSessionsApiServer for Server {
-
     async fn new_session(&self) -> RpcResult<SessionId> {
         owner_root().await
     }

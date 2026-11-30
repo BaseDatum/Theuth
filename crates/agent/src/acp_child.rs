@@ -1251,7 +1251,11 @@ impl AcpChild {
     /// Emits `InputInjected` for each user input with an [`InputId`]. A
     /// message the store could not write goes back to the front for a turn of
     /// its own, which fails it visibly; a refused exchange is already reported.
-    async fn take_steers(&mut self, turn: TurnId, scope: Option<Uuid>) -> (Vec<String>, Vec<PathBuf>) {
+    async fn take_steers(
+        &mut self,
+        turn: TurnId,
+        scope: Option<Uuid>,
+    ) -> (Vec<String>, Vec<PathBuf>) {
         let mut taken = Vec::new();
         let mut keep = VecDeque::with_capacity(self.queue.len());
         while let Some(q) = self.queue.pop_front() {
@@ -1309,9 +1313,7 @@ impl AcpChild {
         let refused = match turn.retry.take() {
             Some(r) => {
                 r.abort();
-                turn.input
-                    .as_ref()
-                    .map(|(t, f, _)| (t.clone(), f.clone()))
+                turn.input.as_ref().map(|(t, f, _)| (t.clone(), f.clone()))
             }
             None => None,
         };
@@ -2865,7 +2867,14 @@ impl Message<SteerNow> for AcpChild {
                         self.activity.delivered(Instant::now());
                         self.arm_stall(&me);
                         let me_done = me.clone();
-                        tokio::spawn(async move { let _ = me_done.tell(PromptDone { id: pid, r: fut.await }).await; });
+                        tokio::spawn(async move {
+                            let _ = me_done
+                                .tell(PromptDone {
+                                    id: pid,
+                                    r: fut.await,
+                                })
+                                .await;
+                        });
                     }
                 }
                 self.arm_watch(&me);
@@ -2906,7 +2915,10 @@ impl Message<NudgeCheck> for AcpChild {
         let me = ctx.actor_ref().clone();
         let interrupt = self.steer.mode != acp::SteerMode::Queue
             && !(self.steer.mode == acp::SteerMode::Native
-                && self.harness.as_ref().is_some_and(|h| h.native_steer().is_some()));
+                && self
+                    .harness
+                    .as_ref()
+                    .is_some_and(|h| h.native_steer().is_some()));
         let Some(turn) = &mut self.turn else { return };
         if turn.id != id || turn.watch.take().is_none() {
             return;
@@ -3119,9 +3131,7 @@ async fn build_prompt_blocks(
                     && let Ok(Some((bytes, mime))) = tools::images::for_provider(&path)
                 {
                     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-                    attachments.push(ContentBlock::Image(
-                        ImageContent::new(data, mime).uri(uri),
-                    ));
+                    attachments.push(ContentBlock::Image(ImageContent::new(data, mime).uri(uri)));
                 } else {
                     fallback.push(path);
                 }
@@ -4313,7 +4323,13 @@ pub(crate) mod tests {
         let mut rig = Rig::new(Duration::from_secs(60)).await;
         rig.input("task").await;
         let (id, _) = rig.fake.prompt().await;
-        rig.actor.tell(CancelTurn { keep: None, drain_queue: false }).await.unwrap();
+        rig.actor
+            .tell(CancelTurn {
+                keep: None,
+                drain_queue: false,
+            })
+            .await
+            .unwrap();
         let m = rig.fake.next().await;
         assert_eq!(m["method"], "session/cancel", "{m}");
         rig.fake
@@ -5414,7 +5430,13 @@ pub(crate) mod tests {
         rig.input("second").await;
         let (_, text) = rig.fake.prompt().await;
         assert_eq!(text, "first");
-        rig.actor.tell(CancelTurn { keep: None, drain_queue: false }).await.unwrap();
+        rig.actor
+            .tell(CancelTurn {
+                keep: None,
+                drain_queue: false,
+            })
+            .await
+            .unwrap();
         let m = rig.fake.next().await;
         assert_eq!(m["method"], "session/cancel", "{m}");
         // No PromptResponse ever comes.
@@ -7374,7 +7396,11 @@ pub(crate) mod tests {
             .parts()
             .iter()
             .any(|p| matches!(p, genai::chat::ContentPart::Binary(_)));
-        assert!(has_binary, "image persisted as binary part: {:?}", stored[0]);
+        assert!(
+            has_binary,
+            "image persisted as binary part: {:?}",
+            stored[0]
+        );
 
         // Case B: neither image nor embedded_context supported -> text fallback.
         let mut rig2 = Rig::new(Duration::from_secs(60)).await;
@@ -7466,8 +7492,9 @@ pub(crate) mod tests {
         assert!(text2.contains(STEER_NOTE), "{text2}");
         assert!(text2.contains("change course"), "{text2}");
         assert!(
-            blocks2.iter().any(|b| b["type"] == "resource"
-                && b["resource"]["text"] == "steer file body"),
+            blocks2
+                .iter()
+                .any(|b| b["type"] == "resource" && b["resource"]["text"] == "steer file body"),
             "attached file survived steer reprompt: {blocks2:?}"
         );
         rig.fake.end_turn(&p2);

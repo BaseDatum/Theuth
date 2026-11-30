@@ -1698,7 +1698,12 @@ impl Store {
         .fetch_all(&self.read)
         .await?;
         rows.into_iter()
-            .map(|(c, p)| Ok((parse_session(&c)?, p.as_deref().map(parse_session).transpose()?)))
+            .map(|(c, p)| {
+                Ok((
+                    parse_session(&c)?,
+                    p.as_deref().map(parse_session).transpose()?,
+                ))
+            })
             .collect()
     }
 
@@ -1897,14 +1902,12 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             }
-            steps += sqlx::query(
-                "DELETE FROM turn_steps WHERE session_id = ?1 AND turn_id = ?2",
-            )
-            .bind(sid)
-            .bind(tid)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
+            steps += sqlx::query("DELETE FROM turn_steps WHERE session_id = ?1 AND turn_id = ?2")
+                .bind(sid)
+                .bind(tid)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM questions WHERE state != 'pending' AND COALESCE(answered_at, deadline) < ?2 \
@@ -3044,7 +3047,10 @@ mod tests {
             })
             .await
             .unwrap();
-        store.pty_screen_put(&screen("recent-settled")).await.unwrap();
+        store
+            .pty_screen_put(&screen("recent-settled"))
+            .await
+            .unwrap();
 
         store.journal_prune(Scope::Here, 7).await.unwrap();
 

@@ -56,11 +56,7 @@ impl PromptsApiServer for Server {
         prompt_sections::set(&self.rt.data_dir, plugins, &id, &content).map_err(failed)
     }
 
-    async fn reset_prompt_section(
-        &self,
-        ext: &Extensions,
-        id: String,
-    ) -> RpcResult<PromptSection> {
+    async fn reset_prompt_section(&self, ext: &Extensions, id: String) -> RpcResult<PromptSection> {
         rpc_core::owner(ext)?;
         let plugins = plugin_prompts().await?;
         prompt_sections::reset(&self.rt.data_dir, plugins, &id).map_err(failed)

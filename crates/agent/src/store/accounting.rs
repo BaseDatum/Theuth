@@ -868,13 +868,12 @@ impl Store {
     /// `self.me`), so remote-owned open calls never trip `NotOwner` and roll
     /// back the entire transaction.
     pub async fn unresolve_open_calls(&self) -> anyhow::Result<u64> {
-        let has_open: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM model_calls WHERE status IN (?, ?))",
-        )
-        .bind(CallStatus::Pending.as_str())
-        .bind(CallStatus::Dispatched.as_str())
-        .fetch_one(&self.read)
-        .await?;
+        let has_open: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM model_calls WHERE status IN (?, ?))")
+                .bind(CallStatus::Pending.as_str())
+                .bind(CallStatus::Dispatched.as_str())
+                .fetch_one(&self.read)
+                .await?;
         if !has_open {
             return Ok(0);
         }
@@ -2867,14 +2866,30 @@ mod tests {
                 .await
                 .unwrap();
             remote_call = a
-                .reserve_call(remote_sess, "req-remote", 1, None, CallKind::Round, None, None)
+                .reserve_call(
+                    remote_sess,
+                    "req-remote",
+                    1,
+                    None,
+                    CallKind::Round,
+                    None,
+                    None,
+                )
                 .await
                 .unwrap();
             a.create_session(fenced_sess, "m", None, None, None)
                 .await
                 .unwrap();
             fenced_call = a
-                .reserve_call(fenced_sess, "req-fenced", 1, None, CallKind::Round, None, None)
+                .reserve_call(
+                    fenced_sess,
+                    "req-fenced",
+                    1,
+                    None,
+                    CallKind::Round,
+                    None,
+                    None,
+                )
                 .await
                 .unwrap();
             a.close().await;
@@ -2904,7 +2919,15 @@ mod tests {
             .await
             .unwrap();
         let local_call = b
-            .reserve_call(local_sess, "req-local", 1, None, CallKind::Round, None, None)
+            .reserve_call(
+                local_sess,
+                "req-local",
+                1,
+                None,
+                CallKind::Round,
+                None,
+                None,
+            )
             .await
             .unwrap();
 

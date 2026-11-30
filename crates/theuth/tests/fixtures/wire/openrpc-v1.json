@@ -12831,22 +12831,33 @@
         "type": "string"
       },
       "event.artifact_2epty_2dview_2dopened.output.PtyViewOpened": {
-        "description": "Event: a `show_pty` call opened a job tile (211 §1, §5).\nWire shape `{ \"type\": \"PtyViewOpened\", \"session\", \"call_id\", \"job\", \"name\", \"title\",\n\"running\", \"pty\", \"spawned\" }`.",
+        "description": "Event: a `show_pty` call opened a job tile (211 §1, §5).\nWire shape `{ \"type\": \"PtyViewOpened\", \"session\", \"call_id\", \"job\", \"name\", \"title\",\n\"running\", \"pty\", \"spawned\", \"engine\"?, \"owner_terminal\"? }`.",
         "properties": {
           "call_id": {
             "description": "The tool call (joins the card).",
             "type": "string"
           },
-          "job": {
-            "description": "The resolved job id (`j3`).",
-            "type": "string"
-          },
-          "name": {
-            "description": "`start`'s label, when it had one.",
+          "engine": {
+            "description": "Engine hosting this terminal when it is an owner-opened or remote terminal.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "job": {
+            "description": "The resolved terminal or job id (`j3`, `main`, …).",
+            "type": "string"
+          },
+          "name": {
+            "description": "`start`'s label or terminal name, when it had one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_terminal": {
+            "description": "`true` when this terminal was opened by the owner (no owning session).",
+            "type": "boolean"
           },
           "pty": {
             "description": "`true`: an interactive terminal; `false`: a background job's read-only log.",
@@ -12862,7 +12873,7 @@
                 "$ref": "#/components/schemas/event.artifact_2epty_2dview_2dopened.output.SessionId"
               }
             ],
-            "description": "Calling session (the job's owner)."
+            "description": "Calling session (the chat that receives the tile)."
           },
           "spawned": {
             "description": "This call started the job.",
@@ -12896,22 +12907,33 @@
         "type": "string"
       },
       "event.artifact_2epty_2dview_2dopened.receiver.PtyViewOpened": {
-        "description": "Event: a `show_pty` call opened a job tile (211 §1, §5).\nWire shape `{ \"type\": \"PtyViewOpened\", \"session\", \"call_id\", \"job\", \"name\", \"title\",\n\"running\", \"pty\", \"spawned\" }`.",
+        "description": "Event: a `show_pty` call opened a job tile (211 §1, §5).\nWire shape `{ \"type\": \"PtyViewOpened\", \"session\", \"call_id\", \"job\", \"name\", \"title\",\n\"running\", \"pty\", \"spawned\", \"engine\"?, \"owner_terminal\"? }`.",
         "properties": {
           "call_id": {
             "description": "The tool call (joins the card).",
             "type": "string"
           },
-          "job": {
-            "description": "The resolved job id (`j3`).",
-            "type": "string"
-          },
-          "name": {
-            "description": "`start`'s label, when it had one.",
+          "engine": {
+            "description": "Engine hosting this terminal when it is an owner-opened or remote terminal.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "job": {
+            "description": "The resolved terminal or job id (`j3`, `main`, …).",
+            "type": "string"
+          },
+          "name": {
+            "description": "`start`'s label or terminal name, when it had one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_terminal": {
+            "description": "`true` when this terminal was opened by the owner (no owning session).",
+            "type": "boolean"
           },
           "pty": {
             "description": "`true`: an interactive terminal; `false`: a background job's read-only log.",
@@ -12927,7 +12949,7 @@
                 "$ref": "#/components/schemas/event.artifact_2epty_2dview_2dopened.receiver.SessionId"
               }
             ],
-            "description": "Calling session (the job's owner)."
+            "description": "Calling session (the chat that receives the tile)."
           },
           "spawned": {
             "description": "This call started the job.",
@@ -45212,9 +45234,393 @@
         ],
         "type": "object"
       },
+      "method.agent.input.JobEvent": {
+        "description": "Bus events. `Output` is coalesced to one per [`OUTPUT_EVERY`] per job and\nlossy under a flood; the log file is the truth. PTY jobs (22 §4.8) publish\n`Screen` (coalesced the same way) instead of `Output`, and `Idle` when the\nscreen has stopped changing (61). Wire tags are `JobStarted` | `JobOutput`\n| `JobScreen` | `JobIdle` | `JobFinished` so they read unambiguously on\nthe shared RPC event stream.",
+        "oneOf": [
+          {
+            "description": "A job was spawned.",
+            "properties": {
+              "call_id": {
+                "description": "The `shell` call that started it: UIs attach live output to its card.",
+                "type": "string"
+              },
+              "command": {
+                "description": "Command line.",
+                "type": "string"
+              },
+              "id": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.JobId"
+                  }
+                ],
+                "description": "Job."
+              },
+              "kind": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.JobKind"
+                  }
+                ],
+                "default": "shell",
+                "description": "145 §0.4: `Promoted` for a tool call that outlived `promote_after`\n(`command` is the tool name); `Shell` / `Pty` otherwise."
+              },
+              "log": {
+                "description": "Log file receiving stdout+stderr as they arrive.",
+                "type": "string"
+              },
+              "name": {
+                "default": null,
+                "description": "`start`'s label (22 §2.1), PTY jobs only.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pty": {
+                "default": false,
+                "description": "Runs on a pseudo-terminal (22).",
+                "type": "boolean"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.SessionId"
+                  }
+                ],
+                "description": "Owning session."
+              },
+              "type": {
+                "const": "JobStarted",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "id",
+              "command",
+              "call_id",
+              "log"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Bytes since the previous `Output`.",
+            "properties": {
+              "chunk": {
+                "description": "Lossy UTF-8 of the new bytes.",
+                "type": "string"
+              },
+              "id": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.JobId"
+                  }
+                ],
+                "description": "Job."
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.SessionId"
+                  }
+                ],
+                "description": "Owning session."
+              },
+              "type": {
+                "const": "JobOutput",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "id",
+              "chunk"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A PTY job's rendered screen (22 §4.3): blank trailing rows dropped,\nrows right-trimmed. Not published for pipe jobs.",
+            "properties": {
+              "cursor": {
+                "description": "`(row, col)`, zero-based.",
+                "items": [
+                  {
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "id": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.JobId"
+                  }
+                ],
+                "description": "Job."
+              },
+              "rows": {
+                "description": "Non-blank prefix of the 40 screen rows.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.SessionId"
+                  }
+                ],
+                "description": "Owning session."
+              },
+              "type": {
+                "const": "JobScreen",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "id",
+              "rows",
+              "cursor"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A running PTY job's screen has not changed for `quiet_secs` (61 §1).\nObservation only on the bus: the model is woken through the activity\nguard (`Notice::JobIdle`), never from here.",
+            "properties": {
+              "command": {
+                "description": "Command line.",
+                "type": "string"
+              },
+              "id": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.JobId"
+                  }
+                ],
+                "description": "Job."
+              },
+              "name": {
+                "description": "`start`'s label.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "nudge": {
+                "description": "1 for the first nudge of a backoff run, then 2, 3… (61 §1.4).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "output": {
+                "description": "The screen text with its `cursor:` line: the `<job_idle>` body.",
+                "type": "string"
+              },
+              "quiet_secs": {
+                "description": "Seconds since the screen last changed.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "secs": {
+                "description": "Job age in seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.SessionId"
+                  }
+                ],
+                "description": "Owning session."
+              },
+              "type": {
+                "const": "JobIdle",
+                "type": "string"
+              },
+              "user_typed_secs": {
+                "description": "Seconds since a human typed into the job, within the 55 §2.3 window.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "why": {
+                "default": "",
+                "description": "155 §6.5: why it fired — `screen unchanged for N s, process tree\nquiet` or `no reaction to input`. Empty from older engines.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "id",
+              "command",
+              "quiet_secs",
+              "secs",
+              "nudge",
+              "output"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The job ended; the agent injects this as `<job_result>` unless `inline`.\nA [`CancelJob`] kill shapes it by [`CancelOrigin`] (14 §1.2 as-built):\n`Tool` → `inline: true` (the `cancel_job` reply was the acknowledgement,\nthe model already read the screen it killed — 61); `Ui` / `Shutdown` →\ninjected, `output` a one-line notice. Never the screen or the log.",
+            "properties": {
+              "command": {
+                "description": "Command line.",
+                "type": "string"
+              },
+              "exit": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.JobExit"
+                  }
+                ],
+                "description": "How it ended."
+              },
+              "id": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.JobId"
+                  }
+                ],
+                "description": "Job."
+              },
+              "inline": {
+                "description": "The tool call already returned this result (exited within the\ngrace window), or the model killed it; UIs still count it, the\nagent must not inject it.",
+                "type": "boolean"
+              },
+              "kind": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.JobKind"
+                  }
+                ],
+                "default": "shell",
+                "description": "145 §0.4: `Promoted` → the agent wraps it as `<job_result tool=\"…\">`."
+              },
+              "output": {
+                "description": "stdout+stderr, truncated to 64 KiB; the agent applies spill. For\na PTY job the final screen text (22 §2.2). For a `Killed` job the\norigin's [`CancelOrigin::notice`].",
+                "type": "string"
+              },
+              "pty": {
+                "description": "Ran on a pseudo-terminal (22): `output` is a screen, not a log.",
+                "type": "boolean"
+              },
+              "secs": {
+                "description": "Wall time from spawn to exit.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.SessionId"
+                  }
+                ],
+                "description": "Owning session."
+              },
+              "type": {
+                "const": "JobFinished",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "id",
+              "command",
+              "exit",
+              "secs",
+              "output",
+              "inline",
+              "pty"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.agent.input.JobExit": {
+        "description": "How a job ended.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The command returned this code (a shell error is `1`).",
+            "properties": {
+              "exited": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "exited"
+            ],
+            "type": "object"
+          },
+          {
+            "const": "timeout",
+            "description": "The job's deadline (`tools.job_timeout_secs`, or the call's shorter\n`timeout_secs`) elapsed; the process group was killed.",
+            "type": "string"
+          },
+          {
+            "const": "killed",
+            "description": "[`CancelJob`] killed the process group; the [`CancelOrigin`] decides\nwhat the model hears about it.",
+            "type": "string"
+          },
+          {
+            "const": "lost",
+            "description": "109 §5.4: the job died with the engine (or was reaped after a\nSIGKILL leaked it); its exit code is unknown. Never produced by a\nrunning job — written by the journal's reaper and the shutdown path.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.input.JobId": {
         "description": "`j{n}`, `n` per session starting at 1.",
         "type": "string"
+      },
+      "method.agent.input.JobKind": {
+        "description": "`jobs.kind` (§5.1).",
+        "oneOf": [
+          {
+            "const": "shell",
+            "description": "`shell`.",
+            "type": "string"
+          },
+          {
+            "const": "pty",
+            "description": "`start`.",
+            "type": "string"
+          },
+          {
+            "const": "promoted",
+            "description": "145 §0.4: an inline tool call that outlived `promote_after`; `command`\nis the tool name, there is no process and no log.",
+            "type": "string"
+          }
+        ]
       },
       "method.agent.input.Key": {
         "description": "A key `send` (and a human over `pty_input`, 55 §2.2) types. Encoded by\n[`encode`], which consults the screen's modes: arrows follow\napplication-cursor mode, `paste` is bracketed only when the program asked.",
@@ -45623,9 +46029,76 @@
           }
         ]
       },
+      "method.agent.input.SendArgs": {
+        "description": "Arguments for [`SendTool`] (22 §2.1).",
+        "properties": {
+          "engine": {
+            "default": null,
+            "description": "Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enter": {
+            "description": "Append Enter after `text`; default true.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).",
+            "type": "string"
+          },
+          "keys": {
+            "description": "Keys sent after `text`.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.input.Key"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "signal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.Signal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signal delivered to the process group after the write."
+          },
+          "text": {
+            "description": "Typed first.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "method.agent.input.SessionId": {
         "description": "Identifies a conversation; every event carries one.",
         "format": "uuid",
+        "type": "string"
+      },
+      "method.agent.input.Signal": {
+        "description": "A signal `send` delivers to the job's process group.",
+        "enum": [
+          "int",
+          "term",
+          "hup",
+          "quit",
+          "kill"
+        ],
         "type": "string"
       },
       "method.agent.input.SourceAddArgs": {
@@ -45841,6 +46314,110 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "method.agent.input.TerminalWake": {
+        "description": "Cross-engine wake-up payload delivered over mesh RPC (`terminal_wake`) to\nthe engine hosting a watching session.",
+        "oneOf": [
+          {
+            "description": "`<job_idle>` for an attached terminal.",
+            "properties": {
+              "event": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.JobEvent"
+                  }
+                ],
+                "description": "The idle event (`JobEvent::Idle`)."
+              },
+              "kind": {
+                "const": "idle",
+                "type": "string"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.SessionId"
+                  }
+                ],
+                "description": "Watching session."
+              }
+            },
+            "required": [
+              "kind",
+              "session",
+              "event"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "`<job_result>` for an attached terminal that exited or was killed.",
+            "properties": {
+              "event": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.JobEvent"
+                  }
+                ],
+                "description": "The finished event (`JobEvent::Finished`)."
+              },
+              "kind": {
+                "const": "result",
+                "type": "string"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.input.SessionId"
+                  }
+                ],
+                "description": "Watching session."
+              }
+            },
+            "required": [
+              "kind",
+              "session",
+              "event"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.agent.input.WaitArgs": {
+        "description": "Arguments for [`WaitTool`] (22 §2.1).",
+        "properties": {
+          "engine": {
+            "default": null,
+            "description": "Optional mesh engine name; equivalent to prefixing `id` with `<engine>:`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Terminal id (`j4`, `default`, job `name`, or `<engine>:<id>`).",
+            "type": "string"
+          },
+          "pattern": {
+            "description": "Rust regex (no look-around) over output since your last `send` (or\nthe terminal's start) — a prompt already on screen matches at once;\nabsent → wait for exit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timeout": {
+            "description": "Seconds; default 30, max 120.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
         "type": "object"
       },
       "method.agent.input.WbSendContext": {
@@ -57007,6 +57584,138 @@
           "high"
         ],
         "type": "object"
+      },
+      "method.agent.output.TerminalInfo": {
+        "description": "Unified record for any terminal on any engine in the mesh (agent PTY or\nowner-opened terminal).",
+        "properties": {
+          "cols": {
+            "description": "Current screen width.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "command": {
+            "description": "Command line (scrubbed).",
+            "type": "string"
+          },
+          "cwd": {
+            "description": "Working directory when started (or live cwd when known).",
+            "type": "string"
+          },
+          "engine": {
+            "description": "Mesh engine name where the terminal lives (empty when no mesh is active).",
+            "type": "string"
+          },
+          "exit_code": {
+            "description": "Process exit code when exited normally.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Engine-unique stable terminal id (`j1`, `default`, etc.).",
+            "type": "string"
+          },
+          "last_line": {
+            "description": "Last non-blank scrubbed screen line.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Optional human/agent label (`start.name`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "opener": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.TerminalOpener"
+              }
+            ],
+            "description": "Who opened this terminal."
+          },
+          "revision": {
+            "description": "Screen revision counter.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "description": "Current screen height.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "secs": {
+            "description": "Elapsed seconds while running, or total seconds once exited.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "description": "`running` | `exited <code>` | `killed` | `timeout` | `lost`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "opener",
+          "engine",
+          "command",
+          "cwd",
+          "rows",
+          "cols",
+          "state",
+          "secs",
+          "last_line",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.TerminalOpener": {
+        "description": "Who opened a terminal in the unified terminal model.",
+        "oneOf": [
+          {
+            "description": "Opened by an agent session via `start`.",
+            "properties": {
+              "kind": {
+                "const": "agent",
+                "type": "string"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.output.SessionId"
+                  }
+                ],
+                "description": "Owning session."
+              }
+            },
+            "required": [
+              "kind",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Opened by the owner directly (Settings › Machines, sidebar, node popout).",
+            "properties": {
+              "kind": {
+                "const": "owner",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "method.agent.output.TerminalSummary": {
         "description": "One PTY job as `list_terminals` reports it (51 §7.3).",
@@ -68395,6 +69104,138 @@
           "high"
         ],
         "type": "object"
+      },
+      "method.agent.receiver.TerminalInfo": {
+        "description": "Unified record for any terminal on any engine in the mesh (agent PTY or\nowner-opened terminal).",
+        "properties": {
+          "cols": {
+            "description": "Current screen width.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "command": {
+            "description": "Command line (scrubbed).",
+            "type": "string"
+          },
+          "cwd": {
+            "description": "Working directory when started (or live cwd when known).",
+            "type": "string"
+          },
+          "engine": {
+            "description": "Mesh engine name where the terminal lives (empty when no mesh is active).",
+            "type": "string"
+          },
+          "exit_code": {
+            "description": "Process exit code when exited normally.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Engine-unique stable terminal id (`j1`, `default`, etc.).",
+            "type": "string"
+          },
+          "last_line": {
+            "description": "Last non-blank scrubbed screen line.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Optional human/agent label (`start.name`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "opener": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.TerminalOpener"
+              }
+            ],
+            "description": "Who opened this terminal."
+          },
+          "revision": {
+            "description": "Screen revision counter.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "description": "Current screen height.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "secs": {
+            "description": "Elapsed seconds while running, or total seconds once exited.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "description": "`running` | `exited <code>` | `killed` | `timeout` | `lost`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "opener",
+          "engine",
+          "command",
+          "cwd",
+          "rows",
+          "cols",
+          "state",
+          "secs",
+          "last_line",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.TerminalOpener": {
+        "description": "Who opened a terminal in the unified terminal model.",
+        "oneOf": [
+          {
+            "description": "Opened by an agent session via `start`.",
+            "properties": {
+              "kind": {
+                "const": "agent",
+                "type": "string"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.receiver.SessionId"
+                  }
+                ],
+                "description": "Owning session."
+              }
+            },
+            "required": [
+              "kind",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Opened by the owner directly (Settings › Machines, sidebar, node popout).",
+            "properties": {
+              "kind": {
+                "const": "owner",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "method.agent.receiver.TerminalSummary": {
         "description": "One PTY job as `list_terminals` reports it (51 §7.3).",
@@ -123563,7 +124404,7 @@
         ]
       },
       "method.roster.input.Kind": {
-        "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<shell>` for an open terminal.",
+        "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
         "oneOf": [
           {
             "const": "note",
@@ -123612,7 +124453,7 @@
           },
           {
             "const": "terminal",
-            "description": "An open owner-created node terminal (`<engine>:<shell>`).",
+            "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
             "type": "string"
           }
         ]
@@ -125667,7 +126508,7 @@
         "type": "object"
       },
       "method.roster.output.Kind": {
-        "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<shell>` for an open terminal.",
+        "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
         "oneOf": [
           {
             "const": "note",
@@ -125716,7 +126557,7 @@
           },
           {
             "const": "terminal",
-            "description": "An open owner-created node terminal (`<engine>:<shell>`).",
+            "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
             "type": "string"
           }
         ]
@@ -128123,7 +128964,7 @@
         "type": "object"
       },
       "method.roster.receiver.Kind": {
-        "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<shell>` for an open terminal.",
+        "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
         "oneOf": [
           {
             "const": "note",
@@ -128172,7 +129013,7 @@
           },
           {
             "const": "terminal",
-            "description": "An open owner-created node terminal (`<engine>:<shell>`).",
+            "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
             "type": "string"
           }
         ]
@@ -148657,7 +149498,7 @@
         "type": "object"
       },
       "method.tasks.output.Kind": {
-        "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<shell>` for an open terminal.",
+        "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
         "oneOf": [
           {
             "const": "note",
@@ -148706,7 +149547,7 @@
           },
           {
             "const": "terminal",
-            "description": "An open owner-created node terminal (`<engine>:<shell>`).",
+            "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
             "type": "string"
           }
         ]
@@ -149176,7 +150017,7 @@
         "type": "object"
       },
       "method.tasks.receiver.Kind": {
-        "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<shell>` for an open terminal.",
+        "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
         "oneOf": [
           {
             "const": "note",
@@ -149225,7 +150066,7 @@
           },
           {
             "const": "terminal",
-            "description": "An open owner-created node terminal (`<engine>:<shell>`).",
+            "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
             "type": "string"
           }
         ]
@@ -178471,6 +179312,338 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "telegram"
+    },
+    {
+      "name": "terminal_cancel",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_screen",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.ToolOutput"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.ToolOutput"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_send",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session_engine",
+          "required": true,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "sessionEngine"
+          ]
+        },
+        {
+          "name": "args",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SendArgs"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.ToolOutput"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.ToolOutput"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_wait",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session_engine",
+          "required": true,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "sessionEngine"
+          ]
+        },
+        {
+          "name": "args",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.WaitArgs"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.ToolOutput"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.ToolOutput"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_wake",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "wake",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.TerminalWake"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_watch",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session_engine",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "sessionEngine"
+          ]
+        },
+        {
+          "name": "arm_idle",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": [
+            "armIdle"
+          ]
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminals_list",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.output.TerminalInfo"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.receiver.TerminalInfo"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
     },
     {
       "name": "test_mcp_server",

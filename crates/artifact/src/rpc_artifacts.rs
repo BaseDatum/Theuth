@@ -4,18 +4,18 @@
 
 use crate as artifact;
 use agent::rpc_forward as forward;
-use std::path::{Path, PathBuf};
+use agent::rpc_support::RpcServerExt;
+use artifact::rpc_support::artifact;
 use artifact::search::ArtifactMatchContext;
+use base64::Engine as _;
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, SubscriptionResult, async_trait};
-use jsonrpsee::server::{PendingSubscriptionSink, SubscriptionMessage};
 use jsonrpsee::proc_macros::rpc;
+use jsonrpsee::server::{PendingSubscriptionSink, SubscriptionMessage};
 use jsonrpsee::types::ErrorObjectOwned;
+use rpc_core::{ASK_FAILED, Server, failed, owner, send};
 use runtime::SessionId;
-use rpc_core::{send, failed, owner, ASK_FAILED, Server};
-use artifact::rpc_support::artifact;
-use agent::rpc_support::RpcServerExt;
-use base64::Engine as _;
+use std::path::{Path, PathBuf};
 
 /// Artifacts RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "artifact", descriptors = rpc_descriptors, audience = "owner")]
@@ -177,7 +177,6 @@ pub trait ArtifactArtifactsApi {
 
 #[async_trait]
 impl ArtifactArtifactsApiServer for Server {
-
     async fn answer_page_preview(
         &self,
         ext: &Extensions,
@@ -187,9 +186,13 @@ impl ArtifactArtifactsApiServer for Server {
     ) -> RpcResult<bool> {
         if !artifact::preview::pending_here(id)
             && let Some(session) = session
-            && let Some(r) =
-                forward::route(ext, session, "answer_page_preview", (id, &answer, Some(session)))
-                    .await?
+            && let Some(r) = forward::route(
+                ext,
+                session,
+                "answer_page_preview",
+                (id, &answer, Some(session)),
+            )
+            .await?
         {
             return Ok(r);
         }
@@ -225,14 +228,16 @@ impl ArtifactArtifactsApiServer for Server {
         {
             return Ok(r);
         }
-        Ok(artifact::webview::record_state(artifact::webview::WebViewState {
-            session,
-            view,
-            url,
-            title,
-            loading,
-            closed: closed.unwrap_or(false),
-        }))
+        Ok(artifact::webview::record_state(
+            artifact::webview::WebViewState {
+                session,
+                view,
+                url,
+                title,
+                loading,
+                closed: closed.unwrap_or(false),
+            },
+        ))
     }
 
     async fn file_view_read(
@@ -243,8 +248,13 @@ impl ArtifactArtifactsApiServer for Server {
         if_mtime_ms: Option<u64>,
     ) -> RpcResult<artifact::codeview::FileViewText> {
         self.authorize_fwd(ext, session).await?;
-        if let Some(r) =
-            forward::route(ext, session, "file_view_read", (session, &path, if_mtime_ms)).await?
+        if let Some(r) = forward::route(
+            ext,
+            session,
+            "file_view_read",
+            (session, &path, if_mtime_ms),
+        )
+        .await?
         {
             return Ok(r);
         }
@@ -340,9 +350,13 @@ impl ArtifactArtifactsApiServer for Server {
             if !webview::relay_allows(id, &answer, &by) {
                 return Ok(false);
             }
-            if let Some(taken) =
-                forward::route(ext, session, "answer_web_view_call", (id, &answer, Some(session)))
-                    .await?
+            if let Some(taken) = forward::route(
+                ext,
+                session,
+                "answer_web_view_call",
+                (id, &answer, Some(session)),
+            )
+            .await?
             {
                 webview::relayed(id, &answer, &by, taken);
                 return Ok(taken);
@@ -510,7 +524,11 @@ impl ArtifactArtifactsApiServer for Server {
                         .and_then(Path::file_name)
                         .and_then(|d| d.to_str())
                 };
-                let fetched = match (candidate.file_name().and_then(|n| n.to_str()), dir(1), dir(2)) {
+                let fetched = match (
+                    candidate.file_name().and_then(|n| n.to_str()),
+                    dir(1),
+                    dir(2),
+                ) {
                     (Some(name), Some("artifacts"), _) => {
                         artifact::mesh::fetch_blob(&root.join("artifacts"), name, prefer).await
                     }
@@ -519,7 +537,10 @@ impl ArtifactArtifactsApiServer for Server {
                             .await
                     }
                     (Some(_), Some(session), Some("spill")) => {
-                        match (session.parse(), candidate.file_stem().and_then(|s| s.to_str())) {
+                        match (
+                            session.parse(),
+                            candidate.file_stem().and_then(|s| s.to_str()),
+                        ) {
                             (Ok(session), Some(call_id)) => {
                                 artifact::mesh::fetch_spill(&root, session, call_id, prefer).await
                             }
@@ -579,8 +600,11 @@ fn is_allowed_attachment(root: &Path, real: &Path) -> bool {
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(ArtifactArtifactsApiServer::into_rpc(server), rpc_descriptors())
-        .expect("artifact RPC descriptors")
+    rpc_core::DescribedModule::new(
+        ArtifactArtifactsApiServer::into_rpc(server),
+        rpc_descriptors(),
+    )
+    .expect("artifact RPC descriptors")
 }
 
 #[cfg(test)]
@@ -606,7 +630,10 @@ mod tests {
         // Absolute path behavior is preserved.
         let abs = resolve_attachment_candidate(data_dir, &file).unwrap();
         assert_eq!(abs, file);
-        assert!(is_allowed_attachment(data_dir, &std::fs::canonicalize(&abs).unwrap()));
+        assert!(is_allowed_attachment(
+            data_dir,
+            &std::fs::canonicalize(&abs).unwrap()
+        ));
 
         // Path traversal is strictly rejected.
         assert!(resolve_attachment_candidate(data_dir, Path::new("../secret.txt")).is_err());
@@ -614,11 +641,10 @@ mod tests {
             resolve_attachment_candidate(data_dir, Path::new("attachments/../../etc/passwd"))
                 .is_err()
         );
-        assert!(resolve_attachment_candidate(
-            data_dir,
-            &data_dir.join("attachments/../config.yaml")
-        )
-        .is_err());
+        assert!(
+            resolve_attachment_candidate(data_dir, &data_dir.join("attachments/../config.yaml"))
+                .is_err()
+        );
 
         // Non-allowlisted relative paths are rejected.
         assert!(resolve_attachment_candidate(data_dir, Path::new("config.yaml")).is_err());

@@ -68,51 +68,184 @@ const SEALED_PREFIX: &str = "the vault is sealed";
 /// `mesh_set_hub` and `mesh_set_class` are forwardable so Settings › Network › Mesh can edit
 /// any reachable node. The Vault tab forwards its own RPCs (`engine` param), not through here.
 pub const SETTINGS_FORWARDABLE: &[&str] = &[
-    "a2a_export_put", "a2a_exports", "a2a_status", "add_acp", "autoresearch.mechanism",
-    "autoresearch.settings.get", "autoresearch.settings.set", "calendar_settings_get",
-    "calendar_settings_set", "computer_permissions", "config_flag_get", "config_flag_set",
-    "decision_loaded", "decision_mode", "decision_stats", "decision_training",
-    "delete_decision_training", "delete_tool_category", "dictation_status", "dictionary_counts",
-    "dictionary_delete", "dictionary_list", "dictionary_put", "dictionary_search",
-    "documents_status", "endless_settings_get", "endless_settings_set", "engine_caps",
-    "escalate_effort", "escalate_model", "get_always_ask", "get_approvals", "get_communication",
-    "handoffs_list", "info", "knowledge_harvester_effort", "knowledge_harvester_model", "list_acp",
-    "list_acp_registry", "list_aws_profiles", "list_builtins", "list_input_devices", "list_mcp",
-    "list_models", "list_project_styles", "list_prompt_sections", "list_providers",
-    "list_schedules", "list_tool_categories", "local_servers_probe", "mcp_server_audit",
-    "meeting_live_diarization", "meeting_settings_get", "meeting_settings_set",
-    "meeting_speaker_delete", "meeting_speakers", "meeting_template_delete", "meeting_template_put",
-    "meeting_template_reset", "meeting_templates", "mesh_set_class", "mesh_set_hub", "mesh_status",
-    "plugin_approve", "plugin_get",
-    "plugin_list", "plugin_logs", "plugin_restart", "plugin_set_enabled", "plugin_set_hidden",
-    "plugin_set_order", "polish_effort", "polish_model", "provider_models", "refresh_all_models",
-    "refresh_provider_models", "reload_a2a", "remove_acp", "remove_provider",
-    "reset_prompt_section", "reset_provider_models", "sandboxes_list", "search_provider_test",
-    "search_settings_get", "search_settings_set", "search_status", "search_test", "sessions_status",
-    "set_advisor_default_effort", "set_advisor_default_model", "set_advisor_immune_turns",
-    "set_advisor_max_consults", "set_advisor_notes_per_update", "set_advisor_sync_backlog",
-    "set_always_ask", "set_approvals", "set_auto_archive", "set_aws_profile",
-    "set_builtins_disabled", "set_communication", "set_compact_style", "set_decision_mode",
-    "set_decision_share", "set_decision_training", "set_default_tool_categories", "set_effort",
-    "set_end_phrases", "set_escalate_effort", "set_escalate_model", "set_hint_limit",
-    "set_input_devices", "set_knowledge_harvester_effort", "set_knowledge_harvester_model",
-    "set_max_salvages", "set_max_tool_rounds", "set_mcp_category", "set_mcp_hidden",
-    "set_meeting_live_diarization", "set_model", "set_model_favorite", "set_model_limits",
-    "set_peek_threshold", "set_polish_effort", "set_polish_enabled", "set_polish_model",
-    "set_prompt_section", "set_prompt_section_enabled", "set_pty_idle", "set_schedule_run_timeout",
-    "set_shape", "set_shape_enabled", "set_status_every", "set_stream_idle", "set_stt_engine",
-    "set_subagent_effort", "set_subagent_model", "set_subagent_timeout", "set_theuth_agent_effort",
-    "set_theuth_agent_model", "set_title_effort", "set_title_model", "set_tool_category",
-    "set_vision_effort", "set_vision_model", "subagent_effort", "subagent_model",
-    "test_summary_call", "theuth_agent_effort", "theuth_agent_model", "title_effort", "title_model",
-    "update_apply", "update_status", "upsert_tool_category", "vision_effort", "vision_model",
-    "voice_mlx_download", "voice_mlx_status", "voice_settings", "voice_status",
+    "a2a_export_put",
+    "a2a_exports",
+    "a2a_status",
+    "add_acp",
+    "autoresearch.mechanism",
+    "autoresearch.settings.get",
+    "autoresearch.settings.set",
+    "calendar_settings_get",
+    "calendar_settings_set",
+    "computer_permissions",
+    "config_flag_get",
+    "config_flag_set",
+    "decision_loaded",
+    "decision_mode",
+    "decision_stats",
+    "decision_training",
+    "delete_decision_training",
+    "delete_tool_category",
+    "dictation_status",
+    "dictionary_counts",
+    "dictionary_delete",
+    "dictionary_list",
+    "dictionary_put",
+    "dictionary_search",
+    "documents_status",
+    "endless_settings_get",
+    "endless_settings_set",
+    "engine_caps",
+    "escalate_effort",
+    "escalate_model",
+    "get_always_ask",
+    "get_approvals",
+    "get_communication",
+    "handoffs_list",
+    "info",
+    "knowledge_harvester_effort",
+    "knowledge_harvester_model",
+    "list_acp",
+    "list_acp_registry",
+    "list_aws_profiles",
+    "list_builtins",
+    "list_input_devices",
+    "list_mcp",
+    "list_models",
+    "list_project_styles",
+    "list_prompt_sections",
+    "list_providers",
+    "list_schedules",
+    "list_tool_categories",
+    "local_servers_probe",
+    "mcp_server_audit",
+    "meeting_live_diarization",
+    "meeting_settings_get",
+    "meeting_settings_set",
+    "meeting_speaker_delete",
+    "meeting_speakers",
+    "meeting_template_delete",
+    "meeting_template_put",
+    "meeting_template_reset",
+    "meeting_templates",
+    "mesh_set_class",
+    "mesh_set_hub",
+    "mesh_status",
+    "plugin_approve",
+    "plugin_get",
+    "plugin_list",
+    "plugin_logs",
+    "plugin_restart",
+    "plugin_set_enabled",
+    "plugin_set_hidden",
+    "plugin_set_order",
+    "polish_effort",
+    "polish_model",
+    "provider_models",
+    "refresh_all_models",
+    "refresh_provider_models",
+    "reload_a2a",
+    "remove_acp",
+    "remove_provider",
+    "reset_prompt_section",
+    "reset_provider_models",
+    "sandboxes_list",
+    "search_provider_test",
+    "search_settings_get",
+    "search_settings_set",
+    "search_status",
+    "search_test",
+    "sessions_status",
+    "set_advisor_default_effort",
+    "set_advisor_default_model",
+    "set_advisor_immune_turns",
+    "set_advisor_max_consults",
+    "set_advisor_notes_per_update",
+    "set_advisor_sync_backlog",
+    "set_always_ask",
+    "set_approvals",
+    "set_auto_archive",
+    "set_aws_profile",
+    "set_builtins_disabled",
+    "set_communication",
+    "set_compact_style",
+    "set_decision_mode",
+    "set_decision_share",
+    "set_decision_training",
+    "set_default_tool_categories",
+    "set_effort",
+    "set_end_phrases",
+    "set_escalate_effort",
+    "set_escalate_model",
+    "set_hint_limit",
+    "set_input_devices",
+    "set_knowledge_harvester_effort",
+    "set_knowledge_harvester_model",
+    "set_max_salvages",
+    "set_max_tool_rounds",
+    "set_mcp_category",
+    "set_mcp_hidden",
+    "set_meeting_live_diarization",
+    "set_model",
+    "set_model_favorite",
+    "set_model_limits",
+    "set_peek_threshold",
+    "set_polish_effort",
+    "set_polish_enabled",
+    "set_polish_model",
+    "set_prompt_section",
+    "set_prompt_section_enabled",
+    "set_pty_idle",
+    "set_schedule_run_timeout",
+    "set_shape",
+    "set_shape_enabled",
+    "set_status_every",
+    "set_stream_idle",
+    "set_stt_engine",
+    "set_subagent_effort",
+    "set_subagent_model",
+    "set_subagent_timeout",
+    "set_theuth_agent_effort",
+    "set_theuth_agent_model",
+    "set_title_effort",
+    "set_title_model",
+    "set_tool_category",
+    "set_vision_effort",
+    "set_vision_model",
+    "subagent_effort",
+    "subagent_model",
+    "test_summary_call",
+    "theuth_agent_effort",
+    "theuth_agent_model",
+    "title_effort",
+    "title_model",
+    "update_apply",
+    "update_status",
+    "upsert_tool_category",
+    "vision_effort",
+    "vision_model",
+    "voice_mlx_download",
+    "voice_mlx_status",
+    "voice_settings",
+    "voice_status",
 ];
 
 /// Substrings no allowlisted name may contain (227 §2 security review).
 pub const NEVER_FORWARDABLE: &[&str] = &[
-    "send_input", "steer", "terminal", "audio", "meeting_get", "list_sessions", "vault_",
-    "mesh_set_messaging", "mesh_set_nearby", "contact_", "logout", "login", "secret", "token",
+    "send_input",
+    "steer",
+    "terminal",
+    "audio",
+    "meeting_get",
+    "list_sessions",
+    "vault_",
+    "mesh_set_messaging",
+    "mesh_set_nearby",
+    "contact_",
+    "logout",
+    "login",
+    "secret",
+    "token",
     "calendar_source",
 ];
 
@@ -375,7 +508,11 @@ pub fn needs_press(method: &str, params: &Value) -> bool {
     match method {
         "plugin_approve" => true,
         "set_always_ask" => {
-            params.get("on").or_else(|| params.get(2)).and_then(Value::as_bool) == Some(false)
+            params
+                .get("on")
+                .or_else(|| params.get(2))
+                .and_then(Value::as_bool)
+                == Some(false)
         }
         _ => false,
     }
@@ -397,11 +534,17 @@ pub async fn call_one(
     // Here the caller's own connection may be the press; a forwarded call never is.
     if needs_press(method, params) && !(here && secrets::rpc::human_press(ext)) {
         let what = if here { "" } else { " on that machine" };
-        return Err(error(NEEDS_PRESS, format!("{method} needs the owner's press{what}")));
+        return Err(error(
+            NEEDS_PRESS,
+            format!("{method} needs the owner's press{what}"),
+        ));
     }
     if here {
         let Some(local) = &reach.local else {
-            return Err(error(NOT_APPLICABLE, "this engine has no local API to run settings calls"));
+            return Err(error(
+                NOT_APPLICABLE,
+                "this engine has no local API to run settings calls",
+            ));
         };
         return match tokio::time::timeout(forward::TIMEOUT, dispatch(local, ext, method, params))
             .await
@@ -451,7 +594,11 @@ pub async fn call_all(
     params: &Value,
 ) -> Vec<NodeResult> {
     let calls = targets.iter().map(|(engine, name)| async move {
-        node_result(engine, name, call_one(reach, ext, engine, method, params).await)
+        node_result(
+            engine,
+            name,
+            call_one(reach, ext, engine, method, params).await,
+        )
     });
     futures::future::join_all(calls).await
 }
@@ -492,7 +639,9 @@ pub fn values_of(
             if row.status == NodeStatus::Offline {
                 continue;
             }
-            out.entry(row.engine).or_default().insert(key.clone(), row.value);
+            out.entry(row.engine)
+                .or_default()
+                .insert(key.clone(), row.value);
         }
     }
     out
@@ -537,7 +686,11 @@ async fn roster() -> RpcResult<Roster> {
         Err(_) => None,
     };
     let Some(st) = status else {
-        return Ok(Roster { me, name: platform::process::hostname().to_owned(), peers: Vec::new() });
+        return Ok(Roster {
+            me,
+            name: platform::process::hostname().to_owned(),
+            peers: Vec::new(),
+        });
     };
     if !me.contains(&st.self_id.0) {
         me.insert(0, st.self_id.0.clone());
@@ -581,7 +734,10 @@ impl Roster {
             }
         };
         if out.len() > MAX_ENGINES {
-            return Err(error(INVALID_PARAMS_CODE, format!("at most {MAX_ENGINES} engines")));
+            return Err(error(
+                INVALID_PARAMS_CODE,
+                format!("at most {MAX_ENGINES} engines"),
+            ));
         }
         Ok(out)
     }
@@ -599,13 +755,20 @@ pub fn getter_keys(keys: Vec<String>) -> RpcResult<Vec<String>> {
         }
     }
     if out.len() > MAX_KEYS {
-        return Err(error(INVALID_PARAMS_CODE, format!("at most {MAX_KEYS} keys")));
+        return Err(error(
+            INVALID_PARAMS_CODE,
+            format!("at most {MAX_KEYS} keys"),
+        ));
     }
     Ok(out)
 }
 
 async fn reach(rt: &Runtime, me: Vec<String>) -> Reach {
-    Reach { me, local: local_api(rt), transport: forward::transport().await }
+    Reach {
+        me,
+        local: local_api(rt),
+        transport: forward::transport().await,
+    }
 }
 
 #[async_trait]
@@ -654,8 +817,19 @@ impl MachinesApiServer for Server {
                 .map(|v| v.as_array().is_some_and(|a| !a.is_empty())),
             None => None,
         };
-        let desktop = self.rt.data_dir.join(crate::rpc_engine::DESKTOP_FILE).exists();
-        Ok(caps_of(roster.me[0].clone(), roster.name, host_caps(), desktop, mic, mesh::is_hub()))
+        let desktop = self
+            .rt
+            .data_dir
+            .join(crate::rpc_engine::DESKTOP_FILE)
+            .exists();
+        Ok(caps_of(
+            roster.me[0].clone(),
+            roster.name,
+            host_caps(),
+            desktop,
+            mic,
+            mesh::is_hub(),
+        ))
     }
 
     async fn settings_values(
@@ -670,7 +844,8 @@ impl MachinesApiServer for Server {
         let targets = roster.targets((!engines.is_empty()).then_some(engines))?;
         let reach = reach(&self.rt, roster.me).await;
         let rows = futures::future::join_all(
-            keys.iter().map(|k| call_all(&reach, ext, &targets, k, &Value::Null)),
+            keys.iter()
+                .map(|k| call_all(&reach, ext, &targets, k, &Value::Null)),
         )
         .await;
         Ok(values_of(&keys, rows))

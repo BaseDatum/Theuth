@@ -136,7 +136,10 @@ impl PromptState {
         if self.is_disabled(id) {
             ""
         } else {
-            self.overrides.get(id).map(String::as_str).unwrap_or(default)
+            self.overrides
+                .get(id)
+                .map(String::as_str)
+                .unwrap_or(default)
         }
     }
 }
@@ -702,7 +705,10 @@ mod tests {
 
         let mut plugins = sample_plugins();
         apply_plugin_overrides(&mut plugins, &overrides);
-        assert_eq!(plugins[0], ("knowledge", "Default knowledge prompt.".to_owned()));
+        assert_eq!(
+            plugins[0],
+            ("knowledge", "Default knowledge prompt.".to_owned())
+        );
         assert_eq!(plugins[1], ("surface", surface_custom.to_owned()));
 
         // Saving text equal to default removes the override file.
@@ -754,7 +760,13 @@ mod tests {
 
         set(dir.path(), sample_plugins(), STANDING_ID, standing_custom).unwrap();
         set(dir.path(), sample_plugins(), "core.header", header_custom).unwrap();
-        set(dir.path(), sample_plugins(), "plugin.surface", surface_custom).unwrap();
+        set(
+            dir.path(),
+            sample_plugins(),
+            "plugin.surface",
+            surface_custom,
+        )
+        .unwrap();
 
         let h_off = set_enabled(dir.path(), sample_plugins(), "core.header", false).unwrap();
         assert!(!h_off.enabled);
@@ -781,7 +793,13 @@ mod tests {
             assert!(!s.enabled, "expected {id} disabled");
             assert!(s.customized, "expected {id} still customized");
         }
-        assert!(listed.iter().find(|s| s.id == "core.guidance").unwrap().enabled);
+        assert!(
+            listed
+                .iter()
+                .find(|s| s.id == "core.guidance")
+                .unwrap()
+                .enabled
+        );
 
         // Re-enabling preserves custom text and removes disabled.json once empty.
         let h_on = set_enabled(dir.path(), sample_plugins(), "core.header", true).unwrap();
@@ -838,7 +856,13 @@ mod tests {
     fn prompt_state_resolve_returns_empty_for_disabled_sections() {
         let dir = tempfile::tempdir().unwrap();
         set(dir.path(), sample_plugins(), "core.header", "Custom header").unwrap();
-        set(dir.path(), sample_plugins(), "core.advisory", "Custom advisory").unwrap();
+        set(
+            dir.path(),
+            sample_plugins(),
+            "core.advisory",
+            "Custom advisory",
+        )
+        .unwrap();
         set_enabled(dir.path(), sample_plugins(), "core.header", false).unwrap();
         set_enabled(dir.path(), sample_plugins(), "core.consult", false).unwrap();
 
@@ -889,8 +913,20 @@ mod tests {
     #[test]
     fn reset_reenables_disabled_sections() {
         let dir = tempfile::tempdir().unwrap();
-        set(dir.path(), sample_plugins(), STANDING_ID, "Custom standing.\n").unwrap();
-        set(dir.path(), sample_plugins(), "plugin.surface", "Custom surface.").unwrap();
+        set(
+            dir.path(),
+            sample_plugins(),
+            STANDING_ID,
+            "Custom standing.\n",
+        )
+        .unwrap();
+        set(
+            dir.path(),
+            sample_plugins(),
+            "plugin.surface",
+            "Custom surface.",
+        )
+        .unwrap();
         set_enabled(dir.path(), sample_plugins(), STANDING_ID, false).unwrap();
         set_enabled(dir.path(), sample_plugins(), "plugin.surface", false).unwrap();
 

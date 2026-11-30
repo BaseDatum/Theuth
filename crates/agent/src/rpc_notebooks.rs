@@ -1,13 +1,13 @@
 use crate as agent;
+use agent::rpc_document::{check_session_cites, doc_forward, level_str, notebook_chat_counts};
 use agent::{Agents, SessionSummary};
+use document::rpc_support::{doc_send, documents, member_outcome, nb_result, principal};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
+use rpc_core::{ASK_FAILED, Server, lookup, owner};
 use runtime::SessionId;
-use rpc_core::{lookup, owner, ASK_FAILED, Server};
-use agent::rpc_document::{check_session_cites, doc_forward, level_str, notebook_chat_counts};
-use document::rpc_support::{doc_send, documents, member_outcome, nb_result, principal};
 
 /// Notebooks RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "agent", descriptors = rpc_descriptors, audience = "owner")]
@@ -172,7 +172,6 @@ pub trait AgentNotebooksApi {
 
 #[async_trait]
 impl AgentNotebooksApiServer for Server {
-
     async fn notebook_list(&self, archived: Option<bool>) -> RpcResult<Vec<document::Notebook>> {
         let mut list = doc_send(
             &documents()?,

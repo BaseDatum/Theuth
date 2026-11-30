@@ -122,7 +122,10 @@ pub trait JobsApi {
 #[async_trait]
 impl JobsApiServer for Server {
     async fn list_jobs(&self, ext: &Extensions, session: SessionId) -> RpcResult<Vec<JobView>> {
-        self.authorize(ext, session).await?;
+        self.authorize_fwd(ext, session).await?;
+        if let Some(reply) = forward::route(ext, session, "list_jobs", (session,)).await? {
+            return Ok(reply);
+        }
         ask::<Jobs, _>(JOBS_ACTOR, ListJobs(session)).await
     }
     async fn job_history(
@@ -171,9 +174,13 @@ impl JobsApiServer for Server {
     }
 
     /// Every RPC caller is a human surface (TUI `/jobs kill`, the desktop
-    /// row): the model learns of the kill by a one-line `<job_result>`.
+    /// row, or a terminal tile's close button): the model learns of the kill
+    /// by a one-line `<job_result>`.
     async fn cancel_job(&self, ext: &Extensions, session: SessionId, id: JobId) -> RpcResult<()> {
-        self.authorize(ext, session).await?;
+        self.authorize_fwd(ext, session).await?;
+        if let Some(reply) = forward::route(ext, session, "cancel_job", (session, &id)).await? {
+            return Ok(reply);
+        }
         ask::<Jobs, _>(
             JOBS_ACTOR,
             CancelJob {
@@ -283,7 +290,12 @@ impl JobsApiServer for Server {
             let Some(peer) = rpc_engine::pty_peer(ext, engine.as_deref()).await? else {
                 return Ok(None);
             };
-            let open = rpc_engine::PtyOpen::Job { session, job: job.clone(), rows, cols };
+            let open = rpc_engine::PtyOpen::Job {
+                session,
+                job: job.clone(),
+                rows,
+                cols,
+            };
             rpc_engine::open(&peer, open).await.map(Some)
         };
         let remote = match remote.await {

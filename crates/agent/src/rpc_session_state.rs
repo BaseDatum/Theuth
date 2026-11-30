@@ -1,8 +1,8 @@
 //! Connection ownership tracking for newly opened private session trees.
 
 use crate::SessionOpen;
-use tools::Retention;
 use rpc_core::Server;
+use tools::Retention;
 
 /// Track private-session ownership for an RPC connection.
 pub trait RpcSessionTrackExt {
@@ -27,5 +27,4 @@ impl RpcSessionTrackExt for Server {
         map.insert(open.root, (open.root, peer));
         map.insert(open.session, (open.root, peer));
     }
-
 }

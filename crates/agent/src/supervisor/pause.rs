@@ -170,6 +170,7 @@ pub(super) async fn paused_desks(store: &Store, data_dir: &Path) -> Vec<(String,
 /// once the first sync with the mesh is done (it resumes the tree, or closes
 /// the turn when the task it served moved to another engine meanwhile).
 /// Without peers nothing is held. `(agent, desk)`, `already` skipped.
+#[cfg(test)]
 pub(super) async fn sync_held(
     store: &Store,
     data_dir: &Path,
@@ -219,6 +220,7 @@ pub(super) async fn sync_held_with_peers(
 /// fails `interrupted_by_restart` (50 §7) except those addressed to a paused
 /// agent's tree, which its un-pause delivers. Returns [`paused_desks`] plus
 /// (182 M2a) [`sync_held`].
+#[cfg(test)]
 pub(super) async fn boot_accounting(store: &Store, data_dir: &Path) -> Vec<(String, SessionId)> {
     boot_accounting_with_peers(store, data_dir, None).await
 }

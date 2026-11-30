@@ -218,6 +218,39 @@ pub trait Secrets: Send + Sync {
 
 static INSTALLED: OnceLock<Arc<dyn Secrets>> = OnceLock::new();
 
+#[cfg(test)]
+static TEST_OVERRIDE: std::sync::RwLock<Option<Arc<dyn Secrets>>> = std::sync::RwLock::new(None);
+
+/// Scoped test-only override for [`INSTALLED`]; restores `None` on drop so
+/// tests that assert the uninstalled identity path stay isolated.
+#[cfg(test)]
+pub(crate) struct TestSecretsGuard;
+
+#[cfg(test)]
+impl Drop for TestSecretsGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = TEST_OVERRIDE.write() {
+            *g = None;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_override(s: Arc<dyn Secrets>) -> TestSecretsGuard {
+    *TEST_OVERRIDE.write().expect("test secrets lock") = Some(s);
+    TestSecretsGuard
+}
+
+fn active() -> Option<Arc<dyn Secrets>> {
+    #[cfg(test)]
+    if let Ok(g) = TEST_OVERRIDE.read()
+        && let Some(s) = g.as_ref()
+    {
+        return Some(Arc::clone(s));
+    }
+    INSTALLED.get().cloned()
+}
+
 /// Install the vault. Once per process; a second call is logged and ignored.
 pub fn install(s: Arc<dyn Secrets>) {
     if INSTALLED.set(s).is_err() {
@@ -238,17 +271,17 @@ pub fn mentions(args: &serde_json::Value) -> bool {
 
 /// 225: `Some(text)` while this engine's vault is sealed; `None` unsealed or without a vault.
 pub fn sealed() -> Option<String> {
-    INSTALLED.get().and_then(|s| s.sealed())
+    active().and_then(|s| s.sealed())
 }
 
 /// Expand placeholders in `args`; `Ok(0)` when nothing is installed.
 pub fn expand(args: &mut serde_json::Value) -> Result<usize, String> {
-    INSTALLED.get().map_or(Ok(0), |s| s.expand(args))
+    active().map_or(Ok(0), |s| s.expand(args))
 }
 
 /// [`Secrets::expand_with`]; without a hook, `Ok(0)` when nothing was fetched.
 pub fn expand_with(args: &mut serde_json::Value, fetched: &Fetched) -> Result<usize, String> {
-    match INSTALLED.get() {
+    match active() {
         Some(s) => s.expand_with(args, fetched),
         None if fetched.is_empty() => Ok(0),
         None => Err("external secrets are not supported here".to_owned()),
@@ -257,14 +290,12 @@ pub fn expand_with(args: &mut serde_json::Value, fetched: &Fetched) -> Result<us
 
 /// [`Secrets::external_access`]; empty when nothing is installed.
 pub fn external_access(tool: &str, args: &serde_json::Value) -> Vec<ExternalAccess> {
-    INSTALLED
-        .get()
-        .map_or_else(Vec::new, |s| s.external_access(tool, args))
+    active().map_or_else(Vec::new, |s| s.external_access(tool, args))
 }
 
 /// [`Secrets::resolve_external`]; nothing fetched when nothing is installed.
 pub async fn resolve_external(args: &serde_json::Value, cx: ResolveCx) -> Result<Fetched, String> {
-    match INSTALLED.get() {
+    match active() {
         Some(s) => s.resolve_external(args, cx).await,
         None => Ok(Fetched::default()),
     }
@@ -273,33 +304,35 @@ pub async fn resolve_external(args: &serde_json::Value, cx: ResolveCx) -> Result
 /// Replace known values in `text` with their placeholders; identity when
 /// nothing is installed.
 pub fn redact(text: &str) -> Cow<'_, str> {
-    INSTALLED
-        .get()
-        .map_or(Cow::Borrowed(text), |s| s.redact(text))
+    match active() {
+        Some(s) => match s.redact(text) {
+            Cow::Borrowed(_) => Cow::Borrowed(text),
+            Cow::Owned(o) => Cow::Owned(o),
+        },
+        None => Cow::Borrowed(text),
+    }
 }
 
 /// [`redact`] over every string in a JSON value; identity when nothing is installed.
 pub fn redact_value(v: &mut serde_json::Value) {
-    if let Some(s) = INSTALLED.get() {
+    if let Some(s) = active() {
         s.redact_value(v);
     }
 }
 
 /// Byte ranges [`redact`] would replace; empty when nothing is installed.
 pub fn redact_spans(text: &str) -> Vec<Range<usize>> {
-    INSTALLED
-        .get()
-        .map_or_else(Vec::new, |s| s.redact_spans(text))
+    active().map_or_else(Vec::new, |s| s.redact_spans(text))
 }
 
 /// Longest literal [`redact_spans`] can match; `0` when nothing is installed.
 pub fn max_literal_len() -> usize {
-    INSTALLED.get().map_or(0, |s| s.max_literal_len())
+    active().map_or(0, |s| s.max_literal_len())
 }
 
 /// [`redact`] over `content` and every string in `structured`.
 pub fn redact_output(out: &mut ToolOutput) {
-    let Some(s) = INSTALLED.get() else { return };
+    let Some(s) = active() else { return };
     if let Cow::Owned(clean) = s.redact(&out.content) {
         out.content = clean;
     }

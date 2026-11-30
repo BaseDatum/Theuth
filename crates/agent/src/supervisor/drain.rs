@@ -212,7 +212,8 @@ impl Message<Drain> for Agents {
             }
             // Fold the WAL into the main DB file before process exit so a large
             // WAL does not persist across restarts; bounded so shutdown never hangs.
-            match tokio::time::timeout(Duration::from_secs(2), store.wal_checkpoint_truncate()).await
+            match tokio::time::timeout(Duration::from_secs(2), store.wal_checkpoint_truncate())
+                .await
             {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => tracing::warn!("drain: WAL checkpoint failed: {e:#}"),
@@ -343,9 +344,7 @@ impl Message<ThawFromBackground> for Agents {
             .sessions
             .iter()
             .filter(|(id, live)| {
-                !live.actor.is_alive()
-                    || self.running.contains(id)
-                    || open_sessions.contains(id)
+                !live.actor.is_alive() || self.running.contains(id) || open_sessions.contains(id)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -362,7 +361,10 @@ impl Message<ThawFromBackground> for Agents {
         }
         let count = open.len() as u32;
         if !open.is_empty() {
-            tracing::info!(open = count, "ios_background: thawing and resuming open turns");
+            tracing::info!(
+                open = count,
+                "ios_background: thawing and resuming open turns"
+            );
             self.resume_scan(&open).await;
         }
         count

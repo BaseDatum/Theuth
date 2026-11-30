@@ -1,8 +1,8 @@
 use crate as tools;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, ask};
 use tools::{SetPtyIdle, ToolRegistry};
-use rpc_core::{ask, Server};
 
 /// Settings RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "tools", descriptors = rpc_descriptors, audience = "owner")]
@@ -15,7 +15,6 @@ pub trait ToolsSettingsApi {
 
 #[async_trait]
 impl ToolsSettingsApiServer for Server {
-
     async fn set_pty_idle(&self, seconds: u64) -> RpcResult<()> {
         ask::<ToolRegistry, _>(tools::REGISTRY_ACTOR, SetPtyIdle { seconds }).await
     }

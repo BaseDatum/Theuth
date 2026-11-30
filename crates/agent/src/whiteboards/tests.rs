@@ -21,7 +21,8 @@ m5 on c3 v3 · sent · \"page says: tab bar, item 3\"
 </whiteboard>
 ";
 
-const EDITED_CHANGES: &str = "<whiteboard_changes whiteboard=\"01a2f3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b\">
+const EDITED_CHANGES: &str =
+    "<whiteboard_changes whiteboard=\"01a2f3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b\">
 -c1 archived
 -l1 removed
 -m4 answered
@@ -125,8 +126,20 @@ fn parses_the_contract_outline() {
     assert_eq!(f.cards.len(), 5);
     let c2 = &f.cards[&2];
     assert_eq!(
-        (c2.kind.as_str(), c2.title.as_str(), c2.versions, c2.state, c2.tag.as_deref()),
-        ("page", "Mock A — grouped", Some(1), CardState::Dimmed, Some("header kept; grouping rejected"))
+        (
+            c2.kind.as_str(),
+            c2.title.as_str(),
+            c2.versions,
+            c2.state,
+            c2.tag.as_deref()
+        ),
+        (
+            "page",
+            "Mock A — grouped",
+            Some(1),
+            CardState::Dimmed,
+            Some("header kept; grouping rejected")
+        )
     );
     assert_eq!(f.cards[&3].versions, Some(2));
     assert_eq!(f.cards[&4].extras, " · 3 lines · #7419");
@@ -149,7 +162,10 @@ fn parses_the_contract_outline() {
     );
     let m4 = &f.marks[&4];
     assert_eq!((m4.on.as_str(), m4.state), ("c3 v2", MarkState::Sent));
-    assert_eq!(m4.rest, " · \"page says: tab bar, item 3\" · handwriting: \"no third tab\"");
+    assert_eq!(
+        m4.rest,
+        " · \"page says: tab bar, item 3\" · handwriting: \"no third tab\""
+    );
     // Every line re-renders byte for byte: what the parser keeps is what B1 wrote.
     assert_eq!(render(&f), FIXTURE);
 }
@@ -180,7 +196,10 @@ fn changes_without_a_block_are_ignored() {
         "changes before the block are not applied"
     );
     // No baseline → the full block.
-    assert_eq!(turn_messages(&[board(EDITED)], &[EDITED_CHANGES]), vec![EDITED.to_owned()]);
+    assert_eq!(
+        turn_messages(&[board(EDITED)], &[EDITED_CHANGES]),
+        vec![EDITED.to_owned()]
+    );
 }
 
 #[test]
@@ -192,7 +211,10 @@ fn brief_line_is_not_a_baseline() {
     );
     assert_eq!(parse_outline(&brief), None);
     assert_eq!(Baseline::of(&[brief.as_str()], ID), None);
-    assert_eq!(turn_messages(&[board(FIXTURE)], &[brief.as_str()]), vec![FIXTURE.to_owned()]);
+    assert_eq!(
+        turn_messages(&[board(FIXTURE)], &[brief.as_str()]),
+        vec![FIXTURE.to_owned()]
+    );
 }
 
 #[test]
@@ -207,7 +229,9 @@ fn diff_golden() {
     let out = turn_messages(&[board(&filled)], &[FIXTURE, EDITED_CHANGES]);
     assert_eq!(
         out,
-        vec![format!("<whiteboard_changes whiteboard=\"{ID}\">\n~c6 filled v1\n</whiteboard_changes>")]
+        vec![format!(
+            "<whiteboard_changes whiteboard=\"{ID}\">\n~c6 filled v1\n</whiteboard_changes>"
+        )]
     );
     // Nothing moved: no message.
     assert!(turn_messages(&[board(FIXTURE)], &[FIXTURE]).is_empty());
@@ -263,7 +287,10 @@ fn changes_round_trip() {
     assert_eq!(first.len(), 1);
     let history = [FIXTURE.to_owned(), first[0].clone()];
     assert_eq!(Baseline::of(&history, ID).as_ref(), Some(&next));
-    assert!(turn_messages(&[board(&text)], &history).is_empty(), "applied: no further diff");
+    assert!(
+        turn_messages(&[board(&text)], &history).is_empty(),
+        "applied: no further diff"
+    );
     // And back: the preset goes, the frame goes, the mark unpins.
     let mut back = next.clone();
     back.frames.get_mut(&1).unwrap().preset = None;
@@ -279,7 +306,9 @@ fn changes_round_trip() {
 
 #[test]
 fn cap_at_40_lines_heals_next_turn() {
-    let empty = format!("<whiteboard id=\"{ID}\" title=\"t\" cards=\"0\" links=\"0\" marks=\"0\">\n</whiteboard>\n");
+    let empty = format!(
+        "<whiteboard id=\"{ID}\" title=\"t\" cards=\"0\" links=\"0\" marks=\"0\">\n</whiteboard>\n"
+    );
     let mut f = parse_outline(&empty).unwrap();
     for n in 1..=50 {
         f.cards.insert(n, sticky(n, n));
@@ -287,7 +316,10 @@ fn cap_at_40_lines_heals_next_turn() {
     let full = render(&f);
     let first = turn_messages(&[board(&full)], &[empty.as_str()]);
     let lines: Vec<&str> = first[0].lines().collect();
-    assert_eq!(lines.iter().filter(|l| l.starts_with('+')).count(), MAX_CHANGES);
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with('+')).count(),
+        MAX_CHANGES
+    );
     assert!(lines.contains(&"… 10 more changes — wb_read for the full outline"));
     assert!(lines.contains(&"+c40 sticky \"Note 40\" · live · 1 lines · #0000 · in loose row 40"));
     let history = vec![empty.clone(), first[0].clone()];
@@ -295,16 +327,25 @@ fn cap_at_40_lines_heals_next_turn() {
     assert_eq!(second[0].lines().filter(|l| l.starts_with('+')).count(), 10);
     assert!(!second[0].contains("more changes"));
     let history = vec![empty, first[0].clone(), second[0].clone()];
-    assert!(turn_messages(&[board(&full)], &history).is_empty(), "healed");
+    assert!(
+        turn_messages(&[board(&full)], &history).is_empty(),
+        "healed"
+    );
 }
 
 #[test]
 fn full_block_again_after_compaction() {
     // Before the compaction the transcript holds the block: a change note only.
-    assert_eq!(turn_messages(&[board(EDITED)], &[FIXTURE]), vec![EDITED_CHANGES.to_owned()]);
+    assert_eq!(
+        turn_messages(&[board(EDITED)], &[FIXTURE]),
+        vec![EDITED_CHANGES.to_owned()]
+    );
     // The compacted context starts from a summary: no baseline, so the full block again.
     let compacted = ["<summary>we compared three mocks</summary>", EDITED_CHANGES];
-    assert_eq!(turn_messages(&[board(EDITED)], &compacted), vec![EDITED.to_owned()]);
+    assert_eq!(
+        turn_messages(&[board(EDITED)], &compacted),
+        vec![EDITED.to_owned()]
+    );
 }
 
 #[test]
@@ -364,22 +405,34 @@ fn context_and_image_lines() {
     assert_eq!(out[0], FIXTURE);
     assert_eq!(
         out[1],
-        format!("<whiteboard_changes whiteboard=\"{ID}\">\n{}\n</whiteboard_changes>", lines.join("\n"))
+        format!(
+            "<whiteboard_changes whiteboard=\"{ID}\">\n{}\n</whiteboard_changes>",
+            lines.join("\n")
+        )
     );
     // Later: context first, then the changes, in one note; context is not a change.
     let mut e = b.clone();
     e.text = EDITED.to_owned();
     let out = turn_messages(&[e], &[FIXTURE]);
     assert_eq!(out.len(), 1);
-    assert!(out[0].starts_with(&format!("<whiteboard_changes whiteboard=\"{ID}\">\n{}\n-c1 archived\n", lines.join("\n"))));
-    assert_eq!(Baseline::of(&[FIXTURE, out[0].as_str()], ID), parse_outline(EDITED));
+    assert!(out[0].starts_with(&format!(
+        "<whiteboard_changes whiteboard=\"{ID}\">\n{}\n-c1 archived\n",
+        lines.join("\n")
+    )));
+    assert_eq!(
+        Baseline::of(&[FIXTURE, out[0].as_str()], ID),
+        parse_outline(EDITED)
+    );
     // `no vision` is said as such.
     let ctx = WbSendContext {
         omitted: 2,
         omitted_why: Some("no vision".into()),
         ..WbSendContext::default()
     };
-    assert_eq!(context_lines(&ctx, &BTreeMap::new(), None), vec!["images omitted: 2 (no vision)"]);
+    assert_eq!(
+        context_lines(&ctx, &BTreeMap::new(), None),
+        vec!["images omitted: 2 (no vision)"]
+    );
 }
 
 #[test]
@@ -396,7 +449,9 @@ fn more_than_three_whiteboards() {
     let out = turn_messages(&boards, &[] as &[&str]);
     assert_eq!(out.len(), 4, "three blocks and one message of brief lines");
     for (msg, i) in out.iter().zip([5, 4, 3]) {
-        assert!(msg.starts_with(&format!("<whiteboard id=\"019a0000-0000-7000-8000-00000000000{i}\"")));
+        assert!(msg.starts_with(&format!(
+            "<whiteboard id=\"019a0000-0000-7000-8000-00000000000{i}\""
+        )));
         assert!(!msg.contains("brief="));
     }
     assert_eq!(
@@ -422,7 +477,10 @@ fn quote_cuts_and_escapes() {
     assert_eq!(q.chars().count(), 82);
     assert!(q.ends_with("…\""));
     assert_eq!(unquote(&q).unwrap().0.chars().count(), 80);
-    assert_eq!(unquote("\"a\\\"b\" rest"), Some(("a\"b".to_owned(), " rest")));
+    assert_eq!(
+        unquote("\"a\\\"b\" rest"),
+        Some(("a\"b".to_owned(), " rest"))
+    );
 }
 
 #[test]
@@ -449,19 +507,31 @@ fn marker_binds_only_an_owners_readable_whiteboard() {
         trashed: false,
     };
     assert_eq!(marker_refusal(true, &live), None);
-    assert!(marker_refusal(false, &live).is_some(), "a peer's / contact's / channel's marker");
+    assert!(
+        marker_refusal(false, &live).is_some(),
+        "a peer's / contact's / channel's marker"
+    );
     let note = MarkerDoc::Readable {
         whiteboard: false,
         trashed: false,
     };
-    assert_eq!(marker_refusal(true, &note).as_deref(), Some("not a whiteboard"));
+    assert_eq!(
+        marker_refusal(true, &note).as_deref(),
+        Some("not a whiteboard")
+    );
     let trashed = MarkerDoc::Readable {
         whiteboard: true,
         trashed: true,
     };
-    assert_eq!(marker_refusal(true, &trashed).as_deref(), Some("in the trash"));
+    assert_eq!(
+        marker_refusal(true, &trashed).as_deref(),
+        Some("in the trash")
+    );
     let missing = MarkerDoc::Unreadable("no such document".into());
-    assert_eq!(marker_refusal(true, &missing).as_deref(), Some("no such document"));
+    assert_eq!(
+        marker_refusal(true, &missing).as_deref(),
+        Some("no such document")
+    );
 }
 
 /// 218 M6: an outline this engine cannot read becomes a one-line notice, once per context, never a
@@ -479,7 +549,10 @@ fn unreadable_outline_is_a_notice_once_per_context() {
     assert!(unavailable_messages(&failed, &out).is_empty(), "said once");
     assert_eq!(Baseline::of(&out, ID), None, "not a baseline");
     // Once the outline is readable again, the full block follows the notice.
-    assert_eq!(turn_messages(&[board(FIXTURE)], &out), vec![FIXTURE.to_owned()]);
+    assert_eq!(
+        turn_messages(&[board(FIXTURE)], &out),
+        vec![FIXTURE.to_owned()]
+    );
     // Reasons are flattened: no quotes, brackets or newlines reach the attribute.
     let odd = unavailable_line(ID, "bad \"x\" <y>\nz");
     assert!(odd.contains("reason=\"bad  x   y  z\""), "{odd}");

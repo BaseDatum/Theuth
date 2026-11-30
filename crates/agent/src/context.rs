@@ -1765,7 +1765,11 @@ fn binary_items(
                     && !mask.has(BinaryAt { part, image: None })
                 {
                     let mime = att.mime();
-                    let format = mime.rsplit('/').next().unwrap_or(&mime).to_ascii_uppercase();
+                    let format = mime
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&mime)
+                        .to_ascii_uppercase();
                     out.push(ContextItem {
                         target: ContextTarget::Binary {
                             owner,
@@ -3380,12 +3384,8 @@ mod tests {
     fn text_and_pointer_attachments_reload_as_removable_chips() {
         let msg = ChatMessage::user(MessageContent::from_parts(vec![
             ContentPart::Text("please inspect these".into()),
-            ContentPart::Text(
-                "the user attached: /work/notes.md\n\n```md\n# Hello\n```".into(),
-            ),
-            ContentPart::Text(
-                "the user attached: /work/diagram.svg\n\n```svg\n<svg/>\n```".into(),
-            ),
+            ContentPart::Text("the user attached: /work/notes.md\n\n```md\n# Hello\n```".into()),
+            ContentPart::Text("the user attached: /work/diagram.svg\n\n```svg\n<svg/>\n```".into()),
             ContentPart::Text(
                 "the user attached: /work/page.html\n\n```html\n<h1>Hi</h1>\n```".into(),
             ),
@@ -3450,7 +3450,19 @@ mod tests {
 
         let projected = project(&msg, mask).expect("still has words and remaining parts");
         assert_eq!(projected.content.parts().len(), 4);
-        assert!(projected.content.texts().iter().all(|t| !t.contains("notes.md") && !t.contains("bundle.zip")));
-        assert!(projected.content.texts().iter().any(|t| t.contains("diagram.svg")));
+        assert!(
+            projected
+                .content
+                .texts()
+                .iter()
+                .all(|t| !t.contains("notes.md") && !t.contains("bundle.zip"))
+        );
+        assert!(
+            projected
+                .content
+                .texts()
+                .iter()
+                .any(|t| t.contains("diagram.svg"))
+        );
     }
 }

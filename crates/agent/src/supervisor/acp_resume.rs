@@ -1072,7 +1072,13 @@ mod tests {
             "prompt": "work",
             "opened_at": 1,
         });
-        assert!(store.acp_turn_open(top_journaled, &payload).await.unwrap().is_some());
+        assert!(
+            store
+                .acp_turn_open(top_journaled, &payload)
+                .await
+                .unwrap()
+                .is_some()
+        );
 
         let since = chrono::Utc::now() - chrono::Duration::days(7);
         let found = store.midprompt_acp_children(since).await.unwrap();
@@ -1097,10 +1103,22 @@ mod tests {
                 })
             )
         };
-        assert!(acp_live(&b, top_mid), "mid-prompt root ACP session respawned");
-        assert!(acp_live(&b, top_journaled), "journaled root ACP session respawned");
-        assert!(!acp_live(&b, top_archived), "archived root ACP session not respawned");
-        assert!(!acp_live(&b, top_idle), "idle root ACP session not respawned");
+        assert!(
+            acp_live(&b, top_mid),
+            "mid-prompt root ACP session respawned"
+        );
+        assert!(
+            acp_live(&b, top_journaled),
+            "journaled root ACP session respawned"
+        );
+        assert!(
+            !acp_live(&b, top_archived),
+            "archived root ACP session not respawned"
+        );
+        assert!(
+            !acp_live(&b, top_idle),
+            "idle root ACP session not respawned"
+        );
 
         let boot = b.boot.as_ref().expect("boot pass active");
         assert_eq!(
@@ -1131,7 +1149,10 @@ mod tests {
             })
             .await;
         }
-        assert!(b.boot.is_none(), "boot pass settles cleanly for parent=None roots");
+        assert!(
+            b.boot.is_none(),
+            "boot pass settles cleanly for parent=None roots"
+        );
     }
 
     /// What the fixture's bus carried.
