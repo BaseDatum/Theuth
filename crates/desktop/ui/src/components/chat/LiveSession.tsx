@@ -1,11 +1,12 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { HatGlasses } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { FoldHorizontal, HatGlasses, UnfoldHorizontal } from 'lucide-react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { AdvisorPill } from '@/components/chat/AdvisorPill'
 import { useAdvisor } from '@/components/chat/advisor'
 import { Composer } from '@/components/chat/Composer'
@@ -28,6 +29,7 @@ import { disconnectText, inTree, remaining, resumed, usePrivate } from '@/lib/pr
 import { ownedElsewhere } from '@/lib/owner'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { type SearchDestination, isSearchDestination, useSearchOrigin } from '@/lib/search'
+import { TRANSCRIPT_MAX_WIDTH, useTranscriptWidth } from '@/lib/transcript-width'
 import { useScope } from '@/store/engine-scope'
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import { freshness, on, useSessionField, useSessions } from '@/store/sessions'
@@ -125,12 +127,71 @@ export function LiveSession({ session, first, aboveComposer }: { session: string
       <BackgroundArea key={`d:${session}`} session={session} trailing={advised ? <AdvisorPill session={session} /> : undefined} />
       <WebPill session={session} />
       {aboveComposer}
-      {watching ? (
-        <ObservedBar session={session} />
-      ) : (
-        <Composer key={`c:${session}`} session={session} strip={<ContactAllowStrip session={session} embedded />} />
-      )}
+      <ComposerRow session={session}>
+        {watching ? (
+          <ObservedBar session={session} />
+        ) : (
+          <Composer key={`c:${session}`} session={session} strip={<ContactAllowStrip session={session} embedded />} />
+        )}
+      </ComposerRow>
     </>
+  )
+}
+
+/** Minimum pane width (px) where widening past `TRANSCRIPT_MAX_WIDTH` makes a difference. */
+export const WIDE_MIN_PANE_WIDTH = 800
+/** Minimum left gutter (px) beside the 768 px composer column for the 24 px (`size-6`) button at `left-3` (12 px) + 12 px clearance. */
+export const WIDE_BUTTON_GUTTER = 48
+
+/**
+ * Whether the pane is wide enough both for widening to matter (`> 800 px`) and for the left gutter beside the
+ * centred 768 px composer box to hold the 24 px toggle button without overlapping it (`>= 48 px`, i.e. pane `>= 864 px`).
+ */
+export function canShowWideToggle(paneWidth: number): boolean {
+  return paneWidth > WIDE_MIN_PANE_WIDTH && (paneWidth - TRANSCRIPT_MAX_WIDTH) / 2 >= WIDE_BUTTON_GUTTER
+}
+
+/**
+ * Bottom row of a chat pane (composer or watch-only bar) with the per-session wide-layout toggle anchored to its
+ * bottom-left gutter, clear of the transcript scroller, thinking indicator, status dashes, and composer box.
+ */
+export function ComposerRow({ session, children }: { session: string; children: ReactNode }) {
+  const rowRef = useRef<HTMLDivElement>(null)
+  const [canWiden, setCanWiden] = useState(false)
+  const wide = useTranscriptWidth((s) => s.by[session] === true)
+  const toggleWide = useTranscriptWidth((s) => s.toggle)
+
+  useLayoutEffect(() => {
+    const el = rowRef.current
+    if (!el) return
+    const update = () => setCanWiden(canShowWideToggle(el.clientWidth))
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const widthLabel = wide ? 'Standard width' : 'Wide layout'
+  return (
+    <div ref={rowRef} className="relative flex w-full shrink-0 flex-col">
+      {children}
+      {canWiden && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-pressed={wide}
+              aria-label={widthLabel}
+              onClick={() => toggleWide(session)}
+              className="absolute bottom-3 left-3 z-10 flex size-6 items-center justify-center rounded-full border border-border-subtle bg-layer-1/80 text-fg-tertiary shadow-xs backdrop-blur-sm transition-colors hover:bg-surface-hover hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring touch-manipulation after:absolute after:-inset-2"
+            >
+              {wide ? <FoldHorizontal className="size-3.5" /> : <UnfoldHorizontal className="size-3.5" />}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="right">{widthLabel}</TooltipContent>
+        </Tooltip>
+      )}
+    </div>
   )
 }
 
