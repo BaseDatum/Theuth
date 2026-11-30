@@ -4,16 +4,23 @@ import { getVersion } from '@tauri-apps/api/app'
 import { listen } from '@tauri-apps/api/event'
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart'
 import { LoaderCircle } from 'lucide-react'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
-import { Row, Section, useAction } from '@/components/settings/shared'
+import { Row, Section, errorText, useAction } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Licences } from '@/components/settings/Licences'
 import { isDesktop } from '@/lib/platform'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { checkUpdate, installUpdate, isTauri } from '@/lib/tauri'
 import { useUpdate } from '@/lib/update'
+import {
+  UPDATE_SETTINGS_METHODS,
+  type UpdateChannel,
+  getUpdateSettings,
+  setUpdateChannel,
+} from '@/lib/updateChannel'
 import { INITIAL, diagnostics } from '@/lib/link-status'
 import { LOCAL, useEngines } from '@/link/engines'
 import { useConnection } from '@/store/connection'
@@ -22,11 +29,17 @@ import { useOnboarding } from '@/lib/onboarding/state'
 
 const AUTOSTART = ['autostart'] as const
 const APP_VERSION = ['app-version'] as const
+const UPDATE_SETTINGS = ['update-settings'] as const
+const UPDATE_CHANNEL_DESCRIPTION: Record<UpdateChannel, string> = {
+  stable: 'Releases from GitHub CD.',
+  dev: 'Local builds from latest-dev.json; newer stable releases still install.',
+}
 
 /** 188 A2: Settings › General › App — the desktop app, the node it talks to and the link to it. */
 export function App() {
   const canQuery1 = useQuerySupport(["update_status"])
   const canQuery1_2 = useQuerySupport(["documents_status"])
+  const canUpdateChannel = useQuerySupport(UPDATE_SETTINGS_METHODS)
   const api = useApi()
   const qc = useQueryClient()
   const info = useConnection((s) => s.info)
@@ -51,6 +64,12 @@ export function App() {
     queryFn: () => api.update_status(),
     enabled: canQuery1 && (!!info),
   })
+  const updateSettings = useQuery({
+    queryKey: UPDATE_SETTINGS,
+    queryFn: () => getUpdateSettings(api),
+    enabled: canUpdateChannel && !!info,
+    retry: false,
+  })
   // 59 §3.2: a missing documents helper silently disables notes, knowledge editing and meeting notes — say so here.
   const documents = useQuery({ enabled: canQuery1_2, queryKey: ['documents-status'], queryFn: () => api.documents_status(), retry: false })
 
@@ -61,6 +80,25 @@ export function App() {
     onSuccess: (version) => {
       useUpdate.setState({ pending: version })
       if (!version) toast.message('Up to date')
+    },
+  })
+  const [pendingChannel, setPendingChannel] = useState<UpdateChannel | null>(null)
+  const [channelError, setChannelError] = useState<string | null>(null)
+  useEffect(() => {
+    setPendingChannel(null)
+    setChannelError(null)
+  }, [api])
+  const setChannel = useAction((channel: UpdateChannel) => setUpdateChannel(channel, api), {
+    keys: [queryKeys.updateStatus],
+    onSuccess: (result) => {
+      setPendingChannel(null)
+      setChannelError(null)
+      qc.setQueryData(UPDATE_SETTINGS, result)
+      if (desktop) check.mutate(undefined)
+    },
+    onError: (err) => {
+      setPendingChannel(null)
+      setChannelError(errorText(err))
     },
   })
   const install = useAction(installUpdate)
@@ -140,6 +178,41 @@ export function App() {
               }
             >
               <span className={documents.data.found ? 'text-sm text-fg-tertiary' : 'text-sm text-danger'}>{documents.data.found ? 'ok' : 'missing'}</span>
+            </Row>
+          )}
+          {updateSettings.data && (
+            <Row
+              label="Update channel"
+              description={
+                <>
+                  {UPDATE_CHANNEL_DESCRIPTION[pendingChannel ?? updateSettings.data.channel]}
+                  {channelError && (
+                    <span role="alert" className="block text-destructive">
+                      {channelError}
+                    </span>
+                  )}
+                </>
+              }
+            >
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                aria-label="Update channel"
+                value={pendingChannel ?? updateSettings.data.channel}
+                disabled={setChannel.isPending}
+                onValueChange={(value) => {
+                  const current = pendingChannel ?? updateSettings.data?.channel
+                  if ((value === 'stable' || value === 'dev') && value !== current) {
+                    setPendingChannel(value)
+                    setChannelError(null)
+                    setChannel.mutate(value)
+                  }
+                }}
+              >
+                <ToggleGroupItem value="stable">Stable</ToggleGroupItem>
+                <ToggleGroupItem value="dev">Dev</ToggleGroupItem>
+              </ToggleGroup>
             </Row>
           )}
           {update.data && (
