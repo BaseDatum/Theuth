@@ -46,7 +46,7 @@ test('theuth uses ThetaGlyph (static by default, animated when animate=true) and
 
     const live = renderToStaticMarkup(createElement(HarnessGlyph, { agent, animate: true, className: 'size-3.5' }))
     expect(live).toContain('theta-glyph-eclipse')
-    expect(live).toContain('theta-glyph-eclipse-disc')
+    expect(live).toContain('<mask')
     expect(live).not.toContain('theta-glyph-rest')
   }
 })

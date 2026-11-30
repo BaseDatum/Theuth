@@ -1383,46 +1383,23 @@ html .tg-canvas .tg-edge {
   }
 }
 
-/* ThetaGlyph (components/Mark.tsx): the one-colour eclipse on the 24-unit grid; rest = the logo crescent. */
+/* ThetaGlyph (components/Mark.tsx): the one-colour eclipse on the 24-unit grid; rest = the logo crescent (+1.2). */
 .theta-glyph-rest,
-.theta-glyph-eclipse,
-.theta-glyph-eclipse-disc {
-  transform-origin: 12px 12px;
-}
-.theta-glyph-eclipse-disc {
-  opacity: 0;
+.theta-glyph-eclipse {
+  transform: translateX(1.2px);
 }
 @media (prefers-reduced-motion: no-preference) {
   .theta-glyph-eclipse {
-    animation: theta-glyph-eclipse 3s ease-in-out infinite;
-  }
-  .theta-glyph-eclipse-disc {
-    animation: theta-glyph-eclipse-disc 3s ease-in-out infinite;
+    animation: theta-glyph-eclipse 3s infinite;
   }
 }
 @keyframes theta-glyph-eclipse {
-  0%,
-  100% {
-    opacity: 0.65;
-    transform: scale(0.95);
-  }
-  46%,
-  70% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-@keyframes theta-glyph-eclipse-disc {
-  0%,
-  100% {
-    opacity: 0.24;
-    transform: scale(0.94);
-  }
-  46%,
-  70% {
-    opacity: 0;
-    transform: scale(1);
-  }
+  0% { transform: translateX(-26px); animation-timing-function: cubic-bezier(0.3, 0, 0.6, 1); }
+  38% { transform: translateX(0); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  46% { transform: translateX(1.2px); animation-timing-function: linear; }
+  70% { transform: translateX(1.2px); animation-timing-function: cubic-bezier(0.4, 0, 0.7, 1); }
+  94% { transform: translateX(26px); }
+  100% { transform: translateX(26px); }
 }
 
 /* StopButton: the square grows in from a single point, with a slight overshoot, when Stop replaces Send. */

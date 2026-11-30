@@ -115,7 +115,7 @@ test('theuth subagents show animated ThetaGlyph while running and frozen when id
 
   const thRun = link('th-run')
   expect(thRun.querySelector('.theta-glyph-eclipse')).not.toBeNull()
-  expect(thRun.querySelector('.theta-glyph-eclipse-disc')).not.toBeNull()
+  expect(thRun.querySelector('mask .theta-glyph-eclipse')).not.toBeNull()
   expect(thRun.querySelector('.lucide-bot')).toBeNull()
   expect(thRun.querySelector('.text-success')?.className).not.toContain('animate-pulse')
 

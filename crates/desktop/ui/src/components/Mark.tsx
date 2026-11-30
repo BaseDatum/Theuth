@@ -1,11 +1,10 @@
+import { useId } from 'react'
 import { cn } from '@/lib/utils'
 
 const RING = 'M18 60 a42 42 0 1 0 84 0 a42 42 0 1 0 -84 0 Z M27 60 a37 37 0 1 0 74 0 a37 37 0 1 0 -74 0 Z'
 const DISC = 'M18 60 a42 42 0 1 0 84 0 a42 42 0 1 0 -84 0 Z'
 const BAR = 'M24 56.5 H86 L101 60 L86 63.5 H24 Z'
 const PEN = '#8f2f1f'
-const GLYPH_RING =
-  'M2.5 12 a9.5 9.5 0 1 0 19 0 a9.5 9.5 0 1 0 -19 0 Z M4.5 12 a8.4 8.4 0 1 0 16.8 0 a8.4 8.4 0 1 0 -16.8 0 Z'
 const GLYPH_BAR = 'M3.6 11.1 H18.4 L21.8 12 L18.4 12.9 H3.6 Z'
 
 /** The theuth mark (T0 "Theta moon", assets/brand): a Θ whose ring is a crescent moon in `currentColor` and whose
@@ -60,19 +59,18 @@ export function SendMark({ pulse, arrive = false, className }: { pulse: number; 
 
 /**
  * The mark as a one-colour glyph (option C) on the lucide 24-unit grid, for small sizes beside other glyphs: the moon in
- * `currentColor`, the pen on top at half strength, no carnelian. `animate` runs the GPU-composited eclipse pulse
- * (`.theta-glyph-eclipse`, 3 s); still, it rests on the logo crescent.
+ * `currentColor`, the pen on top at half strength, no carnelian. `animate` runs the eclipse (`.theta-glyph-eclipse`,
+ * 3 s): a shadow disc slides across the full moon inside a mask; still, it rests on the logo crescent.
  */
 export function ThetaGlyph({ animate = false, size, className }: { animate?: boolean; size?: number; className?: string }) {
+  const mask = `theta-glyph-${useId().replace(/:/g, '')}`
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} className={cn('shrink-0', className)} aria-hidden="true">
-      {animate && <circle className="theta-glyph-eclipse-disc" cx="12" cy="12" r="9.5" fill="currentColor" />}
-      <path
-        className={animate ? 'theta-glyph-eclipse' : 'theta-glyph-rest'}
-        fill="currentColor"
-        fillRule="evenodd"
-        d={GLYPH_RING}
-      />
+      <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="#fff" />
+        <circle className={animate ? 'theta-glyph-eclipse' : 'theta-glyph-rest'} cx="12" cy="12" r="8.4" fill="#000" />
+      </mask>
+      <circle cx="12" cy="12" r="9.5" fill="currentColor" mask={`url(#${mask})`} />
       <path fill="currentColor" opacity={0.55} d={GLYPH_BAR} />
     </svg>
   )
