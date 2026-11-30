@@ -115,17 +115,41 @@ describe('installIosZoomGuard', () => {
     stop()
   })
 
-  test('is a no-op on desktop', () => {
-    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
-    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 0 })
-    const { target, listeners, fire } = makeTarget()
-    const stop = installIosZoomGuard({ target })
-    expect(listeners.size).toBe(0)
-    expect(fire('gesturestart', mockEl(false))).toBe(false)
-    stop()
+  test('is a no-op on desktop (macOS, Windows, Linux, plain web) and leaves document untouched', () => {
+    const desktopEnvs = [
+      { win: { __TAURI_INTERNALS__: {} }, ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', touch: 0 },
+      { win: { __TAURI_INTERNALS__: {} }, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', touch: 10 },
+      { win: { __TAURI_INTERNALS__: {} }, ua: 'Mozilla/5.0 (X11; Linux x86_64)', touch: 0 },
+      { win: {}, ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', touch: 0 },
+    ]
+    for (const env of desktopEnvs) {
+      vi.stubGlobal('window', env.win)
+      vi.stubGlobal('navigator', { userAgent: env.ua, maxTouchPoints: env.touch })
+      const { target, listeners, fire } = makeTarget()
+      const fakeDoc = Object.assign(target, { documentElement: { dataset: {} as Record<string, string> } })
+      vi.stubGlobal('document', fakeDoc)
+      const stop = installIosZoomGuard()
+      expect(listeners.size).toBe(0)
+      expect('iosZoomGuard' in fakeDoc.documentElement.dataset).toBe(false)
+      expect(fire('gesturestart', mockEl(false))).toBe(false)
+      stop()
+    }
   })
 
-  test('index.html locks viewport scale while preserving viewport-fit and styles.css sets touch-action', () => {
+  test('marks documentElement with data-ios-zoom-guard on iOS and cleans up on dispose', () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)', maxTouchPoints: 5 })
+    const { target, listeners } = makeTarget()
+    const fakeDoc = Object.assign(target, { documentElement: { dataset: {} as Record<string, string> } })
+    vi.stubGlobal('document', fakeDoc)
+    const stop = installIosZoomGuard()
+    expect(listeners.size).toBe(4)
+    expect(fakeDoc.documentElement.dataset.iosZoomGuard).toBe('')
+    stop()
+    expect('iosZoomGuard' in fakeDoc.documentElement.dataset).toBe(false)
+  })
+
+  test('index.html locks viewport scale while preserving viewport-fit and styles.css scopes touch-action: none to iOS', () => {
     const html = readFileSync(new URL('../../index.html', import.meta.url), 'utf8')
     const meta = html.match(/<meta\s+name="viewport"\s+content="([^"]+)"/)?.[1] ?? ''
     expect(meta).toContain('width=device-width')
@@ -136,6 +160,9 @@ describe('installIosZoomGuard', () => {
 
     const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
     expect(css).toContain('touch-action: manipulation;')
-    expect(css).toMatch(/\[data-pinch-zoom\][^}]*touch-action:\s*none/)
+    expect(css).toMatch(/html\[data-container="ios"\]\s+\[data-pinch-zoom\][^}]*touch-action:\s*none/)
+    expect(css).toMatch(/html\[data-ios-zoom-guard\]\s+\[data-pinch-zoom\][^}]*touch-action:\s*none/)
+    // Must not apply an unscoped [data-pinch-zoom] touch-action: none rule on desktop.
+    expect(css).not.toMatch(/^\s*\[data-pinch-zoom\]/m)
   })
 })

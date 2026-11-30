@@ -228,7 +228,6 @@ function FileLightbox({ item, open, onOpenChange }: { item: AttachRef; open: boo
               <img
                 src={src}
                 alt={item.title}
-                draggable={false}
                 className="max-h-[calc(100dvh_-_8rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] max-w-[calc(100vw_-_2rem_-_env(safe-area-inset-left)_-_env(safe-area-inset-right))] w-auto rounded-xl object-contain"
               />
             </PinchZoom>

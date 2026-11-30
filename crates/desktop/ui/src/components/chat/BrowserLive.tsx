@@ -2,6 +2,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { PinchZoom } from '@/components/ui/pinch-zoom'
+import { isIosDevice } from '@/lib/ios-zoom-guard'
 import { useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 
@@ -22,7 +23,7 @@ export function BrowserScreen({ session, fill = false }: { session: string; fill
       className={cn('rounded-lg', fill && 'flex min-h-0 size-full flex-1 items-center justify-center')}
       contentClassName={fill ? 'flex size-full items-center justify-center' : undefined}
     >
-      <img src={`data:image/png;base64,${data}`} alt="Live page" draggable={false} className={cn('rounded-lg', fill ? 'min-h-0 max-h-full max-w-full object-contain' : 'max-h-[85vh] w-auto')} />
+      <img src={`data:image/png;base64,${data}`} alt="Live page" className={cn('rounded-lg', fill ? (isIosDevice() ? 'min-h-0 max-h-full max-w-full object-contain' : 'min-h-0 w-full flex-1 object-contain') : 'max-h-[85vh] w-auto')} />
     </PinchZoom>
   ) : (
     <p className="p-6 text-sm text-fg-secondary">{isPending ? 'Connecting…' : 'No live page — the browser is closed or idle.'}</p>

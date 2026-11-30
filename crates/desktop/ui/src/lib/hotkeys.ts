@@ -1,5 +1,6 @@
+import { invoke } from '@tauri-apps/api/core'
 import { useEffect } from 'react'
-import { container } from '@/lib/platform'
+import { container, isDesktop } from '@/lib/platform'
 import { isApple, type Key, matches } from '@/lib/chord'
 import { DEFS, IDS, type ShortcutId, useShortcuts } from '@/lib/shortcuts'
 
@@ -51,8 +52,16 @@ export const isMacDesktop = (): boolean => container() === 'macos'
 export function useHotkeys(): void {
   const chords = useShortcuts((s) => s.chords)
   useEffect(() => {
+    const desktop = isDesktop()
+    const onDesktopZoom = (e: KeyboardEvent) => {
+      const action = desktopZoomActionFromKey(e)
+      if (!action) return
+      e.preventDefault()
+      void invoke('desktop_zoom', { action }).catch(() => {})
+    }
     const ids = touch() ? WINDOW_IDS.filter((id) => id === 'search') : WINDOW_IDS
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       if (!touch()) {
         const wsIdx = workspaceIndexFromKey(e)
         if (wsIdx !== null) {
@@ -72,9 +81,30 @@ export function useHotkeys(): void {
       e.preventDefault()
       window.dispatchEvent(new CustomEvent(EVENTS[hit]))
     }
+    if (desktop) window.addEventListener('keydown', onDesktopZoom, true)
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    return () => {
+      if (desktop) window.removeEventListener('keydown', onDesktopZoom, true)
+      window.removeEventListener('keydown', onKey)
+    }
   }, [chords])
+}
+
+export type DesktopZoomAction = 'in' | 'out' | 'reset'
+
+/**
+ * Desktop whole-app zoom chords: `⌘=` / `⌘+` / `⌘-` / `⌘0` on Apple, `Ctrl+=` / `Ctrl++` / `Ctrl+-` / `Ctrl+0`
+ * on Windows/Linux (plus numpad equivalents). On macOS the native View menu handles `⌘=`, `⌘-`, and `⌘0`;
+ * this capture listener covers Windows/Linux (which have no native menu bar) and macOS `⌘⇧=` / numpad keys.
+ */
+export function desktopZoomActionFromKey(e: Key): DesktopZoomAction | null {
+  if (e.altKey) return null
+  const apple = isApple()
+  if (apple ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return null
+  if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+' || e.key === '=') return 'in'
+  if (!e.shiftKey && (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-')) return 'out'
+  if (!e.shiftKey && (e.code === 'Digit0' || e.code === 'Numpad0' || e.key === '0')) return 'reset'
+  return null
 }
 
 /** `⌘1`…`⌘9` (Apple) / `Ctrl+1`…`Ctrl+9` (non-Apple) → 0-based workspace index `0..8`; `null` otherwise. */

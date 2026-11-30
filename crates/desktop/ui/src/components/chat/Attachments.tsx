@@ -179,7 +179,6 @@ function OriginalImage({ item, session, fit }: { item: Item; session?: string; f
       <img
         src={src}
         alt={item.name}
-        draggable={false}
         className={cn(
           'w-auto rounded-xl object-contain',
           fit ? 'min-h-0 max-h-full max-w-full' : 'max-h-[calc(100dvh_-_8rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] max-w-[calc(100vw_-_2rem_-_env(safe-area-inset-left)_-_env(safe-area-inset-right))]',

@@ -1,4 +1,5 @@
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { isIosDevice } from '@/lib/ios-zoom-guard'
 import { cn } from '@/lib/utils'
 
 export const MIN_SCALE = 1
@@ -274,6 +275,8 @@ interface SafariGestureEvent extends Event {
 
 export interface PinchZoomProps {
   children?: ReactNode
+  /** Enable pinch-to-zoom; defaults to `isIosDevice()`. Inert on desktop (renders `children` directly). */
+  enabled?: boolean
   /** Changing this value resets scale and pan to 1× (e.g. image src/path or artifact id). */
   resetKey?: string | number | null
   minScale?: number
@@ -286,9 +289,17 @@ export interface PinchZoomProps {
 
 /**
  * Reusable pinch-to-zoom and pan wrapper for standalone images, SVGs, screenshots, and media panes.
- * Marked with `data-pinch-zoom` so the iOS document-level zoom guard allows gestures inside it.
+ * Active on iOS/iPadOS (marked with `data-pinch-zoom` so the iOS document-level zoom guard allows
+ * gestures inside it). Inert on desktop (macOS/Windows/Linux/plain web), rendering `children`
+ * directly with no wrapper DOM, listeners, or layout side effects.
  */
-export function PinchZoom({
+export function PinchZoom(props: PinchZoomProps) {
+  const active = props.enabled ?? isIosDevice()
+  if (!active) return <>{props.children}</>
+  return <PinchZoomActive {...props} />
+}
+
+function PinchZoomActive({
   children,
   resetKey,
   minScale = MIN_SCALE,

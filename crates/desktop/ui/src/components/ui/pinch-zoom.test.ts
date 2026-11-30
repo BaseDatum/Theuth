@@ -1,6 +1,8 @@
-import { createElement } from 'react'
+import '../settings/test-dom'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import {
   clampOffset,
   clampScale,
@@ -170,13 +172,92 @@ describe('createPinchZoomController', () => {
   })
 })
 
+const origUA = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgent')
+const origTouchPoints = Object.getOwnPropertyDescriptor(Navigator.prototype, 'maxTouchPoints')
+
+function setEnv(ua: string, maxTouchPoints: number, tauri: boolean) {
+  Object.defineProperty(navigator, 'userAgent', { configurable: true, value: ua })
+  Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: maxTouchPoints })
+  if (tauri) {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+  } else {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  }
+}
+
 describe('PinchZoom component', () => {
-  test('renders data-pinch-zoom attribute and wraps its child image', () => {
-    const html = renderToStaticMarkup(
-      createElement(PinchZoom, { resetKey: 'img-1' }, createElement('img', { src: 'shot.png', alt: 'Shot' })),
-    )
-    expect(html).toContain('data-pinch-zoom=""')
-    expect(html).toContain('data-scale="1.00"')
-    expect(html).toContain('src="shot.png"')
+  afterEach(() => {
+    document.body.innerHTML = ''
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    if (origUA) Object.defineProperty(Navigator.prototype, 'userAgent', origUA)
+    if (origTouchPoints) Object.defineProperty(Navigator.prototype, 'maxTouchPoints', origTouchPoints)
+  })
+
+  test('is inert on desktop (macOS, Windows, Linux, plain web): renders child directly with no wrapper or listeners', async () => {
+    const desktopEnvs = [
+      { tauri: true, ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', touch: 0 },
+      { tauri: true, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', touch: 10 },
+      { tauri: true, ua: 'Mozilla/5.0 (X11; Linux x86_64)', touch: 0 },
+      { tauri: false, ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', touch: 0 },
+    ]
+    for (const env of desktopEnvs) {
+      setEnv(env.ua, env.touch, env.tauri)
+      const child = createElement('img', { src: 'shot.png', alt: 'Shot' })
+      const html = renderToStaticMarkup(createElement(PinchZoom, { resetKey: 'img-1', className: 'extra' }, child))
+      expect(html).toBe(renderToStaticMarkup(child))
+
+      // Mount in DOM and verify no gesture/wheel/touch listeners are attached
+      const host = document.body.appendChild(document.createElement('div'))
+      const root = createRoot(host)
+      // Spy after createRoot(host) so React's own root-delegation listeners are excluded.
+      const addSpy = vi.spyOn(HTMLElement.prototype, 'addEventListener')
+      await act(async () => {
+        root.render(createElement(PinchZoom, { resetKey: 'img-1', className: 'extra' }, createElement('img', { src: 'shot.png', alt: 'Shot' })))
+      })
+      expect(host.children).toHaveLength(1)
+      expect(host.firstElementChild?.tagName).toBe('IMG')
+      expect(host.querySelector('[data-pinch-zoom]')).toBeNull()
+      const registeredTypes = addSpy.mock.calls.map(([type]) => type)
+      for (const ev of ['wheel', 'touchmove', 'gesturestart', 'gesturechange', 'gestureend', 'pointerdown', 'pointermove', 'pointerup']) {
+        expect(registeredTypes).not.toContain(ev)
+      }
+      addSpy.mockRestore()
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
+  test('is active on iOS/iPadOS: renders data-pinch-zoom wrapper and attaches gesture listeners', async () => {
+    const iosEnvs = [
+      { tauri: true, ua: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)', touch: 5 },
+      { tauri: true, ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', touch: 5 },
+      { tauri: false, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', touch: 5 },
+    ]
+    for (const env of iosEnvs) {
+      setEnv(env.ua, env.touch, env.tauri)
+      const html = renderToStaticMarkup(
+        createElement(PinchZoom, { resetKey: 'img-1' }, createElement('img', { src: 'shot.png', alt: 'Shot' })),
+      )
+      expect(html).toContain('data-pinch-zoom=""')
+      expect(html).toContain('data-scale="1.00"')
+      expect(html).toContain('src="shot.png"')
+
+      const host = document.body.appendChild(document.createElement('div'))
+      const root = createRoot(host)
+      const addSpy = vi.spyOn(HTMLElement.prototype, 'addEventListener')
+      await act(async () => {
+        root.render(createElement(PinchZoom, { resetKey: 'img-1' }, createElement('img', { src: 'shot.png', alt: 'Shot' })))
+      })
+      expect(host.querySelector('[data-pinch-zoom=""]')).not.toBeNull()
+      const registeredTypes = addSpy.mock.calls.map(([type]) => type)
+      expect(registeredTypes).toContain('wheel')
+      expect(registeredTypes).toContain('touchmove')
+      expect(registeredTypes).toContain('gesturestart')
+      expect(registeredTypes).toContain('gesturechange')
+      expect(registeredTypes).toContain('gestureend')
+      addSpy.mockRestore()
+      await act(async () => root.unmount())
+      host.remove()
+    }
   })
 })

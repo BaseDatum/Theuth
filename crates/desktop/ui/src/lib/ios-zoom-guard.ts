@@ -43,6 +43,8 @@ export function installIosZoomGuard(options?: { target?: EventTarget; force?: bo
   if (!options?.force && !isIosDevice()) return () => {}
   const target = options?.target ?? (typeof document !== 'undefined' ? document : null)
   if (!target) return () => {}
+  const root = typeof document !== 'undefined' && target === document ? document.documentElement : null
+  if (root) root.dataset.iosZoomGuard = ''
 
   const onGesture = (e: Event) => {
     if (!isInsideZoomable(e.target)) e.preventDefault()
@@ -65,5 +67,6 @@ export function installIosZoomGuard(options?: { target?: EventTarget; force?: bo
       target.removeEventListener(name, onGesture)
     }
     target.removeEventListener('touchmove', onTouchMove)
+    if (root) delete root.dataset.iosZoomGuard
   }
 }

@@ -19,6 +19,8 @@ mod asset;
 mod commands;
 #[cfg(desktop)]
 mod companion;
+#[cfg(desktop)]
+mod desktop_zoom;
 #[cfg(target_os = "macos")]
 mod dock;
 #[cfg(target_os = "ios")]
@@ -400,6 +402,7 @@ mod desktop {
             .manage(Flags::default())
             .manage(sso::Sso::default())
             .manage(crate::webview::Views::default())
+            .manage(crate::desktop_zoom::DesktopZoom::default())
             // 205 §5: Tauri's `asset` handler, minus `web-*` webviews (`asset.rs`).
             .register_asynchronous_uri_scheme_protocol(crate::asset::SCHEME, crate::asset::handler);
         // 58 §6.2: one island command set on every desktop OS; the `NSPanel` plugin is macOS's.
@@ -424,6 +427,7 @@ mod desktop {
             commands::share_tray,
             commands::share_stop_all,
             commands::open_window,
+            crate::desktop_zoom::desktop_zoom,
             commands::legal_text,
             commands::pasteboard_change_count,
             commands::pasteboard_clear_if,
@@ -471,6 +475,11 @@ mod desktop {
         #[cfg(target_os = "macos")]
         let builder = builder.menu(app_menu);
         builder
+            .on_page_load(|webview, payload| {
+                if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                    crate::desktop_zoom::apply_webview(webview.app_handle(), webview);
+                }
+            })
             .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
             .on_window_event(|window, event| match event {
                 // Main and island hide on close (tray app); a popout is just a window and goes away.
@@ -488,6 +497,7 @@ mod desktop {
                 }
                 WindowEvent::Destroyed => {
                     crate::webview::on_window_destroyed(window);
+                    crate::desktop_zoom::forget(window.app_handle(), window.label());
                     if window.label().starts_with(commands::POPOUT_PREFIX) {
                         let _ = window.app_handle().emit("popout-closed", window.label());
                     }
@@ -530,6 +540,7 @@ mod desktop {
         if let Some(win) = main_window(app) {
             paint_page_background(&win);
         }
+        crate::desktop_zoom::init(app);
         let state_file = app
             .path()
             .app_config_dir()?
@@ -640,7 +651,31 @@ mod desktop {
                     app,
                     "View",
                     true,
-                    &[&PredefinedMenuItem::fullscreen(app, None)?],
+                    &[
+                        &MenuItem::with_id(
+                            app,
+                            ZOOM_RESET,
+                            "Actual Size",
+                            true,
+                            Some(ZOOM_RESET_ACCEL),
+                        )?,
+                        &MenuItem::with_id(
+                            app,
+                            ZOOM_IN,
+                            "Zoom In",
+                            true,
+                            Some(ZOOM_IN_ACCEL),
+                        )?,
+                        &MenuItem::with_id(
+                            app,
+                            ZOOM_OUT,
+                            "Zoom Out",
+                            true,
+                            Some(ZOOM_OUT_ACCEL),
+                        )?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::fullscreen(app, None)?,
+                    ],
                 )?,
                 &Submenu::with_items(
                     app,
@@ -664,6 +699,19 @@ mod desktop {
     /// silently, hence the test.
     #[cfg(target_os = "macos")]
     const PASTE_PLAIN_ACCEL: &str = "Shift+CmdOrCtrl+V";
+
+    #[cfg(target_os = "macos")]
+    const ZOOM_RESET: &str = "zoom_reset";
+    #[cfg(target_os = "macos")]
+    const ZOOM_IN: &str = "zoom_in";
+    #[cfg(target_os = "macos")]
+    const ZOOM_OUT: &str = "zoom_out";
+    #[cfg(target_os = "macos")]
+    const ZOOM_RESET_ACCEL: &str = "CmdOrCtrl+0";
+    #[cfg(target_os = "macos")]
+    const ZOOM_IN_ACCEL: &str = "CmdOrCtrl+=";
+    #[cfg(target_os = "macos")]
+    const ZOOM_OUT_ACCEL: &str = "CmdOrCtrl+-";
 
     /// `-[WKWebView pasteAsPlainText:]` on the focused window: WebKit fires a `paste` whose `clipboardData`
     /// holds only `text/plain`, which the composer pastes as typed text (`ui/src/lib/paste-markdown.ts`).
@@ -704,6 +752,12 @@ mod desktop {
             SHARE_STOP_ALL => crate::share::stop_all(app),
             #[cfg(target_os = "macos")]
             PASTE_PLAIN => paste_plain(app),
+            #[cfg(target_os = "macos")]
+            ZOOM_IN => crate::desktop_zoom::apply_action_on_focused(app, crate::desktop_zoom::Action::In),
+            #[cfg(target_os = "macos")]
+            ZOOM_OUT => crate::desktop_zoom::apply_action_on_focused(app, crate::desktop_zoom::Action::Out),
+            #[cfg(target_os = "macos")]
+            ZOOM_RESET => crate::desktop_zoom::apply_action_on_focused(app, crate::desktop_zoom::Action::Reset),
             _ => {}
         }
     }
@@ -835,6 +889,21 @@ mod desktop {
                     .parse::<tauri_plugin_global_shortcut::Shortcut>()
                     .is_ok()
             );
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn zoom_accelerators_parse() {
+            for accel in [
+                super::ZOOM_IN_ACCEL,
+                super::ZOOM_OUT_ACCEL,
+                super::ZOOM_RESET_ACCEL,
+            ] {
+                assert!(
+                    accel.parse::<tauri_plugin_global_shortcut::Shortcut>().is_ok(),
+                    "failed to parse accelerator: {accel}"
+                );
+            }
         }
 
         #[test]

@@ -638,8 +638,9 @@ body.voice-hold {
     touch-action: manipulation;
   }
 
-  /* Zoomable content panes handle pinch/pan gestures themselves; scroll/exempt variants keep their own touch-action. */
-  [data-pinch-zoom]:not([data-pinch-zoom="scroll"]):not([data-pinch-zoom="exempt"]) {
+  /* iOS/iPadOS only: zoomable content panes handle pinch/pan gestures themselves; scroll/exempt variants keep their own touch-action. */
+  html[data-container="ios"] [data-pinch-zoom]:not([data-pinch-zoom="scroll"]):not([data-pinch-zoom="exempt"]),
+  html[data-ios-zoom-guard] [data-pinch-zoom]:not([data-pinch-zoom="scroll"]):not([data-pinch-zoom="exempt"]) {
     touch-action: none;
   }
 

@@ -55,7 +55,7 @@ function ImageBody({ source, blobUrl }: { source: Extract<Source, { t: 'image' }
   if (source.session && source.call_id) return <PageLikeImage session={source.session} callId={source.call_id} />
   return url ? (
     <PinchZoom resetKey={url} className="flex h-full items-center justify-center p-2" contentClassName="flex size-full items-center justify-center">
-      <img src={url} alt="" draggable={false} className="mx-auto max-h-full max-w-full object-contain" />
+      <img src={url} alt="" className="mx-auto max-h-full max-w-full object-contain" />
     </PinchZoom>
   ) : (
     <p className="p-6 text-sm text-fg-secondary">{source.path ?? 'Image'}</p>
