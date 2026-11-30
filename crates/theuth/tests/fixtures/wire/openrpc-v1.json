@@ -150509,6 +150509,21 @@
         ],
         "type": "object"
       },
+      "method.update.input.UpdateChannel": {
+        "description": "Release channel for self-updates (`update.channel`).",
+        "oneOf": [
+          {
+            "const": "stable",
+            "description": "Production releases (`latest.json`).",
+            "type": "string"
+          },
+          {
+            "const": "dev",
+            "description": "Pre-release dev builds (`latest-dev.json`) plus newer stable releases.",
+            "type": "string"
+          }
+        ]
+      },
       "method.update.output.UpdateApplyResult": {
         "description": "Result of the `update_apply` RPC.",
         "properties": {
@@ -150558,6 +150573,21 @@
           }
         ]
       },
+      "method.update.output.UpdateChannel": {
+        "description": "Release channel for self-updates (`update.channel`).",
+        "oneOf": [
+          {
+            "const": "stable",
+            "description": "Production releases (`latest.json`).",
+            "type": "string"
+          },
+          {
+            "const": "dev",
+            "description": "Pre-release dev builds (`latest-dev.json`) plus newer stable releases.",
+            "type": "string"
+          }
+        ]
+      },
       "method.update.output.UpdateReady": {
         "description": "Event: a newer version was verified and is on disk (`applied: true`), or\nexists but the binary's directory is not writable (`applied: false`)\n(39 §3.2). Published once per version.",
         "properties": {
@@ -150578,6 +150608,28 @@
           "version",
           "applied",
           "type"
+        ],
+        "type": "object"
+      },
+      "method.update.output.UpdateSettings": {
+        "description": "Current self-update settings returned by `update_settings_get` and `update_settings_set`.",
+        "properties": {
+          "channel": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.update.output.UpdateChannel"
+              }
+            ],
+            "description": "Active release channel (`\"stable\"` or `\"dev\"`)."
+          },
+          "enabled": {
+            "description": "Whether background self-updates are enabled.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "channel",
+          "enabled"
         ],
         "type": "object"
       },
@@ -150630,6 +150682,21 @@
           }
         ]
       },
+      "method.update.receiver.UpdateChannel": {
+        "description": "Release channel for self-updates (`update.channel`).",
+        "oneOf": [
+          {
+            "const": "stable",
+            "description": "Production releases (`latest.json`).",
+            "type": "string"
+          },
+          {
+            "const": "dev",
+            "description": "Pre-release dev builds (`latest-dev.json`) plus newer stable releases.",
+            "type": "string"
+          }
+        ]
+      },
       "method.update.receiver.UpdateReady": {
         "description": "Event: a newer version was verified and is on disk (`applied: true`), or\nexists but the binary's directory is not writable (`applied: false`)\n(39 §3.2). Published once per version.",
         "properties": {
@@ -150650,6 +150717,28 @@
           "version",
           "applied",
           "type"
+        ],
+        "type": "object"
+      },
+      "method.update.receiver.UpdateSettings": {
+        "description": "Current self-update settings returned by `update_settings_get` and `update_settings_set`.",
+        "properties": {
+          "channel": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.update.receiver.UpdateChannel"
+              }
+            ],
+            "description": "Active release channel (`\"stable\"` or `\"dev\"`)."
+          },
+          "enabled": {
+            "description": "Whether background self-updates are enabled.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "channel",
+          "enabled"
         ],
         "type": "object"
       },
@@ -178645,6 +178734,49 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.update.receiver.UpdateApplyResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "update"
+    },
+    {
+      "name": "update_settings_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.update.output.UpdateSettings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.update.receiver.UpdateSettings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "update"
+    },
+    {
+      "name": "update_settings_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "channel",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.update.input.UpdateChannel"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.update.output.UpdateSettings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.update.receiver.UpdateSettings"
         }
       },
       "x-theuth-audience": "owner",
