@@ -14,6 +14,7 @@ import { useNotices } from '@/store/notices'
 import { SPARK_COMPACT_W, SPARK_FULL_W, SPARK_H, isDown, secondsUntil, sparkPath } from './model'
 import { NoticeHistory } from './NoticeHistory'
 import { type EngineStatus, KindTag, StatusDot, act, closeNotice, useEngineStatus, useShownNotice, useStatusClock } from './parts'
+import { WorkspaceChip } from './WorkspaceChip'
 
 /** About 8 % carnelian over the sidebar: the bar says "down" without shouting. */
 const DOWN_TINT = 'linear-gradient(color-mix(in oklab, var(--status-danger-fg) 8%, transparent), color-mix(in oklab, var(--status-danger-fg) 8%, transparent))'
@@ -34,10 +35,14 @@ function EngineBar({ defaultOpen }: { defaultOpen: boolean }) {
       defaultOpen={defaultOpen}
       down={down}
       left={
-        <span className="flex min-w-0 shrink-0 items-center gap-1.5" title={`${s.name} · ${s.state}`}>
-          <StatusDot dot={s.dot} />
-          <span className={cn('max-w-48 truncate', down && 'text-danger')}>{down ? `${s.name} disconnected` : s.name}</span>
-        </span>
+        <>
+          <span className="flex min-w-0 shrink-0 items-center gap-1.5" title={`${s.name} · ${s.state}`}>
+            <StatusDot dot={s.dot} />
+            <span className={cn('max-w-48 truncate', down && 'text-danger')}>{down ? `${s.name} disconnected` : s.name}</span>
+          </span>
+          <Sep />
+          <WorkspaceChip />
+        </>
       }
       slot={(open) => <NoticeSlot onOpen={open} after={down ? <Reconnect s={s} /> : null} />}
       right={
