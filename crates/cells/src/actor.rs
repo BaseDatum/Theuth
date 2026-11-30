@@ -26,7 +26,7 @@ use parking_lot::Mutex;
 use platform::time::now_ms_i64 as now_ms;
 use runtime::Runtime;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 
 use self::chat::{Presented, Transcript};
 use crate::config::CellsConfig;
@@ -190,6 +190,10 @@ struct State {
     runs: HashMap<RunId, Live>,
     /// The queued/running run of each cell (a second press attaches, §5.10).
     by_cell: HashMap<String, RunId>,
+    /// Cells currently in `run()` (`prepare` + `enqueue`); concurrent presses for the same
+    /// cell wait on its `Notify` and attach to the resulting live run instead of racing into
+    /// a double-enqueue.
+    preparing: HashMap<String, Arc<Notify>>,
     /// Run-all passes the user stopped.
     stopped_passes: std::collections::HashSet<String>,
     /// The last finished pass of each scope (`json(scope)`), cleared when one starts.
@@ -198,9 +202,33 @@ struct State {
     /// pass waits until its run is no longer live before it waits on it.
     #[cfg(test)]
     race: bool,
+    /// Test hook: override the startup-mark watchdog timeout in `execute_one`.
+    #[cfg(test)]
+    start_timeout: Option<Duration>,
     /// Every `<cell_result>` handed over, built from the delivered record.
     #[cfg(test)]
     delivered: Vec<String>,
+}
+
+/// Releases `State::preparing[key]` on drop (normal return, error, or cancellation) and wakes
+/// any concurrent press of the same cell waiting to attach.
+struct PreparingGuard<'a> {
+    state: &'a Mutex<State>,
+    key: String,
+    notify: Arc<Notify>,
+}
+
+impl Drop for PreparingGuard<'_> {
+    fn drop(&mut self) {
+        let mut s = self.state.lock();
+        if s.preparing
+            .get(&self.key)
+            .is_some_and(|n| Arc::ptr_eq(n, &self.notify))
+        {
+            s.preparing.remove(&self.key);
+        }
+        self.notify.notify_waiters();
+    }
 }
 
 struct Inner {
@@ -914,20 +942,44 @@ impl Cells {
 
     /// `cell_run`: guard, read the source, compare `seen`, enqueue; idempotent per run id.
     pub async fn run(&self, req: RunRequest) -> Result<CellRun, CellsError> {
-        let store = self.store()?;
+        let _store = self.store()?;
         let cell_key = json(&req.cell);
-        // Idempotent run ids: the same id is the same run; a reused id elsewhere is refused.
-        if let Some(r) = self.find_run(&req.run).await? {
-            return if json(&r.cell) == cell_key && r.presented_sha == req.seen {
-                Ok(r)
-            } else {
-                Err(CellsError::RunIdConflict(req.run.0))
+        let _guard = loop {
+            // Idempotent run ids: the same id is the same run; a reused id elsewhere is refused.
+            if let Some(r) = self.find_run(&req.run).await? {
+                return if json(&r.cell) == cell_key && r.presented_sha == req.seen {
+                    Ok(r)
+                } else {
+                    Err(CellsError::RunIdConflict(req.run.0))
+                };
+            }
+            let wait = {
+                let mut s = self.inner.state.lock();
+                // A second press on a queued/running cell attaches to that run.
+                if let Some(existing) = s
+                    .by_cell
+                    .get(&cell_key)
+                    .and_then(|id| s.runs.get(id))
+                    .map(|l| l.record.clone())
+                {
+                    return Ok(existing);
+                }
+                if let Some(notify) = s.preparing.get(&cell_key) {
+                    Some(Arc::clone(notify).notified_owned())
+                } else {
+                    let notify = Arc::new(Notify::new());
+                    s.preparing.insert(cell_key.clone(), Arc::clone(&notify));
+                    break PreparingGuard {
+                        state: &self.inner.state,
+                        key: cell_key.clone(),
+                        notify,
+                    };
+                }
             };
-        }
-        // A second press on a queued/running cell attaches to that run.
-        if let Some(existing) = self.live_of_cell(&cell_key) {
-            return Ok(existing);
-        }
+            if let Some(notified) = wait {
+                notified.await;
+            }
+        };
         let p = self
             .prepare(
                 &req.cell,
@@ -938,7 +990,6 @@ impl Cells {
                 req.confirmed,
             )
             .await?;
-        let _ = store;
         self.enqueue(
             req.run,
             req.cell,
@@ -1061,35 +1112,69 @@ impl Cells {
             return Err(e);
         }
         let cell_key = json(&cell);
-        let finished = {
+        let locked = {
             let mut s = self.inner.state.lock();
-            let Some(slot) = s.kernels.get_mut(&key) else {
-                return Err(CellsError::Failed("the kernel closed".into()));
-            };
-            slot.pending = slot.pending.saturating_sub(1);
-            let tx = slot.tx.clone();
-            let (done, finished) = oneshot::channel();
-            s.runs.insert(
-                id.clone(),
-                Live {
-                    record: record.clone(),
-                    key: key.clone(),
-                    code: p.code,
-                    cwd,
-                    env: c.options.env.clone(),
-                    timeout: c.options.timeout_secs.map(Duration::from_secs),
-                    meta,
-                    executing: false,
-                    stop: None,
-                    buf: Vec::new(),
-                    tx: broadcast::channel(256).0,
-                    done,
-                },
-            );
-            s.by_cell.insert(cell_key, id.clone());
-            let _ = tx.send(id.clone());
-            finished
+            let State {
+                kernels,
+                runs,
+                by_cell,
+                ..
+            } = &mut *s;
+            if let Some(slot) = kernels.get_mut(&key) {
+                slot.pending = slot.pending.saturating_sub(1);
+                let mut respawn_rx = None;
+                if slot.tx.is_closed() {
+                    let (tx, rx) = mpsc::unbounded_channel();
+                    slot.tx = tx;
+                    slot.busy = false;
+                    respawn_rx = Some(rx);
+                }
+                let (done, finished) = oneshot::channel();
+                runs.insert(
+                    id.clone(),
+                    Live {
+                        record: record.clone(),
+                        key: key.clone(),
+                        code: p.code,
+                        cwd,
+                        env: c.options.env.clone(),
+                        timeout: c.options.timeout_secs.map(Duration::from_secs),
+                        meta,
+                        executing: false,
+                        stop: None,
+                        buf: Vec::new(),
+                        tx: broadcast::channel(256).0,
+                        done,
+                    },
+                );
+                by_cell.insert(cell_key, id.clone());
+                if let Err(err) = slot.tx.send(id.clone()) {
+                    let (tx, rx) = mpsc::unbounded_channel();
+                    let _ = tx.send(err.0);
+                    slot.tx = tx;
+                    slot.busy = false;
+                    respawn_rx = Some(rx);
+                }
+                Some((finished, respawn_rx))
+            } else {
+                None
+            }
         };
+        let Some((finished, respawn_rx)) = locked else {
+            // The slot was closed while `store.insert` awaited: never leave an orphan `queued` row.
+            if let Ok(store) = self.store() {
+                let mut cancelled = record.clone();
+                cancelled.state = RunState::Cancelled;
+                cancelled.ended_ms = Some(now_ms());
+                let _ = store.finish(&cancelled, None, None).await;
+            }
+            return Err(CellsError::Failed("the kernel closed".into()));
+        };
+        if let Some(rx) = respawn_rx {
+            let me = self.clone();
+            let k = key.clone();
+            tokio::spawn(async move { me.worker(k, rx).await });
+        }
         self.publish(CellEvent::RunQueued {
             run: id,
             scope: scope.clone(),
@@ -1197,6 +1282,13 @@ impl Cells {
             );
         }
         let slot = s.kernels.get_mut(&key).expect("slot just ensured");
+        if slot.tx.is_closed() {
+            // Worker exited unexpectedly: respawn it so a queued run is never stranded.
+            let (tx, rx) = mpsc::unbounded_channel();
+            slot.tx = tx;
+            slot.busy = false;
+            new_rx = Some(rx);
+        }
         slot.label = label.to_owned();
         slot.env_warning = env_warning;
         slot.pending += 1;
@@ -1317,7 +1409,8 @@ impl Cells {
             timeout,
         };
         if let Err(e) = kernel.execute(req, sink).await {
-            self.idle(key, None, false).await;
+            let died = matches!(kernel.phase(), KernelPhase::Dead | KernelPhase::Closed);
+            self.idle(key, None, died).await;
             self.end_unstarted(&id, RunState::Failed, Some(e.to_string()))
                 .await;
             return;
@@ -1328,11 +1421,41 @@ impl Cells {
             let k = Arc::clone(&kernel);
             tokio::spawn(async move { me.watchdog(id, k, t).await })
         });
+        const START_TIMEOUT: Duration = Duration::from_secs(30);
+        let start_timeout = {
+            #[cfg(test)]
+            {
+                self.inner
+                    .state
+                    .lock()
+                    .start_timeout
+                    .unwrap_or(START_TIMEOUT)
+            }
+            #[cfg(not(test))]
+            {
+                START_TIMEOUT
+            }
+        };
         let mut outputs: Vec<CellOutput> = Vec::new();
         let mut log_from = None;
+        let mut started = false;
+        let start_deadline = tokio::time::Instant::now() + start_timeout;
+        let mut start_timed_out = false;
         let (exit, log_to, died) = loop {
-            match events.recv().await {
+            let ev = if started {
+                events.recv().await
+            } else {
+                tokio::select! {
+                    ev = events.recv() => ev,
+                    () = tokio::time::sleep_until(start_deadline) => {
+                        start_timed_out = true;
+                        break (None, None, true);
+                    }
+                }
+            };
+            match ev {
                 Some(KernelEvent::Started { log_from: lf }) => {
+                    started = true;
                     log_from = lf;
                     self.started(key, &id, lf).await;
                 }
@@ -1354,6 +1477,21 @@ impl Cells {
         if let Some(w) = watchdog {
             w.abort();
         }
+        if start_timed_out {
+            tracing::warn!(
+                run = %id,
+                "cells: kernel never emitted Started within {start_timeout:?}; resetting kernel"
+            );
+            let _ = kernel.shutdown().await;
+            self.idle(key, None, true).await;
+            self.end_unstarted(
+                &id,
+                RunState::Failed,
+                Some("the kernel did not start the run — try again".into()),
+            )
+            .await;
+            return;
+        }
         self.idle(key, Some(cell), died).await;
         let log = self
             .inner
@@ -1369,7 +1507,12 @@ impl Cells {
             return;
         };
         if rec.pass.is_none() {
-            self.deliver_run(&rec, false, None).await;
+            // Never hold the kernel's FIFO worker on agent delivery: the next queued run
+            // dispatches immediately once this run's final record is written.
+            let me = self.clone();
+            tokio::spawn(async move {
+                me.deliver_run(&rec, false, None).await;
+            });
         }
     }
 
@@ -1592,7 +1735,10 @@ impl Cells {
         .await;
         let _ = l.done.send(rec.clone());
         if state == RunState::Failed && rec.pass.is_none() {
-            self.deliver_run(&rec, false, None).await;
+            let me = self.clone();
+            tokio::spawn(async move {
+                me.deliver_run(&rec, false, None).await;
+            });
         }
     }
 

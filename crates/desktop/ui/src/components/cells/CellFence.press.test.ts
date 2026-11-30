@@ -13,7 +13,7 @@ import type { Entry } from '@/store/sessions'
 import { cellDomId } from './Cell'
 import { CELL_LANGUAGES, CellFence, CellOrdinals, cellOrdinals } from './CellFence'
 import { cells, refKey, scopeKey } from './store'
-import { REPLY, SESSION, chatRef, fakeApi, state } from './test-fixtures'
+import { REPLY, SESSION, chatRef, fakeApi, run, state } from './test-fixtures'
 
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: unknown }) => children, useNavigate: () => () => {} }))
 vi.mock('@/rpc/capabilities', () => ({ useQuerySupport: () => true }))
@@ -70,6 +70,87 @@ test('item (c): the original position runs the newest version; the later reply�
 
   await act(async () => stub.click())
   expect(scrolled).toEqual([original])
+
+  await act(async () => root.unmount())
+  host.remove()
+  cells.setState({ scopes: {} })
+})
+
+test('failed after predecessor -> press danger cell -> repeated confirm sends cell_run once with confirmed=true and executes', async () => {
+  const preview = chatRef(2)
+  const apply = chatRef(3)
+  const failedPreview = run({ cell: preview, id: 'r_prev_fail', state: 'failed', exit: { type: 'code', value: 1 } })
+  const applyQueued = run({ cell: apply, id: 'r_apply_1', state: 'queued', exit: null, secs: null, started_ms: null, ended_ms: null })
+  const applyDone = run({ cell: apply, id: 'r_apply_1', state: 'done', exit: { type: 'code', value: 0 } })
+
+  const runGate = Promise.withResolvers<typeof applyQueued>()
+  let applyLatest: typeof applyQueued | null = null
+  const runCalls: unknown[][] = []
+  const { api } = fakeApi({
+    cell_run: (...a) => {
+      runCalls.push(a)
+      return runGate.promise
+    },
+    cell_state: () => ({
+      cells: [
+        state(preview, { latest: failedPreview }),
+        state(apply, { disarmed: 'after: preview-ir-prod1 did not succeed — run it again', latest: applyLatest }),
+      ],
+      kernels: [],
+    }),
+  })
+  useConnection.setState({ api } as never)
+  active().sessions.setState((st) => ({ sessions: { ...st.sessions, [SESSION]: { ...st.sessions[SESSION], entries: [reply('a1', 42, REPLY)] } as never } }))
+  cells.setState({
+    scopes: {
+      [scopeKey({ type: 'session', id: SESSION })]: {
+        states: {
+          [refKey(preview)]: state(preview, { latest: failedPreview }),
+          [refKey(apply)]: state(apply, { disarmed: 'after: preview-ir-prod1 did not succeed — run it again' }),
+        } as never,
+        kernels: [],
+        error: null,
+        notices: {},
+      },
+    },
+  })
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () => root.render(h(QueryClientProvider, { client: new QueryClient() }, message('a1', '42', REPLY))))
+
+  const applyEl = host.querySelector(`#${cellDomId(apply)}`) as HTMLElement
+  const primary = () => [...applyEl.querySelectorAll('button')].find((b) => b.textContent === 'Apply to ir-prod1') as HTMLButtonElement | undefined
+  const confirm = () => [...applyEl.querySelectorAll('button')].find((b) => b.textContent === 'Run anyway') as HTMLButtonElement | undefined
+
+  // 1. Pressing the disarmed danger cell opens the inline confirm once.
+  await act(async () => primary()?.click())
+  expect(applyEl.textContent).toContain('preview `preview-ir-prod1` did not succeed — Run anyway?')
+  expect(confirm()).toBeDefined()
+
+  // 2. Confirming (and rapidly pressing again while cell_run is in flight) must only send ONE confirmed cell_run.
+  const firstConfirm = confirm()!
+  await act(async () => {
+    firstConfirm.click()
+    firstConfirm.click()
+    primary()?.click()
+  })
+  await vi.waitFor(() => expect(runCalls).toHaveLength(1))
+  expect(runCalls[0]?.[0]).toEqual(apply)
+  expect(runCalls[0]?.[6]).toBe(true)
+  // Primary button stays disabled while the press is in flight, so no second confirm banner opens.
+  expect(confirm()).toBeUndefined()
+  expect(primary()?.getAttribute('aria-disabled')).toBe('true')
+
+  // 3. Resolve cell_run -> cell_state transitions through execution to done.
+  applyLatest = applyDone
+  await act(async () => {
+    runGate.resolve(applyQueued)
+    await Promise.resolve()
+  })
+  await vi.waitFor(() => expect(applyEl.textContent).toContain('exit 0'))
+  expect(runCalls).toHaveLength(1)
 
   await act(async () => root.unmount())
   host.remove()
