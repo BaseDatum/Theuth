@@ -1,6 +1,6 @@
 //! 39 §3.3: the desktop app checks, downloads and verifies in the background
 //! and installs at quit, after the sidecar is stopped. Nothing here opens a
-//! window; the webview only receives `update-ready`.
+//! window; the webview only receives `update-ready` and `update-check-state`.
 
 use std::cmp::Ordering;
 use std::path::Path;
@@ -99,26 +99,46 @@ fn should_install_parts(
         && remote_ne_current
 }
 
+/// Parse `major.minor.patch` with optional leading `v`, `-prerelease`, and `+build`.
+fn parse_semver(raw: &str) -> Option<((u64, u64, u64), Option<&str>)> {
+    let trimmed = raw.trim();
+    let trimmed = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let without_build = trimmed.split_once('+').map_or(trimmed, |(v, _)| v);
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) if !p.is_empty() => (c, Some(p)),
+        _ => (without_build, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(((major, minor, patch), pre))
+}
+
+fn compare_prerelease(a: &str, b: &str) -> Ordering {
+    for (ai, bi) in a.split('.').zip(b.split('.')) {
+        let ord = match (ai.parse::<u64>(), bi.parse::<u64>()) {
+            (Ok(an), Ok(bn)) => an.cmp(&bn),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => ai.cmp(bi),
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    a.split('.').count().cmp(&b.split('.').count())
+}
+
 /// SemVer 2.0.0 comparison for choosing the higher candidate between dev and stable manifests.
 fn compare_semver(a: &str, b: &str) -> Ordering {
-    fn parse(raw: &str) -> Option<((u64, u64, u64), Option<&str>)> {
-        let no_build = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
-        let no_build = no_build.split('+').next().unwrap_or(no_build);
-        let (core, pre) = match no_build.split_once('-') {
-            Some((c, p)) => (c, Some(p)),
-            None => (no_build, None),
-        };
-        let mut parts = core.split('.');
-        let major = parts.next()?.parse().ok()?;
-        let minor = parts.next()?.parse().ok()?;
-        let patch = parts.next()?.parse().ok()?;
-        if parts.next().is_some() {
-            return None;
-        }
-        Some(((major, minor, patch), pre))
-    }
-
-    let (Some((ca, pa)), Some((cb, pb))) = (parse(a), parse(b)) else {
+    let (Some((ca, pa)), Some((cb, pb))) = (parse_semver(a), parse_semver(b)) else {
         return a.cmp(b);
     };
     match ca.cmp(&cb) {
@@ -126,31 +146,20 @@ fn compare_semver(a: &str, b: &str) -> Ordering {
             (None, None) => Ordering::Equal,
             (None, Some(_)) => Ordering::Greater,
             (Some(_), None) => Ordering::Less,
-            (Some(pa), Some(pb)) => {
-                let mut ia = pa.split('.');
-                let mut ib = pb.split('.');
-                loop {
-                    match (ia.next(), ib.next()) {
-                        (None, None) => return Ordering::Equal,
-                        (None, Some(_)) => return Ordering::Less,
-                        (Some(_), None) => return Ordering::Greater,
-                        (Some(xa), Some(xb)) => {
-                            let ord = match (xa.parse::<u64>(), xb.parse::<u64>()) {
-                                (Ok(na), Ok(nb)) => na.cmp(&nb),
-                                (Ok(_), Err(_)) => Ordering::Less,
-                                (Err(_), Ok(_)) => Ordering::Greater,
-                                (Err(_), Err(_)) => xa.cmp(xb),
-                            };
-                            if ord != Ordering::Equal {
-                                return ord;
-                            }
-                        }
-                    }
-                }
-            }
+            (Some(pa), Some(pb)) => compare_prerelease(pa, pb),
         },
         other => other,
     }
+}
+
+fn is_dev_version(version: &str) -> bool {
+    parse_semver(version).is_some_and(|(_, pre)| pre.is_some_and(|p| p.starts_with("dev")))
+}
+
+/// True when a previously staged `-dev*` update should be dropped because the user switched
+/// back to the `Stable` channel (and no explicit `override_url` is set).
+fn should_drop_staged(channel: Channel, has_override: bool, held: Option<&str>) -> bool {
+    !has_override && channel == Channel::Stable && held.is_some_and(is_dev_version)
 }
 
 fn builder_for_channel(app: &AppHandle, channel: Channel) -> UpdaterBuilder {
@@ -176,10 +185,36 @@ fn clear_pending(app: &AppHandle) {
 
 /// A verified update waiting for `RunEvent::Exit` (39 §3.3: bytes stay in memory).
 /// `restart`: Settings › General asked to install now; the quit handshake relaunches instead of exiting.
+/// `check_lock`: serializes manual and background checks so they never double-download.
 #[derive(Default)]
 pub struct Pending {
     pub update: Mutex<Option<(Update, Vec<u8>)>>,
     pub restart: AtomicBool,
+    check_lock: tokio::sync::Mutex<()>,
+}
+
+/// Progress of an in-flight desktop update check, emitted on `update-check-state`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "phase", rename_all = "lowercase")]
+enum CheckState<'a> {
+    Checking,
+    Downloading { version: &'a str },
+    Idle,
+}
+
+fn emit_check_state(app: &AppHandle, state: CheckState<'_>) {
+    let _ = app.emit("update-check-state", state);
+}
+
+/// Emits `{ phase: "idle" }` on scope exit, before `check_lock` is released.
+struct IdleOnDrop<'a> {
+    app: &'a AppHandle,
+}
+
+impl Drop for IdleOnDrop<'_> {
+    fn drop(&mut self) {
+        emit_check_state(self.app, CheckState::Idle);
+    }
 }
 
 /// 39 §9: same schedule as the harness.
@@ -223,16 +258,49 @@ pub fn start(app: &AppHandle) {
     });
 }
 
-fn is_held(app: &AppHandle, version: &str) -> bool {
+fn held_version(app: &AppHandle) -> Option<String> {
     app.state::<Pending>()
         .update
         .lock()
-        .is_ok_and(|p| p.as_ref().is_some_and(|(u, _)| u.version == version))
+        .ok()
+        .and_then(|p| p.as_ref().map(|(u, _)| u.version.clone()))
 }
 
-/// One check: manifest → compare → download (minisign-verified) → park in [`Pending`].
+/// True when `candidate` is strictly newer than `held`.
+/// Falls back to string inequality if either string is not a `major.minor.patch` semver.
+fn is_newer_version(candidate: &str, held: &str) -> bool {
+    if candidate == held {
+        return false;
+    }
+    match (parse_semver(candidate), parse_semver(held)) {
+        (Some(_), Some(_)) => compare_semver(candidate, held) == Ordering::Greater,
+        _ => true,
+    }
+}
+
+/// Decides whether `check()` can return immediately without downloading:
+/// - `Some(existing)` when nothing newer than `held` was found (returns `Some(held)` if staged, else `None`),
+/// - `None` when `candidate` is newer and should be downloaded.
+fn keep_staged(held: Option<String>, candidate: Option<&str>) -> Option<Option<String>> {
+    match (held, candidate) {
+        (Some(h), None) => Some(Some(h)),
+        (None, None) => Some(None),
+        (Some(h), Some(c)) if !is_newer_version(c, &h) => Some(Some(h)),
+        _ => None,
+    }
+}
+
+/// One check: serialize → manifest → compare → download (minisign-verified) → park in [`Pending`].
 /// `Some(version)` when an update is parked (now or from an earlier check), `None` when current.
 async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
+    let pending = app.state::<Pending>();
+    let _check_guard = pending.check_lock.lock().await;
+    let _idle = IdleOnDrop { app };
+    emit_check_state(app, CheckState::Checking);
+    check_locked(app).await
+}
+
+async fn check_locked(app: &AppHandle) -> anyhow::Result<Option<String>> {
     // Re-read `<data_dir>/config.yaml` on every check so channel changes take effect
     // without restarting the desktop app.
     let data_dir = crate::launch::data_dir();
@@ -242,16 +310,12 @@ async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
     let override_url = configured_url(&data_dir);
     let has_override = override_url.is_some();
 
-    let (mut update, from_dev) = if let Some(url) = override_url {
-        let Some(u) = builder_for_channel(app, channel)
+    let (candidate, from_dev) = if let Some(url) = override_url {
+        let u = builder_for_channel(app, channel)
             .endpoints(vec![url])?
             .build()?
             .check()
-            .await?
-        else {
-            clear_pending(app);
-            return Ok(None);
-        };
+            .await?;
         (u, false)
     } else if channel == Channel::Dev {
         let dev_url: Url = DEV_URL.parse()?;
@@ -293,46 +357,51 @@ async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
         match (dev_candidate, stable_candidate) {
             (Some(dev), Some(stable)) => {
                 if compare_semver(&dev.version, &stable.version).is_gt() {
-                    (dev, true)
+                    (Some(dev), true)
                 } else {
-                    (stable, false)
+                    (Some(stable), false)
                 }
             }
-            (Some(dev), None) => (dev, true),
-            (None, Some(stable)) => (stable, false),
+            (Some(dev), None) => (Some(dev), true),
+            (None, Some(stable)) => (Some(stable), false),
             (None, None) => {
-                if dev_ok || stable_ok {
-                    clear_pending(app);
-                    return Ok(None);
-                }
-                match (dev_err, stable_err) {
-                    (Some(de), Some(se)) => {
-                        anyhow::bail!("dev check failed ({de}); stable check failed ({se})")
-                    }
-                    (Some(e), None) | (None, Some(e)) => return Err(e.into()),
-                    (None, None) => {
-                        clear_pending(app);
-                        return Ok(None);
+                if !dev_ok && !stable_ok {
+                    match (dev_err, stable_err) {
+                        (Some(de), Some(se)) => {
+                            anyhow::bail!("dev check failed ({de}); stable check failed ({se})")
+                        }
+                        (Some(e), None) | (None, Some(e)) => return Err(e.into()),
+                        (None, None) => {}
                     }
                 }
+                (None, false)
             }
         }
     } else {
-        let Some(u) = builder_for_channel(app, Channel::Stable)
+        let u = builder_for_channel(app, Channel::Stable)
             .build()?
             .check()
-            .await?
-        else {
-            clear_pending(app);
-            return Ok(None);
-        };
+            .await?;
         (u, false)
     };
 
-    if is_held(app, &update.version) {
-        return Ok(Some(update.version));
+    let mut held = held_version(app);
+    if should_drop_staged(channel, has_override, held.as_deref()) {
+        clear_pending(app);
+        held = None;
     }
+
+    if let Some(existing) = keep_staged(held, candidate.as_ref().map(|u| u.version.as_str())) {
+        return Ok(existing);
+    }
+    let mut update = candidate.expect("keep_staged returns Some when candidate is None");
     verify_install_target(&update.version)?;
+    emit_check_state(
+        app,
+        CheckState::Downloading {
+            version: &update.version,
+        },
+    );
     let bytes = match update.download(|_, _| {}, || {}).await {
         Ok(bytes) => bytes,
         Err(primary_err) => {
@@ -381,9 +450,17 @@ async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
                         continue;
                     }
                 };
-                if is_held(app, &fallback_update.version) {
-                    return Ok(Some(fallback_update.version));
+                if let Some(existing) =
+                    keep_staged(held_version(app), Some(&fallback_update.version))
+                {
+                    return Ok(existing);
                 }
+                emit_check_state(
+                    app,
+                    CheckState::Downloading {
+                        version: &fallback_update.version,
+                    },
+                );
                 match fallback_update.download(|_, _| {}, || {}).await {
                     Ok(fallback_bytes) => {
                         recovered = Some((fallback_update, fallback_bytes));
@@ -410,10 +487,10 @@ async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
     };
     let version = update.version.clone();
     tracing::info!("update: {version} verified, installs at quit");
-    app.emit("update-ready", serde_json::json!({ "version": version }))?;
     if let Ok(mut p) = app.state::<Pending>().update.lock() {
         *p = Some((update, bytes));
     }
+    app.emit("update-ready", serde_json::json!({ "version": version }))?;
     Ok(Some(version))
 }
 
@@ -874,5 +951,107 @@ mod tests {
             true,
             Channel::Stable,
         ));
+    }
+
+    #[test]
+    fn should_drop_staged_only_drops_dev_builds_when_switching_to_stable() {
+        assert!(should_drop_staged(
+            Channel::Stable,
+            false,
+            Some("2.34.0-dev.202611301351")
+        ));
+        assert!(!should_drop_staged(
+            Channel::Dev,
+            false,
+            Some("2.34.0-dev.202611301351")
+        ));
+        assert!(!should_drop_staged(
+            Channel::Stable,
+            true,
+            Some("2.34.0-dev.202611301351")
+        ));
+        assert!(!should_drop_staged(Channel::Stable, false, Some("2.34.0")));
+        assert!(!should_drop_staged(Channel::Stable, false, None));
+    }
+
+    #[test]
+    fn check_state_serializes_expected_phase_payloads() {
+        assert_eq!(
+            serde_json::to_value(CheckState::Checking).unwrap(),
+            serde_json::json!({ "phase": "checking" })
+        );
+        assert_eq!(
+            serde_json::to_value(CheckState::Downloading { version: "2.34.0" }).unwrap(),
+            serde_json::json!({ "phase": "downloading", "version": "2.34.0" })
+        );
+        assert_eq!(
+            serde_json::to_value(CheckState::Idle).unwrap(),
+            serde_json::json!({ "phase": "idle" })
+        );
+    }
+
+    #[test]
+    fn keep_staged_keeps_pending_in_sync_unless_candidate_is_newer() {
+        // Plain stage (nothing staged)
+        assert_eq!(keep_staged(None, None), Some(None));
+        assert_eq!(keep_staged(None, Some("2.34.0")), None);
+
+        // Ready stage (v2.34.0 staged): pulled manifest, same version, or rollback keeps v2.34.0
+        assert_eq!(
+            keep_staged(Some("2.34.0".into()), None),
+            Some(Some("2.34.0".into()))
+        );
+        assert_eq!(
+            keep_staged(Some("2.34.0".into()), Some("2.34.0")),
+            Some(Some("2.34.0".into()))
+        );
+        assert_eq!(
+            keep_staged(Some("2.34.0".into()), Some("2.33.9")),
+            Some(Some("2.34.0".into()))
+        );
+        assert_eq!(
+            keep_staged(Some("2.34.0".into()), Some("2.34.0-rc.1")),
+            Some(Some("2.34.0".into()))
+        );
+
+        // Newer release triggers a download
+        assert_eq!(keep_staged(Some("2.34.0".into()), Some("2.34.1")), None);
+        assert_eq!(keep_staged(Some("2.34.0".into()), Some("2.35.0")), None);
+        assert_eq!(
+            keep_staged(Some("2.34.0-rc.1".into()), Some("2.34.0")),
+            None
+        );
+        assert_eq!(
+            keep_staged(Some("2.34.0-rc.1".into()), Some("2.34.0-rc.2")),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_check_lock_serializes_concurrent_checks() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        let pending = Arc::new(Pending::default());
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let p = Arc::clone(&pending);
+            let a = Arc::clone(&active);
+            let m = Arc::clone(&max_active);
+            handles.push(tokio::spawn(async move {
+                let _guard = p.check_lock.lock().await;
+                let now = a.fetch_add(1, SeqCst) + 1;
+                m.fetch_max(now, SeqCst);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                a.fetch_sub(1, SeqCst);
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(max_active.load(SeqCst), 1);
     }
 }

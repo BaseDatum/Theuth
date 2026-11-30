@@ -8,7 +8,7 @@ use rpc_core::{Server, failed, owner};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::EdgeChoice;
+use crate::config::{EdgeChoice, EdgeSummary};
 use crate::engine::{CallOrigin, Consent, Published};
 use crate::model::{EdgeTerms, Share};
 use crate::names::{self, HeldName};
@@ -27,6 +27,10 @@ pub struct ShareSettings {
     /// tickets are placeholders: Settings shows [`crate::config::NO_SHARING_EDGE`] and publishing
     /// is refused with it.
     pub configured: bool,
+    /// Parsed summary of the active edge ticket (short endpoint id, relay host, invite flag),
+    /// available even while disconnected. `None` when no ticket is configured.
+    #[serde(default)]
+    pub edge_summary: Option<EdgeSummary>,
     /// The mesh's share identity (the public half of `mesh/share_key`): what another mesh pastes
     /// into `share_names_transfer`. `None` until the key exists.
     #[serde(default)]
@@ -243,6 +247,7 @@ impl ShareApiServer for Server {
         Ok(ShareSettings {
             enabled,
             configured: !edge.tickets().is_empty(),
+            edge_summary: edge.summary(),
             edge: edge.to_setting(),
             mesh_id: crate::wiring::mesh_id(),
         })

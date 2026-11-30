@@ -8,7 +8,7 @@ import type { MeshStatus, Peer } from '@/rpc/bindings/method.nodes.output'
 const peer = (id: string, name: string, p: Partial<Peer> = {}): Peer => ({ id, name, addrs: [], hub_pref: 'auto', last_seen_ms: 0, path: 'lan', reachable: true, rtt_ms: 3, ...p }) as Peer
 
 const mesh = (holder: string | null, peers: Peer[], self = { id: 'mbp', name: '333 · MacBook Pro' }): MeshStatus =>
-  ({ self_id: self.id, self_name: self.name, mesh_name: 'home', lease: { holder, reason: '', since_ms: 0 }, peers }) as unknown as MeshStatus
+  ({ self_id: self.id, self_name: self.name, self_hub_pref: 'eligible', mesh_name: 'home', lease: { holder, reason: '', since_ms: 0 }, peers }) as unknown as MeshStatus
 
 const cloud = (nodes: { name: string; peer_id: string; sealed?: boolean }[]): CloudList => ({ errors: [], nodes: nodes as unknown as CloudList['nodes'] })
 

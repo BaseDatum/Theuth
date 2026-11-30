@@ -83,6 +83,7 @@ export const AGENTS: AgentSummary[] = [
 export const MESH: MeshStatus = {
   self_id: 'e1a4c0ffee00000000000000000000000000000000000000000000000000mac1',
   self_name: 'mac-1',
+  self_hub_pref: 'eligible',
   mesh_name: 'work',
   peers: [
     // 183 P1: UI — `path` / `rtt_ms` are the Phase 2 path chip's inputs.

@@ -9,6 +9,7 @@ import { useConnection } from '@/store/connection'
 import type * as Rpc from '@/lib/rpc'
 import type { ConnInfo, ListPage } from '@/rpc/bindings/method.secrets.output'
 import { Browse } from './Browse'
+import { ExternalSettingsPanel } from './ConnSettings'
 import { REVEAL_MS } from './Reveal'
 import { SendDialog } from './SendDialog'
 import { CONN_DEFAULTS } from './types'
@@ -24,7 +25,7 @@ const fake = {
   ),
   reveal_external_secret: vi.fn(async () => SECRET),
   list_secret_connections: vi.fn(async (): Promise<ConnInfo[]> => [info()]),
-  get_external_settings: vi.fn(async () => ({ send_max_file_mb: 100, copy_link_needs_press: true, timeout_secs: 20 })),
+  get_external_settings: vi.fn(async () => ({ copy_link_needs_press: true, timeout_secs: 20 })),
 }
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => fake }))
 vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }))
@@ -106,17 +107,17 @@ test('§8: Settings › Approvals labels a secret: always-ask key by connection,
   expect(renderToStaticMarkup(h(Name, { name: 'secret:bw/Personal:read' }))).not.toContain('Bitwarden')
 })
 
-test('§12.5: the Send dialog turns file mode off for a file over send_max_file_mb, and back on under it', async () => {
+test('§12.5: the Send dialog does not cap file size client-side and notes Bitwarden’s 500 MB limit', async () => {
   const MB = 1024 * 1024
-  await mount(h(SendDialog, { open: true, onOpenChange: () => undefined, initial: { kind: 'file', file: 'artifact:a1', label: 'artifact dump.sql', bytes: 101 * MB } }))
+  await mount(h(SendDialog, { open: true, onOpenChange: () => undefined, initial: { kind: 'file', file: 'artifact:a1', label: 'artifact dump.sql', bytes: 200 * MB } }))
   const file = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'File')!
-  expect(file().disabled).toBe(true)
-  expect(document.body.textContent).toContain('Over the 100 MB limit')
-  expect(button('Create Send')?.disabled).toBe(true)
-
-  await act(async () => root!.unmount())
-  document.body.innerHTML = ''
-  await mount(h(SendDialog, { open: true, onOpenChange: () => undefined, initial: { kind: 'file', file: 'artifact:a2', label: 'artifact small.pdf', bytes: 99 * MB } }))
-  expect(document.body.textContent).not.toContain('Over the 100 MB limit')
   expect(file().disabled).toBe(false)
+  expect(button('Create Send')?.disabled).toBe(false)
+  expect(document.body.textContent).toContain('Bitwarden accepts files up to 500 MB')
+})
+
+test('§8: ExternalSettingsPanel omits the removed Send file size row and keeps Copy link press setting', async () => {
+  await mount(h(ExternalSettingsPanel))
+  expect(document.body.textContent).toContain('Copying a Send link needs your press')
+  expect(document.body.textContent).not.toContain('Send file size')
 })

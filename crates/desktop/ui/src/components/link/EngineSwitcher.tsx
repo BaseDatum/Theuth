@@ -22,14 +22,20 @@ import { type Discovery, supports } from '@/rpc/discovery'
 import { scope } from '@/store/engine-scope'
 
 const MACHINE_REQUIRED = {
-  methods: ['config_flag_get', 'config_flag_set', 'mesh_rename', 'mesh_set_hub', 'mesh_set_nearby', 'mesh_status', 'sessions_status', 'vault_rotate', 'vault_rotation'],
+  methods: ['config_flag_get', 'config_flag_set', 'mesh_rename', 'mesh_set_nearby', 'mesh_status', 'sessions_status'],
 } as const
 
-/** Where "Manage…" lands: desktop stays on `machine`; elsewhere `machine` when active or a paired hub serves it (or is still discovering), else `devices`. */
-export function manageSettingsTab(desktopLocal: boolean, discovery: Discovery, hubDiscovery?: Discovery): 'machine' | 'devices' {
-  if (desktopLocal) return 'machine'
+const MESH_REQUIRED = {
+  methods: ['mesh_add', 'mesh_rename', 'mesh_set_hub', 'mesh_set_messaging', 'mesh_status', 'vault_rotate', 'vault_rotation'],
+} as const
+
+/** Where "Manage…" lands: desktop opens `mesh`; elsewhere `mesh` when active or a paired hub serves it (or is still discovering), else `machine` if supported, else `devices`. */
+export function manageSettingsTab(desktopLocal: boolean, discovery: Discovery, hubDiscovery?: Discovery): 'mesh' | 'machine' | 'devices' {
+  if (desktopLocal) return 'mesh'
+  if (supports(discovery, MESH_REQUIRED)) return 'mesh'
+  if (hubDiscovery && (hubDiscovery.phase === 'connecting' || hubDiscovery.phase === 'discovering' || supports(hubDiscovery, MESH_REQUIRED))) return 'mesh'
   if (supports(discovery, MACHINE_REQUIRED)) return 'machine'
-  if (hubDiscovery && (hubDiscovery.phase === 'connecting' || hubDiscovery.phase === 'discovering' || supports(hubDiscovery, MACHINE_REQUIRED))) return 'machine'
+  if (hubDiscovery && supports(hubDiscovery, MACHINE_REQUIRED)) return 'machine'
   return 'devices'
 }
 

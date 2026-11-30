@@ -33,6 +33,9 @@ pub const SEND_SOURCE: &str = "secret_send_create";
 pub const DEFAULT_NAME: &str = "Shared from theuth";
 /// The longest a Send may live.
 pub const MAX_DAYS: i64 = 31;
+/// Internal defensive OOM ceiling for file Sends (matches Vaultwarden's 525 MiB server limit;
+/// bitwarden.com accepts up to 500 MB). `bitwarden-send` buffers the whole upload in memory.
+const MAX_FILE_BYTES: u64 = 525 << 20;
 
 /// What a Send carries.
 pub enum SendContent {
@@ -178,15 +181,6 @@ impl SendCx {
 
     async fn audit(&self, line: String) {
         let _ = self.ext.actor.tell(Audit(line)).await;
-    }
-
-    /// Harness-wide external settings (`send_max_file_mb`, …).
-    async fn ext_settings(&self) -> crate::settings::ExternalSettings {
-        self.ext
-            .actor
-            .ask(crate::connections::GetExternalSettings)
-            .await
-            .unwrap_or_default()
     }
 
     /// `conn`'s D20 settings.
@@ -371,7 +365,6 @@ struct Plan {
     notes: Option<String>,
     link_name: String,
     link_to_agent: bool,
-    max_bytes: u64,
 }
 
 /// Modification time in Unix ms (0 when unknown).
@@ -412,6 +405,34 @@ fn size(b: u64) -> String {
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1 << 20) as f64),
         b if b >= 1 << 10 => format!("{:.1} KB", b as f64 / (1 << 10) as f64),
         b => format!("{b} B"),
+    }
+}
+
+fn check_file_size(name: &str, bytes: u64, max_bytes: u64) -> Result<(), String> {
+    if bytes > max_bytes {
+        return Err(format!(
+            "{name} is {}; the maximum Send file size is {} (bitwarden.com accepts up to 500 MB)",
+            size(bytes),
+            size(max_bytes)
+        ));
+    }
+    Ok(())
+}
+
+fn text_content(
+    t: Zeroizing<String>,
+    file_name: Option<&str>,
+    max_bytes: u64,
+) -> Result<SendContent, String> {
+    match file_name {
+        Some(name) => {
+            check_file_size(name, t.len() as u64, max_bytes)?;
+            Ok(SendContent::File {
+                name: name.to_owned(),
+                bytes: Zeroizing::new(t.as_bytes().to_vec()),
+            })
+        }
+        None => Ok(SendContent::Text(t)),
     }
 }
 
@@ -474,14 +495,12 @@ impl SendCx {
         check_shape(a)?;
         let now = Utc::now();
         let (expiration, deletion) = plan_dates(a, now)?;
-        let ext = self.ext_settings().await;
         let settings = self.conn_settings(&a.connection).await?;
         let sender = self.sender(&a.connection).await?;
-        let max_bytes = ext.send_max_file_mb.saturating_mul(1 << 20);
         let (source, source_text, own_name) = match (&a.source, &a.file) {
             (Some(s), _) => (self.text_source(s).await?, s.clone(), None),
             (_, Some(f)) => {
-                let (src, name) = self.file_source(f, &sender, max_bytes, a).await?;
+                let (src, name) = self.file_source(f, &sender, MAX_FILE_BYTES, a).await?;
                 (src, f.clone(), Some(name))
             }
             _ => unreachable!("check_shape"),
@@ -543,7 +562,6 @@ impl SendCx {
             notes: a.notes.clone(),
             link_name,
             link_to_agent: settings.send_link_to_agent,
-            max_bytes,
         })
     }
 
@@ -589,21 +607,12 @@ impl SendCx {
         max_bytes: u64,
         a: &SendCreateArgs,
     ) -> Result<(Source, String), String> {
-        let too_big = |name: &str, n: u64| {
-            format!(
-                "{name} is {}; the limit here is {} (Settings › Secrets › Send file size)",
-                size(n),
-                size(max_bytes)
-            )
-        };
         if let Some(id) = f.strip_prefix("artifact:") {
             let art = self
                 .artifact(id)
                 .await
                 .ok_or_else(|| format!("artifact {id} not found in this session's tree"))?;
-            if art.bytes > max_bytes {
-                return Err(too_big(&art.name, art.bytes));
-            }
+            check_file_size(&art.name, art.bytes, max_bytes)?;
             let name = art.name.clone();
             return Ok((
                 Source::Artifact {
@@ -629,8 +638,8 @@ impl SendCx {
                 .attachment_info(&r, which)
                 .await
                 .map_err(|e| format!("{f}: {e}"))?;
-            if let Some(n) = bytes.filter(|n| *n > max_bytes) {
-                return Err(too_big(&name, n));
+            if let Some(n) = bytes {
+                check_file_size(&name, n, max_bytes)?;
             }
             return Ok((
                 Source::Attachment {
@@ -662,9 +671,7 @@ impl SendCx {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if meta.len() > max_bytes {
-            return Err(too_big(&name, meta.len()));
-        }
+        check_file_size(&name, meta.len(), max_bytes)?;
         Ok((
             Source::Path {
                 path: real.to_string_lossy().into_owned(),
@@ -684,13 +691,9 @@ impl SendCx {
                 plan.source_text
             )
         };
-        let text = |t: Zeroizing<String>| match &plan.file_name {
-            Some(name) if !plan.source.is_file() => SendContent::File {
-                name: name.clone(),
-                bytes: Zeroizing::new(t.as_bytes().to_vec()),
-            },
-            _ => SendContent::Text(t),
-        };
+        let as_file = (!plan.source.is_file())
+            .then_some(plan.file_name.as_deref())
+            .flatten();
         let file = |bytes: Zeroizing<Vec<u8>>| SendContent::File {
             name: plan.file_name.clone().unwrap_or_default(),
             bytes,
@@ -702,7 +705,7 @@ impl SendCx {
                     return Err(changed());
                 }
                 let v = self.ext.vault.get(name, 0).ok_or_else(changed)?;
-                Ok(text(v))
+                text_content(v, as_file, MAX_FILE_BYTES)
             }
             Source::External { text: t, version } => {
                 let (b, r) = self.ext.open(t, "read a Send's source").await?;
@@ -714,7 +717,7 @@ impl SendCx {
                 if &ver.id != version {
                     return Err(changed());
                 }
-                Ok(text(v))
+                text_content(v, as_file, MAX_FILE_BYTES)
             }
             Source::Path {
                 path,
@@ -754,7 +757,7 @@ impl SendCx {
                 let (b, r) = self.ext.open(t, "read a Send's attachment").await?;
                 let s = b.sender().ok_or("that connection has no attachments")?;
                 let (_, bytes) = s
-                    .attachment_bytes(&r, which, plan.max_bytes)
+                    .attachment_bytes(&r, which, MAX_FILE_BYTES)
                     .await
                     .map_err(|e| format!("{t}: {e}"))?;
                 Ok(file(bytes))
@@ -1744,5 +1747,30 @@ mod tests {
         assert_eq!(read_bounded(f, 100).await.unwrap().len(), 101);
         let f = tokio::fs::File::open(&p).await.unwrap();
         assert_eq!(read_bounded(f, 4096).await.unwrap().len(), 4096);
+    }
+
+    #[test]
+    fn internal_file_ceiling_and_as_file_bound() {
+        assert_eq!(MAX_FILE_BYTES, 525 << 20);
+        assert!(check_file_size("ok.bin", MAX_FILE_BYTES, MAX_FILE_BYTES).is_ok());
+        let err = check_file_size("huge.bin", MAX_FILE_BYTES + 1, MAX_FILE_BYTES).unwrap_err();
+        assert!(err.contains("huge.bin"), "{err}");
+        assert!(err.contains("525.0 MB"), "{err}");
+        assert!(!err.contains("Settings"), "{err}");
+
+        // Plain text Send is not capped client-side (the server enforces its own text limit).
+        let text = text_content(Zeroizing::new("abcdef".into()), None, 4).unwrap();
+        assert!(matches!(text, SendContent::Text(s) if s.as_str() == "abcdef"));
+
+        // `as_file` enforces the same defensive file ceiling.
+        let ok_file = text_content(Zeroizing::new("abcd".into()), Some(".env"), 4).unwrap();
+        assert!(
+            matches!(ok_file, SendContent::File { ref name, ref bytes } if name == ".env" && bytes.as_slice() == b"abcd")
+        );
+        let too_big = text_content(Zeroizing::new("abcde".into()), Some(".env"), 4)
+            .err()
+            .expect("as_file over ceiling must fail");
+        assert!(too_big.contains(".env"), "{too_big}");
+        assert!(too_big.contains("5 B"), "{too_big}");
     }
 }

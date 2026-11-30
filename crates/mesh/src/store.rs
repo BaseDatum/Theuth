@@ -100,6 +100,21 @@ impl Store {
             .execute(&pool)
             .await
             .context("create peer_docs_seen")?;
+        let cols: Vec<String> = sqlx::query("PRAGMA table_info(engine_stats)")
+            .fetch_all(&pool)
+            .await
+            .context("table_info engine_stats")?
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+        if !cols.iter().any(|c| c == "class_pinned") {
+            sqlx::query(
+                "ALTER TABLE engine_stats ADD COLUMN class_pinned INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&pool)
+            .await
+            .context("add engine_stats.class_pinned")?;
+        }
         Ok(Self { pool, me })
     }
 
@@ -353,13 +368,14 @@ impl Store {
         let hlc = self.hlc(updated_ms);
         sqlx::query(
             "INSERT INTO engine_stats (id, uptime_since_ms, class, harnesses_json, repos_json, display, gpu,
-                                       hub_pref, first_seen_ms, updated_ms, hlc, accelerator, os, os_name, arch, host)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                       hub_pref, first_seen_ms, updated_ms, hlc, accelerator, os, os_name, arch, host, class_pinned)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET uptime_since_ms = excluded.uptime_since_ms, class = excluded.class,
              harnesses_json = excluded.harnesses_json, repos_json = excluded.repos_json, display = excluded.display,
              gpu = excluded.gpu, hub_pref = excluded.hub_pref, first_seen_ms = excluded.first_seen_ms,
              updated_ms = excluded.updated_ms, hlc = excluded.hlc, accelerator = excluded.accelerator,
-             os = excluded.os, os_name = excluded.os_name, arch = excluded.arch, host = excluded.host",
+             os = excluded.os, os_name = excluded.os_name, arch = excluded.arch, host = excluded.host,
+             class_pinned = excluded.class_pinned",
         )
         .bind(&s.id.0)
         .bind(s.uptime_since_ms as i64)
@@ -377,6 +393,7 @@ impl Store {
         .bind(&s.os_name)
         .bind(&s.arch)
         .bind(&s.host)
+        .bind(i32::from(s.class_pinned))
         .execute(&self.pool)
         .await?;
         Ok(hlc)
@@ -414,7 +431,7 @@ impl Store {
     /// Every known engine's stats (`availability_30d` filled from the ledger).
     pub async fn stats(&self) -> anyhow::Result<Vec<EngineStats>> {
         let rows = sqlx::query(
-            "SELECT id, uptime_since_ms, class, harnesses_json, repos_json, display, gpu, accelerator, os, os_name, arch, host FROM engine_stats ORDER BY id",
+            "SELECT id, uptime_since_ms, class, harnesses_json, repos_json, display, gpu, accelerator, os, os_name, arch, host, hub_pref, class_pinned FROM engine_stats ORDER BY id",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -442,6 +459,8 @@ impl Store {
                 os_name: r.get("os_name"),
                 arch: r.get("arch"),
                 host: r.get("host"),
+                hub_pref: hub_pref_from(&r.get::<String, _>("hub_pref")),
+                class_pinned: r.get::<i32, _>("class_pinned") != 0,
             });
         }
         Ok(out)
@@ -601,6 +620,29 @@ impl Store {
         .await?;
         Ok(r.rows_affected() == 1)
     }
+
+    /// Read the replicated `mesh_meta["hub_force"]` directive (`{"target","at_ms"}`), if set.
+    pub async fn hub_force_get(&self) -> anyhow::Result<Option<crate::lease::HubForce>> {
+        let Some(raw) = self.meta_get("hub_force").await? else {
+            return Ok(None);
+        };
+        match serde_json::from_str::<crate::lease::HubForce>(&raw) {
+            Ok(f) => Ok(Some(f)),
+            Err(e) => {
+                tracing::debug!("mesh: malformed hub_force meta: {e}");
+                Ok(None)
+            }
+        }
+    }
+
+    /// Write the replicated `mesh_meta["hub_force"]` directive (`{"target","at_ms"}`).
+    pub async fn hub_force_set(&self, target: &EngineId, at_ms: u64) -> anyhow::Result<()> {
+        let json = serde_json::to_string(&crate::lease::HubForce {
+            target: target.clone(),
+            at_ms,
+        })?;
+        self.meta_set("hub_force", &json).await
+    }
 }
 
 /// When each connected peer's open interval last reached its row. Every
@@ -720,6 +762,8 @@ mod tests {
             os_name: "Arch Linux".into(),
             arch: "x86_64".into(),
             host: "xeus".into(),
+            hub_pref: HubPref::Prefer,
+            class_pinned: true,
         };
         let hlc = store
             .put_stats(&stats, HubPref::Prefer, 5, 3_000)
@@ -760,13 +804,60 @@ mod tests {
         let all = store.stats().await.unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].accelerator, Some(Accelerator::Cuda));
+        assert_eq!(all[0].hub_pref, HubPref::Prefer);
+        assert!(all[0].class_pinned);
         // 183 §9.2: the machine columns round-trip.
         assert_eq!(
             all[0],
             EngineStats {
                 availability_30d: all[0].availability_30d,
-                ..stats
+                ..stats.clone()
             }
+        );
+
+        // Updating `hub_pref` + `class_pinned` via `put_stats` is captured by replica.
+        let mut updated = stats;
+        updated.hub_pref = HubPref::Never;
+        updated.class_pinned = false;
+        store
+            .put_stats(&updated, HubPref::Never, 5, 4_000)
+            .await
+            .unwrap();
+        let batch = handle.flush().await.unwrap().expect("updated stats batch");
+        assert!(
+            batch.changes.iter().any(|c| {
+                c.table == "engine_stats" && c.column.as_deref() == Some("hub_pref")
+            }),
+            "hub_pref update must replicate: {batch:?}"
+        );
+        assert!(
+            batch.changes.iter().any(|c| {
+                c.table == "engine_stats" && c.column.as_deref() == Some("class_pinned")
+            }),
+            "class_pinned update must replicate: {batch:?}"
+        );
+        let all = store.stats().await.unwrap();
+        assert_eq!(all[0].hub_pref, HubPref::Never);
+        assert!(!all[0].class_pinned);
+    }
+
+    #[tokio::test]
+    async fn hub_force_round_trips_through_mesh_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("mesh.sqlite"), EngineId("me".into()))
+            .await
+            .unwrap();
+        assert_eq!(store.hub_force_get().await.unwrap(), None);
+        store
+            .hub_force_set(&EngineId("target-1".into()), 123_456)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.hub_force_get().await.unwrap(),
+            Some(crate::lease::HubForce {
+                target: EngineId("target-1".into()),
+                at_ms: 123_456,
+            })
         );
     }
 

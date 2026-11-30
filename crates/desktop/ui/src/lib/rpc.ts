@@ -425,6 +425,7 @@ export function useInvalidateOn(): void {
       // 67 §4, bridged since 79: the Network page's peers and lease follow the bus instead of the poll alone.
       on("mesh.events@1", 'peer', () => void qc.invalidateQueries({ queryKey: ['mesh'] })),
       on("mesh.events@1", 'lease', () => void qc.invalidateQueries({ queryKey: ['mesh'] })),
+      on("mesh.events@1", 'changed', () => void qc.invalidateQueries({ queryKey: ['mesh'] })),
       // 183 §6.8 / §12.9: Settings › Network's Nearby list, pair dialog and rotation banner carry the whole state.
       on("mesh.events@1", 'nearby', (e) => qc.setQueryData(queryKeys.meshNearby, e.data)),
       on("mesh.events@1", 'pair', (e) => {

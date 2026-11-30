@@ -503,6 +503,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   useEffect(() => {
     if (embedded) return
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       const t = e.target as HTMLElement | null
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return
       const st = store.getState()

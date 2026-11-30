@@ -88,3 +88,6 @@ export function sharedScope(tabs: readonly { scope: SettingsScope }[]): Settings
   const first = tabs[0]?.scope
   return first && tabs.every((tab) => tab.scope === first) ? first : null
 }
+
+/** Categories whose tabs fall back to the paired hub when the active engine differs from the mesh hub (Network and Compute). */
+export const isHubFallbackCategory = (categoryId: string): boolean => categoryId === 'network' || categoryId === 'compute'

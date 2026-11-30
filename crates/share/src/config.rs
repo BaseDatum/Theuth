@@ -119,6 +119,38 @@ pub enum EdgeChoice {
 /// The text of "none" in `settings`.
 pub const NO_SHARING_EDGE: &str = "No sharing edge configured";
 
+/// Parsed summary of the configured edge ticket, for Settings › Sharing even while disconnected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct EdgeSummary {
+    /// First 8 hex characters of the edge's pinned endpoint id (e.g. `72f4d775`).
+    pub endpoint_id: String,
+    /// Hostname of the ticket's relay URL, if present (e.g. `iroh.relay.theuth.io`).
+    #[serde(default)]
+    pub relay_host: Option<String>,
+    /// Whether the ticket embeds an invite secret (`admission: invite`).
+    pub has_invite: bool,
+}
+
+impl EdgeSummary {
+    /// Summarize a parsed [`ShareEdgeTicket`] without exposing any invite secret.
+    pub fn from_ticket(ticket: &ShareEdgeTicket) -> Self {
+        let full = ticket.addr.id.to_string();
+        let endpoint_id = full.chars().take(8).collect();
+        let relay_host = ticket
+            .addr
+            .relay_urls()
+            .next()
+            .and_then(|u| u.host_str())
+            .map(str::to_owned);
+        Self {
+            endpoint_id,
+            relay_host,
+            has_invite: ticket.invite.is_some(),
+        }
+    }
+}
+
 impl EdgeChoice {
     /// Stored form: `default`, `none`, or the ticket string.
     pub fn to_setting(&self) -> String {
@@ -148,6 +180,12 @@ impl EdgeChoice {
             EdgeChoice::None => Vec::new(),
         }
     }
+
+    /// Summary of the primary ticket (`None` for `none` or when no default ticket parses).
+    pub fn summary(&self) -> Option<EdgeSummary> {
+        let t = self.tickets().into_iter().next()?;
+        Some(EdgeSummary::from_ticket(&t))
+    }
 }
 
 #[cfg(test)]
@@ -174,5 +212,51 @@ mod tests {
         assert!(EdgeChoice::parse("theuthedgeNOPE").is_err());
         let e: Expiry = serde_json::from_str("\"24h\"").unwrap();
         assert_eq!(e.duration().as_secs(), 86_400);
+    }
+
+    #[test]
+    fn edge_summary_parses_default_none_and_custom_tickets() {
+        assert_eq!(
+            EdgeChoice::Default.summary(),
+            Some(EdgeSummary {
+                endpoint_id: "72f4d775".into(),
+                relay_host: Some("iroh.relay.theuth.io".into()),
+                has_invite: false,
+            })
+        );
+        assert_eq!(EdgeChoice::None.summary(), None);
+
+        let key = share_proto::SecretKey::from_bytes(&[0x42; 32]).public();
+        let expected_prefix: String = key.to_string().chars().take(8).collect();
+        let with_invite = ShareEdgeTicket {
+            addr: share_proto::EndpointAddr::new(key)
+                .with_relay_url("https://relay.selfhosted.example".parse().unwrap()),
+            invite: Some(share_proto::Invite([0xab; 16])),
+        };
+        let parsed = EdgeChoice::parse(&format!("  {with_invite}\n")).unwrap();
+        assert_eq!(
+            parsed.summary(),
+            Some(EdgeSummary {
+                endpoint_id: expected_prefix.clone(),
+                relay_host: Some("relay.selfhosted.example".into()),
+                has_invite: true,
+            })
+        );
+
+        let direct_only = ShareEdgeTicket {
+            addr: share_proto::EndpointAddr::new(key)
+                .with_ip_addr("203.0.113.10:7850".parse().unwrap()),
+            invite: None,
+        };
+        assert_eq!(
+            EdgeChoice::Ticket(Box::new(direct_only)).summary(),
+            Some(EdgeSummary {
+                endpoint_id: expected_prefix,
+                relay_host: None,
+                has_invite: false,
+            })
+        );
+
+        assert!(EdgeChoice::parse("https://edge.example.com").is_err());
     }
 }

@@ -42,7 +42,7 @@ const fake = {
       { conn: 'personal', backend: 'bw', login: 'api_key', status: { state: 'ready' }, summary: 'me@example.org', ask: { read: true, write: true, delete: true, send: true }, settings: CONN_DEFAULTS },
     ],
   ),
-  get_external_settings: vi.fn(async () => ({ send_max_file_mb: 100, copy_link_needs_press: true, timeout_secs: 20 })),
+  get_external_settings: vi.fn(async () => ({ copy_link_needs_press: true, timeout_secs: 20 })),
   list_sends: vi.fn(async (): Promise<SendRecord[]> => [
     send({ id: 'text', file_name: '.env', file_bytes: null }),
     send({ id: 'file', file_name: 'dump.sql', file_bytes: 2048, source_ref: 'artifact:a1' }),

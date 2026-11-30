@@ -26954,6 +26954,32 @@
               "data"
             ],
             "type": "object"
+          },
+          {
+            "description": "Mesh metadata (`mesh_name`), node names, `hub_pref`, or `class` changed\n(locally or via replication).",
+            "properties": {
+              "data": {
+                "properties": {
+                  "reason": {
+                    "description": "What changed (`mesh_name`, `rename`, `hub_pref`, `class`, `hub_force`, `replica`, …).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "changed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "data"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -27195,6 +27221,32 @@
               },
               "type": {
                 "const": "pair",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Mesh metadata (`mesh_name`), node names, `hub_pref`, or `class` changed\n(locally or via replication).",
+            "properties": {
+              "data": {
+                "properties": {
+                  "reason": {
+                    "description": "What changed (`mesh_name`, `rename`, `hub_pref`, `class`, `hub_force`, `replica`, …).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "changed",
                 "type": "string"
               }
             },
@@ -117347,6 +117399,40 @@
         ],
         "type": "object"
       },
+      "method.nodes.input.EngineClass": {
+        "description": "What kind of machine an engine runs on; feeds the stability score.",
+        "oneOf": [
+          {
+            "const": "server",
+            "description": "Always on, no battery, no sleep.",
+            "type": "string"
+          },
+          {
+            "const": "desktop",
+            "description": "Mains-powered, may sleep.",
+            "type": "string"
+          },
+          {
+            "const": "laptop",
+            "description": "Battery, sleeps, roams.",
+            "type": "string"
+          },
+          {
+            "const": "container",
+            "description": "Container on a server (as `Server` for the score, but marked).",
+            "type": "string"
+          },
+          {
+            "const": "vm",
+            "description": "A VM on another engine's machine (79); ranks with Laptop.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.nodes.input.EngineId": {
+        "description": "An engine's identity: its iroh endpoint id (an Ed25519 public key) as text.",
+        "type": "string"
+      },
       "method.nodes.input.HubPref": {
         "description": "How willing an engine is to hold the hub lease (67 §4.5, decision 5).",
         "oneOf": [
@@ -117598,6 +117684,11 @@
             ],
             "description": "Machine class."
           },
+          "class_pinned": {
+            "default": false,
+            "description": "True when `mesh.class` is explicitly pinned in config (false = auto-detected).",
+            "type": "boolean"
+          },
           "display": {
             "description": "Has a display (browser, screenshots).",
             "type": "boolean"
@@ -117617,6 +117708,15 @@
             "default": "",
             "description": "Hostname, distinct from the mesh name; `\"\"` from an older engine.",
             "type": "string"
+          },
+          "hub_pref": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.output.HubPref"
+              }
+            ],
+            "default": "eligible",
+            "description": "This engine's configured hub preference (`mesh.hub`), replicated via `engine_stats`.\nDefaults to `HubPref::Eligible` when deserialised from an older engine."
           },
           "id": {
             "allOf": [
@@ -117662,7 +117762,9 @@
           "os",
           "os_name",
           "arch",
-          "host"
+          "host",
+          "hub_pref",
+          "class_pinned"
         ],
         "type": "object"
       },
@@ -117917,6 +118019,26 @@
             ],
             "description": "Replication counters; `None` until the replica plugin syncs over this mesh."
           },
+          "self_class_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.output.EngineClass"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This engine's explicit `mesh.class` override, or `None` when auto-detected."
+          },
+          "self_hub_pref": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.output.HubPref"
+              }
+            ],
+            "default": "eligible",
+            "description": "This engine's own `mesh.hub` preference (`prefer` | `eligible` | `never`)."
+          },
           "self_id": {
             "allOf": [
               {
@@ -117957,7 +118079,8 @@
           "messaging_off",
           "nearby",
           "quarantined",
-          "docs_homes_on"
+          "docs_homes_on",
+          "self_hub_pref"
         ],
         "type": "object"
       },
@@ -118773,6 +118896,11 @@
             ],
             "description": "Machine class."
           },
+          "class_pinned": {
+            "default": false,
+            "description": "True when `mesh.class` is explicitly pinned in config (false = auto-detected).",
+            "type": "boolean"
+          },
           "display": {
             "description": "Has a display (browser, screenshots).",
             "type": "boolean"
@@ -118792,6 +118920,15 @@
             "default": "",
             "description": "Hostname, distinct from the mesh name; `\"\"` from an older engine.",
             "type": "string"
+          },
+          "hub_pref": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.receiver.HubPref"
+              }
+            ],
+            "default": "eligible",
+            "description": "This engine's configured hub preference (`mesh.hub`), replicated via `engine_stats`.\nDefaults to `HubPref::Eligible` when deserialised from an older engine."
           },
           "id": {
             "allOf": [
@@ -119083,6 +119220,26 @@
               }
             ],
             "description": "Replication counters; `None` until the replica plugin syncs over this mesh."
+          },
+          "self_class_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.receiver.EngineClass"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This engine's explicit `mesh.class` override, or `None` when auto-detected."
+          },
+          "self_hub_pref": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.receiver.HubPref"
+              }
+            ],
+            "default": "eligible",
+            "description": "This engine's own `mesh.hub` preference (`prefer` | `eligible` | `never`)."
           },
           "self_id": {
             "allOf": [
@@ -139982,13 +140139,6 @@
             "description": "`copy_send_link` from a non-press caller raises a human-only card.",
             "type": "boolean"
           },
-          "send_max_file_mb": {
-            "default": 100,
-            "description": "Largest file a Send uploads; the server's own limit still applies.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
           "timeout_secs": {
             "default": 20,
             "description": "Every backend call runs under this bound (221 §4).",
@@ -139999,7 +140149,6 @@
         },
         "required": [
           "timeout_secs",
-          "send_max_file_mb",
           "copy_link_needs_press"
         ],
         "type": "object"
@@ -141323,13 +141472,6 @@
             "default": true,
             "description": "`copy_send_link` from a non-press caller raises a human-only card.",
             "type": "boolean"
-          },
-          "send_max_file_mb": {
-            "default": 100,
-            "description": "Largest file a Send uploads; the server's own limit still applies.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
           },
           "timeout_secs": {
             "default": 20,
@@ -143017,6 +143159,33 @@
         ],
         "description": "Who asked for the share: a tool call or Settings."
       },
+      "method.share.output.EdgeSummary": {
+        "description": "Parsed summary of the configured edge ticket, for Settings › Sharing even while disconnected.",
+        "properties": {
+          "endpoint_id": {
+            "description": "First 8 hex characters of the edge's pinned endpoint id (e.g. `72f4d775`).",
+            "type": "string"
+          },
+          "has_invite": {
+            "description": "Whether the ticket embeds an invite secret (`admission: invite`).",
+            "type": "boolean"
+          },
+          "relay_host": {
+            "default": null,
+            "description": "Hostname of the ticket's relay URL, if present (e.g. `iroh.relay.theuth.io`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "endpoint_id",
+          "relay_host",
+          "has_invite"
+        ],
+        "type": "object"
+      },
       "method.share.output.EdgeTerms": {
         "description": "`share_terms_get` answer (TERMS-FIRST): the configured edge's current terms.",
         "properties": {
@@ -143411,6 +143580,18 @@
             "description": "`default`, `none` or a ticket.",
             "type": "string"
           },
+          "edge_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.share.output.EdgeSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Parsed summary of the active edge ticket (short endpoint id, relay host, invite flag),\navailable even while disconnected. `None` when no ticket is configured."
+          },
           "enabled": {
             "description": "\"Allow public sharing\" on this machine.",
             "type": "boolean"
@@ -143428,6 +143609,7 @@
           "enabled",
           "edge",
           "configured",
+          "edge_summary",
           "mesh_id"
         ],
         "type": "object"
@@ -143609,6 +143791,32 @@
           }
         ],
         "description": "Who asked for the share: a tool call or Settings."
+      },
+      "method.share.receiver.EdgeSummary": {
+        "description": "Parsed summary of the configured edge ticket, for Settings › Sharing even while disconnected.",
+        "properties": {
+          "endpoint_id": {
+            "description": "First 8 hex characters of the edge's pinned endpoint id (e.g. `72f4d775`).",
+            "type": "string"
+          },
+          "has_invite": {
+            "description": "Whether the ticket embeds an invite secret (`admission: invite`).",
+            "type": "boolean"
+          },
+          "relay_host": {
+            "default": null,
+            "description": "Hostname of the ticket's relay URL, if present (e.g. `iroh.relay.theuth.io`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "endpoint_id",
+          "has_invite"
+        ],
+        "type": "object"
       },
       "method.share.receiver.EdgeTerms": {
         "description": "`share_terms_get` answer (TERMS-FIRST): the configured edge's current terms.",
@@ -143985,6 +144193,18 @@
           "edge": {
             "description": "`default`, `none` or a ticket.",
             "type": "string"
+          },
+          "edge_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.share.receiver.EdgeSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Parsed summary of the active edge ticket (short endpoint id, relay host, invite flag),\navailable even while disconnected. `None` when no ticket is configured."
           },
           "enabled": {
             "description": "\"Allow public sharing\" on this machine.",
@@ -167379,6 +167599,32 @@
       "x-theuth-owner": "nodes"
     },
     {
+      "name": "mesh_force_hub",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.nodes.input.EngineId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.nodes.output.LeaseState"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.nodes.receiver.LeaseState"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "nodes"
+    },
+    {
       "name": "mesh_nearby",
       "paramStructure": "by-position",
       "params": [],
@@ -167579,6 +167825,39 @@
       "x-theuth-owner": "nodes"
     },
     {
+      "name": "mesh_set_class",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "class",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.input.EngineClass"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.nodes.output.EngineClass"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.nodes.receiver.EngineClass"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "nodes"
+    },
+    {
       "name": "mesh_set_hub",
       "paramStructure": "by-position",
       "params": [
@@ -167594,10 +167873,10 @@
       "result": {
         "name": "result",
         "schema": {
-          "type": "null"
+          "$ref": "#/components/schemas/method.nodes.output.LeaseState"
         },
         "x-theuth-receiverSchema": {
-          "type": "null"
+          "$ref": "#/components/schemas/method.nodes.receiver.LeaseState"
         }
       },
       "x-theuth-audience": "owner",
@@ -167632,6 +167911,32 @@
         },
         "x-theuth-receiverSchema": {
           "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "nodes"
+    },
+    {
+      "name": "mesh_set_name",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "string"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "string"
         }
       },
       "x-theuth-audience": "owner",

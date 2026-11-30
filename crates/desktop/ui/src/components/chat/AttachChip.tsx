@@ -5,6 +5,7 @@ import { notify as toast } from '@/lib/notify'
 import { openTerminalPane } from '@/components/sidebar/CreateTerminal'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { PinchZoom } from '@/components/ui/pinch-zoom'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { type AttachRef, DRAG_TYPE, KIND_LABEL, type Kind, attachTo } from '@/lib/attach'
 import { extOf, readBytes, resolveDocument, resolveFile, saveBlob } from '@/lib/files'
@@ -223,11 +224,13 @@ function FileLightbox({ item, open, onOpenChange }: { item: AttachRef; open: boo
           {src === null && <div className="h-64 w-96 max-w-full animate-pulse rounded-xl bg-layer-2" />}
           {src === '' && <div className="rounded-xl bg-layer-1 px-4 py-3 text-sm text-fg-secondary">Preview unavailable: {item.title}</div>}
           {src && image && (
-            <img
-              src={src}
-              alt={item.title}
-              className="max-h-[calc(100dvh_-_8rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] max-w-[calc(100vw_-_2rem_-_env(safe-area-inset-left)_-_env(safe-area-inset-right))] w-auto rounded-xl object-contain"
-            />
+            <PinchZoom resetKey={src} className="rounded-xl">
+              <img
+                src={src}
+                alt={item.title}
+                className="max-h-[calc(100dvh_-_8rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] max-w-[calc(100vw_-_2rem_-_env(safe-area-inset-left)_-_env(safe-area-inset-right))] w-auto rounded-xl object-contain"
+              />
+            </PinchZoom>
           )}
           {src && pdf && (
             <iframe

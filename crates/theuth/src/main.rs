@@ -373,10 +373,31 @@ enum MeshCmd {
         /// Engine id (see `t mesh status`).
         id: String,
     },
-    /// This engine's willingness to hold the hub lease.
+    /// Rename the mesh itself (replicated across every machine).
+    Name {
+        /// New mesh name.
+        name: String,
+    },
+    /// Set a machine's willingness to hold the hub lease (this engine by default).
     Hub {
         /// prefer | eligible | never
         pref: String,
+        /// Target machine name or id (default: this engine).
+        #[arg(long, value_name = "NAME|ID")]
+        node: Option<String>,
+    },
+    /// Make a machine (name or id) the hub immediately.
+    HubNow {
+        /// Machine name or id (see `t mesh status`).
+        node: String,
+    },
+    /// Set a machine's class override (this engine by default).
+    Class {
+        /// auto | server | desktop | laptop | container | vm
+        class: String,
+        /// Target machine name or id (default: this engine).
+        #[arg(long, value_name = "NAME|ID")]
+        node: Option<String>,
     },
     /// Devices paired to this mesh (design doc 69): list, pair, revoke, rename.
     Devices {
@@ -586,11 +607,75 @@ async fn cmd_67(data_dir: &Path, config: &Figment, cmd: Cmd) -> anyhow::Result<(
                 return make_engine(data_dir, config, client, target).await;
             }
             MeshCmd::Remove { id } => client.request("mesh_remove", rpc_params![id]).await,
-            MeshCmd::Hub { pref } => {
+            MeshCmd::Name { name } => client.request("mesh_set_name", rpc_params![name]).await,
+            MeshCmd::Hub { pref, node } => {
                 let pref: mesh::HubPref =
-                    serde_json::from_value(serde_json::Value::String(pref))
+                    serde_json::from_value(serde_json::Value::String(pref.to_lowercase()))
                         .map_err(|_| anyhow::anyhow!("hub: expected prefer|eligible|never"))?;
-                client.request("mesh_set_hub", rpc_params![pref]).await
+                match node {
+                    None => client.request("mesh_set_hub", rpc_params![pref]).await,
+                    Some(q) => {
+                        let (id, is_self) = resolve_mesh_node(&client, &q).await?;
+                        if is_self {
+                            client.request("mesh_set_hub", rpc_params![pref]).await
+                        } else {
+                            client
+                                .request(
+                                    "engine_call",
+                                    rpc_params![
+                                        id,
+                                        "mesh_set_hub",
+                                        serde_json::json!({ "pref": pref })
+                                    ],
+                                )
+                                .await
+                        }
+                    }
+                }
+            }
+            MeshCmd::HubNow { node } => {
+                let (id, _) = resolve_mesh_node(&client, &node).await?;
+                client.request("mesh_force_hub", rpc_params![id]).await
+            }
+            MeshCmd::Class { class, node } => {
+                let lower = class.to_lowercase();
+                let override_class: Option<mesh::EngineClass> = if lower == "auto" {
+                    None
+                } else {
+                    Some(
+                        serde_json::from_value(serde_json::Value::String(lower)).map_err(|_| {
+                            anyhow::anyhow!(
+                                "class: expected auto|server|desktop|laptop|container|vm"
+                            )
+                        })?,
+                    )
+                };
+                match node {
+                    None => {
+                        client
+                            .request("mesh_set_class", rpc_params![override_class])
+                            .await
+                    }
+                    Some(q) => {
+                        let (id, is_self) = resolve_mesh_node(&client, &q).await?;
+                        if is_self {
+                            client
+                                .request("mesh_set_class", rpc_params![override_class])
+                                .await
+                        } else {
+                            client
+                                .request(
+                                    "engine_call",
+                                    rpc_params![
+                                        id,
+                                        "mesh_set_class",
+                                        serde_json::json!({ "class": override_class })
+                                    ],
+                                )
+                                .await
+                        }
+                    }
+                }
             }
             MeshCmd::Devices { cmd } => match cmd {
                 DevicesCmd::List => client.request("devices_list", rpc_params![]).await,
@@ -723,6 +808,64 @@ async fn cmd_67(data_dir: &Path, config: &Figment, cmd: Cmd) -> anyhow::Result<(
         }
         Err(e) => Err(e.into()),
     }
+}
+
+/// Resolve a CLI `<name|id>` argument against `mesh_status`, returning `(engine_id, is_self)`.
+/// Matches exact id, exact name, case-insensitive name, or unique id prefix.
+async fn resolve_mesh_node<C: jsonrpsee::core::client::ClientT>(
+    client: &C,
+    query: &str,
+) -> anyhow::Result<(String, bool)> {
+    use jsonrpsee::rpc_params;
+
+    let q = query.trim();
+    if q.is_empty() {
+        anyhow::bail!("machine name or id cannot be empty");
+    }
+    let status: mesh::MeshStatus = client.request("mesh_status", rpc_params![]).await?;
+    let mut nodes: Vec<(String, String, bool)> = Vec::with_capacity(1 + status.peers.len());
+    nodes.push((status.self_id.0.clone(), status.self_name.clone(), true));
+    for p in status.peers {
+        nodes.push((p.id.0, p.name, false));
+    }
+
+    if let Some((id, _, is_self)) = nodes.iter().find(|(id, _, _)| id == q) {
+        return Ok((id.clone(), *is_self));
+    }
+    let pick = |matches: Vec<&(String, String, bool)>| -> anyhow::Result<Option<(String, bool)>> {
+        match matches.as_slice() {
+            [] => Ok(None),
+            [(id, _, is_self)] => Ok(Some((id.clone(), *is_self))),
+            many => {
+                let ids: Vec<&str> = many.iter().map(|(id, _, _)| id.as_str()).collect();
+                anyhow::bail!(
+                    "ambiguous machine '{q}' (matches {}); pass the full engine id",
+                    ids.join(", ")
+                );
+            }
+        }
+    };
+    if let Some(found) = pick(nodes.iter().filter(|(_, n, _)| n == q).collect())? {
+        return Ok(found);
+    }
+    if let Some(found) = pick(
+        nodes
+            .iter()
+            .filter(|(_, n, _)| n.eq_ignore_ascii_case(q))
+            .collect(),
+    )? {
+        return Ok(found);
+    }
+    let q_low = q.to_lowercase();
+    if let Some(found) = pick(
+        nodes
+            .iter()
+            .filter(|(id, _, _)| id.to_lowercase().starts_with(&q_low))
+            .collect(),
+    )? {
+        return Ok(found);
+    }
+    anyhow::bail!("unknown machine '{q}' (see `t mesh status`)")
 }
 
 /// `t mesh add --ssh|--docker`: bring-up runs in this process (progress on
