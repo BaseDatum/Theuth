@@ -28,6 +28,7 @@ import { type Anchor, step } from './scroll-anchor'
 import { motionAllowed } from '@/lib/animations'
 import { LiveRowTracker } from './entrance'
 import { ToolRunCard } from './ToolRunCard'
+import { useTranscriptFollow } from './follow'
 import { settleOn, takeJump, useTranscriptJump } from './jump'
 import { followContent, followViewport } from './viewport-follow'
 import { NextSteps, useNextPick, useNextSteps } from './NextSteps'
@@ -48,9 +49,27 @@ const DEFAULT_WIDTH = 736
 
 type Scroller = Virtualizer<HTMLDivElement, Element>
 
-/** Pure pin transition on a non-programmatic scroll event: upward scroll always unsticks; downward scroll re-pins only within `repinGap`; unchanged `scrollTop` (layout growth / viewport shrink) never unsticks. */
-export function nextStuckOnScroll(stuck: boolean, prevTop: number, top: number, gap: number, repinGap = REPIN_GAP): boolean {
-  if (top < prevTop) return false
+/**
+ * Pure pin transition on a non-programmatic scroll event:
+ * - upward scroll unsticks immediately, EXCEPT when the browser clamped a pinned view downward because
+ *   `maxTop = scrollHeight - clientHeight` shrank (e.g. NextSteps unmounting, an over-estimated bubble measuring
+ *   shorter, or the composer shrinking after send) and the view is still at the new bottom (`gap <= 2`);
+ * - downward scroll re-pins only within `repinGap`;
+ * - unchanged `scrollTop` (layout growth / viewport shrink) never unsticks.
+ */
+export function nextStuckOnScroll(
+  stuck: boolean,
+  prevTop: number,
+  top: number,
+  gap: number,
+  repinGap = REPIN_GAP,
+  prevMaxTop?: number,
+  maxTop?: number,
+): boolean {
+  if (top < prevTop) {
+    if (stuck && prevMaxTop !== undefined && maxTop !== undefined && maxTop < prevMaxTop && gap <= 2) return true
+    return false
+  }
   if (top > prevTop && gap <= repinGap) return true
   return stuck
 }
@@ -253,10 +272,15 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   const programmatic = useRef<{ target: number; seq: number } | null>(null)
   const progSeq = useRef(0)
   const lastScrollTop = useRef(0)
+  const lastMaxTop = useRef(0)
   const stats = useRef({ absorbed: 0, wrote: 0, renders: 0 })
 
   const setPinned = useCallback((next: boolean) => {
     stuck.current = next
+    if (next) {
+      anchor.current = null
+      anchorEl.current = null
+    }
     setUnstuck(!next)
   }, [])
 
@@ -265,16 +289,26 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     const clamped = Math.max(0, Math.min(top, maxTop))
     if (Math.abs(el.scrollTop - clamped) < 0.5) {
       lastScrollTop.current = el.scrollTop
+      lastMaxTop.current = maxTop
       return
     }
     const seq = ++progSeq.current
     programmatic.current = { target: clamped, seq }
     el.scrollTop = clamped
     lastScrollTop.current = el.scrollTop
+    lastMaxTop.current = maxTop
     requestAnimationFrame(() => {
       if (programmatic.current?.seq === seq) programmatic.current = null
     })
   }, [])
+
+  const pinToBottom = useCallback(() => {
+    setPinned(true)
+    const el = ref.current
+    if (!el) return
+    writeScrollTop(el, el.scrollHeight)
+    height.current = el.scrollHeight
+  }, [setPinned, writeScrollTop])
 
   const collapse = useToolRuns((s) => s.collapse)
   const pinnedThinking = useToolRuns((s) => s.pinned)
@@ -345,6 +379,8 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   /** §3.3: every size change comes here before the library decides whether to write `scrollTop`. */
   const predicate = (item: VirtualItem, delta: number, inst: Scroller): boolean => {
     fresh.current.add(String(item.key))
+    // While pinned at bottom, bottom-following owns `scrollTop`; never let a stale top anchor mutate slack or scrollTop.
+    if (stuck.current) return false
     const a = anchor.current
     let moved = 0
     const rowEl = inst.elementsCache.get(item.key)
@@ -400,6 +436,29 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   v.shouldAdjustScrollPositionOnItemSizeChange = predicate
   const totalSize = v.getTotalSize()
 
+  // Re-pin to bottom when the user sends a message from any composer for this session (explicit signal, plus
+  // fallback detection for a newly appended user message or voice note). Runs before `followContent` so the
+  // same commit immediately pins and follows.
+  const followNonce = useTranscriptFollow((s) => s.by[session] ?? 0)
+  const tailEntry = entries[entries.length - 1]
+  const prevSendRef = useRef<{ session: string; followNonce: number; id: string | null; count: number; notes: number }>({
+    session,
+    followNonce,
+    id: tailEntry?.id ?? null,
+    count: entries.length,
+    notes: notes.length,
+  })
+  useLayoutEffect(() => {
+    const prev = prevSendRef.current
+    const tailId = tailEntry?.id ?? null
+    const sameSession = prev.session === session
+    const requested = sameSession && followNonce !== prev.followNonce
+    const sentUser = sameSession && tailEntry?.kind === 'user' && tailId !== prev.id && entries.length > prev.count && prev.count > 0
+    const sentNote = sameSession && notes.length > prev.notes
+    prevSendRef.current = { session, followNonce, id: tailId, count: entries.length, notes: notes.length }
+    if (requested || sentUser || sentNote) pinToBottom()
+  }, [session, followNonce, tailEntry?.id, tailEntry?.kind, entries.length, notes.length, pinToBottom])
+
   // Pinned: whenever the content grows (deltas, measurements) the view lands at the bottom.
   // Scroll-only renders leave it alone so a small upward scroll is not undone.
   // The "Next:" suggestions are content too (the last item, read by this component so their arrival re-renders it).
@@ -410,8 +469,11 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     height.current = followContent(el, stuck.current, height.current)
     if (el.scrollTop !== prevTop) {
       const seq = ++progSeq.current
-      programmatic.current = { target: el.scrollTop, seq }
-      lastScrollTop.current = el.scrollTop
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+      const clampedTop = Math.min(el.scrollTop, maxTop)
+      programmatic.current = { target: clampedTop, seq }
+      lastScrollTop.current = clampedTop
+      lastMaxTop.current = maxTop
       requestAnimationFrame(() => {
         if (programmatic.current?.seq === seq) programmatic.current = null
       })
@@ -443,8 +505,11 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
       last = followViewport(el, stuck.current, last)
       if (el.scrollTop !== prevTop) {
         const seq = ++progSeq.current
-        programmatic.current = { target: el.scrollTop, seq }
-        lastScrollTop.current = el.scrollTop
+        const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+        const clampedTop = Math.min(el.scrollTop, maxTop)
+        programmatic.current = { target: clampedTop, seq }
+        lastScrollTop.current = clampedTop
+        lastMaxTop.current = maxTop
         requestAnimationFrame(() => {
           if (programmatic.current?.seq === seq) programmatic.current = null
         })
@@ -453,27 +518,6 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-  // Re-pin to bottom when the user sends a new message or voice note in this session.
-  const tailEntry = entries[entries.length - 1]
-  const prevSendRef = useRef<{ session: string; id: string | null; count: number; notes: number }>({
-    session,
-    id: tailEntry?.id ?? null,
-    count: entries.length,
-    notes: notes.length,
-  })
-  useLayoutEffect(() => {
-    const prev = prevSendRef.current
-    const tailId = tailEntry?.id ?? null
-    const sameSession = prev.session === session
-    const sentUser = sameSession && tailEntry?.kind === 'user' && tailId !== prev.id && entries.length > prev.count && prev.count > 0
-    const sentNote = sameSession && notes.length > prev.notes
-    prevSendRef.current = { session, id: tailId, count: entries.length, notes: notes.length }
-    if ((sentUser || sentNote) && ref.current) {
-      setPinned(true)
-      writeScrollTop(ref.current, ref.current.scrollHeight)
-      height.current = ref.current.scrollHeight
-    }
-  }, [session, tailEntry?.id, tailEntry?.kind, entries.length, notes.length, setPinned, writeScrollTop])
   // Apply pending absolute `scrollTop` (positive rest write or prepend overflow) in the same commit as moved positions.
   useLayoutEffect(() => {
     const el = ref.current
@@ -678,16 +722,20 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     const el = ref.current
     if (!el) return
     const top = el.scrollTop
-    const gap = el.scrollHeight - top - el.clientHeight
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+    const gap = maxTop - top
     if (programmatic.current !== null && (Math.abs(top - programmatic.current.target) <= 2 || (stuck.current && gap <= REPIN_GAP))) {
       programmatic.current = null
       lastScrollTop.current = top
+      lastMaxTop.current = maxTop
       setAt(v.getVirtualItemForOffset(top + el.clientHeight / 2)?.index ?? 0)
       return
     }
     const prevTop = lastScrollTop.current
+    const prevMaxTop = lastMaxTop.current
     lastScrollTop.current = top
-    const nextStuck = nextStuckOnScroll(stuck.current, prevTop, top, gap)
+    lastMaxTop.current = maxTop
+    const nextStuck = nextStuckOnScroll(stuck.current, prevTop, top, gap, REPIN_GAP, prevMaxTop, maxTop)
     if (nextStuck !== stuck.current) setPinned(nextStuck)
     setAt(v.getVirtualItemForOffset(top + el.clientHeight / 2)?.index ?? 0)
     if (!tracking.current) tracking.current = requestAnimationFrame(() => track())
@@ -806,10 +854,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
           variant="outline"
           className="absolute bottom-3 left-1/2 size-9 -translate-x-1/2 rounded-full shadow-sm"
           aria-label="Scroll to bottom"
-          onClick={() => {
-            setPinned(true)
-            if (ref.current) writeScrollTop(ref.current, ref.current.scrollHeight)
-          }}
+          onClick={pinToBottom}
         >
           <ArrowDown />
         </Button>
