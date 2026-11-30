@@ -618,6 +618,11 @@ body.voice-hold {
     touch-action: manipulation;
   }
 
+  /* Zoomable content panes handle pinch/pan gestures themselves; scroll/exempt variants keep their own touch-action. */
+  [data-pinch-zoom]:not([data-pinch-zoom="scroll"]):not([data-pinch-zoom="exempt"]) {
+    touch-action: none;
+  }
+
   /*
    * Safe areas as variables so the shell can zero the bottom one while the iOS
    * keyboard is up (the home indicator is under the keyboard then; keeping the

@@ -189,7 +189,7 @@ function Flow({ info, file, sensors, chat, mode, onFull }: Omit<RoutineGraphProp
   }, [])
 
   return (
-    <div ref={box} className="size-full">
+    <div ref={box} className="size-full" data-pinch-zoom="exempt">
       <ReactFlow
         nodes={nodes}
         edges={edges}

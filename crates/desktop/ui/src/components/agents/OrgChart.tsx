@@ -47,6 +47,7 @@ export function OrgChart({ root, info }: { root: Node; info: (n: Node) => NodeIn
   return (
     <div
       ref={box}
+      data-pinch-zoom="exempt"
       className={cn('relative min-h-0 flex-1 overflow-hidden bg-layer-1/40 select-none', drag.current ? 'cursor-grabbing' : 'cursor-grab')}
       onWheel={(e) => {
         const r = e.currentTarget.getBoundingClientRect()

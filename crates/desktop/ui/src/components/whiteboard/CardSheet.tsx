@@ -13,6 +13,7 @@ import { LazyJsonRenderFence as JsonRenderFence, LazyOpenUIFence as OpenUIFence 
 import { Terminal } from '@/components/chat/TerminalViewer'
 import { DiffBody } from '@/components/code/DiffBody'
 import { NoteView } from '@/components/notes/NotePage'
+import { PinchZoom } from '@/components/ui/pinch-zoom'
 import { useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { DiffSpec } from '@/rpc/bindings/method.artifact.input'
@@ -52,7 +53,13 @@ function ImageBody({ source, blobUrl }: { source: Extract<Source, { t: 'image' }
     }
   }, [source.blob, blobUrl])
   if (source.session && source.call_id) return <PageLikeImage session={source.session} callId={source.call_id} />
-  return url ? <img src={url} alt="" className="mx-auto max-h-full max-w-full object-contain" /> : <p className="p-6 text-sm text-fg-secondary">{source.path ?? 'Image'}</p>
+  return url ? (
+    <PinchZoom resetKey={url} className="flex h-full items-center justify-center p-2" contentClassName="flex size-full items-center justify-center">
+      <img src={url} alt="" draggable={false} className="mx-auto max-h-full max-w-full object-contain" />
+    </PinchZoom>
+  ) : (
+    <p className="p-6 text-sm text-fg-secondary">{source.path ?? 'Image'}</p>
+  )
 }
 
 function PageLikeImage({ session, callId }: { session: string; callId: string }) {

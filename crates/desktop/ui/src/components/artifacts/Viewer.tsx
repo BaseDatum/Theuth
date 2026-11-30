@@ -19,6 +19,7 @@ import { SectionRow } from '@/components/nav/SectionRow'
 import { SearchReturn } from '@/components/sidebar/SearchReturn'
 import { SearchTrigger } from '@/components/sidebar/SearchTrigger'
 import { Button } from '@/components/ui/button'
+import { DOUBLE_TAP_DIST, DOUBLE_TAP_MS, DOUBLE_TAP_SCALE, MAX_SCALE, PinchZoom } from '@/components/ui/pinch-zoom'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -107,15 +108,15 @@ function Csv({ text, tsv }: { text: string; tsv: boolean }) {
   )
 }
 
-const MAX_ZOOM = 5
+const MAX_ZOOM = MAX_SCALE
 
 /**
- * Scroll area whose child is laid out at `scale × 100%` width: two fingers pinch
- * (the shell locks the viewport, `index.html`, so the page cannot), one finger
- * scrolls natively, `⌃`/trackpad wheel zooms on desktop. The focal point stays
- * under the fingers by shifting the scroll offsets after the child resizes.
+ * Scroll area whose child is laid out at `scale × 100%` width (used for pdf.js page columns):
+ * two fingers pinch, double-tap toggles 1×/2×, one finger scrolls natively, Safari `gesture*` and
+ * `⌃`/trackpad wheel zoom on desktop. Marked `data-pinch-zoom="scroll"` so the iOS document guard
+ * allows pinch gestures here while preserving native one-finger scrolling.
  */
-function Zoom({ className, children }: { className?: string; children: (scale: number) => ReactNode }) {
+function Zoom({ className, resetKey, children }: { className?: string; resetKey?: string; children: (scale: number) => ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   const [scale, setScale] = useState(1)
   const live = useRef(1)
@@ -129,6 +130,16 @@ function Zoom({ className, children }: { className?: string; children: (scale: n
     live.current = next
     setScale(next)
   }
+
+  const prevReset = useRef(resetKey)
+  useEffect(() => {
+    if (prevReset.current !== resetKey) {
+      prevReset.current = resetKey
+      focal.current = null
+      live.current = 1
+      setScale(1)
+    }
+  }, [resetKey])
 
   useLayoutEffect(() => {
     const el = ref.current
@@ -144,6 +155,8 @@ function Zoom({ className, children }: { className?: string; children: (scale: n
     if (!el) return
     // React registers touch/wheel listeners passive; `preventDefault` needs our own.
     let start: { dist: number; scale: number } | null = null
+    let gestureStartScale: number | null = null
+    let lastTap = { t: 0, x: 0, y: 0 }
     const pair = (t: TouchList): [Touch, Touch] => [t.item(0) as Touch, t.item(1) as Touch]
     const dist = (t: TouchList) => {
       const [a, b] = pair(t)
@@ -155,11 +168,30 @@ function Zoom({ className, children }: { className?: string; children: (scale: n
       return { x: (a.clientX + b.clientX) / 2 - r.left, y: (a.clientY + b.clientY) / 2 - r.top }
     }
     const onStart = (e: TouchEvent) => {
+      if (e.touches.length === 1) {
+        const t0 = e.touches.item(0)!
+        if (lastTap.t > 0 && e.timeStamp - lastTap.t < DOUBLE_TAP_MS && Math.hypot(t0.clientX - lastTap.x, t0.clientY - lastTap.y) < DOUBLE_TAP_DIST) {
+          e.preventDefault()
+          lastTap = { t: 0, x: 0, y: 0 }
+          const r = el.getBoundingClientRect()
+          zoomTo(live.current > 1.01 ? 1 : DOUBLE_TAP_SCALE, t0.clientX - r.left, t0.clientY - r.top)
+        } else {
+          lastTap = { t: e.timeStamp, x: t0.clientX, y: t0.clientY }
+        }
+        return
+      }
       if (e.touches.length !== 2) return
       e.preventDefault()
+      lastTap = { t: 0, x: 0, y: 0 }
+      gestureStartScale = null
       start = { dist: dist(e.touches), scale: live.current }
     }
     const onMove = (e: TouchEvent) => {
+      if (e.touches.length === 1) {
+        const t0 = e.touches.item(0)!
+        if (Math.hypot(t0.clientX - lastTap.x, t0.clientY - lastTap.y) > 8) lastTap = { t: 0, x: 0, y: 0 }
+        return
+      }
       if (!start || e.touches.length !== 2) return
       e.preventDefault()
       const m = mid(e.touches)
@@ -174,22 +206,46 @@ function Zoom({ className, children }: { className?: string; children: (scale: n
       const b = el.getBoundingClientRect()
       zoomTo(live.current * Math.exp(-e.deltaY / 100), e.clientX - b.left, e.clientY - b.top)
     }
+    const onGestureStart = (e: Event) => {
+      e.preventDefault()
+      if (!start) gestureStartScale = live.current
+    }
+    const onGestureChange = (e: Event) => {
+      e.preventDefault()
+      if (gestureStartScale === null || start) return
+      const ge = e as Event & { scale?: number; clientX?: number; clientY?: number }
+      if (typeof ge.scale !== 'number') return
+      const b = el.getBoundingClientRect()
+      const x = typeof ge.clientX === 'number' && Number.isFinite(ge.clientX) ? ge.clientX - b.left : b.width / 2
+      const y = typeof ge.clientY === 'number' && Number.isFinite(ge.clientY) ? ge.clientY - b.top : b.height / 2
+      zoomTo(gestureStartScale * ge.scale, x, y)
+    }
+    const onGestureEnd = (e: Event) => {
+      e.preventDefault()
+      gestureStartScale = null
+    }
     el.addEventListener('touchstart', onStart, { passive: false })
     el.addEventListener('touchmove', onMove, { passive: false })
     el.addEventListener('touchend', onEnd)
     el.addEventListener('touchcancel', onEnd)
     el.addEventListener('wheel', onWheel, { passive: false })
+    el.addEventListener('gesturestart', onGestureStart, { passive: false })
+    el.addEventListener('gesturechange', onGestureChange, { passive: false })
+    el.addEventListener('gestureend', onGestureEnd, { passive: false })
     return () => {
       el.removeEventListener('touchstart', onStart)
       el.removeEventListener('touchmove', onMove)
       el.removeEventListener('touchend', onEnd)
       el.removeEventListener('touchcancel', onEnd)
       el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('gesturestart', onGestureStart)
+      el.removeEventListener('gesturechange', onGestureChange)
+      el.removeEventListener('gestureend', onGestureEnd)
     }
   }, [])
 
   return (
-    <div ref={ref} className={cn('h-full overflow-auto', className)}>
+    <div ref={ref} data-pinch-zoom="scroll" className={cn('h-full overflow-auto', className)}>
       {children(scale)}
     </div>
   )
@@ -267,7 +323,7 @@ function PdfPages({ path, session }: { path: string; session?: string }) {
   if (error) return <div className="p-6 text-sm text-danger">{error}</div>
   if (!pages) return <div className="m-6 h-64 animate-pulse rounded-xl bg-layer-2" />
   return (
-    <Zoom className="bg-layer-1">
+    <Zoom resetKey={path} className="bg-layer-1">
       {(scale) => (
         <div className="flex flex-col gap-3 p-3" style={{ width: `${scale * 100}%` }}>
           {pages.map((p) => (
@@ -362,13 +418,13 @@ function Body({ a, fill }: { a: Artifact; fill: boolean }) {
   if (a.kind === 'app') return <AppView session={a.session} artifact={a} className="h-full" />
   if (a.kind === 'image' || a.kind === 'svg') {
     return (
-      <Zoom>
-        {(scale) => (
-          <div className="flex items-start justify-center p-6" style={scale > 1 ? { width: `${scale * 100}%` } : undefined}>
-            <Img path={a.path} session={owner} className={scale > 1 ? 'w-full rounded-lg' : 'max-w-full rounded-lg'} />
-          </div>
-        )}
-      </Zoom>
+      <PinchZoom
+        resetKey={a.path}
+        className={cn('flex items-center justify-center p-6', fill && 'h-full')}
+        contentClassName={fill ? 'flex size-full items-center justify-center' : 'flex w-full items-center justify-center'}
+      >
+        <Img path={a.path} session={owner} className={cn('max-w-full rounded-lg object-contain', fill && 'max-h-full')} />
+      </PinchZoom>
     )
   }
   if (a.kind === 'pdf') return <Pdf a={a} />

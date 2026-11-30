@@ -31,6 +31,8 @@ mod ios_keyboard;
 mod ios_webview;
 #[cfg(target_os = "ios")]
 mod ios_windowing;
+#[cfg(target_os = "ios")]
+mod ios_zoom;
 #[cfg(desktop)]
 mod island;
 #[cfg(desktop)]
@@ -195,7 +197,10 @@ mod mobile {
                 let builder = builder.with_input_accessory_view_builder(|_| None);
                 let window = builder.build()?;
                 #[cfg(target_os = "ios")]
-                window.with_webview(|webview| crate::ios_keyboard::strip(webview.inner()))?;
+                window.with_webview(|webview| {
+                    crate::ios_keyboard::strip(webview.inner());
+                    crate::ios_zoom::lock(webview.inner());
+                })?;
                 #[cfg(target_os = "ios")]
                 crate::ios_keyboard::watch_hardware_keyboard(app.handle());
                 #[cfg(not(target_os = "ios"))]
