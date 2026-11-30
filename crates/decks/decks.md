@@ -207,3 +207,50 @@ async def on_action(action, args, ctx):
 - **Owner review vs. machine-local trust**: By default `deck_script_propose` enters `pending_review`; owners can also toggle machine-local permanent trust in the full-page Deck UI (`deck_trust_set`), adjust cadence anytime without re-review (`deck_schedule_set`, 5 s–24 h or 5-field cron), and pause/resume/stop/run_once from the UI.
 - **Sustained triggers & Mesh**: Pass `triggers` on `deck_script_propose` to fire existing owner-approved routines from `deck_metric(...)` or authenticated per-source mesh events (`deck_source_register` / `deck_source_ingest`).
 - **Collaborative editing discipline**: Always patch individual sections with `deck_section_patch(..., expected_rev=...)`; archive before deleting permanently (`deck_section_archive` → `deck_section_delete` / `deck_archived_purge`).
+
+## Onboarding Interview (When Building a New Deck)
+
+Before writing a Deck script, interview the user briefly and inspect real capabilities:
+1. **Goal & Audience**: What decisions, metrics, or workflows should this Deck track? Which sections should be native `json_render` (KPIs, tables, charts, buttons), restricted `openui` (stateful OpenUI Lang controls bound to `deck_data`/`deck_status` and declared actions), collaborative `note` (safe live Markdown), or custom strict-CSP `html` visualization?
+2. **Real Data Sources (Never Fake Connected Access)**:
+   - Call `tools()` or inspect configured MCP servers / existing session tools to see what is actually connected.
+   - If a desired source (Linear, Jira, GitHub, Slack, Google, database, etc.) is NOT configured yet, guide the user through the existing MCP/OAuth/secret setup flows rather than fabricating fake live numbers.
+   - If the user wants a prototype/demo first, clearly label every synthetic number as **Example Data** (or scaffold with `deck_create(example=true)`).
+3. **Cadence & Interactivity**:
+   - Scheduled one-shot (`mode="oneshot"` with `schedule_cron` or `interval_secs`) vs. persistent streaming (`mode="streaming"` or `mode="hybrid"` with cooperative `deck_sleep(seconds)`).
+   - Which interactive buttons/actions should be declared (`declared_actions` with strict JSON Schema `schema`)?
+4. **Owner Review vs. Permanent Per-Deck Trust**:
+   - **Default (Reviewed Mode)**: `deck_script_propose(...)` enters `pending_review`. Open the Deck with `show_deck(deck_id)` and ask the owner to inspect the diff/digest and click **Approve** or **Approve & Start**. Tool calls follow standard session approval prompts (`approvals=true`).
+   - **Optional Permanent Trust ("Trust this Deck")**: If the owner does not want repeated script/tool approval cards for a specific Deck, the owner can enable **Trust this Deck** inside the full-page Deck UI (`/decks/<id>`) on the Deck's authoritative home engine.
+
+## Permanent Per-Deck Trust (Autonomous Execution Mode)
+
+- **Owner-only, home-only, machine-local**: Trust can ONLY be enabled by the actual owner via `human_press` in the full-page Deck UI on the Deck's authoritative home engine (`deck_trust_set` RPC — never from non-home viewers, embedded whiteboard cards, agent tools, guest/internal/closed/forwarded RPC, raw Yjs CRDT edits, or HTML sections). Grants are stored in local SQLite (`deck_trust_grants` + immutable `deck_trust_audit`), never replicated in CRDT, and never transferred on `deck_move_home`. Each mesh source node runs locally and requires its own separate local grant if autonomous execution is desired there.
+- **What Trust enables**:
+  - Future script revisions proposed via `deck_script_propose` auto-approve immediately and are logged in `deck_trust_audit` with their canonical `revision_sha256` and `code_sha256` hashes.
+  - Enabling trust **preserves current activity** — it never silently starts a paused or stopped Deck. Future auto-approved revisions follow the Deck's previous enabled stream/schedule state (a paused/stopped Deck stays stopped until the owner starts it; an active streaming/scheduled Deck transitions seamlessly to the new revision).
+  - The Deck session switches to `approvals=false` so normal read/mutating/MCP tool calls execute without repeated approval cards.
+- **Exact Non-Bypassable Safeguard Boundary**:
+  - Trust uses `ToolRegistry`'s existing session `approvals=false` semantics — it is **not** blanket root privilege.
+  - Non-bypassable safeguards remain enforced: `human_only` tools, `always_ask` policy rules (global/session `always_ask`, secret-bearing/protected-config/`add_mcp_server` writes), hard risk-cap denials (`Deny`), isolated per-Deck working directory / write root (`deck-work/<deck_id>`), blocked re-entrant `deck_*` & `DIRECT_ONLY` tools, automatic secret redaction, and OS-level permissions.
+  - Routine approvals remain governed separately by routines (`skills/routines.md`).
+- **Immediate Revocation**:
+  - Clicking **Revoke trust** immediately cancels any in-flight tool calls and active Monty execution, restores `approvals=true`, stops the runtime, returns future script revisions to `pending_review`, logs a `revoked` audit event, and leaves the last-good durable snapshot visible.
+- **Agent runtime restrictions stay intact**: Agents still cannot call `start` or `resume` on a Deck runtime (`deck_runtime` accepts only `pause`, `stop`, `run_once`).
+
+### Sustained Triggers Firing Existing Routines
+- Pass `triggers` on `deck_script_propose(...)` to wire `deck_metric(...)` conditions (`op`, `threshold`, optional `reset_threshold`, `min_samples`, `sustain_secs`, `cooldown_secs`, `reset_mode`) to an **existing** owner-approved routine (`routine`).
+- Routine creation still goes through `routine_draft`; triggers never create routines or bypass routine approvals/caps, and HTML sections cannot fire triggers.
+- Triggers are included in the canonical revision digest and displayed in the Deck script approval UI for owner review.
+
+### Native Mesh Decks & Per-Source Triggers
+- Every Deck has a single authoritative **home engine** (`home_engine_id`, `home_epoch`); non-home viewers can read/render the live Deck and last-good snapshot but cannot start execution, enable trust, or dispatch routines.
+- Registered mesh source nodes (`deck_source_register` / `deck_source_ingest`) run locally with their own local tools/MCP servers, spool offline events in bounded SQLite, and send authenticated epoch-fenced samples to the home engine.
+- Fresh, authenticated **per-source** metric samples (`source_id`) evaluate the active approved revision's sustained `triggers` on the home engine and dispatch existing routines with persistent deduplicated dispatch keys; replay, heartbeat, non-home, and stale/offline evidence never open, advance, or fire sustained thresholds.
+- Explicit cold-start home transfer (`deck_move_home`) stops prior execution, clears `.monty` dumps, revokes local trust (never transferring grants), and requires owner start on the new home.
+- **Deferred follow-up**: Multi-source aggregation/quorum trigger scopes (`any`, `all`, `quorum`, `aggregate`) are not yet implemented; triggers currently evaluate on a per-source (and local home) scope only.
+
+### Collaborative Editing Discipline
+- Always edit individual sections with `deck_section_patch(deck_id, section_id, expected_rev=...)` — never rewrite unrelated sections.
+- On `section_conflict`, re-read the section (`deck_read`), merge changes cleanly, and retry with the latest `rev`.
+- To place a live Deck on a whiteboard, add a `deck` card referencing `deck` (the deck ID, plus optional `section` or `snapshot_id`). Embedded whiteboard cards are view/pin surfaces and never expose trust or script-approval controls.

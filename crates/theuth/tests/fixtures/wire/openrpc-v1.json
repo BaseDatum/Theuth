@@ -94407,6 +94407,17 @@
         "format": "uuid",
         "type": "string"
       },
+      "method.decks.output.BindStatus": {
+        "description": "Binding health status for a Deck section or `json_render` element.",
+        "enum": [
+          "bound",
+          "missing_key",
+          "unsupported",
+          "no_frame",
+          "static"
+        ],
+        "type": "string"
+      },
       "method.decks.output.DeckDetail": {
         "description": "Full Deck detail payload for `/decks/$id` and `deck_get`.",
         "properties": {
@@ -94419,6 +94430,14 @@
                 "type": "null"
               }
             ]
+          },
+          "bind_report": {
+            "default": [],
+            "description": "Backend-computed live data binding report for every active section.",
+            "items": {
+              "$ref": "#/components/schemas/method.decks.output.SectionBindReport"
+            },
+            "type": "array"
           },
           "doc": {
             "$ref": "#/components/schemas/method.decks.output.DeckDocSnapshot"
@@ -94456,6 +94475,14 @@
           "runtime": {
             "$ref": "#/components/schemas/method.decks.output.DeckRuntimeStatus"
           },
+          "runtime_summary": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.output.RuntimeSummary"
+              }
+            ],
+            "description": "Human- and UI-friendly runtime summary including cadence, next run, last frame, and structured last error."
+          },
           "trust": {
             "allOf": [
               {
@@ -94479,6 +94506,8 @@
         "required": [
           "doc",
           "runtime",
+          "runtime_summary",
+          "bind_report",
           "trust",
           "trust_audit"
         ],
@@ -95032,6 +95061,15 @@
               "null"
             ]
           },
+          "height": {
+            "description": "Optional explicit height cap in pixels (`80..=2000`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "id": {
             "description": "Stable section ID (UUIDv7-derived short token).",
             "type": "string"
@@ -95434,6 +95472,26 @@
         ],
         "type": "object"
       },
+      "method.decks.output.ElementBindEntry": {
+        "description": "Element-level data binding entry inside a `json_render` section.",
+        "properties": {
+          "element": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/method.decks.output.BindStatus"
+          }
+        },
+        "required": [
+          "element",
+          "path",
+          "status"
+        ],
+        "type": "object"
+      },
       "method.decks.output.IngestSourceAck": {
         "description": "Persisted acknowledgment returned by home `deck_source_ingest`.\n\nDuplicate retries for an already-accepted `(deck_id, source_id, source_epoch, seq)` return the\npersisted acknowledgment with `duplicate = true` without re-emitting frames/snapshots or\nre-dispatching triggers (persistent deduplicated dispatch, not distributed exactly-once).",
         "properties": {
@@ -95612,6 +95670,30 @@
         ],
         "type": "object"
       },
+      "method.decks.output.LastErrorInfo": {
+        "description": "Structured last runtime error with human-readable message, timestamp, and optional source line.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "line": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "at"
+        ],
+        "type": "object"
+      },
       "method.decks.output.LiveFrame": {
         "description": "Transient in-memory live frame emitted via `deck_emit(...)`.\nNever persisted to whiteboard Y.Doc or Deck CRDT Y.Doc.",
         "properties": {
@@ -95724,6 +95806,108 @@
           "error"
         ],
         "type": "string"
+      },
+      "method.decks.output.RuntimeSummary": {
+        "description": "Concise UI- and agent-facing runtime summary exposed on `deck_get` / `deck_read`.",
+        "properties": {
+          "cron": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "interval_secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.output.LastErrorInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_frame_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/method.decks.output.RuntimeSummaryState"
+          }
+        },
+        "required": [
+          "state",
+          "interval_secs",
+          "cron",
+          "next_run_at",
+          "last_frame_at",
+          "last_error"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.RuntimeSummaryState": {
+        "description": "Coarse human-facing runtime state for `runtime_summary`.",
+        "enum": [
+          "live",
+          "paused",
+          "stopped",
+          "error",
+          "pending_review",
+          "idle"
+        ],
+        "type": "string"
+      },
+      "method.decks.output.ScriptCheckResult": {
+        "description": "Dry-run result of `deck_script_check(deck_id, code)`: type check + one step with real tools, no writes.",
+        "properties": {
+          "bind_report": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/method.decks.output.SectionBindReport"
+            },
+            "type": "array"
+          },
+          "exception": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frame": true,
+          "ok": {
+            "type": "boolean"
+          },
+          "type_errors": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/method.decks.output.ScriptTypeError"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ok",
+          "type_errors",
+          "exception",
+          "frame",
+          "bind_report"
+        ],
+        "type": "object"
       },
       "method.decks.output.ScriptMode": {
         "description": "Execution mode of a Deck script revision.",
@@ -95859,6 +96043,93 @@
           "superseded"
         ],
         "type": "string"
+      },
+      "method.decks.output.ScriptTypeError": {
+        "description": "One Monty/ty type-check diagnostic returned by `deck_script_check`.",
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "column": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "line": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.SectionBindReport": {
+        "description": "Per-section data binding status computed by the backend against the latest frame.",
+        "properties": {
+          "bind": {
+            "description": "Primary bind path (`data_key`), or `null` when using whole frame / templates / static.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "binds": {
+            "description": "Element-level `bind` paths inside `json_render` sections.",
+            "items": {
+              "$ref": "#/components/schemas/method.decks.output.ElementBindEntry"
+            },
+            "type": "array"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/method.decks.output.SectionKind"
+          },
+          "last_frame_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "section_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/method.decks.output.BindStatus"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "section_id",
+          "title",
+          "kind",
+          "bind",
+          "status",
+          "last_frame_at",
+          "detail"
+        ],
+        "type": "object"
       },
       "method.decks.output.SectionKind": {
         "description": "Kind of visual section inside a Deck.",
@@ -96083,6 +96354,17 @@
         "format": "uuid",
         "type": "string"
       },
+      "method.decks.receiver.BindStatus": {
+        "description": "Binding health status for a Deck section or `json_render` element.",
+        "enum": [
+          "bound",
+          "missing_key",
+          "unsupported",
+          "no_frame",
+          "static"
+        ],
+        "type": "string"
+      },
       "method.decks.receiver.DeckDetail": {
         "description": "Full Deck detail payload for `/decks/$id` and `deck_get`.",
         "properties": {
@@ -96095,6 +96377,14 @@
                 "type": "null"
               }
             ]
+          },
+          "bind_report": {
+            "default": [],
+            "description": "Backend-computed live data binding report for every active section.",
+            "items": {
+              "$ref": "#/components/schemas/method.decks.receiver.SectionBindReport"
+            },
+            "type": "array"
           },
           "doc": {
             "$ref": "#/components/schemas/method.decks.receiver.DeckDocSnapshot"
@@ -96132,6 +96422,14 @@
           "runtime": {
             "$ref": "#/components/schemas/method.decks.receiver.DeckRuntimeStatus"
           },
+          "runtime_summary": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.receiver.RuntimeSummary"
+              }
+            ],
+            "description": "Human- and UI-friendly runtime summary including cadence, next run, last frame, and structured last error."
+          },
           "trust": {
             "allOf": [
               {
@@ -96154,7 +96452,8 @@
         },
         "required": [
           "doc",
-          "runtime"
+          "runtime",
+          "runtime_summary"
         ],
         "type": "object"
       },
@@ -96700,6 +96999,15 @@
               "null"
             ]
           },
+          "height": {
+            "description": "Optional explicit height cap in pixels (`80..=2000`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "id": {
             "description": "Stable section ID (UUIDv7-derived short token).",
             "type": "string"
@@ -97096,6 +97404,26 @@
         ],
         "type": "object"
       },
+      "method.decks.receiver.ElementBindEntry": {
+        "description": "Element-level data binding entry inside a `json_render` section.",
+        "properties": {
+          "element": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/method.decks.receiver.BindStatus"
+          }
+        },
+        "required": [
+          "element",
+          "path",
+          "status"
+        ],
+        "type": "object"
+      },
       "method.decks.receiver.IngestSourceAck": {
         "description": "Persisted acknowledgment returned by home `deck_source_ingest`.\n\nDuplicate retries for an already-accepted `(deck_id, source_id, source_epoch, seq)` return the\npersisted acknowledgment with `duplicate = true` without re-emitting frames/snapshots or\nre-dispatching triggers (persistent deduplicated dispatch, not distributed exactly-once).",
         "properties": {
@@ -97273,6 +97601,30 @@
         ],
         "type": "object"
       },
+      "method.decks.receiver.LastErrorInfo": {
+        "description": "Structured last runtime error with human-readable message, timestamp, and optional source line.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "line": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "at"
+        ],
+        "type": "object"
+      },
       "method.decks.receiver.LiveFrame": {
         "description": "Transient in-memory live frame emitted via `deck_emit(...)`.\nNever persisted to whiteboard Y.Doc or Deck CRDT Y.Doc.",
         "properties": {
@@ -97385,6 +97737,99 @@
           "error"
         ],
         "type": "string"
+      },
+      "method.decks.receiver.RuntimeSummary": {
+        "description": "Concise UI- and agent-facing runtime summary exposed on `deck_get` / `deck_read`.",
+        "properties": {
+          "cron": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "interval_secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.receiver.LastErrorInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_frame_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/method.decks.receiver.RuntimeSummaryState"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.RuntimeSummaryState": {
+        "description": "Coarse human-facing runtime state for `runtime_summary`.",
+        "enum": [
+          "live",
+          "paused",
+          "stopped",
+          "error",
+          "pending_review",
+          "idle"
+        ],
+        "type": "string"
+      },
+      "method.decks.receiver.ScriptCheckResult": {
+        "description": "Dry-run result of `deck_script_check(deck_id, code)`: type check + one step with real tools, no writes.",
+        "properties": {
+          "bind_report": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/method.decks.receiver.SectionBindReport"
+            },
+            "type": "array"
+          },
+          "exception": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frame": true,
+          "ok": {
+            "type": "boolean"
+          },
+          "type_errors": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/method.decks.receiver.ScriptTypeError"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
       },
       "method.decks.receiver.ScriptMode": {
         "description": "Execution mode of a Deck script revision.",
@@ -97518,6 +97963,90 @@
           "superseded"
         ],
         "type": "string"
+      },
+      "method.decks.receiver.ScriptTypeError": {
+        "description": "One Monty/ty type-check diagnostic returned by `deck_script_check`.",
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "column": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "line": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.SectionBindReport": {
+        "description": "Per-section data binding status computed by the backend against the latest frame.",
+        "properties": {
+          "bind": {
+            "description": "Primary bind path (`data_key`), or `null` when using whole frame / templates / static.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "binds": {
+            "description": "Element-level `bind` paths inside `json_render` sections.",
+            "items": {
+              "$ref": "#/components/schemas/method.decks.receiver.ElementBindEntry"
+            },
+            "type": "array"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/method.decks.receiver.SectionKind"
+          },
+          "last_frame_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "section_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/method.decks.receiver.BindStatus"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "section_id",
+          "title",
+          "kind",
+          "status"
+        ],
+        "type": "object"
       },
       "method.decks.receiver.SectionKind": {
         "description": "Kind of visual section inside a Deck.",
@@ -155526,6 +156055,40 @@
       "x-theuth-owner": "dreaming"
     },
     {
+      "name": "deck_archived_purge",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "deck_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "deckId"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "decks"
+    },
+    {
       "name": "deck_create",
       "paramStructure": "by-position",
       "params": [
@@ -155887,6 +156450,60 @@
       "x-theuth-owner": "decks"
     },
     {
+      "name": "deck_schedule_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "deck_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "deckId"
+          ]
+        },
+        {
+          "name": "interval_secs",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "intervalSecs"
+          ]
+        },
+        {
+          "name": "cron",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.decks.output.RuntimeSummary"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.decks.receiver.RuntimeSummary"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "decks"
+    },
+    {
       "name": "deck_script_approve",
       "paramStructure": "by-position",
       "params": [
@@ -155928,6 +156545,42 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.decks.receiver.ScriptRevision"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "decks"
+    },
+    {
+      "name": "deck_script_check",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "deck_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "deckId"
+          ]
+        },
+        {
+          "name": "code",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.decks.output.ScriptCheckResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.decks.receiver.ScriptCheckResult"
         }
       },
       "x-theuth-audience": "owner",
@@ -156228,6 +156881,19 @@
             ]
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "height",
+          "required": false,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
         }
       ],
       "result": {
@@ -156298,6 +156964,44 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.decks.receiver.DeckSection"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "decks"
+    },
+    {
+      "name": "deck_section_delete",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "deck_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "deckId"
+          ]
+        },
+        {
+          "name": "section_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "sectionId"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "string"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "string"
         }
       },
       "x-theuth-audience": "owner",
@@ -156515,6 +157219,32 @@
           },
           "x-theuth-aliases": [
             "clearDataKey"
+          ]
+        },
+        {
+          "name": "height",
+          "required": false,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "clear_height",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "clearHeight"
           ]
         }
       ],
