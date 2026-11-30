@@ -154,3 +154,29 @@ test('start passes `opts` as the trailing argument of dictation_start and return
   expect(current().phase).toBe('idle')
   expect(current().active).toBeNull()
 })
+
+test('start binds active.owner to the first starter and ignores a second concurrent start', async () => {
+  const ownerA = Symbol('composer-a')
+  const ownerB = Symbol('composer-b')
+  let rejectStart!: (err: Error) => void
+  const api = {
+    dictation_start: vi.fn(
+      () =>
+        new Promise<string>((_res, rej) => {
+          rejectStart = rej
+        }),
+    ),
+    dictation_stop: vi.fn(async () => undefined),
+    dictation_status: async () => ({ model: { state: 'ready' }, active: null, input_device: null, last: null }),
+  } as unknown as Api
+  const p1 = start(api, '', '', false, true, [], ownerA)
+  const p2 = start(api, '', '', false, true, [], ownerB)
+  expect(current().active?.owner).toBe(ownerA)
+  expect(api.dictation_start).toHaveBeenCalledTimes(1)
+  expect(await p2).toBeNull()
+  // Cleanly return store to idle.
+  rejectStart(new Error('done'))
+  expect(await p1).toBe('done')
+  expect(current().phase).toBe('idle')
+  expect(current().active).toBeNull()
+})

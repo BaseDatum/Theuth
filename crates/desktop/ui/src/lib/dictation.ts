@@ -4,7 +4,7 @@
 // and hands a surface the spliced value when a dictation ends. The chat composer instead follows each
 // utterance as it arrives (`onText`) and lands it at its live caret (`lib/dictation-buffer`).
 
-import { type RefObject, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { type RefObject, useEffect, useRef, useSyncExternalStore } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { closeTap, openTap, type Tap, wireTap } from '@/lib/mic-tap'
 import { touch } from '@/lib/platform'
@@ -40,6 +40,8 @@ export type Active = {
   startedAt: number
   /** The last `DictationDevice` of this dictation; `null` while the device that opened still runs. */
   device: Device | null
+  /** The single surface/composer token that started this dictation; only its callbacks receive events. */
+  owner?: symbol | null
 }
 /** Store shape; `elsewhere` = another frontend's dictation holds the mic. */
 export type State = {
@@ -108,7 +110,7 @@ let state: State = { model: { state: 'loading' }, active: null, phase: 'idle', e
 /** Esc pressed: the finish hands back `before + after` instead of the region. */
 let discarding = false
 const subs = new Set<() => void>()
-const finishers = new Set<(r: Finish) => void>()
+const finishers = new Set<(r: Finish, owner: symbol | null) => void>()
 
 /**
  * What `onFinish` hands the surface: the splice, the dictation's id (for `correction`; `''` when Esc discarded it —
@@ -255,35 +257,31 @@ export function useBox(
   mic: boolean,
 ): Box {
   const dict = useDictation()
-  const [owner, setOwner] = useState(false)
-  const ownerRef = useRef(owner)
-  ownerRef.current = owner
-  const dictating = owner && dict.active !== null
-  const why = reason(dict) ?? (dict.active !== null && !owner ? 'Dictating in another box' : null)
+  const ownerToken = useRef(Symbol('box')).current
+  const dictating = dict.active !== null && dict.active.owner === ownerToken
+  const why = reason(dict) ?? (dict.active !== null && !dictating ? 'Dictating in another box' : null)
   useEffect(
     () =>
-      onFinish(({ value, caret }) => {
-        if (ownerRef.current) onChange(value, caret)
+      onFinish(({ value, caret }, owner) => {
+        if (owner === ownerToken) onChange(value, caret)
       }),
-    [onChange],
+    [onChange, ownerToken],
   )
-  useEffect(() => {
-    if (dict.phase === 'idle') setOwner(false)
-  }, [dict.phase])
   const toggle = () => {
     if (!api) return
-    if (dictating) {
-      if (dict.phase === 'dictating') void stop(api)
+    const live = snapshot()
+    if (live.active?.owner === ownerToken) {
+      if (live.phase === 'dictating') void stop(api)
       return
     }
-    if (why) {
-      toast(why)
+    const liveWhy = reason(live) ?? (live.active !== null ? 'Dictating in another box' : null)
+    if (liveWhy) {
+      toast(liveWhy)
       return
     }
-    if (dict.phase !== 'idle') return
+    if (live.phase !== 'idle' || live.active !== null) return
     const { before, after } = anchor(ref.current?.value ?? value, ref.current?.selectionStart ?? null, ref.current?.selectionEnd ?? null)
-    setOwner(true)
-    void start(api, before, after, mic)
+    void start(api, before, after, mic, false, [], ownerToken)
   }
   const shown = dictating && dict.active ? splice(dict.active.before, dict.active.after, dict.active.utts).value : value
   return { dict, dictating, reason: why, toggle, shown }
@@ -315,13 +313,14 @@ function handle(e: VoiceEvent): void {
   if (e.type === 'DictationLevel' && prev.active?.id === e.id) for (const cb of levelSubs) cb(e.levels)
   if (e.type === 'DictationText' && next.active?.id === e.id) {
     const u = next.active.utts[e.utterance]
-    if (u) for (const cb of textSubs) cb(e.utterance, u)
+    if (u) for (const cb of textSubs) cb(e.utterance, u, next.active.owner ?? null)
   }
   if (e.type !== 'DictationFinished' || !prev.active || next.active) return
   teardownCapture()
+  const owner = prev.active.owner ?? null
   const r = finish(prev.active, discarding)
   discarding = false
-  for (const cb of finishers) cb(r)
+  for (const cb of finishers) cb(r, owner)
   if (e.reason.reason === 'error') toast.error(e.reason.message)
 }
 
@@ -342,16 +341,16 @@ export function installDictationListeners(): () => void {
 }
 
 /** Fired once when our dictation ends (daemon `Finished` after stop, discard, error or max length) with the value to put in the composer. */
-export function onFinish(cb: (r: Finish) => void): () => void {
+export function onFinish(cb: (r: Finish, owner: symbol | null) => void): () => void {
   finishers.add(cb)
   return () => {
     finishers.delete(cb)
   }
 }
 
-const textSubs = new Set<(utterance: number, u: Utt) => void>()
+const textSubs = new Set<(utterance: number, u: Utt, owner: symbol | null) => void>()
 /** Each `DictationText` of our dictation, in arrival order, after the store took it. Returns the unsubscribe. */
-export function onText(cb: (utterance: number, u: Utt) => void): () => void {
+export function onText(cb: (utterance: number, u: Utt, owner: symbol | null) => void): () => void {
   textSubs.add(cb)
   return () => {
     textSubs.delete(cb)
@@ -372,13 +371,21 @@ export function startOpts(commands: string[], pressAgoMs: number): DictationOpts
  * `mic`: stream this browser's microphone to the daemon (a relay peer; 54 §4.5) instead of using the engine mic.
  * `commands`: the slash commands this surface accepts (153 §4.2 stage 4). Resolves with the refusal message, `null` when dictating.
  */
-export async function start(api: Api, before: string, after: string, mic: boolean, quiet = false, commands: string[] = []): Promise<string | null> {
+export async function start(
+  api: Api,
+  before: string,
+  after: string,
+  mic: boolean,
+  quiet = false,
+  commands: string[] = [],
+  owner: symbol | null = null,
+): Promise<string | null> {
   if (state.active) return null
   const pressed = Date.now()
   set({
     ...state,
     phase: 'starting',
-    active: { id: '', before, after, utts: [], levels: [], startedAt: pressed, device: null },
+    active: { id: '', before, after, utts: [], levels: [], startedAt: pressed, device: null, owner },
   })
   let id: string | null = null
   try {

@@ -6,6 +6,9 @@ import './glass.css'
 import { type ReactNode, type Ref, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { ApprovalCard } from '@/components/chat/ApprovalCard'
 import { Composer } from '@/components/chat/Composer'
+import { useTileHost } from '@/components/tiles/host'
+import { activePaneOf } from '@/lib/composer-focus'
+import { usePanes } from '@/lib/panes'
 import { useApprovals } from '@/store/approvals'
 import { statusLine, useSessionField } from '@/store/sessions'
 import { ReplyBubble, type ReplyBubbleProps } from './ReplyBubble'
@@ -85,6 +88,7 @@ export function FloatingComposerDock({
   autoFocus = true,
   targetEngine,
 }: FloatingComposerDockProps) {
+  const tileHost = useTileHost()
   const internalDock = useRef<HTMLDivElement | null>(null)
   const setDockRef = useCallback(
     (el: HTMLDivElement | null) => {
@@ -134,6 +138,7 @@ export function FloatingComposerDock({
     if (!focusShortcut) return
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return
+      if (tileHost !== null && activePaneOf(usePanes.getState()) !== tileHost) return
       const t = e.target as HTMLElement | null
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest('[role="dialog"]'))) return
       const ta = internalDock.current?.querySelector('textarea')
@@ -143,7 +148,7 @@ export function FloatingComposerDock({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [focusShortcut])
+  }, [focusShortcut, tileHost])
 
   const strip = (
     <div className="mb-1.5 flex flex-col gap-1.5">
