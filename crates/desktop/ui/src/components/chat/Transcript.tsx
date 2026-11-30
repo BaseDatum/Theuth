@@ -1,5 +1,5 @@
 import { defaultRangeExtractor, type Range, type VirtualItem, type Virtualizer, useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, ChevronDown, ChevronUp, FoldHorizontal, UnfoldHorizontal } from 'lucide-react'
+import { ArrowDown, ChevronDown, ChevronUp } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Button } from '@/components/ui/button'
@@ -252,8 +252,6 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   const column = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const wide = useTranscriptWidth((s) => s.by[session] === true)
-  const toggleWide = useTranscriptWidth((s) => s.toggle)
-  const [canWiden, setCanWiden] = useState(false)
   const [width, setWidth] = useState(0)
   const widthRef = useRef(0)
   /** Row keys resized since the last remember pass (every size change passes through the predicate). */
@@ -506,9 +504,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     const el = ref.current
     if (!el) return
     let last = el.clientHeight
-    setCanWiden(el.clientWidth > 800)
     const ro = new ResizeObserver(() => {
-      setCanWiden(el.clientWidth > 800)
       const prevTop = el.scrollTop
       last = followViewport(el, stuck.current, last)
       if (el.scrollTop !== prevTop) {
@@ -822,7 +818,6 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   }
   const measured = useMemo(() => (width ? { session, width } : null), [session, width])
   const widthCap = wide ? 'md:max-w-[1229px]' : 'md:max-w-[768px]'
-  const widthLabel = wide ? 'Standard width' : 'Wide layout'
   return (
     <div className="relative min-h-0 flex-1">
       {/* Never a page-wide horizontal scroll: long words wrap (inherited; `pre` and `nowrap` cells keep scrolling inside their own boxes). */}
@@ -868,22 +863,6 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
         >
           <ArrowDown />
         </Button>
-      )}
-      {!compact && canWiden && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-pressed={wide}
-              aria-label={widthLabel}
-              onClick={() => toggleWide(session)}
-              className="absolute bottom-3 left-3 z-10 flex size-6 items-center justify-center rounded-full border border-border-subtle bg-layer-1/80 text-fg-tertiary shadow-xs backdrop-blur-sm transition-colors hover:bg-surface-hover hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring touch-manipulation after:absolute after:-inset-2"
-            >
-              {wide ? <FoldHorizontal className="size-3.5" /> : <UnfoldHorizontal className="size-3.5" />}
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="right">{widthLabel}</TooltipContent>
-        </Tooltip>
       )}
     </div>
   )
