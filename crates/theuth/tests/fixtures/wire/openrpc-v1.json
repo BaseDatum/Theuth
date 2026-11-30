@@ -96650,6 +96650,35 @@
         ],
         "type": "object"
       },
+      "method.decks.output.DeckPin": {
+        "description": "Sidebar pin presentation metadata for a Deck (owner-only, persisted in `deck_meta`).",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "icon": {
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "icon",
+          "order"
+        ],
+        "type": "object"
+      },
       "method.decks.output.DeckRuntimeEvent": {
         "description": "Per-Deck bounded subscription event (`deck_subscribe`).\nFlows over per-Deck channels, NEVER the global `RuntimeWire`.",
         "oneOf": [
@@ -97253,6 +97282,16 @@
             "type": [
               "integer",
               "null"
+            ]
+          },
+          "pin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.output.DeckPin"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "section_count": {
@@ -98592,6 +98631,35 @@
         ],
         "type": "object"
       },
+      "method.decks.receiver.DeckPin": {
+        "description": "Sidebar pin presentation metadata for a Deck (owner-only, persisted in `deck_meta`).",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "icon": {
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "icon",
+          "order"
+        ],
+        "type": "object"
+      },
       "method.decks.receiver.DeckRuntimeEvent": {
         "description": "Per-Deck bounded subscription event (`deck_subscribe`).\nFlows over per-Deck channels, NEVER the global `RuntimeWire`.",
         "oneOf": [
@@ -99189,6 +99257,16 @@
             "type": [
               "integer",
               "null"
+            ]
+          },
+          "pin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.receiver.DeckPin"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "section_count": {
@@ -158667,6 +158745,87 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.decks.receiver.DeckMoveHomeResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "decks"
+    },
+    {
+      "name": "deck_pin_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "deck_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "deckId"
+          ]
+        },
+        {
+          "name": "pinned",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "icon",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "color",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "label",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "order",
+          "required": false,
+          "schema": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.decks.output.DeckSummary"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.decks.receiver.DeckSummary"
         }
       },
       "x-theuth-audience": "owner",

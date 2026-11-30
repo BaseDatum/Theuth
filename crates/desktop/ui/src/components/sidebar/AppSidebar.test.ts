@@ -41,10 +41,11 @@ vi.mock('./Rail', async (original) => ({ ...(await original<typeof RailModule>()
 
 let unmount = async () => {}
 let client: QueryClient
-async function mount(props: { open?: boolean } = {}) {
+async function mount(props: { open?: boolean; seed?: (qc: QueryClient) => void } = {}) {
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   client = new QueryClient()
+  props.seed?.(client)
   const shell = createElement(SidebarProvider, { rail: true, defaultOpen: props.open ?? true }, createElement(AppSidebar, { session: 'root' }))
   await act(async () => root.render(createElement(QueryClientProvider, { client, children: shell })))
   unmount = async () => { await act(async () => root.unmount()) }
@@ -402,4 +403,78 @@ test('every sidebar row (all 12 in order + Settings) is a drag source with the r
     expect(railEl).not.toBeNull()
     await verifyDrag(railEl, c.expected)
   }
+})
+
+test('pinned decks appear directly below Decks (and before Secrets) in both expanded sidebar and collapsed rail', async () => {
+  await mount({
+    open: true,
+    seed: (qc) => {
+      qc.setQueryData(['decks', 50], [
+        {
+          id: 'd-second',
+          title: 'Release Radar',
+          description: '',
+          section_count: 2,
+          session_id: 's2',
+          state: 'stopped',
+          stale: false,
+          pin: { icon: 'rocket', color: 'faience', label: null, order: 1 },
+          updated_ms: 1_700_000_000_000,
+        },
+        {
+          id: 'd-first',
+          title: 'Ops Pulse',
+          description: '',
+          section_count: 3,
+          session_id: 's1',
+          state: 'streaming',
+          stale: false,
+          pin: { icon: 'flame', color: 'ochre', label: 'Ops', order: 0 },
+          updated_ms: 1_700_000_000_000,
+        },
+        {
+          id: 'd-unpinned',
+          title: 'Scratchpad',
+          description: '',
+          section_count: 1,
+          session_id: 's3',
+          state: 'stopped',
+          stale: false,
+          pin: null,
+          updated_ms: 1_700_000_000_000,
+        },
+      ])
+    },
+  })
+
+  const expandedRows = [
+    ...document.querySelectorAll<HTMLElement>('[data-sidebar="content"] [data-sidebar="menu-item"]'),
+  ].map((el) => {
+    const text = el.textContent?.trim() ?? ''
+    if (text.startsWith('Workspace')) return 'Workspace'
+    return text.startsWith('Chat') ? 'Chat' : text
+  })
+  const decksIdx = expandedRows.indexOf('Decks')
+  expect(decksIdx).toBeGreaterThan(-1)
+  expect(expandedRows.slice(decksIdx, decksIdx + 4)).toEqual([
+    'Decks',
+    'Ops',
+    'Release Radar',
+    'Secrets',
+  ])
+  expect(expandedRows).not.toContain('Scratchpad')
+
+  // Collapse to rail and verify pinned icons sit directly below Decks and before Secrets.
+  await click(document.querySelector<HTMLButtonElement>('button[aria-label="Collapse sidebar"]')!)
+  const navLabels = [
+    ...document.querySelectorAll<HTMLElement>('nav[aria-label="Sidebar"] > a[aria-label], nav[aria-label="Sidebar"] > button[aria-label]'),
+  ].map((el) => el.getAttribute('aria-label'))
+  const railDecksIdx = navLabels.indexOf('Decks')
+  expect(railDecksIdx).toBeGreaterThan(-1)
+  expect(navLabels.slice(railDecksIdx, railDecksIdx + 4)).toEqual([
+    'Decks',
+    'Ops',
+    'Release Radar',
+    'Secrets',
+  ])
 })

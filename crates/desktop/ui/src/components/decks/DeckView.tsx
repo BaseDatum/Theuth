@@ -1,3 +1,4 @@
+import { QueryClientContext } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
   AlertTriangle,
@@ -16,8 +17,11 @@ import {
   History,
   Layers,
   MoreHorizontal,
+  Palette,
   Pause,
   Pencil,
+  Pin,
+  PinOff,
   Play,
   Plus,
   Radio,
@@ -30,7 +34,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { type KeyboardEvent, useEffect, useMemo, useState } from 'react'
+import { type KeyboardEvent, useContext, useEffect, useMemo, useState } from 'react'
 import type { DeckInteractContextValue } from '@/components/chat/surface/deck-context'
 import { SidebarLead } from '@/components/nav/SectionBand'
 import { useInsideTile, useSetTileTitle } from '@/components/tiles/tile-context'
@@ -62,6 +66,7 @@ import {
 } from './deck-format'
 import { DeckHtmlSection } from './DeckHtmlSection'
 import { DeckIntervalPicker } from './DeckIntervalPicker'
+import { DeckPinDialog } from './DeckPinDialog'
 import { DeckNoteSection } from './deck-markdown'
 import { DeckOpenUISection } from './DeckOpenUISection'
 import { DeckSurfaceSection, lookupPath } from './DeckSurfaceSection'
@@ -78,7 +83,13 @@ import {
   type SourceHealthState,
   type TriggerSpec,
 } from './types'
-import { type DeckLiveState, selectSectionDeckData, useDeckLive } from './useDeckLive'
+import {
+  type DeckLiveState,
+  selectSectionDeckData,
+  useDeckLive,
+  useDecksList,
+  useSetDeckPin,
+} from './useDeckLive'
 
 const SUMMARY_STATE_STYLE: Record<RuntimeSummaryState, { pill: string; dot: string }> = {
   live: { pill: 'bg-success/15 text-success', dot: 'bg-success animate-pulse' },
@@ -734,6 +745,7 @@ function DeckViewInner({
   const [trustConfirmOpen, setTrustConfirmOpen] = useState(false)
   const [trustBusy, setTrustBusy] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const hasQueryClient = Boolean(useContext(QueryClientContext))
 
   const detail = state.detail
   const rt = state.runtime
@@ -1215,23 +1227,12 @@ function DeckViewInner({
           <ExternalLink className="size-3.5" />
         </Button>
       )}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button size="sm" variant="ghost" aria-label="Deck actions" data-deck-overflow-trigger>
-            <MoreHorizontal className="size-3.5" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          {state.renameDeck && (
-            <DropdownMenuItem onSelect={() => setEditingTitle(detail.doc.title || '')}>
-              <Pencil /> Rename Deck
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem onSelect={() => void copyIdToClipboard('Deck ID', deckId)}>
-            <Copy /> Copy ID
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <DeckOverflowMenu
+        deckId={deckId}
+        deckTitle={detail.doc.title || 'Untitled Deck'}
+        canPin={hasQueryClient && !embedded}
+        onRename={state.renameDeck ? () => setEditingTitle(detail.doc.title || '') : undefined}
+      />
     </div>
   )
 
@@ -1974,5 +1975,139 @@ function DeckViewInner({
         )}
       </div>
     </div>
+  )
+}
+
+function DeckOverflowMenu({
+  deckId,
+  deckTitle,
+  canPin,
+  onRename,
+}: {
+  deckId: string
+  deckTitle: string
+  canPin: boolean
+  onRename?: () => void
+}) {
+  if (canPin) {
+    return <DeckOverflowMenuWithPin deckId={deckId} deckTitle={deckTitle} onRename={onRename} />
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="sm" variant="ghost" aria-label="Deck actions" data-deck-overflow-trigger>
+          <MoreHorizontal className="size-3.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {onRename && (
+          <DropdownMenuItem onSelect={onRename}>
+            <Pencil /> Rename Deck
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem onSelect={() => void copyIdToClipboard('Deck ID', deckId)}>
+          <Copy /> Copy ID
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function DeckOverflowMenuWithPin({
+  deckId,
+  deckTitle,
+  onRename,
+}: {
+  deckId: string
+  deckTitle: string
+  onRename?: () => void
+}) {
+  const [pinDialogOpen, setPinDialogOpen] = useState(false)
+  const decksList = useDecksList(50, true)
+  const setDeckPin = useSetDeckPin()
+  const currentPin = useMemo(
+    () => decksList.data?.find((d) => d.id === deckId)?.pin ?? null,
+    [decksList.data, deckId],
+  )
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button size="sm" variant="ghost" aria-label="Deck actions" data-deck-overflow-trigger>
+            <MoreHorizontal className="size-3.5" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {!currentPin ? (
+            <DropdownMenuItem onSelect={() => setPinDialogOpen(true)} data-deck-overflow-pin="pin">
+              <Pin /> Pin to sidebar
+            </DropdownMenuItem>
+          ) : (
+            <>
+              <DropdownMenuItem onSelect={() => setPinDialogOpen(true)} data-deck-overflow-pin="edit">
+                <Palette /> Change pin icon…
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => {
+                  setDeckPin.mutate(
+                    { deck_id: deckId, pinned: false },
+                    { onSuccess: () => notify('Unpinned from sidebar') },
+                  )
+                }}
+                data-deck-overflow-pin="unpin"
+              >
+                <PinOff /> Unpin from sidebar
+              </DropdownMenuItem>
+            </>
+          )}
+          <DropdownMenuSeparator />
+          {onRename && (
+            <DropdownMenuItem onSelect={onRename}>
+              <Pencil /> Rename Deck
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={() => void copyIdToClipboard('Deck ID', deckId)}>
+            <Copy /> Copy ID
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <DeckPinDialog
+        open={pinDialogOpen}
+        onOpenChange={setPinDialogOpen}
+        deckTitle={deckTitle}
+        pin={currentPin}
+        busy={setDeckPin.isPending}
+        onSave={(values) => {
+          setDeckPin.mutate(
+            {
+              deck_id: deckId,
+              pinned: true,
+              icon: values.icon,
+              color: values.color ?? '',
+              label: values.label ?? '',
+            },
+            {
+              onSuccess: () => {
+                setPinDialogOpen(false)
+                notify(currentPin ? 'Updated pinned deck' : 'Pinned to sidebar')
+              },
+            },
+          )
+        }}
+        onUnpin={() => {
+          setDeckPin.mutate(
+            { deck_id: deckId, pinned: false },
+            {
+              onSuccess: () => {
+                setPinDialogOpen(false)
+                notify('Unpinned from sidebar')
+              },
+            },
+          )
+        }}
+      />
+    </>
   )
 }

@@ -189,6 +189,7 @@
   "deck_list",
   "deck_mesh_status",
   "deck_move_home",
+  "deck_pin_set",
   "deck_runtime_control",
   "deck_schedule_set",
   "deck_script_approve",

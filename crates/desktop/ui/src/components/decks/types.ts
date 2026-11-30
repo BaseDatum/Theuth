@@ -321,6 +321,13 @@ export function safeIsoTimestamp(ms: unknown): string | null {
   }
 }
 
+export type DeckPin = {
+  icon: string
+  color?: string | null
+  label?: string | null
+  order: number
+}
+
 export type DeckSummary = {
   id: string
   title: string
@@ -333,6 +340,7 @@ export type DeckSummary = {
   active_rev?: number | null
   pending_rev?: number | null
   home_engine_id?: string | null
+  pin?: DeckPin | null
   updated_ms: number
   interval_secs?: number | null
   cron?: string | null

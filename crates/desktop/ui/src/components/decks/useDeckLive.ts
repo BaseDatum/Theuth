@@ -7,9 +7,11 @@ import { useConnection } from '@/store/connection'
 import { onTopic } from '@/store/sessions'
 import {
   deckArchivedPurge,
+  deckPinSet,
   deckScheduleSet,
   deckSectionDelete,
   isDeckRpcMethodSupported,
+  type DeckPinSetParams,
   type DeckRpcClientLike,
 } from './deck-rpc'
 import { generateDeckNonce } from './deck-html-bridge'
@@ -265,15 +267,25 @@ function makeRequestId(): string {
   return `req-${generateDeckNonce()}`
 }
 
-/** Query the list of Decks; refreshes on coarse `decks.changed@1` events. */
+/** Query the list of Decks; refreshes on coarse `decks.changed@1` and deck `document.changed@1` events. */
 export function useDecksList(limit = 50, enabled = true) {
   const client = useConnection((s) => s.client)
   const api = useConnection((s) => s.api)
   const qc = useQueryClient()
   useEffect(() => {
-    return onTopic('decks.changed@1', () => {
+    const offDeck = onTopic('decks.changed@1', () => {
       void qc.invalidateQueries({ queryKey: decksKey })
     })
+    const offDoc = onTopic('document.changed@1', (payload) => {
+      const ev = payload as { kind?: string } | null
+      if (!ev?.kind || ev.kind === 'deck') {
+        void qc.invalidateQueries({ queryKey: decksKey })
+      }
+    })
+    return () => {
+      offDeck()
+      offDoc()
+    }
   }, [qc])
   return useQuery({
     enabled: Boolean((api || client) && enabled),
@@ -281,6 +293,86 @@ export function useDecksList(limit = 50, enabled = true) {
     queryFn: () =>
       api?.deck_list ? api.deck_list(limit) : callDeck<DeckSummary[]>(client!, 'deck_list', [limit]),
     staleTime: 10_000,
+  })
+}
+
+/** Pin, customize, reorder, or unpin a Deck in the left sidebar (`deck_pin_set`). */
+export function useSetDeckPin() {
+  const client = useConnection((s) => s.client)
+  const api = useConnection((s) => s.api)
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (params: DeckPinSetParams): Promise<DeckSummary> => {
+      if (api?.deck_pin_set) {
+        return api.deck_pin_set(
+          params.deck_id,
+          params.pinned,
+          params.icon ?? null,
+          params.color ?? null,
+          params.label ?? null,
+          params.order ?? null,
+        )
+      }
+      const outcome = await deckPinSet(client as DeckRpcClientLike | null, params)
+      if (!outcome.supported) {
+        throw new Error(outcome.reason)
+      }
+      return outcome.data
+    },
+    onMutate: async (params) => {
+      await qc.cancelQueries({ queryKey: decksKey })
+      const snapshots = qc.getQueriesData<DeckSummary[]>({ queryKey: decksKey })
+      qc.setQueriesData<DeckSummary[]>({ queryKey: decksKey }, (rows) => {
+        if (!rows) return rows
+        const maxOrder = rows.reduce((acc, r) => (r.pin ? Math.max(acc, r.pin.order) : acc), -1)
+        return rows.map((row) => {
+          if (row.id !== params.deck_id) return row
+          if (!params.pinned) return { ...row, pin: null }
+          const prev = row.pin
+          const nextIcon =
+            params.icon !== undefined && params.icon !== null && params.icon.trim() !== ''
+              ? params.icon.trim()
+              : (prev?.icon ?? 'layout-dashboard')
+          const nextColor =
+            params.color === undefined
+              ? (prev?.color ?? null)
+              : params.color === null
+                ? (prev?.color ?? null)
+                : params.color.trim() || null
+          const nextLabel =
+            params.label === undefined
+              ? (prev?.label ?? null)
+              : params.label === null
+                ? (prev?.label ?? null)
+                : params.label.trim() || null
+          const nextOrder =
+            params.order !== undefined && params.order !== null
+              ? params.order
+              : (prev?.order ?? maxOrder + 1)
+          return {
+            ...row,
+            pin: { icon: nextIcon, color: nextColor, label: nextLabel, order: nextOrder },
+          }
+        })
+      })
+      return { snapshots }
+    },
+    onSuccess: (summary) => {
+      qc.setQueriesData<DeckSummary[]>({ queryKey: decksKey }, (rows) =>
+        rows ? rows.map((r) => (r.id === summary.id ? { ...r, ...summary } : r)) : rows,
+      )
+    },
+    onError: (err, _params, ctx) => {
+      if (ctx?.snapshots) {
+        for (const [key, data] of ctx.snapshots) {
+          qc.setQueryData(key, data)
+        }
+      }
+      notify.error(err instanceof Error ? err.message : String(err))
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: decksKey })
+    },
   })
 }
 

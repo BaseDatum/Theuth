@@ -1,6 +1,6 @@
 import { RpcError } from '@/rpc/client'
 import { UnsupportedCapability } from '@/rpc/discovery'
-import type { DeckRuntimeStatus, ScriptRevision } from './types'
+import type { DeckRuntimeStatus, DeckSummary, ScriptRevision } from './types'
 
 export type DeckRpcClientLike = {
   call<R>(method: string, params: unknown[]): Promise<R>
@@ -154,4 +154,31 @@ export async function deckArchivedPurge(
   deckId: string,
 ): Promise<DeckRpcCallOutcome<{ purged?: number }>> {
   return callOptionalDeckMethod<{ purged?: number }>(client, 'deck_archived_purge', [deckId])
+}
+
+export type DeckPinSetParams = {
+  deck_id: string
+  pinned: boolean
+  icon?: string | null
+  color?: string | null
+  label?: string | null
+  order?: number | null
+}
+
+/**
+ * Owner-only RPC: pin or unpin a Deck in the left sidebar (persisted in `deck_meta`).
+ * Contract: `deck_pin_set {deck_id, pinned, icon?, color?, label?, order?}`.
+ */
+export async function deckPinSet(
+  client: DeckRpcClientLike | null | undefined,
+  params: DeckPinSetParams,
+): Promise<DeckRpcCallOutcome<DeckSummary>> {
+  return callOptionalDeckMethod<DeckSummary>(client, 'deck_pin_set', [
+    params.deck_id,
+    params.pinned,
+    params.icon ?? null,
+    params.color ?? null,
+    params.label ?? null,
+    params.order ?? null,
+  ])
 }
