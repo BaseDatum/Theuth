@@ -20,7 +20,7 @@ vi.mock('@/lib/rpc', async (original) => ({
     sandboxes_list: async () => sandboxes,
     list_sessions: async () => [],
     handoffs_list: async () => [],
-    mesh_status: async () => ({ self_id: 'me', self_name: 'me', mesh_name: null, peers: [], lease: { holder: null, reason: '', since_ms: 0 } }),
+    mesh_status: async () => ({ self_id: 'me', self_name: 'me', self_hub_pref: 'eligible', mesh_name: null, peers: [], lease: { holder: null, reason: '', since_ms: 0 } }),
   }),
 }))
 const popout = vi.hoisted(() => ({ open: vi.fn(async () => {}) }))
