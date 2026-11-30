@@ -366,6 +366,16 @@ test('HarnessBar renders the selected harness when entries exist and hides when 
   const entries = [
     { name: 'omp', description: 'Oh My Pi', command: 'omp', args: [], auth_methods: [], reports: REPORTS, status: 'ok' },
   ]
-  expect(renderBar({ harness: null, entries })).toContain('aria-label="Harness: theuth"')
-  expect(renderBar({ harness: 'omp', entries })).toContain('aria-label="Harness: omp"')
+  const theuthHtml = renderBar({ harness: null, entries })
+  expect(theuthHtml).toContain('aria-label="Harness: theuth"')
+  expect(theuthHtml).toContain('theta-glyph-rest')
+  expect(theuthHtml).not.toContain('theta-glyph-eclipse')
+  expect(theuthHtml).not.toContain('lucide-bot')
+  const compactTheuth = renderBar({ harness: null, entries, compact: true })
+  expect(compactTheuth).toContain('aria-label="Harness: theuth"')
+  expect(compactTheuth).toContain('theta-glyph-rest')
+  expect(compactTheuth).not.toContain('lucide-bot')
+  const ompHtml = renderBar({ harness: 'omp', entries })
+  expect(ompHtml).toContain('aria-label="Harness: omp"')
+  expect(ompHtml).not.toContain('theta-glyph')
 })
