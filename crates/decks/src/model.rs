@@ -32,6 +32,12 @@ pub const MAX_TRIGGER_COOLDOWN_SECS: u64 = 86_400 * 30;
 pub const MAX_METRICS_PER_TURN: usize = 64;
 pub const MAX_METRIC_META_BYTES: usize = 2048;
 
+/// Default icon key and validation bounds for sidebar-pinned Decks.
+pub const DEFAULT_PIN_ICON: &str = "layout-dashboard";
+pub const MAX_PIN_ICON_BYTES: usize = 64;
+pub const MAX_PIN_COLOR_BYTES: usize = 32;
+pub const MAX_PIN_LABEL_CHARS: usize = 80;
+
 /// Clamp a script's polling/step interval into the safe bounded range `[1s, 30d]`.
 pub fn clamp_interval_secs(secs: u64) -> u64 {
     secs.clamp(MIN_INTERVAL_SECS, MAX_INTERVAL_SECS)
@@ -473,6 +479,17 @@ pub struct InteractResponse {
     pub script_rev: u64,
 }
 
+/// Sidebar pin presentation metadata for a Deck (owner-only, persisted in `deck_meta`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeckPin {
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub order: i64,
+}
+
 /// Summary row for listing Decks (left rail popover & `/decks`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeckSummary {
@@ -491,6 +508,8 @@ pub struct DeckSummary {
     pub pending_rev: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_engine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<DeckPin>,
     pub updated_ms: i64,
 }
 

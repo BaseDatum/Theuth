@@ -30,11 +30,11 @@ use crate::model::{
 use crate::owner::{
     ApproveScriptMsg, ArchivedPurgeMsg, CreateDeckMsg, DECKS_ACTOR, DeckSupervisor,
     FocusSectionMsg, GetDeck, GetLocalEngineIdMsg, GetMeshStatusMsg, GetSnapshotMsg,
-    IngestSourceEventMsg, InteractMsg, ListDecks, ListSnapshotsMsg, MoveHomeMsg, ProposeScriptMsg,
-    ReadScriptMsg, RegisterSourceMsg, RejectScriptMsg, RuntimeControlMsg, ScheduleSetMsg,
-    ScriptCheckMsg, SectionAddMsg, SectionArchiveMsg, SectionDeleteMsg, SectionHistoryMsg,
-    SectionMoveMsg, SectionPatchMsg, SetDeckTrustMsg, SubscribeDeckMsg, UNAUTHORIZED_INTERACT_ERR,
-    UnregisterSourceMsg,
+    IngestSourceEventMsg, InteractMsg, ListDecks, ListSnapshotsMsg, MoveHomeMsg, PinSetMsg,
+    ProposeScriptMsg, ReadScriptMsg, RegisterSourceMsg, RejectScriptMsg, RuntimeControlMsg,
+    ScheduleSetMsg, ScriptCheckMsg, SectionAddMsg, SectionArchiveMsg, SectionDeleteMsg,
+    SectionHistoryMsg, SectionMoveMsg, SectionPatchMsg, SetDeckTrustMsg, SubscribeDeckMsg,
+    UNAUTHORIZED_INTERACT_ERR, UnregisterSourceMsg,
 };
 
 fn decks_actor() -> RpcResult<ActorRef<DeckSupervisor>> {
@@ -368,6 +368,19 @@ pub trait DecksApi {
         interval_secs: Option<u64>,
         cron: Option<String>,
     ) -> RpcResult<RuntimeSummary>;
+
+    /// Owner-only sidebar pin update: pin or unpin a Deck in the left sidebar with an optional
+    /// Lucide icon key, accent colour, label override, and sort order.
+    #[method(name = "deck_pin_set", with_extensions)]
+    async fn deck_pin_set(
+        &self,
+        deck_id: String,
+        pinned: bool,
+        icon: Option<String>,
+        color: Option<String>,
+        label: Option<String>,
+        order: Option<i64>,
+    ) -> RpcResult<DeckSummary>;
 
     /// Enable or revoke permanent machine-local autonomous execution trust for a Deck
     /// (strictly human owner press only; never replicates or transfers across mesh homes).
@@ -825,6 +838,32 @@ impl DecksApiServer for Server {
                 deck_id,
                 interval_secs,
                 cron,
+            })
+            .send()
+            .await
+            .map_err(map_send_err)
+    }
+
+    async fn deck_pin_set(
+        &self,
+        ext: &Extensions,
+        deck_id: String,
+        pinned: bool,
+        icon: Option<String>,
+        color: Option<String>,
+        label: Option<String>,
+        order: Option<i64>,
+    ) -> RpcResult<DeckSummary> {
+        let _ = owner_only(ext)?;
+        let actor = decks_actor()?;
+        actor
+            .ask(PinSetMsg {
+                deck_id,
+                pinned,
+                icon,
+                color,
+                label,
+                order,
             })
             .send()
             .await

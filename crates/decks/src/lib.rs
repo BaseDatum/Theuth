@@ -8070,6 +8070,127 @@ async def on_step():
             .unwrap();
         assert_eq!(purged, vec![s1.id]);
     }
+
+    #[tokio::test]
+    async fn deck_pin_set_persists_orders_updates_and_unpins() {
+        let h = setup_harness().await;
+        let deck_a = new_deck(&h, "Ops Pulse").await;
+        let deck_b = new_deck(&h, "Release Radar").await;
+
+        // Initially unpinned in deck_list.
+        let listed = h
+            .sup
+            .ask(crate::owner::ListDecks { limit: None })
+            .send()
+            .await
+            .unwrap();
+        assert!(listed.iter().all(|d| d.pin.is_none()));
+
+        // Pin deck_a with defaults -> layout-dashboard, order 0.
+        let pinned_a = h
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_a.clone(),
+                pinned: true,
+                icon: None,
+                color: None,
+                label: None,
+                order: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        let pin_a = pinned_a.pin.expect("deck_a should be pinned");
+        assert_eq!(pin_a.icon, crate::model::DEFAULT_PIN_ICON);
+        assert_eq!(pin_a.color, None);
+        assert_eq!(pin_a.label, None);
+        assert_eq!(pin_a.order, 0);
+
+        // Pin deck_b with custom icon/color/label -> auto-appends with order 1.
+        let pinned_b = h
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_b.clone(),
+                pinned: true,
+                icon: Some("rocket".into()),
+                color: Some("faience".into()),
+                label: Some("Releases".into()),
+                order: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        let pin_b = pinned_b.pin.expect("deck_b should be pinned");
+        assert_eq!(pin_b.icon, "rocket");
+        assert_eq!(pin_b.color.as_deref(), Some("faience"));
+        assert_eq!(pin_b.label.as_deref(), Some("Releases"));
+        assert_eq!(pin_b.order, 1);
+
+        // Partial update preserves existing icon/color/label when None, and clears label when Some("").
+        let updated_b = h
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_b.clone(),
+                pinned: true,
+                icon: None,
+                color: None,
+                label: Some("".into()),
+                order: Some(0),
+            })
+            .send()
+            .await
+            .unwrap();
+        let pin_b2 = updated_b.pin.expect("deck_b remains pinned");
+        assert_eq!(pin_b2.icon, "rocket");
+        assert_eq!(pin_b2.color.as_deref(), Some("faience"));
+        assert_eq!(pin_b2.label, None);
+        assert_eq!(pin_b2.order, 0);
+
+        // Exposed in deck_list and persists on store reopen.
+        let listed2 = h
+            .sup
+            .ask(crate::owner::ListDecks { limit: None })
+            .send()
+            .await
+            .unwrap();
+        let found_b = listed2.iter().find(|d| d.id == deck_b).unwrap();
+        assert_eq!(found_b.pin, Some(pin_b2.clone()));
+
+        let reopened = DeckStore::open(&h._tmp.path().join("data")).await.unwrap();
+        let rec_b = reopened.get_deck(&deck_b).await.unwrap().unwrap();
+        assert_eq!(rec_b.pin, Some(pin_b2));
+
+        // Rejects invalid icon key.
+        let bad = h
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_a.clone(),
+                pinned: true,
+                icon: Some("bad icon!".into()),
+                color: None,
+                label: None,
+                order: None,
+            })
+            .send()
+            .await;
+        assert!(bad.is_err());
+
+        // Unpin clears pin fields.
+        let unpinned_a = h
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_a.clone(),
+                pinned: false,
+                icon: None,
+                color: None,
+                label: None,
+                order: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unpinned_a.pin, None);
+    }
 }
 
 #[cfg(test)]
@@ -8523,6 +8644,7 @@ mod unit_tests {
         let descs = crate::rpc::rpc_descriptors();
         let names: Vec<&str> = descs.methods.iter().map(|d| d.name).collect();
         for expected in [
+            "deck_pin_set",
             "deck_schedule_set",
             "deck_script_check",
             "deck_section_delete",

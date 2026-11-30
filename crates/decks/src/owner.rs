@@ -2477,6 +2477,16 @@ impl Message<ListDecks> for DeckSupervisor {
             .await
             .map_err(|e| format!("{e}"))?;
 
+        let meta_by_id: HashMap<String, DeckRecord> = self
+            .shared
+            .store
+            .list_decks()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.deck_id.clone(), r))
+            .collect();
+
         let mut out = Vec::with_capacity(docs.len());
         for d in docs {
             let id = d.id.as_str().to_owned();
@@ -2485,6 +2495,7 @@ impl Message<ListDecks> for DeckSupervisor {
             }
             let (status, _, _) = self.get_runtime_snapshot(&id).await?;
             let doc_snap = self.read_doc(&id, Principal::Helper).await.ok();
+            let pin = meta_by_id.get(&id).and_then(|r| r.pin.clone());
             out.push(DeckSummary {
                 id,
                 title: d.title,
@@ -2500,6 +2511,7 @@ impl Message<ListDecks> for DeckSupervisor {
                 pending_rev: status.pending_rev,
                 home_engine_id: status.mesh.as_ref().map(|m| m.home_engine_id.clone()),
                 trusted: status.trusted,
+                pin,
                 updated_ms: d.updated_ms,
             });
         }
@@ -3166,6 +3178,49 @@ impl Message<ScheduleSetMsg> for DeckSupervisor {
         );
         self.publish_changed(&m.deck_id, doc.title, false).await;
         Ok(summary)
+    }
+}
+
+/// Owner-only sidebar pin update persisted on `deck_meta`.
+#[derive(Clone, Debug)]
+pub struct PinSetMsg {
+    pub deck_id: String,
+    pub pinned: bool,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub label: Option<String>,
+    pub order: Option<i64>,
+}
+
+impl Message<PinSetMsg> for DeckSupervisor {
+    type Reply = Result<DeckSummary, String>;
+
+    async fn handle(&mut self, m: PinSetMsg, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let doc = self.verify_deck_exists(&m.deck_id).await?;
+        let rec = self
+            .shared
+            .store
+            .set_pin(&m.deck_id, m.pinned, m.icon, m.color, m.label, m.order)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let (status, _, _) = self.get_runtime_snapshot(&m.deck_id).await?;
+        self.publish_changed(&m.deck_id, doc.title.clone(), false)
+            .await;
+        Ok(DeckSummary {
+            id: m.deck_id,
+            title: doc.title,
+            description: doc.description,
+            section_count: doc.sections.len(),
+            session_id: status.session_id,
+            state: status.state,
+            stale: status.stale,
+            trusted: status.trusted,
+            active_rev: status.active_rev,
+            pending_rev: status.pending_rev,
+            home_engine_id: status.mesh.as_ref().map(|mesh| mesh.home_engine_id.clone()),
+            pin: rec.pin,
+            updated_ms: Utc::now().timestamp_millis(),
+        })
     }
 }
 
