@@ -415,9 +415,29 @@ export function Cell({ cellRef, cell, code, runnable, view, state, latest, host,
   // Run anyway?"); its Run anyway sends the override. Never a dead cell.
   const gate = canPress ? disarmedReason(state, cell) : null
   const [asking, setAsking] = useState(false)
-  const press = (confirmed: boolean) => {
+  const [submitting, setSubmitting] = useState(false)
+  const submittingRef = useRef(false)
+  useEffect(() => {
+    if (!live) return
     setAsking(false)
-    callbacks.onRun({ type: 'cell' }, confirmed)
+    submittingRef.current = false
+    setSubmitting(false)
+  }, [live])
+  const press = (confirmed: boolean) => {
+    if (submittingRef.current) return
+    submittingRef.current = true
+    setSubmitting(true)
+    setAsking(false)
+    const res: unknown = callbacks.onRun({ type: 'cell' }, confirmed)
+    if (res && typeof (res as Promise<unknown>).finally === 'function') {
+      void (res as Promise<unknown>).finally(() => {
+        submittingRef.current = false
+        setSubmitting(false)
+      })
+    } else {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
   }
   const stop = () => {
     if (!latest || !live) return
@@ -456,7 +476,7 @@ export function Cell({ cellRef, cell, code, runnable, view, state, latest, host,
     // A member's edit still names whose text runs (171F `runText` "Run Alice's edit").
     const text = view === 'lost' ? 'Run again' : (extras.runText ?? label) /* 171:U2-ADD */
     const reason = extras.pending ? 'ready when this message is saved' : (gate ?? undefined)
-    const disabled = !!extras.pending || !!cwdMissing
+    const disabled = !!extras.pending || !!cwdMissing || submitting
     return (
       <Button
         size="sm"
@@ -467,7 +487,7 @@ export function Cell({ cellRef, cell, code, runnable, view, state, latest, host,
         // #1: a long label shows cut with `…`; the whole label is the tooltip.
         title={reason ?? (o.label && o.label !== label ? o.label : undefined)}
         onClick={() => {
-          if (disabled) return
+          if (disabled || submittingRef.current) return
           if (gate !== null) setAsking(true)
           else press(false)
         }}
@@ -555,12 +575,12 @@ export function Cell({ cellRef, cell, code, runnable, view, state, latest, host,
           {`armed by ${(extras.afterLabel ?? o.after ?? '').toLowerCase()} ✓ ${clock(state.armed.at_ms)} · ${state.armed.summary}`}
         </Notice>
       )}
-      {gate && asking && (
+      {!live && gate && asking && (
         <div className="flex flex-wrap items-center gap-2 border-t border-warning-border bg-warning-bg px-3 py-1.5 text-xs text-warning" role="alert">
           <AlertTriangle className="size-3 shrink-0" aria-hidden />
           <span>{gateQuestion(o.after ?? '', gate)}</span>
           <span className="ml-auto flex items-center gap-1">
-            <Button size="sm" variant={o.danger ? 'destructive' : 'outline'} className="h-6 px-2 text-xs pointer-coarse:h-12" onClick={() => press(true)}>
+            <Button size="sm" variant={o.danger ? 'destructive' : 'outline'} className="h-6 px-2 text-xs pointer-coarse:h-12" disabled={submitting} onClick={() => press(true)}>
               {extras.runText ? `${extras.runText} anyway` : RUN_ANYWAY}
             </Button>
             <Button size="sm" variant="ghost" className="h-6 px-2 text-xs pointer-coarse:h-12" onClick={() => setAsking(false)}>

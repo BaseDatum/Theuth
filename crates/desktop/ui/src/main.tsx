@@ -38,10 +38,35 @@ if (!root) throw new Error('#root missing')
 const loadApp = isGuest()
   ? import('@/components/share/GuestApp').then((m) => m.GuestApp)
   : import('@/App').then((m) => m.App)
-void loadApp.then((Entry) => {
-  createRoot(root).render(
-    <StrictMode>
-      <Entry />
-    </StrictMode>,
-  )
-})
+void loadApp.then(
+  (Entry) => {
+    delete document.documentElement.dataset.popoutBoot
+    createRoot(root).render(
+      <StrictMode>
+        <Entry />
+      </StrictMode>,
+    )
+  },
+  (err: unknown) => {
+    const boot = root.querySelector('.popout-boot')
+    if (!boot || !document.documentElement.dataset.popoutBoot) {
+      console.error('Failed to load application', err)
+      return
+    }
+    const subject = document.documentElement.dataset.popoutSubject || 'window'
+    boot.classList.add('popout-boot-failed')
+    const titleEl = document.getElementById('popout-boot-title')
+    if (titleEl) titleEl.textContent = `Could not open ${subject}`
+    const detailEl = boot.querySelector('.popout-boot-step-detail')
+    if (detailEl) detailEl.textContent = err instanceof Error ? err.message : String(err)
+    const actionsEl = boot.querySelector('.popout-boot-actions')
+    if (actionsEl) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'popout-boot-btn'
+      btn.textContent = 'Retry'
+      btn.addEventListener('click', () => location.reload())
+      actionsEl.replaceChildren(btn)
+    }
+  },
+)

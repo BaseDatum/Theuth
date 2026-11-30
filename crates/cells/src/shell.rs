@@ -535,7 +535,10 @@ impl Kernel for ShellKernel {
         {
             self.shared.run.lock().take();
             let _ = std::fs::remove_file(&self.run_file);
-            *self.shared.phase.lock() = KernelPhase::Ready;
+            let mut phase = self.shared.phase.lock();
+            if *phase == KernelPhase::Busy {
+                *phase = KernelPhase::Ready;
+            }
             return Err(e);
         }
         Ok(())
@@ -614,7 +617,10 @@ async fn watch(mut w: Watch) {
         tokio::select! {
             m = w.marks.recv() => match m {
                 Some(m) => on_mark(&w.shared, m, &mut cut).await,
-                None => break,
+                None => {
+                    died(&w.shared, &JobExit::Lost).await;
+                    break;
+                }
             },
             o = w.stream.recv() => match o {
                 Ok(PtyOut::Data(bytes)) => {
@@ -1174,5 +1180,51 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(p, fake);
+    }
+
+    /// Regression: closing the mark channel must mark the shell kernel Dead and finish any
+    /// in-flight run so it never stays `Queued` forever waiting for `MarkKind::Start`.
+    #[tokio::test]
+    async fn watch_marks_closed_marks_kernel_dead_and_finishes_run() {
+        use kameo::actor::Spawn as _;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let jobs = Jobs::spawn(Jobs::new(
+            rt,
+            Duration::from_secs(1),
+            Duration::from_secs(600),
+        ));
+        let (sink, mut events) = mpsc::channel(16);
+        let shared = Arc::new(Shared {
+            phase: Mutex::new(KernelPhase::Busy),
+            cwd: Mutex::new(None),
+            run: Mutex::new(Some(Current {
+                id: RunId("r_lost".into()),
+                sink,
+                started: false,
+                stopping: None,
+                run_file: dir.path().join("run.sh"),
+            })),
+        });
+        let (mark_tx, marks) = mpsc::channel(8);
+        let (_out_tx, stream) = broadcast::channel(16);
+        drop(mark_tx);
+        watch(Watch {
+            shared: Arc::clone(&shared),
+            jobs,
+            session: SessionId(uuid::Uuid::new_v4()),
+            job: JobId("j_lost".into()),
+            kind: ShellKind::Bash,
+            marks,
+            stream,
+        })
+        .await;
+        assert_eq!(*shared.phase.lock(), KernelPhase::Dead);
+        assert!(shared.run.lock().is_none());
+        let ev = events.recv().await;
+        assert!(
+            matches!(ev, Some(KernelEvent::Finished { kernel_died: true, .. })),
+            "{ev:?}"
+        );
     }
 }

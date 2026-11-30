@@ -6,7 +6,8 @@ import { requirements as costsRequirements } from '@/components/costs/requiremen
 import { requirements as meetingRequirements } from '@/components/meeting/requirements'
 import { searchRequirements } from '@/components/sidebar/requirements'
 import { Outlet, createRootRoute, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
+import { PopoutErrorBoundary, PopoutLoadingPhase } from '@/components/launch/PopoutLoadingScreen'
 import { openNewChat } from '@/components/chat/NewChatPane'
 import { DragOverlay } from '@/components/chat/Panes'
 import { MeetingBar } from '@/components/meeting/MeetingBar'
@@ -67,7 +68,11 @@ function Popped() {
       {POPOUT?.kind === 'page' && <Capability required={costsRequirements} hide><CostsPrefetch /></Capability>}
       <Capability required={{ methods: ['task_create'] }} hide><NewTaskHost /></Capability>
       <SidebarInset className="min-h-0 overflow-hidden pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)]">
-        <Outlet />
+        <PopoutErrorBoundary target={POPOUT}>
+          <Suspense fallback={<PopoutLoadingPhase target={POPOUT} />}>
+            <Outlet />
+          </Suspense>
+        </PopoutErrorBoundary>
       </SidebarInset>
     </SidebarProvider>
   )
