@@ -1,0 +1,484 @@
+#!/usr/bin/env bash
+# Build, sign, and publish a one-platform "dev" channel update to S3 (39 §7, §11).
+#
+# Usage:
+#   ./scripts/release-dev.sh [cli|app|auto] [--dry-run]
+#   just release-dev [what]
+#
+# Targets:
+#   cli    t CLI tarball for this host's os/arch (default on Linux)
+#   app    macOS only: desktop .app.tar.gz + CLI tarball (skips notarization;
+#          Developer ID signing when THEUTH_SIGN_IDENTITY is set, else ad-hoc)
+#   auto   app on macOS, cli elsewhere (default)
+#
+# Env (repo-root .env.signing is loaded via scripts/load-signing-env.sh):
+#   THEUTH_DEV_VERSION          reuse an existing dev version (merges this host's
+#                               platform keys into live latest-dev.json if versions match);
+#                               otherwise <maj>.<min>.<patch+1>-dev.<YYYYMMDDHHMM> (UTC)
+#   THEUTH_DEV_DRY_RUN=1        same as --dry-run: build/sign/render manifest, skip S3 writes
+#   THEUTH_SIGN_IDENTITY        macOS codesign identity (default: ad-hoc "-")
+#   THEUTH_UPDATE_KEY           minisign private key: path (~/.tauri/theuth.key) or base64
+#   THEUTH_UPDATE_KEY_PASSWORD  its password (empty for --ci keys)
+#   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
+#   THEUTH_S3_ENDPOINT          API endpoint (default: https://s3.rwx.dev)
+#   THEUTH_S3_BUCKET            bucket (default: theuth)
+#   THEUTH_S3_PREFIX            key prefix (default: releases)
+#   THEUTH_S3_PUBLIC_BASE_URL   public base (default: ${ENDPOINT}/${BUCKET}/${PREFIX})
+#
+# Never writes latest.json or latest-prerelease.json; never touches the Homebrew tap,
+# GitHub Releases, or Wasabi.
+set -euo pipefail
+
+export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+
+usage() {
+  cat <<'EOF'
+Usage: release-dev.sh [cli|app|auto] [--dry-run]
+
+Targets:
+  cli    Build and publish the CLI tarball for this host's OS/arch (default on Linux)
+  app    Build and publish macOS .app.tar.gz + CLI tarball (macOS only; skips notarization)
+  auto   app on macOS, cli elsewhere (default)
+
+Options:
+  --dry-run   Run everything except S3 writes; print uploads and manifest (or THEUTH_DEV_DRY_RUN=1)
+  -h, --help  Show this help
+
+Env:
+  THEUTH_DEV_VERSION   Reuse an existing dev version and merge into live latest-dev.json
+EOF
+}
+
+WHAT=""
+DRY_RUN="${THEUTH_DEV_DRY_RUN:-0}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    cli | app | auto)
+      [[ -z "$WHAT" ]] || { echo "error: unexpected extra target '$1' (already '$WHAT')" >&2; exit 1; }
+      WHAT="$1"
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown argument '$1'" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
+WHAT="${WHAT:-auto}"
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=load-signing-env.sh
+source "$ROOT/scripts/load-signing-env.sh"
+cd "$ROOT"
+# shellcheck source=app-parser-env.sh
+source "$ROOT/scripts/app-parser-env.sh"
+# shellcheck source=lib/common.sh
+source "$ROOT/scripts/lib/common.sh"
+# shellcheck source=lib/s3-env.sh
+source "$ROOT/scripts/lib/s3-env.sh"
+
+RAW_OS="$(uname -s)"
+case "$RAW_OS" in
+  Darwin) OS_NAME="macos" ;;
+  Linux)  OS_NAME="linux" ;;
+  *) echo "error: unsupported OS '$RAW_OS' (expected Darwin or Linux)" >&2; exit 1 ;;
+esac
+
+ARCH="$(uname -m | sed 's/^arm64$/aarch64/')"
+case "$ARCH" in
+  aarch64 | x86_64) ;;
+  *) echo "error: unsupported arch '$ARCH' (expected aarch64 or x86_64)" >&2; exit 1 ;;
+esac
+
+KEY="${OS_NAME}-${ARCH}"
+
+if [[ "$WHAT" == "auto" ]]; then
+  if [[ "$OS_NAME" == "macos" ]]; then WHAT="app"; else WHAT="cli"; fi
+fi
+if [[ "$WHAT" == "app" && "$OS_NAME" != "macos" ]]; then
+  echo "error: 'app' target is macOS only (this host is $KEY; use 'cli')" >&2
+  exit 1
+fi
+
+need jq
+need curl
+need cargo 'export PATH="$(just toolchain):$PATH"'
+cargo tauri --version >/dev/null 2>&1 || { echo "error: cargo tauri required (cargo install tauri-cli)" >&2; exit 1; }
+
+if [[ "$DRY_RUN" != "1" ]]; then
+  need aws "brew install awscli"
+  s3_have_creds \
+    || { echo "error: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY unset (see .env.signing.example)" >&2; exit 1; }
+fi
+
+[[ -n "${THEUTH_UPDATE_KEY:-}" ]] \
+  || { echo "error: THEUTH_UPDATE_KEY unset (cargo tauri signer generate -w ~/.tauri/theuth.key; see .env.signing.example)" >&2; exit 1; }
+THEUTH_UPDATE_KEY="${THEUTH_UPDATE_KEY/#\~/$HOME}"
+if [[ -f "$THEUTH_UPDATE_KEY" ]]; then
+  export TAURI_SIGNING_PRIVATE_KEY_PATH="$THEUTH_UPDATE_KEY"; unset TAURI_SIGNING_PRIVATE_KEY
+else
+  export TAURI_SIGNING_PRIVATE_KEY="$THEUTH_UPDATE_KEY"; unset TAURI_SIGNING_PRIVATE_KEY_PATH
+fi
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${THEUTH_UPDATE_KEY_PASSWORD-}"
+
+BUCKET="${THEUTH_S3_BUCKET:-theuth}"
+PREFIX="${THEUTH_S3_PREFIX:-releases}"; PREFIX="${PREFIX#/}"; PREFIX="${PREFIX%/}"
+PUBLIC_BASE="${THEUTH_S3_PUBLIC_BASE_URL:-${ENDPOINT}/${BUCKET}/${PREFIX}}"; PUBLIC_BASE="${PUBLIC_BASE%/}"
+
+s3_export_aws_env
+AWS=(aws --endpoint-url "$ENDPOINT")
+
+CONF="crates/desktop/tauri.conf.json"
+PUBKEY_FILE="crates/update/pubkey.txt"
+for f in Cargo.toml Cargo.lock "$CONF" "$PUBKEY_FILE"; do
+  [[ -f "$f" ]] || { echo "error: $f not found in $ROOT" >&2; exit 1; }
+done
+
+PUBKEY="$(head -n1 "$PUBKEY_FILE")"
+[[ "$PUBKEY" == dW50cnVzdGVk* ]] \
+  || { echo "error: $PUBKEY_FILE is not a Tauri minisign public key" >&2; exit 1; }
+CONF_PUBKEY="$(jq -r '.plugins.updater.pubkey // empty' "$CONF")"
+[[ "$CONF_PUBKEY" == "$PUBKEY" ]] \
+  || { echo "error: $PUBKEY_FILE and $CONF plugins.updater.pubkey diverged" >&2; exit 1; }
+
+( check_apps_bundle ) || { echo "error: crates/js-runtime/js (app bundles) is stale (run just apps-bundle)" >&2; exit 1; }
+
+BASE_VERSION="$(awk '/^\[workspace\.package\]/{p=1} p&&/^version =/{gsub(/"/,""); print $3; exit}' Cargo.toml)"
+if [[ ! "$BASE_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+  echo "error: could not parse [workspace.package].version from Cargo.toml (got '$BASE_VERSION')" >&2
+  exit 1
+fi
+MAJ="${BASH_REMATCH[1]}"
+MIN="${BASH_REMATCH[2]}"
+PAT="${BASH_REMATCH[3]}"
+
+REUSE_VERSION=0
+if [[ -n "${THEUTH_DEV_VERSION:-}" ]]; then
+  VERSION="$THEUTH_DEV_VERSION"
+  REUSE_VERSION=1
+  if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9A-Za-z.-]+$ ]]; then
+    echo "error: THEUTH_DEV_VERSION must match <major>.<minor>.<patch>-dev.<id> (got '$VERSION')" >&2
+    exit 1
+  fi
+else
+  VERSION="${MAJ}.${MIN}.$((PAT + 1))-dev.$(date -u +%Y%m%d%H%M)"
+fi
+
+TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+DIST="target/release/dist"
+MANIFEST_NAME="latest-dev.json"
+S3_DEV_VER="s3://${BUCKET}/${PREFIX}/dev/${VERSION}"
+PUB_DEV_VER="${PUBLIC_BASE}/dev/${VERSION}"
+S3_MANIFEST="s3://${BUCKET}/${PREFIX}/${MANIFEST_NAME}"
+PUB_MANIFEST="${PUBLIC_BASE}/${MANIFEST_NAME}"
+APP_TGZ="theuth_${VERSION}_${KEY}.app.tar.gz"
+CLI_TGZ="theuth_${VERSION}_${KEY}.tar.gz"
+
+echo "==> dev release theuth $VERSION"
+echo "    target:     $WHAT ($KEY)"
+echo "    base ver:   $BASE_VERSION"
+echo "    reuse ver:  $REUSE_VERSION"
+echo "    endpoint:   $ENDPOINT"
+echo "    dest:       $S3_DEV_VER/"
+echo "    manifest:   $PUB_MANIFEST"
+echo "    dry run:    $DRY_RUN"
+echo
+
+# ── temp dir, build lock, and version backup/restore ─────────────────────────
+WORK="$(mktemp -d)"
+BACKUP_DIR="$WORK/version-backup"
+BUILD_LOCK="/tmp/theuth-build.lock"
+HOLD_BUILD_LOCK=0
+VERSION_MODIFIED=0
+
+acquire_build_lock() {
+  if [[ "$HOLD_BUILD_LOCK" == "1" ]]; then
+    return 0
+  fi
+  echo "==> acquiring machine build lock ($BUILD_LOCK)"
+  until mkdir "$BUILD_LOCK" 2>/dev/null; do
+    echo "    waiting for $BUILD_LOCK..."
+    sleep 10
+  done
+  HOLD_BUILD_LOCK=1
+}
+
+release_build_lock() {
+  if [[ "$HOLD_BUILD_LOCK" == "1" ]]; then
+    rmdir "$BUILD_LOCK" 2>/dev/null || true
+    HOLD_BUILD_LOCK=0
+    echo "==> released machine build lock ($BUILD_LOCK)"
+  fi
+}
+
+restore_version_files() {
+  if [[ "$VERSION_MODIFIED" != "1" ]]; then
+    return 0
+  fi
+  rm -f "$ROOT/Cargo.toml.tmp" "$ROOT/${CONF}.tmp"
+  cp -p "$BACKUP_DIR/Cargo.toml" "$ROOT/Cargo.toml"
+  cp -p "$BACKUP_DIR/Cargo.lock" "$ROOT/Cargo.lock"
+  cp -p "$BACKUP_DIR/tauri.conf.json" "$ROOT/$CONF"
+  VERSION_MODIFIED=0
+  echo "==> RESTORED Cargo.toml, Cargo.lock, $CONF (back to $BASE_VERSION)"
+}
+
+cleanup() {
+  local rc=$?
+  release_build_lock
+  restore_version_files
+  rm -rf "$WORK"
+  return "$rc"
+}
+
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap cleanup EXIT
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+s3_cp() { # src dest [cache_control]
+  local src="$1" dest="$2" cc="${3:-}" ct
+  case "$dest" in
+    *.json)   ct=application/json ;;
+    *.tar.gz) ct=application/gzip ;;
+    *.sig)    ct=application/octet-stream ;;
+    *)        ct=application/octet-stream ;;
+  esac
+  local extra=()
+  [[ -z "$cc" ]] || extra=(--cache-control "$cc")
+  if [[ "$DRY_RUN" == "1" ]]; then
+    echo "    DRY_RUN: aws --endpoint-url $ENDPOINT s3 cp $src $dest --content-type $ct${cc:+ --cache-control $cc}"
+    return 0
+  fi
+  local n=1
+  until "${AWS[@]}" s3 cp "$src" "$dest" --content-type "$ct" ${extra[@]+"${extra[@]}"} \
+      --cli-read-timeout 300 --cli-connect-timeout 30 >/dev/null; do
+    n=$(( n + 1 ))
+    [[ $n -le 3 ]] || { echo "error: $dest: upload failed after 3 attempts" >&2; return 1; }
+    echo "    retry $n: $dest" >&2
+    sleep $(( n * 5 ))
+  done
+  echo "    $dest"
+}
+
+# ── temporarily set dev version ──────────────────────────────────────────────
+echo "==> backing up Cargo.toml, Cargo.lock, $CONF → setting dev version $VERSION"
+mkdir -p "$BACKUP_DIR"
+cp -p "$ROOT/Cargo.toml" "$BACKUP_DIR/Cargo.toml"
+cp -p "$ROOT/Cargo.lock" "$BACKUP_DIR/Cargo.lock"
+cp -p "$ROOT/$CONF" "$BACKUP_DIR/tauri.conf.json"
+
+VERSION_MODIFIED=1
+awk -v new="$VERSION" '/^\[workspace\.package\]/{p=1} p&&/^version =/{$0="version = \"" new "\""; p=0} {print}' \
+  Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
+sed -E "s/^(  \"version\": \")[^\"]+(\",)$/\1${VERSION}\2/" "$CONF" > "${CONF}.tmp" && mv "${CONF}.tmp" "$CONF"
+
+ACTUAL_CARGO_VER="$(awk '/^\[workspace\.package\]/{p=1} p&&/^version =/{gsub(/"/,""); print $3; exit}' Cargo.toml)"
+[[ "$ACTUAL_CARGO_VER" == "$VERSION" ]] || { echo "error: Cargo.toml version not rewritten (got '$ACTUAL_CARGO_VER')" >&2; exit 1; }
+[[ "$(jq -r .version "$CONF")" == "$VERSION" ]] || { echo "error: $CONF version not rewritten" >&2; exit 1; }
+
+# ── build (wrapped in machine lock) ──────────────────────────────────────────
+build_app() {
+  echo "==> updating Cargo.lock for $VERSION"
+  cargo update --workspace --quiet
+  echo "==> running scripts/package-macos.sh (notarization skipped; identity: ${THEUTH_SIGN_IDENTITY:--})"
+  "$ROOT/scripts/package-macos.sh"
+}
+
+build_cli() {
+  echo "==> updating Cargo.lock for $VERSION"
+  cargo update --workspace --quiet
+  echo "==> building theuth CLI ($KEY, release)"
+  cargo build --release -p theuth
+  echo "==> building $HELPER"
+  build_helper
+}
+
+acquire_build_lock
+set +e
+if [[ "$WHAT" == "app" ]]; then
+  ( set -euo pipefail; build_app )
+  build_rc=$?
+else
+  ( set -euo pipefail; build_cli )
+  build_rc=$?
+fi
+set -e
+release_build_lock
+if [[ "$build_rc" -ne 0 ]]; then
+  restore_version_files
+  exit "$build_rc"
+fi
+
+# ── package payloads ─────────────────────────────────────────────────────────
+SIGNED=()
+MANIFEST_KEYS=()
+MANIFEST_FILES=()
+
+if [[ "$WHAT" == "app" ]]; then
+  echo "==> packaging macOS update tarballs (scripts/package-update-macos.sh)"
+  "$ROOT/scripts/package-update-macos.sh"
+  for f in "$APP_TGZ" "$CLI_TGZ"; do
+    [[ -f "$DIST/$f" ]] || { echo "error: $DIST/$f missing after package-update-macos.sh" >&2; exit 1; }
+  done
+  listed="$(tar -tzf "$DIST/$CLI_TGZ" | sed 's|^\./||' | sort | tr '\n' ' ')"
+  [[ "$listed" == "t $HELPER " ]] || { echo "error: $CLI_TGZ lists '$listed', expected 't $HELPER'" >&2; exit 1; }
+  SIGNED=("$APP_TGZ" "$CLI_TGZ")
+  MANIFEST_KEYS=("darwin-${ARCH}" "cli-${KEY}")
+  MANIFEST_FILES=("$APP_TGZ" "$CLI_TGZ")
+else
+  STAGE="$WORK/cli-stage"
+  mkdir -p "$STAGE" "$DIST"
+  BIN_SRC="$TARGET_DIR/release/t"
+  [[ -x "$BIN_SRC" ]] || { echo "error: $BIN_SRC not produced" >&2; exit 1; }
+  install -m 755 "$BIN_SRC" "$STAGE/t"
+  install -m 755 "$HELPER_SRC" "$STAGE/$HELPER"
+
+  if [[ "$OS_NAME" == "macos" ]]; then
+    IDENTITY="${THEUTH_SIGN_IDENTITY:--}"
+    if [[ "$IDENTITY" != "-" ]]; then
+      echo "==> codesigning CLI binaries (identity: $IDENTITY, hardened runtime)"
+      codesign --force --options runtime --timestamp --sign "$IDENTITY" \
+        -i "io.theuth.mac.app-parser" "$STAGE/$HELPER"
+      codesign --force --options runtime --timestamp --sign "$IDENTITY" \
+        -i "io.theuth.mac.t" --entitlements "crates/desktop/entitlements.plist" "$STAGE/t"
+    fi
+    otool_libs="$(otool -L "$STAGE/t")"
+    if [[ "$otool_libs" == *libswift* ]]; then
+      otool_rpaths="$(otool -l "$STAGE/t" | grep -A2 LC_RPATH || true)"
+      [[ "$otool_rpaths" == *"/usr/lib/swift"* ]] \
+        || { echo "error: $STAGE/t links Swift runtime without LC_RPATH /usr/lib/swift" >&2; exit 1; }
+    fi
+  fi
+
+  check_helper "$STAGE/$HELPER"
+  T_VER="$("$STAGE/t" --version 2>&1)"
+  [[ "$T_VER" == *"$VERSION"* ]] || { echo "error: t --version printed '$T_VER', expected $VERSION" >&2; exit 1; }
+  T_HASH="$("$STAGE/t" --app-parser-hash 2>&1)"
+  [[ "$T_HASH" == "$HELPER_HASH" ]] || { echo "error: t --app-parser-hash printed '$T_HASH', expected $HELPER_HASH" >&2; exit 1; }
+
+  echo "==> packing $DIST/$CLI_TGZ"
+  rm -f "$DIST/$CLI_TGZ"
+  COPYFILE_DISABLE=1 tar --no-xattrs -czf "$DIST/$CLI_TGZ" -C "$STAGE" t "$HELPER"
+  listed="$(tar -tzf "$DIST/$CLI_TGZ" | sed 's|^\./||' | sort | tr '\n' ' ')"
+  [[ "$listed" == "t $HELPER " ]] || { echo "error: $CLI_TGZ lists '$listed', expected 't $HELPER'" >&2; exit 1; }
+
+  SIGNED=("$CLI_TGZ")
+  MANIFEST_KEYS=("cli-${KEY}")
+  MANIFEST_FILES=("$CLI_TGZ")
+fi
+
+# Restore immediately once build + packaging no longer read Cargo.toml/tauri.conf.json.
+restore_version_files
+
+# ── sign payloads ────────────────────────────────────────────────────────────
+echo "==> signing ${#SIGNED[@]} payload(s) (cargo tauri signer sign)"
+for f in "${SIGNED[@]}"; do
+  rm -f "$DIST/$f.sig"
+  cargo tauri signer sign "$DIST/$f" >/dev/null
+  [[ -s "$DIST/$f.sig" ]] || { echo "error: $DIST/$f.sig not produced" >&2; exit 1; }
+  echo "    $f.sig"
+done
+
+# ── upload payloads + signatures ─────────────────────────────────────────────
+echo "==> upload → $S3_DEV_VER/"
+for f in "${SIGNED[@]}"; do
+  s3_cp "$DIST/$f" "$S3_DEV_VER/$f"
+  s3_cp "$DIST/$f.sig" "$S3_DEV_VER/$f.sig"
+done
+
+# ── verify via public URL ────────────────────────────────────────────────────
+TMP_DL="$WORK/dl"
+mkdir -p "$TMP_DL"
+echo "==> verify via $PUB_DEV_VER/"
+if [[ "$DRY_RUN" == "1" ]]; then
+  if command -v minisign >/dev/null 2>&1; then
+    RAW_PUB="$(base64 -d < "$PUBKEY_FILE" | sed -n 2p)"
+    for f in "${SIGNED[@]}"; do
+      base64 -d < "$DIST/$f.sig" > "$TMP_DL/$f.minisig"
+      minisign -Vq -P "$RAW_PUB" -m "$DIST/$f" -x "$TMP_DL/$f.minisig" \
+        || { echo "error: $f: local signature does not verify against $PUBKEY_FILE" >&2; exit 1; }
+      echo "    $f ok (local minisign)"
+    done
+  fi
+  echo "    DRY_RUN: nothing uploaded, public-URL download verification skipped"
+else
+  RAW_PUB=""
+  if command -v minisign >/dev/null 2>&1; then
+    RAW_PUB="$(base64 -d < "$PUBKEY_FILE" | sed -n 2p)"
+  else
+    echo "    minisign not installed (brew install minisign): comparing sha256 and .sig bytes with dist/ instead"
+  fi
+  for f in "${SIGNED[@]}"; do
+    curl -fsSL --retry 3 -o "$TMP_DL/$f" "$PUB_DEV_VER/$f"
+    curl -fsSL --retry 3 -o "$TMP_DL/$f.sig" "$PUB_DEV_VER/$f.sig"
+    if [[ -n "$RAW_PUB" ]]; then
+      base64 -d < "$TMP_DL/$f.sig" > "$TMP_DL/$f.minisig"
+      minisign -Vq -P "$RAW_PUB" -m "$TMP_DL/$f" -x "$TMP_DL/$f.minisig" \
+        || { echo "error: $f: public signature does not verify against $PUBKEY_FILE" >&2; exit 1; }
+    else
+      [[ "$(sha256_file "$TMP_DL/$f")" == "$(sha256_file "$DIST/$f")" ]] \
+        || { echo "error: $f: sha256 differs after upload" >&2; exit 1; }
+      cmp -s "$TMP_DL/$f.sig" "$DIST/$f.sig" \
+        || { echo "error: $f.sig differs after upload" >&2; exit 1; }
+    fi
+    echo "    $f ok"
+  done
+fi
+
+# ── manifest (releases/latest-dev.json) ──────────────────────────────────────
+echo "==> $MANIFEST_NAME"
+MANIFEST=""
+if [[ "$REUSE_VERSION" == "1" ]]; then
+  LIVE_MANIFEST="$(curl -fsSL --max-time 15 "$PUB_MANIFEST" 2>/dev/null || true)"
+  if [[ -n "$LIVE_MANIFEST" ]] \
+      && jq -e --arg v "$VERSION" '.version == $v and (.platforms | type == "object")' <<<"$LIVE_MANIFEST" >/dev/null 2>&1; then
+    echo "    merging into live $MANIFEST_NAME (version $VERSION)"
+    MANIFEST="$LIVE_MANIFEST"
+  else
+    LIVE_VER="$(jq -r '.version // empty' <<<"${LIVE_MANIFEST:-}" 2>/dev/null || true)"
+    echo "    live $MANIFEST_NAME is '${LIVE_VER:-absent}', not $VERSION — writing fresh manifest"
+  fi
+fi
+if [[ -z "$MANIFEST" ]]; then
+  MANIFEST="$(jq -n --arg v "$VERSION" '{version: $v, platforms: {}}')"
+fi
+
+for i in "${!MANIFEST_KEYS[@]}"; do
+  k="${MANIFEST_KEYS[$i]}"
+  f="${MANIFEST_FILES[$i]}"
+  MANIFEST="$(jq --arg k "$k" --arg u "$PUB_DEV_VER/$f" --arg s "$(cat "$DIST/$f.sig")" \
+    '.platforms[$k] = {url: $u, signature: $s}' <<<"$MANIFEST")"
+done
+
+printf '%s\n' "$MANIFEST" > "$DIST/$MANIFEST_NAME"
+jq . "$DIST/$MANIFEST_NAME"
+s3_cp "$DIST/$MANIFEST_NAME" "$S3_MANIFEST" "no-cache"
+
+echo
+if [[ "$DRY_RUN" == "1" ]]; then
+  echo "==> dev release dry run complete (no S3 writes)"
+else
+  echo "==> dev release complete"
+fi
+echo "    version:       $VERSION"
+echo "    uploaded keys: ${MANIFEST_KEYS[*]}"
+echo "    manifest:      $PUB_MANIFEST"
+echo "    switch to dev: set 'update.channel: dev' in ~/.theuth/config.yaml"
+echo "                   (or Settings › General › App › Update channel)"
+echo "                   or one-off: t --update --channel dev"
