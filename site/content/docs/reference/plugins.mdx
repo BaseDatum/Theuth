@@ -1,0 +1,443 @@
+---
+title: Plugins
+description: Out-of-process external plugins in any language — plugin.yaml manifests, six bundled SDKs, install and owner-approval lifecycle, HMAC-signed grants, CLI and TUI controls, Settings › Plugins, agent tools, configuration and troubleshooting.
+---
+
+An external plugin is a folder under `<data_dir>/plugins/<name>/` holding a
+`plugin.yaml` manifest and a program in any language. theuth spawns the program
+as a supervised child process speaking newline-delimited JSON-RPC 2.0 over
+stdin and stdout, routes subscribed events to it, renders its declared UI
+placements natively across surfaces, and registers any tools it declares beside
+the built-ins and MCP servers.
+
+> **Platform support:** External plugins are supported on **macOS and Linux
+> only** in v1. On Windows the plugins host logs a warning and starts nothing.
+
+External plugins are separate from compiled-in native Rust workspace plugins
+(see [Development](/docs/reference/development)) and from the bundled ACP
+harness plugins under `<data_dir>/harness-plugins/` (see
+[Harnesses](/docs/automation/harnesses)).
+
+## Folder layout
+
+Each plugin is one directory under `<data_dir>/plugins/` (default
+`~/.theuth/plugins/`):
+
+```text
+~/.theuth/
+  plugins/
+    grants.yaml                  # theuth-owned, HMAC-SHA256 signed approvals
+    .trash/                      # uninstalled folders, swept after 30 days
+    .pgids                       # running process groups, for orphan reaping
+    turns/                       # folder name = plugin name
+      plugin.yaml                # manifest
+      main.py                    # entrypoint
+      theuth_plugin.py           # vendored SDK (optional)
+  plugin-data/turns/             # $THEUTH_PLUGIN_DATA: writable plugin state
+  logs/plugins/turns.log.YYYY-MM-DD  # stderr, log messages and host notes (redacted)
+  sdk/manifest.schema.json       # JSON Schema for plugin.yaml (written by `t plugin new`)
+```
+
+Plugin folders do **not** replicate across your [mesh](/docs/automation/mesh).
+A plugin runs only on the engine whose disk holds its folder and whose owner
+approved it. Remote clients connected to that engine see its placements over
+RPC.
+
+## Scaffolding a plugin
+
+Use `t plugin new` (or the **New plugin** button in **Settings › Plugins**) to
+scaffold a working hello-world plugin with a vendored single-file SDK and no
+external dependencies beyond the language's standard library (Rust uses
+`serde_json`):
+
+```sh
+t plugin new my-plugin --lang py
+```
+
+Supported `--lang` values:
+
+| `--lang` | Runtime | Vendored SDK file | Default `run:` |
+|---|---|---|---|
+| `py` (default) | Python 3.9+ | `theuth_plugin.py` | `[python3, main.py]` |
+| `js` | Node 18+, Bun, or Deno 2 | `theuth-plugin.js` (+ `.d.ts`) | `[node, main.mjs]` |
+| `sh` | bash 3.2+ (`jq` or `python3`) | `theuth-plugin.sh` | `[bash, run.sh]` |
+| `go` | Go 1.22+ | `theuth.go` | `[go, run, .]` |
+| `rb` | Ruby | `theuth_plugin.rb` | `[ruby, main.rb]` |
+| `rs` | Rust (`cargo`) | `src/theuth.rs` | `[cargo, run, --quiet]` |
+
+Pass `--raw` with `--lang py` or `--lang sh` to scaffold the raw JSON-RPC
+protocol template without an SDK. `py`, `js`, `rb` and `sh` need no compile
+step; `go run .` and `cargo run --quiet` compile on first start.
+
+`t plugin new` writes files only — nothing runs until you approve it. It also
+writes `<data_dir>/sdk/manifest.schema.json` and adds a
+`# yaml-language-server: $schema=../../sdk/manifest.schema.json` header to
+`plugin.yaml` for editor completion.
+
+**Plugin names** must match `^[a-z][a-z0-9-]{0,31}$`, equal the folder name,
+and cannot collide with built-in slash commands (such as `plugins`, `mcp`,
+`skills`, `secrets`) or the reserved `grants.yaml` keys (`order`, `hidden`).
+
+**Bash note:** Do not enable `set -e` (`set -o errexit`) in a bash plugin using
+`theuth-plugin.sh`. The SDK uses non-zero exit statuses for control flow (such
+as missed handler lookups and RPC error responses), and `set -e` terminates the
+plugin on the first one.
+
+## Manifest (`plugin.yaml`)
+
+`plugin.yaml` is the contract the install card shows and the host enforces.
+Registering a handler in code grants nothing that is not declared here.
+
+```yaml
+# yaml-language-server: $schema=../../sdk/manifest.schema.json
+name: turns
+version: 0.2.0
+description: Counts finished turns today; turns the sidebar dot amber past a daily limit.
+protocol: 1
+run: [python3, main.py]
+cwd: .
+env:
+  TURNS_LIMIT: "50"
+  GITHUB_TOKEN: "{{secret:github.pat}}"
+restart: on-failure
+watch: [main.py, theuth_plugin.py]
+
+subscribe:
+  - topic: agent.events
+    types: [TurnFinished]
+    version: [1]
+  - event: other-plugin.something
+
+emits:
+  limit_reached:
+    description: The daily turn count reached TURNS_LIMIT.
+    version: 1
+    scope: global
+    schema:
+      type: object
+      required: [day, turns]
+      properties:
+        day: { type: string }
+        turns: { type: integer }
+
+placements:
+  - id: turns
+    kind: sidebar
+    open: popover
+    icon: gauge
+    label: Turns today
+    status: true
+    size: { width: 320, height: 220 }
+    format: openui
+    fallback: text
+
+tools:
+  - name: turns_today
+    description: How many turns finished today and how many tokens they used.
+    input_schema: { type: object, properties: {} }
+    annotations: { readOnlyHint: true }
+
+capabilities:
+  - notify
+  - input
+  - call:
+      tools: [knowledge_search, http_request]
+      max_risk: read_only
+```
+
+### Top-level fields
+
+| Field | Required | Meaning |
+|---|---|---|
+| `name` | yes | `^[a-z][a-z0-9-]{0,31}$`; must match the folder name |
+| `version` | yes | free text shown on cards and in `Settings › Plugins` |
+| `description` | no | one-line summary shown in lists and `Settings › Plugins` |
+| `protocol` | yes | wire protocol major version (must be `1`) |
+| `run` | yes | argv list, or a string split by shell words (no shell is invoked); `run[0]` must resolve on `PATH` or inside the plugin folder |
+| `cwd` | no | working directory relative to the plugin folder (default `.`) |
+| `env` | no | environment variables; values expand `{{secret:NAME}}`, `$VAR` and `$(cmd)` the same way [MCP](/docs/reference/mcp#expansion-of-credentials) entries do. Named vault secrets must exist and appear by name on the approval card |
+| `restart` | no | `on-failure` (default), `always`, or `never` |
+| `watch` | no | relative file globs that trigger a restart on edit and are included in the code hash when code pinning applies |
+| `subscribe` | no | wire topics (`topic`, optional `types`, `version`, `deltas: true`) or plugin events (`event: <plugin>.<name>` or `<plugin>.*`) |
+| `emits` | no | map of event names (`^[a-z][a-z0-9_]{0,47}$`) the plugin may emit (`description`, `version`, `scope: global\|session`, optional `schema`) |
+| `placements` | no | declared UI surfaces and slash commands |
+| `tools` | no | static list of agent tools in MCP's `Tool` shape (`name`, `description`, `input_schema`, optional `output_schema`, `annotations`) |
+| `capabilities` | no | host-brokered powers (`notify`, `input`, `call`) |
+
+### Placements
+
+Plugins render UI as data (`openui`, `json-render`, or `markdown`) into
+host-owned slots so every surface stays consistent and attributed. Every
+rendered surface, notification, inbox item and command reply carries a
+host-drawn `plugin · <name>` attribution strip, and plugin UI cannot contain
+masked secret inputs.
+
+| `kind` | Where it appears | Notes |
+|---|---|---|
+| `sidebar` | Desktop sidebar icon | `open: popover` (default) or `tile`; `icon` (Lucide name or local SVG path), `label`, optional `status: true` dot/badge, `size`, `format` (`openui` \| `json-render` \| `markdown`), `fallback` (`text` \| `hide`) |
+| `status` | Status bar / TUI status line | draws a status dot (`ok`, `busy`, `warn`, `error`, `off`, `none`), optional badge and label; up to 3 plugin segments appear in the TUI status line |
+| `tile` | Poppable workspace tile | resizable; `format` + `fallback` |
+| `command` | Chat / TUI slash command | adds `/<plugin>` (when `command.name` equals the plugin name) or `/<plugin>:<name>` with `description` and optional `args` hint |
+
+### Tools
+
+Tools declared under `tools:` register in the tool registry when the plugin is
+running and are invoked via MCP `tools/call` over the plugin's stdio pipe
+(returning MCP `CallToolResult` with text and optional `structuredContent`).
+
+- A tool name that clashes with a built-in, an MCP server or another plugin is
+  refused during validation and never overrides the existing tool.
+- Risk defaults come from `annotations` (`readOnlyHint: true` → `read_only`,
+  `destructiveHint: true` → `destructive`, otherwise `mutating`) and can be
+  overridden in `<data_dir>/mcp/config.yaml` under `plugin.<name>` (including
+  `off` to hide a tool).
+- While a plugin is restarting after a crash, its tools stay registered and
+  return `plugin <name> is restarting` so the model's tool list does not churn.
+
+### Capabilities
+
+| Capability | What it allows | Notes |
+|---|---|---|
+| `notify` | Send inbox items and OS notifications | attributed to the plugin |
+| `input` | Send text into a session as user input | marked `destructive` on the card; rate-limited by `plugins.input_per_min` (default 6/min) |
+| `call` | Invoke named theuth tools (`tools: [...]`, `max_risk: read_only\|mutating\|destructive`) | runs in the plugin's own headless session (`plugin: <name>`) capped at `max_risk`; any `ask` tool raises a human-only approval card |
+
+### Reserved keys
+
+For forward compatibility, the parser recognises keys reserved for future
+releases: placement kinds `header`, `composer`, `card`, `tray`, `settings` and
+`view`, placement `format: html`, `file` and `scope`, plus `mcp`, `open` and
+`sessions` are skipped or ignored with a warning in v1. However, `isolation`
+and `emits.<name>.exposure` fail validation with an error so a plugin that
+explicitly requests sandboxing or private event exposure never silently runs
+without them.
+
+## Protocol and runtime environment
+
+The host spawns `run` inside its own process group (`ProcessTree`), inheriting
+your login environment plus:
+
+- `THEUTH_PLUGIN` — the plugin name
+- `THEUTH_PLUGIN_DATA` — `<data_dir>/plugin-data/<name>` (created if absent)
+- `THEUTH_PLUGIN_DIR` — absolute path to the plugin folder
+- `THEUTH_PROTOCOL=1`
+- `PYTHONUNBUFFERED=1`
+- expanded `env:` entries from `plugin.yaml`
+
+The engine RPC token and its path are **never** passed to plugins.
+
+Traffic is one JSON-RPC 2.0 object per line (`\n`-terminated, UTF-8). Host →
+plugin delivery uses two lanes: a lossless **control lane** (initial `hello`,
+`action`, `query`, `command`, `render`, `tools/call`, responses, `granted`,
+`lagged`) and a bounded **event lane** (`plugins.queue_frames`, default 2048,
+dropping oldest on overflow with a `lagged` notice). `shutdown` jumps both
+lanes.
+
+Stdout is reserved strictly for JSON-RPC frames. Write diagnostics with the
+protocol's `log` notification or to stderr (the Python, Ruby and JavaScript
+SDKs redirect stray prints/`console.log` to `log` while `run()` is active; in
+Go and Rust, use the SDK logger or stderr). A flood of stray non-JSON lines on
+stdout restarts the plugin.
+
+## Lifecycle: install, approve, enable
+
+A plugin can enter `<data_dir>/plugins/` three ways:
+
+1. Drop or clone a folder directly into `<data_dir>/plugins/<name>/`.
+2. Run `t plugin install <path>` or the agent's `plugin_install` tool (copies a
+   local folder into `plugins/`).
+3. Scaffold one with `t plugin new`, `plugin_new`, or **Settings › Plugins › New
+   plugin**.
+
+Nothing runs until you approve it. The watcher validates `plugin.yaml` (300 ms
+debounce) and files an approval card in your Inbox and **Settings › Plugins**.
+
+### States
+
+| State | Meaning |
+|---|---|
+| `invalid` | `plugin.yaml` failed validation; edit the file to re-check |
+| `awaiting_approval` | No verified grant, or the manifest widened / pinned code changed |
+| `starting` | Process spawned, initialising |
+| `running` | Active and serving events, placements and tools |
+| `exited` | Exited with code 0 under `restart: on-failure` or `never`; restarts on file edit, **Restart** or **Enable** |
+| `backoff` | Crashed (non-zero exit, signal, broken pipe, stray-output flood, or exit 0 under `restart: always`); waiting for exponential backoff (`restart_first_ms` doubling to `restart_cap_ms`, resets after 60 s running) |
+| `failed` | Hit `crash_loop` crashes within `crash_window_s`; stays stopped until edited or restarted |
+| `stopping` | `shutdown` sent; waiting up to `shutdown_grace_ms` before killing the process tree |
+| `disabled` | Turned off by the owner; stays stopped across engine restarts |
+
+### Hot reload and re-approval
+
+When `plugins.watch` is `true`:
+
+- **Unchanged or narrower `plugin.yaml`:** graceful restart with the existing
+  grant.
+- **Widened `plugin.yaml`:** adding any subscription, emit, placement, tool,
+  capability or secret, raising a tool's risk annotation, or changing `run`,
+  `cwd`, `env` or `watch` leaves the running process on its old grant and files
+  a new approval card (`Asks for more than you approved`).
+- **Code edits (`watch` globs, or any file under `plugins.dev: true`):**
+  graceful restart — unless the plugin's grant carries a code hash, in which
+  case the running process stays up and a **code changed** card is filed until
+  you approve the new hash.
+
+Uninstalling stops the plugin, revokes its grant, and moves its folder (plus
+`plugin-data/<name>` unless `--keep-data` / **Keep its data** is chosen) to
+`plugins/.trash/`, which is swept after 30 days.
+
+## Grants and security
+
+Installing an external plugin approves **arbitrary code running as your OS
+user** — external plugins are not sandboxed in v1. Grants control what crosses
+theuth: which events the plugin receives, which UI placements and tools it
+exposes, which secrets are expanded into its `env`, and which host-brokered
+capabilities (`notify`, `input`, `call`) it may use.
+
+- **Owner approval only (no timeout).** Approval requires a direct human press
+  in Desktop/web/iOS (**Settings › Plugins** or Inbox) or `t plugin approve
+  <name>` in a real terminal. `t plugin approve` refuses non-TTY stdin/stdout
+  and refuses terminals started by the agent. Agents, the Owner's Double, share
+  guests, forwarded mesh engines and non-owner channel users can never approve
+  a plugin.
+- **Authenticated `grants.yaml`.** Every entry in `plugins/grants.yaml` carries
+  an HMAC-SHA256 tag computed with the engine-local vault key
+  `plugins/grants-key` and a per-plugin generation counter stored in vault
+  metadata (`plugins/grants-generations`). Revoking, disabling or re-approving
+  bumps the generation so old entries cannot be replayed, and hand-editing or
+  writing `grants.yaml` with `write_file` produces an unverified entry that the
+  host ignores.
+- **Code-hash pinning.** When a plugin requests any vault secret in `env:` or
+  any capability above `read_only`, the grant pins `code_sha256` over every
+  local file named in `run` and matched by `watch`. Changing those files
+  requires re-approval unless `plugins.dev: true` is set.
+- **Event filtering and redaction.** Plugins only receive wire topics marked
+  public (`WireFrame::external_view()`). Text fields of meeting sessions and
+  meeting oracle verbatim fragments are stripped, vault secret values are
+  redacted from events and logs, strings longer than `plugins.string_cap` are
+  truncated, and events from sessions owned by other mesh engines are withheld
+  unless `plugins.remote_sessions: true`.
+
+See [Security and privacy](/docs/reference/security#external-plugins) for the
+full threat model.
+
+## CLI: `t plugin`
+
+`t plugin new`, `t plugin check` (offline mode) and `t plugin logs` work
+without a running engine; all other subcommands talk to the local engine over
+RPC.
+
+| Command | Does |
+|---|---|
+| `t plugin list [--json]` | List plugins with version, state, approval flag and last error |
+| `t plugin new <name> [--lang py\|js\|sh\|go\|rb\|rs] [--raw]` | Scaffold `<data_dir>/plugins/<name>/` (default `--lang py`) |
+| `t plugin install <path>` | Copy a local plugin folder into `plugins/` and file its install card |
+| `t plugin approve <name>` | Display the pending install/widen/code-changed card on a real TTY and approve on `y` |
+| `t plugin enable <name>` | Enable (starts immediately if its verified grant covers the current manifest and code) |
+| `t plugin disable <name>` | Stop and keep disabled across restarts |
+| `t plugin restart <name>` | Restart the plugin process and clear a `failed` crash loop |
+| `t plugin logs <name> [-n\|--tail N] [-f\|--follow]` | Print today's redacted log (default 100 lines); `-f` follows across midnight rollover |
+| `t plugin uninstall <name> [--keep-data]` | Stop, drop grant and move folder (and data unless `--keep-data`) to `plugins/.trash/` |
+| `t plugin check <path> [--sync] [--json]` | Validate `plugin.yaml` and preview card lines without starting; `--sync` also runs the plugin with `--theuth-manifest` and warns if registered handlers drift from `plugin.yaml` |
+| `t plugin catalog [topic] [--json]` | List subscribable wire topics and plugin events |
+
+## Agent tools (`plugin_*`)
+
+While the plugins host is running, the model has 10 tools to inspect, scaffold
+and manage plugins. None of them can approve a plugin.
+
+| Tool | Risk | Does |
+|---|---|---|
+| `plugin_list` | `read_only` | List external plugins with version, state, approval status and last error |
+| `plugin_status` | `read_only` | Inspect one plugin's state, pending approval card, grants and stderr tail |
+| `plugin_logs` | `read_only` | Read the last `tail` lines (default 100, max 2000) of today's redacted log |
+| `plugin_approve_request` | `read_only` | Surface the plugin's pending approval card to the owner again (never approves) |
+| `plugin_new` | `mutating` | Scaffold a plugin under `plugins/<name>/` (`lang`, `raw`); runs nothing |
+| `plugin_install` | `mutating` | Copy an absolute local folder path into `plugins/` and file its install card; runs nothing |
+| `plugin_enable` | `mutating` | Enable a plugin (starts only if already approved for current manifest/code) |
+| `plugin_disable` | `mutating` | Stop a plugin and keep it disabled across restarts |
+| `plugin_restart` | `mutating` | Restart a plugin and clear a crash loop |
+| `plugin_uninstall` | `destructive` | Stop, drop approval and move folder (and data unless `keep_data: true`) to `plugins/.trash/` |
+
+## TUI (`/plugins`)
+
+In the terminal UI:
+
+- `/plugins` opens the plugin list modal showing each plugin's status glyph,
+  state, error, and approval hint.
+- Keys inside `/plugins`: `↑`/`↓` select, `Enter` print each placement's text
+  rendering (OpenUI placements show their text fallback and point to
+  desktop/web), `r` restart, `d` toggle enable/disable, `l` print the last 40
+  lines of today's log, `Esc` close.
+- Up to 3 visible `status` (or `sidebar` with `status: true`) placements appear
+  as segments in the status line.
+- Plugin `command` placements register in the `/` slash menu as
+  `/<plugin>` or `/<plugin>:<cmd>`.
+- The TUI never approves plugins; use **Settings › Plugins** or run
+  `t plugin approve <name>` in your terminal.
+
+## Desktop (`Settings › Plugins`)
+
+**Settings › Plugins** lists every plugin on the selected machine (when the
+plugins host is running on that engine):
+
+- Top actions: **Refresh** and **New plugin** (scaffold popover).
+- Per-plugin controls: state chip, enable switch, **Restart**, **Logs** sheet,
+  **Open folder** (desktop app), up/down arrows to reorder sidebar and status
+  strip items, and **Uninstall** (with a **Keep its data** toggle).
+- Expanding a row shows any pending approval card with an **Approve** button,
+  the verified grants, per-placement **Hide** switches, registered tools,
+  warnings and recent stderr lines.
+- Approved, enabled plugins with `sidebar` placements appear in the desktop
+  sidebar.
+
+## Configuration
+
+All keys live under `plugins:` in `<data_dir>/config.yaml` and are optional
+(env override: `THEUTH_PLUGINS__<KEY>`, e.g. `THEUTH_PLUGINS__ENABLED=false`):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `false` starts no plugins host, processes, tools or placements (folders and `grants.yaml` stay untouched) |
+| `dir` | `"plugins"` | Plugin directory relative to `<data_dir>` |
+| `watch` | `true` | Watch `plugin.yaml` and `watch` globs for hot reload (300 ms debounce) |
+| `dev` | `false` | Author mode: disables code-hash pinning in grants and restarts on any file change in the plugin folder |
+| `remote_sessions` | `false` | Also deliver events for sessions owned by other mesh engines |
+| `restart_first_ms` | `1000` | Initial backoff delay after a crash (ms); doubles each crash |
+| `restart_cap_ms` | `300000` | Maximum backoff delay (ms; 5 min) |
+| `crash_loop` | `5` | Crashes within `crash_window_s` before marking the plugin `failed` |
+| `crash_window_s` | `60` | Crash-loop counting window (seconds) |
+| `shutdown_grace_ms` | `3000` | Time to wait after `shutdown` before killing the process tree (ms) |
+| `max_line_bytes` | `1048576` | Maximum JSON-RPC line size (bytes; 1 MiB) |
+| `queue_frames` | `2048` | Per-plugin event-lane buffer length (frames) before dropping oldest and sending `lagged` |
+| `emit_per_s` | `50` | Maximum `emit` calls per second per plugin |
+| `ui_per_s` | `4` | Maximum `ui` / `status` updates per second per placement |
+| `query_per_s` | `10` | Maximum OpenUI `query` requests per second per plugin |
+| `input_per_min` | `6` | Maximum `input` requests per minute per plugin |
+| `request_timeout_ms` | `10000` | Timeout waiting for a plugin's response to `action`/`query`/`command`/`render`/`tools/call` (ms) |
+| `string_cap` | `65536` | Maximum bytes per string inside delivered events before truncation |
+| `log_max_bytes` | `10485760` | Maximum daily log file size per plugin (bytes; 10 MiB) |
+| `log_days` | `5` | Days of per-plugin logs retained |
+
+## Logs and troubleshooting
+
+Every plugin's stderr, protocol `log` notifications and host lifecycle lines go
+to `<data_dir>/logs/plugins/<name>.log.<YYYY-MM-DD>`, redacted through the
+vault scrubber. Read them with `t plugin logs <name> -f`, `Settings › Plugins ›
+Logs`, `l` in `/plugins`, or `plugin_logs`.
+
+| Symptom | Cause and fix |
+|---|---|
+| State is `failed` | The plugin crashed `crash_loop` times within `crash_window_s`. Check `t plugin logs <name> -n 100`, fix the crash, then run `t plugin restart <name>` (or edit a watched file). |
+| `needs approval` after editing code | The plugin holds a secret or capability above `read_only`, so its grant pins a code hash. Review the changed files and approve again, or enable `plugins.dev: true` during local development. |
+| `the saved approval for <name> could not be verified` | `grants.yaml` was edited manually, copied from another machine, or the vault is sealed/unavailable. Unseal the vault if sealed and re-approve the plugin. |
+| Handler never runs or tool is missing | `plugin.yaml` is authoritative. Run `t plugin check <path> --sync` to compare what the code registers (`--theuth-manifest`) against `plugin.yaml`. |
+| Plugin keeps restarting with stray-output errors | Something is printing non-JSON text to stdout. Route debug output to stderr or the SDK's `log` helper; in bash plugins, remove `set -e`. |
+| Nothing loads on Windows | External plugins are macOS and Linux only in v1. |
+
+## Related
+
+- [Security and privacy](/docs/reference/security): external plugin trust boundaries, HMAC grants and event exposure
+- [Tools and permissions](/docs/reference/tools-permissions): risk classes, `mcp/config.yaml` gates and always-ask rules
+- [Secrets](/docs/reference/secrets): vault placeholders in plugin `env:`
+- [CLI](/docs/reference/cli): `t plugin` command summary
+- [Development](/docs/reference/development): compiled-in native Rust workspace plugins
