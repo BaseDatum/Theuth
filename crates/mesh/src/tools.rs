@@ -171,6 +171,8 @@ mod tests {
             os_name: String::new(),
             arch: String::new(),
             host: String::new(),
+            hub_pref: crate::HubPref::Never,
+            class_pinned: false,
         };
         assert_eq!(
             peer_line(&p, Some(&s), None),
