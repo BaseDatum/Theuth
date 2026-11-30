@@ -39,7 +39,7 @@ The vault name is the provider's adapter name, which is the models.dev id except
 |---|---|---|
 | `anthropic` | `anthropic` | `ANTHROPIC_API_KEY` |
 | `openai` | `openai` | `OPENAI_API_KEY` |
-| `google` | `gemini` | `GEMINI_API_KEY` |
+| `google` | `google` (legacy `gemini` also read) | `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` |
 | `groq` | `groq` | `GROQ_API_KEY` |
 | `xai` | `xai` | `XAI_API_KEY` |
 | `deepseek` | `deepseek` | `DEEPSEEK_API_KEY` |
@@ -68,7 +68,7 @@ t --secret-list                              # names, versions, notes; never val
 ```
 
 - Terminal UI: `/secrets add anthropic` prompts for the value in a masked field (`/secrets` alone opens the list: `a` add, `r` replace, `h` history, `d` delete).
-- Desktop: **Secrets** under *Library* in the sidebar (a `Name` / `Value` (masked) / `Note` form, with Replace, History and Delete per entry). Settings › Models › **Providers** lists the built-in providers OpenCode Zen, OpenCode Go and OpenRouter with **Set key…** (or **Replace key…**), which stores the same `opencode` / `opencode-go` / `openrouter` secrets; the value is never shown again.
+- Desktop: **Secrets** in the sidebar (a `Name` / `Value` (masked) / `Note` form, with Replace, History and Delete per entry). **Settings › Models › Providers** lists the built-in key providers **Google**, **OpenCode Zen**, **OpenCode Go** and **OpenRouter** with **Set key…** (or **Replace key…**), which stores the same `google` / `opencode` / `opencode-go` / `openrouter` secrets; the value is never shown again. The same page also has **Refresh all**, per-provider **Refresh models** and **Reset models…** (drops refreshed additions back to the built-in catalog), **Add another account…** for built-in OAuth logins, and **Copy providers to…** when paired with other mesh engines.
 
 A key stored while theuth is running is picked up on the next model call; no restart is needed. The vault, its key store and the `{{secret:NAME}}` placeholder the agent uses are described in [Secrets](/docs/reference/secrets).
 
@@ -83,7 +83,7 @@ A key stored while theuth is running is picked up on the next model call; no res
 | `cursor` | Cursor subscription | browser deep link, then polling; models come from your Cursor account, text-only |
 | `xai` | SuperGrok / X Premium+ | device code: open the printed URL, confirm |
 
-`/login` with no name opens a picker (terminal) or Settings › Models › Providers (desktop), where each provider row carries its login state and a **Login** / **Logout** button. The terminal prints `login: open <url>` and tries to open your browser; the login has five minutes to complete. `/logout <name>` forgets it. Tokens are kept in the vault (as `oauth/<name>`); when no vault is available they are files under `~/.theuth/oauth/`, mode 0600. If a provider has both a vault key and a login, the key wins. `/login <name>` also logs in to an MCP server of that name when no provider matches.
+`/login` with no name opens a picker (terminal) or **Settings › Models › Providers** (desktop), where each provider row carries its login state and a **Log in** / **Log out** button. You can also hold **multiple accounts** per built-in login kind (`anthropic`, `openai`, `cursor`, `xai`): open the provider row's `⋯` menu and choose **Add another account…** to create `<kind>-<suffix>` (for example `anthropic-work`) with its own login and rate-limit budget (open the sign-in URL in a private browser window to sign into a second account). The terminal prints `login: open <url>` and tries to open your browser; the login has five minutes to complete. `/logout <name>` forgets it. Tokens are kept in the vault (as `oauth/<name>`); when no vault is available they are files under `~/.theuth/oauth/`, mode 0600. If a provider has both a vault key and a login, the key wins. `/login <name>` also logs in to an MCP server of that name when no provider matches.
 
 Requests made with the Anthropic login identify as the Claude Code client, and Anthropic refuses client versions it considers too old. theuth therefore does not compile the version in: it checks npm's latest Claude Code release at start and every 24 hours, adopts the version a refusal names, and never downgrades. `~/.theuth/claude-code.json` holds the version in use; set `"pin": true` there to hold one.
 
@@ -98,13 +98,15 @@ Any endpoint that speaks the OpenAI chat API can be added as a named provider:
   provider add gateway: api key    → (masked)
 ```
 
-or in one line, `/provider add <name> <base-url> <key>`. On the desktop the same form is Settings › Models › Providers › *Custom providers* (Name, base URL, API key). Names are 1 to 32 characters, start with a letter, then letters, digits, `_` or `-`; `opencode`, `opencode-go`, `openrouter`, `open_router`, `zen` and the other built-in names (every catalog adapter such as `anthropic` or `openai`, the login providers, `cursor`, and anything starting `genai_`) are refused. Adding under the name of an existing custom provider replaces it.
+or in one line, `/provider add <name> <base-url> <key>`. On the desktop the same form is Settings › Models › Providers › *Custom providers* (Name, base URL, API key). Names are 1 to 32 characters, start with a letter, then letters, digits, `_` or `-`; `google`, `opencode`, `opencode-go`, `openrouter`, `open_router`, `zen` and the other built-in names (every catalog adapter such as `anthropic` or `openai`, the login providers, `cursor`, and anything starting `genai_`) are refused. Adding under the name of an existing custom provider replaces it.
 
 Adding a provider writes `~/.theuth/providers.yaml` (`<name>: { base_url: … }`), puts the key into the vault under `<name>`, and calls `GET <base-url>/models`, writing the returned ids into `~/.theuth/models.json` as `<name>/<id>`. Each new model borrows context, reasoning and image flags from the closest models.dev entry by name (`Qwen/Qwen3-235B` borrows from `qwen3-235b`). A listing that returns nothing is an error and changes nothing; add entries to `models.json` by hand in that case.
 
 **Wire protocol.** A custom provider speaks OpenAI chat completions, except on Google's Gemini API host (`generativelanguage.googleapis.com`), where theuth uses its native Gemini adapter (Google's OpenAI-compatible endpoint rejects OpenAI's cache fields; the native one reports cache hits). A `protocol:` line on the row in `providers.yaml` (`openai`, `gemini` or `anthropic`) overrides the choice; a model's own `protocol` in `models.json` wins over both.
 
-**Keeping the list current.** **Refresh models** on a provider's row (`/provider refresh <name>`) lists its models again and reports `name: 14 models (+2, -1)`. For a custom provider the listing is the truth: new ids are added and unlisted ones removed, while entries you edited by hand keep their edits. For OpenCode Zen, OpenRouter (with a key) and OpenCode Go it only adds ids the catalog does not have yet.
+**Keeping the list current.** **Refresh models** on a provider's row (`/provider refresh <name>`) lists its models again and reports `name: 14 models (+2, -1)`; **Refresh all** refreshes every configured provider at once. For a custom provider the listing is the truth: new ids are added and unlisted ones removed, while entries you edited by hand keep their edits. For built-in providers (Google, OpenCode Zen, OpenRouter with a key, OpenCode Go) it adds ids the catalog does not have yet; **Reset models…** in a provider's `⋯` menu drops those refreshed additions back to the built-in catalog.
+
+**Copying providers across mesh machines.** When paired with other engines in a [mesh](/docs/automation/mesh), **Copy providers to…** in **Settings › Models › Providers** copies this engine's custom and local providers (and extra accounts) to another online engine, with checkboxes for **Include API keys** (off by default, since the vault replicates) and **Include favorite models** (on by default). Loopback-only entries are skipped automatically.
 
 **Limits.** **Limits** on a custom or local row shows each model's context and output window; edit them there or with `/provider limits <provider> <model> <context> [output]` (`0` = unknown). They are stored in `models.json`.
 
@@ -158,21 +160,21 @@ Settings › Models › **Helpers** holds the side models: **Title model** (name
 
 ### The picker
 
-Every model field (the chat header, the new-chat screen, Settings, agents, meetings, dreaming) uses the same picker:
+Every model field (the composer toolbar, the new-chat screen, Settings, agents, meetings, dreaming) uses the same picker:
 
 - The first level lists your **favorites**, the current model, then one row per provider with its model count; ⏎ (or a click) opens a provider. A single configured provider opens directly.
 - Typing searches every model by words in its id or name.
 - Picking a model that takes effort levels shows its effort chips right under it (← → and ⏎ in the terminal); a chip, or a model without levels, completes the choice.
 - Terminal rows read `● ★ provider/model  name  200k · vision · local` (`●` current, `★` favorite).
 
-**Favorites.** ⇥ (Tab) in the terminal, the star or ⌥↵ on the desktop toggles a favorite. Favorites live in the engine (`agent.favorite_models` in `config.yaml`), so the desktop, the terminal and a paired phone show the same list.
+**Favorites.** ⇥ (Tab) in the terminal, the star or ⌥↵ on the desktop toggles a favorite. Favorites live in the engine (`agent.favorite_models` in `config.yaml`), so the desktop, the terminal and a paired phone show the same list (and **Copy providers to…** carries them to other mesh engines by default).
 
 ### Switching
 
 - Terminal: `/model` opens the picker; `/model <id>` switches without it.
-- Desktop: the model name in the chat header is the picker; `/model` in the composer opens it too, and the session menu's **Model ›** row does the same.
+- Desktop: the model name in the composer toolbar is the picker; `/model` in the composer opens it too, and the session menu's **Model ›** row does the same.
 
-Switching inside a chat changes **that chat only**: the session uses the new model from its next model call (mid-turn included) and the default is untouched. A pick on the new-chat screen, before the first send, applies to the chat it creates; a chat started on another machine (**New chat on**) offers that machine's models. The one place `/model` still sets the default is Slack, Signal or Telegram *outside* a thread, session or topic: there is no session to switch. Running subagents keep the model they started with.
+Switching inside a chat changes **that chat only**: the session uses the new model from its next model call (mid-turn included) and the default is untouched. On a **top-level ACP harness session** (or an ACP subagent), `/model` and `/effort` route to the external harness's own model and effort options instead of theuth's native provider catalog; see [External harnesses](/docs/automation/harnesses). A pick on the new-chat screen, before the first send, applies to the chat it creates; a chat started on another machine (**New chat on**) offers that machine's models. The one place `/model` still sets the default is Slack, Signal or Telegram *outside* a thread, session or topic: there is no session to switch. Running subagents keep the model they started with.
 
 Switching to a model that cannot take the session's current effort level clears the level and says so.
 
@@ -192,7 +194,7 @@ The terminal header shows the level as `· high` beside the model; nothing is sh
 An advisor is a second model that reads a session as it runs and posts short notes into it (`nit`, `concern`, `blocker`). It runs as a hidden child session with read-only tools, it cannot write, run commands or browse, and a failing advisor never stalls the session. No session has one unless you turn it on.
 
 - Terminal: `/advisor` opens the picker with an `Off` row; `/advisor <provider/model>`, `/advisor on` (the last advisor model), `/advisor off`, `/advisor status`.
-- Desktop: the **Advisor** level of the chat's model menu; the header pill shows its state and opens **Change model…**.
+- Desktop: the **Advisor** level of the chat's model menu; the composer bar pill shows its state and opens **Change model…**.
 - The main model (or a native subagent) can also **consult** the advisor: one question, one answer card, at most `advisor.max_consults` per turn (default 6, 0 to 32; `/advisor consults <n>`). theuth warns when advisor and agent are the same model.
 
 Settings › Agent › **Advisor** holds the remembered model and effort, notes per update and the consult cap.
@@ -217,7 +219,7 @@ Prices for a custom provider's models are whatever its `models.json` entry says 
 
 ## Troubleshooting
 
-- **A provider is missing from `/model`.** It is not configured: no vault key under its adapter name, no login, no env var in the engine's environment. Remember the vault name is the adapter name (`gemini`, not `google`; `together`, not `togetherai`). Keys exported in a terminal are not seen by the desktop's engine unless your login shell exports them; store them in the vault instead.
+- **A provider is missing from `/model`.** It is not configured: no vault key under its adapter name, no login, no env var in the engine's environment. Remember the vault name is the adapter name (`together`, not `togetherai`; for Google, either `google` or `gemini` works). Keys exported in a terminal are not seen by the desktop's engine unless your login shell exports them; store them in the vault instead.
 - **`no models: no provider is configured`.** Nothing is configured at all; store one key and reopen `/model`.
 - **The first turn fails with `provider … is not configured` / `has no credentials`.** `agent.model` names a provider you have not set up. Pick another from `/model` or add the key.
 - **`AWS authentication failed: …`** or a denied model/region. The error stays in the transcript (also after reload); it is not fed to the model as conversation. For SSO, run `aws sso login --profile <profile>` and send the request again; for `AccessDenied`, enable the model in the Bedrock console for that region. `/aws` shows which profile is in use.

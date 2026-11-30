@@ -405,8 +405,6 @@ export function SessionList({
     () => buildRows(sessions, open, collapsed, archivedOpen, activeSet, recent),
     [sessions, open, collapsed, archivedOpen, activeSet, recent],
   )
-  const rowsRef = useRef(rows)
-  rowsRef.current = rows
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
   const [confirming, setConfirming] = useState(false)
   // Every selected row is archived: the bar offers Unarchive instead of Archive.
@@ -477,16 +475,27 @@ export function SessionList({
     return watchListOffset(scrollEl, list.current, setOffset)
   }, [scrollEl])
   const getScrollElement = useCallback(() => scrollEl, [scrollEl])
+  // Depend on `rows`: `@tanstack/virtual-core` memoizes measurements on `[count, getItemKey, ...]`, so a
+  // ref-backed `getItemKey` with `[]` deps leaves stale keys, sizes and `start` offsets whenever `rows`
+  // reorders or swaps entries at the same length (Active reordering, open chat switching).
   const estimateSize = useCallback(
-    (i: number) => ('session' in (rowsRef.current[i] ?? {}) || 'tree' in (rowsRef.current[i] ?? {}) ? 40 : 36),
+    (i: number) => ('session' in (rows[i] ?? {}) || 'tree' in (rows[i] ?? {}) ? 40 : 36),
+    [rows],
+  )
+  const getItemKey = useCallback((i: number) => rows[i]?.key ?? i, [rows])
+  // Measure live DOM height on ref mount/remount instead of virtual-core's default `!entry` cache hit, so an
+  // `AgentTree` whose children changed while unmounted never paints with its old height.
+  const measureElement = useCallback(
+    (el: Element, entry: ResizeObserverEntry | undefined) =>
+      Math.round(entry?.borderBoxSize?.[0]?.blockSize ?? (el as HTMLElement).offsetHeight),
     [],
   )
-  const getItemKey = useCallback((i: number) => rowsRef.current[i]?.key ?? i, [])
   const v = useVirtualizer({
     count: rows.length,
     getScrollElement,
     scrollMargin: offset,
     estimateSize,
+    measureElement,
     overscan: 8,
     getItemKey,
   })
@@ -514,7 +523,7 @@ export function SessionList({
   return (
     <>
       {/* `shrink-0`: a flex item of the scroller; without it the column layout squeezes the measured height away. */}
-      <ul ref={list} className="relative block shrink-0 px-1.5" style={{ height: v.getTotalSize() }}>
+      <ul ref={list} className="relative block shrink-0" style={{ height: v.getTotalSize() }}>
         {v.getVirtualItems().map((item) => {
           const row = rows[item.index]
           if (!row) return null
@@ -524,7 +533,8 @@ export function SessionList({
               data-index={item.index}
               ref={v.measureElement}
               // A lingering root (no longer active) sits a little quieter below the working ones.
-              className={cn('absolute top-0 left-0 w-full', 'recent' in row && row.recent && 'opacity-70')}
+              // `px-1.5` lives on the `<li>` (not `<ul>`): `absolute left-0 w-full` ignores the containing block's padding.
+              className={cn('absolute top-0 left-0 w-full px-1.5', 'recent' in row && row.recent && 'opacity-70')}
               style={{ transform: `translateY(${item.start - offset}px)` }}
             >
               {'project' in row ? (

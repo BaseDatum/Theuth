@@ -1,0 +1,236 @@
+---
+title: External harnesses (ACP)
+description: Run Claude Code, Codex, OpenCode, omp, and Antigravity CLI as first-class top-level chats or subagents in theuth, with bundled harness plugins, unified MCP tools, and native mid-turn steering.
+---
+
+theuth speaks the **Agent Client Protocol (ACP v1)** over stdio so external coding harnesses — **Claude Code**, **Codex**, **OpenCode**, **omp (Oh My Pi)**, **Antigravity CLI (`agy acp`)**, or any other ACP v1 agent — work as first-class sessions inside theuth. You can start a top-level chat directly on a harness from the new-chat picker, or let theuth delegate repository work to a harness as a [subagent](/docs/automation/delegation). Every permission prompt, live transcript, model picker, cost counter, and restart recovery flows through the same theuth interface.
+
+## Prerequisites
+
+- The harness installed locally (or available via `npx` / `uvx` through the ACP registry) and signed in.
+- An entry in `~/.theuth/acp/agents.yaml`, added with `/acp add <id>` or Settings › Agent › **Harnesses**.
+- For spawning harnesses as subagents from a native chat: agent messaging switched on (`agent.communication`; see [Delegation](/docs/automation/delegation#prerequisites)). Top-level harness chats do not require `agent.communication`.
+
+## Adding, probing, and logging in
+
+Register harnesses from the desktop app or the terminal UI:
+
+- **Desktop:** open Settings › Agent › **Harnesses**. Pick a harness from **Registry** and click **Add**, then click **Probe** to verify connectivity and login status. When a harness reports `login required`, click **Log in** right on its row (if the harness exposes multiple agent auth methods, pick one from the selector beside **Log in**; if it requires a CLI command, the row shows the exact command to run).
+- **Terminal UI:** run `/acp` to browse installed harnesses and the public registry (`p` probes, Enter adds a registry entry, `d` or Backspace removes one), or run `/acp add <registry-id>` and `/acp remove <name>`.
+
+Registry entries are fetched from `cdn.agentclientprotocol.com` and cached in `~/.theuth/acp/registry.json` for 24 hours. `npx` packages become `npx -y <pkg>`, `uvx` packages become `uvx <pkg>`, and standalone binaries use an existing executable on `PATH` or download into `~/.theuth/acp/bin/<id>/` with SHA-256 verification.
+
+`~/.theuth/acp/agents.yaml` is read on every spawn and every `/acp` command — edits take effect immediately with no engine restart.
+
+## Top-level harness chats
+
+External harnesses are not limited to subagent children. In the desktop app, you can start a **top-level chat** directly on any configured harness:
+
+1. Open a new chat and choose the harness from the **harness picker** beneath the composer (alongside the target machine selector when you have a paired [mesh](/docs/automation/mesh)).
+2. Pick the working folder, and optionally pick the harness's model and effort level.
+3. Send your prompt (including image or file attachments where the harness supports them).
+
+Inside a top-level harness chat:
+
+- **`/model` and `/effort`** route directly to the harness's live config options (`session/set_config_option`) when the harness exposes them.
+- **Session actions** such as fork, title, and archive map onto ACP v1 session capabilities where supported.
+- **Native-only controls** that do not apply to external harnesses — endless memory, Private mode, and [Advisor](/docs/automation/delegation#advisor-and-consult) — are hidden automatically.
+- **Permission prompts** from the harness surface as normal theuth Allow/Deny cards in the chat, Inbox, terminal UI, phone, and messaging channels.
+- **Restart durability**: interrupted mid-turn harness sessions reload via `session/load` when the harness supports it, or resume with a concise handoff note.
+
+## Antigravity CLI (`agy acp`)
+
+theuth supports Google's built-in **Antigravity CLI** ACP server (`agy acp`, Antigravity CLI ≥ 1.5.5 recommended; ACP was introduced in 1.5.0) as well as the standalone legacy `agy_acp_server` binary.
+
+- **Built-in CLI (`agy acp`)**: detected automatically from command `agy` / `antigravity` with arg `acp`, `agentInfo.name` `"Antigravity ACP Server"`, or `agents.yaml` keys `agy` / `antigravity`. Defaults to `reports: {permission: true, turn_end: true, session_load: true}` and `steer: native` (CLI ≥ 1.5.0).
+- **Legacy (`agy_acp_server.par`)**: detected from the `agy_acp_server` binary or legacy `antigravity-acp` entry. Defaults to conservative all-`false` `reports` and `steer: queue` (because `session/cancel` can stall the legacy server).
+- **Model-ID normalization**: theuth strips legacy effort suffixes (`-minimal`, `-low`, `-medium`, `-high`, `-xhigh`, `-extra`, `-max`) before calling `session/set_config_option` so base model IDs map cleanly alongside `agy acp`'s separate `thought_level` option (`low`, `medium`, `high`, `xhigh`), while preserving literal server values that have no bare base model.
+
+### Upgrading from legacy `agy_acp_server`
+
+When `agy` ≥ 1.5.5 is on `PATH` and `agents.yaml` still points at `agy_acp_server`, Settings › Agent › **Harnesses** shows an upgrade hint and a **Switch to agy acp** button (theuth never rewrites `agents.yaml` automatically). To switch manually:
+
+1. Install or upgrade Antigravity CLI (`brew install --cask antigravity-cli` or `brew upgrade`) and sign in (`agy` or `agy acp --login`).
+2. Either click **Switch to agy acp** in Settings › Agent › **Harnesses**, re-add via `/acp remove antigravity-acp` then `/acp add antigravity-acp`, or edit `~/.theuth/acp/agents.yaml`:
+
+```yaml
+antigravity-acp:
+  command: /opt/homebrew/bin/agy
+  args: [acp]
+  description: Google Antigravity CLI (built-in ACP server)
+```
+
+Remove any legacy `steer: queue` or all-`false` `reports:` overrides if you want the CLI defaults.
+
+## Unified `theuth` MCP server
+
+By default (`mcp: true`), every ACP harness session receives an embedded stdio MCP server named `theuth` (`t mcp --session <id> [--allow <glob>...]`) in `session/new.mcpServers` and `session/load.mcpServers`. Every tool call runs **as that theuth session** — inheriting its working directory, approval policy, risk ceiling, cost ledger, and secret placeholder handling.
+
+What the `theuth` MCP server exposes:
+
+- **Core collaboration & runtime tools**: `list_skills`, `load_skill`, `send_message` (`to` defaults to `parent` for child sessions and is required for top-level sessions), and `theuth_python` (this session's persistent Monty Python runtime).
+- **Workspace & orchestration tools**: the session's registry tools — including tasks, knowledge, documents/notes, notebooks, whiteboards, decks, UI presentation (`show`, `app`, `show_view`, `show_whiteboard`, `show_deck`), web search/scrape, schedules, code index, `spawn_subagent`, `discover_peers`, `wait_peer`, `stop_subagent`, external MCP servers installed in theuth, and the six line-reference text tools (`read_file`, `edit`, `move_text`, `copy_text`, `indent`, `clip`).
+- **Always excluded**: harness-owned native tools (`write_file`, `shell`, PTY, `glob`, `grep`, `list_dir`), owner-only admin tools, dreaming-only tools, and `experiment_*` tools.
+- **Opt-in families (`mcp_allow`)**: `computer_*`, `applescript`, `shortcuts`, `powershell`, Home Assistant, MikroTik/RouterOS, Kubernetes, and ArgoCD tools are excluded by default. Pass repeatable globs in `agents.yaml` under `mcp_allow` (or `--allow` when testing `t mcp --session` manually) to enable them for a harness:
+
+```yaml
+claude-acp:
+  command: npx
+  args: ["-y", "@agentclientprotocol/claude-agent-acp"]
+  skills_dir: .claude/skills
+  mcp_allow:
+    - "computer_*"
+    - "kubernetes__*"
+```
+
+Set `mcp: false` on an `agents.yaml` entry to opt out of the `theuth` MCP server entirely. If a harness rejects `mcpServers` at connect time, theuth retries once without it. See [MCP](/docs/reference/mcp) for the full `t mcp` reference.
+
+## Bundled harness plugins and `t hook`
+
+theuth embeds lightweight integration plugins for **Claude Code**, **Codex**, **omp**, and **Antigravity** and enables them by default (`plugin: true`). On spawn, theuth extracts the embedded assets to `~/.theuth/harness-plugins/<name>/` (overwriting files only when their content hash changes so trust hashes stay stable).
+
+Every ACP harness process spawned by theuth receives five environment variables:
+
+| Variable | Value |
+|---|---|
+| `THEUTH_SESSION_ID` | Session UUID. Also the activation gate — when unset or empty, every hook exits immediately as a no-op so standalone harness usage is unaffected. |
+| `THEUTH_DATA_DIR` | Absolute path to the running engine's data directory (default `~/.theuth`). |
+| `THEUTH_BIN` | Absolute path of the running `t` executable. |
+| `THEUTH_HARNESS` | The `agents.yaml` entry key (for example `claude-acp`, `codex`, `omp`, `antigravity-acp`). |
+| `THEUTH_PARENT` | Parent session UUID for child sessions, or empty for top-level sessions. |
+
+The plugins provide:
+
+1. **Collaboration context (`theuth-collab` skill)**: teaches the harness how to use `theuth` MCP tools, coordinate with parents and peers via `send_message`, and follow child-session rules.
+2. **Lifecycle telemetry via `t hook`**: each hook pipes its JSON payload (capped at 256 KiB) to:
+
+```sh
+"$THEUTH_BIN" --data-dir "$THEUTH_DATA_DIR" hook \
+  --session "$THEUTH_SESSION_ID" \
+  --harness <claude|codex|omp|antigravity> \
+  --event <EventName>
+```
+
+`t hook` forwards the event to the engine's `harness_hook` RPC with a 1.5 s timeout and **always exits `0`** so a busy or restarting engine never stalls a harness. Only Claude Code `SessionStart` prints structured JSON (`hookSpecificOutput.additionalContext`) on stdout; all other harness/event combinations print nothing.
+
+### Per-harness loading and side effects
+
+| Harness | Plugin directory | How theuth loads it | Touches user home config? |
+|---|---|---|---|
+| **Claude Code** | `harness-plugins/claude-code/` | Per-session ACP `_meta.claudeCode.options.plugins` (`[{ type: "local", path }]`) | **No.** `~/.claude/` is untouched. |
+| **Codex** | `harness-plugins/codex/` | Per-session `CODEX_CONFIG` JSON env built from `codex-config.json` | **No** (Codex writes approved hook hashes to `~/.codex/config.toml` under `[hooks.state]` after `/hooks` trust). |
+| **omp** | `harness-plugins/omp/` | Per-process `-e <data_dir>/harness-plugins/omp/theuth.ts` on `omp acp` | **No.** `~/.omp/` is untouched. |
+| **Antigravity** | `harness-plugins/antigravity/` | Copies plugin to `~/.gemini/config/plugins/theuth/` and idempotently merges the `"theuth"` key into `~/.gemini/config/hooks.json` | **Yes** (`~/.gemini/config/plugins/theuth/` and `"theuth"` key in `~/.gemini/config/hooks.json`, gated on `THEUTH_SESSION_ID`). |
+
+### Per-harness setup notes
+
+- **Codex (one-time `/hooks` trust):** Codex enforces SHA-256 hash trust on non-managed hooks and skips them until approved once. Start a Codex session, run `/hooks` in the Codex CLI (or open **Settings → Hooks** in Codex Desktop), and trust the `theuth-hook` entries (`SessionStart`, `SubagentStart`, `SubagentStop`, `PermissionRequest`, `PreToolUse`, `PostToolUse`, `Stop`, `Interrupt`). Because theuth only overwrites extracted files when their content hash changes, you only re-trust if an upgrade changes a hook script. Note also that Codex's internal subagents do not currently inherit per-thread `session/new.mcpServers`; prefer theuth's `spawn_subagent` when child agents need `theuth` MCP tools.
+- **Claude Code (`skills_dir`):** Set `skills_dir: .claude/skills` on your `claude-acp` entry so materialized session skills land where Claude Code discovers them natively.
+- **Antigravity (`PreToolUse` stdout):** Antigravity parses hook stdout strictly as protojson and denies tools if `PreToolUse` returns `{}`. Both `antigravity/hooks.json` and `antigravity/bin/theuth-hook` always emit `{"decision":"allow"}` for `PreToolUse` (deferring to Antigravity's normal permission policy, never auto-approving) and `{}` for `SessionStart`, `PostToolUse`, and `Stop` when outside a theuth session.
+- **OpenCode:** OpenCode already exposes rich ACP metadata (`opencode/session/child_update`) and dedicated handling in theuth, so it does not use an extracted plugin.
+
+### Disabling a bundled plugin
+
+Set `plugin: false` on an entry in `~/.theuth/acp/agents.yaml` to opt out on the next spawn:
+
+```yaml
+claude-acp:
+  command: npx
+  args: ["-y", "@agentclientprotocol/claude-agent-acp"]
+  skills_dir: .claude/skills
+  plugin: false
+```
+
+For Claude Code, Codex, and omp, no cleanup is needed. For Antigravity, setting `plugin: false` stops future syncs; remove `~/.gemini/config/plugins/theuth/` and the `"theuth"` key from `~/.gemini/config/hooks.json` if you also want to delete the previously merged global files.
+
+## Mid-turn steering (`steer: native`)
+
+When you or a peer message an ACP session while a turn is already in flight, `steer:` controls how the message is delivered:
+
+| Value | Behavior |
+|---|---|
+| `native` *(default)* | Uses a harness-native mid-turn steering mechanism when detected at `initialize`, without cancelling the active turn; falls back to `interrupt` when unsupported. |
+| `interrupt` | Batches messages arriving within `steer_window_ms` (1500 ms), sends `session/cancel`, and re-prompts immediately with the message(s) and a note to resume. |
+| `queue` | Holds the message until the active `session/prompt` returns. Default when `steer:` is omitted on legacy `agy_acp_server`. |
+
+Native steering mechanisms detected automatically:
+
+| Harness | Detection | Wire mechanism |
+|---|---|---|
+| **Codex** (`codex-acp` ≥ 2.12) | `initialize._meta.steering.supported == true` | `_session/steering` request (active prompt stays open) |
+| **Claude Code** (`claude-agent-acp` ≥ 0.113) | `initialize._meta.steering.supported == true` | `_session/steering` request |
+| **Claude Code** (older v1) | `agentCapabilities._meta.claudeCode.promptQueueing == true` | Concurrent `session/prompt` |
+| **Antigravity CLI** (`agy acp` ≥ 1.5.0) | `"Antigravity ACP Server"` version ≥ 1.5.0 | Concurrent `session/prompt` (steers after current tool call) |
+| **Antigravity legacy** (`agy_acp_server.par`) | Legacy binary | Not supported — defaults to `queue` |
+| **omp / OpenCode / other** | None advertised | Falls back to `interrupt` |
+
+If a harness stops streaming after a steered message, theuth nudges it after `nudge_after_secs` (default `20`; `0` disables) up to `max_nudges` (default `1`) times before reporting an error.
+
+## Reference: `~/.theuth/acp/agents.yaml`
+
+Read on every spawn and every `/acp` call; no restart required.
+
+```yaml
+claude-acp:
+  command: npx
+  args: ["-y", "@agentclientprotocol/claude-agent-acp"]
+  description: Claude Code over ACP         # shown to the model in spawn_subagent
+  env: {}                                   # merged over theuth's environment
+  model: null                               # display-only fallback when harness reports no model
+  skills: true                              # write requested skills into cwd; default true
+  skills_dir: .claude/skills                # relative to cwd; default .agents/skills
+  mcp: true                                 # mount t mcp --session; default true
+  mcp_allow: []                             # extra --allow <glob> patterns for opt-in tools
+  plugin: true                              # load bundled harness plugin; default true
+  steer: native                             # native (default) | interrupt | queue
+  steer_window_ms: 1500                     # batching window for interrupt steering
+  nudge_after_secs: 20                      # silence watch after steer; 0 = off
+  max_nudges: 1                             # nudges before showing an error
+  reports: {permission: true, turn_end: true, session_load: false} # optional override
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `command` *(required)* | — | Executable or command name. |
+| `args` | `[]` | Arguments that put the harness into ACP stdio mode. |
+| `env` | `{}` | Extra environment variables merged over theuth's environment. |
+| `description` | `null` | Shown to the parent model in `spawn_subagent` and in Settings. |
+| `model` | `null` | Display-only label when the harness reports no model option; never sent on the wire. |
+| `skills` | `true` | Materialize requested theuth skills into `skills_dir` inside the session's `cwd`. |
+| `skills_dir` | `.agents/skills` | Relative directory inside `cwd` for materialized skills (use `.claude/skills` for Claude Code). |
+| `mcp` | `true` | Attach `t mcp --session <id>` in `mcpServers`. |
+| `mcp_allow` | `[]` | Repeatable `--allow <glob>` patterns enabling opt-in tool families on `t mcp --session`. |
+| `plugin` | `true` | Extract and load theuth's bundled plugin for Claude Code, Codex, omp, or Antigravity. |
+| `steer` | `native` (`queue` on legacy `agy_acp_server`) | Mid-turn steering mode: `native`, `interrupt`, or `queue`. |
+| `steer_window_ms` | `1500` | Batching window in milliseconds for `interrupt` steering. |
+| `nudge_after_secs` | `20` | Seconds without activity after a steer before sending a nudge (`0` = off). |
+| `max_nudges` | `1` | Maximum nudges per silence before surfacing an error. |
+| `reports` | Built-in table by harness | `{permission, turn_end, session_load}` capability override. Built-in defaults mark `permission` and `turn_end` true for omp, OpenCode, Claude Code, Codex, and `agy acp`; `session_load` is true for omp and `agy acp`. |
+
+## Safety and permissions
+
+- **Forwarded permission gate**: every `session/request_permission` from an external harness surfaces as a theuth Allow/Deny card. Dismissing a card leaves the decision to the harness rather than hard-aborting the turn.
+- **MCP tools follow session policy**: tools called through the `theuth` MCP server go through theuth's tool registry, risk policy, `always_ask` rules, and secret placeholder redaction for that session.
+- **Advisory tool ceilings**: a `tools: read_only` cap on `spawn_subagent` is enforced strictly on `theuth` MCP calls, but for the harness's own native tools it is passed only as text in the brief; rely on the harness's permission prompts for those.
+- **Standalone isolation**: every bundled hook helper checks `THEUTH_SESSION_ID` first and exits immediately as a no-op outside theuth. `t hook` enforces a 1.5 s ceiling and always exits `0`.
+- **Private sessions**: external harnesses cannot be used in private sessions.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Probe shows `login required: <cmd>` | The harness is not signed in | Click **Log in** on the harness row in Settings › Agent › **Harnesses**, or run the shown command in a terminal and click **Probe** again. |
+| Codex hooks never fire in theuth | Non-managed hooks are untrusted in Codex | Run `/hooks` in Codex CLI (or **Settings → Hooks** in Codex Desktop) and trust the `theuth-hook` entries once. |
+| Antigravity denies every tool call | `~/.gemini/config/hooks.json` `PreToolUse` command returned `{}` instead of `{"decision":"allow"}` | Start a new Antigravity session in theuth so it repairs the `"theuth"` hook entry, or remove the `"theuth"` key from `~/.gemini/config/hooks.json`. |
+| Legacy `agy_acp_server` stalls when steered mid-turn | `session/cancel` stalls the legacy server | Upgrade to `agy acp` (click **Switch to agy acp** in Settings › Agent › **Harnesses**), or set `steer: queue` on the legacy entry. |
+| Harness cannot see `computer_*` or Kubernetes tools in `theuth` MCP | Opt-in tool families are excluded by default | Add matching patterns under `mcp_allow:` in `agents.yaml` (for example `["computer_*"]`). |
+| `spawn failed: timeout` on Probe | Command missing from `PATH`, wrong args, or harness hung during `initialize` | Check `~/.theuth/logs/acp-<name>.log` and verify `command` / `args` in `agents.yaml`. |
+
+## Related
+
+- [Delegation and subagents](/docs/automation/delegation): spawning harnesses as subagents, watch-only children, stalls, and `stop_subagent`
+- [MCP](/docs/reference/mcp): `t mcp --session` and external MCP server configuration
+- [Skills](/docs/reference/skills): bundled skills including `theuth-collab`
+- [Configuration](/docs/reference/configuration): `acp/agents.yaml` and `~/.theuth/harness-plugins/`
+- [Tools and permissions](/docs/reference/tools-permissions): approval cards, risk levels, and Always Ask
+- [Troubleshooting](/docs/reference/troubleshooting)

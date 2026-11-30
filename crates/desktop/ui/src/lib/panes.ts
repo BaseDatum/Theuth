@@ -11,7 +11,7 @@ import { create } from 'zustand'
 import { emptyDocument, type LayoutDocument, type LayoutNode, type PanelNode, type Placement, sanitize, type SplitNode, type ViewInfo, type ViewRecord, type WorkspaceHandle } from '@danfessler/trellis'
 import { useEngines } from '@/link/engines'
 import { openPopout, POPOUT } from '@/lib/popout'
-import { availableViews, normalizeViewPath, validateViewPath, type ViewCatalogEntry, viewTitle } from '@/lib/view-title'
+import { availableViews, normalizeViewPath, parseSessionViewPath, validateViewPath, type ViewCatalogEntry, viewTitle } from '@/lib/view-title'
 import { isWeb, type WebView, useWebViews, webId, webLeaf } from '@/lib/web-views'
 
 /** Where a view lands beside `target`: one of its panel's edges (a split), `tab` (a tab of its panel, made active) or
@@ -337,7 +337,7 @@ let wanted: string | null = null
 /** Moves the URL to a chat the user picked or closed into (`Panes` wires the router). */
 let go: ((session: string) => void) | null = null
 /** A drag dropped onto the main inset while `ws === null`: flushed as soon as `attachWorkspace` mounts. */
-let pendingDrop: { payload: DragPayload; edge: Edge; select?: boolean } | null = null
+let pendingDrop: { payload: DragPayload; edge: Edge; select?: boolean; preserveFocus?: boolean } | null = null
 export const hasPendingDrop = (): boolean => pendingDrop !== null
 export function clearPendingDrop(): void {
   pendingDrop = null
@@ -1096,13 +1096,20 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
   sync()
   if (wanted) usePanes.getState().show(wanted)
   if (pendingDrop) {
-    const { payload, edge, select } = pendingDrop
+    const { payload, edge, select, preserveFocus } = pendingDrop
     pendingDrop = null
-    const { focused, leaves } = usePanes.getState()
+    const { focused, selected, leaves } = usePanes.getState()
     const anchor = focused ?? leaves[0] ?? ''
-    if (placePayload(anchor, payload, edge) && select) {
+    if (placePayload(anchor, payload, edge)) {
       const { leaf } = payloadLeafAndSpec(payload)
-      usePanes.getState().select(leaf)
+      if (preserveFocus) {
+        const after = usePanes.getState()
+        const nextFocused = focused && after.leaves.includes(focused) ? focused : after.focused
+        const nextSelected = select ? leaf : (selected === null || after.leaves.includes(selected) ? selected : after.selected)
+        usePanes.setState({ focused: nextFocused, selected: nextSelected })
+      } else if (select) {
+        usePanes.getState().select(leaf)
+      }
     }
   }
   return () => {
@@ -1420,11 +1427,73 @@ export function applyLayoutOp(
         return { kind: 'failed', reason: checked.reason }
       }
       const path = checked.normalized
+      const chatSession = parseSessionViewPath(path)
+      const edge = placementToEdge(layoutOp.placement)
+
+      if (chatSession !== null) {
+        const leaf = chatSession
+        const spec = chatSpec(leaf)
+        const liveTitle = paneTitleOf(leaf, ws?.getDocument().views[leaf] ?? views[leaf], ws)
+        const title = layoutOp.title?.trim() || (liveTitle && liveTitle !== CHAT ? liveTitle : '') || viewTitle(path)
+
+        if (!ws) {
+          if (!navigate) return { kind: 'failed', reason: 'workspace is not mounted' }
+          const dropEdge: Edge = edge === 'tab' ? 'right' : edge
+          pendingDrop = {
+            payload: { kind: 'chat', session: leaf },
+            edge: dropEdge,
+            select: Boolean(layoutOp.focus),
+            preserveFocus: dropEdge !== 'center',
+          }
+          navigate(session ? `/c/${encodeURIComponent(session)}` : `/c/${encodeURIComponent(leaf)}`)
+          return { kind: 'done', result: { pane: leaf, path, title, reused: false } }
+        }
+
+        if (layoutOp.target && !leaves.includes(layoutOp.target)) {
+          return { kind: 'failed', reason: `target pane not found: ${layoutOp.target}` }
+        }
+
+        const reused = leaves.includes(leaf)
+        const anchor = layoutOp.target ?? (session && leaves.includes(session) ? session : (focused ?? selected ?? leaves[0] ?? ''))
+        if (edge === 'tab' && anchor && !isFrame(anchor)) {
+          return { kind: 'failed', reason: 'chat tabs are user-only; split instead of tabbing chats together' }
+        }
+
+        const prevFocused = focused
+        const prevSelected = selected
+
+        if (reused) {
+          if (layoutOp.target || (layoutOp.placement && layoutOp.placement !== 'beside')) {
+            if (anchor !== leaf) placeView(anchor, leaf, edge, spec)
+            else revealView(leaf)
+          } else {
+            revealView(leaf)
+          }
+        } else {
+          placeView(anchor, leaf, layoutOp.placement ? edge : 'right', spec)
+        }
+
+        const after = usePanes.getState()
+        const replacedFocused = edge === 'center' && prevFocused !== null && !after.leaves.includes(prevFocused)
+        if (replacedFocused) {
+          usePanes.setState({ focused: leaf, selected: leaf })
+          if (!isDraft(leaf) && navigate) navigate(`/c/${encodeURIComponent(leaf)}`)
+        } else {
+          const nextFocused = prevFocused && after.leaves.includes(prevFocused) ? prevFocused : (after.focused ?? leaf)
+          const nextSelected = layoutOp.focus
+            ? leaf
+            : (prevSelected === null || after.leaves.includes(prevSelected) ? prevSelected : after.selected)
+          if (layoutOp.focus) revealView(leaf)
+          usePanes.setState({ focused: nextFocused, selected: nextSelected })
+        }
+
+        return { kind: 'done', result: { pane: leaf, path, title, reused } }
+      }
+
       const title = viewTitle(path, layoutOp.title)
       const props = layoutOp.title ? { path, title: layoutOp.title } : { path }
       const leaf = tileLeaf(makeTileId('view', '', path))
       const spec = tileSpec('view', '', props)
-      const edge = placementToEdge(layoutOp.placement)
 
       if (!ws) {
         if (!navigate) return { kind: 'failed', reason: 'workspace is not mounted' }

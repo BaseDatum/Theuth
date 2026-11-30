@@ -7,9 +7,11 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::future::Future;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+use kameo::actor::ActorRef;
 use runtime::{Runtime, SessionId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -311,12 +313,115 @@ pub fn validate_view_path(raw: &str) -> Result<String, String> {
     Ok(raw.to_owned())
 }
 
+/// If `path` is a chat session route (`/c/<id>`, `/sessions/<id>`, or `/session/<id>`,
+/// with optional trailing `/` and optional `?query`/`#hash` suffix), return `(raw_id, suffix)`.
+///
+/// Multi-segment paths such as `/c/<id>/extra` and bare prefixes (`/c`, `/c/`, `/sessions`)
+/// return `None`.
+pub fn parse_session_view_path(path: &str) -> Option<(&str, &str)> {
+    let split_at = path.find(['?', '#']).unwrap_or(path.len());
+    let (raw_pathname, suffix) = path.split_at(split_at);
+    let pathname = raw_pathname.strip_suffix('/').unwrap_or(raw_pathname);
+    let raw_id = pathname
+        .strip_prefix("/c/")
+        .or_else(|| pathname.strip_prefix("/sessions/"))
+        .or_else(|| pathname.strip_prefix("/session/"))?;
+    if raw_id.is_empty() || raw_id.contains('/') {
+        return None;
+    }
+    Some((raw_id, suffix))
+}
+
+/// Resolved route path for `show_view`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedViewPath {
+    /// Canonical route path (session aliases normalised to `/c/<id>`).
+    pub path: String,
+    /// Display title from the session store when `path` is a chat session route.
+    pub session_title: Option<String>,
+}
+
+/// Validate and normalise a `show_view` path, checking chat session routes
+/// (`/c/<id>`, `/sessions/<id>`, `/session/<id>`) against `lookup`.
+///
+/// `lookup` returns `Ok(Some(title))` when the session exists (`title` may be `None` or empty),
+/// `Ok(None)` when no such session exists, or `Err(reason)` if the store cannot be queried.
+pub async fn resolve_view_path_with<F, Fut>(
+    raw: &str,
+    lookup: F,
+) -> Result<ResolvedViewPath, String>
+where
+    F: FnOnce(SessionId) -> Fut,
+    Fut: Future<Output = Result<Option<Option<String>>, String>>,
+{
+    let validated = validate_view_path(raw)?;
+    let Some((raw_id, suffix)) = parse_session_view_path(&validated) else {
+        return Ok(ResolvedViewPath {
+            path: validated,
+            session_title: None,
+        });
+    };
+    let session_id: SessionId = raw_id
+        .parse()
+        .map_err(|_| format!("unknown session '{raw_id}': not a valid session id"))?;
+    let Some(title) = lookup(session_id).await? else {
+        return Err(format!("session '{session_id}' not found"));
+    };
+    let session_title = title.map(|t| clean_title(&t)).filter(|t| !t.is_empty());
+    Ok(ResolvedViewPath {
+        path: format!("/c/{session_id}{suffix}"),
+        session_title,
+    })
+}
+
+/// Look up `id` in the agent supervisor's session store (durable store first, then private tree
+/// when the caller itself is private). Advisor sessions are hidden.
+async fn lookup_session(
+    id: SessionId,
+    caller: SessionId,
+    caller_is_private: bool,
+) -> Result<Option<Option<String>>, String> {
+    let agents = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+        .ok()
+        .flatten()
+        .ok_or_else(|| format!("cannot verify session '{id}': agent actor is not running"))?;
+    let store = agents
+        .ask(agent::DurableStore)
+        .await
+        .map_err(|e| format!("cannot verify session '{id}': {e}"))?;
+    match store.session(id).await {
+        Ok(Some(summary)) => {
+            if summary.kind == agent::SessionKind::Advisor {
+                return Ok(None);
+            }
+            return Ok(Some(Some(summary.title)));
+        }
+        Ok(None) => {}
+        Err(e) => return Err(format!("cannot verify session '{id}': {e:#}")),
+    }
+    if caller_is_private {
+        match agents
+            .ask(agent::ReadSession {
+                session: id,
+                caller,
+            })
+            .await
+        {
+            Ok(read) => return Ok(Some(Some(read.summary.title))),
+            Err(kameo::error::SendError::HandlerError(_)) => return Ok(None),
+            Err(e) => return Err(format!("cannot verify session '{id}': {e}")),
+        }
+    }
+    Ok(None)
+}
+
 /// Arguments of `show_view`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ShowViewArgs {
     /// App route path starting with `/`, e.g. `/tasks`, `/notebooks`, `/notes`, `/knowledge`,
     /// `/agents`, `/routines`, `/meetings`, `/whiteboards`, `/decks`, `/artifacts`, `/autoresearch`,
-    /// `/skills`, `/attention`, `/costs`, or `/settings/appearance`.
+    /// `/skills`, `/attention`, `/costs`, `/settings/appearance`, or a chat session
+    /// `/c/<session_id>` (aliases `/sessions/<id>`, `/session/<id>`).
     pub path: String,
     /// Optional pane title override.
     pub title: Option<String>,
@@ -344,23 +449,29 @@ impl Tool for ShowViewTool {
     type Args = ShowViewArgs;
 
     fn description(&self) -> String {
-        "Open any theuth app view in a workspace pane beside the chat (or at a chosen placement). \
-         Pass an app route path starting with `/`, such as `/tasks`, `/notebooks`, `/notes`, \
-         `/knowledge`, `/agents`, `/routines`, `/meetings`, `/whiteboards`, `/decks`, `/artifacts`, \
-         `/autoresearch`, `/skills`, `/attention`, `/costs`, or `/settings/appearance`. \
-         Optional `placement` (`beside`, `left`, `right`, `top`, `bottom`, `tab`, `replace`), \
-         `target` pane id (from `pane_list`), `title`, and `focus`. Call `pane_list()` for \
-         the live `available_views` catalog (including detail templates and plugin views). \
-         Reuses an existing pane already showing the same path. Opening a view never closes or \
-         replaces a pane showing something else: a new pane joins the panel of other views as a \
-         tab, or splits beside the chat; only an explicit `placement: replace` swaps the target \
-         pane out."
+        "Open any theuth app view or an existing chat session in a workspace pane beside the chat \
+         (or at a chosen placement). Pass an app route path starting with `/`, such as `/tasks`, \
+         `/notebooks`, `/notes`, `/knowledge`, `/agents`, `/routines`, `/meetings`, `/whiteboards`, \
+         `/decks`, `/artifacts`, `/autoresearch`, `/skills`, `/attention`, `/costs`, \
+         `/settings/appearance`, or `/c/<session_id>` (aliases `/sessions/<id>`, `/session/<id>`; \
+         get session ids from `search()` or `session_read()`). Optional `placement` (`beside`, \
+         `left`, `right`, `top`, `bottom`, `tab`, `replace`), `target` pane id (from `pane_list`), \
+         `title`, and `focus`. Call `pane_list()` for the live `available_views` catalog \
+         (including detail templates such as `/c/<session_id>` and plugin views). Reuses an \
+         existing pane already showing the same path or session. Opening a view or chat never \
+         closes, replaces, or navigates away from the calling chat: a new view joins the panel of \
+         other views as a tab or splits beside the chat, and a chat session splits beside it; only \
+         an explicit `placement: replace` swaps the target pane out."
             .into()
     }
 
     async fn call(&self, args: ShowViewArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        let path = match validate_view_path(&args.path) {
-            Ok(p) => p,
+        let resolved = match resolve_view_path_with(&args.path, |id| {
+            lookup_session(id, cx.session, cx.resources.is_private())
+        })
+        .await
+        {
+            Ok(r) => r,
             Err(msg) => return Ok(ToolOutput::err(format!("show_view: {msg}"))),
         };
         let target = match args.target {
@@ -376,8 +487,10 @@ impl Tool for ShowViewTool {
         let title = args
             .title
             .map(|t| clean_title(&t))
-            .filter(|t| !t.is_empty());
+            .filter(|t| !t.is_empty())
+            .or(resolved.session_title);
 
+        let path = resolved.path;
         let op = LayoutOp::OpenView {
             path: path.clone(),
             title,
@@ -654,6 +767,119 @@ mod tests {
         assert!(validate_view_path("/tasks\x00").is_err());
         let too_long = format!("/{}", "a".repeat(MAX_PATH_CHARS));
         assert!(validate_view_path(&too_long).is_err());
+    }
+
+    #[test]
+    fn parse_session_view_path_matches_canonical_and_aliases_only() {
+        let id = "01a1da63-45bb-7219-9a5e-529e7e61b8d4";
+        assert_eq!(parse_session_view_path(&format!("/c/{id}")), Some((id, "")));
+        assert_eq!(
+            parse_session_view_path(&format!("/sessions/{id}")),
+            Some((id, ""))
+        );
+        assert_eq!(
+            parse_session_view_path(&format!("/session/{id}")),
+            Some((id, ""))
+        );
+        assert_eq!(
+            parse_session_view_path(&format!("/sessions/{id}/")),
+            Some((id, ""))
+        );
+        assert_eq!(
+            parse_session_view_path(&format!("/session/{id}?tab=1#top")),
+            Some((id, "?tab=1#top"))
+        );
+
+        // Non-session or malformed session paths do not match.
+        for other in [
+            "/tasks",
+            "/notes/abc",
+            "/projects/sessions",
+            "/c",
+            "/c/",
+            "/sessions",
+            "/sessions/",
+            "/session",
+            "/session/",
+            &format!("/c/{id}/extra"),
+            &format!("/sessions/{id}/extra"),
+        ] {
+            assert_eq!(parse_session_view_path(other), None, "for {other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_view_path_normalises_aliases_validates_sessions_and_preserves_other_routes() {
+        let known: SessionId = "01a1da63-45bb-7219-9a5e-529e7e61b8d4".parse().unwrap();
+        let unknown: SessionId = "01a1da63-45bb-7219-9a5e-000000000000".parse().unwrap();
+
+        let lookup = |id: SessionId| async move {
+            if id == known {
+                Ok(Some(Some("Sprint review\nnotes".to_owned())))
+            } else {
+                Ok(None)
+            }
+        };
+
+        // Canonical path, aliases, trailing slash, and uppercase UUID all normalise to `/c/<id>`.
+        for input in [
+            format!("/c/{known}"),
+            format!("/sessions/{known}"),
+            format!("/session/{known}"),
+            format!("/sessions/{known}/"),
+            format!("/c/{}", known.to_string().to_uppercase()),
+        ] {
+            let resolved = resolve_view_path_with(&input, lookup).await.unwrap();
+            assert_eq!(resolved.path, format!("/c/{known}"), "for {input}");
+            assert_eq!(
+                resolved.session_title.as_deref(),
+                Some("Sprint review notes")
+            );
+        }
+
+        // Unknown existing-syntax UUID returns a clear error naming the id.
+        let err = resolve_view_path_with(&format!("/sessions/{unknown}"), lookup)
+            .await
+            .unwrap_err();
+        assert!(err.contains(&unknown.to_string()), "got: {err}");
+        assert!(err.contains("not found"), "got: {err}");
+
+        // Invalid non-UUID session id returns a clear error naming the bad id.
+        let bad = resolve_view_path_with("/sessions/not-a-uuid", lookup)
+            .await
+            .unwrap_err();
+        assert!(bad.contains("not-a-uuid"), "got: {bad}");
+
+        // Non-session paths pass through unchanged without touching the session lookup.
+        for path in ["/tasks", "/notes/abc-123?tab=outline", "/settings/appearance"] {
+            let resolved = resolve_view_path_with(path, |_| async {
+                panic!("lookup must not run for non-session path {path}");
+            })
+            .await
+            .unwrap();
+            assert_eq!(resolved.path, path);
+            assert_eq!(resolved.session_title, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn show_view_description_and_prompt_document_session_routes() {
+        let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
+        let desc = ShowViewTool { rt }.description();
+        assert!(desc.contains("/c/<session_id>"), "desc: {desc}");
+        assert!(desc.contains("/sessions/<id>"), "desc: {desc}");
+        assert!(desc.contains("search()"), "desc: {desc}");
+        assert!(desc.contains("session_read()"), "desc: {desc}");
+
+        assert!(
+            crate::tools::PROMPT.contains("/c/<session id>"),
+            "prompt missing /c/<session id>"
+        );
+        assert!(
+            crate::tools::PROMPT.contains("search()")
+                && crate::tools::PROMPT.contains("session_read()"),
+            "prompt missing search()/session_read()"
+        );
     }
 
     /// `ViewOpenedCard.tsx` parses the first line; keep both in step.

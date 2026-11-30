@@ -3,7 +3,7 @@ title: Development
 description: Repository anatomy, the Rust and Bun toolchain, just recipes for checking, testing, the wire contract and packaging, plugin authoring against the runtime trait, the desktop app, and how this site is built.
 ---
 
-theuth is a single Rust workspace of 65 crates, three Bun projects (the
+theuth is a single Rust workspace of 72 crates, three Bun projects (the
 desktop UI and the `packages/apps` and `packages/documents` bundles that `t`
 runs in-process) and this site. This page is the map and the exact commands.
 Design rationale lives in the numbered design documents inside the
@@ -24,9 +24,7 @@ repository; they are internal working notes and are not published here.
 | `site/` | this website: React Router (SPA mode) with the docs under `site/content/docs/` |
 | `assets/`, `.cargo/config.toml`, `rust-toolchain.toml` | images; cmake policy shim and the aarch64-linux linker and flags; `channel = "stable"` |
 
-There is no CI configuration in the repository; the gates below are run by
-hand (`just check`, `just clippy`, `just test`, `just durability`) and by the
-release scripts.
+Release builds and packaging run in GitHub Actions (`.github/workflows/release.yml`; see Release below). Day-to-day verification gates are run locally with `just` (`just check`, `just clippy`, `just test`, `just durability`).
 
 ### Crates
 
@@ -42,16 +40,17 @@ or events of their own.
 | `tools` | tool registry, approval gate, `shell` and PTY jobs, file tools, the MCP client |
 | `agent` | the model loop (genai), sqlite sessions, Fractal context, skills, subagents, the Python runtime |
 | `tui` | the terminal UI (iocraft) |
-| `desktop` | Tauri 2 shell: macOS menubar app, Windows and Linux desktop, iOS link client; UI under `desktop/ui`, native companions under `desktop/companion*` |
-| `secrets`, `oauth` (library) | encrypted vault; PKCE loopback login and token store |
+| `desktop`, `tauri-plugin-ink` | Tauri 2 shell: macOS menubar app, Windows and Linux desktop, iOS link client; UI under `desktop/ui`, native companions under `desktop/companion*`; native freehand/Apple Pencil ink capture for Whiteboards |
+| `secrets`, `secrets-aws`, `secrets-bitwarden`, `aws-profiles` (library), `oauth` (library) | encrypted and sealed vault; AWS Secrets Manager external backend; Bitwarden and Sends external backend; shared AWS profile discovery; PKCE loopback login and token store |
+| `plugins` | external out-of-process plugin host (`~/.theuth/plugins/`), JSON-RPC broker, HMAC-signed grants, `plugin_*` agent tools and UI placements |
 | `models`, `markdown`, `cursor`, `chat-common` (libraries) | bundled models.dev catalog; streaming markdown; Cursor protocol client; helpers the chat adapters share |
 | `web`, `scrape`, `search-providers`, `search` (library), `routes`, `firecrawl-native` (library) | `search_web`/`read_url`, crawler, external engines, shared fuzzy matching, learned site routes, vendored crawler heuristics |
 | `browser`, `computer`, `webprofile` | embedded headless browser; screen, pointer, accessibility tree and clipboard; the shared, mesh-replicated browser profile |
-| `codeindex`, `knowledge`, `document`, `artifact`, `app`, `surface` (library) | code symbol index; knowledge bundle; Yjs documents; `show` files and PDFs; OpenUI apps; Mermaid/json-render catalog |
+| `codeindex`, `knowledge`, `document`, `decks`, `artifact`, `app`, `surface` (library) | code symbol index; knowledge bundle; Yjs documents and Whiteboards; collaborative live Decks with review-gated Monty scripts; `show` files and PDFs; OpenUI apps; Mermaid/json-render catalog |
 | `js-runtime` (library), `app-parser-stub` | the in-process `deno_core` runtime for the documents and app bundles; the `theuth-app-parser-<hash>` compatibility stub kept for installed updaters |
-| `schedule`, `tasks`, `roster`, `cells` | routines; task board; agents as files; user cells |
+| `schedule`, `tasks`, `roster`, `cells` | routines; task board and Projects; agents as files; user cells |
 | `decision`, `double`, `dreaming`, `autoresearch`, `evalcore` (library) | local decision oracle; the owner's double; the nightly routine; measured experiment loops; the eval core autoresearch and dreaming share |
-| `link`, `relay`, `nodes`, `mesh`, `replica`, `sessionsync`, `sandbox`, `a2a`, `acp` | phone/browser uplink and the `theuth-relay` binary; remote harnesses; iroh engine mesh; replication; transcript sync; ssh/docker/VM engines; A2A and contacts; ACP client |
+| `link`, `relay`, `nodes`, `mesh`, `replica`, `sessionsync`, `sandbox`, `cloudnodes`, `a2a`, `acp` | phone/browser uplink and the `theuth-relay` binary; remote harnesses; iroh engine mesh; replication; transcript sync; ssh/docker/VM/K8s engines; hosted cloud node provisioning (DigitalOcean, Fly.io); A2A and contacts; ACP client and bundled harness plugins |
 | `share`, `share-edge`, `share-proto` (library) | public sharing client plugin; the `theuth-share-edge` binary; their wire contract |
 | `mcp-server` (library) | theuth as an MCP server (started by `t` when `mcp_server.enabled`) |
 | `signal`, `slack`, `telegram` | the three channel frontends |
@@ -242,7 +241,12 @@ built with `just vm-image <tag>`.
 
 ## Writing a plugin
 
-The contract is small. From `crates/runtime/src/lib.rs`:
+theuth has two plugin models—choose the one that fits what you are building:
+
+- **External plugins** (for most extensions, integrations and custom UI): out-of-process child processes in Python, JavaScript/TypeScript, shell, Go, Ruby or Rust installed under `~/.theuth/plugins/<name>/` with a `plugin.yaml` manifest, capability grants and `t plugin new`. No Rust rebuild required. See [External plugins](/docs/reference/plugins).
+- **Built-in Rust workspace plugins** (below): compiled directly into the `t` binary as workspace crates implementing `runtime::Plugin`, for core harness subsystems.
+
+The built-in Rust contract is small. From `crates/runtime/src/lib.rs`:
 
 ```rust
 #[async_trait]

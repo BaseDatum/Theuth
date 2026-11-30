@@ -7,6 +7,8 @@ description: What a theuth session holds, how to find, resume, steer and stop on
 
 A session is one conversation with its settings: the model and reasoning effort, the working directory it was started in, an optional project label, its memory mode (**Fractal context** or epochs), an optional advisor, and the agent's full transcript. Every session has a UUID (shown by **Copy id** in the desktop app and in the `/sessions` picker in the terminal) and a title. Subagents spawned from a session are sessions of their own, nested under the parent (see [Delegation](/docs/automation/delegation)).
 
+**Top-level external harness sessions.** In addition to native theuth sessions, you can start a top-level chat directly on an installed ACP harness (Claude Code, Codex, OpenCode, omp, or Antigravity CLI) using the **Harness** picker below the composer on the desktop **New chat** view. Harness chats show a harness icon in the header, route `/model` and `/effort` to the harness, and skip native-only features such as private retention, Fractal context, `/shake`, and advisors. See [Harnesses](/docs/automation/harnesses).
+
 Everything is stored in `~/.theuth/sessions.sqlite`: messages, compaction epochs, the Fractal context tree, errors, cost meters and the durability journal. A session survives restarts, model switches and compactions; nothing is thrown away unless you ask for it.
 
 **Private sessions.** `/new private` in the terminal, or the **Private** switch (the hat-and-glasses icon) on the desktop **New chat** view, starts a private session: theuth keeps the conversation, its artifacts and cost records in memory only, and leaving or closing it deletes them. Scratch files its tools write are real files in a temporary directory, removed on close (best effort: a crash or snapshot may keep them). It is not a sandbox: what a tool writes, sends or runs outside that directory is not undone, and model providers still receive the requests. In the desktop app a reload or a lost connection longer than 30 s closes it. A private chat always runs on the machine you are on, and it is left out of search, knowledge, the MCP server's session tools and anything a contact can list or reach (see [Security](/docs/reference/security)).
@@ -31,6 +33,17 @@ The row menu (**Chat options**) offers **Rename**, **Open in new window**, **Pin
 `t --resume <id>` opens a session directly from the shell. The terminal has no rename, pin, archive or delete commands; use the desktop app for those.
 
 **One session inside another.** **Attach to chat…** on a row (or `/attach` in the terminal) attaches a past session to the next message of another chat; the agent then reads it with the `session_read` tool, as a numbered outline of turns or the full text of a turn range.
+
+### Auto-archiving inactive chats
+
+An hourly background sweep automatically archives root chats whose entire session tree (root and all descendants) has had no activity for `agent.auto_archive.after` (default `14d`; minimum `1h`). Pinned chats, agent desks, chats with any running turn/job/PTY/reminder/approval, and chats owned by another mesh engine are never auto-archived. Auto-archived chats behave identically to manually archived ones and can be unarchived at any time.
+
+```yaml
+agent:
+  auto_archive:
+    enabled: true   # false disables automatic archiving
+    after: 14d      # humantime duration (e.g. 14d, 36h), minimum 1h
+```
 
 ## Titles and status
 
@@ -65,7 +78,7 @@ Stopping is scoped:
 | Gesture | Stops |
 |---|---|
 | **Stop** button, `Esc`, or `/cancel` | The session's own turn; its running subagents keep going |
-| Desktop: hold `Esc` for 700 ms, press `Esc` three times, or hold the **Stop** button and slide up | The turn and every running subagent below it (a toast says how many) |
+| Desktop: hold `Esc` for 700 ms, press `Esc` three times, or hold the **Stop** button and slide up | The turn and every running subagent below it (the status bar reports how many) |
 | Terminal: `Esc` three times within 1 s | The turn and its subagents |
 
 A session that stops also lands in the desktop [Inbox](/docs/workspace/desktop) as a card with the outcome, any error, the summary, the agent's next steps as chips and a reply box; sending a reply there starts the session's next turn.
@@ -167,7 +180,7 @@ Fractal context is a memory mode in which the session's log is the memory: nothi
 
 Switching on in an existing session backfills its history (at most the last 2,000 units). Switching off installs the current view as the head of a new epoch, with no model call, and the session continues with classic compaction.
 
-**Watching it.** A Fractal context session shows a `∞` badge in the desktop header instead of the context meter (hover: view size, line count and whether it is up to date). Click it for the **Context** panel: the view by band (open a line to see what it summarises), recall search, the tail's size and trim marks, and while summaries are pending a **Settling N lines** row with **Pause settling** / **Resume settling**. **Trim now** cuts the tail back to its low mark at once, at no cost (in meetings and while history is still being summarised it folds the waiting lines into excerpts instead). If the compactor keeps failing the panel says so, with **Retry now**, **Trim now** and **Change model**; lines that fail 3 times are folded as excerpts automatically.
+**Watching it.** A Fractal context session shows a `∞` badge in the desktop header (hover: view size, line count and whether it is up to date), alongside the **Context** ring button in the composer toolbar. Click `∞` for the **Context** panel: the view by band (open a line to see what it summarises), recall search, the tail's size and trim marks, and while summaries are pending a **Settling N lines** row with **Pause settling** / **Resume settling**. **Trim now** cuts the tail back to its low mark at once, at no cost (in meetings and while history is still being summarised it folds the waiting lines into excerpts instead). If the compactor keeps failing the panel says so, with **Retry now**, **Trim now** and **Change model**; lines that fail 3 times are folded as excerpts automatically.
 
 | Terminal | Effect |
 |---|---|
@@ -229,11 +242,11 @@ agent:
 
 Automatic `snap` on a text-only model falls back to `cut`. Right before a compaction the harness runs a knowledge harvest in the background so durable facts are not lost (see [Knowledge](/docs/workspace/knowledge)). The folded turns are also written to `~/.theuth/spill/<session>/epoch_<n>.txt` (and the summary to `epoch_<n>.summary.md`), which the agent can `read_file` if it needs something that was folded; these spill files are swept after 7 days, while the messages themselves stay in the session store.
 
-**The context gauge.** The terminal header shows `ctx 123k / 200k (61%) · cache 87%`; the desktop header pill shows `123k/200k · 61% · cache 87%` with a `≈` while the number is an estimate (before the provider reports). It turns amber at 75 % (`context filling up`), red at 90 % (`start a new session or summarise`) and pulses above 95 % (`next prompt may fail`). Fractal context sessions show the `∞` badge instead. `t session context <id>` prints where the tokens go (head, tail, system prompt) for a session on a running daemon.
+**The context gauge.** The terminal header shows `ctx 123k / 200k (61%) · cache 87%`. In the desktop app, the **Context** fill ring sits in the composer toolbar (muted below 80 %, amber from 80 %, red from 95 %); click it to see exact usage (`123k of 200k · 61%`, with `≈` while estimated) and run **Compact** (`snap` / `cut` / `summary`), **Shake…**, or **Clear**. Fractal context sessions also show the `∞` badge in the chat header. `t session context <id>` prints where the tokens go (head, tail, system prompt) for a session on a running daemon.
 
 ## Costs and tokens
 
-The terminal header shows a running `cost`; `/cost` lists the returned cost, an estimate where providers return none, history coverage and one row per child session. The desktop header has a **Cost** pill that opens the same breakdown (**Direct**, **Descendants**, **Total**, a **Harness tokens** table and per-child **Inclusive total**). Costs are what the providers reported; `~$` marks an estimate, and sessions that started before the cost ledger say `Historical cost unknown`.
+The terminal header shows a running `cost`; `/cost` lists the returned cost, an estimate where providers return none, history coverage and one row per child session. In the desktop app, a quiet ballpark **Cost** glance (`~$2`, `~$0.38`) sits at the top-right of the composer box; hover for the exact total and click to open the same breakdown (**Direct**, **Descendants**, **Total**, a **Harness tokens** table and per-child **Inclusive total**). Costs are what the providers reported; `~$` marks an estimate, and sessions that started before the cost ledger say `Historical cost unknown`.
 
 Across sessions, **Costs** in the desktop sidebar opens the costs page: spend over a range (**Today**, **24H**, **7D**, **30D**, **MTD**, **90D**, **All** or a custom range) broken down by model, provider and session, with every dollar labelled by its basis: **Known** (returned by the provider), **Reported** (an external harness's own meter), **Estimated** (price table × tokens) or **Unpriced**. A **Usage limits** card shows subscription windows and rate-limit headroom for providers that report them, and the **Ledger** lists every model call.
 
@@ -273,6 +286,8 @@ Consecutive Python cells that called no tools collapse into one `ran code × N` 
 
 ## Related
 
+- [Projects](/docs/workspace/projects): managed project records and grouping
+- [Harnesses](/docs/automation/harnesses): top-level external ACP harness sessions
 - [Search](/docs/workspace/search): find a session by title or transcript text
 - [Knowledge](/docs/workspace/knowledge): what survives beyond a session
 - [Terminal](/docs/workspace/terminal) and [Desktop](/docs/workspace/desktop): the two front ends
