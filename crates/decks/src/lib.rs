@@ -16,6 +16,7 @@ pub mod hub;
 pub mod mesh;
 pub mod model;
 pub mod owner;
+pub mod render;
 pub mod rpc;
 pub mod runtime;
 pub mod store;
@@ -43,15 +44,22 @@ pub use model::{
     ScriptTypeError, SectionBindReport, TriggerOp, TriggerResetMode, TriggerSpec,
 };
 pub use owner::{DECKS_ACTOR, DeckApprovalWatcher, DeckSupervisor, SetDeckTrustMsg};
+pub use render::{
+    DeckRenderAnswer, DeckRenderId, DeckRenderRequested, DeckRenderResolved,
+    DeckRenderSectionAnswer, DeckRenderSectionInput, DeckRenderSectionReport, DeckRenderToolResult,
+};
 pub use rpc::rpc_module;
 pub use tools::DECKS_SKILL;
 
 /// Declare wire contracts emitted by the Decks plugin.
 /// Note: high-frequency live frames NEVER cross the global `RuntimeWire` — only coarse `DeckChanged`
-/// list notifications do; live frames travel over per-Deck bounded `deck_subscribe` channels.
+/// list notifications and internal `deck_render` request/resolve handshakes do; live frames travel
+/// over per-Deck bounded `deck_subscribe` channels.
 pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     use wire::RuntimeWire as _;
-    rt.register_wire_event::<DeckChanged>().await
+    rt.register_wire_event::<DeckChanged>().await?;
+    rt.register_wire_event::<render::DeckRenderRequested>().await?;
+    rt.register_wire_event::<render::DeckRenderResolved>().await
 }
 
 /// First-class native Decks plugin.
@@ -4438,6 +4446,168 @@ async def on_step():
         assert_eq!(structured["pane"], json!("v42"));
     }
 
+    #[derive(kameo::Actor)]
+    struct CaptureDeckRenderReq(
+        tokio::sync::mpsc::UnboundedSender<crate::render::DeckRenderRequested>,
+    );
+
+    impl kameo::message::Message<crate::render::DeckRenderRequested> for CaptureDeckRenderReq {
+        type Reply = ();
+        async fn handle(
+            &mut self,
+            m: crate::render::DeckRenderRequested,
+            _: &mut kameo::message::Context<Self, ()>,
+        ) {
+            let _ = self.0.send(m);
+        }
+    }
+
+    #[tokio::test]
+    async fn deck_render_tool_fails_fast_when_disconnected_and_attaches_images_on_mock_answer() {
+        use base64::Engine as _;
+
+        // Minimal 1x1 PNG.
+        const TINY_PNG: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        let h = setup_harness().await;
+        crate::tools::register(&h.registry, h.sup.clone(), h.rt.clone()).await;
+
+        let created = h
+            .sup
+            .ask(CreateDeckMsg {
+                title: Some("Render Test Deck".into()),
+                description: None,
+                example: false,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let deck_id = created.doc.doc_id.clone();
+
+        let sec = h
+            .sup
+            .ask(crate::owner::SectionAddMsg {
+                deck_id: deck_id.clone(),
+                kind: document::deck::SectionKind::JsonRender,
+                title: "KPI Strip".into(),
+                content: r#"{"root":"m","elements":{"m":{"type":"Metric","props":{"label":"OK","value":"1"}}}}"#.into(),
+                col_span: Some(12),
+                height: None,
+                data_key: None,
+                index: None,
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+
+        let session = ::runtime::SessionId::new();
+
+        // 1. Out-of-bounds width fails cleanly before touching renderer.
+        let bad_width = h
+            .registry
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "c-width".into(),
+                name: "deck_render".into(),
+                args: json!({ "deck_id": deck_id, "width": 100 }),
+                session,
+                quiet: false,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(bad_width.is_error);
+        assert!(bad_width.content.contains("240–1600"), "{}", bad_width.content);
+
+        // 2. Disconnected -> fails fast with "no renderer connected".
+        crate::render::set_test_feed_override(Some(false));
+        let disconnected = h
+            .registry
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "c-disc".into(),
+                name: "deck_render".into(),
+                args: json!({ "deck_id": deck_id }),
+                session,
+                quiet: false,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(disconnected.is_error);
+        assert!(
+            disconnected.content.contains("no renderer connected"),
+            "{}",
+            disconnected.content
+        );
+
+        // 3. Connected -> publishes DeckRenderRequested, accepts mock answer, attaches PNG image + runtime_summary.
+        crate::render::set_test_feed_override(Some(true));
+        let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel();
+        let cap = CaptureDeckRenderReq::spawn(CaptureDeckRenderReq(req_tx));
+        h.rt.subscribe::<CaptureDeckRenderReq, crate::render::DeckRenderRequested>(&cap)
+            .await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+
+        let invoke_fut = h
+            .registry
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "c-ok".into(),
+                name: "deck_render".into(),
+                args: json!({ "deck_id": deck_id, "section_id": sec.alias, "width": 800, "appearance": "dark" }),
+                session,
+                quiet: false,
+            }))
+            .send();
+        let answer_fut = async {
+            let req = req_rx.recv().await.expect("DeckRenderRequested");
+            assert_eq!(req.width, 800);
+            assert_eq!(req.appearance, Some(crate::render::Appearance::Dark));
+            assert_eq!(req.sections.len(), 1);
+            assert_eq!(req.sections[0].section_id, sec.id);
+            assert!(crate::render::answer(
+                req.id,
+                crate::render::DeckRenderAnswer::Started {
+                    client: crate::render::Client::Desktop
+                }
+            ));
+            assert!(crate::render::answer(
+                req.id,
+                crate::render::DeckRenderAnswer::Done {
+                    client: crate::render::Client::Desktop,
+                    sections: vec![crate::render::DeckRenderSectionAnswer {
+                        section_id: sec.id.clone(),
+                        title: sec.title.clone(),
+                        kind: document::deck::SectionKind::JsonRender,
+                        height: 210,
+                        png_base64: Some(base64::engine::general_purpose::STANDARD.encode(TINY_PNG)),
+                        errors: vec![],
+                        bind_status: crate::model::BindStatus::Static,
+                    }],
+                }
+            ));
+        };
+
+        let (res, ()) = tokio::join!(invoke_fut, answer_fut);
+        crate::render::set_test_feed_override(None);
+
+        let out = res.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(out.files.len(), 1, "expected 1 attached PNG file");
+        assert!(out.files[0].exists());
+        let structured = out.structured.expect("structured output");
+        assert_eq!(structured["width"], 800);
+        assert_eq!(structured["sections"][0]["height"], 210);
+        assert_eq!(structured["sections"][0]["image_index"], 1);
+        assert!(structured["runtime_summary"]["state"].is_string());
+    }
+
 
     // =========================================================================
     // Native Mesh Decks tests (single authoritative home + multi-source nodes)
@@ -8359,6 +8529,7 @@ mod unit_tests {
             "deck_archived_purge",
             "deck_runtime_control",
             "deck_get",
+            "answer_deck_render",
         ] {
             assert!(
                 names.contains(&expected),

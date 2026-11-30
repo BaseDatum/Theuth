@@ -23,6 +23,7 @@ wire = { workspace = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+base64 = { workspace = true }
 chrono = { workspace = true }
 croner = { workspace = true }
 futures = { workspace = true }
@@ -44,7 +45,6 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 agent = { workspace = true, features = ["test-support"] }
-base64 = { workspace = true }
 figment = { workspace = true }
 tempfile = "3"
 tracing-subscriber = { workspace = true }

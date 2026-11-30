@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use agent::rpc_forward as forward;
 use document::Principal;
 use document::deck::{DeckDocError, DeckSection, SectionKind, SectionRevision};
 use jsonrpsee::Extensions;
@@ -13,9 +14,11 @@ use jsonrpsee::server::{PendingSubscriptionSink, SubscriptionMessage};
 use jsonrpsee::types::ErrorObjectOwned;
 use kameo::actor::ActorRef;
 use rpc_core::{NOT_RUNNING, Server, UNAUTHORIZED, failed, lookup, owner};
+use runtime::SessionId;
 use serde_json::Value;
 
 use crate::hub::DeckHub;
+use crate::render::{DeckRenderAnswer, DeckRenderId};
 use crate::mesh::{
     DeckMeshStatus, DeckMoveHomeResult, DeckSourceEvent, DeckSourceStatus, IngestSourceAck,
 };
@@ -442,6 +445,18 @@ pub trait DecksApi {
         confirm_cold_start: bool,
         verify_local_mcp_and_approvals: bool,
     ) -> RpcResult<DeckMoveHomeResult>;
+
+    /// A client's answer to a `DeckRenderRequested` event (`Started` extends the deadline; the
+    /// first `Done` or `Failed` resolves it). Returns `true` if the request was still pending.
+    /// With `session` (from the request), an answer for another engine's request is forwarded to
+    /// that session's owner.
+    #[method(name = "answer_deck_render", with_extensions)]
+    async fn answer_deck_render(
+        &self,
+        id: DeckRenderId,
+        answer: DeckRenderAnswer,
+        session: Option<SessionId>,
+    ) -> RpcResult<bool>;
 
     /// Subscribe to bounded, coalesced per-Deck runtime events (sync, live frames, durable snapshots, status, source status, approvals).
     #[subscription(
@@ -994,6 +1009,25 @@ impl DecksApiServer for Server {
             .send()
             .await
             .map_err(map_send_err)
+    }
+
+    async fn answer_deck_render(
+        &self,
+        ext: &Extensions,
+        id: DeckRenderId,
+        answer: DeckRenderAnswer,
+        session: Option<SessionId>,
+    ) -> RpcResult<bool> {
+        let _ = owner_only(ext)?;
+        if !crate::render::pending_here(id)
+            && let Some(session) = session
+            && let Some(r) =
+                forward::route(ext, session, "answer_deck_render", (id, &answer, Some(session)))
+                    .await?
+        {
+            return Ok(r);
+        }
+        Ok(crate::render::answer(id, answer))
     }
 
     async fn deck_subscribe(

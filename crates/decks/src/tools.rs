@@ -32,8 +32,8 @@ pub const DECKS_SKILL: &str = include_str!("../decks.md");
 
 const PROMPT_REMINDER: &str = "\
 Decks are native collaborative live documents (sections: `json_render`, `openui` [64 KiB cap], `note`, strict-CSP `html`; load skill `decks` for the live binding contract & examples). \
-Use `deck_list`, `deck_create`, `deck_read` (returns `runtime_summary` + `bind_report`), `deck_section_add/patch/move/archive/delete/history`, `deck_archived_purge`, `deck_script_check/propose/read/run`, `deck_runtime`, `deck_interact`, and `show_deck`. \
-Happy path: `deck_create` -> add sections with bindings -> `deck_script_check(deck_id, code)` (dry-run type check + 1 step + bind_report, no approval needed) -> `deck_script_propose` -> `deck_read`. \
+Use `deck_list`, `deck_create`, `deck_read` (returns `runtime_summary` + `bind_report`), `deck_render` (renders sections offscreen to PNG images + render/console errors + bind_status + rendered height + `runtime_summary` without borrowing the user's screen), `deck_section_add/patch/move/archive/delete/history`, `deck_archived_purge`, `deck_script_check/propose/read/run`, `deck_runtime`, `deck_interact`, and `show_deck`. \
+Happy path: `deck_create` -> add sections with bindings -> `deck_script_check(deck_id, code)` (dry-run type check + 1 step + bind_report, no approval needed) -> `deck_script_propose` -> `deck_read` & `deck_render` (inspect visual PNGs, render errors, bind status, and runtime health). \
 In default reviewed mode, `deck_script_propose` enters `pending_review` until the owner approves in the Deck UI (or auto-approves under machine-local Deck trust); agents cannot grant trust or start/resume recurring schedules; never fabricate connected data.";
 
 #[derive(Clone)]
@@ -69,6 +69,7 @@ pub async fn register(reg: &ActorRef<ToolRegistry>, actor: ActorRef<DeckSupervis
         Arc::new(DeckScriptRunTool(t.clone())),
         Arc::new(DeckRuntimeTool(t.clone())),
         Arc::new(DeckInteractTool(t.clone())),
+        Arc::new(DeckRenderTool(t.clone())),
         Arc::new(ShowDeckTool(t)),
     ];
     for tool in tools {
@@ -1174,6 +1175,120 @@ impl Tool for DeckInteractTool {
             )
         };
         Ok(structured(text, &resp))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// deck_render
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DeckRenderArgs {
+    /// Deck ID (or `/decks/<id>` / `theuth://decks/<id>`).
+    pub deck_id: String,
+    /// Optional section ID or alias (e.g. `s1`) to render only one section. Omit to render all active sections (capped at 12).
+    #[serde(default)]
+    pub section_id: Option<String>,
+    /// Offscreen render width in CSS px (`240..=1600`, default `960`).
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// Appearance palette (`dark` or `light`). Default: the connected client's current appearance.
+    #[serde(default)]
+    pub appearance: Option<crate::render::Appearance>,
+}
+
+pub struct DeckRenderTool(DecksTools);
+
+#[async_trait::async_trait]
+impl Tool for DeckRenderTool {
+    const NAME: &'static str = "deck_render";
+    const RISK: Risk = Risk::ReadOnly;
+    const DIRECT: bool = true;
+    const RETURNS: &'static str = "dict";
+    type Args = DeckRenderArgs;
+
+    fn description(&self) -> String {
+        "Render a live Deck's sections offscreen in the connected desktop/web app WITHOUT borrowing the user's screen, and return per-section PNG screenshots (attached as images), console/render errors (json-render validation, OpenUI parse/runtime, HTML `kind:\"error\"`), bind status, rendered height, plus the deck-level `runtime_summary`. Capped at 12 sections per call (pass `section_id` to focus one section); `width` 240–1600 (default 960). Fails fast with \"no renderer connected\" when no desktop or web client is open."
+            .into()
+    }
+
+    async fn call(&self, a: DeckRenderArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let width = a.width.unwrap_or(crate::render::DEFAULT_WIDTH);
+        if !crate::render::WIDTH.contains(&width) {
+            return Ok(ToolOutput::err(format!(
+                "deck_render: width must be {}–{} (got {width})",
+                crate::render::WIDTH.start(),
+                crate::render::WIDTH.end()
+            )));
+        }
+
+        let deck_id = clean_deck_id(&a.deck_id);
+        let detail = self
+            .0
+            .actor
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: agent_principal(&cx),
+            })
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        let (sections, total_matching) =
+            match crate::render::select_sections(&detail, a.section_id.as_deref()) {
+                Ok(v) => v,
+                Err(msg) => return Ok(ToolOutput::err(msg)),
+            };
+
+        let image_dir = cx.resources.dir("images").join(cx.session.to_string());
+        if sections.is_empty() {
+            return Ok(crate::render::build_tool_output(
+                &detail,
+                &sections,
+                total_matching,
+                width,
+                None,
+                Vec::new(),
+                &image_dir,
+            ));
+        }
+
+        let req = crate::render::RenderRequest {
+            session: cx.session,
+            deck_id: detail.doc.doc_id.clone(),
+            title: detail.doc.title.clone(),
+            width,
+            appearance: a.appearance,
+            frame: crate::render::latest_frame(&detail),
+            last_frame_at: detail.runtime_summary.last_frame_at.clone(),
+            runtime: detail.runtime.clone(),
+            active_script: detail.active_script.clone(),
+            sections: sections.clone(),
+        };
+
+        let out = match crate::render::render(&self.0.rt, req).await {
+            crate::render::Outcome::Done {
+                sections: rendered,
+                client,
+            } => crate::render::build_tool_output(
+                &detail,
+                &sections,
+                total_matching,
+                width,
+                Some(client),
+                rendered,
+                &image_dir,
+            ),
+            crate::render::Outcome::NoRenderer => ToolOutput::err(crate::render::NO_RENDERER_MSG),
+            crate::render::Outcome::Failed(reason) => {
+                ToolOutput::err(format!("deck_render: {reason}"))
+            }
+            crate::render::Outcome::Cancelled => ToolOutput::err("deck_render: cancelled"),
+            crate::render::Outcome::TimedOut => ToolOutput::err(
+                "deck_render: render timed out after 20 s waiting for the client to finish capturing sections",
+            ),
+        };
+        Ok(out)
     }
 }
 
