@@ -70,14 +70,14 @@ test('3: old ids land on the tab that holds their settings, keeping focus; witho
   hide()
   expect(routeTarget('communication', { peer: 'm9' })).toEqual({ kind: 'tab', tab: 'messaging', search: {} })
   expect(routeTarget('general', {})).toEqual({ kind: 'tab', tab: 'appearance', search: {} })
-  expect(routeTarget('mesh', {})).toEqual({ kind: 'tab', tab: 'machine', search: {} })
+  expect(routeTarget('machines', {})).toEqual({ kind: 'tab', tab: 'mesh', search: {} })
   expect(routeTarget('network', { focus: 'f' })).toEqual({ kind: 'tab', tab: 'machine', search: { focus: 'f' } })
   expect(routeTarget('labs', {})).toEqual({ kind: 'tab', tab: 'decision', search: {} })
 })
 
 test('3 + S4: an old id whose new tab is hidden lands on the next shown tab of that category', () => {
   hide('machine')
-  expect(routeTarget('network', {})).toEqual({ kind: 'tab', tab: 'machines', search: {} })
+  expect(routeTarget('network', {})).toEqual({ kind: 'tab', tab: 'mesh', search: {} })
 })
 
 test('4: an unknown id lands on Appearance; prototype keys are unknown too', () => {
@@ -89,15 +89,16 @@ test('4: an unknown id lands on Appearance; prototype keys are unknown too', () 
 
 test('S4: a hidden tab lands on its category’s first shown tab, else Appearance', () => {
   hide('vms', 'machine')
-  expect(routeTarget('vms', {})).toEqual({ kind: 'tab', tab: 'machines', search: {} })
+  expect(routeTarget('vms', {})).toEqual({ kind: 'tab', tab: 'mesh', search: {} })
   hide('signal', 'slack', 'telegram')
   expect(routeTarget('telegram', {})).toEqual({ kind: 'tab', tab: 'appearance', search: {} })
 })
 
-test('Network tabs have no desktop-local visible gate: routeTarget without discovery renders machine/machines and aliases network to machine', () => {
+test('Network tabs have no desktop-local visible gate: routeTarget without discovery renders machine/mesh and aliases network to machine, machines to mesh', () => {
   // Runs against the real registry (no `hide()`), matching `beforeLoad` in `routes/settings.$tab.tsx` even on non-desktop clients.
   expect(routeTarget('machine', {})).toEqual({ kind: 'render' })
-  expect(routeTarget('machines', {})).toEqual({ kind: 'render' })
+  expect(routeTarget('mesh', {})).toEqual({ kind: 'render' })
+  expect(routeTarget('machines', {})).toEqual({ kind: 'tab', tab: 'mesh', search: {} })
   expect(routeTarget('messaging', {})).toEqual({ kind: 'render' })
   expect(routeTarget('vms', {})).toEqual({ kind: 'render' })
   expect(routeTarget('devices', {})).toEqual({ kind: 'render' })

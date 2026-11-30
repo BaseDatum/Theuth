@@ -82,10 +82,15 @@ export function useFixedSessions(): string[] {
   return [...(agents.data ?? []).flatMap((a) => (a.desk ? [a.desk] : [])), ...(sessions.data ?? []).flatMap((s) => (s.agent || s.desk ? [s.id] : []))]
 }
 
-export function useMesh() {
+export function useMesh(options?: { refetchInterval?: number | false }) {
   const canQuery7 = useQuerySupport(["mesh_status"])
   const api = useApi()
-  return useQuery({ enabled: canQuery7, queryKey: keys.mesh, queryFn: (): Promise<MeshStatus> | MeshStatus => (mockOn() ? MESH : api.mesh_status()) })
+  return useQuery({
+    enabled: canQuery7,
+    queryKey: keys.mesh,
+    queryFn: (): Promise<MeshStatus> | MeshStatus => (mockOn() ? MESH : api.mesh_status()),
+    refetchInterval: options?.refetchInterval,
+  })
 }
 
 /**

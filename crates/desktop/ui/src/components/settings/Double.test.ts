@@ -33,7 +33,7 @@ vi.mock('@/lib/rpc', async (original) => ({
       retention_days: 365,
       model: { checkpoint: 'default', adapter_rank: 8 },
     }),
-    mesh_status: async () => ({ self_id: 'me', self_name: 'me', mesh_name: null, peers: [], lease: { holder: null, reason: '', since_ms: 0 }, traffic: [], replica: null }),
+    mesh_status: async () => ({ self_id: 'me', self_name: 'me', self_hub_pref: 'eligible', mesh_name: null, peers: [], lease: { holder: null, reason: '', since_ms: 0 }, traffic: [], replica: null }),
   }),
 }))
 vi.mock('@/store/connection', async (original) => {

@@ -105,9 +105,9 @@ test('S4: with every tab shown, every category is listed and every tab lands on 
 test('S4: a hidden tab leaves its band and lands on its category’s first shown tab', () => {
   hide('machine', 'vms')
   const network = CATEGORIES.find((category) => category.id === 'network')
-  expect(network && shownTabs(network).map((tab) => tab.id)).toEqual(['machines', 'devices', 'messaging'])
-  expect(shownTab('machine')).toBe('machines')
-  expect(shownTab('vms')).toBe('machines')
+  expect(network && shownTabs(network).map((tab) => tab.id)).toEqual(['mesh', 'devices', 'messaging'])
+  expect(shownTab('machine')).toBe('mesh')
+  expect(shownTab('vms')).toBe('mesh')
   expect(shownTab('contacts')).toBe('contacts')
 })
 
@@ -121,7 +121,8 @@ test('213: Sharing holds the shared items in contract order; Network keeps the s
     ['sharing', 'Public shares'],
     ['domains', 'Domains'],
   ])
-  expect(tabsOf('network')?.map(([id]) => id)).toEqual(['machine', 'machines', 'devices', 'messaging', 'vms'])
+  expect(tabsOf('network')?.map(([id]) => id)).toEqual(['machine', 'mesh', 'devices', 'messaging', 'vms'])
+  expect(tabsOf('network')?.find(([id]) => id === 'mesh')?.[1]).toBe('Mesh')
 })
 
 test('213: an engine without sharing_list hides Overview and Notes; Contacts leads Sharing', () => {
@@ -161,7 +162,7 @@ test('ratchet: every tab declares a scope, copyable, and only a machine tab copi
 test('the scope of every tab, as the settings recon placed it', () => {
   const by = (scope: string, copyable?: boolean) => tabs.filter((t) => t.scope === scope && (copyable === undefined || t.copyable === copyable)).map((t) => t.id)
   expect(by('device')).toEqual(['appearance', 'shortcuts'])
-  expect(by('everywhere')).toEqual(['prompts', 'machines', 'devices', 'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'tools', 'browser'])
+  expect(by('everywhere')).toEqual(['prompts', 'mesh', 'devices', 'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'tools', 'browser'])
   expect(by('hub')).toEqual(['dreaming', 'double', 'signal', 'slack', 'telegram'])
   expect(by('machine', true)).toEqual(['models', 'helpers', 'providers', 'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'system', 'voice-dictionary', 'templates', 'briefs', 'categories', 'builtins', 'search', 'plugins'])
   expect(by('machine', false)).toEqual(['app', 'external-secrets', 'harnesses', 'decision', 'voice', 'dictation', 'voice-key', 'voice-history', 'meetings', 'detection', 'live', 'speakers', 'calendar', 'upcoming', 'machine', 'messaging', 'vms', 'vault', 'mcp', 'computer'])
@@ -224,7 +225,7 @@ test('Network: hub discovery shows all five Network tabs without a desktop-local
   const hubDiscovery = discoveryWith(hubMethods, hubTopics)
   const iosLocalDiscovery = discoveryWith([])
 
-  expect(shownTabs(network, hubDiscovery).map((tab) => tab.id)).toEqual(['machine', 'machines', 'devices', 'messaging', 'vms'])
+  expect(shownTabs(network, hubDiscovery).map((tab) => tab.id)).toEqual(['machine', 'mesh', 'devices', 'messaging', 'vms'])
   expect(shownTabs(network, iosLocalDiscovery).map((tab) => tab.id)).toEqual(['devices'])
   expect(shownTab('machine', iosLocalDiscovery)).toBe('devices')
 })
@@ -242,17 +243,17 @@ test('Network paired-hub discovery: shows hub-supported Network tabs (and while 
   const iosLocalDiscovery = discoveryWith([])
 
   // Paired phone with active = LOCAL and ready hub: all 5 Network tabs show; Sharing stays filtered on active discovery.
-  expect(navTabs(network, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['machine', 'machines', 'devices', 'messaging', 'vms'])
-  expect(bandTabs(placeOf('machine')!, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['machine', 'machines', 'devices', 'messaging', 'vms'])
+  expect(navTabs(network, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['machine', 'mesh', 'devices', 'messaging', 'vms'])
+  expect(bandTabs(placeOf('machine')!, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['machine', 'mesh', 'devices', 'messaging', 'vms'])
   expect(navTabs(sharing, iosLocalDiscovery, hubDiscovery)).toEqual([])
   expect(deviceTabs(iosLocalDiscovery).map((t) => t.id)).toEqual(['appearance', 'shortcuts'])
 
   // Hub without sandbox_* hides Sandbox VMs while showing the rest.
-  expect(navTabs(network, iosLocalDiscovery, hubWithoutVms).map((t) => t.id)).toEqual(['machine', 'machines', 'devices', 'messaging'])
+  expect(navTabs(network, iosLocalDiscovery, hubWithoutVms).map((t) => t.id)).toEqual(['machine', 'mesh', 'devices', 'messaging'])
 
   // While hub discovery is connecting or discovering, keep Network tabs visible so the body can show loading.
-  expect(navTabs(network, iosLocalDiscovery, hubConnecting).map((t) => t.id)).toEqual(['machine', 'machines', 'devices', 'messaging', 'vms'])
-  expect(navTabs(network, iosLocalDiscovery, hubDiscovering).map((t) => t.id)).toEqual(['machine', 'machines', 'devices', 'messaging', 'vms'])
+  expect(navTabs(network, iosLocalDiscovery, hubConnecting).map((t) => t.id)).toEqual(['machine', 'mesh', 'devices', 'messaging', 'vms'])
+  expect(navTabs(network, iosLocalDiscovery, hubDiscovering).map((t) => t.id)).toEqual(['machine', 'mesh', 'devices', 'messaging', 'vms'])
   expect(tabShown(sharing, sharing.tabs[0]!, iosLocalDiscovery, hubConnecting)).toBe(false)
 
   // Failed hub discovery falls back to active discovery (devices only on iOS-LOCAL).

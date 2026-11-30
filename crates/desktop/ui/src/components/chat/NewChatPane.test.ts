@@ -93,7 +93,7 @@ test('148 R1: the draft pick rides into create_session as this session\'s model/
 const H = 3_600_000
 const NOW = Date.UTC(2026, 10, 8, 12)
 const stat = (id: string, os_name: string, cls: EngineStats['class'], repos: string[] = []): EngineStats =>
-  ({ id, uptime_since_ms: 0, class: cls, availability_30d: 1, harnesses: [], repos, display: false, gpu: false, os: '', os_name, arch: '', host: '' })
+  ({ id, uptime_since_ms: 0, class: cls, class_pinned: false, hub_pref: 'eligible', availability_30d: 1, harnesses: [], repos, display: false, gpu: false, os: '', os_name, arch: '', host: '' })
 const peer = (id: string, name: string, reachable: boolean, path: Peer['path'], last_seen_ms = NOW): Peer => ({ id, name, addrs: [], reachable, last_seen_ms, hub_pref: 'eligible', path, rtt_ms: null })
 const MESH = {
   self_id: 'mac',
