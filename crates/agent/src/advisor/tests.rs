@@ -368,10 +368,27 @@ impl Rig {
     }
 
     /// The trailing review a scenario left behind (a step coalesced behind an
-    /// ad-hoc review) runs to its end.
-    async fn settle(&mut self, advised: SessionId) {
-        self.until(is_state(advised, AdvisorState::Reviewing)).await;
-        self.until(is_state(advised, AdvisorState::Idle)).await;
+    /// ad-hoc review) runs to its end. `seen` is whatever an earlier `until`
+    /// already drained after `finished(advisor)`: `AppendAdvisory` (on the
+    /// advised session actor) and `AdvisorInput` (on the advisor actor) run
+    /// concurrently, so `Reviewing` — and even the trailing `Idle` — can land
+    /// on the bus ahead of `AdvisoryAdded`.
+    async fn settle(&mut self, advised: SessionId, seen: &[AgentEvent]) {
+        let mut reviewing = false;
+        let mut settled = false;
+        for e in seen {
+            if is_state(advised, AdvisorState::Reviewing)(e) {
+                reviewing = true;
+            } else if reviewing && is_state(advised, AdvisorState::Idle)(e) {
+                settled = true;
+            }
+        }
+        if !reviewing {
+            self.until(is_state(advised, AdvisorState::Reviewing)).await;
+        }
+        if !settled {
+            self.until(is_state(advised, AdvisorState::Idle)).await;
+        }
     }
 
     async fn cards(&self, session: SessionId) -> Vec<Advisory> {
@@ -624,7 +641,7 @@ async fn guard_and_batched_nits(r: &mut Rig) {
         .await;
     // The held nit lands as one card when the advisor's turn ends.
     r.publish(finished(advisor, "stop")).await;
-    r.until(is_added(advised)).await;
+    let seen = r.until(is_added(advised)).await;
     let cards = r.cards(advised).await;
     assert_eq!(cards.len(), 3, "{cards:?}");
     let nits = cards.last().unwrap();
@@ -633,7 +650,7 @@ async fn guard_and_batched_nits(r: &mut Rig) {
     let s = r.state(advised).await;
     assert_eq!((s.notes.nit, s.notes.concern, s.notes.blocker), (2, 1, 1));
     assert_eq!(s.last_note.unwrap().severity, Blocker);
-    r.settle(advised).await;
+    r.settle(advised, &seen).await;
 }
 
 /// (4) after a delivered steer, a concern is downgraded to an aside for
@@ -664,10 +681,10 @@ async fn immune_window(r: &mut Rig) {
         .await;
     // The held concern lands with the review's end.
     r.publish(finished(advisor, "stop")).await;
-    r.until(is_added(advised)).await;
+    let seen = r.until(is_added(advised)).await;
     let cards = r.cards(advised).await;
     assert_eq!(cards.last().unwrap().notes[0].note, "second concern");
-    r.settle(advised).await;
+    r.settle(advised, &seen).await;
 }
 
 /// (7) a terminal step waits while the backlog is at the threshold and is
@@ -816,11 +833,33 @@ async fn quarantine(r: &mut Rig) {
     let replay = r.turn_started(advisor).await;
     assert_eq!(replay, first);
     // Second: the warning card, then the replay; the third turn is clean.
-    r.until(is_added(advised)).await;
+    // `AppendAdvisory` (advised actor) and `EditTurn` (advisor actor) run
+    // concurrently, so the replayed `TurnStarted` (and `Idle`) can land ahead
+    // of `AdvisoryAdded` on the event bus.
+    let seen = r.until(is_added(advised)).await;
     let cards = r.cards(advised).await;
     assert_eq!(cards.last().unwrap().notes[0].note, QUARANTINE_WARNING);
-    assert_eq!(r.turn_started(advisor).await, first);
-    r.until(is_state(advised, AdvisorState::Idle)).await;
+    let mut replay_text = None;
+    let mut saw_idle = false;
+    for e in &seen {
+        if let AgentEvent::TurnStarted {
+            session: s, text, ..
+        } = e
+            && *s == advisor
+        {
+            replay_text = Some(text.clone());
+        } else if replay_text.is_some() && is_state(advised, AdvisorState::Idle)(e) {
+            saw_idle = true;
+        }
+    }
+    let replay_text = match replay_text {
+        Some(t) => t,
+        None => r.turn_started(advisor).await,
+    };
+    assert_eq!(replay_text, first);
+    if !saw_idle {
+        r.until(is_state(advised, AdvisorState::Idle)).await;
+    }
     assert_eq!(
         r.cards(advised).await.len(),
         1,
