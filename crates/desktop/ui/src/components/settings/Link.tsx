@@ -426,11 +426,17 @@ export function Editable({
   value,
   width,
   disabled,
+  label = 'Edit',
+  placeholder,
+  title,
   onSave,
 }: {
   value: string
   width: string
   disabled?: boolean
+  label?: string
+  placeholder?: string
+  title?: string
   onSave: (v: string) => void
 }) {
   const [editing, setEditing] = useState(false)
@@ -443,11 +449,14 @@ export function Editable({
   if (!editing) {
     return (
       <>
-        <span className="max-w-72 truncate text-sm">{value}</span>
+        <span className={value ? 'max-w-72 truncate text-sm' : 'max-w-72 truncate text-sm text-fg-tertiary'} title={title}>
+          {value || placeholder || '—'}
+        </span>
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label="Edit"
+          aria-label={label}
+          title={title}
           disabled={disabled}
           onClick={() => {
             cancelled.current = false
@@ -462,6 +471,8 @@ export function Editable({
   return (
     <Input
       defaultValue={value}
+      placeholder={placeholder}
+      aria-label={label}
       autoFocus
       className={`h-8 ${width}`}
       onKeyDown={(e) => {
