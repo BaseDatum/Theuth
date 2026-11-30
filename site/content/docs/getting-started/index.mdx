@@ -35,7 +35,7 @@ Keys live in an encrypted vault and are referenced by name. Each provider has a 
 
 - In the TUI, type `/secrets add anthropic` and paste the key into the masked box. (`/secrets` alone lists what is stored.)
 - From a shell: `t --secret-set anthropic`. The value is read without echo (asked twice), or from the first line of stdin when piped: `pbpaste | t --secret-set anthropic`. It prints `stored anthropic v1`.
-- In the desktop app, open **Secrets** in the sidebar's Library group, or **Settings › Connections** for the built-in key providers.
+- In the desktop app, open **Secrets** in the sidebar, or **Settings › Models › Providers** for the built-in key providers (Google, OpenCode Zen, OpenCode Go, OpenRouter) and subscription logins.
 - No key but a subscription? `/login` opens a picker for `anthropic` (Claude Pro/Max), `openai` (ChatGPT), `cursor` and `xai`; it goes through your browser. `/logout <name>` removes it.
 
 A provider's environment variable (`ANTHROPIC_API_KEY`, …) also counts as configured, but a vault key wins over it. Details and the full list of names: [Secrets](/docs/reference/secrets).
@@ -46,7 +46,7 @@ A provider's environment variable (`ANTHROPIC_API_KEY`, …) also counts as conf
 /model
 ```
 
-The picker only shows providers that have a key, a login, or their env var set. If it says `no models: no provider is configured`, step 3 did not land. Choosing a model here applies to the chat you are about to start; the default for new chats stays `agent.model` in `~/.theuth/config.yaml` (desktop: Settings › Chat › **Models › New sessions**). `/model <id>` sets one directly (ids are models.dev ids such as `anthropic/claude-sonnet-4-5`). `/effort` adjusts reasoning effort where the model supports it. More in [Models](/docs/getting-started/models).
+The picker only shows providers that have a key, a login, or their env var set. If it says `no models: no provider is configured`, step 3 did not land. Choosing a model here applies to the chat you are about to start; the default for new chats stays `agent.model` in `~/.theuth/config.yaml` (desktop: **Settings › Models › Defaults › New sessions**). `/model <id>` sets one directly (ids are models.dev ids such as `anthropic/claude-sonnet-4-5`). `/effort` adjusts reasoning effort where the model supports it. More in [Models](/docs/getting-started/models).
 
 ## 5. Say something
 
@@ -78,12 +78,12 @@ Everything is under `~/.theuth` (or whatever `--data-dir` points at):
 | Path | What it is |
 |---|---|
 | `config.yaml` | every plugin's settings; `/model` and the settings UI write it in place |
-| `secrets.sqlite` | the encrypted vault; its key sits in the OS keychain (service `theuth`), or in `secrets.key` where there is none |
+| `secrets.sqlite`, `vault-keys.json` | the encrypted vault and (when sealed) its per-method wrapped keys; otherwise its key sits in the OS keychain (service `theuth`) or in `secrets.key` |
 | `sessions.sqlite` | chat sessions and their history |
 | `oauth/` | `/login` grants when no vault is available (with a vault they are stored as `oauth/<name>` rows inside it) |
-| `mcp/`, `skills/`, `schedules/`, `prompt.md` | MCP servers, skills, scheduled runs, standing instructions |
-| `knowledge/`, `artifacts/`, `models/` | the knowledge store, files the agent shows you, downloaded speech models |
-| `logs/`, `token`, `engine.json` | daily log files, the RPC token, the running engine's record |
+| `mcp/`, `skills/`, `plugins/`, `harness-plugins/`, `schedules/`, `prompt.md` | MCP servers, skills, external plugins, bundled ACP harness plugins, scheduled runs, standing instructions |
+| `knowledge/`, `artifacts/`, `decks/`, `models/` | the knowledge store, files the agent shows you, live Decks, downloaded speech models |
+| `logs/`, `token`, `engine.json`, `startup.json` | daily log files, the RPC token, the running engine's record, live startup progress |
 
 That is where theuth's own persistent state lives. It is not a sandbox: tools the agent runs with your approval (shell, file edits, installs), the embedded browser's and helpers' caches, files you export, and `t --install-service` write wherever they are pointed, so review what a session does — see [Tools and permissions](/docs/reference/tools-permissions).
 
@@ -93,6 +93,6 @@ That is where theuth's own persistent state lives. It is not a sandbox: tools th
 - [Installation](/docs/getting-started/installation): every platform, updating, uninstalling, first-run troubleshooting.
 - [First session](/docs/getting-started/first-session): the TUI and desktop surfaces, sessions, approvals in practice.
 - [Models](/docs/getting-started/models): providers, OAuth logins, gateways, Bedrock, vision fallback.
-- [Workspace](/docs/workspace): desktop, terminal, voice, meetings, documents, notebooks, knowledge, apps, web views, search.
-- [Automation](/docs/automation): agents, delegation, tasks, schedules, watchers, autoresearch, mesh, contacts, public sharing, sandboxes, channels.
-- [Reference](/docs/reference): configuration keys, tools and permissions, MCP, skills, secrets, the security model, the CLI.
+- [Workspace](/docs/workspace): desktop, terminal, voice, meetings, documents, whiteboards, decks, cells, notebooks, projects, knowledge, apps, web views, search.
+- [Automation](/docs/automation): agents, delegation, external harnesses, tasks, schedules, watchers, autoresearch, the Owner's Double, mesh, cloud nodes, contacts, public sharing, sandboxes, channels.
+- [Reference](/docs/reference): configuration keys, tools and permissions, MCP, skills, external plugins, secrets, the security model, the CLI.

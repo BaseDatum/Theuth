@@ -91,6 +91,7 @@ export const sectionOf = (pathname: string): Section => {
 
 /** A page window's title: the tab or page at exactly `pathname`; `undefined` on a detail page, which titles itself or keeps the last. */
 export const pageTitle = (pathname: string): string | undefined => {
+  if (pathname === '/search') return 'Search'
   const group = groupOf(pathname)
   if (group) return GROUPS[group].find((t) => t.to === pathname)?.label
   const section = sectionOf(pathname)

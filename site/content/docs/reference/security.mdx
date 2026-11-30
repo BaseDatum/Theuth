@@ -1,6 +1,6 @@
 ---
 title: Security and privacy
-description: The whole model in one page. The five encrypted channels and the crypto behind each, what the link relay, the mesh relay and the sharing edge can and cannot see, where keys live, the secrets vault, approvals and owner-only actions, the residual risks, and how to self-host every server in the path.
+description: The whole model in one page. The five encrypted channels and the crypto behind each, what relays and the sharing edge can and cannot see, the sealed vault and external secret backends, external plugins, Decks, cloud nodes, always-ask and owner-only actions, residual risks and self-hosting.
 ---
 
 theuth is one process on machines you own. There is no theuth account and no hosted copy of your sessions: config, the encrypted vault, sessions, knowledge, documents, artifacts, logs and downloaded models live under your data dir (`~/.theuth` unless you moved it). Three optional services sit in some paths, all run by the project by default and all self-hostable:
@@ -23,7 +23,7 @@ The crypto is different on each path, so they are listed separately.
 | Link | phone, browser or desktop app and a harness | Noise `IK` (first pairing `IKpsk2`), X25519, AES-GCM, SHA-256 | the link relay |
 | Contacts | your engine and another person's engine | iroh QUIC on ALPN `theuth/a2a/1`, peer pinned by endpoint id | the same mesh relay |
 | Public share | a visitor's browser and the engine hosting the share | ordinary TLS, terminated on your machine | the sharing edge, a blind TCP splice routed by SNI |
-| Vault at rest | on disk | XChaCha20-Poly1305 | none |
+| Vault at rest | on disk | XChaCha20-Poly1305 (envelope-wrapped DEK in `vault-keys.json`) | none |
 
 ## What stays on your machine and what leaves
 
@@ -31,28 +31,36 @@ Stays local:
 
 - The data dir above, including the vault and every session transcript. [Private sessions](/docs/workspace/sessions) are memory-only and are deleted when you leave them; they never replicate.
 - The decision model (a ModernBERT encoder with a decision head, run natively), speech to text (Parakeet on Apple silicon, a built-in ONNX engine elsewhere), text to speech, the code index and the notebook embedding model.
+- External plugin folders, plugin grants (`grants.yaml`) and external secret manager credentials/unlock keys — these are strictly engine-local and never replicate across your mesh.
 
 Leaves, because you set it up that way:
 
 - Prompts and context go to the model provider you configure. A local model server keeps them on your hardware; the choice is yours ([Models](/docs/getting-started/models)).
-- Web searches and page fetches the agent makes reach those sites.
+- Web searches, page fetches and external secret backend calls (AWS Secrets Manager / Bitwarden) reach those endpoints.
 - Anything you publish ([Sharing](/docs/automation/sharing)) or send to a contact ([Contacts](/docs/automation/contacts)).
 - Replication between your own paired machines, encrypted in transit.
 
 "Nothing ever leaves your machine" is not a claim theuth makes. You decide what leaves.
 
-## Your machines: the mesh
+## Your machines: the mesh and cloud nodes
 
 Engines talk iroh QUIC. A direct, hole-punched path is tried first; when there is none, traffic goes through `mesh.relay`. No port forwarding is needed.
 
 - **Keys.** Each engine has an Ed25519 secret in `<data_dir>/mesh/identity` (owner-only file, created on first run). Its public half is the engine id. It signs the endpoint's TLS certificate and never leaves the process.
 - **What the mesh relay sees.** It forwards end-to-end encrypted QUIC. It sees endpoint ids and IP addresses, not content. Anyone who learns an endpoint id can dial it, and every protocol on the engine refuses a peer that is not paired.
 - **Relay choices.** `mesh.relay` takes a URL (yours), `public` (n0's public relays) or `none` / `""` (never relay: LAN and direct paths only).
-- **Pairing is full trust.** A mesh pairing string (`t mesh pair`) carries the inviter's vault data key, so replicated secrets open on both machines. Treat the string as a secret: it is a key, not an invitation. Its one-time token expires after 5 minutes. Nearby pairing on the LAN shows the same 6-digit code on both machines, and nothing is stored and no key moves until both people press **Pair**.
-- **What a paired machine gets.** Everything: the vault key, replicated sessions, tasks, agents, documents and full RPC. Pair only machines you control.
+- **Pairing is full trust.** A mesh pairing string (`t mesh pair`) carries the inviter's vault data key (or transfers the keyring in `PairAck` over the authenticated QUIC handshake), so replicated secrets open on both machines. Treat the string as a secret: it is a key, not an invitation. Its one-time token expires after 5 minutes. Nearby pairing on the LAN shows the same 6-digit code on both machines, and nothing is stored and no key moves until both people press **Pair**.
+- **What a paired machine gets.** Everything: the mesh vault key, replicated sessions, tasks, agents, documents and full RPC. Pair only machines you control.
 - **Unpair.** Removing a machine rotates the vault key: the remaining machines re-encrypt every secret under a new key and the removed machine receives nothing written afterwards. It keeps the old key and every row it already had; nothing can revoke a copy. The Unpair dialog lists the secret names it held so you can replace them at their providers.
 
-Details: [Mesh](/docs/automation/mesh).
+### Cloud nodes
+
+[Cloud nodes](/docs/automation/cloud-nodes) (DigitalOcean, Fly.io beta, Kubernetes) boot with **zero inbound ports** and **no SSH keys** by default:
+
+- **Single-use pairing ticket.** Provisioning uses a key-less pairing ticket (`t mesh pair --remote`, stripping the vault key from the string). The ticket is single-use and short-lived (5 minutes for CLI flows, 15 minutes for app-provisioned nodes without SSH); the node dials out to your engine and receives the vault keyring only inside the authenticated `PairAck` over QUIC.
+- **Sealed at rest.** Newly provisioned cloud nodes configure `secrets.key_store: sealed`, so no plaintext key file sits beside `secrets.sqlite` on the cloud volume. The node enrolls the creating engine as a mesh unlock device and (if you set one in the wizard) derives its Argon2id master-password wrapper over `theuth/rpc/1` — the password stays in zeroized memory during provisioning and is never written to provider user-data, metadata, environment variables or logs.
+
+Details: [Mesh](/docs/automation/mesh) and [Cloud nodes](/docs/automation/cloud-nodes).
 
 ## Phones, browsers and the desktop app: the link
 
@@ -63,7 +71,7 @@ A device reaches a harness through the link relay over a WebSocket (subprotocol 
 - **The relay never learns which device connects.** `IK` sends the device's static key encrypted.
 - **Pairing.** The QR (or pasted text) is `https://<relay-host>/link#1.<harness key and secret>.<name>`. The part after `#` is a URL fragment that browsers never send, so the relay serving the page never sees the secret. The secret is single-use and valid for 5 minutes; the harness enrols the device only after one transport message decrypts. A pairing string stolen after use is dead.
 - **Keys.** The harness key is `<data_dir>/link/identity` (32 bytes, mode 0600). In a browser the device key is stored in IndexedDB and imported as a non-extractable WebCrypto key; nothing is in `localStorage`.
-- **Revoke.** Revoking a device in Settings › Link (or `t mesh devices revoke <id>`) closes its live connections, and its next handshake is refused at every hub of the mesh within about 2 seconds.
+- **Revoke.** Revoking a device in Settings › Network › Devices (or `t mesh devices revoke <id>`) closes its live connections, and its next handshake is refused at every hub of the mesh within about 2 seconds.
 - **No accounts, no database.** The relay holds an in-memory table of connected harnesses and nothing else. It exposes `/metrics` counters.
 
 What the link relay sees: client IP addresses, harness ids (public keys, already in the QR), when each is online, how many devices talk to it, frame sizes and timing. What it does not see: device identities, method names, message content, session ids, attachment bytes. The desktop app says it in one sentence: "The relay carries encrypted traffic between your devices and this node. It can see that they are connected, not what they say."
@@ -120,24 +128,49 @@ What protects whom:
 
 Details: [Sharing](/docs/automation/sharing).
 
-## The secrets vault
+## The secrets vault, sealed mode and external backends
 
-- **At rest.** `<data_dir>/secrets.sqlite`. Each value is encrypted with XChaCha20-Poly1305 under the mesh key (one key every paired engine shares, so a row written on one machine opens on all), with the row id as associated data. That key is sealed under an engine key held in the OS keychain (macOS Keychain, Linux Secret Service, Windows Credential Manager), or in `<data_dir>/secrets.key` (mode 0600) when no keychain is available.
-- **The model never sees values.** It sees names, notes, versions and dates; no tool returns a value. New values come from your masked entry (`secret_request`), from a tool's output stored quietly (`secret_capture`) or from an older version, never from the model's own arguments.
-- **Placeholders.** A tool argument carries `{{secret:NAME}}`. The harness substitutes the value after the approval gate and before the tool runs, so the approval card and the transcript show only the placeholder. A call that mentions a secret asks for approval even when the tool is read-only.
-- **Scrubbing.** Tool output has every kept version of every secret, and its base64 form, replaced by the placeholder.
+- **At rest (envelope encryption).** `<data_dir>/secrets.sqlite` encrypts each value with XChaCha20-Poly1305 under the shared mesh key (with the row id as associated data). The mesh key and engine-local metadata are sealed under this engine's data-encryption key (DEK), which is wrapped in `<data_dir>/vault-keys.json` (mode 0600, atomic write) under one or more unlock methods:
+  - **`keychain`** — OS keychain (macOS Keychain, Linux Secret Service, Windows Credential Manager).
+  - **`password`** — Argon2id (`m = 64 MiB, t = 3, p = 1`, ≥ 12 characters, rate-limited after 5 failed attempts with 30 s doubling to 15 min).
+  - **`device:<owner>`** — derived from an engine-local secret on the unlocking owner device and transferred on demand over end-to-end encrypted `theuth/rpc/1` using a single-use 16-byte nonce bound to the authenticated caller and a 10-minute TTL.
+  - **`file`** — legacy `<data_dir>/secrets.key` (mode 0600), warned on status and shredded once a `password` or `device` method is added.
+- **Memory hardening and sealed boot.** While unsealed, the DEK sits in `mlock`ed memory (best effort), zeroed on drop, with `RLIMIT_CORE = 0` and (on Linux) `prctl(PR_SET_DUMPABLE, 0)`. An engine configured with `secrets.key_store: sealed` (or with no `keychain`/`file` method) boots sealed: secret-touching RPCs fail closed with `-32052`, placeholders refuse to expand and due schedules defer until unsealed.
+- **The model never sees values.** It sees names, notes, versions and metadata; no tool returns a secret value. New values come from your masked entry (`secret_request`), from a tool's output stored quietly (`secret_capture`) or from an older version, never from the model's own arguments.
+- **Placeholders and scrubbing.** Tool arguments carry `{{secret:NAME}}`, `{{secret:aws/…}}` or `{{secret:bw/…}}`. The harness substitutes the value after the approval gate and scrubs every kept local version and every resolved external value (exact and base64 forms, 8+ characters) from tool output.
+- **External secret backends (AWS Secrets Manager & Bitwarden).** Every new connection automatically seeds `secret:<backend>/<conn>:read`, `write`, `delete` (and `send` for Bitwarden) in `tools.always_ask` so every external operation asks a human by default. Connection credentials and unlocked Bitwarden keys stay engine-local (never replicated), external values are never cached across calls, deletes are recoverable by default, Bitwarden Sends default to owner-only approval (`send_owner_only: true`) with link values held as placeholders (`send_link_to_agent: false`), and **Reveal** is restricted to direct owner UI presses.
 
-Limits, stated by the vault itself: the destination sees the value (a request, a file, a command line); only exact and base64 forms are scrubbed, so hex, URL-encoded, reversed or split values pass; values under 8 characters are not scrubbed; `key_store: file` leaves the engine key readable by your user account; losing the engine key loses every secret. Details: [Secrets](/docs/reference/secrets).
+Limits: the destination sees the value (a request, a file, a command line); only exact and base64 forms are scrubbed, so hex, URL-encoded, reversed or split values pass; values under 8 characters are not scrubbed; `key_store: file` leaves the key readable by your user account; sealed mode protects stolen disks, snapshots and core dumps, not a running unsealed engine's memory against root or a debugger; losing every unlock method loses the secrets on that machine. Details: [Secrets](/docs/reference/secrets).
 
 The shared browser profile (cookies the agent's browser and your web tile share) is a credential and is treated like one: each site's cookies are sealed with the mesh key, and the row id is a keyed hash, so the file at rest names no site. See [Web views](/docs/workspace/web-views).
 
-## Approvals and owner-only actions
+## External plugins
 
-Every tool call passes one gate: a risk (`read_only`, `mutating`, `destructive`), an optional cap on the session, and `tools.policy` (default: read-only allowed, mutating and destructive ask). An unanswered card is denied after 300 seconds. Full reference: [Tools and permissions](/docs/reference/tools-permissions).
+[External plugins](/docs/reference/plugins) run as supervised child processes under your OS user account (macOS and Linux only in v1):
 
-Some actions sit above that gate:
+- **Arbitrary code, not a sandbox.** Approving a plugin approves running its command as your user with your OS permissions. Capabilities in `plugin.yaml` gate only what crosses theuth (events, placements, tools, vault secret expansion into `env:`, brokered `call` in a risk-capped headless session, rate-limited `input`, and `notify`).
+- **Owner-only approval (no timeout).** Nothing runs until a human approves the install, widening or code-change card in Desktop/web/iOS or with `t plugin approve <name>` on a real TTY (refuses non-TTY and agent-started PTYs). Agents, the Owner's Double, share guests and forwarded remote engines cannot approve.
+- **Authenticated grants and anti-replay.** Every entry in `<data_dir>/plugins/grants.yaml` carries an HMAC-SHA256 under the engine-local vault key `plugins/grants-key` plus a per-plugin generation counter stored in vault metadata (`plugins/grants-generations`). Writing or restoring an old `grants.yaml` entry fails verification and is ignored.
+- **Code-hash pinning.** Any plugin granted a vault secret or a capability above `read_only` has its `run` file targets and `watch` globs hashed (`code_sha256`) into its grant; code edits block restart and raise a "code changed" card unless `plugins.dev: true` is enabled.
+- **Event exposure filtering.** Plugins receive only wire topics marked public via `WireFrame::external_view()`. Text fields of meeting sessions and verbatim meeting oracle fragments are stripped, vault secrets are redacted from events and logs, and remote mesh sessions are withheld by default (`plugins.remote_sessions: false`).
+- **Engine-local only.** Plugin folders and grants never replicate across the mesh.
 
-- **Human-only tools.** `share_publish` is destructive and human-only, which means owner-only: it needs the owner, in person, on a surface the owner controls (the desktop, web or iOS client, the terminal UI at the console, or the owner's own Slack, Telegram or Signal account). Another chat user, the double, an app button, a policy switch, approvals off and the agent driving a UI cannot approve it. The card names the exact URL, source, expiry and access. While such a card is pending, the agent's input into theuth's own windows and its acting browser calls on theuth's own web client are refused.
+## Decks
+
+[Decks](/docs/workspace/decks) combine collaborative CRDT sections with an isolated Monty Python script that collects live data on the Deck's single authoritative home engine:
+
+- **Review-gated scripts.** Agents and collaborators can propose script revisions (`pending_review`), but no revision executes until the home engine's owner explicitly approves it. Visual CRDT edits to the Deck document can never modify executable Python, self-authorize a script revision or grant trust.
+- **Machine-local owner trust.** Optional per-Deck auto-approval trust can be granted only by a direct human press in the full-page UI on the Deck's home engine (never from embedded whiteboard cards, non-home viewers, agent tools or CRDT edits). Trust grants are strictly machine-local, never replicate, are revoked on `deck_move_home`, and are recorded in an audit log (`deck_trust_audit`).
+- **Strict-CSP HTML sandbox.** HTML Deck sections run inside `<iframe sandbox="allow-scripts">` (no `allow-same-origin`, no `allow-forms`) served with a closed CSP (`default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'`, data-URI images/fonts only). Interaction goes exclusively through a per-section 128-bit-nonce `window.theuthDeck` bridge that validates origin, focus, user activation, rate limits and JSON payloads — never arbitrary tool, MCP or RPC calls.
+
+## Approvals, always-ask and owner-only actions
+
+Every tool call passes one gate: a risk (`read_only`, `mutating`, `destructive`), an optional cap on the session, `tools.policy` (default: read-only allowed, mutating and destructive ask), and any matching **always-ask** or **human-only** rule. An unanswered card is denied after 300 seconds. Full reference: [Tools and permissions](/docs/reference/tools-permissions).
+
+Some controls sit above the normal approval switch:
+
+- **Always-ask (`tools.always_ask` and per-chat `always_ask`).** Marking a tool name, `mcp:<server>`, or `secret:<backend>/<conn>:<direction>` as always-ask forces a human-answered approval card even when `tools.approvals: false`, a session pin is off, a routine runs unattended, an app button is clicked, or the [Owner's Double](/docs/automation/double) is enabled. Adding an entry is ungated; removing an entry from a non-UI caller (TUI, agent, MCP, forwarded call) raises a human-only `always_ask.remove` card. Writes by built-in file tools (`write_file`, `edit`, `move_text`, `copy_text`, `indent`) to `<data_dir>/config.yaml` and `<data_dir>/mcp/config.yaml` are always-ask protected automatically; while any always-ask entry applies to a session, `add_mcp_server`, `remove_mcp_server` and `add_mcp_repo` are also always-ask.
+- **Human-only tools.** `share_publish`, accepting sharing terms, `secret_send_create` (when `send_owner_only: true`, default), `plugin_approve` and `always_ask.remove` require the owner in person on a surface the owner controls (the desktop, web or iOS client, the terminal UI at the console, or — for session approval cards — the owner's own Slack, Telegram or Signal account). Another chat user, the double, an app button, a policy switch, approvals off and the agent driving a UI cannot approve them. While such a card is pending, the agent's input into theuth's own windows and its acting browser calls on theuth's own web client are refused.
 - **Public sharing is off by default, per machine.** "Allow public sharing on this machine" is stored by the sharing plugin, never in `config.yaml` or the environment, and a fresh install dials no edge, allocates no name and orders no certificate. You accept the edge's terms before the first share.
 - **Runnable cells** in chats and notes start only on a human press, and the press carries a digest of the text on screen; if the cell changed, the engine refuses.
 - **Dismissing an approval in the Inbox never approves it.** It is left to the agent, which sees no answer.
@@ -147,7 +180,9 @@ Some actions sit above that gate:
 
 These are known, stated and not hidden behind the claims above.
 
-- **An unapproved shell can approve its own publish.** An agent whose shell commands run without approval can read the local RPC token (`<data_dir>/token`) and answer its own `share_publish` card. Owner-only approval holds while shell commands are approved or sandboxed; Settings warns when sharing is on and approvals are off.
+- **An unapproved shell can bypass local human gates.** An agent whose `shell` or `python` commands run without approval can read the local RPC token (`<data_dir>/token`), answer local approval cards or edit `config.yaml` outside the built-in file-tool guard. Mark `shell` always-ask, keep shell approvals on, or run untrusted work inside [sandboxes](/docs/automation/sandboxes); Settings warns when sharing is on and approvals are off.
+- **External plugins are not sandboxed in v1.** A plugin runs with your OS user's permissions once you approve it. Review `plugin.yaml` and the plugin's code before pressing Approve.
+- **Sealed vault does not protect live unsealed memory.** Root, a debugger with `CAP_SYS_PTRACE`, or a cloud hypervisor can inspect an unsealed process; *Unlock automatically* trades interactive owner confirmation for convenience.
 - **The edge's domain owner can mint certificates** for your share names (visible in CT, not prevented). Self-host the edge to remove the third party.
 - **Browser sessions trust the relay's JavaScript.** Use a native app or self-host the relay.
 - **Removed machines keep what they had.** Unpairing rotates keys for the future, not the past. Rotate secrets at their providers.
@@ -173,7 +208,10 @@ A LAN-only setup (`mesh.relay: none`, link off, public sharing off) uses none of
 - [Sharing](/docs/automation/sharing): publishing, names, expiry, passwords, running your own edge
 - [Contacts](/docs/automation/contacts): trust levels, Ask first, file transfer
 - [Mesh](/docs/automation/mesh): pairing, unpairing, devices and the link relay
-- [Secrets](/docs/reference/secrets): the vault in full
-- [Tools and permissions](/docs/reference/tools-permissions): risks, policy, approvals
+- [Cloud nodes](/docs/automation/cloud-nodes): zero-inbound cloud provisioning and single-use pairing tickets
+- [Secrets](/docs/reference/secrets): the sealed vault, external backends and Bitwarden Sends
+- [Plugins](/docs/reference/plugins): external plugin grants, HMAC verification and code-hash pinning
+- [Decks](/docs/workspace/decks): review-gated scripts and strict-CSP HTML sections
+- [Tools and permissions](/docs/reference/tools-permissions): risks, policy, always-ask and human-only approvals
 - [Installation](/docs/getting-started/installation): what is installed and where data lives
 - [AI agent statistics: permissions and secrets](/statistics#permissions-secrets): documented approval and permission controls across 16 products

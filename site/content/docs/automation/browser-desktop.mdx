@@ -68,7 +68,7 @@ The companion's voice key does **point and say**: hold it (⌃S on macOS, Ctrl+A
 
 ### Live browser view (desktop app)
 
-Once a session's headless browser is running, a globe appears in the chat header (or a **Live browser** row in the narrow menu). It opens a **Live browser** tile beside the chat (a dialog where nothing tiles, such as a phone) that polls a screenshot of the session's current page every 500 ms. While it loads it says *Connecting…*; when the isolate is closed or idle it says the browser is closed or idle. You can watch; you cannot click or type into it. When the chat also has web view tiles, the globe lists them under **Browsers** beside *Agent's browser (live)*. The model can open the view for you with `browser_show`; the terminal UI ignores that call, and it is refused while the session is attached to a tile.
+Once a session's headless browser is running, a globe appears in the composer bar (or a **Live browser** row in the narrow menu). It opens a **Live browser** tile beside the chat (a dialog where nothing tiles, such as a phone) that polls a screenshot of the session's current page every 500 ms. While it loads it says *Connecting…*; when the isolate is closed or idle it says the browser is closed or idle. You can watch; you cannot click or type into it. When the chat also has web view tiles, the globe lists them under **Browsers** beside *Agent's browser (live)*. The model can open the view for you with `browser_show`; the terminal UI ignores that call, and it is refused while the session is attached to a tile.
 
 ### Logins, CAPTCHAs and other things that need you
 
@@ -108,7 +108,7 @@ In the desktop app:
 What happens:
 
 1. `browser_open` loads the page and returns its text and refs. No approval card: example.test is not in your shared profile, so navigation is read-only under the default policy.
-2. `browser_show` opens the **Live browser** tile beside the chat; the globe in the header is now lit. You see the page render and update as the model works.
+2. `browser_show` opens the **Live browser** tile beside the chat; the globe in the composer bar is now lit. You see the page render and update as the model works.
 3. `browser_fill` sets each field by ref (one listing serves several fills), `browser_select` picks the company size, `browser_click` presses **Create account**, and `browser_wait{text: "Welcome"}` waits up to 30 s (60 s maximum) for the confirmation.
 4. `browser_screenshot` saves `~/.theuth/browser/<session>/shot-1.png`, reports `screenshot 1280×720 saved to …` and attaches the image, which shows as a thumbnail under the tool row.
 
@@ -297,10 +297,10 @@ On an attached tile every acting call is raised to mutating, and so is a read of
 |---|---|
 | Terminal `/computer` | prints `accessibility ✓ · screen recording ✗ · 2 displays: 1 main 1512×982 @2×, …` and what to grant |
 | Terminal `/approvals [on\|off] [always]` | approval prompts for this session; `always` writes `tools.approvals` |
-| Desktop header globe / **Live browser** | view-only tile (or dialog) of the session's headless page; lists the chat's web view tiles too |
+| Desktop composer bar globe / **Live browser** | view-only tile (or dialog) of the session's headless page; lists the chat's web view tiles too |
 | Desktop Settings › Tools › **Computer use** | the `computer.enabled` switch, Accessibility and Screen Recording status, Open System Settings, Displays, Refresh |
 | Desktop Settings › Tools › **Browser** | the shared profile: Sharing state, signed-in sites, **Forget and sign out**, **Sign out everywhere** |
-| Desktop Settings › Tools › **Builtins** | the **Browser** and **Computer use** categories (and each tool): On, Off here (this chat), Off always |
+| Desktop Settings › Tools › **Categories** / **Builtins** | high-level **Web** (`tcat:web`, browser + web search/scrape/HTTP) and **Computer** (`tcat:computer`) categories, or the low-level **Browser** and **Computer use** builtin groups and individual tools: On, Off here (this chat), Off always |
 | Desktop Settings › Network › This machine › **Local network access** | both `allow_private_network` keys |
 | Desktop Settings › Learning › **Decision models** › Browser System-1 | Off / Shadow / Active for `browser_run` |
 | Desktop **⌥Esc** | cancel every running session (Settings › General › Shortcuts to rebind) |

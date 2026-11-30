@@ -17,36 +17,38 @@ points at a different `config.yaml`; the default is `<data_dir>/config.yaml`.
 
 On every start (`first_run`) the binary creates `mcp/`, `acp/` and `skills/`,
 writes `config.yaml`, `prompt.md` and `acp/agents.yaml` if they are missing,
-and rewrites the eleven binary-owned skills (`harness.md`, `visualize.md`,
-`pdf.md`, `loops.md`, `routines.md`, `apps.md`, `board.md`, `decide.md`,
-`double.md`, `native-apps.md`, `cells.md`) whenever their content differs.
-The dreaming plugin writes its own `skills/dreaming.md` and
-`sensors/dreaming.py` the same way, and `schedules/dreaming.md` once.
+and rewrites the thirteen binary-owned skills (`harness.md`, `visualize.md`,
+`pdf.md`, `loops.md`, `routines.md`, `apps.md`, `board.md`, `whiteboard.md`,
+`decks.md`, `decide.md`, `double.md`, `native-apps.md`, `cells.md`) whenever
+their content differs. The dreaming plugin writes its own `skills/dreaming.md`
+and `sensors/dreaming.py` the same way, and `schedules/dreaming.md` once.
 Nothing else is ever overwritten.
 
 | Path | What | When it is read |
 |---|---|---|
 | `config.yaml` | every plugin's section | startup; Settings and slash commands rewrite single lines (below) |
 | `token` | bearer token for the JSON-RPC server (64 hex, owner-only mode) | startup; created on first serve |
-| `engine.lock`, `engine.json` | one running engine per data dir: pid, bound address, version | startup |
+| `engine.lock`, `engine.json`, `startup.json` | one running engine per data dir (pid, bound address, version) and its live startup phases/heartbeats tailed by the desktop app | startup |
 | `logs/theuth.log.<YYYY-MM-DD>` | the process log, daily rotation, no ANSI; `RUST_LOG` raises the level | live |
 | `logs/service.log` | stdout of the `--install-service` unit | live |
 | `prompt.md` | standing instructions prepended to every model call | every call |
 | `skills/` | markdown skills; see [Skills](/docs/reference/skills) | every call |
+| `plugins/`, `plugin-data/` | external out-of-process plugin folders, HMAC-signed `grants.yaml` and per-plugin persistent data; see [Plugins](/docs/reference/plugins) | watched (300 ms debounce when `plugins.watch: true`) |
 | `mcp/*.json`, `mcp/config.yaml`, `mcp/repos/` | MCP servers, risk gates, cloned server repos; see [MCP](/docs/reference/mcp) | watched (300 ms debounce) |
 | `mcp/server-audit.jsonl` | one line per call to theuth's own MCP server (`mcp_server`); rotates to `.jsonl.1` past 50 MB | append |
 | `oauth/mcp/<server>.json` | MCP server login tokens, mode 0600; provider `/login` grants live in the vault as hidden `oauth/<provider>` rows (legacy `oauth/<provider>.json` files are migrated and renamed `.migrated`) | on use |
-| `secrets.sqlite`, `secrets.key` | the encrypted vault and, without an OS keychain, its key (0600); see [Secrets](/docs/reference/secrets) | on use |
-| `providers.yaml`, `models.json` | named OpenAI-compatible gateways; catalog additions and overrides | startup |
-| `acp/agents.yaml` | external ACP harnesses runnable as subagents | startup |
+| `secrets.sqlite`, `secrets.key`, `vault-keys.json` | the encrypted vault, its key file when no keychain is used (0600), and wrapped per-method master-key slots when sealed; see [Secrets](/docs/reference/secrets) | on use |
+| `providers.yaml`, `models.json` | named OpenAI-compatible gateways and extra accounts; catalog additions and overrides | startup |
+| `acp/agents.yaml`, `harness-plugins/` | external ACP harnesses runnable as top-level chats or subagents, and their extracted bundled integration plugins; see [External harnesses](/docs/automation/harnesses) | every spawn |
 | `a2a/peers.yaml` | remote A2A peers and exports; `/a2a reload` re-reads it | startup, `/a2a reload` |
 | `nodes.yaml` | paired remote harnesses (`/nodes`) | live |
 | `schedules/*.md`, `schedule.sqlite` | scheduled runs and loops, run history; see [Schedules](/docs/automation/schedules) | watched |
 | `sessions.sqlite` | every session's history | live |
-| `attachments/`, `spill/` | pasted images; tool output over the cap and the verbatim text folded by each compaction (`spill/<session>/epoch_<n>.txt`) | on demand |
+| `attachments/`, `spill/` | attached files and pasted images; tool output over the cap and the verbatim text folded by each compaction (`spill/<session>/epoch_<n>.txt`) | on demand |
 | `knowledge/`, `knowledge.sqlite` | the knowledge bundle (markdown with git history) and its derived index | live, watched |
 | `agent-memory/` | the separate knowledge stores of agents with isolated memory | live |
-| `documents/`, `index.sqlite` | Yjs documents behind the editor and their index | live |
+| `documents/`, `index.sqlite` | Yjs documents behind notes, Whiteboards and Decks, and their index | live |
+| `decks/`, `deck-work/` | live Deck store (`decks.sqlite`) and runtime state (protected from direct file-tool writes); isolated per-Deck working directories (`deck-work/<id>`); see [Decks](/docs/workspace/decks) | live |
 | `notebooks/` | notebook sources and their derived text | live |
 | `artifacts/`, `artifacts.sqlite`, `artifacts.owners/` | content-addressed blobs shown with `show` or published with `app`, their index, per-process owner locks | live |
 | `codeindex/<slug>-<hash>.sqlite` | per-repository symbol indexes | live |
@@ -116,7 +118,11 @@ memory at the same time:
 | Settings › Agent › Loop (desktop) | `agent.max_tool_rounds`, `agent.stream_idle_secs`, `agent.max_salvages`, `agent.status_every`, `agent.status_tool`, `agent.auto_title`, `agent.suggestions`, `agent.knowledge.hint_limit`, `agent.subagents.max_runtime_secs`, `knowledge.peek`, `knowledge.peek_threshold`, `tools.pty_idle_secs`, `schedule.run_timeout_secs` |
 | Settings › Agent › Advisor; the advisor picker | `advisor.*` |
 | `/approvals on\|off always` | `tools.approvals` |
+| Settings › Agent › Approvals (Always ask) | `tools.always_ask` |
+| Settings › Agent › Secrets | `secrets.external.*`, `secrets.connections.<conn>.*` |
+| Settings › Tools › Categories | `tools.categories.*` |
 | Settings › Tools › Builtins **Off always** | `tools.builtins.disabled` |
+| Settings › General › App (first-run wizard finish/skip) | `onboarding.completed` |
 | Settings › Tools › Serve over MCP | `mcp_server.enabled`, `mcp_server.port` |
 | Settings › Tools › Web search (desktop) | `web.*` read/budget keys, `search_providers.<provider>.*` |
 | Settings › Network and Settings › Learning switches | `web.allow_private_network`, `browser.allow_private_network`, `a2a.enabled`, `computer.enabled`, `decision.enabled`, `double.enabled` |
@@ -132,7 +138,11 @@ memory at the same time:
 The rewrite is line-level: it replaces the first `key:` line inside the
 section, keeps any trailing comment, and appends the key or section if it is
 missing. Only `<data_dir>/config.yaml` is written; a file passed with
-`--config` elsewhere is read but not written back.
+`--config` elsewhere is read but not written back. In a [mesh](/docs/automation/mesh),
+Desktop **Settings** also includes a machine selector with per-machine scope
+badges and **Set on all machines** batch writes for copyable tabs (human-press-gated
+actions such as plugin approval or removing `always_ask` entries remain local to
+an interactive owner press).
 
 Caveats:
 
@@ -186,6 +196,7 @@ unset.
 | `knowledge.hint_limit` / `hint_rounds` / `harvest_every` / `harvest_max` | `5` / `4` / `3` / `8` | lines per `<knowledge>` hint, hint cadence in tool rounds, tool-using turns per harvest (`0` = off), concepts per harvest |
 | `activity.first_update_secs` / `silent_secs` | `60` / `180` | an external harness child is stalled (its parent is woken) with no update this long after a prompt, or this long silent mid-turn with no tool running; `0` = never |
 | `broadcast.max_targets` | `32` | sessions one `/broadcast` may address |
+| `auto_archive.enabled` / `after` | `true` / `14d` | automatically archive idle root chat trees (not desks, pinned chats or busy trees) after this duration (humantime such as `14d`, `36h`, minimum `1h`); swept hourly |
 | `endless.*` | see below | Fractal context |
 
 The built-in theuth agent's model is `roster.theuth_model` (below); a pick
@@ -251,15 +262,19 @@ keys; ranges are enforced on write and clamped on read.
 | `login_path` | `true` | seed `shell`'s `PATH` from your login shell; `THEUTH_NO_LOGIN_PATH=1` also disables it |
 | `reminder_max_secs` | `86400` | ceiling for `remind_me_in` |
 | `builtins.disabled` | `[]` | builtin tool names and category keys switched **Off always** for the whole harness (Settings › Tools › Builtins); per-chat **Off here** is not config |
+| `always_ask` | `[]` | harness-wide Always-Ask entries: tool names, `mcp:<server>`, or `secret:<backend>/<conn>:<dir>` (`read`, `write`, `delete`, `send`) that always require a human approval card regardless of `tools.approvals: false`, routines or the Double; see [Tools and permissions](/docs/reference/tools-permissions) |
+| `categories.custom` / `mcp_assignments` / `tool_assignments` / `default_disabled` | `[]` / `{}` / `{}` / `[]` | user-defined high-level tool categories (`{id, label, description}`), MCP server and builtin tool category overrides, and category ids (`tcat:*`) hidden by default on new root interactive sessions (Settings › Tools › Categories) |
 
 ### rpc, secrets, knowledge, documents
 
 | Key | Default | Meaning |
 |---|---|---|
 | `rpc.listen` | `127.0.0.1:7777` | address bound by `--serve` / `--headless`; without those flags an ephemeral loopback port is used and recorded in `engine.json` |
-| `secrets.key_store` | `auto` | `auto`, `keychain` or `file`; `auto` = keychain when one answers, else `secrets.key` with a warning |
+| `secrets.key_store` | `auto` | `auto`, `keychain`, `file` or `sealed`; `auto` = keychain when one answers, else `secrets.key` with a warning; `sealed` = envelope encryption in `vault-keys.json` unlocked only by password or paired mesh device (no key file or keychain item); see [Secrets](/docs/reference/secrets) |
 | `secrets.tools` | `true` | `false`: no `secret_*` tools, no prompt block, `{{secret:…}}` stays literal, nothing is scrubbed |
 | `secrets.request_timeout_secs` | `1800` | `secret_request` gives up after this |
+| `secrets.external.timeout_secs` / `send_max_file_mb` / `copy_link_needs_press` | `20` / `100` / `true` | external secret backend call timeout; max file upload size for Bitwarden Sends; require a human press to copy a Send link from non-UI callers |
+| `secrets.connections.<conn>.*` | `{}` | named external secret stores (`backend: aws` or `bw`) plus per-connection safety settings (`send_owner_only: true`, `allow_permanent_delete: false`, `delete_recovery_days: 30`, `remember_unlock: false`, `lock_after_idle_secs: 900`, `lock_on_sleep: true`, `agent_may_request_login: false`, `expose_password_history: false`, `expose_totp_seed: false`, `write_scope: personal`, `mcp_config_refs: false`, `manage_all_sends: false`, `send_link_to_agent: false`, `allow_reveal: true`) and backend keys (profile, region, server URLs). Managed in Settings › Agent › Secrets |
 | `knowledge.enabled` | `true` | `false`: no store, no `knowledge_*` tools, no hints, no harvest |
 | `knowledge.sync_secs` | `300` | seconds between bundle syncs with every connected mesh engine; a sync also runs on connect |
 | `knowledge.lifetimes.record` / `fact` / `procedure` / `entity` | `14` / `30` / `90` / `60` | days: a `record` past its lifetime drops out of hints; the others pace dreaming's verification and archive sampling |
@@ -385,10 +400,44 @@ in Settings › Sharing. See [Public sharing](/docs/automation/sharing).
 | `a2a.listen` | `127.0.0.1:7780` | loopback only; restart to change |
 | `a2a.public_url` | `null` | HTTPS base your reverse proxy publishes; without it the listener is plain HTTP for loopback development |
 | `a2a.contact_window_secs` | `600` | how long an Add contact window and its invite ticket stay open; see [Contacts](/docs/automation/contacts) |
-| `update.enabled` | `true` | silent self-update of the `t` binary: download the release tarball, verify its signature, replace `t` and its helpers on disk, live at next start; `t --update` still works when `false`. The updater handles `.tar.gz` releases only: macOS and Linux CLI installs, not the Windows CLI zip |
-| `update.url` | `https://s3.rwx.dev/theuth/releases/latest.json` | release manifest (public S3 mirror so auto-updates work while the repo is private; can also point to GitHub Releases at `https://github.com/BaseDatum/Theuth/releases/latest/download/latest.json`) |
+| `update.enabled` | `true` | silent self-update of the `t` binary: download the release tarball, verify its signature, replace `t` and its helpers on disk, live at next start; `t --update` still works when `false`. The CLI updater handles `.tar.gz` releases (macOS and Linux, not the Windows CLI zip); the desktop app updates macOS `.app`, Windows NSIS and Linux AppImage installs |
+| `update.url` | `null` | single release manifest URL override; unset tries GitHub Releases (`https://github.com/BaseDatum/Theuth/releases/latest/download/latest.json`) → Wasabi S3 (`https://s3.us-central-1.wasabisys.com/theuth-releases/latest.json`) → self-hosted S3 (`https://s3.rwx.dev/theuth/releases/latest.json`) in order |
+| `update.interval_secs` | `null` | CLI manifest check interval in seconds; unset = `1800` (30 min, plus up to 120 s jitter); minimum `60` |
 | `artifact.enabled` / `fonts` | `true` / `[]` | the `show` tool; extra font directories for PDF compilation |
 | `app.enabled` | `true` | the `app` tool, `/apps` and `app_*` RPC |
+| `decks.enabled` | `true` | live collaborative Decks and `deck_*` / `show_deck` tools; see [Decks](/docs/workspace/decks) |
+| `onboarding.completed` | `false` | marks the desktop first-run setup wizard finished or skipped (live flag; Settings › General › App › Onboarding resets it) |
+
+### plugins (external plugins)
+
+External out-of-process plugins under `<data_dir>/plugins/` (macOS and Linux only in v1; Windows is unsupported). See [Plugins](/docs/reference/plugins).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `false`: no plugin actor, child processes, plugin tools or UI placements; folders untouched |
+| `dir` | `plugins` | plugin folder path, relative to `<data_dir>` |
+| `watch` | `true` | watch `plugins/` for `plugin.yaml` changes (300 ms debounce) |
+| `dev` | `false` | author mode: omit code-hash pinning in grants and restart on any file change inside a plugin folder |
+| `remote_sessions` | `false` | deliver wire frames for sessions owned by another mesh engine |
+| `restart_first_ms` / `restart_cap_ms` | `1000` / `300000` | initial crash-restart backoff (doubles per crash) and ceiling |
+| `crash_loop` / `crash_window_s` | `5` / `60` | crashes within the window that mark a plugin `failed` |
+| `shutdown_grace_ms` | `3000` | SIGTERM → SIGKILL grace period on stop |
+| `max_line_bytes` / `queue_frames` | `1048576` / `2048` | max stdout JSON line size (longer lines discarded); per-plugin event queue length before `lagged` |
+| `emit_per_s` / `ui_per_s` / `query_per_s` / `input_per_min` | `50` / `4` / `10` / `6` | per-plugin rate limits for `emit`, `ui`, OpenUI queries and `input` prompts |
+| `request_timeout_ms` / `string_cap` | `10000` / `65536` | host wait for a plugin response; longest string delivered in an event frame |
+| `log_max_bytes` / `log_days` | `10485760` / `5` | per-plugin log rotation threshold (10 MiB) and days kept |
+
+### subsystems
+
+Role-based subsystem gating lets headless, cloud, sandbox or non-hub engines skip plugins they cannot use. Each key accepts `auto` (default), `on` (always start, even off the hub) or `off` (never start). Plugins not listed below always start.
+
+| Key | Default | Auto rule |
+|---|---|---|
+| `subsystems.dreaming` | `auto` | runs only while this engine holds the mesh hub lease |
+| `subsystems.signal` / `slack` / `telegram` | `auto` | channel listeners follow the mesh hub lease (control-only in terminal mode or off the hub) |
+| `subsystems.meeting` | `auto` | requires an interactive host with a display and audio device (skipped on `t --headless` servers) |
+| `subsystems.voice` / `talk` | `auto` | requires an interactive host with an audio device |
+| `subsystems.computer` | `auto` | requires a reachable display (X11/Wayland/Xvfb on Linux; always on macOS and Windows) |
 
 ### voice, talk, meeting, models, decision
 
@@ -444,7 +493,7 @@ ICS calendar URLs are vault rows, not config keys. See
 | `dreaming.gate.margin` / `max_regression` / `min_val_cases` / `val_fraction` | `0.1` / `0.2` / `3` / `0.34` | the held-out replay gate an edit must pass |
 | `dreaming.preferences.auto_from_explicit` / `cap_lines` | `true` / `20` | promote a preference backed by two explicit instructions without asking; lines in the block |
 | `dreaming.home_engine` | `null` | in a mesh only this engine dreams; unset = the engine that installed the routine |
-| `double.enabled` | `false` | the local model of your approval habits; restart to change. See [Tools and permissions](/docs/reference/tools-permissions) |
+| `double.enabled` | `false` | the local model of your approval habits; restart to change. See [Owner's Double](/docs/automation/double) |
 | `double.capture.approvals` / `asks` / `attention` / `packets` / `drafts` | `true` | which card kinds are predicted and learned from |
 | `double.ladder.grace_secs` / `mutating_opt_in` | `30` / `false` | countdown before an acting answer lands; default opt-in for new mutating classes |
 | `double.ladder.caps.read_only` / `mutating` / `destructive` | `2` / `1` / `1` | highest rung per risk class; destructive never climbs past 1 |
@@ -523,6 +572,9 @@ rpc:
   listen: 127.0.0.1:7777
 
 # secrets: {key_store: auto, tools: true}
+# plugins: {enabled: true, dir: plugins, watch: true, dev: false}
+# decks: {enabled: true}
+# subsystems: {dreaming: auto, signal: auto, slack: auto, telegram: auto, meeting: auto, voice: auto, talk: auto, computer: auto}
 # knowledge: {enabled: true, peek: true}
 # advisor: {max_consults: 6}
 # web: {engines: [google, brave, qwant, duckduckgo, wikipedia, arxiv, github], allow_private_network: true}
@@ -552,9 +604,7 @@ Keep API keys out of this file: provider keys live in the
   `<!-- root-only -->` and `<!-- /root-only -->` reaches only sessions a
   person reads; subagents and scheduled runs get the file without those
   spans.
-- `acp/agents.yaml`: one entry per external harness,
-  `name: {command, args, env, description}`; `/acp` lists, probes, adds from
-  the registry and removes. See [Delegation](/docs/automation/delegation).
+- `acp/agents.yaml`: one entry per external harness runnable as a top-level chat or subagent: `name: {command, args, env, description, model, skills, skills_dir, mcp, mcp_allow, plugin, reports, steer, steer_window_ms, nudge_after_secs, max_nudges}`. Defaults: `skills: true`, `mcp: true`, `mcp_allow: []`, `plugin: true` (loads the bundled harness plugin from `harness-plugins/`), `steer: native` (falls back to `interrupt`; set `queue` for harnesses like Antigravity where `session/cancel` can stall). `/acp` lists, probes, adds from the registry and removes. See [External harnesses](/docs/automation/harnesses) and [Delegation](/docs/automation/delegation).
 - `a2a/peers.yaml`: owner-edited peers and exports; `/a2a reload` validates
   the whole file and installs all of it or none.
 - `schedules/<name>.md`: `cron:` / `every:` / `at:` front matter and the

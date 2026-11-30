@@ -10,7 +10,7 @@
 
 <p>
   A single-process, local-first Rust AI harness that orchestrates models, external coding agents, tools, and machines over a typed internal bus and an encrypted peer-to-peer mesh.<br>
-  Drive it from your terminal, native desktop and iPadOS apps, editors over ACP, MCP clients, Slack, Signal, or Telegram — with your sessions, knowledge, and blind secrets vault staying on hardware you control.
+  Drive it from your terminal, native desktop, iOS, and iPadOS apps, editors over ACP, MCP clients, Slack, Signal, or Telegram — with your sessions, knowledge, and blind secrets vault staying on hardware you control.
 </p>
 
 <p>
@@ -59,8 +59,9 @@ Every release is built and published automatically to [**GitHub Releases**](http
 | **Linux** | `ARM64`, glibc 2.39+ | [`.AppImage`, `.deb`, `.rpm`, CLI `.tar.gz`](https://github.com/BaseDatum/Theuth/releases/latest), Homebrew |
 | **Windows** | `x86_64`, Windows 10/11 + WebView2 | [NSIS installer (`-setup.exe`), CLI `.zip`](https://github.com/BaseDatum/Theuth/releases/latest) |
 | **Windows** | `ARM64`, Windows 10/11 + WebView2 | [NSIS installer (`-setup.exe`), CLI `.zip`](https://github.com/BaseDatum/Theuth/releases/latest) |
+| **iPhone & iPad** | iOS / iPadOS 17+ (`arm64`) | [**Join the iPhone beta (TestFlight)**](https://testflight.apple.com/join/6YFRTrNH), or build from source (`just package-ios`) |
 
-> **iOS & iPadOS:** Built with Tauri 2 and native Apple Pencil ink whiteboards — available via TestFlight or built from source (`just package-ios`).
+> **Join the iPhone beta (iOS & iPadOS):** Open [**testflight.apple.com/join/6YFRTrNH**](https://testflight.apple.com/join/6YFRTrNH) on your iPhone or iPad (requires Apple's TestFlight app from the App Store; Apple handles sign-up and the external test group may fill up). Once installed, pair with your mesh via QR in **Settings › Network › Devices**, or build from source (`just package-ios`).
 
 ### First Run
 
@@ -87,7 +88,7 @@ t --update                      # verify signature and self-update to the latest
 
 | Domain | Included in the Single Engine |
 | :--- | :--- |
-| **Workspace & Surfaces** | Ratatui TUI, native Tauri 2 Desktop & iPadOS apps, live interactive **OpenUI Lang** apps, side-by-side **Web / PTY / File / Diff / Note** tiles, **Whiteboards** with Apple Pencil ink, **Notebooks** with source indexing, **Code-Anchored Boards**, one-press **User Cells**, and compiled **Typst PDFs** |
+| **Workspace & Surfaces** | Ratatui TUI, native Tauri 2 Desktop, iOS & iPadOS apps, live interactive **OpenUI Lang** apps, side-by-side **Web / PTY / File / Diff / Note** tiles, **Whiteboards** with Apple Pencil ink, **Notebooks** with source indexing, **Code-Anchored Boards**, one-press **User Cells**, and compiled **Typst PDFs** |
 | **Delegation & Automation** | **Standing Agents** with charters & budgets, **Kanban Tasks** with dependency graphs, cron/interval **Schedules** & `until` **Loops**, zero-token Python **Watcher** sensors, measured git-worktree **Autoresearch** studies, nightly **Dreaming** memory consolidation, and the **Owner's Double** |
 | **Local AI & Capture** | On-device **Parakeet TDT** (ONNX / MLX) & **Nemotron** streaming dictation, **Pocket TTS** read-aloud & **Live Talk**, bot-free macOS **Meetings** with live briefs, embedded headless **Browser** (`obscura`) with cookie import & JSON **Route Learning**, site **Crawler** (`firecrawl-native`), and OS Accessibility **Desktop Control** |
 | **Connectivity & Isolation** | Encrypted **`iroh` Mesh**, **Sandboxes** (microsandbox Linux desktop VMs, Docker, SSH nodes), owner-approved **Contacts** & **A2A 1.0** remote peer exports, and SNI-spliced **Public HTTPS Sharing** (`theuth-share-edge`, default edge [tun.zip](https://tun.zip)) |
@@ -101,7 +102,7 @@ Every client attaches to the same engine over typed JSON-RPC, keeping sessions, 
 
 | Surface | Entry Point | What You Get |
 | :--- | :--- | :--- |
-| **Desktop & iPadOS** | `theuth.app` | Multi-pane workspace, whiteboards, live browser / PTY / file / diff tiles, voice, and mesh switcher |
+| **Desktop, iOS & iPadOS** | `theuth.app` · [TestFlight](https://testflight.apple.com/join/6YFRTrNH) | Multi-pane workspace, whiteboards, live browser / PTY / file / diff tiles, voice, and mesh switcher |
 | **Terminal** | `t` / `t -p "…"` | Full-screen TUI with streaming Markdown, inline diffs, approvals, PTY takeover, and pipeable print mode |
 | **Editors (ACP)** | `t --acp` | Agent Client Protocol over stdio for Zed and compatible editors |
 | **MCP Clients** | `t mcp` | Expose theuth's tools, skills, and data catalogue over stdio / HTTP to any MCP client |
@@ -120,7 +121,7 @@ Every client attaches to the same engine over typed JSON-RPC, keeping sessions, 
 flowchart TB
     subgraph clients["Clients & Surfaces"]
         direction LR
-        C1["Desktop & iPadOS<br/>(Tauri 2)"]
+        C1["Desktop, iOS & iPadOS<br/>(Tauri 2)"]
         C2["Terminal UI<br/>(t)"]
         C3["Editors & MCP<br/>(ACP / t mcp)"]
         C4["Slack · Signal<br/>Telegram · Web"]

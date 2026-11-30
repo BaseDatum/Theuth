@@ -592,9 +592,29 @@ body.voice-hold {
     opacity: 0.45;
   }
 }
+.ws-chip-slide-next {
+  animation: ws-chip-slide-next 160ms ease-out both;
+}
+.ws-chip-slide-prev {
+  animation: ws-chip-slide-prev 160ms ease-out both;
+}
+@keyframes ws-chip-slide-next {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+}
+@keyframes ws-chip-slide-prev {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .notice-in,
-  .status-dot[data-pulse] {
+  .status-dot[data-pulse],
+  .ws-chip-slide-next,
+  .ws-chip-slide-prev {
     animation: none;
   }
 }

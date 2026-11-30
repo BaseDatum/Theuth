@@ -71,7 +71,7 @@ The share appears in the guest at `/shared/app` (default guest path is `/shared/
   ⠋ spawn_subagent {agent: "app-box", task: "run /shared/app/install.sh …"}
 ```
 
-The child's approvals (its `shell` calls, for instance) arrive in your UI like any subagent's. To look at the screen, click the **Desktop** button (a monitor icon with the VM's name) in the chat header, shown when the session's engine is a VM with a desktop. In the main window it opens the desktop as a tile beside the chat; if the VM's desktop already has its own window, that window is focused instead. Or ask:
+The child's approvals (its `shell` calls, for instance) arrive in your UI like any subagent's. To look at the screen, click the **Desktop** button (a monitor icon with the VM's name) in the composer bar, shown when the session's engine is a VM with a desktop. In the main window it opens the desktop as a tile beside the chat; if the VM's desktop already has its own window, that window is focused instead. Or ask:
 
 ```text
 › open the box's desktop
@@ -114,7 +114,7 @@ In the terminal UI, `/sandbox` lists the VMs and `/sandbox desktop <name>` print
 
 ## Watching and taking over the desktop
 
-**Open desktop** (or `sandbox_desktop`) opens the route `/vm/<name>` in its own window: a live noVNC canvas sized to the VM's geometry. The chat header's **Desktop** button shows the same view as a tile. The status pill reads:
+**Open desktop** (or `sandbox_desktop`) opens the route `/vm/<name>` in its own window: a live noVNC canvas sized to the VM's geometry. The composer bar's **Desktop** button shows the same view as a tile. Remote authenticated iOS, iPad, and web clients connected over the link relay can view the desktop too: the engine tunnels the noVNC stream over Link mode 3 (share-link guests are refused). The status pill reads:
 
 - `watching`: a turn is running on the VM and your input is off;
 - `live`: nothing is running; you can type and click;
@@ -152,7 +152,7 @@ Shares on a running VM take effect at the **next start**. `sandbox_share` / `san
 | `public_only` | yes | no | no |
 | `none` | no | no | no |
 
-Published ports bind to loopback only: the desktop's noVNC (guest 6080) is at `127.0.0.1:<random port>`; nothing is reachable from other machines. With `loopback_mesh: true` the guest's mesh port is also published on `127.0.0.1` and pairing uses it; by default pairing goes through the relay.
+Published ports bind to loopback only: the desktop's noVNC (guest 6080) is at `127.0.0.1:<random port>`; nothing is exposed directly on your LAN, and remote authenticated clients reach it over the encrypted Link mode 3 desktop tunnel instead. With `loopback_mesh: true` the guest's mesh port is also published on `127.0.0.1` and pairing uses it; by default pairing goes through the relay.
 
 ## Resources
 
@@ -204,7 +204,7 @@ sandbox:
 
 `sandbox.vm.image` is a repository, not a full reference: `theuth-vm:dev` there becomes `theuth-vm:dev:<version>`. Pass a full tag per create instead (`--image theuth-vm:dev`). Config changes need an engine restart.
 
-To hide the tools without touching the VMs, switch off the **Sandboxes** category in **Settings › Tools › Builtins** ("Off here" for one chat and its subagents, "Off always" writes `cat:sandbox` to `tools.builtins.disabled`). `desktop_handoff` belongs to the **Computer use** category.
+To hide the tools without touching the VMs, switch off the **Sandboxes** group in **Settings › Tools › Builtins** (or the high-level **Sandbox** category, `tcat:sandbox`, in **Settings › Tools › Categories** — "Off here" for one chat and its subagents, "Off always" writes `cat:sandbox` to `tools.builtins.disabled`). `desktop_handoff` belongs to the **Computer use** group (high-level **Computer** category).
 
 ### Tools the model calls
 
@@ -233,10 +233,10 @@ Only `sandbox_list` and `sandbox_create` exist when `sandbox.vm.enabled` is fals
 |---|---|
 | Settings › Network › Sandbox VMs | preflight card, **Set up runtime**, **Add a sandbox VM**, per-row **Open desktop**, **Stop**, **Start**, **Resume**, menu **Terminal / Resize… / Shared folders… / Snapshots… / Pause / Destroy…**, **Retry** when failed |
 | Desktop window `/vm/<name>` or tile | **Take over** / **Hand back**, **Send keys**, **Fit to window** / **Actual size**, **Reconnect**, **Start** / **Resume**, hand-off banner **Done** / **Cancel** |
-| Chat header | **Desktop** when the session's engine is a VM with a desktop |
+| Composer bar | **Desktop** when the session's engine is a VM with a desktop |
 | Inbox | hand-off items: **Open desktop**, **Done**, **Cancel**, **Leave to agent** |
 | Agent editor | **Runs in**: anywhere / its own VM / a named VM |
-| Settings › Tools › Builtins | **Sandboxes** category switch |
+| Settings › Tools › Categories / Builtins | **Sandbox** category / **Sandboxes** group switch |
 | Terminal UI | `/sandbox`, `/sandbox desktop <name>` |
 | CLI | `t mesh add --vm …`, `t sandbox ls\|start\|stop\|rm\|desktop` |
 
@@ -313,6 +313,7 @@ Nothing stops a VM on its own: there is no idle timeout or maximum duration. Sto
 - [Agents](/docs/automation/agents): `runs_in: vm` pins
 - [Delegation](/docs/automation/delegation): `spawn_subagent`
 - [Mesh](/docs/automation/mesh): engines, hub, relay
+- [Cloud nodes and Kubernetes](/docs/automation/cloud-nodes): always-on hosted nodes with watchable desktops on DigitalOcean, Fly.io, and Kubernetes
 - [Browser and desktop control](/docs/automation/browser-desktop): the `computer_*` tools
 - [Tools and permissions](/docs/reference/tools-permissions)
 - [Secrets](/docs/reference/secrets): what the vault replica means

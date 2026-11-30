@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import type { SplitNode } from '@danfessler/trellis'
 import { openViewFromCard } from '@/components/tiles/open'
+import { viewCardPath } from '@/components/whiteboard/view-card'
 import { installLayoutAgent, LAYOUT_REQUESTED_TOPIC, LAYOUT_RESOLVED_TOPIC } from './layout-agent'
 import { applyLayoutOp, hasPendingDrop, serializeLayout, tileLeaf, usePanes } from './panes'
 import { tiling, untile } from './panes.testing'
@@ -242,15 +243,19 @@ test('availableViews lists built-in views with detail_templates and serializeLay
   expect(tasks?.detail_template).toBe('/tasks/<id>')
   const knowledge = views.find((v) => v.path === '/knowledge')
   expect(knowledge?.detail_template).toBe('/knowledge/<concept>')
+  const chatSession = views.find((v) => v.path === '/c/<session_id>')
+  expect(chatSession?.detail_template).toBe('/c/<session_id>')
 
   tiling(['a'])
   const snap = serializeLayout('/c/a')
-  expect(snap.available_views.length).toBeGreaterThanOrEqual(17)
+  expect(snap.available_views.length).toBeGreaterThanOrEqual(18)
   expect(snap.available_views.some((v) => v.path === '/tasks')).toBe(true)
+  expect(snap.available_views.some((v) => v.detail_template === '/c/<session_id>')).toBe(true)
 })
 
 test('validateViewPath accepts known top-level and parameterized routes and rejects unknown paths with a hint', () => {
   for (const valid of [
+    '/c/01a1da63-45bb-7219-9a5e-529e7e61b8d4',
     '/projects',
     '/projects/my%20app',
     '/tasks',
@@ -284,14 +289,35 @@ test('validateViewPath accepts known top-level and parameterized routes and reje
   }
 
   expect(validateViewPath('/tasks/')).toEqual({ ok: true, normalized: '/tasks' })
+  expect(validateViewPath('/sessions/01a1da63-45bb-7219-9a5e-529e7e61b8d4')).toEqual({
+    ok: true,
+    normalized: '/c/01a1da63-45bb-7219-9a5e-529e7e61b8d4',
+  })
+  expect(validateViewPath('/session/01a1da63-45bb-7219-9a5e-529e7e61b8d4/')).toEqual({
+    ok: true,
+    normalized: '/c/01a1da63-45bb-7219-9a5e-529e7e61b8d4',
+  })
 
-  for (const invalid of ['/does-not-exist', '/tasks/a/b/c', '/c/session-1', 'tasks', '/tasks/../secrets', 'https://example.com']) {
+  for (const invalid of [
+    '/does-not-exist',
+    '/tasks/a/b/c',
+    '/c',
+    '/c/',
+    '/sessions',
+    '/session',
+    '/c/session-1/extra',
+    '/sessions/session-1/extra',
+    'tasks',
+    '/tasks/../secrets',
+    'https://example.com',
+  ]) {
     const res = validateViewPath(invalid)
     expect(res.ok).toBe(false)
     if (!res.ok) {
       expect(res.reason).toContain(`unknown view path '${invalid}'`)
       expect(res.reason).toContain('pane_list()')
       expect(res.reason).toContain('available_views')
+      expect(res.reason).toContain('/c/<session_id>')
     }
   }
 })
@@ -348,4 +374,84 @@ test('applyLayoutOp: open_view handles /decks and /decks/<id> both mounted and u
   expect(unmounted).toEqual({ kind: 'done', result: { pane: decksLeaf, path: '/decks', title: 'Decks', reused: false } })
   expect(hasPendingDrop()).toBe(true)
   expect(navigate).toHaveBeenCalledWith('/c/a')
+})
+
+test('applyLayoutOp: open_view opens chat sessions beside calling chat, normalises aliases, reuses open pane, and respects replace', () => {
+  const navigate = vi.fn()
+  const sid = '01a1da63-45bb-7219-9a5e-529e7e61b8d4'
+  const other = '01a22c38-c785-7673-a10c-a1e493cda27a'
+  const ws = tiling(['a'])
+  usePanes.getState().select('a')
+
+  // Opening via /sessions/<id> normalises to /c/<id>, splits beside calling chat 'a', keeps focus on 'a', and never navigates.
+  const r1 = applyLayoutOp({ op: 'open_view', path: `/sessions/${sid}`, title: 'Past chat' }, 'a', navigate)
+  expect(r1).toEqual({ kind: 'done', result: { pane: sid, path: `/c/${sid}`, title: 'Past chat', reused: false } })
+  expect(usePanes.getState().leaves).toEqual(['a', sid])
+  expect(ws.getDocument().views[sid]?.type).toBe('chat')
+  expect(usePanes.getState().focused).toBe('a')
+  expect(usePanes.getState().selected).toBe('a')
+  expect(navigate).not.toHaveBeenCalled()
+
+  // Reopening via /c/<id> or /session/<id> reuses the existing pane; focus: true selects without navigating away from 'a'.
+  const r2 = applyLayoutOp({ op: 'open_view', path: `/session/${sid}`, focus: true }, 'a', navigate)
+  expect(r2).toEqual({ kind: 'done', result: { pane: sid, path: `/c/${sid}`, title: 'Chat', reused: true } })
+  expect(usePanes.getState().leaves).toEqual(['a', sid])
+  expect(usePanes.getState().focused).toBe('a')
+  expect(usePanes.getState().selected).toBe(sid)
+  expect(navigate).not.toHaveBeenCalled()
+
+  // Tabbing onto another chat pane is refused (chat tabs are user-only).
+  const badTab = applyLayoutOp({ op: 'open_view', path: `/c/${other}`, placement: 'tab', target: 'a' }, 'a', navigate)
+  expect(badTab).toEqual({
+    kind: 'failed',
+    reason: 'chat tabs are user-only; split instead of tabbing chats together',
+  })
+
+  // Explicit placement: replace targeting another pane keeps calling chat 'a' untouched and focused.
+  const replaceOther = applyLayoutOp(
+    { op: 'open_view', path: `/c/${other}`, placement: 'replace', target: sid },
+    'a',
+    navigate,
+  )
+  expect(replaceOther).toEqual({ kind: 'done', result: { pane: other, path: `/c/${other}`, title: 'Chat', reused: false } })
+  expect(usePanes.getState().leaves).toEqual(['a', other])
+  expect(usePanes.getState().focused).toBe('a')
+  expect(navigate).not.toHaveBeenCalled()
+
+  // Explicit placement: replace targeting calling chat 'a' replaces it and updates focus + route.
+  const replaceSelf = applyLayoutOp(
+    { op: 'open_view', path: `/c/${sid}`, placement: 'replace', target: 'a' },
+    'a',
+    navigate,
+  )
+  expect(replaceSelf).toEqual({ kind: 'done', result: { pane: sid, path: `/c/${sid}`, title: 'Chat', reused: false } })
+  expect(usePanes.getState().leaves).toEqual([sid, other])
+  expect(usePanes.getState().focused).toBe(sid)
+  expect(navigate).toHaveBeenCalledWith(`/c/${sid}`)
+
+  // Whiteboard view cards reject chat routes so ViewPicker never embeds a workspace chat.
+  expect(viewCardPath(`/c/${sid}`)).toBeNull()
+  expect(viewCardPath('/c/<session_id>')).toBeNull()
+})
+
+test('applyLayoutOp: open_view for a chat session when unmounted opens beside calling chat once mounted', () => {
+  untile()
+  const navigate = vi.fn()
+  const sid = '01a1da63-45bb-7219-9a5e-529e7e61b8d4'
+
+  const res = applyLayoutOp({ op: 'open_view', path: `/sessions/${sid}`, title: 'History' }, 'a', navigate)
+  expect(res).toEqual({ kind: 'done', result: { pane: sid, path: `/c/${sid}`, title: 'History', reused: false } })
+  expect(navigate).toHaveBeenCalledWith('/c/a')
+  expect(hasPendingDrop()).toBe(true)
+
+  tiling(['a'])
+  expect(hasPendingDrop()).toBe(false)
+  expect(usePanes.getState().leaves).toEqual(['a', sid])
+  expect(usePanes.getState().focused).toBe('a')
+
+  // openViewFromCard reuses the open chat pane and selects it without closing anything.
+  expect(openViewFromCard({ path: `/c/${sid}` }, { session: 'a' })).toBe(sid)
+  expect(usePanes.getState().leaves).toEqual(['a', sid])
+  expect(usePanes.getState().focused).toBe('a')
+  expect(usePanes.getState().selected).toBe(sid)
 })

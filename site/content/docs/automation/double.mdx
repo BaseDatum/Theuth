@@ -1,0 +1,170 @@
+---
+title: The Owner's Double
+description: A local model of your own decisions that watches approval and question cards, climbs a per-class autonomy ladder from observe to suggest to act-with-grace, and strictly skips Always Ask and human-only cards.
+---
+
+**Double** (the Owner's Double) is a small local model of *you*. It watches the decision cards theuth puts in front of you — tool approvals, `ask_user` questions, attention items, decision packets, and draft choices — predicts what you will choose before you see the card, and learns from what you actually do. Over time, class by class, it earns the right to pre-select an answer and, where you allow it, answer routine cards for you after a short countdown. Everything runs locally on your machine or your own mesh GPU nodes; nothing leaves your mesh.
+
+## Prerequisites and enabling
+
+Double is **off by default**. To turn it on:
+
+- **Desktop:** open Settings › Learning › **Double** (`/settings/double`) and enable **Double**, then restart the engine.
+- **Config file:** add `double.enabled: true` to `~/.theuth/config.yaml` and restart the engine.
+
+Two things Double needs to be useful:
+
+- **Approvals switched on:** with `tools.approvals: false`, tool calls never raise approval cards, so Double only sees `ask_user` and other non-approval cards. Turn approvals on under Settings › Agent › **Approvals** (or `/approvals on always`) if you want Double to learn tool approvals.
+- **Fresh journal history:** Double learns from the session store's decision journal from the day you enable it; it does not backfill from older transcripts.
+
+## What it learns from — and what it never touches
+
+Double learns from:
+
+- Your answers to each captured card (Allow/Deny, the option you picked), how long you took, and whether you accepted or overrode its suggestion.
+- Same-turn hindsight signals — a correction you type right after allowing a call, an undo, or a tool error immediately following an allow — weighted lower than a direct answer.
+- **Your own cards only** in your personal classes. Cards raised by subagents, desks, or routines are tracked in separate classes (`…:subagent`, `…:desk:<agent>`, `…:routine:<name>`) and never mixed with yours.
+
+Hard boundaries Double **never** crosses:
+
+- **Never sees secret requests, desktop handoffs, or MFA cards**, and never answers them.
+- **Strictly skips `human_only` and `always_ask` cards.** Any tool, MCP server, or external secret connection marked [Always Ask](/docs/reference/tools-permissions) hides the Double chip and refuses non-human answers in the approval gate.
+- **Never exceeds L1 (suggest) for destructive classes.** It can suggest on a destructive card, never act automatically.
+- **Never acts at L2 for mutating classes without explicit opt-in** per class (in Settings › Learning › **Double** or via `double_cap`).
+- **Never rewrites the question or the model's `recommended` option**, and never double-answers a card already resolved in the journal across restarts.
+- **Respects per-card and per-session exclusions:** marking a session "don't learn from this one" records weight-0 excluded rows so counts stay honest without training on them.
+
+## The autonomy ladder
+
+Every decision card maps to a **class key** of the form `kind:shape:requester` — for example, `approval:shell:mutating:git push:root` (the card kind, a normalized shape such as the first two shell tokens or first directory segment, and who asked). Each class climbs its own ladder independently; nothing transfers between classes.
+
+| Rung | What you see on the card | How a class earns it |
+|---|---|---|
+| **L0 — Observe** | Muted chip `double · Allow · 71 %`; nothing pre-selected | Starting rung for every class. |
+| **L1 — Suggest** | Predicted answer pre-selected; one tap confirms | At least 20 labelled cards in the last 30 days, accuracy ≥ 90 %, well calibrated. |
+| **L2 — Act with grace** | `double answers Allow in 30 s — tap to take over`; submits when the countdown ends | At least 50 cards, accuracy ≥ 97 %, zero overrides in the last 20 cards, and allowed by the class's cap and opt-in. |
+| **L3 — Silent** | Reserved (answers immediately with a daily digest line) | Capped at L2 by default (`double.ladder.caps.read_only: 2`). |
+
+- **Immediate demotion:** any override of an L2 answer drops that class to L1 immediately (it must re-earn 50 clean cards). Three wrong suggestions in the last 20 at L1 drop the class back to L0.
+- **Grace is the undo:** at L2, nothing runs until the `double.ladder.grace_secs` (default `30` s) countdown finishes. Answering the card yourself cancels the countdown (counting as an override only if you pick a different answer).
+- **Unsure predictions:** `none` on the chip means Double is not confident; the card falls back to L0 regardless of the class's rung.
+- **No UI delay:** every card renders immediately; the Double chip arrives asynchronously (within a 150 ms budget) and never delays interaction.
+
+## Controls across Desktop, TUI, Chat, and CLI
+
+| Action | Desktop (Settings › Learning › **Double**) | TUI | Chat tool | Config key |
+|---|---|---|---|---|
+| Enable / disable | **Enabled** switch (restart) | `/double off` (restart) | — | `double.enabled` |
+| Status, KPIs & curve | Status, **Improvement** chart, KPI tiles | `/double status` | `double_status`, `double_classes`, `double_class` | — |
+| Pause learning (keep predicting) | **Pause learning** toggle | `/double pause [off]` | `double_pause` | — |
+| Per-class cap & mutating opt-in | Class row controls | `/double cap <class> <rung> [opt-in]` | `double_cap` | `double.ladder.caps`, `double.ladder.mutating_opt_in` |
+| Trigger training | **Training** section | `/double train [a\|b] [venue]` | `double_train` | `double.training.*` |
+| Roll back model version | Version / rollback control | `/double rollback <version>` | `double_rollback` | — |
+| Forget data | Class row **Forget**, example **Forget this**, **Delete all** | — | `double_forget` | — |
+| Exclude a card kind | Capture switches | — | — | `double.capture.<kind>` |
+| Grace countdown | Grace length field | — | — | `double.ladder.grace_secs` |
+
+Every setting except `double.enabled` and `double.model.*` applies live and is persisted back to `config.yaml`.
+
+### Agent tools (`double_*`)
+
+When `double.enabled` is true, the reasoning model receives eight tools in the `Decision model` builtin group (high-level **Harness** category) plus the bundled `double` skill. The model treats a Double-answered card as your answer and only calls mutating tools when you explicitly ask:
+
+| Tool | Risk | Purpose |
+|---|---|---|
+| `double_status` | `read_only` | Enabled/paused state, active version, last run, next window, venue, and 30-day KPIs (accuracy, ECE, asks avoided, minutes saved) vs. the frozen zero-shot baseline. |
+| `double_classes` | `read_only` | Lists every seen class key with its rung (`L0`–`L3`), cap and cap reason, example count, and 30-day accuracy/ECE. |
+| `double_class` | `read_only` | Detailed view for one class: weekly prequential learning curve, last 50 scrubbed examples, and what is needed for promotion. |
+| `double_train` | `mutating` | Start a Tier `a` or Tier `b` training run immediately on `auto`, `local`, or `node:<name>`. |
+| `double_pause` | `mutating` | Pause or resume label collection while keeping predictions and current rungs active. |
+| `double_cap` | `mutating` | Set a class's max rung (`0`–`3`) and `mutating_opt_in` flag. Destructive classes are always clamped to `1`. |
+| `double_rollback` | `mutating` | Activate an earlier model version (or `baseline`). Nothing is deleted, so rolling forward uses the same call. |
+| `double_forget` | `destructive` | Permanently delete all examples/labels for one `class` (resets it to L0) or specific `example_ids`. |
+
+### Offline GPU training CLI (`t double train-b`)
+
+To run a one-shot Tier B LoRA training job directly on a GPU machine without starting a full engine:
+
+```sh
+t double train-b --bundle <bundle-dir> --out <candidate-dir> [--device auto|metal|cuda|cpu]
+```
+
+This reads `manifest.json` and `rows.jsonl` from `--bundle`, writes `adapter.safetensors` and `manifest.json` into `--out` (resuming from `checkpoint/` if interrupted), and requires a `t` build with training support (`decision/train`, plus `decision/cuda` on CUDA nodes).
+
+## Training tiers, venues, and privacy
+
+Double improves through three tiers:
+
+1. **Tier A (in-process, seconds):** calibrates temperatures, nearest-neighbor memory, and small per-class heads deterministically after every 25 new labels or nightly.
+2. **Tier B (LoRA adapter):** triggers when `200` new labels accrue or `7` days pass (`double.training.triggers`), running inside `double.training.window` (default `02:00-06:00`) only when on AC power, idle for `idle_min` (15 min), with no meeting running and nominal thermals, capped at `run_cap_min` (90 min) per night.
+3. **Tier C (full fine-tune):** disabled by default (`double.training.tiers.c.enabled: false`); started only by you from Settings, never scheduled automatically or from chat.
+
+Every candidate version is evaluated against held-out decisions and a golden set; a candidate only activates if it beats the active version. Settings › Learning › **Double** plots the **Improvement** chart — weekly prequential accuracy and coverage at ≤ 2 % error against the frozen zero-shot baseline.
+
+### Venues and data locality
+
+`double.training.venue` chooses where Tier B runs:
+
+- `auto` *(default)*: picks a paired mesh engine with a GPU that is not a laptop and **never a sandbox VM**.
+- `local`: runs on this machine (requires `double.training.tiers.b.local: true`; aborts within one step on keyboard or mouse activity).
+- `node:<name>`: targets a specific paired mesh engine.
+- `off`: disables Tier B training.
+
+Bundles sent to your own mesh GPU node are scrubbed (secrets redacted, card text capped) and shipped only when `double.training.share_data: true`. Nothing is ever uploaded outside your mesh. The store (`~/.theuth/double/double.sqlite`) stays engine-local and is not replicated; rows older than `double.retention_days` (365) are pruned except golden rows and the last 1,000 per class.
+
+From Settings › Learning › **Double**, **Export** writes a scrubbed JSONL + embeddings archive under `~/.theuth/double/export/`, and **Delete all** wipes the store, trained models, and run history while leaving your config intact.
+
+## Reference: `double:` configuration
+
+All keys live under `double:` in `~/.theuth/config.yaml`:
+
+```yaml
+double:
+  enabled: false              # restart required
+  retention_days: 365
+  capture:
+    approvals: true
+    asks: true
+    attention: true
+    packets: true
+    drafts: true
+  ladder:
+    grace_secs: 30
+    mutating_opt_in: false
+    caps:
+      read_only: 2            # max L2 in v1
+      mutating: 1             # opt in per class for L2
+      destructive: 1          # always clamped to L1
+  training:
+    venue: auto               # auto | local | node:<name> | off
+    window: "02:00-06:00"
+    idle_min: 15
+    run_cap_min: 90
+    share_data: true          # scrubbed bundles to your own mesh GPU nodes
+    triggers:
+      labels: 200
+      days: 7
+    tiers:
+      a: { enabled: true }
+      b: { enabled: true, local: false }
+      c: { enabled: false }
+  model:                      # restart required
+    checkpoint: default
+    adapter_rank: 8
+```
+
+## Troubleshooting
+
+| Question / symptom | Explanation |
+|---|---|
+| Why did Double predict or answer X? | Click the chip on the card (desktop) or inspect the class with `double_class(key)` to see the class key, rung, nearest past decisions, head contributions, and active model version. |
+| Why did Double stop acting automatically on a class? | One override (or hindsight override) at L2 drops the class back to L1 immediately until it re-earns 50 clean cards, or a cap/opt-in holds it at L1 (shown on the class row). |
+| Why is there no Double chip on an approval card? | The tool or secret connection is marked **Always Ask** or `human_only`, the card is a secret/handoff/MFA prompt, that card kind is disabled under `double.capture`, Double is disabled/starting, or prediction missed the 150 ms budget. |
+| How do I erase what Double learned? | Use **Forget** on a single class row (`double_forget(class=...)`), **Forget this** on a single example (`double_forget(example_ids=[...])`), or **Delete all** in Settings › Learning › **Double**. Forgetting is immediate and irreversible. |
+
+## Related
+
+- [Tools and permissions](/docs/reference/tools-permissions): tool risk levels, approval cards, and Always Ask rules that Double strictly skips
+- [Configuration](/docs/reference/configuration): `double:` keys in `config.yaml`
+- [Mesh, nodes and devices](/docs/automation/mesh): using a paired GPU node as a Tier B training venue
+- [Automation overview](/docs/automation)

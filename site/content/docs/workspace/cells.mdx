@@ -99,7 +99,7 @@ While a cell runs you see its live terminal; a cell that waits for input gets an
 
 ## Kernels and interpreters
 
-Cells run in kernels that live between runs: a shell kernel is a terminal session, so a variable or `cd` from one run is there in the next; python cells that use the same interpreter share variables. A note shows one pill per live kernel beside its title (`python · .venv 3.12 · idle`) with **Restart** in its menu. A `bash` cell runs bash even when your login shell is zsh; kernels start with your login environment.
+Cells run in kernels that live between runs: a shell kernel is a terminal session, so a variable or `cd` from one run is there in the next; python cells that use the same interpreter share variables. A note shows one pill per live kernel beside its title (`python · .venv 3.12 · idle`) with **Restart** in its menu; in a chat, live kernels appear as pulsing or steady dashes in the composer activity bar above the input, and clicking a dash (or the grabber) opens the **Kernels** card with **Restart**, **Close**, and **Open log folder** actions. A `bash` cell runs bash even when your login shell is zsh; kernels start with your login environment.
 
 | `python:` | Runs with |
 |---|---|

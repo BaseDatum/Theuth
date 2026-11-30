@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install the t command or the desktop app on macOS, Linux and Windows, keep it updated, and remove it cleanly.
+description: Install the t command or the desktop app on macOS, Linux and Windows, join the iPhone and iPad TestFlight beta, keep it updated, and remove it cleanly.
 ---
 
 ## Two things you can install
@@ -8,9 +8,9 @@ description: Install the t command or the desktop app on macOS, Linux and Window
 - **The `t` command:** the whole harness in one binary: terminal UI, headless daemon, print mode, CLI subcommands. The document converters (Office and PDF), the app checker and the Mermaid checker run inside it on embedded JavaScript runtimes, so there are no separate `theuth-documents` or app-parser helper programs to install. Every package below still ships a small `theuth-app-parser-<hash>` stub beside `t`, only because older self-updaters look for it; current `t` never runs it.
 - **The desktop app** (`theuth.app`, `theuth-desktop`) — a tray/menubar shell around the same engine. It bundles its own `t`, so it does not need the command installed, and it reuses an engine a terminal `t` already started on the same data directory.
 
-They share `~/.theuth` (`--data-dir` / `THEUTH_DATA_DIR` relocate it on every OS, `C:\Users\<you>\.theuth` on Windows). Installing both is normal.
+They share `~/.theuth` (`--data-dir` / `THEUTH_DATA_DIR` relocate it on every OS, `C:\Users\<you>\.theuth` on Windows). Installing both is normal. On iPhone and iPad, the native app connects to your mesh over the encrypted link (see [iPhone and iPad](#iphone-and-ipad) below).
 
-Direct downloads for every platform are published on [GitHub Releases](https://github.com/BaseDatum/Theuth/releases), with `latest.json` (`https://github.com/BaseDatum/Theuth/releases/latest/download/latest.json`) and `SHA256SUMS` attached to each release. The updater and Homebrew tap read the manifest configured as `update.url`, which defaults to the public S3 mirror (`https://s3.rwx.dev/theuth/releases/latest.json`) so auto-updates work even while the repository is private — you can point `update.url` at GitHub Releases once the repository is public. Signed payloads carry a detached minisign `.sig` the updater checks against the key committed in `crates/update/pubkey.txt`.
+Direct downloads for every platform are published on [GitHub Releases](https://github.com/BaseDatum/Theuth/releases), with `latest.json` (`https://github.com/BaseDatum/Theuth/releases/latest/download/latest.json`) and `SHA256SUMS` attached to each release. When `update.url` is unset (the default), the updater tries a fallback chain in order: GitHub Releases (`https://github.com/BaseDatum/Theuth/releases/latest/download/latest.json`), then Wasabi S3 (`https://s3.us-central-1.wasabisys.com/theuth-releases/latest.json`), then the self-hosted S3 mirror (`https://s3.rwx.dev/theuth/releases/latest.json`). Setting `update.url` pins checks to that single manifest URL with no fallback. Signed payloads carry a detached minisign `.sig` the updater checks against the key committed in `crates/update/pubkey.txt`.
 
 ## macOS
 
@@ -85,7 +85,19 @@ What differs on Windows:
 - The engine key that unlocks the vault is a generic credential in the Windows Credential Manager (`secrets:C:\Users\<you>\.theuth`). Over an SSH or other network logon the Credential Manager is unavailable and theuth falls back to `secrets.key` in the data directory, saying so in the log.
 - `t --install-service` creates a Task Scheduler logon task named `theuth` for the current user (`schtasks /create /sc onlogon`). The source marks this path as not yet verified on a real Windows install; check `schtasks /query /tn theuth /v` after installing.
 - Meetings record through WASAPI loopback without echo cancellation (headphones recommended).
-- Self-update does not work for either artifact in this version (see Updating); install a newer `-setup.exe` or unzip a newer zip over the old one.
+- The desktop app supports in-app self-update via the NSIS installer (`/UPDATE`); the standalone Windows CLI zip does not self-update (unzip a newer zip over the old one). See Updating below.
+
+## iPhone and iPad
+
+The native iPhone and iPad app (iOS / iPadOS 17+) is open to the public on TestFlight.
+
+**[Join the iPhone beta on TestFlight](https://testflight.apple.com/join/6YFRTrNH)**
+
+1. Install Apple's **TestFlight** app from the App Store if you do not have it yet.
+2. Open [https://testflight.apple.com/join/6YFRTrNH](https://testflight.apple.com/join/6YFRTrNH) on your iPhone or iPad and tap **Accept** to join the external test group and install **theuth**. Apple handles beta sign-up and tester capacity, so the group may fill up.
+3. Pair with your mesh: on a desktop or server running theuth, open **Settings › Network › Devices › Pair a device** (or run `t mesh devices add` / `/mesh devices add`) and scan the QR code from the app. Traffic runs end-to-end encrypted over the link relay; see [Mesh, nodes and devices](/docs/automation/mesh#devices-and-the-link-relay).
+
+If you do not have a desktop engine yet, the app can also provision a single-node cloud engine from the engine switcher; see [Phone-only cloud nodes](/docs/automation/cloud-nodes#phone-only-cloud-nodes-iphone-and-ipad).
 
 ## Local models
 
@@ -133,11 +145,11 @@ Prerequisites from the README: `cmake`, `clang`/`libclang`, `llvm-objcopy`/`llvm
 
 ## Updating
 
-Nothing asks you to update. Where self-update exists — the macOS app, and the `t` command on macOS and Linux — the rule is: a newer **minor or patch** release is applied by itself; a new **major** is never installed silently (it may change the config or database layout) — install that one by hand. Downgrades never happen. The Windows CLI and the Linux and Windows desktop apps do not self-update (see Limitations below).
+Nothing asks you to update. Where self-update exists — the desktop app (macOS `.app`, Windows NSIS, Linux AppImage) and the `t` command on macOS and Linux — the rule is: a newer **minor or patch** release is applied by itself; a new **major** is never installed silently (it may change the config or database layout) — install that one by hand. Downgrades never happen. Linux `.deb`/`.rpm` desktop packages and the Windows CLI `.zip` do not self-update (see Limitations below).
 
 ### The `t` command
 
-Sixty seconds after start, then every six hours, the running engine fetches `latest.json`, and when a newer compatible version exists it downloads the tarball for its platform, verifies the minisign signature, stages `t` and the helpers beside the current binary and swaps them in with atomic renames. The process you are in keeps running on the old image; the next `t` starts the new one. The TUI header shows `<version> ready`, and a dim transcript line says the same.
+Sixty seconds after start, then every 30 minutes (plus up to 120 s of jitter; configurable via `update.interval_secs`, minimum 60 s), the running engine fetches `latest.json`, and when a newer compatible version exists it downloads the tarball for its platform, verifies the minisign signature, stages `t` and the helpers beside the current binary and swaps them in with atomic renames. The process you are in keeps running on the old image; the next `t` starts the new one. The TUI header shows `<version> ready`, and a dim transcript line says the same.
 
 Three variants of that:
 
@@ -152,25 +164,29 @@ t --update
 # theuth 2.5.0 → 2.5.1      (or: up to date (2.5.1))
 ```
 
-Two config keys, under `update:` in `config.yaml`:
+Three config keys, under `update:` in `config.yaml`:
 
 ```yaml
 update:
-  enabled: true     # false: never checks on its own; `t --update` still works
-  # Defaults to the public S3 mirror so auto-updates work while the repo is private;
-  # can be pointed to https://github.com/BaseDatum/Theuth/releases/latest/download/latest.json once public.
-  url: https://s3.rwx.dev/theuth/releases/latest.json
+  enabled: true          # false: never checks on its own; `t --update` still works
+  # url: null            # unset: tries GitHub Releases → Wasabi S3 → self-hosted S3 in order;
+                         # set a URL to check only that manifest with no fallback
+  # interval_secs: 1800  # check cadence in seconds (default 30 min, minimum 60 s)
 ```
 
 The `theuth-app-parser-<hash>` compatibility file is versioned by name; an update adds the new one and leaves older ones in place for any `t` still running. Debug builds never check.
 
 ### The desktop app
 
-The app checks on the same schedule, downloads and verifies the new `theuth.app` in the background and installs it when you quit — or now, via **Settings › General › App**, which shows `<version> installs when you quit` with an **Install and restart** button, otherwise **Check for updates**. The Homebrew cask is marked `auto_updates`, so `brew upgrade` leaves it alone (pass `--greedy` if you want Homebrew to reinstall it). A `theuth.app` your user cannot write (a root-owned copy) is skipped.
+Sixty seconds after start and then every six hours (plus up to five minutes of jitter), the app checks the same fallback chain (`THEUTH_UPDATE_URL` overrides), downloads and verifies the new package in the background, and installs it when you quit — or immediately via **Settings › General › App**, which shows `<version> installs when you quit` with an **Install and restart** button, otherwise **Check for updates**:
 
-The bundled `t` updates together with the app, not on its own; a terminal `t` is a separate install with its own updater. Settings › General › Node also shows the engine's updater state (`<version> ready · restarts with the daemon` or `available · t --update on the node`).
+- **macOS:** swaps the `.app` bundle on exit (and relaunches cleanly after exit when you press **Install and restart**). The Homebrew cask is marked `auto_updates`, so `brew upgrade` leaves it alone (pass `--greedy` if you want Homebrew to reinstall it). A root-owned or non-writable `theuth.app` is skipped.
+- **Windows:** runs the verified NSIS updater in place (`/UPDATE`) after stopping the daemon and companion, and relaunches when **Install and restart** was requested. A non-writable install directory is skipped.
+- **Linux AppImage:** replaces the writable `$APPIMAGE` file in place and relaunches on **Install and restart**.
 
-Limitations in this version: the in-app updater only knows how to swap a macOS `.app` bundle, so the Linux and Windows desktop apps do not self-update — install the newer `.deb`/`.rpm`/`.AppImage` or `-setup.exe`. On Windows `t --update` also fails, because the updater only downloads and unpacks `.tar.gz` payloads and the Windows CLI ships as a `.zip`.
+The bundled `t` updates together with the app, not on its own; a terminal `t` is a separate install with its own updater. **Settings › General › App › Node** also shows the engine's updater state (`<version> ready · restarts with the daemon` or `available · t --update on the node`).
+
+Limitations: Linux `.deb` and `.rpm` desktop installs run outside an AppImage and do not self-update — update them through your package manager (`apt`/`dnf`) or install the latest package. On Windows `t --update` also does not update the standalone CLI, because the CLI updater unpacks `.tar.gz` archives and the Windows CLI ships as a `.zip`.
 
 ## Uninstalling
 
@@ -191,7 +207,7 @@ Limitations in this version: the in-app updater only knows how to swap a macOS `
 - **`/model` says `no models: no provider is configured`.** No key, login or env var for any provider yet. Add one as in the [Quickstart](/docs/getting-started), then open `/model` again; `t --secret-list` shows what the vault holds (names only).
 - ``engine already running (pid …) — run `t` to attach``. Another engine owns this data directory. A plain `t` or `t -p` attaches to it automatically; `t --headless` and `t --serve` will not start a second one. Point `THEUTH_DATA_DIR` elsewhere if you want two.
 - **The RPC port is taken.** The engine listens on `127.0.0.1:7777` by default (`rpc.listen` in `config.yaml`, or `THEUTH_RPC__LISTEN=127.0.0.1:<port>` for one run). The desktop app picks a free port for the engine it starts and finds a terminal engine through `~/.theuth/engine.json`.
-- **The desktop app shows `no daemon on 127.0.0.1:<port> after 15 s`.** The engine did not come up. On macOS/Linux it starts through your login shell so it inherits your environment; a `.zshrc`/`.bashrc` that prompts (`your shell startup is waiting for input`) or exits blocks it. The message quotes the last lines of the launch transcript.
+- **The desktop app stalls or fails while starting the engine.** The desktop app tails live startup phases and heartbeats from `<data_dir>/startup.json` and waits without a fixed cap while the engine makes progress (marking the start stalled after 90 s without a step change and failing after 10 min without a heartbeat, or after 60 s for an older engine that does not write `startup.json`). On macOS/Linux the daemon starts through your login shell so it inherits your environment; a `.zshrc`/`.bashrc` that prompts (`your shell startup is waiting for input`) or exits blocks it. Expand the launch log on the startup screen to read the last lines of the transcript.
 - **Log line `no keychain available: … vault key in ~/.theuth/secrets.key (mode 0600)`.** Expected on a headless server, over SSH, or in a container: the vault works, the key is a file. To make that explicit (and silence the warning) set `secrets.key_store: file`; set `keychain` to refuse the fallback instead.
 - **`Could not register Alt+Space; another app holds it`.** Rebind under Settings › Shortcuts.
 - **`screen recording not granted …` / `accessibility not granted …`** from a `computer_*` tool. Grant the permission to the app that launched theuth (see macOS permissions above); Screen Recording needs that app restarted.
