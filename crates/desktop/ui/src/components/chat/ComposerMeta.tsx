@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useMesh } from '@/components/tasks/queries'
+import { useDraftTarget, useDrafts } from '@/lib/drafts'
+import { forEngine } from '@/lib/engine-call'
 import { approvalsOff } from '@/lib/header'
 import { costTitle, costTotal, moneyParts } from '@/lib/money'
 import { engineLabel, ownerUnreachable, routed, useOwnerOffline } from '@/lib/owner'
@@ -199,30 +201,57 @@ export function jumpToPrompt(id: string): boolean {
  * through the owner like the ⋯ menu (same query prefix, so either setter refreshes both) and sets it with the same RPC
  * (`setApprovalsLevel`, routed through the owner).
  */
-export function ApprovalShield({ session }: { session: string }) {
+export function ApprovalShield({ session, targetEngine }: { session: string | null; targetEngine?: string | null }) {
   const canApprovals = useQuerySupport(['get_approvals'])
+  const canEngineCall = useQuerySupport(['engine_call'])
   const canSessions = useQuerySupport(['list_sessions'])
   const api = useApi()
   const queryClient = useQueryClient()
   const info = useConnection((s) => s.info)
   const [open, setOpen] = useState(false)
-  const effective = useQuery({ queryKey: ['approvals', session, info?.approvals?.global], queryFn: () => api.get_approvals(session), enabled: canApprovals, retry: false })
-  const sessions = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canSessions })
-  const row = sessions.data?.find((s) => s.id === session)
   const mesh = useMesh()
-  const parked = useOwnerOffline((s) => s.by[session] !== undefined)
-  const waitingIds = useApprovals((s) => s.pending.filter((p) => p.session === session).map((p) => p.id).join('\n'))
+  const draftEngineStore = useDraftTarget((s) => s.engine)
+  const draftEngine = !session ? (targetEngine !== undefined ? targetEngine : draftEngineStore) : null
+  const remoteDraft = draftEngine !== null && draftEngine !== '' && draftEngine !== mesh.data?.self_id
+  const effective = useQuery({
+    queryKey: session
+      ? ['approvals', session, info?.approvals?.global]
+      : remoteDraft
+        ? ['approvals', null, draftEngine]
+        : ['approvals', null, info?.approvals?.global],
+    queryFn: () => (remoteDraft ? forEngine(api, draftEngine, mesh.data?.self_id ?? '').get_approvals(null) : api.get_approvals(session)),
+    enabled: remoteDraft ? canEngineCall : canApprovals,
+    retry: false,
+  })
+  const sessions = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canSessions && !!session })
+  const row = session ? sessions.data?.find((s) => s.id === session) : undefined
+  const parked = useOwnerOffline((s) => (session ? s.by[session] !== undefined : false))
+  const waitingIds = useApprovals((s) => (session ? s.pending.filter((p) => p.session === session).map((p) => p.id).join('\n') : ''))
   const waiting = waitingIds ? waitingIds.split('\n') : []
-  const owner = row && !row.here ? engineLabel(row.owner, mesh.data?.peers) : undefined
+  const pending = useDrafts((s) => s.settings.approvals)
+  const base = session ? effective.data : (effective.data ?? (remoteDraft ? undefined : info?.approvals ?? undefined))
+  const reading = !session && base ? { ...base, session: pending ?? base.global, pin: pending ?? undefined } : base
+  const owner = session
+    ? row && !row.here
+      ? engineLabel(row.owner, mesh.data?.peers)
+      : undefined
+    : remoteDraft
+      ? engineLabel(draftEngine, mesh.data?.peers)
+      : undefined
+  const ownerId = session ? row?.owner : remoteDraft ? draftEngine : undefined
   const choice = approvalsChoice({
     owner,
-    offline: parked || mesh.data?.peers.find((p) => p.id === row?.owner)?.reachable === false || !!ownerUnreachable(effective.error),
+    offline: parked || (ownerId !== undefined && mesh.data?.peers.find((p) => p.id === ownerId)?.reachable === false) || !!ownerUnreachable(effective.error),
     oldOwner: owner !== undefined && effective.error instanceof RpcError && effective.error.code === -32601,
-    approvals: effective.data,
+    approvals: reading,
   })
-  const state = shieldState(waiting.length, approvalsOff(effective.data, info?.approvals ?? null))
+  const state = shieldState(waiting.length, approvalsOff(reading, remoteDraft ? null : info?.approvals ?? null))
   const pick = (level: ApprovalLevel) => {
     setOpen(false)
+    if (!session) {
+      useDrafts.getState().setSettings({ approvals: level === 'default' ? null : level === 'on' })
+      return
+    }
     void routed(session, () => setApprovalsLevel(api, session, level, effective.data?.global))
       .then(() => queryClient.invalidateQueries({ queryKey: ['approvals', session] }))
       .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
@@ -231,10 +260,10 @@ export function ApprovalShield({ session }: { session: string }) {
     setOpen(false)
     if (waiting[0] && !jumpToPrompt(waiting[0])) toast.message('The approval card is not in this view')
   }
-  const alwaysAsk = alwaysAskEntries(useAlwaysAsk(session))
+  const alwaysAsk = alwaysAskEntries(useAlwaysAsk(session ?? ''))
   const openTools = () => {
     setOpen(false)
-    useToolsSheet.getState().show(session)
+    useToolsSheet.getState().show(session ?? '')
   }
   return <ApprovalShieldView state={state} choice={choice} waiting={waiting.length} alwaysAsk={alwaysAsk} onPick={pick} onJump={jump} onAlwaysAsk={openTools} open={open} onOpenChange={setOpen} />
 }
@@ -278,11 +307,15 @@ const ROW = 'flex min-h-9 w-full flex-col items-start justify-center rounded-md 
  * to clear") and only the second within `CLEAR_CONFIRM_MS` clears. Mounted with the popover's content, so closing the
  * popover disarms it too; using another row disarms it.
  */
-function ContextActions({ onAction, agent }: { onAction(action: ContextAction): void; agent?: string | null }) {
+function ContextActions({ onAction, agent, hasSession = true }: { onAction(action: ContextAction): void; agent?: string | null; hasSession?: boolean }) {
   const caps = sessionCaps(agent)
-  const canCompact = caps.can('compact')
-  const canShake = caps.can('contextItems')
-  const canClear = caps.can('clear')
+  const noSession = hasSession ? null : 'Available once the chat starts'
+  const compactWhy = noSession ?? caps.why('compact')
+  const shakeWhy = noSession ?? caps.why('contextItems')
+  const clearWhy = noSession ?? caps.why('clear')
+  const canCompact = hasSession && caps.can('compact')
+  const canShake = hasSession && caps.can('contextItems')
+  const canClear = hasSession && caps.can('clear')
   const [hint, setHint] = useState<CompactPick | null>(null)
   const [armed, setArmed] = useState(false)
   useEffect(() => {
@@ -307,7 +340,7 @@ function ContextActions({ onAction, agent }: { onAction(action: ContextAction): 
               data-compact-style={style}
               disabled={!canCompact}
               aria-label={`Compact: ${style} — ${does}`}
-              title={canCompact ? `Compact: ${style} — ${does}` : (caps.why('compact') ?? undefined)}
+              title={canCompact ? `Compact: ${style} — ${does}` : (compactWhy ?? undefined)}
               className="grid size-9 shrink-0 place-items-center rounded-md text-fg-secondary outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
               onMouseEnter={() => setHint(style)}
               onMouseLeave={() => setHint(null)}
@@ -320,32 +353,32 @@ function ContextActions({ onAction, agent }: { onAction(action: ContextAction): 
           ))}
         </div>
         <span data-compact-caption="" className="truncate text-[11px] text-fg-tertiary">
-          {!canCompact ? caps.why('compact') : hinted ? `${hinted.style[0]!.toUpperCase()}${hinted.style.slice(1)} — ${hinted.does}` : 'Fold older turns: snap, cut or summary'}
+          {!canCompact ? compactWhy : hinted ? `${hinted.style[0]!.toUpperCase()}${hinted.style.slice(1)} — ${hinted.does}` : 'Fold older turns: snap, cut or summary'}
         </span>
       </div>
       <button
         type="button"
         data-context-action="/shake"
         disabled={!canShake}
-        title={caps.why('contextItems') ?? undefined}
+        title={shakeWhy ?? undefined}
         className={cn(ROW, 'hover:bg-foreground/6 disabled:pointer-events-none disabled:opacity-45')}
         onClick={() => canShake && run('/shake')}
       >
         <span className="font-medium">Shake…</span>
-        <span className="text-[11px] text-fg-tertiary">{canShake ? 'Pick what to drop: tool output, files, images' : caps.why('contextItems')}</span>
+        <span className="text-[11px] text-fg-tertiary">{canShake ? 'Pick what to drop: tool output, files, images' : shakeWhy}</span>
       </button>
       <button
         type="button"
         data-context-action="/clear"
         data-confirm={armed || undefined}
         disabled={!canClear}
-        title={caps.why('clear') ?? undefined}
+        title={clearWhy ?? undefined}
         className={cn(ROW, 'disabled:pointer-events-none disabled:opacity-45', armed ? 'bg-danger text-primary-foreground hover:bg-danger/90' : 'hover:bg-foreground/6')}
         onClick={() => canClear && (armed ? run('/clear') : setArmed(true))}
       >
         <span className={cn('font-medium', !armed && 'text-danger')}>{armed ? 'Tap again to clear' : 'Clear'}</span>
         <span className={cn('text-[11px]', armed ? 'text-primary-foreground/85' : 'text-fg-tertiary')}>
-          {!canClear ? caps.why('clear') : armed ? 'This drops the whole conversation' : "Drop the conversation, keep this chat's settings"}
+          {!canClear ? clearWhy : armed ? 'This drops the whole conversation' : "Drop the conversation, keep this chat's settings"}
         </span>
       </button>
     </>
@@ -360,12 +393,14 @@ export function ContextButtonView({
   reading,
   onAction,
   agent,
+  hasSession = true,
   open,
   onOpenChange,
 }: {
   reading: ContextReading | null
   onAction(action: ContextAction): void
   agent?: string | null
+  hasSession?: boolean
   open?: boolean
   onOpenChange?(open: boolean): void
 }) {
@@ -400,7 +435,7 @@ export function ContextButtonView({
         <div className="mx-2 mt-2 mb-1.5 h-1 overflow-hidden rounded-full bg-foreground/10">
           <div className={cn('h-full rounded-full bg-current', tone === 'text-fg-tertiary' ? 'text-fg-secondary' : tone)} style={{ width: `${Math.min(100, Math.max(0, pct ?? 0))}%` }} />
         </div>
-        <ContextActions onAction={onAction} agent={agent} />
+        <ContextActions onAction={onAction} agent={agent} hasSession={hasSession} />
       </PopoverContent>
     </Popover>
   )
@@ -410,15 +445,18 @@ export function ContextButtonView({
  * Between the MCP button and the shield: how full this chat's context is (`useContextReading`), and a popover running
  * `/compact <style>` (`compactWith`), `/shake` (the context picker) and `/clear` exactly as typed (`contextCommand`).
  */
-export function ContextButton({ session }: { session: string }) {
+export function ContextButton({ session }: { session: string | null }) {
   const api = useApi()
   const reading = useSessionContext(session)
-  const agent = useSessionField(session, 'agent')
+  const sessionAgent = useSessionField(session ?? '', 'agent')
+  const draftAgent = useDrafts((s) => s.settings.create?.harness ?? null)
+  const agent = session ? sessionAgent : draftAgent
   const [open, setOpen] = useState(false)
   const act = (action: ContextAction) => {
     setOpen(false)
+    if (!session) return
     if (action === '/shake' || action === '/clear') contextCommand(api, session, action)
     else compactWith(api, session, action.compact)
   }
-  return <ContextButtonView reading={reading} onAction={act} agent={agent} open={open} onOpenChange={setOpen} />
+  return <ContextButtonView reading={session ? reading : null} hasSession={!!session} onAction={act} agent={agent} open={open} onOpenChange={setOpen} />
 }

@@ -220,3 +220,25 @@ test('new chat create_session rejection: chosen model/effort stays selected and 
   expect(modelTrigger().textContent).toBe('GPT-5.4· high')
   expect(useDrafts.getState().pick).toEqual({ model: 'openai/gpt-5.4', effort: 'high' })
 })
+
+test('new chat composer renders empty context ring and approvals shield, while a custom deliver host hides both', async () => {
+  await mountNew()
+  const contextBtn = host.querySelector<HTMLButtonElement>('[data-context-button]')
+  const shieldBtn = host.querySelector<HTMLButtonElement>('[data-shield]')
+  expect(contextBtn).not.toBeNull()
+  expect(contextBtn!.querySelector('[data-ring-used]')).toBeNull()
+  expect(shieldBtn).not.toBeNull()
+
+  // Custom deliver host (e.g. BroadcastDialog / FloatingComposerDock) hides both.
+  await act(async () => {
+    root!.render(
+      h(
+        QueryClientProvider,
+        { client: qc },
+        h(TooltipProvider, null, h(Composer, { session: null, pane: null, deliver: async () => 'ok' }) as ReactNode),
+      ),
+    )
+  })
+  expect(host.querySelector('[data-context-button]')).toBeNull()
+  expect(host.querySelector('[data-shield]')).toBeNull()
+})
