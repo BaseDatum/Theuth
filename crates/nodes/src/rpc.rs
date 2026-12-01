@@ -25,6 +25,9 @@ pub trait NetworkApi {
     /// Turn the relay uplink on/off (persisted as `link.enabled`); `relay: Some` also rewrites `link.relay`.
     #[method(name = "link_enable")]
     async fn link_enable(&self, enabled: bool, relay: Option<String>) -> RpcResult<()>;
+    /// Enable or disable push notification sending on this engine (persisted as `link.push`, 42 §5.4).
+    #[method(name = "link_set_push")]
+    async fn link_set_push(&self, enabled: bool) -> RpcResult<()>;
     /// Start (or restart) the single pending pairing: the QR string and its expiry.
     #[method(name = "link_pair")]
     async fn link_pair(&self) -> RpcResult<Pairing>;
@@ -68,6 +71,14 @@ pub trait NetworkApi {
     /// claim expired, lives longer than 30 minutes or was used here already.
     #[method(name = "device_pair_claim")]
     async fn device_pair_claim(&self, claim: String) -> RpcResult<link::ClaimAccepted>;
+    /// Register or clear this paired device's push notification token (42 §5.4).
+    /// Bound to the calling paired device's Noise static key; rejected for local, guest,
+    /// internal, or forwarded callers.
+    #[method(name = "device_push_register", with_extensions)]
+    async fn device_push_register(
+        &self,
+        reg: Option<link::PushRegistration>,
+    ) -> RpcResult<link::PushState>;
     /// Paired nodes with liveness and child counts (32 §6.6).
     #[method(name = "list_nodes")]
     async fn list_nodes(&self) -> RpcResult<Vec<nodes::Node>>;
@@ -168,6 +179,10 @@ impl NetworkApiServer for Server {
         send(&link()?, Enable { enabled, relay }).await
     }
 
+    async fn link_set_push(&self, enabled: bool) -> RpcResult<()> {
+        send(&link()?, link::SetPushEnabled { enabled }).await
+    }
+
     async fn link_pair(&self) -> RpcResult<Pairing> {
         send(&link()?, Pair).await
     }
@@ -210,6 +225,46 @@ impl NetworkApiServer for Server {
 
     async fn device_pair_claim(&self, claim: String) -> RpcResult<link::ClaimAccepted> {
         send(&link()?, link::ClaimPairing { claim }).await
+    }
+
+    async fn device_push_register(
+        &self,
+        ext: &Extensions,
+        reg: Option<link::PushRegistration>,
+    ) -> RpcResult<link::PushState> {
+        if ext.get::<forward::Forwarded>().is_some() {
+            return Err(ErrorObjectOwned::owned(
+                UNAUTHORIZED,
+                "device_push_register requires a paired device session",
+                None::<()>,
+            ));
+        }
+        let peer = ext.get::<rpc_core::RpcPeer>();
+        let Some(device) = peer.and_then(|p| {
+            (!p.is_internal() && p.guest().is_none())
+                .then(|| p.device())
+                .flatten()
+        }) else {
+            return Err(ErrorObjectOwned::owned(
+                UNAUTHORIZED,
+                "device_push_register requires a paired device session",
+                None::<()>,
+            ));
+        };
+        let actor = link()?;
+        actor
+            .ask(link::SetPush { key: device, reg })
+            .await
+            .map_err(|e| match e {
+                kameo::error::SendError::HandlerError(err) => {
+                    ErrorObjectOwned::owned(err.code, err.message, None::<()>)
+                }
+                other => ErrorObjectOwned::owned(
+                    rpc_core::ASK_FAILED,
+                    other.to_string(),
+                    None::<()>,
+                ),
+            })
     }
 
     async fn list_nodes(&self) -> RpcResult<Vec<nodes::Node>> {
@@ -399,4 +454,71 @@ impl NetworkApiServer for Server {
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::DescribedModule::new(NetworkApiServer::into_rpc(server), rpc_descriptors())
         .expect("nodes RPC descriptors")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn device_push_register_rejects_non_device_peers() {
+        let dir = std::env::temp_dir().join(format!(
+            "theuth-nodes-rpc-test-{}",
+            rand::random::<u64>()
+        ));
+        let rt = runtime::Runtime::new(Default::default(), dir);
+        let server = rpc_core::Server::new(rt);
+
+        // 1. No peer at all.
+        let err = server
+            .device_push_register(&Extensions::new(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), UNAUTHORIZED);
+
+        // 2. Local peer.
+        let mut ext = Extensions::new();
+        let (local, _g1) = rpc_core::RpcPeer::open();
+        ext.insert(local);
+        assert_eq!(
+            server.device_push_register(&ext, None).await.unwrap_err().code(),
+            UNAUTHORIZED
+        );
+
+        // 3. Unbound remote peer.
+        let mut ext = Extensions::new();
+        let (remote, _g2) = rpc_core::RpcPeer::open_remote();
+        ext.insert(remote);
+        assert_eq!(
+            server.device_push_register(&ext, None).await.unwrap_err().code(),
+            UNAUTHORIZED
+        );
+
+        // 4. Guest peer.
+        let mut ext = Extensions::new();
+        let (guest, _g3) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
+        ext.insert(guest);
+        assert_eq!(
+            server.device_push_register(&ext, None).await.unwrap_err().code(),
+            UNAUTHORIZED
+        );
+
+        // 5. Internal peer.
+        let mut ext = Extensions::new();
+        ext.insert(rpc_core::RpcPeer::internal());
+        assert_eq!(
+            server.device_push_register(&ext, None).await.unwrap_err().code(),
+            UNAUTHORIZED
+        );
+
+        // 6. Forwarded peer (even if paired device peer somehow present).
+        let mut ext = Extensions::new();
+        let (dev, _g4) = rpc_core::RpcPeer::open_remote_device([7; 32]);
+        ext.insert(dev);
+        ext.insert(forward::Forwarded(mesh::PeerId("peer-1".into())));
+        assert_eq!(
+            server.device_push_register(&ext, None).await.unwrap_err().code(),
+            UNAUTHORIZED
+        );
+    }
 }

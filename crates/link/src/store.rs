@@ -15,7 +15,7 @@ use sqlx::sqlite::{
 };
 use tokio::sync::mpsc;
 
-use crate::devices::Row;
+use crate::devices::{PushReg, Row};
 use crate::identity::{b64, unb64};
 
 /// Sqlite file under `data_dir`.
@@ -64,6 +64,13 @@ pub enum Op {
         id: String,
         /// Unix ms.
         at_ms: u64,
+    },
+    /// Set (`Some`) or clear (`None`) push notification registration columns (42 §5.2).
+    SetPush {
+        /// `Device.id`.
+        id: String,
+        /// Registration payload, or `None` to NULL all 7 columns.
+        push: Option<PushReg>,
     },
     /// Insert a pending row.
     PutPending(PendingRow),
@@ -136,7 +143,9 @@ impl Store {
     /// Every device row, revoked included, in pairing order.
     pub async fn devices(&self) -> anyhow::Result<Vec<Row>> {
         let rows = sqlx::query(
-            "SELECT id, name, platform, static_pub, paired_ms, last_seen_ms, revoked_ms FROM devices
+            "SELECT id, name, platform, static_pub, paired_ms, last_seen_ms, revoked_ms,
+                    push_family, push_token, push_app, push_flags, push_keys, push_via, push_at_ms
+             FROM devices
              ORDER BY paired_ms, id",
         )
         .fetch_all(&self.pool)
@@ -152,6 +161,27 @@ impl Store {
                 );
                 continue;
             };
+            let push = match (
+                r.get::<Option<i64>, _>("push_family")
+                    .and_then(|v| u8::try_from(v).ok()),
+                r.get::<Option<String>, _>("push_token"),
+                r.get::<Option<String>, _>("push_app"),
+                r.get::<Option<String>, _>("push_via"),
+            ) {
+                (Some(family), Some(token), Some(app), Some(via)) => Some(PushReg {
+                    family,
+                    token,
+                    app,
+                    flags: r
+                        .get::<Option<i64>, _>("push_flags")
+                        .and_then(|v| u8::try_from(v).ok())
+                        .unwrap_or(0),
+                    keys: r.get::<Option<String>, _>("push_keys"),
+                    via,
+                    at_ms: r.get::<Option<i64>, _>("push_at_ms").unwrap_or_default() as u64,
+                }),
+                _ => None,
+            };
             out.push(Row {
                 id: r.get("id"),
                 key,
@@ -160,6 +190,7 @@ impl Store {
                 paired_at_ms: r.get::<Option<i64>, _>("paired_ms").unwrap_or_default() as u64,
                 last_seen_ms: r.get::<Option<i64>, _>("last_seen_ms").unwrap_or_default() as u64,
                 revoked_ms: r.get::<Option<i64>, _>("revoked_ms").map(|v| v as u64),
+                push,
             });
         }
         Ok(out)
@@ -190,11 +221,16 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
     match op {
         Op::PutDevice(d) => {
             sqlx::query(
-                "INSERT INTO devices (id, name, platform, static_pub, paired_ms, last_seen_ms, revoked_ms)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                "INSERT INTO devices (id, name, platform, static_pub, paired_ms, last_seen_ms, revoked_ms,
+                                      push_family, push_token, push_app, push_flags, push_keys, push_via, push_at_ms)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, platform = excluded.platform,
                  static_pub = excluded.static_pub, paired_ms = excluded.paired_ms,
-                 last_seen_ms = excluded.last_seen_ms, revoked_ms = excluded.revoked_ms",
+                 last_seen_ms = excluded.last_seen_ms, revoked_ms = excluded.revoked_ms,
+                 push_family = excluded.push_family, push_token = excluded.push_token,
+                 push_app = excluded.push_app, push_flags = excluded.push_flags,
+                 push_keys = excluded.push_keys, push_via = excluded.push_via,
+                 push_at_ms = excluded.push_at_ms",
             )
             .bind(&d.id)
             .bind(&d.name)
@@ -203,15 +239,26 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
             .bind(d.paired_at_ms as i64)
             .bind(d.last_seen_ms as i64)
             .bind(d.revoked_ms.map(|v| v as i64))
+            .bind(d.push.as_ref().map(|p| i64::from(p.family)))
+            .bind(d.push.as_ref().map(|p| p.token.as_str()))
+            .bind(d.push.as_ref().map(|p| p.app.as_str()))
+            .bind(d.push.as_ref().map(|p| i64::from(p.flags)))
+            .bind(d.push.as_ref().and_then(|p| p.keys.as_deref()))
+            .bind(d.push.as_ref().map(|p| p.via.as_str()))
+            .bind(d.push.as_ref().map(|p| p.at_ms as i64))
             .execute(pool)
             .await?;
         }
         Op::Revoke { id, at_ms } => {
-            sqlx::query("UPDATE devices SET revoked_ms = ? WHERE id = ?")
-                .bind(*at_ms as i64)
-                .bind(id)
-                .execute(pool)
-                .await?;
+            sqlx::query(
+                "UPDATE devices SET revoked_ms = ?, push_family = NULL, push_token = NULL,
+                 push_app = NULL, push_flags = NULL, push_keys = NULL, push_via = NULL,
+                 push_at_ms = NULL WHERE id = ?",
+            )
+            .bind(*at_ms as i64)
+            .bind(id)
+            .execute(pool)
+            .await?;
         }
         Op::Rename { id, name } => {
             sqlx::query("UPDATE devices SET name = ? WHERE id = ?")
@@ -227,6 +274,34 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
                 .execute(pool)
                 .await?;
         }
+        Op::SetPush { id, push } => match push {
+            Some(p) => {
+                sqlx::query(
+                    "UPDATE devices SET push_family = ?, push_token = ?, push_app = ?,
+                     push_flags = ?, push_keys = ?, push_via = ?, push_at_ms = ? WHERE id = ?",
+                )
+                .bind(i64::from(p.family))
+                .bind(&p.token)
+                .bind(&p.app)
+                .bind(i64::from(p.flags))
+                .bind(&p.keys)
+                .bind(&p.via)
+                .bind(p.at_ms as i64)
+                .bind(id)
+                .execute(pool)
+                .await?;
+            }
+            None => {
+                sqlx::query(
+                    "UPDATE devices SET push_family = NULL, push_token = NULL, push_app = NULL,
+                     push_flags = NULL, push_keys = NULL, push_via = NULL, push_at_ms = NULL
+                     WHERE id = ?",
+                )
+                .bind(id)
+                .execute(pool)
+                .await?;
+            }
+        },
         Op::PutPending(p) => {
             sqlx::query(
                 "INSERT INTO pending (id, psk_sealed, name, created_ms, expires_ms) VALUES (?, ?, ?, ?, ?)
@@ -293,6 +368,7 @@ mod tests {
             paired_at_ms: 10,
             last_seen_ms: 0,
             revoked_ms: None,
+            push: None,
         };
         store.apply(&Op::PutDevice(row.clone())).await.unwrap();
         assert_eq!(store.devices().await.unwrap(), std::slice::from_ref(&row));
@@ -334,5 +410,90 @@ mod tests {
         assert_eq!(store.pending().await.unwrap(), std::slice::from_ref(&p));
         store.apply(&Op::DeletePending(p.id.clone())).await.unwrap();
         assert!(store.pending().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn set_push_round_trips_and_revoke_clears_push_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join(DB)).await.unwrap();
+        let engine = replica::engine::Engine::open(&dir.path().join("replica.sqlite"))
+            .await
+            .unwrap();
+        engine.attach(store.pool(), TABLES).await.unwrap();
+
+        let key = [0x11u8; 32];
+        let row = Row {
+            id: device_id(&key),
+            key,
+            name: "Phone".into(),
+            platform: "ios".into(),
+            paired_at_ms: 10,
+            last_seen_ms: 0,
+            revoked_ms: None,
+            push: None,
+        };
+        store.apply(&Op::PutDevice(row.clone())).await.unwrap();
+
+        let reg = PushReg {
+            family: 1,
+            token: "ab".repeat(32),
+            app: "io.theuth.ios".into(),
+            flags: 1,
+            keys: None,
+            via: "mesh-1".into(),
+            at_ms: 42,
+        };
+        store
+            .apply(&Op::SetPush {
+                id: row.id.clone(),
+                push: Some(reg.clone()),
+            })
+            .await
+            .unwrap();
+        let got = store.devices().await.unwrap();
+        assert_eq!(got[0].push, Some(reg));
+        assert!(got[0].info().push);
+        assert!(got[0].device(false).push);
+
+        // Revoke clears all push_* columns to NULL.
+        store
+            .apply(&Op::Revoke {
+                id: row.id.clone(),
+                at_ms: 100,
+            })
+            .await
+            .unwrap();
+        let got = store.devices().await.unwrap();
+        assert_eq!(got[0].revoked_ms, Some(100));
+        assert_eq!(got[0].push, None);
+        assert!(!got[0].info().push);
+
+        // Clearing via SetPush { push: None } also clears to NULL.
+        let reg2 = PushReg {
+            family: 2,
+            token: "fcm-fid-xyz".into(),
+            app: "io.theuth.android".into(),
+            flags: 0,
+            keys: None,
+            via: "eng-1".into(),
+            at_ms: 200,
+        };
+        store
+            .apply(&Op::PutDevice(Row {
+                revoked_ms: None,
+                push: Some(reg2.clone()),
+                ..row.clone()
+            }))
+            .await
+            .unwrap();
+        assert_eq!(store.devices().await.unwrap()[0].push, Some(reg2));
+        store
+            .apply(&Op::SetPush {
+                id: row.id.clone(),
+                push: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(store.devices().await.unwrap()[0].push, None);
     }
 }

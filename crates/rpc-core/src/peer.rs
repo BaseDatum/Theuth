@@ -18,6 +18,8 @@ pub struct RpcPeer {
     guest: Option<std::sync::Arc<Guest>>,
     /// Set only by [`RpcPeer::internal`] (171 §12.1).
     internal: bool,
+    /// Paired device's X25519 static key, set only by [`RpcPeer::open_remote_device`] (42 §5.3).
+    device: Option<[u8; 32]>,
 }
 
 /// A mode-2 conn's identity (59 §8.3): the unknown static that completed `IK`
@@ -109,14 +111,21 @@ impl RpcPeer {
     /// A fresh local peer with a random id. The connection keeps the guard
     /// until it is gone (disconnect, revocation, server stop).
     pub fn open() -> (Self, RpcPeerGuard) {
-        Self::open_with(false, None)
+        Self::open_with(false, None, None)
     }
 
     /// A fresh peer for a connection that reached us through the relay: its
     /// host is elsewhere, so the microphone is not on it (54 §8). Guard as
     /// [`open`](Self::open).
     pub fn open_remote() -> (Self, RpcPeerGuard) {
-        Self::open_with(true, None)
+        Self::open_with(true, None, None)
+    }
+
+    /// A fresh peer for a paired device's Noise session (mode 0, 42 §5.3):
+    /// remote, non-guest, non-internal, carrying the device's authenticated
+    /// X25519 static key.
+    pub fn open_remote_device(device: [u8; 32]) -> (Self, RpcPeerGuard) {
+        Self::open_with(true, None, Some(device))
     }
 
     /// A fresh peer for a mode-2 guest conn (59 §8.3): remote, and carrying the
@@ -130,10 +139,15 @@ impl RpcPeer {
                 joined: Default::default(),
                 refusals: Default::default(),
             })),
+            None,
         )
     }
 
-    fn open_with(remote: bool, guest: Option<std::sync::Arc<Guest>>) -> (Self, RpcPeerGuard) {
+    fn open_with(
+        remote: bool,
+        guest: Option<std::sync::Arc<Guest>>,
+        device: Option<[u8; 32]>,
+    ) -> (Self, RpcPeerGuard) {
         let closed = CancellationToken::new();
         let guard = RpcPeerGuard {
             _cancel_on_drop: closed.clone().drop_guard(),
@@ -145,6 +159,7 @@ impl RpcPeer {
                 remote,
                 guest,
                 internal: false,
+                device,
             },
             guard,
         )
@@ -160,6 +175,7 @@ impl RpcPeer {
             remote: false,
             guest: None,
             internal: true,
+            device: None,
         }
     }
 
@@ -179,6 +195,12 @@ impl RpcPeer {
     /// none of which is a human press (171 §12.1 invariant 1).
     pub fn is_internal(&self) -> bool {
         self.internal
+    }
+
+    /// The authenticated paired device's X25519 static key (42 §5.3); `None`
+    /// for local, internal, guest, and unbound remote peers.
+    pub fn device(&self) -> Option<[u8; 32]> {
+        self.device
     }
 
     /// Random per connection; collision-resistant across the Noise and local
@@ -214,6 +236,25 @@ mod internal_tests {
         assert!(RpcPeer::internal().is_internal());
         assert!(!RpcPeer::open().0.is_internal());
         assert!(!RpcPeer::open_remote().0.is_internal());
+        assert!(!RpcPeer::open_remote_device([9; 32]).0.is_internal());
         assert!(!RpcPeer::open_guest([1; 32], [2; 32]).0.is_internal());
+    }
+
+    #[test]
+    fn only_remote_device_carries_a_device_key() {
+        let key = [0x42u8; 32];
+        let (peer, guard) = RpcPeer::open_remote_device(key);
+        assert_eq!(peer.device(), Some(key));
+        assert!(peer.remote());
+        assert!(!peer.is_internal());
+        assert!(peer.guest().is_none());
+        assert!(!peer.is_closed());
+        drop(guard);
+        assert!(peer.is_closed());
+
+        assert_eq!(RpcPeer::open().0.device(), None);
+        assert_eq!(RpcPeer::open_remote().0.device(), None);
+        assert_eq!(RpcPeer::open_guest([1; 32], [2; 32]).0.device(), None);
+        assert_eq!(RpcPeer::internal().device(), None);
     }
 }

@@ -185,7 +185,11 @@ impl LinkActor {
     /// One log line per transition, then the reconcile.
     async fn lease_changed(&mut self, change: Option<bool>, me: ActorRef<Self>) {
         match change {
-            Some(true) => tracing::info!("hub lease gained: link serves paired devices"),
+            Some(true) => {
+                tracing::info!("hub lease gained: link serves paired devices");
+                // 42 §5.6: re-seed on hub lease gain so already-active alerts are not re-pushed.
+                self.push_seeded = false;
+            }
             Some(false) => tracing::info!("hub lease lost: link stops serving paired devices"),
             None => {}
         }
@@ -356,6 +360,9 @@ mod tests {
             mesh: None,
             mesh_loading: false,
             mesh_ready: true,
+            pushed: Default::default(),
+            push_seeded: false,
+            push_buckets: Default::default(),
         };
         actor.start_uplink();
         let actor = LinkActor::spawn(actor);
@@ -430,6 +437,7 @@ mod tests {
             paired_at_ms: 1,
             last_seen_ms: 0,
             revoked_ms: None,
+            push: None,
         };
         assert!(
             reload_devices(&ctx, vec![row.clone()]),
@@ -486,6 +494,7 @@ mod tests {
                 paired_at_ms: 1,
                 last_seen_ms: 0,
                 revoked_ms: None,
+                push: None,
             })
             .collect();
         assert!(reload_devices(&ctx, rows.clone()));
@@ -523,6 +532,7 @@ mod tests {
                 paired_at_ms: 1,
                 last_seen_ms: 0,
                 revoked_ms: None,
+                push: None,
             });
             let (tx, _rx) = tokio::sync::mpsc::channel(1);
             let cancel = tokio_util::sync::CancellationToken::new();
@@ -545,6 +555,9 @@ mod tests {
             mesh: None,
             mesh_loading: false,
             mesh_ready: false,
+            pushed: Default::default(),
+            push_seeded: false,
+            push_buckets: Default::default(),
         });
         let id = |k: &[u8; 32]| crate::devices::device_id(k);
         actor.ask(crate::Revoke { id: id(&revoked) }).await.unwrap();
@@ -595,6 +608,7 @@ mod tests {
                 paired_at_ms: 1,
                 last_seen_ms: 0,
                 revoked_ms: None,
+                push: None,
             })
             .collect();
         for r in &rows {
@@ -620,6 +634,9 @@ mod tests {
             mesh: None,
             mesh_loading: false,
             mesh_ready: false,
+            pushed: Default::default(),
+            push_seeded: false,
+            push_buckets: Default::default(),
         });
         assert_eq!(actor.ask(crate::ResetDevices).await.unwrap(), 2);
         let st = ctx.lock();
@@ -646,6 +663,7 @@ mod tests {
             paired_at_ms: 1,
             last_seen_ms: 0,
             revoked_ms: None,
+            push: None,
         });
         let mut actor = LinkActor {
             ctx: ctx.clone(),
@@ -656,6 +674,9 @@ mod tests {
             mesh: None,
             mesh_loading: false,
             mesh_ready: false,
+            pushed: Default::default(),
+            push_seeded: false,
+            push_buckets: Default::default(),
         };
         assert_eq!(actor.revoke_all_devices().await, 1);
         assert!(

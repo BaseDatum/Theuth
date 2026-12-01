@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 /// Registry name of the [`crate::LinkActor`].
 pub const LINK_ACTOR: &str = "link";
 
+fn default_true() -> bool {
+    true
+}
+
 /// `link:` config section (31 §6.1).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -23,6 +27,9 @@ pub struct LinkConfig {
     pub max_devices: usize,
     /// Guest (`/d`) handshakes admitted per minute (59 §8.3, §11); a guest handshake costs one DH.
     pub guest_handshakes_per_minute: u32,
+    /// Send remote push notifications for registered devices (42 §5.2); default `true`.
+    #[serde(default = "default_true")]
+    pub push: bool,
 }
 
 impl Default for LinkConfig {
@@ -33,6 +40,7 @@ impl Default for LinkConfig {
             name: String::new(),
             max_devices: 16,
             guest_handshakes_per_minute: 10,
+            push: true,
         }
     }
 }
@@ -53,6 +61,9 @@ pub struct Device {
     pub last_seen_ms: u64,
     /// A session conn is open right now.
     pub online: bool,
+    /// Push notification token registered for this device (42 §5.2; token itself is never exposed).
+    #[serde(default)]
+    pub push: bool,
 }
 
 /// A pending pairing: the string the QR encodes (31 §4.4) and when it dies.
@@ -94,6 +105,9 @@ pub struct DeviceInfo {
     pub last_seen_ms: u64,
     /// `revoked_ms` is set: refused by every hub.
     pub revoked: bool,
+    /// Push notification token registered for this device (42 §5.2; token itself is never exposed).
+    #[serde(default)]
+    pub push: bool,
 }
 
 /// `device_pair_start` reply (69 decision 4): what the QR encodes.
@@ -144,6 +158,49 @@ pub struct LinkStatus {
     pub pairing: Option<Pairing>,
     /// The mesh identity (69): `None` until the mesh device key was loaded.
     pub mesh: Option<MeshLink>,
+    /// `link.push`: whether this engine sends push notifications (42 §5.2).
+    #[serde(default = "default_true")]
+    pub push: bool,
+}
+
+/// Web Push encryption keys (reserved for UnifiedPush / family 3, 42 §5.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WebPushKeys {
+    /// Base64url P-256 ECDH public key.
+    pub p256dh: String,
+    /// Base64url authentication secret.
+    pub auth: String,
+}
+
+/// Input to `device_push_register` (42 §5.2, §5.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PushRegistration {
+    /// `1` = APNs, `2` = FCM (FID). `3` (UnifiedPush) is reserved and rejected.
+    pub family: u8,
+    /// APNs: 64 hex chars; FCM: 1..=512 printable ASCII FID.
+    pub token: String,
+    /// Bundle ID / Android package (`[A-Za-z0-9._-]+`, 1..=155 chars).
+    pub app: String,
+    /// APNs sandbox endpoint flag (must be `false` for FCM).
+    #[serde(default)]
+    pub sandbox: bool,
+    /// Reserved for UnifiedPush (family 3); must be `None` for APNs/FCM.
+    #[serde(default)]
+    pub keys: Option<WebPushKeys>,
+}
+
+/// Reply from `device_push_register` (42 §5.2, §5.4).
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PushState {
+    /// Whether `link.push` is enabled on this engine.
+    pub enabled: bool,
+    /// Whether the active relay uplink advertised push support (`caps & 0x01 != 0`).
+    pub relay_push: bool,
 }
 
 /// Events the link plugin publishes (31 §6.2). One stream, one `match`.
@@ -313,5 +370,60 @@ pub struct SetDispatch {
     pub methods: jsonrpsee::Methods,
     /// ACP agent half a mode-1 conn hands its [`crate::RecordChannel`] to.
     pub acp: AcpServe,
+}
+
+/// Error returned by [`SetPush`], preserving the JSON-RPC error code (`INVALID_PARAMS` / `UNAUTHORIZED`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushRegisterError {
+    /// JSON-RPC error code (`-32602` invalid params, `-32002` unauthorized, `-32000` failed).
+    pub code: i32,
+    /// Human-readable error message.
+    pub message: String,
+}
+
+impl std::fmt::Display for PushRegisterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PushRegisterError {}
+
+/// `ask` → `Result<PushState, PushRegisterError>`: register or clear push for device static `key` (42 §5.5).
+#[derive(Clone, Debug)]
+pub struct SetPush {
+    /// Authenticated device's X25519 static public key.
+    pub key: [u8; 32],
+    /// `Some` registers/updates push; `None` clears it.
+    pub reg: Option<PushRegistration>,
+}
+
+/// `ask` → `Result<(), String>`: toggle `link.push` in `config.yaml` and live state (42 §5.5).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetPushEnabled {
+    /// New `link.push` value.
+    pub enabled: bool,
+}
+
+/// One alert from `rpc-compose::push_feed` (42 §5.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertNote {
+    /// Stable episode id (`<item id>@<at_ms>`).
+    pub id: String,
+    /// Wire event code: `1` = Response ready, `2` = Needs you, `3` = Turn failed.
+    pub event: u8,
+}
+
+/// `tell` from `rpc-compose::push_feed`: current full set of alert-bearing items (42 §5.5).
+#[derive(Clone, Debug)]
+pub struct Alerts(pub Vec<AlertNote>);
+
+/// `tell` from `uplink` / `mesh_uplink` on receiving `0x06 PUSH_GONE` (42 §5.5).
+#[derive(Clone, Debug)]
+pub struct PushGone {
+    /// 8-byte token tag (`SHA-256(device_id || token)[..8]`).
+    pub tag: [u8; 8],
+    /// `1` = unregistered, `2` = bad_token, `3` = wrong_app.
+    pub reason: u8,
 }
 

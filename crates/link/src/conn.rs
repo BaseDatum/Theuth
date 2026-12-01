@@ -544,7 +544,7 @@ async fn run_api(
     uplink: Uplink,
 ) -> bool {
     let mut session = pending.is_none();
-    let (peer, _peer_guard) = RpcPeer::open_remote();
+    let (peer, _peer_guard) = RpcPeer::open_remote_device(*key);
     let methods = tokio::select! {
         _ = c.cancel.cancelled() => { c.close(CLOSE_NORMAL).await; return session }
         d = tokio::time::timeout_at(deadline, c.ctx.dispatch()) => match d {
@@ -1048,6 +1048,7 @@ async fn commit_pairing(c: &Conn, key: &[u8; 32], hello: PairHello, psk: [u8; 32
             paired_at_ms: now_ms(),
             last_seen_ms: 0,
             revoked_ms: None,
+            push: None,
         };
         st.devices.insert(row.clone());
         row
@@ -1094,6 +1095,7 @@ async fn commit_mesh_pairing(c: &Conn, key: &[u8; 32], hello: PairHello) -> bool
             paired_at_ms: now_ms(),
             last_seen_ms: 0,
             revoked_ms: None,
+            push: None,
         };
         st.devices.insert(row.clone());
         row.id
@@ -1881,13 +1883,14 @@ mod tests {
         ];
         let mesh = testing::identity();
         let ctx = testing::ctx("ws://x", None, Some(mesh.clone()));
+        let (dpriv, dpub) = keypair();
         let mut module = jsonrpsee::RpcModule::new(());
         for m in SHARE {
             module
-                .register_method(m, |_, _, ext| {
+                .register_method(m, move |_, _, ext| {
                     let p = ext.get::<RpcPeer>().expect("conn peer");
                     assert!(p.guest().is_none(), "a guest reached the dispatch");
-                    p.remote() && !p.is_internal()
+                    p.remote() && !p.is_internal() && p.device() == Some(dpub)
                 })
                 .unwrap();
         }
@@ -1895,7 +1898,6 @@ mod tests {
             methods: module.into(),
             acp: Arc::new(|_, _| Box::pin(async {})),
         });
-        let (dpriv, dpub) = keypair();
         ctx.lock().devices.insert(crate::devices::Row {
             id: device_id(&dpub),
             key: dpub,
@@ -1904,6 +1906,7 @@ mod tests {
             paired_at_ms: 1,
             last_seen_ms: 0,
             revoked_ms: None,
+            push: None,
         });
         let mut msg1 = vec![0u8; MAX_MSG];
         let mut buf = vec![0u8; MAX_MSG];

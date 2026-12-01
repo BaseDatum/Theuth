@@ -42,6 +42,38 @@ pub fn remove_legacy(link_dir: &Path) -> bool {
     }
 }
 
+/// Per-device push notification registration (42 §6.1). Replicated with the
+/// device row; never serialized into UI shapes or bus events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushReg {
+    /// `1` = APNs, `2` = FCM (FID). (`3` = UnifiedPush reserved.)
+    pub family: u8,
+    /// `1`: 64 lowercase hex chars; `2`: FCM FID.
+    pub token: String,
+    /// Bundle id / Android package.
+    pub app: String,
+    /// Bit `0` (`0x01`): APNs sandbox.
+    pub flags: u8,
+    /// Reserved for family 3 JSON `{p256dh, auth}`.
+    pub keys: Option<String>,
+    /// Relay registration id (engine id or mesh id).
+    pub via: String,
+    /// Unix ms of last registration write.
+    pub at_ms: u64,
+}
+
+impl PushReg {
+    /// Whether the wire-significant fields match (ignoring `at_ms`).
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.family == other.family
+            && self.token == other.token
+            && self.app == other.app
+            && self.flags == other.flags
+            && self.keys == other.keys
+            && self.via == other.via
+    }
+}
+
 /// One device row (`static_pub` is base64url in sqlite, raw bytes here).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -59,6 +91,8 @@ pub struct Row {
     pub last_seen_ms: u64,
     /// Unix ms of revocation; `None` while active.
     pub revoked_ms: Option<u64>,
+    /// Push notification registration (42 §6.1); `None` when unregistered or revoked.
+    pub push: Option<PushReg>,
 }
 
 impl Row {
@@ -71,6 +105,7 @@ impl Row {
             paired_at_ms: self.paired_at_ms,
             last_seen_ms: self.last_seen_ms,
             online,
+            push: self.push.is_some(),
         }
     }
 
@@ -88,6 +123,7 @@ impl Row {
             paired_ms: self.paired_at_ms,
             last_seen_ms: self.last_seen_ms,
             revoked: self.revoked_ms.is_some(),
+            push: self.push.is_some(),
         }
     }
 }
@@ -225,12 +261,13 @@ impl Devices {
         self.rows.push(row);
     }
 
-    /// Revoke by `Device.id` (`revoked_ms = now`); the row stays. Returns the
+    /// Revoke by `Device.id` (`revoked_ms = now`, push columns cleared); the row stays. Returns the
     /// row when it was active.
     pub fn remove(&mut self, id: &str) -> Option<Row> {
         let row = self.rows.iter_mut().find(|r| r.id == id && r.active())?;
         let at_ms = now_ms();
         row.revoked_ms = Some(at_ms);
+        row.push = None;
         let row = row.clone();
         self.write(Op::Revoke {
             id: id.to_owned(),
@@ -279,6 +316,29 @@ impl Devices {
         let id = row.id.clone();
         self.write(Op::TouchLastSeen { id, at_ms });
         true
+    }
+
+    /// Set or clear push registration for an active row by `Device.id` (42 §5.2).
+    /// Writes `Op::SetPush` and returns `Ok(true)` iff the target registration changed;
+    /// `Ok(false)` when unchanged; `Err(())` when unknown or revoked.
+    pub fn set_push(&mut self, id: &str, push: Option<PushReg>) -> Result<bool, ()> {
+        let Some(row) = self.rows.iter_mut().find(|r| r.id == id && r.active()) else {
+            return Err(());
+        };
+        let unchanged = match (&row.push, &push) {
+            (None, None) => true,
+            (Some(cur), Some(next)) => cur.same_target(next),
+            _ => false,
+        };
+        if unchanged {
+            return Ok(false);
+        }
+        row.push = push.clone();
+        self.write(Op::SetPush {
+            id: id.to_owned(),
+            push,
+        });
+        Ok(true)
     }
 
     fn write(&self, op: Op) {
@@ -443,6 +503,7 @@ mod tests {
             paired_at_ms: 1,
             last_seen_ms: 0,
             revoked_ms: None,
+            push: None,
         }
     }
 

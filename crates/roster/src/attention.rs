@@ -655,6 +655,10 @@ pub struct Inputs {
     pub handoffs: Vec<Handoff>,
     /// Unanswered `secret_requests` rows (79 §6.6).
     pub secrets: Vec<secrets::SecretRequest>,
+    /// 221 / 42 §5.5: open external-vault unlock cards waiting for a password.
+    pub unlocks: Vec<secrets::external::UnlockRequestView>,
+    /// 42 §5.5: unlock id → ms since epoch first seen (stable across derives).
+    pub unlock_since: HashMap<secrets::RequestId, u64>,
     /// Engine id → display name, this engine included (the `detail` of a hand-off).
     pub engines: HashMap<String, String>,
     /// Pending `ask_user` questions from every session (104 A1).
@@ -1413,6 +1417,18 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
         });
     }
 
+    // 221 / 42 §5.5: external vault unlock cards (never include secret values).
+    for u in &inputs.unlocks {
+        let since = inputs.unlock_since.get(&u.id).copied().unwrap_or(now_ms);
+        out.push(item(
+            format!("secret:unlock:{}", u.id.0),
+            AttentionKind::Secret,
+            format!("Unlock {} ({})", u.conn, u.account),
+            Some(u.reason.clone()),
+            since,
+        ));
+    }
+
     for r in &inputs.resumes {
         let agent = desk(&r.session);
         let name = who(agent.as_deref(), &r.session);
@@ -1732,6 +1748,7 @@ struct GatherSnapshot {
     pending: HashMap<ApprovalId, (ApprovalRequested, u64)>,
     reports: HashMap<String, ResumeNeed>,
     ask_since: HashMap<tools::AskId, (runtime::SessionId, u64)>,
+    unlock_since: HashMap<secrets::RequestId, u64>,
     deadlines: HashMap<String, u64>,
     boot: Option<agent::durability::BootPass>,
     sources: Vec<std::sync::Arc<dyn Source>>,
@@ -1744,6 +1761,8 @@ struct GatherOutput {
     states: HashMap<String, State>,
     asks_seen: Vec<(tools::AskId, runtime::SessionId, u64)>,
     ask_ids: HashSet<tools::AskId>,
+    unlocks_seen: Vec<(secrets::RequestId, u64)>,
+    unlock_ids: HashSet<secrets::RequestId>,
     deadlines: HashMap<String, u64>,
     started_ms: u64,
 }
@@ -1828,6 +1847,17 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
             None => vec![],
         }
     };
+    let unlocks_fut = async {
+        match &secrets_actor {
+            Some(s) => s
+                .ask(secrets::GetExternals)
+                .await
+                .ok()
+                .map(|ext| ext.unlock_requests())
+                .unwrap_or_default(),
+            None => vec![],
+        }
+    };
     let asks_fut = async {
         match &ask_actor {
             Some(a) => a.ask(tools::PendingAsks).await.ok().unwrap_or_default(),
@@ -1894,6 +1924,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         (peers, engines),
         handoffs,
         secrets,
+        unlocks,
         asks,
         finished,
         shows,
@@ -1909,6 +1940,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         mesh_fut,
         handoffs_fut,
         secrets_fut,
+        unlocks_fut,
         asks_fut,
         finished_fut,
         shows_fut,
@@ -1930,6 +1962,14 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
     for a in &asks {
         let entry = ask_since.entry(a.id).or_insert((a.session, now));
         asks_seen.push((a.id, entry.0, entry.1));
+    }
+    let unlock_ids: HashSet<secrets::RequestId> = unlocks.iter().map(|u| u.id).collect();
+    let mut unlock_since = snap.unlock_since;
+    unlock_since.retain(|id, _| unlock_ids.contains(id));
+    let mut unlocks_seen = Vec::new();
+    for u in &unlocks {
+        let at = *unlock_since.entry(u.id).or_insert(now);
+        unlocks_seen.push((u.id, at));
     }
 
     // 207 §3.5: deadline candidates.
@@ -2218,6 +2258,8 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         peers,
         handoffs,
         secrets,
+        unlocks,
+        unlock_since,
         engines,
         asks,
         shows,
@@ -2248,6 +2290,8 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         states,
         asks_seen,
         ask_ids,
+        unlocks_seen,
+        unlock_ids,
         deadlines,
         started_ms,
     })
@@ -2289,6 +2333,8 @@ pub struct Attention {
     deadlines: HashMap<String, u64>,
     /// 130 E2: when each pending ask was first seen.
     ask_since: HashMap<tools::AskId, (runtime::SessionId, u64)>,
+    /// 42 §5.5: when each pending external-vault unlock card was first seen.
+    unlock_since: HashMap<secrets::RequestId, u64>,
     /// 130 E3: assistant text of each running turn since its last tool call —
     /// the "final text" once `TurnFinished` arrives. One entry per running session.
     texts: HashMap<runtime::SessionId, String>,
@@ -2332,6 +2378,7 @@ impl Attention {
                 errors: HashMap::new(),
                 deadlines: HashMap::new(),
                 ask_since: HashMap::new(),
+                unlock_since: HashMap::new(),
                 texts: HashMap::new(),
                 boot: None,
                 episodes: crate::alert::Episodes::default(),
@@ -2348,6 +2395,7 @@ impl Attention {
             .await;
         rt.subscribe::<Self, AskRequested>(&actor).await;
         rt.subscribe::<Self, tools::AskResolved>(&actor).await;
+        rt.subscribe::<Self, secrets::SecretsEvent>(&actor).await;
         rt.subscribe::<Self, tasks::activity::ActivityAppended>(&actor)
             .await;
         // 146 D4: a pass that settled inside the agent plugin's start was
@@ -2406,6 +2454,7 @@ impl Attention {
             pending: self.pending.clone(),
             reports: self.reports.clone(),
             ask_since: self.ask_since.clone(),
+            unlock_since: self.unlock_since.clone(),
             deadlines: self.deadlines.clone(),
             boot: self.boot.clone(),
             sources: self.sources.clone(),
@@ -2604,6 +2653,11 @@ impl Message<ApplyGather> for Attention {
                     .retain(|id, (_, at)| out.ask_ids.contains(id) || *at >= out.started_ms);
                 for (id, session, at) in out.asks_seen {
                     self.ask_since.entry(id).or_insert((session, at));
+                }
+                self.unlock_since
+                    .retain(|id, at| out.unlock_ids.contains(id) || *at >= out.started_ms);
+                for (id, at) in out.unlocks_seen {
+                    self.unlock_since.entry(id).or_insert(at);
                 }
                 self.deadlines = out.deadlines;
                 let now = now_ms();
@@ -3361,6 +3415,27 @@ impl Attention {
                     Err(e) => AttentionOutcome::failed(id, e),
                 }
             }
+            AttentionKind::Secret if id.starts_with("secret:unlock:") => {
+                let Some(rid) = id
+                    .strip_prefix("secret:unlock:")
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                else {
+                    return AttentionOutcome::of(id, R::Gone);
+                };
+                let Some(s) = secrets::actor() else {
+                    return AttentionOutcome::failed(id, "the secrets actor is not running");
+                };
+                match s.ask(secrets::GetExternals).await {
+                    Ok(ext) => {
+                        if ext.answer_unlock(secrets::RequestId(rid), None) {
+                            AttentionOutcome::of(id, R::ProceedWithout)
+                        } else {
+                            AttentionOutcome::of(id, R::Gone)
+                        }
+                    }
+                    Err(e) => AttentionOutcome::failed(id, e),
+                }
+            }
             AttentionKind::Secret if id.starts_with("secret:") => {
                 let Some(rid) = id
                     .strip_prefix("secret:")
@@ -3509,6 +3584,22 @@ impl Message<RegisterSource> for Attention {
     async fn handle(&mut self, m: RegisterSource, ctx: &mut Context<Self, ()>) {
         self.sources.push(m.0);
         self.schedule_gather(ctx.actor_ref().clone(), None);
+    }
+}
+
+impl Message<secrets::SecretsEvent> for Attention {
+    type Reply = ();
+
+    async fn handle(&mut self, m: secrets::SecretsEvent, ctx: &mut Context<Self, ()>) {
+        match m {
+            secrets::SecretsEvent::Requested { .. }
+            | secrets::SecretsEvent::Resolved { .. }
+            | secrets::SecretsEvent::UnlockRequested { .. }
+            | secrets::SecretsEvent::UnlockResolved { .. } => {
+                self.schedule_gather(ctx.actor_ref().clone(), None);
+            }
+            secrets::SecretsEvent::Changed | secrets::SecretsEvent::Rotation(_) => {}
+        }
     }
 }
 
@@ -5962,5 +6053,123 @@ mod tests {
         // The tile closed: no item.
         inputs.web_views.clear();
         assert!(derive(&inputs, &HashMap::new(), 60_010).is_empty());
+    }
+
+    /// 42 §5.5 / 221: external vault unlock requests derive as `secret:unlock:<id>` with
+    /// `AttentionKind::Secret` and `AlertClass::NeedsYou`, carrying no secret values.
+    #[test]
+    fn unlock_request_derives_as_needs_you_secret_item() {
+        let uid = secrets::RequestId(uuid::Uuid::new_v4());
+        let view = secrets::external::UnlockRequestView {
+            id: uid,
+            conn: "personal".into(),
+            backend: "bw".into(),
+            account: "sky@example.com · vault.bitwarden.eu".into(),
+            reason: "a tool call uses bw/personal/2f1c#password".into(),
+        };
+        let inputs = Inputs {
+            unlocks: vec![view.clone()],
+            unlock_since: HashMap::from([(uid, 5_000)]),
+            ..Default::default()
+        };
+        let items = derive(&inputs, &HashMap::new(), 10_000);
+        assert_eq!(items.len(), 1);
+        let it = &items[0];
+        assert_eq!(it.id, format!("secret:unlock:{}", uid.0));
+        assert_eq!(it.kind, AttentionKind::Secret);
+        assert_eq!(
+            it.title,
+            "Unlock personal (sky@example.com · vault.bitwarden.eu)"
+        );
+        assert_eq!(it.detail.as_deref(), Some(view.reason.as_str()));
+        assert_eq!(it.at_ms, 5_000);
+        assert_eq!(
+            crate::alert::class_of(it),
+            Some(crate::alert::AlertClass::NeedsYou)
+        );
+    }
+
+    /// 42 §5.5: publishing `SecretsEvent::Requested` / `UnlockRequested` wakes `Attention`
+    /// immediately (scheduling a gather without waiting for `RescoreTick`).
+    #[tokio::test]
+    async fn secrets_event_wakes_attention_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
+        let store = Store::open(&dir.path().join("roster.sqlite")).await.unwrap();
+        let actor = Attention::start(&rt, &store).await.unwrap();
+        // Wait for initial boot gather to finish.
+        let _ = actor.ask(ForceRecheck).await.unwrap().unwrap();
+
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        struct CountingSource(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        #[async_trait::async_trait]
+        impl Source for CountingSource {
+            async fn items(&self) -> Vec<AttentionItem> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Vec::new()
+            }
+        }
+        actor
+            .tell(RegisterSource(std::sync::Arc::new(CountingSource(
+                calls.clone(),
+            ))))
+            .await
+            .unwrap();
+        // Wait for the RegisterSource gather to complete.
+        for _ in 0..50 {
+            if calls.load(std::sync::atomic::Ordering::SeqCst) >= 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let before = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(before >= 1);
+
+        // Publish `SecretsEvent::UnlockRequested` on the bus; Attention must gather immediately.
+        rt.publish(secrets::SecretsEvent::UnlockRequested {
+            id: secrets::RequestId(uuid::Uuid::new_v4()),
+            conn: "personal".into(),
+            backend: "bw".into(),
+            account: "me@example.com".into(),
+            reason: "tool call needs bw/personal/x".into(),
+        })
+        .await;
+        for _ in 0..50 {
+            if calls.load(std::sync::atomic::Ordering::SeqCst) > before {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let after_unlock = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            after_unlock > before,
+            "UnlockRequested must wake Attention immediately"
+        );
+
+        // Publish `SecretsEvent::Requested`; Attention must gather immediately again.
+        rt.publish(secrets::SecretsEvent::Requested {
+            id: secrets::RequestId(uuid::Uuid::new_v4()),
+            session: runtime::SessionId::new(),
+            name: "API_KEY".into(),
+            note: "for deploy".into(),
+            current: None,
+            title: None,
+            fields: vec![],
+            expires: None,
+            destination: None,
+        })
+        .await;
+        for _ in 0..50 {
+            if calls.load(std::sync::atomic::Ordering::SeqCst) > after_unlock {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            calls.load(std::sync::atomic::Ordering::SeqCst) > after_unlock,
+            "SecretRequested must wake Attention immediately"
+        );
+        actor.kill();
+        actor.wait_for_shutdown().await;
     }
 }

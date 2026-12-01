@@ -22,8 +22,10 @@
 //! What a conn dispatches into arrives by message: `rpc` `tell`s
 //! [`SetDispatch`] once at start (32 §13).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use kameo::actor::{ActorRef, Spawn};
 use kameo::message::{Context, Message};
@@ -52,6 +54,7 @@ pub mod identity;
 pub mod initiator;
 pub mod mesh_uplink;
 pub mod pairing;
+pub mod push;
 pub mod state;
 pub mod store;
 pub mod types;
@@ -59,6 +62,7 @@ pub mod uplink;
 
 pub use claim::ClaimPairing;
 pub use conn::RecordChannel;
+pub use devices::PushReg;
 pub use types::*;
 
 use devices::Devices;
@@ -103,6 +107,12 @@ pub struct LinkActor {
     /// The mesh answered `Status` (or is absent): the reconcile may start the mesh uplink. Until
     /// then `follower.holding` is only its default and must not register anything.
     mesh_ready: bool,
+    /// Alert episode ids already pushed (or seeded) on this run (42 §5.6).
+    pushed: HashSet<String>,
+    /// `false` until the first `Alerts` after boot or hub lease gain seeds `pushed` (42 §5.6).
+    push_seeded: bool,
+    /// Per-device 30/h push rate cap (42 §5.6).
+    push_buckets: push::PushRateLimiter,
 }
 
 /// Terminal-mode answer when the uplink is off.
@@ -408,6 +418,7 @@ impl Message<Revoke> for LinkActor {
                 c.cancel.cancel();
             }
             st.devices.remove(&m.id);
+            self.push_buckets.remove(&m.id);
         }
         self.ctx
             .rt
@@ -434,6 +445,7 @@ impl Message<DeleteDevice> for LinkActor {
             }
             st.devices.delete(&m.id).is_some_and(|r| r.active())
         };
+        self.push_buckets.remove(&m.id);
         if was_active {
             self.ctx
                 .rt
@@ -461,6 +473,7 @@ impl LinkActor {
                     c.cancel.cancel();
                 }
                 st.devices.remove(id);
+                self.push_buckets.remove(id);
             }
             rows.into_iter().map(|(id, _)| id).collect()
         };
@@ -565,6 +578,193 @@ impl Message<DropGuest> for LinkActor {
     }
 }
 
+impl Message<SetPush> for LinkActor {
+    type Reply = Result<PushState, PushRegisterError>;
+
+    async fn handle(&mut self, m: SetPush, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let (changed, state) = {
+            let mut st = self.ctx.lock();
+            let Some(row_id) = st.devices.by_key(&m.key).map(|r| r.id.clone()) else {
+                return Err(PushRegisterError {
+                    code: rpc_core::UNAUTHORIZED,
+                    message: "unknown or revoked device".into(),
+                });
+            };
+            let push_reg = match m.reg {
+                Some(reg) => {
+                    let on_mesh = st.mesh_conns.values().any(|c| c.device == Some(m.key));
+                    let on_engine = st.conns.values().any(|c| c.device == Some(m.key));
+                    let via = if on_mesh {
+                        st.mesh_identity
+                            .as_ref()
+                            .or(st.identity.as_ref())
+                            .map(|i| i.id.clone())
+                    } else if on_engine {
+                        st.identity
+                            .as_ref()
+                            .or(st.mesh_identity.as_ref())
+                            .map(|i| i.id.clone())
+                    } else {
+                        st.mesh_identity
+                            .as_ref()
+                            .or(st.identity.as_ref())
+                            .map(|i| i.id.clone())
+                    };
+                    let Some(via) = via else {
+                        return Err(PushRegisterError {
+                            code: rpc_core::ASK_FAILED,
+                            message: "no link identity available".into(),
+                        });
+                    };
+                    Some(push::validate_registration(reg, via, identity::now_ms())?)
+                }
+                None => None,
+            };
+            let changed = st.devices.set_push(&row_id, push_reg).map_err(|()| {
+                PushRegisterError {
+                    code: rpc_core::UNAUTHORIZED,
+                    message: "unknown or revoked device".into(),
+                }
+            })?;
+            let state = PushState {
+                enabled: st.cfg.push,
+                relay_push: st
+                    .active_push_uplink()
+                    .is_some_and(|u| u.caps & uplink::CAP_PUSH != 0),
+            };
+            (changed, state)
+        };
+        if changed {
+            self.ctx.rt.publish(LinkEvent::DevicesChanged).await;
+        }
+        Ok(state)
+    }
+}
+
+impl Message<SetPushEnabled> for LinkActor {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: SetPushEnabled,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.write("push", if m.enabled { "true" } else { "false" })?;
+        self.ctx.lock().cfg.push = m.enabled;
+        Ok(())
+    }
+}
+
+impl Message<Alerts> for LinkActor {
+    type Reply = ();
+
+    async fn handle(&mut self, m: Alerts, _: &mut Context<Self, ()>) {
+        let incoming: HashSet<String> = m.0.iter().map(|n| n.id.clone()).collect();
+        if !self.push_seeded {
+            self.pushed = incoming;
+            self.push_seeded = true;
+            return;
+        }
+        self.pushed.retain(|id| incoming.contains(id));
+        let mut new_notes = Vec::new();
+        for note in m.0 {
+            if self.pushed.insert(note.id.clone()) {
+                new_notes.push(note);
+            }
+        }
+        if new_notes.is_empty() {
+            return;
+        }
+        let (uplink, targets) = {
+            let st = self.ctx.lock();
+            if !st.cfg.push {
+                return;
+            }
+            let Some(uplink) = st.active_push_uplink().cloned() else {
+                return;
+            };
+            let engine_id = st.identity.as_ref().map(|i| i.id.as_str());
+            let mesh_id = st.mesh_identity.as_ref().map(|i| i.id.as_str());
+            let serve_mesh = self.mesh_ready && self.follower.holding;
+            let targets: Vec<(String, PushReg)> = st
+                .devices
+                .rows()
+                .filter_map(|r| {
+                    let reg = r.push.as_ref()?;
+                    let eligible = engine_id == Some(reg.via.as_str())
+                        || (serve_mesh && mesh_id == Some(reg.via.as_str()));
+                    eligible.then(|| (r.id.clone(), reg.clone()))
+                })
+                .collect();
+            (uplink, targets)
+        };
+        if targets.is_empty() {
+            return;
+        }
+        if uplink.caps & uplink::CAP_PUSH == 0 {
+            if !uplink.warned_no_push.swap(true, Ordering::Relaxed) {
+                tracing::warn!("push: relay {} does not forward pushes", uplink.relay_url);
+            }
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        for note in &new_notes {
+            for (device_id, reg) in &targets {
+                if !self.push_buckets.take(device_id, now) {
+                    tracing::debug!(
+                        device = %device_id,
+                        alert = %note.id,
+                        "push: per-device cap reached; dropping"
+                    );
+                    continue;
+                }
+                let Some(payload) = push::encode_push_payload(device_id, note.event, reg) else {
+                    tracing::debug!(
+                        device = %device_id,
+                        event = note.event,
+                        "push: could not encode record; dropping"
+                    );
+                    continue;
+                };
+                if let Err(e) = uplink.out.try_send(uplink::frame(uplink::OP_PUSH, 0, &payload)) {
+                    tracing::debug!(
+                        device = %device_id,
+                        "push: uplink outbound queue unavailable; dropping ({e})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+impl Message<PushGone> for LinkActor {
+    type Reply = ();
+
+    async fn handle(&mut self, m: PushGone, _: &mut Context<Self, ()>) {
+        let cleared = {
+            let mut st = self.ctx.lock();
+            let target = st.devices.rows().find_map(|r| {
+                let p = r.push.as_ref()?;
+                (push::push_tag(&r.id, &p.token) == m.tag).then(|| (r.id.clone(), r.name.clone()))
+            });
+            if let Some((id, name)) = target {
+                let _ = st.devices.set_push(&id, None);
+                Some(name)
+            } else {
+                None
+            }
+        };
+        if let Some(name) = cleared {
+            tracing::info!(
+                "push: {}'s token is gone ({})",
+                name,
+                push::gone_reason_name(m.reason)
+            );
+            self.ctx.rt.publish(LinkEvent::DevicesChanged).await;
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl runtime::Plugin for LinkPlugin {
     fn name(&self) -> &'static str {
@@ -639,6 +839,8 @@ impl runtime::Plugin for LinkPlugin {
             connected: false,
             conns: Default::default(),
             mesh_conns: Default::default(),
+            uplink: None,
+            mesh_uplink: None,
             guests: Default::default(),
         };
         let ctx = Ctx::new(rt.clone(), state);
@@ -651,6 +853,9 @@ impl runtime::Plugin for LinkPlugin {
             mesh: None,
             mesh_loading: false,
             mesh_ready: false,
+            pushed: HashSet::new(),
+            push_seeded: false,
+            push_buckets: push::PushRateLimiter::default(),
         };
         if enabled {
             actor.start_uplink();
@@ -659,6 +864,7 @@ impl runtime::Plugin for LinkPlugin {
         }
         let actor: ActorRef<LinkActor> =
             LinkActor::spawn_with_mailbox(actor, runtime::subscriber_mailbox());
+        ctx.set_actor(actor.clone());
         actor.register(LINK_ACTOR)?;
         // 69 §2: the hub serves the mesh identity; the tables follow the replica.
         follow::start(rt, &actor, ctx, store).await;

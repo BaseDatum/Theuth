@@ -2,6 +2,7 @@
 //! `NK` registration, then the single reader loop demuxing frames to conn tasks.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -14,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::conn;
 use crate::identity::{PROTOCOL, params};
-use crate::state::{ConnHandle, Ctx};
+use crate::state::{ConnHandle, Ctx, UplinkHandle};
 use crate::types::LinkEvent;
 
 /// `HELLO` (conn 0): NK registration.
@@ -27,6 +28,15 @@ pub const OP_DATA: u8 = 0x02;
 pub const OP_CLOSE: u8 = 0x03;
 /// `PRESENCE` relay→device (31 §4.2): payload `online:u8`, on connect and every change.
 pub const OP_PRESENCE: u8 = 0x04;
+/// `PUSH` harness→relay (conn 0, 42 §2.1): payload `tag[8] ‖ record`.
+pub const OP_PUSH: u8 = 0x05;
+/// `PUSH_GONE` relay→harness (conn 0, 42 §2.1): payload `tag[8] ‖ reason:u8` (exact 9 bytes).
+pub const OP_PUSH_GONE: u8 = 0x06;
+
+/// NK HELLO msg1 capability bit 0: relay forwards `0x05 PUSH` frames (42 §2.2).
+pub const CAP_PUSH: u8 = 0x01;
+/// NK HELLO msg2 capability bit 0: engine accepts `0x06 PUSH_GONE` frames (42 §2.2).
+pub const CAP_PUSH_GONE: u8 = 0x01;
 
 /// CLOSE reason: normal.
 pub const CLOSE_NORMAL: u8 = 0;
@@ -98,7 +108,7 @@ pub async fn supervise(ctx: Arc<Ctx>, cancel: CancellationToken) {
             Ok(()) => {}
             Err(e) => tracing::info!("link uplink: {e:#}"),
         }
-        set_connected(&ctx, false).await;
+        set_connected(&ctx, false, None).await;
         if cancel.is_cancelled() {
             break;
         }
@@ -114,12 +124,15 @@ pub async fn supervise(ctx: Arc<Ctx>, cancel: CancellationToken) {
     }
 }
 
-async fn set_connected(ctx: &Ctx, connected: bool) {
+async fn set_connected(ctx: &Ctx, connected: bool, handle: Option<UplinkHandle>) {
     let changed = {
         let mut st = ctx.lock();
         let changed = st.connected != connected;
         st.connected = connected;
-        if !connected {
+        if connected {
+            st.uplink = handle;
+        } else {
+            st.uplink = None;
             // Every conn belongs to the dead socket; their tasks end when the
             // inbound senders drop here.
             for c in st.conns.values() {
@@ -135,13 +148,14 @@ async fn set_connected(ctx: &Ctx, connected: bool) {
 }
 
 async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<()> {
-    let (url, identity) = {
+    let (relay_url, url, identity) = {
         let st = ctx.lock();
         let identity = st
             .identity
             .clone()
             .ok_or_else(|| anyhow::anyhow!("no identity"))?;
         (
+            st.cfg.relay.clone(),
             format!(
                 "{}/h/{}?role=harness",
                 st.cfg.relay.trim_end_matches('/'),
@@ -187,12 +201,22 @@ async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<
         .prologue(&prologue)?
         .build_responder()?;
     let mut buf = vec![0u8; conn::MAX_MSG];
-    hs.read_message(&msg1, &mut buf)?;
-    let n = hs.write_message(&[], &mut buf)?;
+    let payload_len = hs.read_message(&msg1, &mut buf)?;
+    let relay_caps = if payload_len > 0 { buf[0] } else { 0 };
+    if payload_len == 0 {
+        tracing::debug!(relay = %relay_url, "link uplink: relay sent empty HELLO payload (caps=0)");
+    }
+    let n = hs.write_message(&[CAP_PUSH_GONE], &mut buf)?;
     if out.send(frame(OP_HELLO, 0, &buf[..n])).await.is_err() {
         anyhow::bail!("writer gone");
     }
-    set_connected(ctx, true).await;
+    let handle = UplinkHandle {
+        out: out.clone(),
+        caps: relay_caps,
+        relay_url,
+        warned_no_push: Arc::new(AtomicBool::new(false)),
+    };
+    set_connected(ctx, true, Some(handle)).await;
 
     // The only `next()` caller: demux by conn. Any inbound frame counts as life; a `Ping` we
     // sent that nothing answers within `PONG_TIMEOUT` ends the socket.
@@ -274,6 +298,20 @@ async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<
             OP_CLOSE => {
                 // Dropping the sender ends the conn task without a CLOSE echo.
                 ctx.lock().conns.remove(&id);
+            }
+            OP_PUSH_GONE => {
+                if id == 0 && payload.len() == 9 {
+                    let mut tag = [0u8; 8];
+                    tag.copy_from_slice(&payload[..8]);
+                    let reason = payload[8];
+                    ctx.notify_push_gone(tag, reason);
+                } else {
+                    tracing::warn!(
+                        conn = id,
+                        len = payload.len(),
+                        "link uplink: ignoring malformed PUSH_GONE"
+                    );
+                }
             }
             other => break Err(anyhow::anyhow!("unknown op {other}")),
         }
@@ -399,6 +437,8 @@ mod liveness_tests {
                 connected: false,
                 conns: Default::default(),
                 mesh_conns: Default::default(),
+                uplink: None,
+                mesh_uplink: None,
                 guests: Default::default(),
             },
         );

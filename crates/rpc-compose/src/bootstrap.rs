@@ -130,10 +130,150 @@ impl runtime::Plugin for RpcPlugin {
                     .await;
             }
         });
+        // 42 §5.5: feed roster alerts into `link` so registered devices receive remote pushes.
+        tokio::spawn(push_feed(rt.clone()));
         // 67 §4.2: the same ACP over the mesh's `theuth/acp/1` streams, and
         // mesh engines registered with `agent` as nodes.
         tokio::spawn(acp::serve_mesh(rt.clone(), module));
         Ok(())
+    }
+}
+
+/// Maps one alert-bearing [`roster::attention::AttentionItem`] to a [`link::AlertNote`] (42 §5.5).
+pub(crate) fn alert_note_of(item: &roster::attention::AttentionItem) -> Option<link::AlertNote> {
+    let alert = item.alert.as_ref()?;
+    let event = match alert.class {
+        roster::alert::AlertClass::NeedsYou => link::push::EVENT_NEEDS_YOU,
+        roster::alert::AlertClass::Finished => match item.stop.as_ref().map(|s| s.outcome) {
+            Some(
+                roster::attention::StopOutcome::Failed | roster::attention::StopOutcome::TimedOut,
+            ) => link::push::EVENT_TURN_FAILED,
+            Some(roster::attention::StopOutcome::Cancelled) => return None,
+            Some(roster::attention::StopOutcome::Finished) | None => {
+                link::push::EVENT_RESPONSE_READY
+            }
+        },
+    };
+    Some(link::AlertNote {
+        id: alert.id.clone(),
+        event,
+    })
+}
+
+#[derive(kameo::Actor)]
+struct PushFeed {
+    link: kameo::actor::ActorRef<link::LinkActor>,
+    roster: kameo::actor::ActorRef<roster::attention::Attention>,
+}
+
+impl PushFeed {
+    async fn sync(&self) {
+        let Ok(items) = self.roster.ask(roster::attention::ListAttention).await else {
+            return;
+        };
+        let notes = items.iter().filter_map(alert_note_of).collect();
+        let _ = self.link.tell(link::Alerts(notes)).await;
+    }
+}
+
+struct PushFeedInit;
+
+impl kameo::message::Message<PushFeedInit> for PushFeed {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        _: PushFeedInit,
+        _: &mut kameo::message::Context<Self, ()>,
+    ) {
+        self.sync().await;
+    }
+}
+
+impl kameo::message::Message<roster::attention::AttentionChanged> for PushFeed {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: roster::attention::AttentionChanged,
+        _: &mut kameo::message::Context<Self, ()>,
+    ) {
+        if m.alerts_changed {
+            self.sync().await;
+        }
+    }
+}
+
+/// Bridge roster alert changes to `link::LinkActor` without coupling `link` to `roster` (42 §5.5).
+async fn push_feed(rt: Runtime) {
+    let (link_actor, roster_actor) = tokio::join!(
+        rt.lookup_when::<link::LinkActor>(link::LINK_ACTOR),
+        rt.lookup_when::<roster::attention::Attention>(roster::attention::ATTENTION_ACTOR),
+    );
+    let (Some(link), Some(roster)) = (link_actor, roster_actor) else {
+        return;
+    };
+    let feed = <PushFeed as kameo::actor::Spawn>::spawn_with_mailbox(
+        PushFeed { link, roster },
+        runtime::subscriber_mailbox(),
+    );
+    rt.subscribe::<PushFeed, roster::attention::AttentionChanged>(&feed)
+        .await;
+    let _ = feed.tell(PushFeedInit).await;
+    rt.shutdown.cancelled().await;
+    feed.kill();
+}
+
+#[cfg(test)]
+mod push_feed_tests {
+    use super::alert_note_of;
+    use roster::alert::{Alert, AlertClass};
+    use roster::attention::{AttentionItem, AttentionKind, AttentionStop, StopOutcome};
+
+    fn item_with(kind: AttentionKind, class: AlertClass, outcome: Option<StopOutcome>) -> AttentionItem {
+        let mut it = AttentionItem::new("id:1".into(), kind, "title".into(), None, 100);
+        it.alert = Some(Alert {
+            id: "id:1@100".into(),
+            class,
+            why: "why".into(),
+            at_ms: 100,
+        });
+        it.stop = outcome.map(|o| AttentionStop {
+            outcome: o,
+            reason: String::new(),
+            error: None,
+        });
+        it
+    }
+
+    #[test]
+    fn maps_roster_alerts_to_push_events() {
+        let no_alert = AttentionItem::new("approval:1".into(), AttentionKind::Approval, "t".into(), None, 1);
+        assert_eq!(alert_note_of(&no_alert), None);
+
+        let needs = item_with(AttentionKind::Approval, AlertClass::NeedsYou, None);
+        assert_eq!(
+            alert_note_of(&needs),
+            Some(link::AlertNote {
+                id: "id:1@100".into(),
+                event: link::push::EVENT_NEEDS_YOU,
+            })
+        );
+
+        let finished_ok = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Finished));
+        assert_eq!(alert_note_of(&finished_ok).unwrap().event, link::push::EVENT_RESPONSE_READY);
+
+        let finished_none = item_with(AttentionKind::Finished, AlertClass::Finished, None);
+        assert_eq!(alert_note_of(&finished_none).unwrap().event, link::push::EVENT_RESPONSE_READY);
+
+        let failed = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Failed));
+        assert_eq!(alert_note_of(&failed).unwrap().event, link::push::EVENT_TURN_FAILED);
+
+        let timed_out = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::TimedOut));
+        assert_eq!(alert_note_of(&timed_out).unwrap().event, link::push::EVENT_TURN_FAILED);
+
+        let cancelled = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Cancelled));
+        assert_eq!(alert_note_of(&cancelled), None, "cancelled turns never push");
     }
 }
 

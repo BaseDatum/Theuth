@@ -14,6 +14,7 @@
 //! socket loss the relay tells them `HARNESS_GONE` itself.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -26,10 +27,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::conn;
 use crate::identity::{Identity, PROTOCOL, params};
-use crate::state::{ConnHandle, Ctx};
+use crate::state::{ConnHandle, Ctx, UplinkHandle};
 use crate::types::LinkEvent;
 use crate::uplink::{
-    CLOSE_HUB_MOVED, CLOSE_QUEUE_FULL, OP_CLOSE, OP_DATA, OP_HELLO, OP_OPEN, frame, parse,
+    CAP_PUSH_GONE, CLOSE_HUB_MOVED, CLOSE_QUEUE_FULL, OP_CLOSE, OP_DATA, OP_HELLO, OP_OPEN,
+    OP_PUSH_GONE, frame, parse,
 };
 
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -98,7 +100,7 @@ pub async fn supervise(
             Ok(()) => {}
             Err(e) => tracing::info!("mesh uplink: {e:#}"),
         }
-        set_connected(&ctx, false, None).await;
+        set_connected(&ctx, false, None, None).await;
         if cancel.is_cancelled() || !*serve.borrow() {
             break;
         }
@@ -118,7 +120,12 @@ pub async fn supervise(
 /// mesh conn: `hub_moved` tells each device `CLOSE 5` through `out` first (a
 /// graceful handover, 69 decision 6); otherwise the dead socket already cost
 /// them and the relay says `HARNESS_GONE`.
-async fn set_connected(ctx: &Ctx, connected: bool, hub_moved: Option<&mpsc::Sender<Message>>) {
+async fn set_connected(
+    ctx: &Ctx,
+    connected: bool,
+    hub_moved: Option<&mpsc::Sender<Message>>,
+    handle: Option<UplinkHandle>,
+) {
     let (changed, moved, tokens) = {
         let mut st = ctx.lock();
         let changed = st.mesh.as_ref().is_some_and(|m| m.connected != connected);
@@ -127,7 +134,10 @@ async fn set_connected(ctx: &Ctx, connected: bool, hub_moved: Option<&mpsc::Send
         }
         let mut moved = Vec::new();
         let mut tokens = Vec::new();
-        if !connected {
+        if connected {
+            st.mesh_uplink = handle;
+        } else {
+            st.mesh_uplink = None;
             // Drain handles so inbound senders drop; on a non-handover disconnect we cancel
             // every conn token immediately so tasks blocked in handshake/dispatch cannot leak.
             // On a handover (`hub_moved.is_some()`), we send CLOSE_HUB_MOVED first and let
@@ -210,13 +220,23 @@ async fn run_once(
         .prologue(&prologue)?
         .build_responder()?;
     let mut buf = vec![0u8; conn::MAX_MSG];
-    hs.read_message(&msg1, &mut buf)?;
-    let n = hs.write_message(&[], &mut buf)?;
+    let payload_len = hs.read_message(&msg1, &mut buf)?;
+    let relay_caps = if payload_len > 0 { buf[0] } else { 0 };
+    if payload_len == 0 {
+        tracing::debug!(%relay, "mesh uplink: relay sent empty HELLO payload (caps=0)");
+    }
+    let n = hs.write_message(&[CAP_PUSH_GONE], &mut buf)?;
     if out.send(frame(OP_HELLO, 0, &buf[..n])).await.is_err() {
         anyhow::bail!("writer gone");
     }
-    tracing::info!(id = %identity.id, "mesh uplink registered: serving paired devices");
-    set_connected(ctx, true, None).await;
+    tracing::info!(id = %identity.id, relay_caps, "mesh uplink registered: serving paired devices");
+    let handle = UplinkHandle {
+        out: out.clone(),
+        caps: relay_caps,
+        relay_url: relay.to_owned(),
+        warned_no_push: Arc::new(AtomicBool::new(false)),
+    };
+    set_connected(ctx, true, None, Some(handle)).await;
 
     struct CancelOnDrop(CancellationToken);
     impl Drop for CancelOnDrop {
@@ -299,12 +319,26 @@ async fn run_once(
             OP_CLOSE => {
                 ctx.lock().mesh_conns.remove(&id);
             }
+            OP_PUSH_GONE => {
+                if id == 0 && payload.len() == 9 {
+                    let mut tag = [0u8; 8];
+                    tag.copy_from_slice(&payload[..8]);
+                    let reason = payload[8];
+                    ctx.notify_push_gone(tag, reason);
+                } else {
+                    tracing::warn!(
+                        conn = id,
+                        len = payload.len(),
+                        "mesh uplink: ignoring malformed PUSH_GONE"
+                    );
+                }
+            }
             other => break Err(anyhow::anyhow!("unknown op {other}")),
         }
     };
     // A handover (`serve` down) says goodbye to every device before the socket goes.
     let moved = !*serve.borrow();
-    set_connected(ctx, false, moved.then_some(&out)).await;
+    set_connected(ctx, false, moved.then_some(&out), None).await;
     drop(out);
     let mut writer = writer;
     if !moved
@@ -352,6 +386,8 @@ pub(crate) mod testing {
             connected: false,
             conns: Default::default(),
             mesh_conns: Default::default(),
+            uplink: None,
+            mesh_uplink: None,
             guests: Default::default(),
         }
     }

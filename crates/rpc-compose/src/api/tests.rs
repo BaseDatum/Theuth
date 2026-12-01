@@ -2354,6 +2354,7 @@ use std::time::Duration;
                 device_id: m.into(),
                 connected: false,
             }),
+            push: true,
         }
     }
 

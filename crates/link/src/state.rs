@@ -1,17 +1,34 @@
 //! State shared by the actor, the uplink task and every conn task.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bytes::Bytes;
+use kameo::actor::ActorRef;
 use runtime::Runtime;
 use tokio::sync::{Notify, OnceCell, mpsc};
+use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
+use crate::LinkActor;
 use crate::devices::{Devices, Pending as PendingRows};
 use crate::identity::Identity;
 use crate::pairing::Pending;
-use crate::types::{LinkConfig, LinkStatus, MeshLink, SetDispatch};
+use crate::types::{LINK_ACTOR, LinkConfig, LinkStatus, MeshLink, PushGone, SetDispatch};
+
+/// Live handle to a registered relay uplink for outbound control frames (`OP_PUSH`, 42 §5.6).
+#[derive(Clone)]
+pub struct UplinkHandle {
+    /// Outbound frame sender to the uplink writer task.
+    pub out: mpsc::Sender<Message>,
+    /// Relay capability bits negotiated in NK HELLO msg1 (`bit 0` = `CAP_PUSH`).
+    pub caps: u8,
+    /// Relay URL (for once-per-uplink warning when relay lacks `CAP_PUSH`).
+    pub relay_url: String,
+    /// Ensures "relay does not forward pushes" is logged at most once per uplink connection.
+    pub warned_no_push: Arc<AtomicBool>,
+}
 
 /// Everything a conn task needs: the runtime (events), the dispatch `rpc`
 /// hands over by message (32 §13) and the mutable [`State`].
@@ -20,6 +37,7 @@ pub struct Ctx {
     pub rt: Runtime,
     dispatch: OnceCell<SetDispatch>,
     dispatch_set: Notify,
+    actor: OnceCell<ActorRef<LinkActor>>,
     state: Mutex<State>,
 }
 
@@ -30,8 +48,29 @@ impl Ctx {
             rt,
             dispatch: OnceCell::new(),
             dispatch_set: Notify::new(),
+            actor: OnceCell::new(),
             state: Mutex::new(state),
         })
+    }
+
+    /// Record the owning [`LinkActor`] ref (used by uplinks for `OP_PUSH_GONE` delivery,
+    /// falling back to the global [`LINK_ACTOR`] lookup).
+    pub fn set_actor(&self, actor: ActorRef<LinkActor>) {
+        let _ = self.actor.set(actor);
+    }
+
+    /// Forward an inbound `0x06 PUSH_GONE` frame to [`LinkActor`] without blocking the demux loop.
+    pub fn notify_push_gone(&self, tag: [u8; 8], reason: u8) {
+        let target = self
+            .actor
+            .get()
+            .cloned()
+            .or_else(|| ActorRef::<LinkActor>::lookup(LINK_ACTOR).ok().flatten());
+        if let Some(actor) = target {
+            tokio::spawn(async move {
+                let _ = actor.tell(PushGone { tag, reason }).await;
+            });
+        }
     }
 
     /// Store the dispatch; a second call is ignored.
@@ -98,6 +137,10 @@ pub struct State {
     /// Conns of the current MESH uplink (69 §2) by relay conn id — a second
     /// socket, so a second id space.
     pub mesh_conns: HashMap<u32, ConnHandle>,
+    /// Live handle to the engine uplink when registered (42 §5.6).
+    pub uplink: Option<UplinkHandle>,
+    /// Live handle to the mesh uplink when registered (42 §5.6).
+    pub mesh_uplink: Option<UplinkHandle>,
     /// Guest handshakes admitted lately (59 §8.3 rate limit): tokens left and when they were last refilled.
     pub guests: Bucket,
 }
@@ -161,6 +204,12 @@ impl State {
         self.pairing.as_ref().filter(|p| p.live())
     }
 
+    /// Preferred uplink for outbound `0x05 PUSH` frames (42 §5.6): `mesh_uplink` if connected,
+    /// else engine `uplink` (covers 224 phone-only cloud nodes and 225 sealed hubs).
+    pub fn active_push_uplink(&self) -> Option<&UplinkHandle> {
+        self.mesh_uplink.as_ref().or(self.uplink.as_ref())
+    }
+
     /// `link_status`.
     pub fn status(&self) -> LinkStatus {
         LinkStatus {
@@ -176,6 +225,7 @@ impl State {
                 .collect(),
             pairing: self.live_pairing().map(Pending::pairing),
             mesh: self.mesh.clone(),
+            push: self.cfg.push,
         }
     }
 }
