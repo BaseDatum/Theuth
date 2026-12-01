@@ -24,7 +24,7 @@ import '@blocknote/shadcn/style.css'
 import { FRAGMENT, createDocumentSchema, links } from '@theuth/documents/schema'
 import { GripVertical, SquareTerminal, Workflow } from 'lucide-react'
 import { ThetaGlyph } from '@/components/Mark'
-import { type SyntheticEvent, useEffect, useMemo, useState } from 'react'
+import { type SyntheticEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { cellOf } from '@/components/cells/grammar'
 import { NoteHost } from '@/components/cells/note-context'
 import { CELL_STARTER, makeCell, makePlain, runnableLang } from '@/components/cells/note-edit'
@@ -32,7 +32,15 @@ import { useOpenCite, usePulseBlock } from '@/components/chat/Citations'
 import { codeBlock } from '@/components/editor/CodeBlock'
 import { CODE_BLOCK_OPTIONS } from '@/components/editor/codeLanguages'
 import { frontmatterBlock } from '@/components/editor/FrontmatterBlock'
+import { imageBlock } from '@/components/editor/ImageBlock'
 import { MobileToolbar } from '@/components/editor/MobileToolbar'
+import {
+  type InsertableEditor,
+  createNoteImageResolver,
+  createNoteImageUploader,
+  createNotePasteHandler,
+  handleNoteFileDrop,
+} from '@/components/editor/noteImages'
 import { revealExtension } from '@/components/editor/reveal'
 import { DictationButton } from '@/components/ui/dictation'
 import { parseTheuthHref } from '@/lib/citations'
@@ -41,13 +49,15 @@ import type { Api } from '@/rpc/bindings/client'
 import { usePointerCoarse } from '@/lib/mobile'
 import { deviceName } from '@/lib/platform'
 import { useDark } from '@/lib/theme'
+import { useEngines } from '@/link/engines'
+import { useConnection } from '@/store/connection'
 import { cn } from 'cn'
 
 /**
- * The schema of 59 §9.2 with the React frontmatter block and the UI's code block (languages table, diagram render);
- * identical ProseMirror shape to the helper's.
+ * The schema of 59 §9.2 with the React frontmatter block, the UI's code block (languages table, diagram render),
+ * and the pinning image block; identical ProseMirror shape to the helper's.
  */
-const schema = createDocumentSchema(frontmatterBlock, codeBlock)
+const schema = createDocumentSchema(frontmatterBlock, codeBlock, imageBlock)
 /** Code block colours: the app's shiki (`lib/shiki.ts`), loaded when the first code block needs it. */
 const highlighter = SyntaxHighlightingExtension(CODE_BLOCK_OPTIONS)
 
@@ -68,6 +78,7 @@ const SLASH_KEYS: Record<string, true> = {
   table: true,
   quote: true,
   divider: true,
+  image: true,
 }
 
 /** Remote-cursor palette for owner devices (59 §8.5); the agent's colour comes from `meta.agent.color`. */
@@ -185,6 +196,12 @@ export function Editor({
   // 184 §4.7: a re-sync keeps the caret and the keystrokes (the provider queues them); a first open waits.
   const editable = status.kind === 'live' || status.kind === 'offline' || (status.kind === 'connecting' && status.resync === true)
   const agentColor = provider.meta?.agent.color ?? '#7c3aed'
+  const isOwner = !guest
+  const api = useConnection((s) => s.api)
+  const active = useEngines((s) => s.active)
+  const connRef = useRef({ api, active })
+  connRef.current = { api, active }
+  const editorRef = useRef<InsertableEditor | null>(null)
   const editor = useCreateBlockNote(
     withCollaboration({
       schema,
@@ -199,9 +216,23 @@ export function Editor({
         showCursorLabels: coarse ? 'always' : 'activity',
       },
       extensions: [revealExtension(provider, agentColor), highlighter],
+      ...(isOwner
+        ? {
+            uploadFile: createNoteImageUploader({
+              getApi: () => connRef.current.api,
+              getEditor: () => editorRef.current,
+            }),
+            resolveFileUrl: createNoteImageResolver({
+              getApi: () => connRef.current.api,
+              getActive: () => connRef.current.active,
+            }),
+            pasteHandler: createNotePasteHandler(),
+          }
+        : {}),
     }),
-    [provider, agentColor, coarse],
+    [provider, agentColor, coarse, isOwner],
   )
+  editorRef.current = editor as unknown as InsertableEditor
   const [exported, setExported] = useState<Date | null>(null)
   const [fromFile, setFromFile] = useState<Date | null>(null)
   useEffect(
@@ -269,6 +300,10 @@ export function Editor({
         e.stopPropagation()
         openCite(cite)
       }}
+      onDropCapture={(e) => {
+        if (!isOwner || !editable) return
+        handleNoteFileDrop(e, editor as unknown as InsertableEditor)
+      }}
     >
       <BlockNoteView
         editor={editor}
@@ -289,7 +324,13 @@ export function Editor({
               triggerCharacter="/"
               getItems={async (query) =>
                 filterSuggestionItems(
-                  [...getDefaultReactSlashMenuItems(editor).filter((item) => SLASH_KEYS[(item as { key?: string }).key ?? '']), ...extraItems],
+                  [
+                    ...getDefaultReactSlashMenuItems(editor).filter((item) => {
+                      const k = (item as { key?: string }).key ?? ''
+                      return k === 'image' ? isOwner : Boolean(SLASH_KEYS[k])
+                    }),
+                    ...extraItems,
+                  ],
                   query,
                 )
               }

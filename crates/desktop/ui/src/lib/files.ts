@@ -59,6 +59,9 @@ export async function putAttachment(api: Api, file: Blob, ext: string, session?:
 /** The file is on this machine (desktop shell talking to the local daemon): paths open, reveal and `asset://` work. */
 export const isLocal = (active: string): boolean => isDesktop() && active === LOCAL
 
+/** Whether `path` is an absolute filesystem path (`asset://` cannot serve relative paths like `attachments/<sha16>.png`). */
+const isAbsolutePath = (path: string): boolean => path.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(path)
+
 const LRU_MAX = 50
 /** One cached blob: the URL's promise and how many mounted consumers (`pin`) still hold it. */
 type Entry = { p: Promise<string>; refs: number }
@@ -110,7 +113,7 @@ export function forgetPrivate(): void {
  * single fresh fetch of a selected artifact always worked.
  */
 export function resolveFile(api: Api, path: string, active: string, session?: string): string | Promise<string> {
-  if (isLocal(active) && !ownerOf(path, session)) return convertFileSrc(path)
+  if (isLocal(active) && isAbsolutePath(path) && !ownerOf(path, session)) return convertFileSrc(path)
   const hit = held.get(path) ?? lru.get(path)
   if (hit) {
     // Held-again or a hit: either way (re-)enter the cache at the newest position.

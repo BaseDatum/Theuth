@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { LOCAL } from '@/link/engines'
 import type { Api } from '@/rpc/bindings/client'
 import { type ConnState, RpcError } from '@/rpc/client'
-import { extFor, extOf, fmtBytes, forgetPrivate, pin, readText, readTextOnline, resolveDocument, resolveFile, unpin } from './files'
+import { extFor, extOf, fmtBytes, forgetPrivate, pin, readText, readTextOnline, resolveDocument, resolveFile, seedFile, unpin } from './files'
 import { usePrivate } from './private'
 
 // A local desktop shell: the one configuration where `resolveFile` hands out `asset://` URLs.
@@ -173,4 +173,22 @@ test('extFor keeps extensionless names empty and still derives extensions for na
   expect(extFor(new Blob(['x'], { type: 'image/jpeg' }))).toBe('jpg')
   expect(extFor(new Blob(['x'], { type: 'audio/mp4' }))).toBe('m4a')
   expect(extFor(new Blob(['x'], { type: 'application/octet-stream' }))).toBe('')
+})
+
+test('resolveFile fetches relative attachments/... paths over RPC even on local desktop and hits seedFile cache', async () => {
+  const rel = 'attachments/rel1234567890ab.png'
+  const api = { get_attachment: vi.fn(async () => btoa('png-bytes')) } as unknown as Api
+  const res = resolveFile(api, rel, LOCAL)
+  expect(typeof res).not.toBe('string')
+  expect(await res).toMatch(/^blob:/)
+  expect(api.get_attachment).toHaveBeenCalledWith(rel)
+  expect(convertFileSrc).not.toHaveBeenCalledWith(rel)
+
+  const seeded = 'attachments/seed1234567890a.png'
+  seedFile(seeded, new Blob(['local-png'], { type: 'image/png' }))
+  const hit = resolveFile(api, seeded, LOCAL)
+  expect(typeof hit).not.toBe('string')
+  expect(await hit).toMatch(/^blob:/)
+  // Seeded bytes never trigger a round-trip `get_attachment` call.
+  expect(api.get_attachment).toHaveBeenCalledTimes(1)
 })
