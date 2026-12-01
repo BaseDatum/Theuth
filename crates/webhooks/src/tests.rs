@@ -52,7 +52,7 @@ fn hmac_sha1_bytes(key: &[u8], data: &[u8]) -> Vec<u8> {
 struct MockHost {
     dispatched: Mutex<Vec<(Inbound, bool, Option<String>)>>,
     receiver: Mutex<ReceiverStatus>,
-    ensure_calls: Mutex<Vec<(String, Option<String>)>>,
+    ensure_calls: Mutex<Vec<Option<String>>>,
     reply_matches: Mutex<Vec<Match>>,
 }
 
@@ -96,10 +96,10 @@ impl Host for MockHost {
 
     async fn receiver_ensure(
         &self,
-        via: &str,
+        _press: share::receiver::OwnerPress,
         name: Option<String>,
     ) -> Result<ReceiverStatus, String> {
-        self.ensure_calls.lock().push((via.to_owned(), name));
+        self.ensure_calls.lock().push(name);
         let mut st = self.receiver.lock();
         st.state = "live".into();
         st.share_id = Some("sh_live".into());
@@ -504,6 +504,10 @@ fn verify_hmac_preset_sha256_hex_and_sha1_base64() {
     assert_eq!(v2.event_type, "build.done");
     assert_eq!(v2.delivery_id, crate::endpoint::sha256_hex(body));
     assert_eq!(
+        verify_with_secrets(&ep2, &h2, b"tampered-sha1", secret, None, now_ms),
+        Err(VerifyError::InvalidSignature)
+    );
+    assert_eq!(
         verify_with_secrets(&ep2, &h2, body, "wrong", None, now_ms),
         Err(VerifyError::InvalidSignature)
     );
@@ -532,6 +536,12 @@ fn verify_bearer_preset() {
         verify_with_secrets(&ep, &headers, body, "other-tok", None, now_ms),
         Err(VerifyError::InvalidSignature)
     );
+    // Missing Authorization header
+    assert!(verify_with_secrets(&ep, &http::HeaderMap::new(), body, secret, None, now_ms).is_err());
+    // Wrong scheme prefix
+    let mut bad_scheme = http::HeaderMap::new();
+    bad_scheme.insert("authorization", format!("Basic {secret}").parse().unwrap());
+    assert!(verify_with_secrets(&ep, &bad_scheme, body, secret, None, now_ms).is_err());
 }
 
 // ============================================================================
@@ -1379,4 +1389,165 @@ fn within_grace_zero_never_accepts() {
     assert!(crate::verify::within_grace(Some(1000), 2000, Duration::from_secs(1)));
     assert!(!crate::verify::within_grace(Some(1000), 2001, Duration::from_secs(1)));
     assert!(!crate::verify::within_grace(None, 1000, Duration::from_secs(60)));
+}
+
+// ============================================================================
+// 9. End-to-end through share::proxy::Proxy + ReceiverHandler adapter + EngineHost mapping
+// ============================================================================
+
+#[tokio::test]
+async fn e2e_github_signed_post_through_share_proxy_reaches_host() {
+    let env = TestEnv::new(RateLimitConfig::default()).await;
+    let f = base_file("E2eGhHook1234567", Scheme::Github, "events.github-e2e");
+    env.add_endpoint("github-e2e", f, true).await;
+    env.vault
+        .set("events.github-e2e", "e2e-gh-secret", Some("e2e"), "test")
+        .await
+        .unwrap();
+
+    // Install the real WebhookHandler as share's process-wide ReceiverHandler adapter.
+    assert!(
+        share::receiver::install_handler(Arc::new(env.handler.clone())),
+        "e2e test should be the sole caller of share::receiver::install_handler"
+    );
+
+    let table = Arc::new(share::routes::Table::default());
+    table.insert(share::routes::Mount {
+        share: "rx-e2e".into(),
+        host: "hooks.sky.tun.zip".into(),
+        prefix: "/e".into(),
+        source: share::model::Source::Receiver,
+        access: share::model::Access::Public,
+        interstitial: false,
+        domain: "tun.zip".into(),
+        dir: None,
+    });
+    let cookie_key = share::gate::load_key(&env._dir.path().join("cookie.key")).unwrap();
+    let proxy = share::proxy::Proxy {
+        table,
+        ports: share::sources::PortGuard {
+            own: Arc::new(share::sources::NoOwnPorts),
+            process: Arc::new(share::sources::NoProcessCheck),
+        },
+        gate: Arc::new(share::gate::Gate::new(cookie_key)),
+    };
+
+    let body = br#"{"action":"opened","pull_request":{"number":99,"title":"Wire 231"}}"#;
+    let sig = format!(
+        "sha256={}",
+        hex::encode(hmac_sha256_bytes(b"e2e-gh-secret", body))
+    );
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/e/E2eGhHook1234567")
+        .header("host", "hooks.sky.tun.zip")
+        .header("x-hub-signature-256", sig)
+        .header("x-github-event", "pull_request")
+        .header("x-github-delivery", "deliv-e2e-42")
+        .body(Full::new(Bytes::from_static(body)))
+        .unwrap();
+
+    let visitor = visitor_v4(192, 30, 252, 10);
+    let resp = proxy.handle(req, visitor, "hooks.sky.tun.zip").await;
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let resp_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let resp_json: serde_json::Value = serde_json::from_slice(&resp_bytes).unwrap();
+    let ev_id = resp_json["id"].as_str().unwrap().to_owned();
+    assert!(ev_id.starts_with("ev_"));
+
+    // Wait for the spawned async dispatch task to reach the recording Host.
+    let mut received = None;
+    for _ in 0..50 {
+        if let Some(first) = env.host.dispatched.lock().first().cloned() {
+            received = Some(first);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (inbound, dry_run, only) = received.expect("Host::dispatch should have been called");
+    assert!(!dry_run);
+    assert!(only.is_none());
+    assert_eq!(inbound.endpoint, "github-e2e");
+    assert_eq!(inbound.event_type, "pull_request");
+    assert_eq!(inbound.delivery_id, "deliv-e2e-42");
+    assert_eq!(inbound.event_id, ev_id);
+    assert_eq!(inbound.body["pull_request"]["number"], 99);
+
+    // Unsigned POST through the same Proxy is rejected with 401.
+    let bad_req = Request::builder()
+        .method(Method::POST)
+        .uri("/e/E2eGhHook1234567")
+        .header("host", "hooks.sky.tun.zip")
+        .header("x-github-event", "pull_request")
+        .header("x-github-delivery", "deliv-e2e-bad")
+        .body(Full::new(Bytes::from_static(body)))
+        .unwrap();
+    let bad_resp = proxy.handle(bad_req, visitor, "hooks.sky.tun.zip").await;
+    assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn engine_host_type_mappings_and_missing_schedule_actor() {
+    let sid = runtime::SessionId::new();
+    let sched_ev = crate::wire::inbound_to_schedule(Inbound {
+        endpoint: "gh".into(),
+        event_type: "pull_request".into(),
+        event_id: "ev_01".into(),
+        delivery_id: "del-1".into(),
+        received_ms: 12345,
+        body: serde_json::json!({"ok": true}),
+    });
+    assert_eq!(sched_ev.endpoint, "gh");
+    assert_eq!(sched_ev.event_type, "pull_request");
+    assert_eq!(sched_ev.delivery_id, "del-1");
+
+    let m_sess = crate::wire::match_from_schedule(schedule::EventMatch {
+        routine: "r1".into(),
+        outcome: "fired".into(),
+        reason: None,
+        target: Some(schedule::TriggerTarget::Session(sid)),
+    });
+    assert_eq!(m_sess.target, Some(crate::wire::MatchTarget::Session(sid)));
+
+    let m_task = crate::wire::match_from_schedule(schedule::EventMatch {
+        routine: "r2".into(),
+        outcome: "fired".into(),
+        reason: None,
+        target: Some(schedule::TriggerTarget::Task("task-7".into())),
+    });
+    assert_eq!(
+        m_task.target,
+        Some(crate::wire::MatchTarget::Task("task-7".into()))
+    );
+
+    let st = crate::wire::receiver_status_from_share(share::receiver::ReceiverInfo {
+        host: "hooks.sky.tun.zip".into(),
+        url_base: "https://hooks.sky.tun.zip/e".into(),
+        engine: "eng-1".into(),
+        state: "live".into(),
+        share_id: Some("sh-9".into()),
+    });
+    assert_eq!(st.host, "hooks.sky.tun.zip");
+    assert_eq!(st.url_base, "https://hooks.sky.tun.zip/e");
+    assert_eq!(st.state, "live");
+    assert_eq!(st.share_id.as_deref(), Some("sh-9"));
+
+    let rt = runtime::Runtime::new(Default::default(), std::env::temp_dir());
+    let engine_host = crate::wire::EngineHost::new(rt);
+    let err = engine_host
+        .dispatch(
+            Inbound {
+                endpoint: "gh".into(),
+                event_type: "push".into(),
+                event_id: "ev_02".into(),
+                delivery_id: "del-2".into(),
+                received_ms: 1,
+                body: serde_json::Value::Null,
+            },
+            true,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("schedule"), "unexpected error: {err}");
 }

@@ -12,6 +12,7 @@ pub struct HumanPress {
     peer: u64,
     client: String,
     remote: bool,
+    owner_press: share::receiver::OwnerPress,
 }
 
 impl HumanPress {
@@ -31,10 +32,13 @@ impl HumanPress {
             .map(|c| c.0)
             .unwrap_or("desktop")
             .to_owned();
+        let owner_press = share::receiver::OwnerPress::from_rpc(ext, &client)
+            .map_err(|_| WebhooksError::NotAPress)?;
         Ok(Self {
             peer: p.id(),
             client,
             remote: p.remote(),
+            owner_press,
         })
     }
 
@@ -53,13 +57,24 @@ impl HumanPress {
         self.remote
     }
 
+    /// Proof minted for `share::receiver::ensure` from the same owner-RPC request.
+    pub fn owner_press(&self) -> share::receiver::OwnerPress {
+        self.owner_press.clone()
+    }
+
     /// Construct a press for unit tests.
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
+        let (peer, _guard) = rpc_core::RpcPeer::open();
+        let mut ext = jsonrpsee::Extensions::new();
+        ext.insert(peer);
+        let owner_press = share::receiver::OwnerPress::from_rpc(&ext, "desktop")
+            .expect("test owner press");
         Self {
             peer: 0,
             client: "desktop".into(),
             remote: false,
+            owner_press,
         }
     }
 }

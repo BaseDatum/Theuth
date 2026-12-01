@@ -727,7 +727,7 @@ impl WebhookService {
         let receiver = self.host().receiver_status().await;
         if receiver.state != "live"
             && receiver.state != "pending"
-            && let Err(e) = self.host().receiver_ensure(press.client(), None).await
+            && let Err(e) = self.host().receiver_ensure(press.owner_press(), None).await
         {
             tracing::warn!(endpoint = %name, error = %e, "webhooks: receiver_ensure after approve failed");
         }
@@ -884,7 +884,7 @@ impl WebhookService {
     ) -> Result<ReceiverView, WebhooksError> {
         let st = self
             .host()
-            .receiver_ensure(press.client(), name)
+            .receiver_ensure(press.owner_press(), name)
             .await
             .map_err(WebhooksError::Unavailable)?;
         let bytes = self.store.total_bytes().await.unwrap_or(0);

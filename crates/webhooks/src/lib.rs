@@ -42,7 +42,7 @@ pub use service::{
 };
 pub use store::{EndpointCounters, EventRecord, InsertOutcome, NewEvent, Store, StoredEvent};
 pub use verify::{Verified, VerifyError};
-pub use wire::{Host, Inbound, Match, MatchTarget, NoopHost, ReceiverStatus};
+pub use wire::{EngineHost, Host, Inbound, Match, MatchTarget, NoopHost, ReceiverStatus};
 
 /// Kameo registry name of [`WebhooksActor`].
 pub const WEBHOOKS_ACTOR: &str = "webhooks";
@@ -88,7 +88,7 @@ impl Message<GetService> for WebhooksActor {
 
 /// Engine plugin for signed webhook receivers (design doc 231).
 pub struct WebhooksPlugin {
-    host: Arc<dyn Host>,
+    host: Option<Arc<dyn Host>>,
 }
 
 impl Default for WebhooksPlugin {
@@ -98,16 +98,14 @@ impl Default for WebhooksPlugin {
 }
 
 impl WebhooksPlugin {
-    /// Build a stand-alone plugin backed by [`NoopHost`].
+    /// Build a plugin wired to [`EngineHost`] (`share` + `schedule`) on start.
     pub fn new() -> Self {
-        Self {
-            host: Arc::new(NoopHost),
-        }
+        Self { host: None }
     }
 
-    /// Build a plugin wired to a custom [`Host`] implementation (used at integration).
+    /// Build a plugin wired to a custom [`Host`] implementation (primarily for tests).
     pub fn with_host(host: Arc<dyn Host>) -> Self {
-        Self { host }
+        Self { host: Some(host) }
     }
 }
 
@@ -121,12 +119,16 @@ impl runtime::Plugin for WebhooksPlugin {
         let events_dir = rt.data_dir.join(EVENTS_DIR);
         std::fs::create_dir_all(&events_dir)?;
         let store = Store::open(&rt.data_dir.join(STORE_DB)).await?;
-        let service = Arc::new(WebhookService::new(
-            events_dir.clone(),
-            store,
-            self.host,
-        ));
+        let host = self
+            .host
+            .unwrap_or_else(|| Arc::new(EngineHost::new(rt.clone())));
+        let service = Arc::new(WebhookService::new(events_dir.clone(), store, host));
         service.reload_all().await?;
+
+        let handler = Arc::new(WebhookHandler::new(service.clone()));
+        if !share::receiver::install_handler(handler) {
+            tracing::warn!("webhooks: share receiver handler was already installed");
+        }
 
         let actor = WebhooksActor::spawn(WebhooksActor::new(service.clone()));
         actor.register(WEBHOOKS_ACTOR)?;

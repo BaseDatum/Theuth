@@ -69,7 +69,7 @@ impl WebhookHandler {
     /// Handle one inbound webhook HTTP request.
     ///
     /// Generic over `B: http_body::Body` so tests can pass `Full<Bytes>` while production passes
-    /// `hyper::body::Incoming` via the integrator's `share::receiver::ReceiverHandler` adapter.
+    /// `share::receiver::ReqBody` via the `share::receiver::ReceiverHandler` impl in [`crate::wire`].
     /// `rest` is the path after `/e` (e.g. `"/k7Qx2mPa9rTe4vWb"` or `"/k7Qx2mPa9rTe4vWb?foo=1"`).
     pub async fn handle_request<B>(
         &self,
