@@ -1081,6 +1081,7 @@ dependencies = [
  "parking_lot",
  "platform",
  "postcard",
+ "pulldown-cmark",
  "replica",
  "resvg",
  "rpc-core",

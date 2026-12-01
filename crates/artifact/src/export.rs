@@ -2,15 +2,18 @@
 //! through [`crate::pdf`]. The bytes go to `dest` (owner-only, atomic) or into the store as an
 //! artifact for clients without a save dialog.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
+use std::path::{Component, Path, PathBuf};
 
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use runtime::SessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::snapshot::{self, SnapshotOutcome};
 use crate::store::State;
-use crate::{ShowArgs, Source, pdf};
+use crate::{ShowArgs, Source, inline, mesh, pdf};
 
 /// Output format of [`ExportDoc`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -95,6 +98,8 @@ impl State {
             images.insert(a.id.clone(), path);
         }
         let body = without_title_heading(strip_front_matter(&m.markdown), &m.title);
+        let body = self.rewrite_note_images(body, scratch).await;
+        let body = body.as_ref();
         let missing: Vec<_> = surface::export::diagram_fences(body)
             .into_iter()
             .filter(|f| !images.contains_key(&f.key))
@@ -128,6 +133,292 @@ impl State {
             surface::export::print_markdown(body, &images)
         ))
     }
+
+    /// Resolve markdown image references in a note's body for Typst PDF compilation:
+    /// - `attachments/<name>` (and absolute paths already inside `<data_dir>/attachments/`)
+    ///   are validated, resolved locally or fetched from the mesh, copied into `scratch`,
+    ///   and rewritten to the scratch path so the Typst world can embed them.
+    /// - `http(s)://` URLs cannot be fetched by Typst and become markdown links.
+    /// - Missing, traversal, outside-store, or unsupported-format images degrade to
+    ///   `[image: <caption or name>]` so the export never fails.
+    async fn rewrite_note_images<'a>(&self, body: &'a str, scratch: &Path) -> Cow<'a, str> {
+        let found = find_markdown_images(body);
+        if found.is_empty() {
+            return Cow::Borrowed(body);
+        }
+        let mut cache: HashMap<String, Option<PathBuf>> = HashMap::new();
+        let mut next_idx = 0usize;
+        let mut out = String::with_capacity(body.len());
+        let mut cursor = 0usize;
+        for img in found {
+            if img.range.start < cursor || img.range.end > body.len() {
+                continue;
+            }
+            out.push_str(&body[cursor..img.range.start]);
+            let replacement = if is_external_http_url(&img.dest_url) {
+                format_external_image(&img.alt, &img.title, &img.dest_url, img.in_link)
+            } else if let Some(name) = extract_attachment_name(&self.rt.data_dir, &img.dest_url) {
+                let resolved = if let Some(cached) = cache.get(name) {
+                    cached.clone()
+                } else {
+                    let path = self
+                        .resolve_attachment_to_scratch(name, scratch, next_idx)
+                        .await;
+                    if path.is_some() {
+                        next_idx += 1;
+                    }
+                    cache.insert(name.to_owned(), path.clone());
+                    path
+                };
+                match resolved {
+                    Some(path) => format_image_markdown(&img.alt, &path),
+                    None => image_placeholder(&img.alt, &img.title, name),
+                }
+            } else {
+                image_placeholder(&img.alt, &img.title, &img.dest_url)
+            };
+            out.push_str(&replacement);
+            cursor = img.range.end;
+        }
+        out.push_str(&body[cursor..]);
+        Cow::Owned(out)
+    }
+
+    /// Resolve a validated attachment filename under `<data_dir>/attachments/` (fetching from mesh
+    /// peers on local miss), verify it is a Typst-embeddable image format, and copy it to `scratch`.
+    async fn resolve_attachment_to_scratch(
+        &self,
+        name: &str,
+        scratch: &Path,
+        index: usize,
+    ) -> Option<PathBuf> {
+        if !is_supported_image_ext(name) {
+            return None;
+        }
+        let rel = Path::new("attachments").join(name);
+        let real = mesh::resolve_attachment_file(&self.rt.data_dir, &self.rt.data_dir, &rel, None)
+            .await
+            .ok()?;
+        let canon_att = std::fs::canonicalize(mesh::attachments_dir(&self.rt.data_dir)).ok()?;
+        if !real.starts_with(&canon_att) {
+            return None;
+        }
+        let meta = tokio::fs::metadata(&real).await.ok()?;
+        if !meta.is_file() || meta.len() > crate::MAX_BYTES {
+            return None;
+        }
+        let bytes = tokio::fs::read(&real).await.ok()?;
+        let ext = typst_image_ext(&bytes)?;
+        create_dir(scratch).await.ok()?;
+        let dest = scratch.join(format!("__att_{index}.{ext}"));
+        write(&dest, &bytes).await.ok()?;
+        Some(dest)
+    }
+}
+
+/// One markdown image found outside code blocks/spans.
+#[derive(Debug, PartialEq, Eq)]
+struct MarkdownImage {
+    range: Range<usize>,
+    alt: String,
+    dest_url: String,
+    title: String,
+    in_link: bool,
+}
+
+/// Find every markdown image in `md` (inline or reference), ignoring fenced/indented code blocks
+/// and inline code spans.
+fn find_markdown_images(md: &str) -> Vec<MarkdownImage> {
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let mut out = Vec::new();
+    let mut link_depth = 0usize;
+    let mut image_depth = 0usize;
+    let mut current: Option<(usize, String, String, String, bool)> = None;
+    for (ev, range) in Parser::new_ext(md, opts).into_offset_iter() {
+        match ev {
+            Event::Start(Tag::Link { .. }) => link_depth += 1,
+            Event::End(TagEnd::Link) => link_depth = link_depth.saturating_sub(1),
+            Event::Start(Tag::Image {
+                dest_url, title, ..
+            }) => {
+                if image_depth == 0 {
+                    current = Some((
+                        range.start,
+                        String::new(),
+                        dest_url.into_string(),
+                        title.into_string(),
+                        link_depth > 0,
+                    ));
+                }
+                image_depth += 1;
+            }
+            Event::End(TagEnd::Image) => {
+                image_depth = image_depth.saturating_sub(1);
+                if image_depth == 0
+                    && let Some((start, alt, dest_url, title, in_link)) = current.take()
+                {
+                    out.push(MarkdownImage {
+                        range: start..range.end,
+                        alt,
+                        dest_url,
+                        title,
+                        in_link,
+                    });
+                }
+            }
+            Event::Text(t) | Event::Code(t) if image_depth > 0 => {
+                if let Some((_, alt, ..)) = &mut current {
+                    alt.push_str(&t);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak if image_depth > 0 => {
+                if let Some((_, alt, ..)) = &mut current {
+                    alt.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn is_external_http_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+        || url
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+}
+
+/// Bare attachment filename: non-empty, no `..`, no path separators, no NUL.
+fn is_safe_attachment_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains("..")
+        && !name.contains(['/', '\\', '\0'])
+}
+
+/// Extract a validated attachment filename from either `attachments/<name>` or an absolute path
+/// directly inside `<data_dir>/attachments/`. Rejects traversal and paths outside `attachments/`.
+fn extract_attachment_name<'a>(data_dir: &Path, url: &'a str) -> Option<&'a str> {
+    let trimmed = url.strip_prefix("./").unwrap_or(url);
+    if let Some(rest) = trimmed.strip_prefix("attachments/") {
+        return is_safe_attachment_name(rest).then_some(rest);
+    }
+    let path = Path::new(url);
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    let att_dir = mesh::attachments_dir(data_dir);
+    let canon_att = std::fs::canonicalize(&att_dir).ok().or_else(|| {
+        std::fs::canonicalize(data_dir)
+            .ok()
+            .map(|d| d.join("attachments"))
+    });
+    for base in std::iter::once(att_dir.as_path()).chain(canon_att.as_deref()) {
+        if let Ok(rel) = path.strip_prefix(base) {
+            let mut comps = rel.components();
+            if let (Some(Component::Normal(name)), None) = (comps.next(), comps.next())
+                && let Some(name) = name.to_str()
+                && is_safe_attachment_name(name)
+            {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+/// File extensions Typst 0.15 can embed as images.
+fn is_supported_image_ext(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg"
+            )
+        })
+}
+
+/// Canonical extension for bytes Typst 0.15 can embed (PNG, JPEG, GIF, WebP, SVG).
+fn typst_image_ext(bytes: &[u8]) -> Option<&'static str> {
+    match inline::raster_mime(bytes) {
+        Some("image/png") => Some("png"),
+        Some("image/jpeg") => Some("jpg"),
+        Some("image/gif") => Some("gif"),
+        Some("image/webp") => Some("webp"),
+        _ if inline::has_svg_root(bytes) => Some("svg"),
+        _ => None,
+    }
+}
+
+fn escape_markdown_brackets(text: &str) -> String {
+    let single_line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::with_capacity(single_line.len());
+    for ch in single_line.chars() {
+        if matches!(ch, '\\' | '[' | ']') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_markdown_dest(dest: &str) -> String {
+    if dest
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>'))
+    {
+        let escaped = dest.replace('<', "%3C").replace('>', "%3E");
+        format!("<{escaped}>")
+    } else {
+        dest.to_owned()
+    }
+}
+
+fn format_image_markdown(alt: &str, path: &Path) -> String {
+    let alt = escape_markdown_brackets(alt);
+    let dest = format_markdown_dest(&path.display().to_string());
+    format!("![{alt}]({dest})")
+}
+
+fn format_external_image(alt: &str, title: &str, url: &str, in_link: bool) -> String {
+    let label = if !alt.trim().is_empty() {
+        alt.trim()
+    } else if !title.trim().is_empty() {
+        title.trim()
+    } else {
+        url.trim()
+    };
+    let clean = escape_markdown_brackets(label);
+    if in_link {
+        clean
+    } else {
+        let dest = format_markdown_dest(url.trim());
+        format!("[{clean}]({dest})")
+    }
+}
+
+fn image_placeholder(alt: &str, title: &str, name_or_url: &str) -> String {
+    let label = if !alt.trim().is_empty() {
+        alt.trim()
+    } else if !title.trim().is_empty() {
+        title.trim()
+    } else {
+        name_or_url
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+            .unwrap_or("unavailable")
+    };
+    let clean: String = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("[image: {clean}]")
 }
 
 async fn create_dir(dir: &Path) -> Result<(), String> {
@@ -307,6 +598,97 @@ mod tests {
             "---\nroot: /x\n# T\n"
         );
         assert_eq!(strip_front_matter("# T\n"), "# T\n");
+    }
+
+    #[test]
+    fn extract_attachment_name_validates_relative_absolute_and_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        let att_dir = data_dir.join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+
+        // Relative valid attachment.
+        assert_eq!(
+            extract_attachment_name(data_dir, "attachments/deadbeef12345678.png"),
+            Some("deadbeef12345678.png")
+        );
+
+        // Absolute path inside data_dir/attachments (raw and canonical).
+        let abs = att_dir.join("deadbeef12345678.png");
+        assert_eq!(
+            extract_attachment_name(data_dir, abs.to_str().unwrap()),
+            Some("deadbeef12345678.png")
+        );
+        let canon = std::fs::canonicalize(&att_dir)
+            .unwrap()
+            .join("deadbeef12345678.png");
+        assert_eq!(
+            extract_attachment_name(data_dir, canon.to_str().unwrap()),
+            Some("deadbeef12345678.png")
+        );
+
+        // Traversal, subdirectories, empty, and outside paths are rejected.
+        for bad in [
+            "attachments/../../etc/passwd",
+            "attachments/../config.yaml",
+            "attachments/sub/pic.png",
+            "attachments/a..b.png",
+            "attachments/..",
+            "attachments/.",
+            "attachments/",
+            "attachments/a\\b.png",
+            "../secret.png",
+            "/etc/passwd",
+            "other/deadbeef12345678.png",
+        ] {
+            assert_eq!(extract_attachment_name(data_dir, bad), None, "{bad}");
+        }
+        assert_eq!(
+            extract_attachment_name(data_dir, data_dir.join("config.yaml").to_str().unwrap()),
+            None
+        );
+        assert_eq!(
+            extract_attachment_name(data_dir, att_dir.join("../config.yaml").to_str().unwrap()),
+            None
+        );
+        assert_eq!(
+            extract_attachment_name(data_dir, att_dir.join("sub/pic.png").to_str().unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn find_markdown_images_ignores_code_and_captures_variants() {
+        let md = concat!(
+            "Before `![inline code](attachments/no.png)` text.\n\n",
+            "```markdown\n![fenced](attachments/no2.png)\n```\n\n",
+            "![arch](attachments/a1.png)\n\n",
+            "![spaced](<attachments/b2.png> \"cap\")\n\n",
+            "![ref img][r1]\n\n",
+            "[![badge](https://example.com/b.png)](https://example.com)\n\n",
+            "[r1]: attachments/c3.png\n",
+        );
+        let imgs = find_markdown_images(md);
+        let summary: Vec<_> = imgs
+            .iter()
+            .map(|i| {
+                (
+                    i.alt.as_str(),
+                    i.dest_url.as_str(),
+                    i.title.as_str(),
+                    i.in_link,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("arch", "attachments/a1.png", "", false),
+                ("spaced", "attachments/b2.png", "cap", false),
+                ("ref img", "attachments/c3.png", "", false),
+                ("badge", "https://example.com/b.png", "", true),
+            ]
+        );
     }
 }
 
@@ -618,5 +1000,301 @@ mod pipeline_tests {
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         let pdf = std::fs::read(&dest).unwrap();
         assert_eq!(images_in(&pdf), 2);
+    }
+
+    fn sample_png() -> Vec<u8> {
+        crate::svg::rasterize(SVG.as_bytes()).unwrap().png
+    }
+
+    #[tokio::test]
+    async fn note_attachment_image_embeds_in_pdf() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        let png = sample_png();
+        std::fs::write(att_dir.join("deadbeef12345678.png"), &png).unwrap();
+
+        let md = "<!-- t -->\n# Flow\n\n<!-- i1 -->\n![Architecture](attachments/deadbeef12345678.png)\n\nAfter.\n";
+        let scratch = dir.path().join("scratch");
+        let source = state
+            .print_source(&note(md.into(), None, Vec::new()), &scratch, false)
+            .await
+            .unwrap();
+        let expected_ref = format!("![Architecture]({}/__att_0.png)", scratch.display());
+        assert!(source.contains(&expected_ref), "{source}");
+        assert!(
+            !source.contains("attachments/deadbeef12345678.png"),
+            "{source}"
+        );
+        assert!(scratch.join("__att_0.png").is_file());
+
+        let dest = dir.path().join("note-with-image.pdf");
+        let r = state
+            .export_doc(note(md.into(), Some(dest.clone()), Vec::new()))
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert!(r.pages.unwrap() >= 1);
+        let pdf = std::fs::read(&dest).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        assert_eq!(images_in(&pdf), 1, "expected 1 embedded /Image XObject");
+        // Export scratch directory is cleaned up after compilation.
+        assert!(
+            std::fs::read_dir(state.dir.join("export"))
+                .map(|d| d.count() == 0)
+                .unwrap_or(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn note_attachment_absolute_path_svg_and_spaces_embed_in_pdf() {
+        let outer = tempfile::tempdir().unwrap();
+        // Exercise a data_dir with a space (like macOS "Application Support").
+        let data_dir = outer.path().join("Application Support");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let rt = Runtime::new(figment::Figment::new(), data_dir.clone());
+        let state = State::open(&data_dir, rt, Vec::new()).await.unwrap();
+
+        let att_dir = data_dir.join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        let abs_png = att_dir.join("abcdef0123456789.png");
+        std::fs::write(&abs_png, sample_png()).unwrap();
+        std::fs::write(att_dir.join("fedcba9876543210.svg"), SVG).unwrap();
+
+        let md = format!(
+            "# Flow\n\n![Abs PNG](<{}>)\n\n![Vector](attachments/fedcba9876543210.svg)\n",
+            abs_png.display()
+        );
+        let scratch = data_dir.join("scratch dir");
+        let source = state
+            .print_source(&note(md.clone(), None, Vec::new()), &scratch, false)
+            .await
+            .unwrap();
+        assert!(
+            source.contains(&format!("![Abs PNG](<{}/__att_0.png>)", scratch.display())),
+            "{source}"
+        );
+        assert!(
+            source.contains(&format!("![Vector](<{}/__att_1.svg>)", scratch.display())),
+            "{source}"
+        );
+
+        let dest = outer.path().join("spaced.pdf");
+        let r = state
+            .export_doc(note(md, Some(dest.clone()), Vec::new()))
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let pdf = std::fs::read(&dest).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        assert_eq!(images_in(&pdf), 1, "PNG embedded as /Image XObject");
+    }
+
+    #[tokio::test]
+    async fn missing_and_unsupported_attachments_degrade_to_placeholders() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        // Unsupported extension (.heic), unsupported format (.bmp), and corrupt/renamed (.png).
+        std::fs::write(
+            att_dir.join("1111111111111111.heic"),
+            b"\x00\x00\x00\x18ftypheic",
+        )
+        .unwrap();
+        std::fs::write(
+            att_dir.join("2222222222222222.bmp"),
+            b"BM\x00\x00\x00\x00\x00\x00\x00\x00",
+        )
+        .unwrap();
+        std::fs::write(att_dir.join("3333333333333333.png"), b"not really a png").unwrap();
+
+        let md = concat!(
+            "# Flow\n\n",
+            "![Missing caption](attachments/0000000000000000.png)\n\n",
+            "![](attachments/aaaaaaaaaaaaaaaa.png)\n\n",
+            "![HEIC photo](attachments/1111111111111111.heic)\n\n",
+            "![](attachments/2222222222222222.bmp)\n\n",
+            "![Bad PNG](attachments/3333333333333333.png)\n",
+        );
+        let scratch = dir.path().join("scratch");
+        let source = state
+            .print_source(&note(md.into(), None, Vec::new()), &scratch, false)
+            .await
+            .unwrap();
+        assert!(source.contains("[image: Missing caption]"), "{source}");
+        assert!(source.contains("[image: aaaaaaaaaaaaaaaa.png]"), "{source}");
+        assert!(source.contains("[image: HEIC photo]"), "{source}");
+        assert!(source.contains("[image: 2222222222222222.bmp]"), "{source}");
+        assert!(source.contains("[image: Bad PNG]"), "{source}");
+        assert!(!source.contains("!["), "{source}");
+
+        let dest = dir.path().join("missing.pdf");
+        let r = state
+            .export_doc(note(md.into(), Some(dest.clone()), Vec::new()))
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let pdf = std::fs::read(&dest).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        assert_eq!(images_in(&pdf), 0);
+    }
+
+    #[tokio::test]
+    async fn traversal_and_outside_paths_are_rejected() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(att_dir.join("sub")).unwrap();
+        let secret_png = dir.path().join("secret.png");
+        std::fs::write(&secret_png, sample_png()).unwrap();
+        std::fs::write(att_dir.join("sub").join("nested.png"), sample_png()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&secret_png, att_dir.join("escape1234567890.png")).unwrap();
+
+        let md = format!(
+            "# Flow\n\n\
+             ![dotdot](attachments/../secret.png)\n\n\
+             ![deep](attachments/../../etc/passwd)\n\n\
+             ![nested](attachments/sub/nested.png)\n\n\
+             ![outside](<{}>)\n\n\
+             ![symlink](attachments/escape1234567890.png)\n",
+            secret_png.display()
+        );
+        let scratch = dir.path().join("scratch");
+        let source = state
+            .print_source(&note(md.clone(), None, Vec::new()), &scratch, false)
+            .await
+            .unwrap();
+        for label in ["dotdot", "deep", "nested", "outside", "symlink"] {
+            assert!(
+                source.contains(&format!("[image: {label}]")),
+                "expected placeholder for {label}:\n{source}"
+            );
+        }
+        assert!(!source.contains("!["), "{source}");
+        assert!(!scratch.exists(), "no files should be copied to scratch");
+
+        let dest = dir.path().join("traversal.pdf");
+        let r = state
+            .export_doc(note(md, Some(dest.clone()), Vec::new()))
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let pdf = std::fs::read(&dest).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        assert_eq!(images_in(&pdf), 0);
+    }
+
+    #[tokio::test]
+    async fn external_http_images_become_links_and_export_succeeds() {
+        let (state, dir) = open().await;
+        let md = concat!(
+            "# Flow\n\n",
+            "![Hero banner](https://example.com/hero.png)\n\n",
+            "![](https://example.com/raw.png)\n\n",
+            "[![Build](https://img.shields.io/badge.svg)](https://example.com/ci)\n\n",
+            "```markdown\n![in fence](attachments/not-rewritten.png)\n```\n",
+        );
+        let scratch = dir.path().join("scratch");
+        let source = state
+            .print_source(&note(md.into(), None, Vec::new()), &scratch, false)
+            .await
+            .unwrap();
+        assert!(
+            source.contains("[Hero banner](https://example.com/hero.png)"),
+            "{source}"
+        );
+        assert!(
+            source.contains("[https://example.com/raw.png](https://example.com/raw.png)"),
+            "{source}"
+        );
+        assert!(
+            source.contains("[Build](https://example.com/ci)"),
+            "{source}"
+        );
+        assert!(
+            source.contains("![in fence](attachments/not-rewritten.png)"),
+            "code fence should remain untouched:\n{source}"
+        );
+
+        let dest = dir.path().join("external.pdf");
+        let r = state
+            .export_doc(note(md.into(), Some(dest.clone()), Vec::new()))
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let pdf = std::fs::read(&dest).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        assert_eq!(images_in(&pdf), 0);
+    }
+
+    const GIF_1X1: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+
+    #[tokio::test]
+    async fn duplicate_attachment_and_gif_embed_in_pdf() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("aaaa1111bbbb2222.png"), sample_png()).unwrap();
+        std::fs::write(att_dir.join("cccc3333dddd4444.gif"), GIF_1X1).unwrap();
+
+        let md = concat!(
+            "# Flow\n\n",
+            "![First](attachments/aaaa1111bbbb2222.png)\n\n",
+            "![Again](attachments/aaaa1111bbbb2222.png)\n\n",
+            "![Pixel](attachments/cccc3333dddd4444.gif)\n",
+        );
+        let scratch = dir.path().join("scratch");
+        let source = state
+            .print_source(&note(md.into(), None, Vec::new()), &scratch, false)
+            .await
+            .unwrap();
+        // Same attachment is copied once and reused; GIF gets index 1.
+        assert!(
+            source.contains(&format!("![First]({}/__att_0.png)", scratch.display())),
+            "{source}"
+        );
+        assert!(
+            source.contains(&format!("![Again]({}/__att_0.png)", scratch.display())),
+            "{source}"
+        );
+        assert!(
+            source.contains(&format!("![Pixel]({}/__att_1.gif)", scratch.display())),
+            "{source}"
+        );
+        assert!(!scratch.join("__att_2.png").exists());
+
+        let dest = dir.path().join("dup-gif.pdf");
+        let r = state
+            .export_doc(note(md.into(), Some(dest.clone()), Vec::new()))
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let pdf = std::fs::read(&dest).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        assert!(
+            images_in(&pdf) >= 2,
+            "expected PNG + GIF /Image XObjects, got {}",
+            images_in(&pdf)
+        );
+    }
+
+    #[tokio::test]
+    async fn markdown_export_leaves_images_unchanged() {
+        let (state, dir) = open().await;
+        let md = "# Note\n\n![Arch](attachments/deadbeef12345678.png)\n\n![Web](https://example.com/a.png)\n";
+        let dest = dir.path().join("out.md");
+        let r = state
+            .export_doc(ExportDoc {
+                title: "Note".into(),
+                format: ExportFormat::Markdown,
+                markdown: md.into(),
+                dest: Some(dest.clone()),
+                assets: Vec::new(),
+                record: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r.path.as_deref(), Some(dest.as_path()));
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), md);
     }
 }
