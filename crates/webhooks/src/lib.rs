@@ -1,0 +1,153 @@
+//! Signed webhook receivers, endpoint approvals, event store, agent tools, and owner RPC
+//! (design doc 231 §2, §4).
+
+mod attention;
+/// Endpoint YAML schema, parsing, validation, and file hashing.
+pub mod endpoint;
+/// HMAC-authenticated approval grants under engine-local `events/grants-key`.
+pub mod grants;
+/// Inbound HTTP webhook request pipeline.
+pub mod handler;
+/// Owner human-press proof for approval, secret reveal, and receiver enable.
+pub mod press;
+/// Owner JSON-RPC methods (`events_*`).
+pub mod rpc;
+/// Core webhook service state, catalog, rate limiters, and operations.
+pub mod service;
+/// SQLite store for events, grants, counters, and rotation timestamps.
+pub mod store;
+/// Agent-facing `event_*` tools.
+pub mod tools;
+/// Signature and timestamp verification for all six presets.
+pub mod verify;
+/// Debounced filesystem watcher on `<data_dir>/events/`.
+pub mod watch;
+/// Stand-alone boundary trait (`Host`) and mirror types for `share` and `schedule`.
+pub mod wire;
+
+use std::sync::Arc;
+
+use kameo::actor::Spawn as _;
+use kameo::message::{Context, Message};
+
+pub use attention::{ApprovalCard, SharedInbox};
+pub use endpoint::{Endpoint, EndpointFile, FieldSource, HmacAlgo, HmacConfig, HmacEncoding, Scheme};
+pub use grants::{GRANTS_KEY_NAME, Grant};
+pub use handler::{RateLimitConfig, RespBody, WebhookHandler};
+pub use press::HumanPress;
+pub use rpc::{WebhooksApiClient, rpc_module};
+pub use service::{
+    ApprovalStatus, CreateEndpointRequest, CreateEndpointResult, EndpointView, ReceiverView,
+    SecretReveal, WebhookService, WebhooksError,
+};
+pub use store::{EndpointCounters, EventRecord, InsertOutcome, NewEvent, Store, StoredEvent};
+pub use verify::{Verified, VerifyError};
+pub use wire::{Host, Inbound, Match, MatchTarget, NoopHost, ReceiverStatus};
+
+/// Kameo registry name of [`WebhooksActor`].
+pub const WEBHOOKS_ACTOR: &str = "webhooks";
+
+/// Subdirectory under `<data_dir>` holding `<name>.yaml` endpoint files.
+pub const EVENTS_DIR: &str = "events";
+
+/// SQLite database file under `<data_dir>`.
+pub const STORE_DB: &str = "webhooks.sqlite";
+
+/// Reply wrapper carrying the shared [`WebhookService`].
+#[derive(Clone, kameo::Reply)]
+pub struct ServiceHandle(pub Arc<WebhookService>);
+
+/// Ask [`WebhooksActor`] for its shared [`WebhookService`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GetService;
+
+/// Kameo actor registered under [`WEBHOOKS_ACTOR`].
+#[derive(kameo::Actor)]
+pub struct WebhooksActor {
+    service: Arc<WebhookService>,
+}
+
+impl WebhooksActor {
+    /// Create a new actor wrapping `service`.
+    pub fn new(service: Arc<WebhookService>) -> Self {
+        Self { service }
+    }
+}
+
+impl Message<GetService> for WebhooksActor {
+    type Reply = ServiceHandle;
+
+    async fn handle(
+        &mut self,
+        _: GetService,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        ServiceHandle(self.service.clone())
+    }
+}
+
+/// Engine plugin for signed webhook receivers (design doc 231).
+pub struct WebhooksPlugin {
+    host: Arc<dyn Host>,
+}
+
+impl Default for WebhooksPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WebhooksPlugin {
+    /// Build a stand-alone plugin backed by [`NoopHost`].
+    pub fn new() -> Self {
+        Self {
+            host: Arc::new(NoopHost),
+        }
+    }
+
+    /// Build a plugin wired to a custom [`Host`] implementation (used at integration).
+    pub fn with_host(host: Arc<dyn Host>) -> Self {
+        Self { host }
+    }
+}
+
+#[async_trait::async_trait]
+impl runtime::Plugin for WebhooksPlugin {
+    fn name(&self) -> &'static str {
+        "webhooks"
+    }
+
+    async fn start(self: Box<Self>, rt: &runtime::Runtime) -> anyhow::Result<()> {
+        let events_dir = rt.data_dir.join(EVENTS_DIR);
+        std::fs::create_dir_all(&events_dir)?;
+        let store = Store::open(&rt.data_dir.join(STORE_DB)).await?;
+        let service = Arc::new(WebhookService::new(
+            events_dir.clone(),
+            store,
+            self.host,
+        ));
+        service.reload_all().await?;
+
+        let actor = WebhooksActor::spawn(WebhooksActor::new(service.clone()));
+        actor.register(WEBHOOKS_ACTOR)?;
+
+        tokio::spawn(tools::register(rt.clone(), service.clone()));
+        tokio::spawn(boot(rt.clone(), events_dir, service));
+        Ok(())
+    }
+}
+
+async fn boot(rt: runtime::Runtime, events_dir: std::path::PathBuf, service: Arc<WebhookService>) {
+    if let Some(vault) = secrets::handle(&rt).await {
+        if let Err(e) = service.attach_vault(vault).await {
+            tracing::warn!(error = %e, "webhooks: vault attach failed; endpoints stay inactive");
+        }
+    } else {
+        tracing::warn!("webhooks: no secrets vault; endpoints cannot verify or approve");
+    }
+    tokio::spawn(attention::register(rt.clone(), service.inbox()));
+    tokio::spawn(watch::run(rt, events_dir, service));
+}
+
+#[cfg(test)]
+mod tests;

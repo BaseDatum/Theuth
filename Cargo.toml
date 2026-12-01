@@ -72,6 +72,7 @@ data-encoding = "2"  # 67
 # aws-lc-rs, the process provider; rcgen `aws_lc_rs` = the hosting engine's P-256 key and CSR.
 share-proto = { path = "crates/share-proto" }  # 210
 share = { path = "crates/share" }  # 210
+webhooks = { path = "crates/webhooks" }  # 231: webhook receivers
 iroh-base = { version = "1.4", default-features = false, features = ["key"] }  # 210
 iroh-tickets = "1.0.0"  # 210
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }  # 210

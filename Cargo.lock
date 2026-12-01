@@ -27031,6 +27031,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "webhooks"
+version = "2.33.5"
+dependencies = [
+ "agent",
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "bytesize",
+ "chrono",
+ "governor",
+ "hex",
+ "hmac 0.13.0",
+ "http 1.5.0",
+ "http-body",
+ "http-body-util",
+ "humantime",
+ "ipnet",
+ "jsonrpsee",
+ "kameo",
+ "notify",
+ "parking_lot",
+ "platform",
+ "rand 0.10.3",
+ "roster",
+ "rpc-core",
+ "rpc-core-macros",
+ "runtime",
+ "schemars 1.2.3",
+ "secrets",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tools",
+ "tracing",
+ "ts-rs",
+ "wire",
+ "zeroize",
+]
+
+[[package]]
 name = "webkit2gtk"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
