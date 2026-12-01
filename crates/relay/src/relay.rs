@@ -19,6 +19,8 @@ use tokio::time::{self, Interval, MissedTickBehavior, Sleep};
 use tokio_util::sync::CancellationToken;
 
 use crate::frame::{self, reason};
+use crate::push::{Push, PushMetrics};
+use crate::record;
 
 /// WebSocket subprotocol every socket must request.
 pub const PROTOCOL: &str = "theuth-link-1";
@@ -49,6 +51,8 @@ pub struct Metrics {
     pub rate_limited: AtomicU64,
     /// Upgrades refused with 403 (same-origin without a valid cookie).
     pub cookie_rejected: AtomicU64,
+    /// Push notification counters (contract §3.6).
+    pub push: PushMetrics,
 }
 
 impl Metrics {
@@ -81,10 +85,15 @@ impl Drop for Gauge<'_> {
 }
 
 /// Outbound uplink frame; the uplink loop prepends the 5-byte header.
-enum UpOut {
+pub enum UpOut {
+    /// Device conn opened (`0x01 OPEN`).
     Open(u32),
+    /// Channel-layer data (`0x02 DATA`).
     Data(u32, Bytes),
+    /// Conn closed (`0x03 CLOSE`).
     Close(u32, u8),
+    /// Push token permanently gone (`0x06 PUSH_GONE`, `conn = 0`, payload = `tag[8] ‖ reason:u8`).
+    PushGone([u8; 8], u8),
 }
 
 /// One device conn on an uplink. The map owns the only sender of the
@@ -103,6 +112,8 @@ pub struct Uplink {
     conns: DashMap<u32, Conn>,
     next: AtomicU32,
     gone: CancellationToken,
+    /// Engine capabilities parsed from NK HELLO msg2 payload (bit 0 = `CAP_PUSH_GONE`).
+    caps: u8,
 }
 
 impl Uplink {
@@ -154,7 +165,9 @@ pub struct Relay {
     parked: DashMap<[u8; 32], Arc<Notify>>,
     buckets: DashMap<IpAddr, Bucket>,
     /// Counters.
-    pub metrics: Metrics,
+    pub metrics: Arc<Metrics>,
+    /// Push router, provider senders, and `/push/v1` server/client.
+    pub push: Arc<Push>,
     /// `--max-conns`.
     pub max_conns: usize,
     /// Cancelled on SIGINT/SIGTERM.
@@ -162,15 +175,31 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// Empty state.
+    /// Empty state with push disabled (used in non-push unit tests).
+    #[cfg(test)]
     pub fn new(max_conns: usize) -> Self {
+        Self::with_push(max_conns, Arc::new(Push::disabled()))
+    }
+
+    /// Construct relay state with the configured push subsystem.
+    pub fn with_push(max_conns: usize, push: Arc<Push>) -> Self {
         Self {
             uplinks: DashMap::new(),
             parked: DashMap::new(),
             buckets: DashMap::new(),
-            metrics: Metrics::default(),
+            metrics: Arc::new(Metrics::default()),
+            push,
             max_conns,
             shutdown: CancellationToken::new(),
+        }
+    }
+
+    /// NK HELLO msg1 capability byte advertised to connecting engines (contract §2.2).
+    pub fn push_caps(&self) -> u8 {
+        if self.push.can_push() {
+            frame::CAP_PUSH
+        } else {
+            0
         }
     }
 
@@ -224,6 +253,34 @@ impl Relay {
             "cookie_rejected {}",
             m.cookie_rejected.load(Ordering::Relaxed)
         );
+        let p = &m.push;
+        let _ = writeln!(s, "push_frames {}", p.frames.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_sent_apns {}", p.sent_apns.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_sent_fcm {}", p.sent_fcm.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_gone {}", p.gone.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_failed {}", p.failed.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_dropped {}", p.dropped.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_rejected {}", p.rejected.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_no_route {}", p.no_route.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_forwarded {}", p.forwarded.load(Ordering::Relaxed));
+        let _ = writeln!(
+            s,
+            "push_rate_limited {}",
+            p.rate_limited.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(s, "push_served_204 {}", p.served_204.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_served_400 {}", p.served_400.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_served_401 {}", p.served_401.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_served_403 {}", p.served_403.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_served_404 {}", p.served_404.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_served_410 {}", p.served_410.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_served_413 {}", p.served_413.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_served_429 {}", p.served_429.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_served_502 {}", p.served_502.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_served_503 {}", p.served_503.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_served_508 {}", p.served_508.load(Ordering::Relaxed));
+        let _ = writeln!(s, "push_callers {}", self.push.distinct_callers_last_hour());
+        let _ = writeln!(s, "push_upstream_ok {}", self.push.upstream_ok());
         s
     }
 
@@ -322,11 +379,11 @@ pub async fn uplink(relay: Arc<Relay>, id: [u8; 32], mut ws: WebSocket) {
     let _sockets = Gauge::new(&relay.metrics.sockets);
     let m = &relay.metrics;
 
-    let Some((up, mut rx)) = hello(&id, &mut ws).await else {
+    let Some((up, mut rx)) = hello(&id, relay.push_caps(), &mut ws).await else {
         return;
     };
     relay.register(id, up.clone());
-    tracing::debug!(id = %base64url(&id), "uplink registered");
+    tracing::debug!(id = %base64url(&id), caps = up.caps, "uplink registered");
     let mut t = Timers::new().await;
 
     loop {
@@ -339,6 +396,12 @@ pub async fn uplink(relay: Arc<Relay>, id: [u8; 32], mut ws: WebSocket) {
                     UpOut::Open(c) => frame::encode_uplink(frame::OPEN, c, &[]),
                     UpOut::Data(c, p) => { m.frame(p.len()); frame::encode_uplink(frame::DATA, c, &p) }
                     UpOut::Close(c, r) => { m.closed(r); frame::encode_uplink(frame::CLOSE, c, &[r]) }
+                    UpOut::PushGone(tag, r) => {
+                        let mut p = [0u8; 9];
+                        p[..8].copy_from_slice(&tag);
+                        p[8] = r;
+                        frame::encode_uplink(frame::PUSH_GONE, 0, &p)
+                    }
                 };
                 if ws.send(Message::Binary(f)).await.is_err() { break }
             }
@@ -362,6 +425,35 @@ pub async fn uplink(relay: Arc<Relay>, id: [u8; 32], mut ws: WebSocket) {
                             let r = f.payload.first().copied().unwrap_or(reason::NORMAL);
                             up.close_conn(f.conn, r);
                         }
+                        frame::PUSH => {
+                            if f.conn != 0 {
+                                close(&mut ws, close_code::PROTOCOL).await;
+                                break;
+                            }
+                            m.push.frames.fetch_add(1, Ordering::Relaxed);
+                            if f.payload.len() < 8 {
+                                m.push.rejected.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                let tag: [u8; 8] = f.payload[..8].try_into().expect("8 bytes");
+                                let raw = f.payload.slice(8..);
+                                match record::decode(&raw) {
+                                    Ok(rec) => {
+                                        let back = (up.caps & frame::CAP_PUSH_GONE != 0)
+                                            .then(|| up.tx.clone());
+                                        relay.push.dispatch_uplink(
+                                            tag,
+                                            rec,
+                                            raw,
+                                            back,
+                                            Arc::clone(&relay.metrics),
+                                        );
+                                    }
+                                    Err(_) => {
+                                        m.push.rejected.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                }
+                            }
+                        }
                         _ => { close(&mut ws, close_code::PROTOCOL).await; break }
                     }
                 }
@@ -379,10 +471,15 @@ pub async fn uplink(relay: Arc<Relay>, id: [u8; 32], mut ws: WebSocket) {
     tracing::debug!(id = %base64url(&id), "uplink gone");
 }
 
-/// NK registration: send msg1, verify msg2 within 10 s. Returns the new
-/// uplink and its outbound queue receiver; `None` after closing the socket.
-async fn hello(id: &[u8; 32], ws: &mut WebSocket) -> Option<(Arc<Uplink>, mpsc::Receiver<UpOut>)> {
-    let mut prologue = Vec::with_capacity(10 + 43);
+/// NK registration: send msg1 (with 1-byte relay `caps`), verify msg2 (reading optional 1-byte
+/// engine `caps`) within 10 s. Returns the new uplink and its outbound queue receiver; `None`
+/// after closing the socket.
+async fn hello(
+    id: &[u8; 32],
+    relay_caps: u8,
+    ws: &mut WebSocket,
+) -> Option<(Arc<Uplink>, mpsc::Receiver<UpOut>)> {
+    let mut prologue = Vec::with_capacity(13 + 43);
     prologue.extend_from_slice(PROTOCOL.as_bytes());
     prologue.extend_from_slice(base64url(id).as_bytes());
     let params = NOISE.parse().ok()?;
@@ -399,7 +496,7 @@ async fn hello(id: &[u8; 32], ws: &mut WebSocket) -> Option<(Arc<Uplink>, mpsc::
         }
     };
     let mut buf = [0u8; 128];
-    let n = hs.write_message(&[], &mut buf).ok()?;
+    let n = hs.write_message(&[relay_caps], &mut buf).ok()?;
     ws.send(Message::Binary(frame::encode_uplink(
         frame::HELLO,
         0,
@@ -424,22 +521,28 @@ async fn hello(id: &[u8; 32], ws: &mut WebSocket) -> Option<(Arc<Uplink>, mpsc::
             return None;
         }
     };
-    let ok = match frame::decode_uplink(&msg2) {
+    let engine_caps = match frame::decode_uplink(&msg2) {
         Some(f) if f.op == frame::HELLO && f.conn == 0 => {
-            hs.read_message(&f.payload, &mut buf).is_ok() && hs.is_handshake_finished()
+            match hs.read_message(&f.payload, &mut buf) {
+                Ok(n) if hs.is_handshake_finished() => {
+                    Some(if n >= 1 { buf[0] } else { 0 })
+                }
+                _ => None,
+            }
         }
-        _ => false,
+        _ => None,
     };
-    if !ok {
+    let Some(caps) = engine_caps else {
         close(ws, close_code::POLICY).await;
         return None;
-    }
+    };
     let (tx, rx) = mpsc::channel(UPLINK_QUEUE);
     let up = Arc::new(Uplink {
         tx,
         conns: DashMap::new(),
         next: AtomicU32::new(1),
         gone: CancellationToken::new(),
+        caps,
     });
     Some((up, rx))
 }

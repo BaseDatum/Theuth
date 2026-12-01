@@ -377,7 +377,7 @@ fn gate<'a>(
             (StatusCode::SERVICE_UNAVAILABLE, NOT_CONFIGURED).into_response()
         }));
     };
-    if !app.relay.allow(crate::client_ip(headers, addr)) {
+    if !app.relay.allow(crate::client_ip(headers, addr, app.proxy_hops)) {
         return Err(Box::new(StatusCode::TOO_MANY_REQUESTS.into_response()));
     }
     Ok(cfg)
@@ -757,6 +757,8 @@ mod tests {
             web: None,
             oauth: Arc::new(oauth),
             claims: Arc::default(),
+            proxy_hops: 0,
+            tls: false,
         };
         routes()
             .with_state(app)
@@ -868,6 +870,8 @@ mod tests {
             web: None,
             oauth: oauth.clone(),
             claims: Arc::default(),
+            proxy_hops: 0,
+            tls: false,
         };
         let r = routes()
             .with_state(app)
@@ -1253,6 +1257,8 @@ mod tests {
             web: None,
             oauth: oauth.clone(),
             claims: Arc::default(),
+            proxy_hops: 0,
+            tls: false,
         };
         let r = routes()
             .with_state(app)

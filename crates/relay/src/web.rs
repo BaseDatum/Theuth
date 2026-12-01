@@ -98,6 +98,8 @@ mod tests {
             web: Some(web),
             oauth: Arc::new(crate::oauth_do::DoOauth::new(None)),
             claims: Arc::default(),
+            proxy_hops: 0,
+            tls: false,
         };
         let router = Router::new()
             .route("/healthz", get(|| async { "ok" }))

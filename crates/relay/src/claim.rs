@@ -91,7 +91,7 @@ async fn park(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    if !app.relay.allow(crate::client_ip(&headers, addr)) {
+    if !app.relay.allow(crate::client_ip(&headers, addr, app.proxy_hops)) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let Ok(entry) = serde_json::from_slice::<Entry>(&body) else {
@@ -160,6 +160,8 @@ mod tests {
                 entries: Mutex::default(),
                 ttl,
             }),
+            proxy_hops: 0,
+            tls: false,
         };
         routes()
             .with_state(app)

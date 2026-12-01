@@ -16,11 +16,50 @@ pub const DATA: u8 = 0x02;
 pub const CLOSE: u8 = 0x03;
 /// Harness presence (device only, relay → device); payload = `online:u8`.
 pub const PRESENCE: u8 = 0x04;
+/// Push notification request (uplink only, engine → relay, `conn = 0`); payload = `tag[8] ‖ record`.
+pub const PUSH: u8 = 0x05;
+/// Push token permanently gone (uplink only, relay → engine, `conn = 0`); payload = `tag[8] ‖ reason:u8`.
+pub const PUSH_GONE: u8 = 0x06;
+
+/// NK HELLO capability bit 0 (relay → engine): relay accepts `0x05 PUSH` frames.
+pub const CAP_PUSH: u8 = 0x01;
+/// NK HELLO capability bit 0 (engine → relay): engine accepts `0x06 PUSH_GONE` frames.
+pub const CAP_PUSH_GONE: u8 = 0x01;
 
 /// Largest payload either side may carry.
 pub const MAX_PAYLOAD: usize = 65_535;
 /// Largest WebSocket message: header (5) + [`MAX_PAYLOAD`].
 pub const MAX_MESSAGE: usize = MAX_PAYLOAD + 5;
+
+/// `PUSH_GONE` reason codes (contract §2.1).
+pub mod gone {
+    /// Token expired or app uninstalled.
+    pub const UNREGISTERED: u8 = 1;
+    /// Malformed token or sandbox flag mismatch.
+    pub const BAD_TOKEN: u8 = 2;
+    /// Token does not belong to `app` / sender.
+    pub const WRONG_APP: u8 = 3;
+
+    /// Wire HTTP `reason` string for a `PUSH_GONE` code.
+    pub fn as_reason(code: u8) -> &'static str {
+        match code {
+            UNREGISTERED => "unregistered",
+            BAD_TOKEN => "bad_token",
+            WRONG_APP => "wrong_app",
+            _ => "unregistered",
+        }
+    }
+
+    /// Parse a wire HTTP `410` `reason` string into a `PUSH_GONE` code.
+    pub fn from_reason(reason: &str) -> Option<u8> {
+        match reason {
+            "unregistered" => Some(UNREGISTERED),
+            "bad_token" => Some(BAD_TOKEN),
+            "wrong_app" => Some(WRONG_APP),
+            _ => None,
+        }
+    }
+}
 
 /// CLOSE reasons.
 pub mod reason {
