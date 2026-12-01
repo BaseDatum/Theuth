@@ -36,7 +36,7 @@ export function isTab(id: string): boolean {
 
 /** 188: every tab id (its URL), one line per category in column order: what `settings()` and links may name. `registry.test.ts` holds it to `CATEGORIES`. */
 export const TAB_IDS = [
-  'appearance', 'app', 'shortcuts',
+  'appearance', 'app', 'shortcuts', 'notifications',
   'models', 'helpers', 'providers',
   'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'harnesses',
   'prompts', 'system',

@@ -1,7 +1,7 @@
-import { useQuerySupport } from '@/rpc/capabilities'
+import { useQuerySupport, useSupported } from '@/rpc/capabilities'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { ArrowDown, ArrowUp, Copy, Pencil, Plus } from 'lucide-react'
+import { ArrowDown, ArrowUp, Bell, Copy, Pencil, Plus } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useEffect, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
@@ -25,12 +25,13 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
-import { isIos } from '@/lib/platform'
+import { isMobile } from '@/lib/platform'
+import { usePush } from '@/lib/push'
 import { useApi } from '@/lib/rpc'
 import { type Engine, LOCAL, LOCAL_NAME, type Presence, hasLocal, useEngines } from '@/link/engines'
-import type { DeviceInfo } from "@/rpc/bindings/method.nodes.output"
+import type { MethodMap } from '@/rpc/bindings/client'
+import type { DeviceInfo, LinkStatus, PairingPayload } from "@/rpc/bindings/method.nodes.output"
 import type { LinkEvent } from "@/rpc/bindings/event.link_2eevents.output"
-import type { PairingPayload } from "@/rpc/bindings/method.nodes.output"
 import { RpcError } from '@/rpc/client'
 import { useConnection } from '@/store/connection'
 import { useScope } from '@/store/engine-scope'
@@ -81,7 +82,9 @@ export function DevicesTab() {
 
 function NodeSide() {
   const canQuery1 = useQuerySupport(["link_status"])
+  const canSetPush = useSupported({ methods: ['link_set_push' as keyof MethodMap] })
   const api = useApi()
+  const client = useConnection((st) => st.client)
   const qc = useQueryClient()
   const scopeId = useScope().id
   const nodeName = useConnection((s) => s.info?.name)
@@ -90,6 +93,13 @@ function NodeSide() {
 
   const enable = useAction((v: { enabled: boolean; relay: string | null }) => api.link_enable(v.enabled, v.relay), { keys })
   const rename = useAction((name: string) => api.link_rename(name), { keys })
+  const setPush = useAction(
+    async (enabled: boolean) => {
+      if (!client) throw new Error('Not connected')
+      await client.call<void>('link_set_push', [enabled])
+    },
+    { keys },
+  )
 
   useEffect(() => {
     const invalidate = () => void qc.invalidateQueries({ queryKey: KEY })
@@ -155,10 +165,25 @@ function NodeSide() {
             </Button>
           </Row>
         )}
+        {canSetPush && (
+          <Row
+            label="Push notifications"
+            description="Send wake notifications to paired phones through the relay when a turn finishes or something needs you."
+          >
+            <Switch
+              aria-label="Push notifications"
+              checked={(s as LinkStatus & { push?: boolean }).push ?? true}
+              disabled={setPush.isPending || !s.enabled}
+              onCheckedChange={(v) => setPush.mutate(v)}
+            />
+          </Row>
+        )}
         <p className="pt-3 text-[13px] text-fg-tertiary">
           The relay carries encrypted traffic between your devices and this node. It can see that they are connected, not what
           they say. Share links connect the other person to this computer through the relay the same way your devices connect;
-          the document is never stored on the relay, so it is available while this computer is.
+          the document is never stored on the relay, so it is available while this computer is. When a turn finishes or something
+          needs you on this node, its relay asks Apple or Google to wake paired phones — they and the relay learn that, and
+          when, not what.
         </p>
       </Section>
     </>
@@ -309,7 +334,11 @@ function Reachable() {
   const presence = useEngines((s) => s.presence)
   const { remove, reorder } = useEngines.getState()
   const [forget, setForget] = useState<Engine | null>(null)
-  const bare = !hasLocal() || isIos()
+  const mobile = isMobile()
+  const bare = !hasLocal() || mobile
+  const pushOff = usePush((s) => s.off)
+  const pushReg = usePush((s) => s.reg)
+  const pushStates = usePush((s) => s.states)
 
   const move = (i: number, by: -1 | 1) => {
     const ids = engines.map((h) => h.id)
@@ -333,15 +362,40 @@ function Reachable() {
           const p = presence[h.id] ?? 'offline'
           const via = h.parent && (h.parent === LOCAL ? LOCAL_NAME : engines.find((x) => x.id === h.parent)?.name)
           const paired = h.pairedAt ? `paired ${ago(new Date(h.pairedAt).toISOString())} ago` : 'not paired yet'
+          const pushSt = pushStates[h.id]
+          const pushBadge =
+            mobile && h.pairedAt > 0
+              ? pushOff
+                ? 'Push off'
+                : pushSt === 'unsupported'
+                  ? 'Push unsupported'
+                  : pushSt && !pushSt.relay_push
+                    ? 'No relay push'
+                    : pushSt && !pushSt.enabled
+                      ? 'Push off on node'
+                      : pushSt && pushSt.relay_push && pushReg
+                        ? 'Push active'
+                        : 'Notifications'
+              : null
           return (
             <Row
               key={h.id}
               label={
-                <span className="flex items-center gap-2">
+                <span className="flex flex-wrap items-center gap-2">
                   <PresenceDot presence={p} />
                   <Name engine={h} />
                   {via && <span className="text-[13px] text-fg-tertiary">via {via}</span>}
                   <span className="text-[13px] text-fg-tertiary">{h.kind === 'mesh' ? `mesh${h.meshName && h.meshName !== h.name ? ` · ${h.meshName}` : ''}` : 'node'}</span>
+                  {pushBadge && (
+                    <button
+                      type="button"
+                      onClick={() => void navigate({ to: '/settings/$tab', params: { tab: 'notifications' } })}
+                      className="inline-flex items-center gap-1 rounded-full bg-layer-2 px-2 py-0.5 text-[11px] text-fg-secondary hover:bg-layer-3 hover:text-fg"
+                    >
+                      <Bell className="size-3" />
+                      {pushBadge}
+                    </button>
+                  )}
                 </span>
               }
               description={<EngineLine engine={h} presence={p} paired={paired} />}

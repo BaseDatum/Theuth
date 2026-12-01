@@ -40,10 +40,11 @@ export function scopeTooltip(scope: SettingsScope, names: ScopeNames): string {
   }
 }
 
-/** This client's kind, for "This iPhone" and "Only on this Mac". */
+/** This client's kind, for "This iPhone", "This Android" and "Only on this Mac". */
 export function deviceKind(): string {
   const c = container()
   if (c === 'ios') return typeof navigator !== 'undefined' && /iPhone/.test(navigator.userAgent) ? 'iPhone' : 'iPad'
+  if (c === 'android') return 'Android'
   if (c === 'macos') return 'Mac'
   if (c === 'linux' || c === 'windows') return 'PC'
   return 'browser'

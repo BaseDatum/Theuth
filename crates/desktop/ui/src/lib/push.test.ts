@@ -1,0 +1,359 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { Discovery } from '@/rpc/discovery'
+import { RpcClient, RpcError } from '@/rpc/client'
+import { LOCAL, type Engine, useEngines } from '@/link/engines'
+import { dropScope, scope } from '@/store/engine-scope'
+import type { Api } from '@/rpc/bindings/client'
+import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
+
+const env = vi.hoisted(() => ({
+  mobile: true,
+  granted: true,
+  idb: new Map<string, unknown>(),
+  listeners: new Map<string, (e: { payload: unknown }) => void>(),
+  callOrder: [] as string[],
+}))
+
+const mockInvoke = vi.hoisted(() =>
+  vi.fn(async (cmd: string) => {
+    env.callOrder.push(`invoke:${cmd}`)
+    if (cmd === 'plugin:push|register') {
+      return { family: 1 as const, token: 'aa'.repeat(32), app: 'io.theuth.ios', sandbox: true }
+    }
+    return null
+  }),
+)
+
+const mockListen = vi.hoisted(() =>
+  vi.fn(async (event: string, cb: (e: { payload: unknown }) => void) => {
+    env.callOrder.push(`listen:${event}`)
+    env.listeners.set(event, cb)
+    return () => {
+      env.listeners.delete(event)
+    }
+  }),
+)
+
+const mockIsPermissionGranted = vi.hoisted(() => vi.fn(async () => env.granted))
+const mockPrimeNotifications = vi.hoisted(() => vi.fn(async () => undefined))
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mockInvoke }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: mockListen }))
+vi.mock('@tauri-apps/plugin-notification', () => ({
+  isPermissionGranted: mockIsPermissionGranted,
+}))
+vi.mock('@/lib/os-notify', () => ({
+  primeNotifications: mockPrimeNotifications,
+}))
+vi.mock('@/lib/platform', async (actual) => {
+  const mod = await actual<typeof import('@/lib/platform')>()
+  return {
+    ...mod,
+    isMobile: () => env.mobile,
+  }
+})
+vi.mock('@/link/idb', () => ({
+  idbGet: vi.fn(async (store: string, key: string) => env.idb.get(`${store}:${key}`)),
+  idbPut: vi.fn(async (store: string, key: string, value: unknown) => {
+    env.idb.set(`${store}:${key}`, value)
+  }),
+}))
+
+import {
+  type PushRegistration,
+  _resetPushForTest,
+  _setHiddenAtForTest,
+  hydratePushPrefs,
+  installPushForegroundWatcher,
+  primePush,
+  pushHash,
+  scanAndSwitchOnForeground,
+  setPushEnabled,
+  syncEnginePush,
+  usePush,
+} from './push'
+
+function discoveryWith(methods: readonly string[], phase: Discovery['phase'] = 'ready'): Discovery {
+  return {
+    phase,
+    capabilities: null,
+    unavailable: new Set(),
+    document:
+      phase === 'ready'
+        ? ({
+            methods: methods.map((name) => ({ name, params: [], result: { schema: {} } })),
+            'x-theuth': { events: [], subscriptions: [] },
+          } as never)
+        : null,
+  }
+}
+
+function fakeEngine(id: string, pairedAt = 1000): Engine {
+  return {
+    id,
+    name: id,
+    relayHost: 'relay.theuth.io',
+    secure: true,
+    pairedAt,
+    lastSeen: 1000,
+    order: 0,
+    kind: 'mesh',
+  }
+}
+
+function fakeAlertItem(at_ms: number | null): AttentionItem {
+  return {
+    id: 'item-1',
+    title: 'Session 1',
+    alert: at_ms === null ? null : { id: `item-1@${at_ms}`, class: 'needs_you', why: 'Approval needed', at_ms },
+  } as unknown as AttentionItem
+}
+
+const REG_APNS: PushRegistration = {
+  family: 1,
+  token: 'aa'.repeat(32),
+  app: 'io.theuth.ios',
+  sandbox: true,
+}
+
+const REG_APNS_ROTATED: PushRegistration = {
+  family: 1,
+  token: 'bb'.repeat(32),
+  app: 'io.theuth.ios',
+  sandbox: true,
+}
+
+beforeEach(() => {
+  env.mobile = true
+  env.granted = true
+  env.idb.clear()
+  env.listeners.clear()
+  env.callOrder.length = 0
+  vi.clearAllMocks()
+  _resetPushForTest()
+  useEngines.setState({ engines: [], active: LOCAL, hydrated: true })
+  dropScope('eng-a')
+  dropScope('eng-b')
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  dropScope('eng-a')
+  dropScope('eng-b')
+})
+
+test('primePush installs push-token and push-tapped listeners BEFORE invoking plugin:push|register', async () => {
+  await primePush()
+  expect(env.callOrder).toEqual(['listen:push-token', 'listen:push-tapped', 'invoke:plugin:push|register'])
+  expect(usePush.getState().reg).toEqual(REG_APNS)
+})
+
+test('primePush is a no-op on desktop/web', async () => {
+  env.mobile = false
+  await primePush()
+  expect(mockListen).not.toHaveBeenCalled()
+  expect(mockInvoke).not.toHaveBeenCalled()
+  expect(usePush.getState().reg).toBeUndefined()
+})
+
+test('primePush sets reg to null and skips register when OS notification permission is denied', async () => {
+  env.granted = false
+  await primePush()
+  expect(mockListen).toHaveBeenCalledTimes(2)
+  expect(mockInvoke).not.toHaveBeenCalled()
+  expect(usePush.getState().reg).toBeNull()
+})
+
+test('primePush does not invoke register when user toggled notifications off', async () => {
+  usePush.setState({ off: true })
+  await primePush()
+  expect(mockInvoke).not.toHaveBeenCalled()
+})
+
+test('syncEnginePush skips LOCAL and non-mobile, guards on discovery, deduplicates by hash, and degrades on -32601', async () => {
+  const call = vi.fn(async () => ({ enabled: true, relay_push: true }))
+  const client = { call } as unknown as RpcClient
+  const discOk = discoveryWith(['device_push_register'])
+  const discOld = discoveryWith(['link_status'])
+
+  usePush.setState({ reg: REG_APNS, off: false })
+
+  // LOCAL is always skipped.
+  await syncEnginePush(LOCAL, client, discOk)
+  expect(call).not.toHaveBeenCalled()
+
+  // Non-mobile is always skipped.
+  env.mobile = false
+  await syncEnginePush('eng-a', client, discOk)
+  expect(call).not.toHaveBeenCalled()
+  env.mobile = true
+
+  // Engine without device_push_register in discovery marks unsupported without calling RPC.
+  await syncEnginePush('eng-old', client, discOld)
+  expect(call).not.toHaveBeenCalled()
+  expect(usePush.getState().states['eng-old']).toBe('unsupported')
+
+  // Supported engine registers once and persists hash.
+  await syncEnginePush('eng-a', client, discOk)
+  expect(call).toHaveBeenCalledTimes(1)
+  expect(call).toHaveBeenCalledWith('device_push_register', [REG_APNS])
+  expect(usePush.getState().states['eng-a']).toEqual({ enabled: true, relay_push: true })
+  expect(usePush.getState().hashes['eng-a']).toBe(pushHash(false, REG_APNS))
+
+  // Repeat with unchanged hash and known state is deduplicated.
+  await syncEnginePush('eng-a', client, discOk)
+  expect(call).toHaveBeenCalledTimes(1)
+
+  // force=true re-sends even when hash matches.
+  await syncEnginePush('eng-a', client, discOk, true)
+  expect(call).toHaveBeenCalledTimes(2)
+
+  // Legacy engine replying -32601 degrades silently to unsupported.
+  const legacyClient = {
+    call: vi.fn(async () => {
+      throw new RpcError(-32601, 'Method not found')
+    }),
+  } as unknown as RpcClient
+  await syncEnginePush('eng-legacy', legacyClient, discoveryWith([], 'legacy'))
+  expect(usePush.getState().states['eng-legacy']).toBe('unsupported')
+})
+
+test('push-token rotation immediately re-syncs all open non-LOCAL scopes', async () => {
+  const callA = vi.fn(async () => ({ enabled: true, relay_push: true }))
+  const clientA = { call: callA } as unknown as RpcClient
+  const discOk = discoveryWith(['device_push_register'])
+
+  useEngines.setState({ engines: [fakeEngine('eng-a')], active: 'eng-a', hydrated: true })
+  scope('eng-a').connection.setState({ client: clientA, state: 'open', discovery: discOk })
+
+  await primePush()
+  expect(callA).toHaveBeenCalledTimes(1)
+  expect(callA).toHaveBeenLastCalledWith('device_push_register', [REG_APNS])
+
+  // Token rotates via native event -> immediately updates open LinkTransport.
+  env.listeners.get('push-token')?.({ payload: REG_APNS_ROTATED })
+  await vi.waitFor(() => expect(callA).toHaveBeenCalledTimes(2))
+  expect(callA).toHaveBeenLastCalledWith('device_push_register', [REG_APNS_ROTATED])
+  expect(usePush.getState().reg).toEqual(REG_APNS_ROTATED)
+})
+
+test('setPushEnabled(false) unregisters and clears token on open engines; setPushEnabled(true) re-primes and re-registers', async () => {
+  const callA = vi.fn(async () => ({ enabled: true, relay_push: true }))
+  const clientA = { call: callA } as unknown as RpcClient
+  const discOk = discoveryWith(['device_push_register'])
+
+  useEngines.setState({ engines: [fakeEngine('eng-a')], active: 'eng-a', hydrated: true })
+  scope('eng-a').connection.setState({ client: clientA, state: 'open', discovery: discOk })
+  usePush.setState({ reg: REG_APNS, off: false })
+
+  await setPushEnabled(false)
+  expect(usePush.getState().off).toBe(true)
+  expect(usePush.getState().reg).toBeNull()
+  expect(env.idb.get('identity:push:prefs')).toEqual({ off: true })
+  expect(mockInvoke).toHaveBeenCalledWith('plugin:push|unregister')
+  expect(callA).toHaveBeenLastCalledWith('device_push_register', [null])
+
+  await setPushEnabled(true)
+  expect(usePush.getState().off).toBe(false)
+  expect(env.idb.get('identity:push:prefs')).toEqual({ off: false })
+  expect(mockPrimeNotifications).toHaveBeenCalledOnce()
+  expect(mockInvoke).toHaveBeenCalledWith('plugin:push|register')
+  expect(callA).toHaveBeenLastCalledWith('device_push_register', [REG_APNS])
+})
+
+test('hydratePushPrefs restores off flag and hashes from IDB identity store', async () => {
+  env.idb.set('identity:push:prefs', { off: true })
+  env.idb.set('identity:push:hashes', { 'eng-a': 'h1' })
+
+  await hydratePushPrefs()
+  expect(usePush.getState().off).toBe(true)
+  expect(usePush.getState().hashes).toEqual({ 'eng-a': 'h1' })
+})
+
+test('scanAndSwitchOnForeground switches from LOCAL when exactly one remote engine has a fresh alert, and stays put for 0 or >=2', async () => {
+  const now = 1_000_000
+  _setHiddenAtForTest(now - 20_000)
+
+  const listA = vi.fn(async () => [fakeAlertItem(now - 10_000)])
+  const listB = vi.fn(async () => [fakeAlertItem(now - 60_000)]) // stale: older than hiddenAt - 5_000
+  const disc = discoveryWith(['attention_list'])
+
+  useEngines.setState({
+    engines: [fakeEngine('eng-a'), fakeEngine('eng-b')],
+    active: LOCAL,
+    hydrated: true,
+  })
+  scope('eng-a').connection.setState({ api: { attention_list: listA } as unknown as Api, state: 'open', discovery: disc })
+  scope('eng-b').connection.setState({ api: { attention_list: listB } as unknown as Api, state: 'open', discovery: disc })
+
+  // Exactly one engine (eng-a) has a fresh alert -> switches from LOCAL to eng-a.
+  await scanAndSwitchOnForeground()
+  expect(useEngines.getState().active).toBe('eng-a')
+
+  // Now both engines have fresh alerts and active is LOCAL -> stays on LOCAL.
+  useEngines.setState({ active: LOCAL })
+  listB.mockResolvedValueOnce([fakeAlertItem(now - 2_000)])
+  await scanAndSwitchOnForeground()
+  expect(useEngines.getState().active).toBe(LOCAL)
+
+  // Active is eng-a (no fresh alert), only eng-b has a fresh alert -> switches to eng-b.
+  useEngines.setState({ active: 'eng-a' })
+  listA.mockResolvedValueOnce([fakeAlertItem(null)])
+  listB.mockResolvedValueOnce([fakeAlertItem(now - 1_000)])
+  await scanAndSwitchOnForeground()
+  expect(useEngines.getState().active).toBe('eng-b')
+
+  // Zero fresh alerts -> stays put.
+  listA.mockResolvedValueOnce([fakeAlertItem(null)])
+  listB.mockResolvedValueOnce([fakeAlertItem(null)])
+  await scanAndSwitchOnForeground()
+  expect(useEngines.getState().active).toBe('eng-b')
+})
+
+test('push-tapped event triggers scanAndSwitchOnForeground; visibilitychange triggers only after >5s hidden gap', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(500_000)
+
+  const listA = vi.fn(async () => [fakeAlertItem(502_000)])
+  const disc = discoveryWith(['attention_list'])
+  useEngines.setState({ engines: [fakeEngine('eng-a')], active: LOCAL, hydrated: true })
+  scope('eng-a').connection.setState({ api: { attention_list: listA } as unknown as Api, state: 'open', discovery: disc })
+
+  let vis: DocumentVisibilityState = 'visible'
+  const docListeners = new Set<() => void>()
+  vi.stubGlobal('document', {
+    get visibilityState() {
+      return vis
+    },
+    addEventListener: (_: string, fn: () => void) => docListeners.add(fn),
+    removeEventListener: (_: string, fn: () => void) => docListeners.delete(fn),
+  })
+
+  const off = installPushForegroundWatcher()
+
+  // Short hidden gap (2s <= 5s): does NOT scan.
+  vis = 'hidden'
+  for (const fn of docListeners) fn()
+  vi.advanceTimersByTime(2_000)
+  vis = 'visible'
+  for (const fn of docListeners) fn()
+  expect(listA).not.toHaveBeenCalled()
+
+  // Long hidden gap (6s > 5s): scans and switches to eng-a.
+  vis = 'hidden'
+  for (const fn of docListeners) fn()
+  vi.advanceTimersByTime(6_000)
+  vis = 'visible'
+  for (const fn of docListeners) fn()
+  await vi.waitFor(() => expect(useEngines.getState().active).toBe('eng-a'))
+
+  // push-tapped triggers scan immediately regardless of gap.
+  useEngines.setState({ active: LOCAL })
+  listA.mockResolvedValueOnce([fakeAlertItem(509_000)])
+  await primePush()
+  env.listeners.get('push-tapped')?.({ payload: {} })
+  await vi.waitFor(() => expect(useEngines.getState().active).toBe('eng-a'))
+
+  off()
+})

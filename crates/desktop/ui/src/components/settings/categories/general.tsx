@@ -1,8 +1,10 @@
-import { AppWindow, Keyboard, Palette, Settings2 } from 'lucide-react'
+import { AppWindow, Bell, Keyboard, Palette, Settings2 } from 'lucide-react'
 import { App } from '@/components/settings/App'
 import { Appearance } from '@/components/settings/Appearance'
+import { Notifications } from '@/components/settings/Notifications'
 import { Shortcuts } from '@/components/settings/Shortcuts'
 import type { SettingsCategory } from '@/components/settings/types'
+import { isMobile } from '@/lib/platform'
 
 // 188: tab ids, labels, icons and order are frozen by C0 (docs/design/188-settings-full-page.md, Contract).
 export const general: SettingsCategory = {
@@ -13,5 +15,6 @@ export const general: SettingsCategory = {
     { id: 'appearance', scope: 'device', copyable: false, label: 'Appearance', icon: Palette, Component: Appearance },
     { required: {"methods":["documents_status","update_status"],"topics":[]}, id: 'app', scope: 'machine', copyable: false, copyNote: "Shows this install's status.", label: 'App', icon: AppWindow, Component: App },
     { id: 'shortcuts', scope: 'device', copyable: false, label: 'Shortcuts', icon: Keyboard, Component: Shortcuts },
+    { id: 'notifications', scope: 'device', copyable: false, visible: () => isMobile(), label: 'Notifications', icon: Bell, Component: Notifications },
   ],
 }

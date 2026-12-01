@@ -1,4 +1,4 @@
-import { ChevronRight, Pencil } from 'lucide-react'
+import { Bell, ChevronRight, Pencil } from 'lucide-react'
 import { useState } from 'react'
 import { Dot, Empty, RenameInput, Row } from '@/components/settings/shared'
 import { age } from '@/components/tasks/helpers'
@@ -17,7 +17,7 @@ import { Button } from '@/components/ui/button'
 import type { DeviceInfo } from '@/rpc/bindings/method.nodes.output'
 import { type DeviceStatus, deviceStatus, groupDevices } from './devices'
 
-const PLATFORM: Record<string, string> = { ios: 'iOS', macos: 'macOS', web: 'Web', theuth: 'theuth' }
+const PLATFORM: Record<string, string> = { ios: 'iOS', android: 'Android', macos: 'macOS', web: 'Web', theuth: 'theuth' }
 const STATUS: Record<DeviceStatus, string> = { connected: 'connected now', offline: 'offline', revoked: 'revoked' }
 
 /**
@@ -104,6 +104,7 @@ function DeviceRow({
 }) {
   const [editing, setEditing] = useState(false)
   const seen = status === 'connected' ? 'seen now' : d.last_seen_ms ? `seen ${age(d.last_seen_ms, now)} ago` : 'never seen'
+  const pushEnabled = Boolean((d as DeviceInfo & { push?: boolean }).push)
   return (
     <Row
       label={
@@ -114,6 +115,7 @@ function DeviceRow({
           ) : (
             <>
               <span className="max-w-72 truncate text-sm">{d.name}</span>
+              {pushEnabled && <Bell className="size-3.5 text-fg-tertiary" aria-label="Push enabled" />}
               {!d.revoked && (
                 <Button variant="ghost" size="icon-sm" aria-label="Rename" onClick={() => setEditing(true)}>
                   <Pencil />

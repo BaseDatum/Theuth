@@ -183,7 +183,7 @@ test('ratchet: every tab declares a scope, copyable, and only a machine tab copi
 
 test('the scope of every tab, as the settings recon placed it', () => {
   const by = (scope: string, copyable?: boolean) => tabs.filter((t) => t.scope === scope && (copyable === undefined || t.copyable === copyable)).map((t) => t.id)
-  expect(by('device')).toEqual(['appearance', 'shortcuts'])
+  expect(by('device')).toEqual(['appearance', 'shortcuts', 'notifications'])
   expect(by('everywhere')).toEqual(['prompts', 'mesh', 'devices', 'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'tools', 'browser'])
   expect(by('hub')).toEqual(['dreaming', 'double', 'signal', 'slack', 'telegram'])
   expect(by('machine', true)).toEqual(['models', 'helpers', 'providers', 'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'system', 'voice-dictionary', 'templates', 'briefs', 'categories', 'builtins', 'search', 'plugins'])
@@ -206,15 +206,38 @@ test('notApplicable: a headless engine dims the mic, display and user tabs only;
 
 test('the nav: device tabs leave General for the "This <device>" group, whose band is the group; nothing else moves', () => {
   hide()
-  expect(deviceTabs().map((t) => t.id)).toEqual(['appearance', 'shortcuts'])
+  expect(deviceTabs().map((t) => t.id)).toEqual(['appearance', 'shortcuts', 'notifications'])
   expect(navTabs(CATEGORIES[0]!).map((t) => t.id)).toEqual(['app'])
   expect(navCategories()).toEqual(CATEGORIES)
-  expect(bandTabs(placeOf('shortcuts')!).map((t) => t.id)).toEqual(['appearance', 'shortcuts'])
+  expect(bandTabs(placeOf('shortcuts')!).map((t) => t.id)).toEqual(['appearance', 'shortcuts', 'notifications'])
   expect(bandTabs(placeOf('app')!).map((t) => t.id)).toEqual(['app'])
   expect(navTabs(CATEGORIES[1]!).map((t) => t.id)).toEqual(['models', 'helpers', 'providers'])
   hide('app')
   expect(navCategories().map((c) => c.id)).not.toContain('general')
-  expect(deviceTabs().map((t) => t.id)).toEqual(['appearance', 'shortcuts'])
+  expect(deviceTabs().map((t) => t.id)).toEqual(['appearance', 'shortcuts', 'notifications'])
+})
+
+test('42 §8.3: Notifications is a mobile-only device tab (hidden on desktop/web, visible on iOS and Android)', () => {
+  const notif = placeOf('notifications')!
+  expect(notif.category.id).toBe('general')
+  expect(notif.tab.scope).toBe('device')
+  expect(notif.tab.copyable).toBe(false)
+  // Default test environment (web): hidden.
+  expect(notif.tab.visible?.()).toBe(false)
+
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
+  try {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) Mobile/15E148', maxTouchPoints: 5 })
+    expect(notif.tab.visible?.()).toBe(true)
+
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/130.0.0.0 Mobile Safari/537.36', maxTouchPoints: 5 })
+    expect(notif.tab.visible?.()).toBe(true)
+
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 0 })
+    expect(notif.tab.visible?.()).toBe(false)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 function discoveryWith(methods: readonly string[], topics: readonly string[] = [], phase: Discovery['phase'] = 'ready'): Discovery {

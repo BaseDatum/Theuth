@@ -10,7 +10,7 @@ import { LOCAL } from '@/link/engines'
 import type { Api } from '@/rpc/bindings/client'
 import { type RpcClient, isTransportError } from '@/rpc/client'
 import { decode, encode } from './base64'
-import { container, isDesktop } from './platform'
+import { container, isDesktop, isMobile } from './platform'
 // Call-time only (`ownerOf`): `private.ts` imports `forgetPrivate` back.
 import { usePrivate } from './private'
 
@@ -268,7 +268,7 @@ export async function readTextOnline(api: Api, client: Pick<RpcClient, 'onState'
  * ponytail: content-addressed name and fixed folder; `@tauri-apps/plugin-fs` + the `save()` dialog if Sky wants to pick.
  */
 export async function saveBlob(api: Api, blob: Blob, name: string, ext: string) {
-  if (container() === 'web' || container() === 'ios') {
+  if (container() === 'web' || isMobile()) {
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
     a.download = `${name}.${ext}`

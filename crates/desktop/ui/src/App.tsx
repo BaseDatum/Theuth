@@ -38,8 +38,9 @@ import { installPagePreview } from '@/lib/page-preview'
 import { startWebProfileSync } from '@/lib/web-profile'
 import { startWebViewAgent } from '@/lib/web-view-agent'
 import { startElementForms } from '@/lib/element-form'
-import { isDesktop, isIos } from '@/lib/platform'
+import { isAndroid, isDesktop, isIos, isMobile } from '@/lib/platform'
 import { POPOUT, closePopout, popoutMeeting, popoutSession, takeNodeTerminalPopout } from '@/lib/popout'
+import { hydratePushPrefs, installPushForegroundWatcher, primePush, syncEnginePush, usePush } from '@/lib/push'
 import { onOwnerChanged, onPeerChange, remoteAmong, settleAfterFollowLoss, withdrawRelayed } from '@/lib/owner'
 import { usePrivateOwner } from '@/lib/private'
 import { queryKeys, useInvalidateOn } from '@/lib/rpc'
@@ -91,8 +92,8 @@ const ISLAND = isIsland()
 const OVERLAY = isOverlay()
 /** A popout (`lib/popout.ts`) is a second shell at the route in its URL: it connects like main but registers none of main's singletons. */
 const AUX = ISLAND || OVERLAY || POPOUT !== null
-/** 176 C3: names this window's local socket in the engine's ws log lines and in `client_log`. */
-const CLIENT_TAG = ISLAND ? 'island' : POPOUT ? 'popout' : isIos() ? 'ios-main' : 'desktop-main'
+/** 176 C3, 42 §8.4: names this window's local socket in the engine's ws log lines and in `client_log`. */
+const CLIENT_TAG = ISLAND ? 'island' : POPOUT ? 'popout' : isIos() ? 'ios-main' : isAndroid() ? 'android-main' : 'desktop-main'
 /** 176 U4: a reconnect or a hidden spell shorter than this skips `info` and the liveness `list_sessions`. */
 const CHEAP_GAP_MS = 30_000
 
@@ -409,6 +410,7 @@ function boot(st: Stores, make: () => Promise<RpcClient>, signal: AbortSignal): 
         conn.setError(undefined)
         if (gap !== undefined) { reload(st, gap < CHEAP_GAP_MS && st.connection.getState().info !== null); gap = undefined }
         else void loadInfo(st, api).catch(fail)
+        if (st.id !== LOCAL) void syncEnginePush(st.id, client!, discovery)
         if (useEngines.getState().active === st.id) attach(st)
       })
 
@@ -469,7 +471,6 @@ function useTauri(): void {
       // 163: the drained turns tick off as the engine finishes or suspends them (`TurnFinished` / `TurnSuspended`).
       offSlices = scope(LOCAL).sessions.subscribe((s) => useQuit.getState().send({ type: 'slices', slices: s.sessions }))
     }
-    void primeNotifications()
     // The updater handles macOS `.app`, Windows NSIS, and Linux AppImage (and safely reports package-managed Linux installs).
     if (isDesktop()) startUpdateListener()
     // 53 decision 9: the eye applies to both windows from startup, not only on toggle; the command
@@ -825,8 +826,19 @@ function Main() {
   const engines = useEngines((s) => s.engines)
   const active = useEngines((s) => s.active)
   const needsPairing = useNeedsPairing()
+  const pushOff = usePush((s) => s.off)
 
   useEffect(() => void hydrateEngines(), [])
+  useEffect(() => void hydratePushPrefs(), [])
+  useEffect(() => (AUX || !isMobile() ? undefined : installPushForegroundWatcher()), [])
+  // 42 §8.1: defer mobile notification permission + push token registration until at least one remote/cloud engine is paired.
+  useEffect(() => {
+    if (AUX || !isMobile() || !hydrated || pushOff || !engines.some((h) => h.pairedAt > 0)) return
+    void hydratePushPrefs().then(() => {
+      if (usePush.getState().off) return
+      return primeNotifications().then(() => primePush())
+    })
+  }, [hydrated, engines, pushOff])
   useEffect(watchNodes, [])
   useEffect(installSpeechListeners, [])
   // 96 §5: the island webview drives dictation for the voice panel; the overlays install nothing but their route's `point:*`.

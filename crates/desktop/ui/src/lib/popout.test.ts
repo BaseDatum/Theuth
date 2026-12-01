@@ -141,6 +141,9 @@ test('canPopout: a desktop shell or a plain browser has second windows; the iOS 
   expect(canPopout()).toBe(false)
   shell(true, mac, 5)
   expect(canPopout()).toBe(false)
+  // The Android shell: one webview, no popouts.
+  shell(true, 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36', 5)
+  expect(canPopout()).toBe(false)
 })
 
 test('a sidebar page pops out alone at its own route; the `popout-page-` label is what marks the window, and it round-trips', () => {

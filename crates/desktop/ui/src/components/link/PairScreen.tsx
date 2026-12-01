@@ -5,7 +5,7 @@ import { notify as toast } from '@/lib/notify'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
-import { container, deviceName } from '@/lib/platform'
+import { deviceName, isAndroid, isMobile } from '@/lib/platform'
 import { type Engine, LOCAL, useEngines } from '@/link/engines'
 import { adopt } from '@/link/nodes'
 import { pair, parsePairingKey } from '@/link/pairing'
@@ -19,8 +19,20 @@ function takeHashKey(): string | null {
   return key
 }
 
+/** Check whether this WebView/browser supports WebCrypto X25519 (required for Noise pairing, 42 §7.3/§8.4). */
+export async function checkWebCryptoX25519(): Promise<boolean> {
+  try {
+    const subtle = globalThis.crypto?.subtle
+    if (!subtle) return false
+    await subtle.generateKey({ name: 'X25519' }, false, ['deriveBits'])
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
- * 31 §7.5 device side: "Scan QR" (iOS) and "Paste key", both through `pair()`.
+ * 31 §7.5 device side: "Scan QR" (mobile) and "Paste key", both through `pair()`.
  * Rendered by `/link` and, when nothing is paired, by `App` outside the router —
  * so navigation is the caller's (`onPaired`); the engine switch itself routes to `/`.
  * With an active engine that answers `list_nodes`, a key first asks: pair here, or
@@ -32,7 +44,8 @@ export function PairScreen({ replace, onPaired, onBack }: { replace?: Engine; on
   const [pairingWith, setPairingWith] = useState<string | null>(null)
   const qr = useQrScan()
   const [choice, setChoice] = useState<{ key: string; name: string } | null>(null)
-  const ios = container() === 'ios'
+  const [x25519Supported, setX25519Supported] = useState<boolean | null>(null)
+  const mobile = isMobile()
   const canScan = scannerAvailable()
   const parent = useEngines((s) => (s.nodes[s.active] ? s.active : null))
   const infoName = useConnection((s) => s.info?.name)
@@ -92,6 +105,17 @@ export function PairScreen({ replace, onPaired, onBack }: { replace?: Engine; on
     if (auto) void start(auto)
   }, [])
 
+  // 42 §7.3/§8.4: check WebCrypto X25519 availability so older Android System WebViews show an actionable notice.
+  useEffect(() => {
+    let live = true
+    void checkWebCryptoX25519().then((ok) => {
+      if (live) setX25519Supported(ok)
+    })
+    return () => {
+      live = false
+    }
+  }, [])
+
   const scanQr = async () => {
     const content = await qr.scan()
     if (content !== null) await start(content)
@@ -111,6 +135,13 @@ export function PairScreen({ replace, onPaired, onBack }: { replace?: Engine; on
           </Button>
         )}
         <h1 className="text-2xl font-semibold">{replace ? `Re-pair ${replace.name}` : 'Pair with a mesh'}</h1>
+        {x25519Supported === false && (
+          <div role="alert" className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2.5 text-sm text-fg">
+            {isAndroid()
+              ? 'Pairing requires a newer Android System WebView (WebCrypto X25519 is unavailable). Update Android System WebView in Google Play and reopen theuth.'
+              : 'Pairing requires WebCrypto X25519, which this WebView or browser does not support. Update your browser or system WebView and try again.'}
+          </div>
+        )}
         {replace && <p className="text-sm text-fg-secondary">Show a new pairing code on the engine (Settings › Network › Devices, or `t --link`) and paste or scan it here.</p>}
         {pairingWith !== null ? (
           <p className="flex items-center gap-2 text-fg-secondary">
@@ -172,7 +203,7 @@ export function PairScreen({ replace, onPaired, onBack }: { replace?: Engine; on
                 if (c) void pairHere(c.key, c.name)
               }}
             >
-              as a node this {ios ? 'phone' : 'device'} reaches directly
+              as a node this {mobile ? 'phone' : 'device'} reaches directly
             </Button>
           </div>
         </DialogContent>

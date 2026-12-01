@@ -5,7 +5,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { container } from '@/lib/platform'
+import { isMobile } from '@/lib/platform'
 import { viewTitle } from '@/lib/view-title'
 import { isTauri } from '@/lib/tauri'
 import type { DiffSpec } from '@/rpc/bindings/method.artifact.input'
@@ -448,11 +448,11 @@ export const popoutSession = (t: PopoutTarget | null): string | null =>
 
 /**
  * Whether this container can open a second window at all: a desktop shell (`open_window`) or a plain browser
- * (`window.open`). The iOS shell has one webview and no window manager, so every pop-out affordance — buttons, menu
- * rows, ⌥-click, "in new window" text — is hidden there. A narrow layout is not the criterion: a narrow desktop
- * window still pops out.
+ * (`window.open`). Mobile shells (iOS and Android) have one webview and no window manager, so every pop-out affordance
+ * — buttons, menu rows, ⌥-click, "in new window" text — is hidden there. A narrow layout is not the criterion: a narrow
+ * desktop window still pops out.
  */
-export const canPopout = (): boolean => container() !== 'ios'
+export const canPopout = (): boolean => !isMobile()
 
 /** 144 wave 2: a notebook's three columns want a landscape window (~1100 × 720), clamped to the screen; the Tauri
  * host sizes by label in `crates/desktop/src/commands.rs::open_window`, a browser takes `window.open` features. */

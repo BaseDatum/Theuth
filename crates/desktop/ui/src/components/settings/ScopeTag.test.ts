@@ -1,9 +1,9 @@
 import './test-dom'
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { NotHereTag, ScopeHeader, ScopeTag } from './ScopeTag'
-import type { ScopeNames, SettingsScope } from './scope'
+import { type ScopeNames, type SettingsScope, deviceKind } from './scope'
 
 const names: ScopeNames = { engine: 'P50', hub: '333', device: 'iPad' }
 let host: HTMLDivElement | null = null
@@ -19,6 +19,7 @@ function mount(node: ReactElement): HTMLElement {
 afterEach(() => {
   host?.remove()
   host = null
+  vi.unstubAllGlobals()
 })
 
 test.each<[SettingsScope, ScopeNames, string, string]>([
@@ -47,4 +48,13 @@ test('the nav mark of an n/a tab is `n/a` with the reason as its tooltip', () =>
   const mark = mount(createElement(NotHereTag, { missing: ['display'], engine: 'cloud-nyc1' })).querySelector('[data-not-here]')
   expect(mark?.textContent).toBe('n/a')
   expect(mark?.getAttribute('title')).toBe('Not on this machine. cloud-nyc1 has no display, so this does nothing there.')
+})
+
+test('deviceKind identifies Android alongside iPhone, iPad, Mac, PC and browser', () => {
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
+  vi.stubGlobal('navigator', {
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36',
+    maxTouchPoints: 5,
+  })
+  expect(deviceKind()).toBe('Android')
 })

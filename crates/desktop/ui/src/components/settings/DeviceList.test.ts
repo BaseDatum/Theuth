@@ -41,6 +41,17 @@ test('rows show platform, last seen and status; revoked rows stay collapsed', ()
   expect(html).not.toContain('safari')
 })
 
+test('42 §8.3: DeviceList formats android platform and shows a push bell icon when push is true', () => {
+  const pixel = { ...dev('pixel', { platform: 'android' }), push: true } as DeviceInfo
+  const quiet = { ...dev('quiet', { platform: 'ios' }), push: false } as DeviceInfo
+  const html = renderToStaticMarkup(
+    h(DeviceList, { devices: [pixel, quiet], online: new Set<string>(), now: NOW, onRename() {}, onRevoke() {} }),
+  )
+  expect(html).toContain('Android · seen 24h ago · offline')
+  expect(html).toContain('aria-label="Push enabled"')
+  expect((html.match(/aria-label="Push enabled"/g) ?? []).length).toBe(1)
+})
+
 test('an empty registry says so', () => {
   const html = renderToStaticMarkup(h(DeviceList, { devices: [], online: new Set<string>(), now: NOW, onRename() {}, onRevoke() {}, onDelete() {}, onDeleteAll() {} }))
   expect(html).toContain('No device paired with this mesh yet')

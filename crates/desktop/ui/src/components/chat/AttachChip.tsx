@@ -9,7 +9,7 @@ import { PinchZoom } from '@/components/ui/pinch-zoom'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { type AttachRef, DRAG_TYPE, KIND_LABEL, type Kind, attachTo } from '@/lib/attach'
 import { extOf, readBytes, resolveDocument, resolveFile, saveBlob } from '@/lib/files'
-import { container, touch } from '@/lib/platform'
+import { container, isMobile, touch } from '@/lib/platform'
 import { type PopoutTarget, canPopout, openPopout } from '@/lib/popout'
 import { cn } from '@/lib/utils'
 import { useEngines } from '@/link/engines'
@@ -51,7 +51,7 @@ async function downloadFileRef(api: Api, ref: AttachRef): Promise<void> {
   const blob = new Blob([bytes])
   const name = ref.title || ref.id.slice(ref.id.lastIndexOf('/') + 1) || 'file'
   const ext = fileExt(ref)
-  if (!ext && (container() === 'web' || container() === 'ios')) {
+  if (!ext && (container() === 'web' || isMobile())) {
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
     a.download = name
