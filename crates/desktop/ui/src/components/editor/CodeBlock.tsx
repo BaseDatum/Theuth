@@ -1,7 +1,7 @@
 import { createCodeBlockSpec, plainContentToString } from '@blocknote/core'
 import { type ReactCustomBlockRenderProps, createReactBlockSpec, useEditorState } from '@blocknote/react'
 import { PencilLine } from 'lucide-react'
-import { type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CellDefaults } from '@/components/cells/CellDefaults'
 import { GuestCell, useLatest } from '@/components/cells/GuestCell'
 import { NoteCell } from '@/components/cells/NoteCell'
@@ -12,6 +12,7 @@ import { LazyJsonRenderFence as JsonRenderFence } from '@/components/chat/surfac
 import { parseSpec } from '@/components/chat/surface/parse'
 import { CODE_BLOCK_OPTIONS, type Diagram, diagramOf } from '@/components/editor/codeLanguages'
 import { Button } from '@/components/ui/button'
+import { CopyButton } from '@/components/ui/copy-button'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { shikiLang } from '@/lib/shiki'
 import type { Api } from '@/rpc/bindings/client'
@@ -140,9 +141,28 @@ function GuestBlock({ api, doc, spec, source, block, editor }: { api: Api; doc: 
  * Leaving the block (the selection moves out) is what returns to the diagram, so no toggle state lives outside
  * the editor. `mermaid`/`json-render` aliases count (`diagramOf`).
  */
-function CodeBlock({ block, editor, contentRef }: Props) {
+export function CodeBlock({ block, editor, contentRef }: Props) {
   const kind = diagramOf(block.props.language)
   const source = plainContentToString(block.content)
+  const sourceRef = useRef(source)
+  sourceRef.current = source
+  const codeRef = useRef<HTMLElement | null>(null)
+  const attachCode = useCallback(
+    (node: HTMLElement | null) => {
+      codeRef.current = node
+      contentRef(node)
+    },
+    [contentRef],
+  )
+  const currentText = () => {
+    try {
+      const live = editor.getBlock(block.id)
+      if (live?.type === 'codeBlock') return plainContentToString(live.content)
+    } catch {
+      // Fall through to DOM / latest rendered source.
+    }
+    return codeRef.current?.textContent ?? sourceRef.current
+  }
   const { selected, editable } = useEditorState({
     editor,
     selector: ({ editor }) => {
@@ -204,9 +224,17 @@ function CodeBlock({ block, editor, contentRef }: Props) {
           ))}
           {!(block.props.language in supportedLanguages) && <option value={block.props.language}>{block.props.language}</option>}
         </select>
+        <CopyButton
+          text={currentText}
+          className="bn-code-copy"
+          onMouseDown={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+          }}
+        />
       </div>
       <pre className={cn((diagram || defaults) && PARKED)} aria-hidden={diagram || defaults || undefined}>
-        <code ref={contentRef} />
+        <code ref={attachCode} />
       </pre>
       {kind !== null && !diagram && parses === false && (
         <p contentEditable={false} className="m-0 px-3 pb-2 text-xs text-fg-tertiary">

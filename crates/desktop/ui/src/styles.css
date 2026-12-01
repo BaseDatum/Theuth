@@ -1021,6 +1021,46 @@ html .bn-block-content[data-content-type="codeBlock"] > div > select {
   left: 0.75rem;
   font-size: 11px;
 }
+html .bn-block-content[data-content-type="codeBlock"] > div > .bn-code-copy {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.375rem;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+html .bn-block-content[data-content-type="codeBlock"]:hover > div > .bn-code-copy,
+html .bn-block-content[data-content-type="codeBlock"] > div > .bn-code-copy:focus,
+html .bn-block-content[data-content-type="codeBlock"] > div > .bn-code-copy:focus-visible,
+html .bn-block-content[data-content-type="codeBlock"] > div > .bn-code-copy[data-copied] {
+  opacity: 1;
+}
+.board-code-wrap {
+  position: relative;
+}
+.board-code-wrap > .board-code {
+  padding-right: 2.5rem;
+}
+.board-code-wrap > .board-code-copy {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.25rem;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.board-code-wrap:hover > .board-code-copy,
+.board-code-wrap > .board-code-copy:focus,
+.board-code-wrap > .board-code-copy:focus-visible,
+.board-code-wrap > .board-code-copy[data-copied] {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  html .bn-block-content[data-content-type="codeBlock"] > div > .bn-code-copy,
+  .board-code-wrap > .board-code-copy {
+    transition: none;
+  }
+}
 html .bn-block-content[data-content-type="codeBlock"]:has(> [data-diagram]) {
   color: inherit;
   background: transparent;
@@ -1054,6 +1094,10 @@ html .bn-editor [data-content-type="quote"] blockquote {
   [data-toolbar] > .bn-container {
     padding-bottom: 60px;
     scroll-padding-bottom: 60px;
+  }
+  html .bn-block-content[data-content-type="codeBlock"] > div > .bn-code-copy,
+  .board-code-wrap > .board-code-copy {
+    opacity: 1;
   }
 }
 
