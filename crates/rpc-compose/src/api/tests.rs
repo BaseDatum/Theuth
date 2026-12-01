@@ -2095,6 +2095,7 @@ use std::time::Duration;
                 width: 1,
                 height: 1,
                 client: Client::Desktop,
+                svg: None,
             }
         }
 
@@ -2141,7 +2142,8 @@ use std::time::Duration;
                     png: pic,
                     width: 1120,
                     height: 600,
-                    client: Client::Desktop
+                    client: Client::Desktop,
+                    svg: None,
                 }
             );
             assert_eq!(events.recv().await.unwrap(), (true, id));
@@ -2254,6 +2256,7 @@ use std::time::Duration;
                 width: 1,
                 height: 1,
                 client: Client::Desktop,
+                svg: None,
             };
             assert!(answer(&m, id, &drawn).await);
             let v = call.await.unwrap();

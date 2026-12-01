@@ -232,11 +232,9 @@ impl State {
             let mut rendered_svg: Option<String> = None;
 
             match outcome {
-                SnapshotOutcome::Done { png, .. } => {
+                SnapshotOutcome::Done { png, svg, .. } => {
                     rendered_png = Some(png);
-                    if let Some(svg) = asset_svg {
-                        rendered_svg = Some(svg.to_owned());
-                    }
+                    rendered_svg = svg.or_else(|| asset_svg.map(str::to_owned));
                 }
                 other => {
                     if let Some(svg) = asset_svg {
@@ -895,6 +893,7 @@ mod tests {
     #[derive(kameo::Actor)]
     struct FakePainter {
         seen: Arc<Mutex<Vec<FenceSnapshotRequested>>>,
+        include_svg: bool,
     }
 
     impl Message<FenceSnapshotRequested> for FakePainter {
@@ -918,6 +917,7 @@ mod tests {
                     width: r.width,
                     height: r.height,
                     client: Client::Desktop,
+                    svg: (self.include_svg && m.lang == FenceLang::Mermaid).then_some(svg),
                 },
             );
         }
@@ -1095,7 +1095,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let painter = FakePainter::spawn(FakePainter { seen: seen.clone() });
+        let painter = FakePainter::spawn(FakePainter {
+            seen: seen.clone(),
+            include_svg: true,
+        });
         rt.subscribe::<FakePainter, FenceSnapshotRequested>(&painter)
             .await;
         let state = State::open(dir.path(), rt, Vec::new()).await.unwrap();
@@ -1129,6 +1132,15 @@ mod tests {
         assert!(files.contains_key(&png_key), "missing {png_key}");
         assert!(files[&png_key].0.starts_with(&[0x89, b'P', b'N', b'G']));
         assert_eq!(files[&png_key].1, CompressionMethod::Stored);
+
+        let svg_key = format!("{slug}/diagrams/01-mermaid.svg");
+        assert!(files.contains_key(&svg_key), "missing {svg_key}");
+        assert!(
+            String::from_utf8(files[&svg_key].0.clone())
+                .unwrap()
+                .starts_with("<svg")
+        );
+        assert_eq!(files[&svg_key].1, CompressionMethod::Deflated);
 
         // Renderer received high-res 1200px scale 3 request for the diagram AND 960px scale 3
         // json-render Table request for table 01.
@@ -1171,6 +1183,62 @@ mod tests {
             ),
             "{md}"
         );
+        // Verify the complete sorted zip listing matches the bundle contract.
+        let mut listing: Vec<String> = files.keys().cloned().collect();
+        listing.sort();
+        assert_eq!(
+            listing,
+            vec![
+                format!("{slug}/{slug}.md"),
+                format!("{slug}/{slug}.pdf"),
+                format!("{slug}/diagrams/01-mermaid.mmd"),
+                format!("{slug}/diagrams/01-mermaid.png"),
+                format!("{slug}/diagrams/01-mermaid.svg"),
+                format!("{slug}/images/01-arch.png"),
+                format!("{slug}/manifest.json"),
+                format!("{slug}/tables/01.csv"),
+                format!("{slug}/tables/01.md"),
+                format!("{slug}/tables/01.png"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn bundle_export_older_client_without_svg_writes_png_without_svg() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let painter = FakePainter::spawn(FakePainter {
+            seen,
+            include_svg: false,
+        });
+        rt.subscribe::<FakePainter, FenceSnapshotRequested>(&painter)
+            .await;
+        let state = State::open(dir.path(), rt, Vec::new()).await.unwrap();
+
+        let dest = dir.path().join("no-svg.zip");
+        let md = "# Flow\n\n```mermaid\ngraph LR\n  A --> B\n```\n";
+        let r = state
+            .export_doc_gated(
+                ExportDoc {
+                    title: "Flow".into(),
+                    format: ExportFormat::Bundle,
+                    markdown: md.into(),
+                    dest: Some(dest.clone()),
+                    assets: Vec::new(),
+                    record: None,
+                    doc: None,
+                    clean_markdown: None,
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let files = read_zip_entries(&std::fs::read(&dest).unwrap());
+        assert!(files.contains_key("Flow/diagrams/01-mermaid.png"));
+        assert!(files.contains_key("Flow/diagrams/01-mermaid.mmd"));
+        assert!(!files.contains_key("Flow/diagrams/01-mermaid.svg"));
     }
 
     #[tokio::test]

@@ -944,6 +944,7 @@ mod pipeline_tests {
                         width: r.width,
                         height: r.height,
                         client: Client::Desktop,
+                        svg: None,
                     },
                 );
             }
