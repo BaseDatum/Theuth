@@ -2,10 +2,11 @@
 
 [default]
 description = """
-42: remote push notification registration — register for APNs/FCM tokens, unregister, and read push status.
+42: remote push notification registration — register for APNs/FCM tokens, unregister, read push status, and signal event listener readiness.
 """
 permissions = [
     "allow-register",
     "allow-unregister",
     "allow-status",
+    "allow-ready",
 ]

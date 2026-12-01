@@ -6,19 +6,21 @@
 //!   [`tauri::plugin::PluginHandle::run_mobile_plugin_async`].
 
 use serde::de::DeserializeOwned;
-use tauri::{AppHandle, Runtime, plugin::PluginApi};
+use tauri::{AppHandle, Manager, Runtime, plugin::PluginApi};
 
+use crate::events::EventBuffer;
 use crate::models::{PushStatusPayload, PushTokenPayload};
 
 #[cfg(target_os = "android")]
 mod android_bridge {
     use serde::Serialize;
     use tauri::{
-        AppHandle, Emitter, Manager, Runtime,
+        AppHandle, Manager, Runtime,
         ipc::{Channel as IpcChannel, InvokeResponseBody},
         plugin::{PluginApi, PluginHandle},
     };
 
+    use crate::events::EventBuffer;
     use crate::models::{
         EVENT_PUSH_TAPPED, EVENT_PUSH_TOKEN, PushPermission, PushStatusPayload, PushTokenPayload,
     };
@@ -41,13 +43,15 @@ mod android_bridge {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let handle = api.register_android_plugin(PLUGIN_IDENTIFIER, PLUGIN_CLASS)?;
 
-        // Forward Kotlin `trigger("push-token", ...)` to global Tauri `push-token` app events.
+        // Forward Kotlin `trigger("push-token", ...)` through the cold-start event buffer.
         let token_app = app.clone();
         let token_channel = IpcChannel::new(move |body| {
             if let InvokeResponseBody::Json(raw) = body {
                 match serde_json::from_str::<PushTokenPayload>(&raw) {
                     Ok(payload) => {
-                        let _ = token_app.emit(EVENT_PUSH_TOKEN, payload);
+                        token_app
+                            .state::<EventBuffer>()
+                            .on_token(&token_app, payload);
                     }
                     Err(err) => {
                         tracing::warn!("push: invalid push-token payload from Android: {err}");
@@ -66,10 +70,10 @@ mod android_bridge {
             tracing::warn!("push: failed to attach Android push-token listener: {err}");
         }
 
-        // Forward Kotlin `trigger("push-tapped", ...)` to global Tauri `push-tapped` app events.
+        // Forward Kotlin `trigger("push-tapped", ...)` through the cold-start event buffer.
         let tap_app = app.clone();
         let tap_channel = IpcChannel::new(move |_body| {
-            let _ = tap_app.emit(EVENT_PUSH_TAPPED, serde_json::json!({}));
+            tap_app.state::<EventBuffer>().on_tap(&tap_app);
             Ok(())
         });
         if let Err(err) = handle.run_mobile_plugin::<()>(
@@ -135,6 +139,7 @@ pub(crate) fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,
     api: PluginApi<R, C>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    app.manage(EventBuffer::new());
     #[cfg(target_os = "ios")]
     {
         let _ = api;
@@ -165,6 +170,7 @@ pub(crate) async fn register<R: Runtime>(
 /// Mobile `plugin:push|unregister` command.
 #[tauri::command]
 pub(crate) async fn unregister<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    app.state::<EventBuffer>().clear_pending_token();
     #[cfg(target_os = "ios")]
     {
         crate::ios::unregister(app).await
@@ -186,4 +192,11 @@ pub(crate) async fn status<R: Runtime>(app: AppHandle<R>) -> Result<PushStatusPa
     {
         android_bridge::status(app).await
     }
+}
+
+/// Mobile `plugin:push|ready` command: marks frontend listeners attached and flushes buffered
+/// cold-start `push-token` then `push-tapped` events.
+#[tauri::command]
+pub(crate) fn ready<R: Runtime>(app: AppHandle<R>) {
+    app.state::<EventBuffer>().ready(&app);
 }

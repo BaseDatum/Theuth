@@ -31,6 +31,10 @@ pub(crate) fn status() -> PushStatusPayload {
     unsupported_status()
 }
 
+/// Desktop `plugin:push|ready` stub: no-op returning `()` (`null`).
+#[tauri::command]
+pub(crate) fn ready() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,6 +46,7 @@ mod tests {
         assert_eq!(serde_json::to_value(register()).unwrap(), json!(null));
 
         let () = unregister();
+        let () = ready();
 
         let st = status();
         assert!(!st.supported);

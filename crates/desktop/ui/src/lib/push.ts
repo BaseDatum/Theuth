@@ -62,6 +62,7 @@ export const usePush: UseBoundStore<StoreApi<PushStore>> = create<PushStore>()((
 
 let hydrating: Promise<void> | undefined
 let listenersReady: Promise<void> | undefined
+let primeInFlight: Promise<void> | undefined
 let unlistenToken: (() => void) | undefined
 let unlistenTapped: (() => void) | undefined
 let hiddenAt = 0
@@ -90,6 +91,9 @@ export function hydratePushPrefs(): Promise<void> {
       off: typeof prefs?.off === 'boolean' ? prefs.off : s.off,
       hashes: hashes && typeof hashes === 'object' ? { ...hashes, ...s.hashes } : s.hashes,
     }))
+    if (usePush.getState().off) {
+      void syncAllOpenEngines()
+    }
   })()
   return hydrating
 }
@@ -110,6 +114,7 @@ function ensureListeners(): Promise<void> {
     unlistenTapped = await listen('push-tapped', () => {
       void scanAndSwitchOnForeground()
     })
+    await invoke<void>('plugin:push|ready').catch(() => undefined)
   })().catch((err) => {
     listenersReady = undefined
     throw err
@@ -120,26 +125,34 @@ function ensureListeners(): Promise<void> {
 /**
  * Mobile push bootstrap (42 §8.1): installs `push-token` and `push-tapped` listeners
  * BEFORE invoking `plugin:push|register`, then syncs all currently open paired engines.
+ * Concurrent invocations coalesce onto the active in-flight promise.
  */
-export async function primePush(): Promise<void> {
-  if (!isMobile()) return
-  await ensureListeners()
-  if (usePush.getState().off) return
-  const granted = await isPermissionGranted().catch(() => false)
-  if (!granted) {
-    usePush.setState({ reg: null })
+export function primePush(): Promise<void> {
+  if (!isMobile()) return Promise.resolve()
+  if (primeInFlight) return primeInFlight
+  primeInFlight = (async () => {
+    await ensureListeners()
+    if (usePush.getState().off) return
+    const granted = await isPermissionGranted().catch(() => false)
+    if (!granted) {
+      usePush.setState({ reg: null })
+      await syncAllOpenEngines()
+      return
+    }
+    const before = usePush.getState().reg
+    const reg = await invoke<PushRegistration | null>('plugin:push|register').catch(() => null)
+    if (usePush.getState().off) return
+    if (reg !== null) {
+      usePush.setState({ reg })
+    } else if (usePush.getState().reg === before) {
+      // Only write `null` if a `push-token` event did not already deliver a fresh token mid-invoke.
+      usePush.setState({ reg: null })
+    }
     await syncAllOpenEngines()
-    return
-  }
-  const before = usePush.getState().reg
-  const reg = await invoke<PushRegistration | null>('plugin:push|register').catch(() => null)
-  if (reg !== null) {
-    usePush.setState({ reg })
-  } else if (usePush.getState().reg === before) {
-    // Only write `null` if a `push-token` event did not already deliver a fresh token mid-invoke.
-    usePush.setState({ reg: null })
-  }
-  await syncAllOpenEngines()
+  })().finally(() => {
+    primeInFlight = undefined
+  })
+  return primeInFlight
 }
 
 /**
@@ -286,6 +299,7 @@ export function _setHiddenAtForTest(ts: number): void {
 export function _resetPushForTest(): void {
   hydrating = undefined
   listenersReady = undefined
+  primeInFlight = undefined
   unlistenToken?.()
   unlistenToken = undefined
   unlistenTapped?.()

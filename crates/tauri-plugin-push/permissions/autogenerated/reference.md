@@ -1,12 +1,13 @@
 ## Default Permission
 
-42: remote push notification registration — register for APNs/FCM tokens, unregister, and read push status.
+42: remote push notification registration — register for APNs/FCM tokens, unregister, read push status, and signal event listener readiness.
 
 #### This default permission set includes the following:
 
 - `allow-register`
 - `allow-unregister`
 - `allow-status`
+- `allow-ready`
 
 ## Permission Table
 
@@ -16,6 +17,32 @@
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`push:allow-ready`
+
+</td>
+<td>
+
+Enables the ready command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`push:deny-ready`
+
+</td>
+<td>
+
+Denies the ready command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

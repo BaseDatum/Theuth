@@ -824,6 +824,7 @@ function Main() {
   const [remoteRetry, setRemoteRetry] = useState(0)
   const hydrated = useEngines((s) => s.hydrated)
   const engines = useEngines((s) => s.engines)
+  const hasPaired = engines.some((h) => h.pairedAt > 0)
   const active = useEngines((s) => s.active)
   const needsPairing = useNeedsPairing()
   const pushOff = usePush((s) => s.off)
@@ -833,12 +834,12 @@ function Main() {
   useEffect(() => (AUX || !isMobile() ? undefined : installPushForegroundWatcher()), [])
   // 42 §8.1: defer mobile notification permission + push token registration until at least one remote/cloud engine is paired.
   useEffect(() => {
-    if (AUX || !isMobile() || !hydrated || pushOff || !engines.some((h) => h.pairedAt > 0)) return
+    if (AUX || !isMobile() || !hydrated || pushOff || !hasPaired) return
     void hydratePushPrefs().then(() => {
       if (usePush.getState().off) return
       return primeNotifications().then(() => primePush())
     })
-  }, [hydrated, engines, pushOff])
+  }, [hydrated, hasPaired, pushOff])
   useEffect(watchNodes, [])
   useEffect(installSpeechListeners, [])
   // 96 §5: the island webview drives dictation for the voice panel; the overlays install nothing but their route's `point:*`.

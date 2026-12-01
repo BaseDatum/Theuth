@@ -30,16 +30,19 @@ use objc2_user_notifications::{
     UNNotificationResponse, UNNotificationSettings, UNPushNotificationTrigger,
     UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::oneshot;
 
+use crate::events::EventBuffer;
 use crate::models::{
-    EVENT_PUSH_TAPPED, EVENT_PUSH_TOKEN, FAMILY_APNS, PushPermission, PushStatusPayload,
-    PushTokenPayload, encode_apns_token,
+    FAMILY_APNS, PushPermission, PushStatusPayload, PushTokenPayload, encode_apns_token,
 };
 
 /// Timeout waiting for `didRegisterForRemoteNotificationsWithDeviceToken:` or `didFailToRegister…`.
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `NSCocoaErrorDomain` code 3000: no valid `aps-environment` entitlement string found for the app.
+const APNS_NO_ENTITLEMENT_ERROR_CODE: isize = 3000;
 
 type DidRegisterImp = unsafe extern "C-unwind" fn(&AnyObject, Sel, &AnyObject, *mut NSData);
 type DidFailImp = unsafe extern "C-unwind" fn(&AnyObject, Sel, &AnyObject, *mut NSError);
@@ -51,6 +54,7 @@ struct IosState {
     emit_token: Option<TokenEmitter>,
     emit_tapped: Option<TapEmitter>,
     cached: Option<PushTokenPayload>,
+    unavailable: bool,
     pending: Vec<oneshot::Sender<Option<PushTokenPayload>>>,
 }
 
@@ -75,21 +79,34 @@ pub(crate) fn init<R: Runtime>(app: &AppHandle<R>) {
     {
         let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
         st.emit_token = Some(Arc::new(move |payload: PushTokenPayload| {
-            let _ = token_app.emit(EVENT_PUSH_TOKEN, payload);
+            token_app.state::<EventBuffer>().on_token(&token_app, payload);
         }));
         st.emit_tapped = Some(Arc::new(move || {
-            let _ = tap_app.emit(EVENT_PUSH_TAPPED, serde_json::json!({}));
+            tap_app.state::<EventBuffer>().on_tap(&tap_app);
         }));
     }
 
     // Install delegates early on the main thread so cold-start push taps are observed even before
-    // the webview calls `plugin:push|register`.
-    let _ = app.run_on_main_thread(|| {
-        if let Some(mtm) = MainThreadMarker::new() {
-            install_center_delegate(mtm);
-            let _ = install_app_delegate_methods(mtm);
+    // the webview mounts and invokes `plugin:push|ready`. When `setup` already runs on the main
+    // thread (during `didFinishLaunchingWithOptions:`), install synchronously so UIKit/UNCenter
+    // delivers cold-launch notification responses to our delegate.
+    if let Some(mtm) = MainThreadMarker::new() {
+        install_center_delegate(mtm);
+        if !install_app_delegate_methods(mtm) {
+            let _ = app.run_on_main_thread(|| {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    let _ = install_app_delegate_methods(mtm);
+                }
+            });
         }
-    });
+    } else {
+        let _ = app.run_on_main_thread(|| {
+            if let Some(mtm) = MainThreadMarker::new() {
+                install_center_delegate(mtm);
+                let _ = install_app_delegate_methods(mtm);
+            }
+        });
+    }
 }
 
 /// Request notification authorization (when undecided), register with APNs, and resolve with the
@@ -183,14 +200,13 @@ pub(crate) async fn status<R: Runtime>(_app: AppHandle<R>) -> Result<PushStatusP
         _ => PushPermission::Unknown,
     };
 
-    let token = state()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .cached
-        .clone();
+    let (token, unavailable) = {
+        let st = state().lock().unwrap_or_else(|e| e.into_inner());
+        (st.cached.clone(), st.unavailable)
+    };
 
     Ok(PushStatusPayload {
-        supported: true,
+        supported: !unavailable,
         permission,
         registered: token.is_some(),
         token,
@@ -247,8 +263,9 @@ fn install_app_delegate_methods(mtm: MainThreadMarker) -> bool {
         return true;
     }
 
+    let app = UIApplication::sharedApplication(mtm);
     // SAFETY: called on the main thread; `delegate()` returns tao's live `AppDelegate`.
-    let Some(delegate) = (unsafe { UIApplication::sharedApplication(mtm).delegate() }) else {
+    let Some(delegate) = (unsafe { app.delegate() }) else {
         tracing::warn!("push: UIApplication.delegate is nil; cannot install APNs delegate methods");
         return false;
     };
@@ -260,20 +277,35 @@ fn install_app_delegate_methods(mtm: MainThreadMarker) -> bool {
     let cls_mut = (cls as *const AnyClass).cast_mut();
 
     // SAFETY: both callbacks match the ObjC `v@:@@` encoding (void return, self, _cmd,
-    // `UIApplication*`, `NSData*` / `NSError*`). `class_addMethod` is idempotent.
-    unsafe {
-        ffi::class_addMethod(
+    // `UIApplication*`, `NSData*` / `NSError*`). `class_addMethod` is idempotent and returns
+    // `YES` only when the method was added to `cls` on this call.
+    let (added_register, added_fail) = unsafe {
+        let added_register = ffi::class_addMethod(
             cls_mut,
             sel!(application:didRegisterForRemoteNotificationsWithDeviceToken:),
             transmute::<DidRegisterImp, Imp>(did_register_for_remote_notifications),
             c"v@:@@".as_ptr(),
-        );
-        ffi::class_addMethod(
+        )
+        .as_bool();
+        let added_fail = ffi::class_addMethod(
             cls_mut,
             sel!(application:didFailToRegisterForRemoteNotificationsWithError:),
             transmute::<DidFailImp, Imp>(did_fail_to_register_for_remote_notifications),
             c"v@:@@".as_ptr(),
-        );
+        )
+        .as_bool();
+        (added_register, added_fail)
+    };
+
+    if added_register || added_fail {
+        // UIKit caches `respondsToSelector:` results when `setDelegate:` is called; toggling
+        // `None` -> `Some(&same_delegate)` on the main thread forces UIKit to re-read the newly
+        // attached APNs delegate methods.
+        // SAFETY: `delegate` is retained locally across the reset on the main thread.
+        unsafe {
+            app.setDelegate(None);
+            app.setDelegate(Some(&delegate));
+        }
     }
 
     APP_DELEGATE_INSTALLED.store(true, Ordering::Release);
@@ -312,10 +344,16 @@ unsafe extern "C-unwind" fn did_fail_to_register_for_remote_notifications(
     error: *mut NSError,
 ) {
     // SAFETY: UIKit passes a valid `NSError*` (or nil) for the duration of this callback.
-    let desc = unsafe { error.as_ref() }
+    let err_ref = unsafe { error.as_ref() };
+    let code = err_ref.map(|e| e.code());
+    let desc = err_ref
         .map(|e| e.localizedDescription().to_string())
         .unwrap_or_else(|| "unknown error".to_owned());
-    tracing::warn!("push: APNs registration failed: {desc}");
+    tracing::warn!(code, "push: APNs registration failed: {desc}");
+    if code == Some(APNS_NO_ENTITLEMENT_ERROR_CODE) {
+        let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+        st.unavailable = true;
+    }
     resolve_pending(None);
 }
 
@@ -329,6 +367,7 @@ fn bundle_identifier() -> String {
 fn on_token_received(payload: PushTokenPayload) {
     let emitter = {
         let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+        st.unavailable = false;
         st.cached = Some(payload.clone());
         for tx in st.pending.drain(..) {
             let _ = tx.send(Some(payload.clone()));

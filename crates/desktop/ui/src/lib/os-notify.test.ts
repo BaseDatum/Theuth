@@ -71,49 +71,55 @@ test('desktop sends local notification when hidden and skips when focused + visi
   expect(mockSendNotification).not.toHaveBeenCalled()
 })
 
-test('mobile suppresses local notifyIfHidden ONLY for active remote engine with relay_push === true and active reg', async () => {
+test('mobile suppresses local notifyIfHidden ONLY for active remote engine with enabled && relay_push and active reg', async () => {
   env.container = 'ios'
   usePush.setState({
     reg: REG,
     off: false,
     states: {
       'eng-push': { enabled: true, relay_push: true },
+      'eng-disabled': { enabled: false, relay_push: true },
       'eng-no-relay': { enabled: true, relay_push: false },
       'eng-old': 'unsupported',
     },
     hashes: {},
   })
 
-  // Active remote engine with relay_push === true -> suppressed (no duplicate banner).
+  // Active remote engine with enabled === true and relay_push === true -> suppressed (no duplicate banner).
   useEngines.setState({ active: 'eng-push' })
   await notifyIfHidden('theuth', 'Response ready')
   expect(mockSendNotification).not.toHaveBeenCalled()
 
+  // Remote engine with push disabled on the engine (enabled: false) keeps local fallback.
+  useEngines.setState({ active: 'eng-disabled' })
+  await notifyIfHidden('theuth', 'Engine push disabled')
+  expect(mockSendNotification).toHaveBeenCalledTimes(1)
+
   // iOS LOCAL keeps local notifications even while remote push is registered!
   useEngines.setState({ active: LOCAL })
   await notifyIfHidden('theuth', 'Local turn done')
-  expect(mockSendNotification).toHaveBeenCalledTimes(1)
+  expect(mockSendNotification).toHaveBeenCalledTimes(2)
 
   // Remote engine whose relay lacks push support keeps local fallback.
   useEngines.setState({ active: 'eng-no-relay' })
   await notifyIfHidden('theuth', 'Fallback 1')
-  expect(mockSendNotification).toHaveBeenCalledTimes(2)
+  expect(mockSendNotification).toHaveBeenCalledTimes(3)
 
   // Old remote engine ('unsupported') keeps local fallback.
   useEngines.setState({ active: 'eng-old' })
   await notifyIfHidden('theuth', 'Fallback 2')
-  expect(mockSendNotification).toHaveBeenCalledTimes(3)
+  expect(mockSendNotification).toHaveBeenCalledTimes(4)
 
   // Push turned off on device -> keeps local fallback.
   useEngines.setState({ active: 'eng-push' })
   usePush.setState({ off: true })
   await notifyIfHidden('theuth', 'Fallback 3')
-  expect(mockSendNotification).toHaveBeenCalledTimes(4)
+  expect(mockSendNotification).toHaveBeenCalledTimes(5)
 
   // No platform token (reg: null) -> keeps local fallback.
   usePush.setState({ off: false, reg: null })
   await notifyIfHidden('theuth', 'Fallback 4')
-  expect(mockSendNotification).toHaveBeenCalledTimes(5)
+  expect(mockSendNotification).toHaveBeenCalledTimes(6)
 })
 
 test('primeNotifications is a no-op on desktop, prompts on iOS, and prompts + creates channels on Android', async () => {

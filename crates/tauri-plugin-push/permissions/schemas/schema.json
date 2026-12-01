@@ -295,6 +295,18 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the ready command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ready",
+          "markdownDescription": "Enables the ready command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ready command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ready",
+          "markdownDescription": "Denies the ready command without any pre-configured scope."
+        },
+        {
           "description": "Enables the register command without any pre-configured scope.",
           "type": "string",
           "const": "allow-register",
@@ -331,10 +343,10 @@
           "markdownDescription": "Denies the unregister command without any pre-configured scope."
         },
         {
-          "description": "42: remote push notification registration — register for APNs/FCM tokens, unregister, and read push status.\n\n#### This default permission set includes:\n\n- `allow-register`\n- `allow-unregister`\n- `allow-status`",
+          "description": "42: remote push notification registration — register for APNs/FCM tokens, unregister, read push status, and signal event listener readiness.\n\n#### This default permission set includes:\n\n- `allow-register`\n- `allow-unregister`\n- `allow-status`\n- `allow-ready`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "42: remote push notification registration — register for APNs/FCM tokens, unregister, and read push status.\n\n#### This default permission set includes:\n\n- `allow-register`\n- `allow-unregister`\n- `allow-status`"
+          "markdownDescription": "42: remote push notification registration — register for APNs/FCM tokens, unregister, read push status, and signal event listener readiness.\n\n#### This default permission set includes:\n\n- `allow-register`\n- `allow-unregister`\n- `allow-status`\n- `allow-ready`"
         }
       ]
     }

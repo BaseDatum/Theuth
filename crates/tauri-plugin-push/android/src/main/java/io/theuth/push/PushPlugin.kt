@@ -45,15 +45,14 @@ private const val EXTRA_PUSH_TAP_CONSUMED = "io.theuth.push.tap_consumed"
     ]
 )
 class PushPlugin(private val activity: Activity) : Plugin(activity) {
-    @Volatile
+    private val eventLock = Any()
     private var pendingTap: Boolean = false
-
-    @Volatile
     private var pendingToken: JSObject? = null
 
     companion object {
-        @Volatile
+        private val instanceLock = Any()
         private var instance: PushPlugin? = null
+        private var earlyToken: JSObject? = null
 
         internal fun saveCachedFid(context: Context, fid: String) {
             context.applicationContext
@@ -90,14 +89,27 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
         internal fun onInstallationIdRegistered(context: Context, fid: String) {
             saveCachedFid(context, fid)
             val payload = buildTokenPayload(context.packageName, fid)
-            instance?.emitToken(payload)
+            val plugin = synchronized(instanceLock) {
+                val current = instance
+                if (current == null) {
+                    earlyToken = payload
+                }
+                current
+            }
+            plugin?.emitToken(payload)
         }
     }
 
     override fun load(webView: WebView) {
         super.load(webView)
-        instance = this
+        val queuedEarlyToken = synchronized(instanceLock) {
+            instance = this
+            val tok = earlyToken
+            earlyToken = null
+            tok
+        }
         ensureNotificationChannels()
+        queuedEarlyToken?.let { emitToken(it) }
         activity.intent?.let { handlePushIntent(it) }
     }
 
@@ -108,15 +120,28 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     override fun registerListener(invoke: Invoke) {
-        super.registerListener(invoke)
-        if (pendingTap && hasListener(EVENT_PUSH_TAPPED)) {
-            pendingTap = false
-            trigger(EVENT_PUSH_TAPPED, JSObject())
+        val (queuedToken, shouldTap) = synchronized(eventLock) {
+            super.registerListener(invoke)
+            val tok = if (hasListener(EVENT_PUSH_TOKEN)) {
+                val t = pendingToken
+                pendingToken = null
+                t
+            } else {
+                null
+            }
+            val tap = if (pendingTap && hasListener(EVENT_PUSH_TAPPED)) {
+                pendingTap = false
+                true
+            } else {
+                false
+            }
+            tok to tap
         }
-        val queuedToken = pendingToken
-        if (queuedToken != null && hasListener(EVENT_PUSH_TOKEN)) {
-            pendingToken = null
+        if (queuedToken != null) {
             trigger(EVENT_PUSH_TOKEN, queuedToken)
+        }
+        if (shouldTap) {
+            trigger(EVENT_PUSH_TAPPED, JSObject())
         }
     }
 
@@ -168,6 +193,12 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun unregister(invoke: Invoke) {
         clearCachedFid(activity)
+        synchronized(instanceLock) {
+            earlyToken = null
+        }
+        synchronized(eventLock) {
+            pendingToken = null
+        }
         if (isFirebaseAvailable()) {
             runCatching {
                 FirebaseMessaging.getInstance().unregister()
@@ -247,10 +278,16 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun emitToken(payload: JSObject) {
-        if (hasListener(EVENT_PUSH_TOKEN)) {
+        val deliverNow = synchronized(eventLock) {
+            if (hasListener(EVENT_PUSH_TOKEN)) {
+                true
+            } else {
+                pendingToken = payload
+                false
+            }
+        }
+        if (deliverNow) {
             trigger(EVENT_PUSH_TOKEN, payload)
-        } else {
-            pendingToken = payload
         }
     }
 
@@ -261,10 +298,16 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         intent.putExtra(EXTRA_PUSH_TAP_CONSUMED, true)
-        if (hasListener(EVENT_PUSH_TAPPED)) {
+        val deliverNow = synchronized(eventLock) {
+            if (hasListener(EVENT_PUSH_TAPPED)) {
+                true
+            } else {
+                pendingTap = true
+                false
+            }
+        }
+        if (deliverNow) {
             trigger(EVENT_PUSH_TAPPED, JSObject())
-        } else {
-            pendingTap = true
         }
     }
 

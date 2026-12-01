@@ -11,7 +11,16 @@ export async function notifyIfHidden(title: string, body: string): Promise<void>
   const active = useEngines.getState().active
   const push = usePush.getState()
   const engineState = push.states[active]
-  if (isMobile() && active !== LOCAL && !push.off && push.reg && engineState && engineState !== 'unsupported' && engineState.relay_push) {
+  if (
+    isMobile() &&
+    active !== LOCAL &&
+    !push.off &&
+    push.reg &&
+    engineState &&
+    engineState !== 'unsupported' &&
+    engineState.enabled &&
+    engineState.relay_push
+  ) {
     return
   }
   if (document.hasFocus() && (await getCurrentWindow().isVisible())) return
