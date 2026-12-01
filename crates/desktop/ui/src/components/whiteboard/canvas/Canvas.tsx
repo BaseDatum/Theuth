@@ -1166,31 +1166,35 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }), [boxOf, captions, commit, dark, doc, focus, freeSpot, host, rf, store, undo, windowRect, worldView])
 
   // ---- React Flow callbacks ----
-  /** `--wb-zoom` on the wrapper: frame bands and link hit strokes keep a constant screen size (canvas.css). Written on
-   *  a zoom change only, never per pan frame. */
+  /** `--wb-zoom` on the wrapper: frame bands and link hit strokes keep a constant screen size (canvas.css).
+   *  During a gesture, quantized to >10 % relative changes to avoid full-subtree restyles per tick; exact on move end. */
   const zoomVar = useRef(0)
-  const setZoomVar = useCallback((z: number) => {
-    if (z === zoomVar.current || !wrap.current) return
+  const setZoomVar = useCallback((z: number, exact = false) => {
+    if (!wrap.current) return
+    const prev = zoomVar.current
+    if (z === prev) return
+    if (!exact && prev > 0 && Math.abs(z - prev) / prev <= 0.1) return
     zoomVar.current = z
     wrap.current.style.setProperty('--wb-zoom', String(z))
   }, [])
   const onMove = useCallback((ev: unknown, v: Viewport) => {
     if (ev) fitted.current = true // the owner moved: no late fit
     viewRef.current = { x: v.x, y: v.y, zoom: v.zoom }
-    setZoomVar(v.zoom)
+    setZoomVar(v.zoom, false)
     hoverRepaint.current()
     onViewChange?.(viewRef.current, 'move')
   }, [onViewChange, setZoomVar])
   const onMoveEnd = useCallback((_: unknown, v: Viewport) => {
     viewRef.current = { x: v.x, y: v.y, zoom: v.zoom }
+    setZoomVar(v.zoom, true)
     onViewChange?.(viewRef.current, 'end')
     recomputeLod()
     scheduleSnapshots()
-  }, [onViewChange, recomputeLod, scheduleSnapshots])
+  }, [onViewChange, recomputeLod, scheduleSnapshots, setZoomVar])
   const onInit = useCallback(() => {
     const v = rf.getViewport()
     viewRef.current = { x: v.x, y: v.y, zoom: v.zoom }
-    setZoomVar(v.zoom)
+    setZoomVar(v.zoom, true)
     onViewChange?.(viewRef.current, 'end')
     recomputeLod()
   }, [onViewChange, recomputeLod, rf, setZoomVar])
