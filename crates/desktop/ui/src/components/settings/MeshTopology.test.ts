@@ -154,6 +154,7 @@ test('buildMeshTopologyGraph: hub-centred ordering, class icons, LAN solid w/ RT
     mesh: { connected: true, device_id: 'mesh-dev-1234' },
     devices: [],
     pairing: null,
+    push: true,
   }
   const g = buildMeshTopologyGraph(BASE_MESH, [], linkStatus)
   expect(g.direction).toBe('TB')

@@ -2,11 +2,14 @@ import { Format, cancel, checkPermissions, openAppSettings, requestPermissions, 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { notify as toast } from '@/lib/notify'
-import { isMobile } from '@/lib/platform'
+import { container } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 /** The barcode scanner plugin runs in the mobile shells (iOS and Android); desktops and the browser have no camera path. */
-export const scannerAvailable = (): boolean => isMobile()
+export const scannerAvailable = (): boolean => {
+  const c = container()
+  return c === 'ios' || c === 'android'
+}
 
 export type QrScan = {
   /** The camera is up: render `ScanningView` (only `.qr-scan-ui` stays painted). */

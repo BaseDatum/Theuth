@@ -29,8 +29,7 @@ import { isMobile } from '@/lib/platform'
 import { usePush } from '@/lib/push'
 import { useApi } from '@/lib/rpc'
 import { type Engine, LOCAL, LOCAL_NAME, type Presence, hasLocal, useEngines } from '@/link/engines'
-import type { MethodMap } from '@/rpc/bindings/client'
-import type { DeviceInfo, LinkStatus, PairingPayload } from "@/rpc/bindings/method.nodes.output"
+import type { DeviceInfo, PairingPayload } from "@/rpc/bindings/method.nodes.output"
 import type { LinkEvent } from "@/rpc/bindings/event.link_2eevents.output"
 import { RpcError } from '@/rpc/client'
 import { useConnection } from '@/store/connection'
@@ -82,7 +81,7 @@ export function DevicesTab() {
 
 function NodeSide() {
   const canQuery1 = useQuerySupport(["link_status"])
-  const canSetPush = useSupported({ methods: ['link_set_push' as keyof MethodMap] })
+  const canSetPush = useSupported({ methods: ['link_set_push'] })
   const api = useApi()
   const client = useConnection((st) => st.client)
   const qc = useQueryClient()
@@ -172,7 +171,7 @@ function NodeSide() {
           >
             <Switch
               aria-label="Push notifications"
-              checked={(s as LinkStatus & { push?: boolean }).push ?? true}
+              checked={s.push ?? true}
               disabled={setPush.isPending || !s.enabled}
               onCheckedChange={(v) => setPush.mutate(v)}
             />

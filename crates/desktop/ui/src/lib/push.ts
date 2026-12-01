@@ -9,7 +9,6 @@ import { primeNotifications } from '@/lib/os-notify'
 import { isMobile } from '@/lib/platform'
 import { LOCAL, useEngines } from '@/link/engines'
 import { idbGet, idbPut } from '@/link/idb'
-import type { MethodMap } from '@/rpc/bindings/client'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 import { type RpcClient, RpcError } from '@/rpc/client'
 import { type Discovery, UnsupportedCapability, ready, supports } from '@/rpc/discovery'
@@ -47,7 +46,6 @@ export type PushStore = {
 
 const PREFS_KEY = 'push:prefs'
 const HASHES_KEY = 'push:hashes'
-const DEVICE_PUSH_REGISTER = 'device_push_register' as keyof MethodMap
 const FOREGROUND_SCAN_GAP_MS = 5_000
 const ALERT_WINDOW_SLACK_MS = 5_000
 
@@ -191,7 +189,7 @@ export async function syncEnginePush(
 ): Promise<void> {
   if (engineId === LOCAL || !isMobile()) return
   if (!ready(discovery)) return
-  if (!supports(discovery, { methods: [DEVICE_PUSH_REGISTER] })) {
+  if (!supports(discovery, { methods: ['device_push_register'] })) {
     usePush.setState((s) =>
       s.states[engineId] === 'unsupported' ? s : { states: { ...s.states, [engineId]: 'unsupported' } },
     )

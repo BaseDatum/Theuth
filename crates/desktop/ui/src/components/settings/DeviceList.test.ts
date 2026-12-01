@@ -9,7 +9,7 @@ import { INACTIVE_MS, groupDevices } from './devices'
 
 const NOW = 1_000 * INACTIVE_MS
 const DAY = 24 * 60 * 60 * 1000
-const dev = (id: string, over: Partial<DeviceInfo> = {}): DeviceInfo => ({ id, name: id, platform: 'ios', paired_ms: NOW - 200 * DAY, last_seen_ms: NOW - DAY, revoked: false, ...over })
+const dev = (id: string, over: Partial<DeviceInfo> = {}): DeviceInfo => ({ id, name: id, platform: 'ios', paired_ms: NOW - 200 * DAY, last_seen_ms: NOW - DAY, revoked: false, push: false, ...over })
 
 const phone = dev('phone')
 const ipad = dev('ipad', { last_seen_ms: NOW - 91 * DAY })
@@ -42,8 +42,8 @@ test('rows show platform, last seen and status; revoked rows stay collapsed', ()
 })
 
 test('42 §8.3: DeviceList formats android platform and shows a push bell icon when push is true', () => {
-  const pixel = { ...dev('pixel', { platform: 'android' }), push: true } as DeviceInfo
-  const quiet = { ...dev('quiet', { platform: 'ios' }), push: false } as DeviceInfo
+  const pixel = dev('pixel', { platform: 'android', push: true })
+  const quiet = dev('quiet', { platform: 'ios', push: false })
   const html = renderToStaticMarkup(
     h(DeviceList, { devices: [pixel, quiet], online: new Set<string>(), now: NOW, onRename() {}, onRevoke() {} }),
   )
