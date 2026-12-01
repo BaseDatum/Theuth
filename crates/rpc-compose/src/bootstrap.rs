@@ -224,59 +224,6 @@ async fn push_feed(rt: Runtime) {
     feed.kill();
 }
 
-#[cfg(test)]
-mod push_feed_tests {
-    use super::alert_note_of;
-    use roster::alert::{Alert, AlertClass};
-    use roster::attention::{AttentionItem, AttentionKind, AttentionStop, StopOutcome};
-
-    fn item_with(kind: AttentionKind, class: AlertClass, outcome: Option<StopOutcome>) -> AttentionItem {
-        let mut it = AttentionItem::new("id:1".into(), kind, "title".into(), None, 100);
-        it.alert = Some(Alert {
-            id: "id:1@100".into(),
-            class,
-            why: "why".into(),
-            at_ms: 100,
-        });
-        it.stop = outcome.map(|o| AttentionStop {
-            outcome: o,
-            reason: String::new(),
-            error: None,
-        });
-        it
-    }
-
-    #[test]
-    fn maps_roster_alerts_to_push_events() {
-        let no_alert = AttentionItem::new("approval:1".into(), AttentionKind::Approval, "t".into(), None, 1);
-        assert_eq!(alert_note_of(&no_alert), None);
-
-        let needs = item_with(AttentionKind::Approval, AlertClass::NeedsYou, None);
-        assert_eq!(
-            alert_note_of(&needs),
-            Some(link::AlertNote {
-                id: "id:1@100".into(),
-                event: link::push::EVENT_NEEDS_YOU,
-            })
-        );
-
-        let finished_ok = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Finished));
-        assert_eq!(alert_note_of(&finished_ok).unwrap().event, link::push::EVENT_RESPONSE_READY);
-
-        let finished_none = item_with(AttentionKind::Finished, AlertClass::Finished, None);
-        assert_eq!(alert_note_of(&finished_none).unwrap().event, link::push::EVENT_RESPONSE_READY);
-
-        let failed = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Failed));
-        assert_eq!(alert_note_of(&failed).unwrap().event, link::push::EVENT_TURN_FAILED);
-
-        let timed_out = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::TimedOut));
-        assert_eq!(alert_note_of(&timed_out).unwrap().event, link::push::EVENT_TURN_FAILED);
-
-        let cancelled = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Cancelled));
-        assert_eq!(alert_note_of(&cancelled), None, "cancelled turns never push");
-    }
-}
-
 /// Assemble RPC methods over the single owner-declared wire feed.
 pub async fn methods(rt: Runtime, module: ModuleFactory) -> jsonrpsee::Methods {
     use wire::RuntimeWire as _;
@@ -329,4 +276,57 @@ fn load_token(path: &Path) -> anyhow::Result<Arc<str>> {
     );
     platform::files::write_private(path, token.as_bytes())?;
     Ok(token.into())
+}
+
+#[cfg(test)]
+mod push_feed_tests {
+    use super::alert_note_of;
+    use roster::alert::{Alert, AlertClass};
+    use roster::attention::{AttentionItem, AttentionKind, AttentionStop, StopOutcome};
+
+    fn item_with(kind: AttentionKind, class: AlertClass, outcome: Option<StopOutcome>) -> AttentionItem {
+        let mut it = AttentionItem::new("id:1".into(), kind, "title".into(), None, 100);
+        it.alert = Some(Alert {
+            id: "id:1@100".into(),
+            class,
+            why: "why".into(),
+            at_ms: 100,
+        });
+        it.stop = outcome.map(|o| AttentionStop {
+            outcome: o,
+            reason: String::new(),
+            error: None,
+        });
+        it
+    }
+
+    #[test]
+    fn maps_roster_alerts_to_push_events() {
+        let no_alert = AttentionItem::new("approval:1".into(), AttentionKind::Approval, "t".into(), None, 1);
+        assert_eq!(alert_note_of(&no_alert), None);
+
+        let needs = item_with(AttentionKind::Approval, AlertClass::NeedsYou, None);
+        assert_eq!(
+            alert_note_of(&needs),
+            Some(link::AlertNote {
+                id: "id:1@100".into(),
+                event: link::push::EVENT_NEEDS_YOU,
+            })
+        );
+
+        let finished_ok = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Finished));
+        assert_eq!(alert_note_of(&finished_ok).unwrap().event, link::push::EVENT_RESPONSE_READY);
+
+        let finished_none = item_with(AttentionKind::Finished, AlertClass::Finished, None);
+        assert_eq!(alert_note_of(&finished_none).unwrap().event, link::push::EVENT_RESPONSE_READY);
+
+        let failed = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Failed));
+        assert_eq!(alert_note_of(&failed).unwrap().event, link::push::EVENT_TURN_FAILED);
+
+        let timed_out = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::TimedOut));
+        assert_eq!(alert_note_of(&timed_out).unwrap().event, link::push::EVENT_TURN_FAILED);
+
+        let cancelled = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Cancelled));
+        assert_eq!(alert_note_of(&cancelled), None, "cancelled turns never push");
+    }
 }

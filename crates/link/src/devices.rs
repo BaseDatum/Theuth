@@ -319,26 +319,24 @@ impl Devices {
     }
 
     /// Set or clear push registration for an active row by `Device.id` (42 §5.2).
-    /// Writes `Op::SetPush` and returns `Ok(true)` iff the target registration changed;
-    /// `Ok(false)` when unchanged; `Err(())` when unknown or revoked.
-    pub fn set_push(&mut self, id: &str, push: Option<PushReg>) -> Result<bool, ()> {
-        let Some(row) = self.rows.iter_mut().find(|r| r.id == id && r.active()) else {
-            return Err(());
-        };
+    /// Writes `Op::SetPush` and returns `Some(true)` iff the target registration changed;
+    /// `Some(false)` when unchanged; `None` when unknown or revoked.
+    pub fn set_push(&mut self, id: &str, push: Option<PushReg>) -> Option<bool> {
+        let row = self.rows.iter_mut().find(|r| r.id == id && r.active())?;
         let unchanged = match (&row.push, &push) {
             (None, None) => true,
             (Some(cur), Some(next)) => cur.same_target(next),
             _ => false,
         };
         if unchanged {
-            return Ok(false);
+            return Some(false);
         }
         row.push = push.clone();
         self.write(Op::SetPush {
             id: id.to_owned(),
             push,
         });
-        Ok(true)
+        Some(true)
     }
 
     fn write(&self, op: Op) {

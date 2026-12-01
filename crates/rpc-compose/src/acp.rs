@@ -1338,8 +1338,8 @@ mod tests {
         use std::sync::OnceLock;
         use std::time::Duration;
 
-        static SEEN: OnceLock<parking_lot::Mutex<Vec<(SessionId, Option<CancelScope>)>>> =
-            OnceLock::new();
+        type SeenCancels = parking_lot::Mutex<Vec<(SessionId, Option<CancelScope>)>>;
+        static SEEN: OnceLock<SeenCancels> = OnceLock::new();
         let seen = SEEN.get_or_init(|| parking_lot::Mutex::new(Vec::new()));
         seen.lock().clear();
 

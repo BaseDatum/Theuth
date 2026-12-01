@@ -395,7 +395,7 @@ mod tests {
         use crate::mesh_uplink::testing::{ctx as test_ctx, identity, until};
         use crate::state::{ConnHandle, Ctx, UplinkHandle};
         use crate::types::{
-            AlertNote, Alerts, DevicesList, LinkEvent, PushGone, SetPush, SetPushEnabled, Status,
+            AlertNote, Alerts, DevicesList, SetPush, SetPushEnabled, Status,
         };
         use crate::uplink::{
             CAP_PUSH, CAP_PUSH_GONE, OP_HELLO, OP_PUSH, OP_PUSH_GONE, frame, parse,

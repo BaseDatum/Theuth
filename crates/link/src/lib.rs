@@ -620,7 +620,7 @@ impl Message<SetPush> for LinkActor {
                 }
                 None => None,
             };
-            let changed = st.devices.set_push(&row_id, push_reg).map_err(|()| {
+            let changed = st.devices.set_push(&row_id, push_reg).ok_or_else(|| {
                 PushRegisterError {
                     code: rpc_core::UNAUTHORIZED,
                     message: "unknown or revoked device".into(),

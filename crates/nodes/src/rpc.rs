@@ -364,20 +364,21 @@ impl NetworkApiServer for Server {
             send(&actor, mesh::SetHubPref(mesh::HubPref::Eligible)).await?;
         }
         for peer in &status.peers {
-            if peer.id != id && peer.reachable && peer.hub_pref == mesh::HubPref::Prefer {
-                if let Err(e) = forward::to_peer::<serde_json::Value>(
+            if peer.id != id
+                && peer.reachable
+                && peer.hub_pref == mesh::HubPref::Prefer
+                && let Err(e) = forward::to_peer::<serde_json::Value>(
                     ext,
                     &mesh::PeerId(peer.id.0.clone()),
                     "mesh_set_hub",
                     serde_json::json!({ "pref": mesh::HubPref::Eligible }),
                 )
                 .await
-                {
-                    tracing::warn!(
-                        peer = %peer.id,
-                        "mesh_force_hub: demote prefer peer failed: {e}"
-                    );
-                }
+            {
+                tracing::warn!(
+                    peer = %peer.id,
+                    "mesh_force_hub: demote prefer peer failed: {e}"
+                );
             }
         }
 

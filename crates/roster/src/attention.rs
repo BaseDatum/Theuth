@@ -1850,7 +1850,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
     let unlocks_fut = async {
         match &secrets_actor {
             Some(s) => s
-                .ask(secrets::GetExternals)
+                .ask(secrets::connections::GetExternals)
                 .await
                 .ok()
                 .map(|ext| ext.unlock_requests())
@@ -3425,7 +3425,7 @@ impl Attention {
                 let Some(s) = secrets::actor() else {
                     return AttentionOutcome::failed(id, "the secrets actor is not running");
                 };
-                match s.ask(secrets::GetExternals).await {
+                match s.ask(secrets::connections::GetExternals).await {
                     Ok(ext) => {
                         if ext.answer_unlock(secrets::RequestId(rid), None) {
                             AttentionOutcome::of(id, R::ProceedWithout)
@@ -6098,7 +6098,7 @@ mod tests {
         let store = Store::open(&dir.path().join("roster.sqlite")).await.unwrap();
         let actor = Attention::start(&rt, &store).await.unwrap();
         // Wait for initial boot gather to finish.
-        let _ = actor.ask(ForceRecheck).await.unwrap().unwrap();
+        let _ = actor.ask(ForceRecheck).await.unwrap();
 
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         struct CountingSource(std::sync::Arc<std::sync::atomic::AtomicUsize>);
