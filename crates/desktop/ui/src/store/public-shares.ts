@@ -51,18 +51,23 @@ export const usePublicShares = create<PublicSharesState>()((set) => ({
   reset: () => set((st) => ({ ...EMPTY, edgePending: st.edgePending })),
 }))
 
-/** Reachable now or about to be: `live`, `offline` (comes back by itself) and `pending` (goes live when its certificate lands). */
-export const isActive = (s: Pick<Share, 'state'>) => s.state !== 'stopped'
-export const isLive = (s: Pick<Share, 'state'>) => s.state === 'live' || s.state === 'offline'
+/** Permanent webhook receiver share (`Source::Receiver`): never counted as a temporary public share. */
+export const isEventsShare = (s: Pick<Share, 'source'>) => s.source === 'receiver'
+export const isTemporaryShare = (s: Pick<Share, 'source'>) => s.source !== 'receiver'
+
+/** Reachable now or about to be (temporary public shares only; permanent events shares excluded). */
+export const isActive = (s: Pick<Share, 'state' | 'source'>) => s.state !== 'stopped' && isTemporaryShare(s)
+export const isLive = (s: Pick<Share, 'state' | 'source'>) => (s.state === 'live' || s.state === 'offline') && isTemporaryShare(s)
 
 export type Summary = { live: number; pending: number; visitors: number | null }
 
-/** What the strip and the tray count. `visitors` covers this engine's shares only (others' counts are P2), `null` before any traffic. */
+/** What the pill and the tray count (temporary shares only). `visitors` covers this engine's shares only, `null` before any traffic. */
 export function summarize(shares: Record<string, Share>, traffic: Record<string, ShareTraffic>): Summary {
   let live = 0
   let pending = 0
   let visitors: number | null = null
   for (const s of Object.values(shares)) {
+    if (!isTemporaryShare(s)) continue
     if (isLive(s)) live++
     else if (s.state === 'pending') pending++
     else continue
@@ -72,17 +77,120 @@ export function summarize(shares: Record<string, Share>, traffic: Record<string,
   return { live, pending, visitors }
 }
 
-/** `Sharing publicly · 2 live (1 on this machine, 1 on Studio) · 1 pending · 14 visitors`; `null` when nothing is
- * active (no strip). `machines` = `machineBreakdown`, after the counts. */
-export function stripLabel(sum: Summary, machines: string | null = null): string | null {
-  if (sum.live + sum.pending === 0) return null
-  const counts: string[] = []
-  if (sum.live > 0) counts.push(`${sum.live} live`)
-  if (sum.pending > 0) counts.push(`${sum.pending} pending`)
-  if (machines) counts[counts.length - 1] += ` (${machines})`
-  const parts = [sum.live > 0 ? 'Sharing publicly' : 'Going public', ...counts]
-  if (sum.visitors !== null) parts.push(sum.visitors === 1 ? '1 visitor' : `${sum.visitors} visitors`)
-  return parts.join(' · ')
+/** Last-5-minutes danger threshold for the status-bar public-share pill. */
+export const DANGER_WINDOW_MS = 5 * 60_000
+/** Under 10 minutes, the pill switches to `m:ss` and ticks once per second. */
+export const FAST_TICK_WINDOW_MS = 10 * 60_000
+
+/** `demo.sky.tun.zip` or `sky.tun.zip/docs`. */
+export function shareHostPath(s: Pick<Share, 'host' | 'path'>): string {
+  return s.path && s.path !== '/' ? `${s.host}${s.path}` : s.host
+}
+
+/** Short source kind for the status-bar popover (`port 5173`, `dir`, `webhook receiver`). */
+export function shareSourceKind(source: ShareSource): string {
+  if (source === 'receiver') return 'webhook receiver'
+  return 'port' in source ? `port ${source.port}` : 'dir'
+}
+
+/** Earliest finite `expires_ms` among `shares`, or `null` when none have an expiry yet. */
+export function soonestExpiryMs(shares: readonly Pick<Share, 'expires_ms'>[]): number | null {
+  let min: number | null = null
+  for (const s of shares) {
+    if (s.expires_ms !== null && (min === null || s.expires_ms < min)) min = s.expires_ms
+  }
+  return min
+}
+
+/** Whether the soonest-expiring share is in its final 5 minutes. */
+export function isInDangerWindow(soonestMs: number | null, now: number): boolean {
+  return soonestMs !== null && soonestMs - now <= DANGER_WINDOW_MS
+}
+
+/** Compact countdown for the status-bar pill: `7h`, `41m`, `4:12` under 10 min, `0:00` once reached; `null` for no expiry. */
+export function pillTimeLeft(expiresMs: number | null, now: number): string | null {
+  if (expiresMs === null) return null
+  const ms = expiresMs - now
+  if (ms <= 0) return '0:00'
+  if (ms < FAST_TICK_WINDOW_MS) {
+    const totalSec = Math.floor(ms / 1000)
+    const m = Math.floor(totalSec / 60)
+    const s = totalSec % 60
+    return `${m}:${String(s).padStart(2, '0')}`
+  }
+  const min = Math.floor(ms / 60_000)
+  const d = Math.floor(min / 1440)
+  if (d > 0) return `${d}d`
+  const h = Math.floor(min / 60)
+  if (h > 0) return `${h}h`
+  return `${min}m`
+}
+
+export type PillModel =
+  | {
+      mode: 'active'
+      count: number
+      /** `Public · demo.sky.tun.zip` or `Public · 2 shares`. */
+      subject: string
+      /** `41m`, `7h`, `4:12`, `pending`, or `null`. */
+      countdown: string | null
+      /** Desktop pill text before `Stop`, e.g. `Public · demo.sky.tun.zip · 41m`. */
+      label: string
+      /** Phone compact pill text, e.g. `Public · 41m`. */
+      compactLabel: string
+      danger: boolean
+      soonestMs: number | null
+      shares: Share[]
+      edgePending: string | null
+    }
+  | {
+      mode: 'edge_pending'
+      count: 0
+      subject: string
+      countdown: null
+      label: string
+      compactLabel: string
+      danger: false
+      soonestMs: null
+      shares: []
+      edgePending: string
+    }
+
+/** View model for the status-bar `PublicSharePill`; `null` when no temporary share is active and no edge stop is pending. */
+export function pillModel(shares: Record<string, Share>, edgePending: string | null, now: number): PillModel | null {
+  const active = activeShares(shares)
+  if (active.length === 0) {
+    if (edgePending === null) return null
+    return {
+      mode: 'edge_pending',
+      count: 0,
+      subject: 'stopping… edge pending',
+      countdown: null,
+      label: 'stopping… edge pending',
+      compactLabel: 'edge pending',
+      danger: false,
+      soonestMs: null,
+      shares: [],
+      edgePending,
+    }
+  }
+  const soonestMs = soonestExpiryMs(active)
+  const countdown = pillTimeLeft(soonestMs, now) ?? (active.every((s) => s.state === 'pending') ? 'pending' : null)
+  const subject = active.length === 1 ? `Public · ${shareHostPath(active[0]!)}` : `Public · ${active.length} shares`
+  const label = countdown ? `${subject} · ${countdown}` : subject
+  const compactLabel = countdown ? `Public · ${countdown}` : active.length === 1 ? 'Public' : `Public · ${active.length}`
+  return {
+    mode: 'active',
+    count: active.length,
+    subject,
+    countdown,
+    label,
+    compactLabel,
+    danger: isInDangerWindow(soonestMs, now),
+    soonestMs,
+    shares: active,
+    edgePending,
+  }
 }
 
 /** A share's machine: "this machine", the peer's name, or the id's first 8 characters when the mesh does not list it
@@ -200,9 +308,9 @@ export function firstVisitors(before: Record<string, ShareTraffic>, after: Recor
     .map((t) => t.id)
 }
 
-/** Ids that became `live` between two snapshots (the "Live: <url>" notification). */
+/** Ids that became `live` between two snapshots (temporary public shares only: the "Live: <url>" notification). */
 export function newlyLive(before: Record<string, Share>, after: Record<string, Share>): string[] {
   return Object.values(after)
-    .filter((s) => s.state === 'live' && before[s.id]?.state !== 'live' && before[s.id]?.state !== 'offline')
+    .filter((s) => isTemporaryShare(s) && s.state === 'live' && before[s.id]?.state !== 'live' && before[s.id]?.state !== 'offline')
     .map((s) => s.id)
 }

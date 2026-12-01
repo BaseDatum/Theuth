@@ -15,7 +15,7 @@ pub type RespBody = http_body_util::combinators::BoxBody<bytes::Bytes, std::io::
 
 #[async_trait::async_trait]
 pub trait ReceiverHandler: Send + Sync + 'static {
-    /// `rest` is the path after the mount path `/e` (e.g. "/k7Qx2mPa9rTe4vWb"), query included as in the URI.
+    /// `rest` is the path on the events host (e.g. "/k7Qx2mPa9rTe4vWb"), query included as in the URI.
     async fn handle(&self, req: Request<ReqBody>, rest: &str, visitor: std::net::SocketAddr) -> Response<RespBody>;
 }
 
@@ -28,8 +28,8 @@ impl OwnerPress { pub fn from_rpc(ext: &rpc_core::Extensions /* whatever the sha
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ReceiverInfo {
-    pub host: String,          // hooks.<name>.<domain>
-    pub url_base: String,      // https://hooks.<name>.<domain>/e
+    pub host: String,          // events.<name>.<domain>
+    pub url_base: String,      // https://events.<name>.<domain>
     pub engine: String,        // hosting engine id/name
     pub state: String,         // "live" | "pending" | "offline" | "stopped" | "none"
     pub share_id: Option<String>,

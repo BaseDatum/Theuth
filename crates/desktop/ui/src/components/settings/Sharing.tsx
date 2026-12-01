@@ -18,7 +18,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { openExternal } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
-import { type Machines, activeShares, edgePendingLabel, machineLabel, servedBy, sourceLabel, stateLabel, termsRefusal, termsToast, timeLeft, usePublicShares } from '@/store/public-shares'
+import { type Machines, activeShares, edgePendingLabel, isTemporaryShare, machineLabel, servedBy, sourceLabel, stateLabel, termsRefusal, termsToast, timeLeft, usePublicShares } from '@/store/public-shares'
 
 const SETTINGS_KEY = ['share-settings'] as const
 const TERMS_KEY = ['share-terms'] as const
@@ -86,7 +86,7 @@ export function SharingTab() {
   const status = usePublicShares((s) => s.status)
   const active = activeShares(shares)
   const history = Object.values(shares)
-    .filter((s) => s.state === 'stopped')
+    .filter((s) => s.state === 'stopped' && isTemporaryShare(s))
     .sort((a, b) => (b.stopped_ms ?? 0) - (a.stopped_ms ?? 0))
   const now = Date.now()
   const edgeName = status?.domain ?? 'the edge'

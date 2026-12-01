@@ -70,12 +70,12 @@ pub fn card_item(card: &ApprovalCard) -> AttentionItem {
         format!("Invalid endpoint file: {err}")
     } else if card.changed {
         format!(
-            "Endpoint file changed ({} · /e/{} · secret {} · allow_ips: {allow_ips}) · open Settings › Sharing › Events to approve",
+            "Endpoint file changed ({} · /{} · secret {} · allow_ips: {allow_ips}) · open Settings › Sharing › Events to approve",
             card.scheme, card.endpoint_id, card.secret
         )
     } else {
         format!(
-            "New endpoint ({} · /e/{} · secret {} · allow_ips: {allow_ips}) · open Settings › Sharing › Events to approve",
+            "New endpoint ({} · /{} · secret {} · allow_ips: {allow_ips}) · open Settings › Sharing › Events to approve",
             card.scheme, card.endpoint_id, card.secret
         )
     };

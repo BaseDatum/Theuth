@@ -9,7 +9,7 @@ import { notifyIfHidden } from '@/lib/os-notify'
 import { isDesktop } from '@/lib/platform'
 import { onShareStoppedAll, shareTray } from '@/lib/tauri'
 import { useConnection } from '@/store/connection'
-import { firstVisitors, newlyLive, summarize, usePublicShares } from '@/store/public-shares'
+import { firstVisitors, isTemporaryShare, newlyLive, summarize, usePublicShares } from '@/store/public-shares'
 import { onTopic } from '@/store/sessions'
 
 export function PublicShareHost() {
@@ -54,7 +54,7 @@ export function PublicShareHost() {
       }
       for (const id of firstVisitors(prev.traffic, next.traffic)) {
         const s = next.shares[id]
-        if (s) void notifyIfHidden(`First visitor on ${s.host}`, s.url)
+        if (s && isTemporaryShare(s)) void notifyIfHidden(`First visitor on ${s.host}`, s.url)
       }
     })
     const offTray = onShareStoppedAll((r) => applyStopped('all', r))

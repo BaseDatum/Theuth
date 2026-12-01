@@ -47,7 +47,7 @@ pub struct EndpointView {
     pub name: String,
     /// 16-char URL path id (`""` if invalid YAML).
     pub id: String,
-    /// Full webhook URL (or `/e/<id>` if no public receiver host is configured yet).
+    /// Full webhook URL (or `/<id>` if no public receiver host is configured yet).
     pub url: String,
     /// Verification scheme (`github`, `stripe`, `slack`, `standard`, `hmac`, `bearer`, or `""`).
     pub scheme: String,
@@ -75,9 +75,9 @@ pub struct EndpointView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ReceiverView {
-    /// Public host (`hooks.<name>.<domain>`).
+    /// Public host (`events.<name>.<domain>`).
     pub host: String,
-    /// Base URL (`https://hooks.<name>.<domain>/e`).
+    /// Base URL (`https://events.<name>.<domain>`).
     pub url: String,
     /// Hosting engine id or name.
     pub engine: String,
@@ -142,7 +142,7 @@ pub struct CreateEndpointResult {
     pub name: String,
     /// Generated 16-char URL id.
     pub id: String,
-    /// Endpoint URL (full URL if receiver host is known, else `/e/<id>`).
+    /// Endpoint URL (full URL if receiver host is known, else `/<id>`).
     pub url: String,
     /// Vault secret name.
     pub secret: String,
@@ -1108,7 +1108,7 @@ fn format_endpoint_url(status: &ReceiverStatus, id: &str) -> String {
         return String::new();
     }
     if status.url_base.is_empty() {
-        format!("/e/{id}")
+        format!("/{id}")
     } else {
         format!("{}/{id}", status.url_base.trim_end_matches('/'))
     }

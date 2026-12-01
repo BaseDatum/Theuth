@@ -1,6 +1,27 @@
 import { beforeEach, expect, test } from 'vitest'
 import type { Share, ShareTraffic } from '@/components/public-share/wire'
-import { activeShares, firstVisitors, newlyLive, parseTermsError, stripLabel, summarize, termsRefusal, termsToast, timeLeft, trayBadge, usePublicShares } from './public-shares'
+import {
+  DANGER_WINDOW_MS,
+  activeShares,
+  firstVisitors,
+  isEventsShare,
+  isInDangerWindow,
+  machineBreakdown,
+  newlyLive,
+  parseTermsError,
+  pillModel,
+  pillTimeLeft,
+  servedBy,
+  shareHostPath,
+  shareSourceKind,
+  soonestExpiryMs,
+  summarize,
+  termsRefusal,
+  termsToast,
+  timeLeft,
+  trayBadge,
+  usePublicShares,
+} from './public-shares'
 
 const share = (id: string, state: Share['state'], over: Partial<Share> = {}): Share => ({
   id,
@@ -23,6 +44,17 @@ const share = (id: string, state: Share['state'], over: Partial<Share> = {}): Sh
   stopped_by: null,
   ...over,
 })
+
+const eventsShare = (id = 'rx', state: Share['state'] = 'live'): Share =>
+  share(id, state, {
+    host: 'events.sky.tun.zip',
+    path: '/',
+    url: 'https://events.sky.tun.zip/',
+    source: 'receiver',
+    interstitial: false,
+    expires_ms: null,
+  })
+
 const traffic = (id: string, visitors: number): ShareTraffic => ({ type: 'ShareTraffic', id, visitors, requests: visitors, last_ms: null })
 
 beforeEach(() => usePublicShares.getState().reset())
@@ -38,12 +70,95 @@ test('share_list seeds the store; share.changed replaces a record in place and a
   expect(Object.keys(usePublicShares.getState().shares)).toHaveLength(3)
 })
 
-test('strip label: live, pending and this engine’s visitors; nothing active means no strip', () => {
-  const shares = Object.fromEntries([share('a', 'live'), share('b', 'offline'), share('c', 'pending'), share('d', 'stopped')].map((s) => [s.id, s]))
-  expect(stripLabel(summarize(shares, {}))).toBe('Sharing publicly · 2 live · 1 pending')
-  expect(stripLabel(summarize(shares, { a: traffic('a', 3), d: traffic('d', 9) }))).toBe('Sharing publicly · 2 live · 1 pending · 3 visitors')
-  expect(stripLabel(summarize({ c: share('c', 'pending') }, {}))).toBe('Going public · 1 pending')
-  expect(stripLabel(summarize({ d: share('d', 'stopped') }, {}))).toBeNull()
+test('permanent webhook events share is discriminated by source="receiver" and excluded everywhere', () => {
+  const rx = eventsShare('rx')
+  const tmp = share('demo', 'live', { expires_ms: 41 * 60_000 })
+  expect(isEventsShare(rx)).toBe(true)
+  expect(isEventsShare(tmp)).toBe(false)
+
+  const onlyEvents = { rx }
+  expect(activeShares(onlyEvents)).toEqual([])
+  expect(summarize(onlyEvents, { rx: traffic('rx', 12) })).toEqual({ live: 0, pending: 0, visitors: null })
+  expect(pillModel(onlyEvents, null, 0)).toBeNull()
+  expect(servedBy(onlyEvents)).toEqual({})
+  expect(machineBreakdown(onlyEvents, { self: 'e1', hub: null, names: { e1: 'Mac' } })).toBeNull()
+  expect(newlyLive({}, onlyEvents)).toEqual([])
+
+  const mixed = { rx, demo: tmp }
+  expect(activeShares(mixed).map((s) => s.id)).toEqual(['demo'])
+  expect(summarize(mixed, { rx: traffic('rx', 12), demo: traffic('demo', 3) })).toEqual({ live: 1, pending: 0, visitors: 3 })
+  const pm = pillModel(mixed, null, 0)
+  expect(pm?.mode).toBe('active')
+  expect(pm?.count).toBe(1)
+  expect(pm?.label).toBe('Public · demo.sky.tun.zip · 41m')
+})
+
+test('pill countdown formatting: 7h, 41m, m:ss under 10 min, 0:00 at expiry, null without expiry', () => {
+  const m = 60_000
+  const h = 3_600_000
+  expect(pillTimeLeft(null, 0)).toBeNull()
+  expect(pillTimeLeft(7 * h + 15 * m, 0)).toBe('7h')
+  expect(pillTimeLeft(41 * m + 30_000, 0)).toBe('41m')
+  expect(pillTimeLeft(10 * m, 0)).toBe('10m')
+  expect(pillTimeLeft(9 * m + 59_000, 0)).toBe('9:59')
+  expect(pillTimeLeft(4 * m + 12_000, 0)).toBe('4:12')
+  expect(pillTimeLeft(9_000, 0)).toBe('0:09')
+  expect(pillTimeLeft(0, 0)).toBe('0:00')
+  expect(pillTimeLeft(5, 10)).toBe('0:00')
+  expect(pillTimeLeft(2 * 24 * h, 0)).toBe('2d')
+})
+
+test('pillModel: single share, multiple shares, soonest expiry, last-5-min danger, edge pending, empty', () => {
+  const now = 1_000_000
+  const m = 60_000
+  expect(pillModel({}, null, now)).toBeNull()
+
+  const one = { a: share('demo', 'live', { host: 'demo.sky.tun.zip', expires_ms: now + 41 * m }) }
+  expect(pillModel(one, null, now)).toMatchObject({
+    mode: 'active',
+    count: 1,
+    label: 'Public · demo.sky.tun.zip · 41m',
+    compactLabel: 'Public · 41m',
+    danger: false,
+  })
+
+  const two = {
+    a: share('demo', 'live', { host: 'demo.sky.tun.zip', expires_ms: now + 7 * 3_600_000 }),
+    b: share('docs', 'live', { host: 'sky.tun.zip', path: '/docs', source: { dir: '/srv/docs' }, expires_ms: now + 4 * m + 12_000 }),
+  }
+  expect(soonestExpiryMs(Object.values(two))).toBe(now + 4 * m + 12_000)
+  expect(isInDangerWindow(now + DANGER_WINDOW_MS, now)).toBe(true)
+  expect(isInDangerWindow(now + DANGER_WINDOW_MS + 1, now)).toBe(false)
+  expect(pillModel(two, null, now)).toMatchObject({
+    mode: 'active',
+    count: 2,
+    label: 'Public · 2 shares · 4:12',
+    compactLabel: 'Public · 4:12',
+    danger: true,
+  })
+
+  const pendingOnly = { c: share('c', 'pending', { host: 'c.sky.tun.zip' }) }
+  expect(pillModel(pendingOnly, null, now)).toMatchObject({
+    mode: 'active',
+    count: 1,
+    label: 'Public · c.sky.tun.zip · pending',
+    compactLabel: 'Public · pending',
+    danger: false,
+  })
+
+  expect(pillModel({}, 'edge detached', now)).toMatchObject({
+    mode: 'edge_pending',
+    label: 'stopping… edge pending',
+    compactLabel: 'edge pending',
+    danger: false,
+    edgePending: 'edge detached',
+  })
+
+  expect(shareHostPath({ host: 'sky.tun.zip', path: '/docs' })).toBe('sky.tun.zip/docs')
+  expect(shareHostPath({ host: 'demo.sky.tun.zip', path: '/' })).toBe('demo.sky.tun.zip')
+  expect(shareSourceKind({ port: 5173 })).toBe('port 5173')
+  expect(shareSourceKind({ dir: '/srv/docs' })).toBe('dir')
+  expect(shareSourceKind('receiver')).toBe('webhook receiver')
 })
 
 test('time left counts down to expired; no expiry is null', () => {

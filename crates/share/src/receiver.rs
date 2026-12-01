@@ -1,6 +1,6 @@
 //! Permanent in-process webhook receiver share (design 231 §1).
 //!
-//! A receiver share mounts `https://hooks.<name>.<domain>/e` with `Source::Receiver`,
+//! A receiver share mounts `https://events.<name>.<domain>/` with `Source::Receiver`,
 //! `Access::Public`, `interstitial: false`, and `expires_ms: None`. Incoming visitor requests
 //! skip the interstitial/password gate and dispatch directly to the process-wide
 //! [`ReceiverHandler`] registered via [`install_handler`].
@@ -17,6 +17,9 @@ use share_proto::names;
 use crate::engine::{Consent, Engine};
 use crate::model::{Share, ShareState, Source};
 
+/// Reserved sub-label for the permanent webhook receiver host (`events.<name>.<domain>`).
+pub const RECEIVER_LABEL: &str = "events";
+
 /// Request body handed to [`ReceiverHandler::handle`].
 ///
 /// Uses the share crate's [`crate::proxy::Body`] (`UnsyncBoxBody<Bytes, BoxError>`) so
@@ -32,7 +35,7 @@ pub type RespBody = crate::proxy::Body;
 pub trait ReceiverHandler: Send + Sync + 'static {
     /// Handle one request routed to a receiver share.
     ///
-    /// `rest` is the path after the mount path `/e` (e.g. `"/k7Qx2mPa9rTe4vWb"`), with the
+    /// `rest` is the path on the events host (e.g. `"/k7Qx2mPa9rTe4vWb"`), with the
     /// URI query string included when present.
     async fn handle(
         &self,
@@ -102,9 +105,9 @@ impl OwnerPress {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ReceiverInfo {
-    /// Receiver host (`hooks.<name>.<domain>`), empty when `state == "none"`.
+    /// Receiver host (`events.<name>.<domain>`), empty when `state == "none"`.
     pub host: String,
-    /// Base URL without trailing slash (`https://hooks.<name>.<domain>/e`), empty when `state == "none"`.
+    /// Base URL without trailing slash (`https://events.<name>.<domain>`), empty when `state == "none"`.
     pub url_base: String,
     /// Hosting engine id, empty when `state == "none"`.
     pub engine: String,
@@ -179,9 +182,16 @@ pub(crate) async fn ensure_on(
     let mine = engine.mine().await.map_err(|e| format!("{e:#}"))?;
     if let Some(existing) = mine.iter().find(|s| {
         s.source == Source::Receiver
+            && s.path == "/"
             && match &name {
-                None => true,
-                Some(want) => s.host == names::host(want, Some("hooks"), &s.domain),
+                None => {
+                    names::parse_host(&s.host, &s.domain)
+                        .ok()
+                        .and_then(|p| p.label)
+                        .as_deref()
+                        == Some(RECEIVER_LABEL)
+                }
+                Some(want) => s.host == names::host(want, Some(RECEIVER_LABEL), &s.domain),
             }
     }) {
         if existing.state == ShareState::Live
@@ -285,8 +295,8 @@ mod tests {
         let table = Arc::new(crate::routes::Table::default());
         table.insert(crate::routes::Mount {
             share: "rx-global".into(),
-            host: "hooks.sky.tun.zip".into(),
-            prefix: "/e".into(),
+            host: "events.sky.tun.zip".into(),
+            prefix: String::new(),
             source: Source::Receiver,
             access: crate::model::Access::Public,
             interstitial: false,
@@ -303,12 +313,12 @@ mod tests {
         };
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/e/ep123?k=v")
-            .header("host", "hooks.sky.tun.zip")
+            .uri("/ep123?k=v")
+            .header("host", "events.sky.tun.zip")
             .body(Full::new(Bytes::new()))
             .unwrap();
         let visitor: SocketAddr = "203.0.113.9:12345".parse().unwrap();
-        let resp = proxy.handle(req, visitor, "hooks.sky.tun.zip").await;
+        let resp = proxy.handle(req, visitor, "events.sky.tun.zip").await;
         assert_eq!(resp.status(), StatusCode::ACCEPTED);
         assert_eq!(
             resp.into_body().collect().await.unwrap().to_bytes(),
@@ -343,10 +353,10 @@ mod tests {
             id: "rx-peer".into(),
             engine: "engine-a".into(),
             edge: "edge-1".into(),
-            host: "hooks.peer.tun.zip".into(),
+            host: "events.peer.tun.zip".into(),
             domain: "tun.zip".into(),
-            path: "/e".into(),
-            url: "https://hooks.peer.tun.zip/e/".into(),
+            path: "/".into(),
+            url: "https://events.peer.tun.zip/".into(),
             source: Source::Receiver,
             access: crate::model::Access::Public,
             interstitial: false,
@@ -372,13 +382,15 @@ mod tests {
         let own_rx = Share {
             id: "rx-local".into(),
             engine: "engine-b".into(),
-            host: "hooks.local.tun.zip".into(),
-            url: "https://hooks.local.tun.zip/e/".into(),
+            host: "events.local.tun.zip".into(),
+            url: "https://events.local.tun.zip/".into(),
             ..peer_rx
         };
         engine.store.put(&own_rx).await.unwrap();
         let st2 = status_on(&engine).await;
         assert_eq!(st2.state, "live");
+        assert_eq!(st2.host, "events.local.tun.zip");
+        assert_eq!(st2.url_base, "https://events.local.tun.zip");
         assert_eq!(st2.engine, "engine-b");
         assert_eq!(st2.share_id.as_deref(), Some("rx-local"));
     }

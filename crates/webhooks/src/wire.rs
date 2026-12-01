@@ -57,9 +57,9 @@ pub struct Match {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ReceiverStatus {
-    /// Public host (`hooks.<name>.<domain>`).
+    /// Public host (`events.<name>.<domain>`).
     pub host: String,
-    /// Base URL (`https://hooks.<name>.<domain>/e`).
+    /// Base URL (`https://events.<name>.<domain>`).
     pub url_base: String,
     /// Hosting engine id or name.
     pub engine: String,

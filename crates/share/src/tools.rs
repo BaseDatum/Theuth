@@ -82,9 +82,23 @@ pub fn plan(
     let label = match (&source, args.label) {
         (_, Some(l)) => {
             names::check_label(&l).map_err(|e| format!("label: {}", e.reason()))?;
+            if l == crate::receiver::RECEIVER_LABEL {
+                return Err(format!(
+                    "label \"{}\" is reserved for webhook event endpoints",
+                    crate::receiver::RECEIVER_LABEL
+                ));
+            }
             Some(l)
         }
-        (Source::Port(_), None) => Some(names::random_name(random)),
+        (Source::Port(_), None) => {
+            let mut drawn = names::random_name(random);
+            if drawn == crate::receiver::RECEIVER_LABEL {
+                let mut alt = random;
+                alt[0] = alt[0].wrapping_add(1);
+                drawn = names::random_name(alt);
+            }
+            Some(drawn)
+        }
         (Source::Dir(_), None) => None,
         (Source::Receiver, None) => {
             return Err("receiver shares cannot be published with share_publish".into());
@@ -258,7 +272,7 @@ impl Tool for SharePublishTool {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StopArgs {
-    /// A share id, or `all` to stop every share of the mesh at the edge.
+    /// A share id, or `all` to stop all temporary shares; event endpoints are not affected.
     pub id: String,
 }
 
@@ -275,7 +289,7 @@ impl Tool for ShareStopTool {
     type Args = StopArgs;
 
     fn description(&self) -> String {
-        "Stop a public share by id, or `all` to stop every public share of the mesh. Always allowed."
+        "Stop a public share by id, or `all` to stop all temporary shares; event endpoints are not affected. Always allowed."
             .into()
     }
 
@@ -410,5 +424,20 @@ mod tests {
             args(serde_json::json!({"source": {"receiver": null}})).is_err(),
             "share_publish refuses receiver null field"
         );
+        let ev_port = bad(serde_json::json!({"source": {"port": 5173}, "label": "events"}));
+        assert!(ev_port.contains("events") && ev_port.contains("reserved"), "{ev_port}");
+        let ev_dir = bad(serde_json::json!({"source": {"dir": "/srv/site"}, "label": "events"}));
+        assert!(ev_dir.contains("events") && ev_dir.contains("reserved"), "{ev_dir}");
+
+        // Even if the 6 random bytes spell "events", port default label avoids colliding with it.
+        let events_bytes = [4u8, 21, 4, 13, 19, 18];
+        assert_eq!(names::random_name(events_bytes), "events");
+        let drawn = plan(
+            args(serde_json::json!({"source": {"port": 5173}})).unwrap(),
+            Expiry::H8,
+            events_bytes,
+        )
+        .unwrap();
+        assert_ne!(drawn.label.as_deref(), Some("events"));
     }
 }
