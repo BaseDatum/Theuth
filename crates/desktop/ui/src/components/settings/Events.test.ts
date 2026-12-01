@@ -80,6 +80,11 @@ vi.mock('@/lib/rpc', async (original) => ({
       state.receiver = { ...state.receiver!, state: 'live' }
       return state.receiver
     },
+    events_receiver_disable: async () => {
+      state.calls.push(['events_receiver_disable', []])
+      state.receiver = { ...state.receiver!, state: 'stopped' }
+      return state.receiver
+    },
     events_list: async () => {
       state.calls.push(['events_list', []])
       return state.endpoints
@@ -164,15 +169,32 @@ test('renders receiver card and empty endpoints guidance when no endpoints exist
   state.events = []
   const { el, button, click } = await mount()
 
-  expect(el.textContent).toContain('stopped')
+  expect(el.textContent).toContain('Off — https://events.sky.tun.zip is not reachable')
   expect(el.textContent).toContain('engine macbook')
   expect(el.querySelector('[data-receiver-warning]')?.textContent).toContain('Receiver is stopped')
   expect(el.textContent).toContain('Events are delivered only while this engine is online. Host receivers on an always-on machine.')
   expect(el.textContent).toContain('Ask theuth to create a webhook endpoint')
   expect(el.textContent).toContain('~/.theuth/events/<name>.yaml')
+  expect(button(el, 'Turn off')).toBeUndefined()
 
   await click(button(el, 'Turn on receiver'))
   await vi.waitFor(() => expect(calls('events_receiver_enable')).toHaveLength(1))
+})
+
+test('live and starting receiver shows destructive Turn off button that calls events_receiver_disable', async () => {
+  state.receiver = makeReceiver({ state: 'live', url: 'https://events.sky.tun.zip', host: 'events.sky.tun.zip' })
+  const { el, button, click } = await mount()
+
+  expect(button(el, 'Turn on receiver')).toBeUndefined()
+  const offBtn = button(el, 'Turn off')!
+  expect(offBtn).toBeDefined()
+  expect(offBtn.dataset.variant).toBe('destructive')
+
+  await click(offBtn)
+  await vi.waitFor(() => expect(calls('events_receiver_disable')).toHaveLength(1))
+  await vi.waitFor(() => expect(el.textContent).toContain('Off — https://events.sky.tun.zip is not reachable'))
+  expect(button(el, 'Turn on receiver')).toBeDefined()
+  expect(button(el, 'Turn off')).toBeUndefined()
 })
 
 test('renders endpoints with scheme, URL, counters, and Approve calls events_endpoint_approve with name and sha256', async () => {

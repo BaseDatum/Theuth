@@ -165633,6 +165633,23 @@
       "x-theuth-owner": "webhooks"
     },
     {
+      "name": "events_receiver_disable",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.webhooks.output.ReceiverView"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.webhooks.receiver.ReceiverView"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "webhooks"
+    },
+    {
       "name": "events_receiver_enable",
       "paramStructure": "by-position",
       "params": [

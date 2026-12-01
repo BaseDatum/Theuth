@@ -52,7 +52,10 @@ fn hmac_sha1_bytes(key: &[u8], data: &[u8]) -> Vec<u8> {
 struct MockHost {
     dispatched: Mutex<Vec<(Inbound, bool, Option<String>)>>,
     receiver: Mutex<ReceiverStatus>,
+    disabled: Mutex<bool>,
     ensure_calls: Mutex<Vec<Option<String>>>,
+    enable_calls: Mutex<Vec<Option<String>>>,
+    disable_calls: Mutex<usize>,
     reply_matches: Mutex<Vec<Match>>,
 }
 
@@ -67,7 +70,10 @@ impl MockHost {
                 state: state.into(),
                 share_id: (state == "live").then(|| "sh_1".into()),
             }),
+            disabled: Mutex::new(false),
             ensure_calls: Mutex::new(Vec::new()),
+            enable_calls: Mutex::new(Vec::new()),
+            disable_calls: Mutex::new(0),
             reply_matches: Mutex::new(vec![Match {
                 routine: "ci-watch".into(),
                 outcome: "fired".into(),
@@ -100,9 +106,35 @@ impl Host for MockHost {
         name: Option<String>,
     ) -> Result<ReceiverStatus, String> {
         self.ensure_calls.lock().push(name);
+        if *self.disabled.lock() {
+            return Ok(self.receiver.lock().clone());
+        }
         let mut st = self.receiver.lock();
         st.state = "live".into();
         st.share_id = Some("sh_live".into());
+        Ok(st.clone())
+    }
+
+    async fn receiver_enable(
+        &self,
+        _press: share::receiver::OwnerPress,
+        name: Option<String>,
+    ) -> Result<ReceiverStatus, String> {
+        self.enable_calls.lock().push(name);
+        *self.disabled.lock() = false;
+        let mut st = self.receiver.lock();
+        st.state = "live".into();
+        st.share_id = Some("sh_live".into());
+        Ok(st.clone())
+    }
+
+    async fn receiver_disable(&self) -> Result<ReceiverStatus, String> {
+        *self.disable_calls.lock() += 1;
+        *self.disabled.lock() = true;
+        let mut st = self.receiver.lock();
+        if st.state != "none" {
+            st.state = "stopped".into();
+        }
         Ok(st.clone())
     }
 }
@@ -1360,7 +1392,7 @@ async fn agent_tools_and_rpc_descriptors() {
     assert!(!replay_out.is_error);
     assert!(replay_out.content.contains("ci-watch"));
 
-    // RPC module builds cleanly and exposes all 9 owner methods.
+    // RPC module builds cleanly and exposes all 10 owner methods.
     let server = rpc_core::Server::new(runtime::Runtime::new(
         Default::default(),
         std::env::temp_dir(),
@@ -1377,6 +1409,7 @@ async fn agent_tools_and_rpc_descriptors() {
         "events_secret_reveal",
         "events_receiver_status",
         "events_receiver_enable",
+        "events_receiver_disable",
     ] {
         assert!(names.contains(&expected), "missing RPC method {expected} in {names:?}");
     }
@@ -2034,4 +2067,69 @@ hmac: { header: "  X-Trimmed-Sig  ", algo: sha256, encoding: hex, prefix: "" }
         !env.service.limiter_names().contains(&"trim-hmac".to_owned()),
         "reload_all must prune limiters for removed endpoints"
     );
+}
+
+#[tokio::test]
+async fn receiver_disable_preserves_endpoints_blocks_approve_auto_enable_and_enable_clears_it() {
+    let env = TestEnv::new(RateLimitConfig::default()).await;
+    let ep1 = base_file("EpDisable0000001", Scheme::Github, "events.ep-one");
+    env.add_endpoint("ep-one", ep1, true).await;
+
+    // Disable stops the receiver, returns stopped status, and preserves existing approved endpoints.
+    let off = env.service.receiver_disable().await.unwrap();
+    assert_eq!(off.state, "stopped");
+    assert_eq!(off.host, "events.sky.tun.zip");
+    assert_eq!(off.url, "https://events.sky.tun.zip");
+    assert_eq!(*env.host.disable_calls.lock(), 1);
+
+    // Idempotent second call.
+    let off2 = env.service.receiver_disable().await.unwrap();
+    assert_eq!(off2.state, "stopped");
+    assert_eq!(*env.host.disable_calls.lock(), 2);
+
+    // Existing endpoint keeps its file and approval.
+    let eps = env.service.list_endpoints().await.unwrap();
+    assert_eq!(eps.len(), 1);
+    assert_eq!(eps[0].name, "ep-one");
+    assert_eq!(eps[0].approval, ApprovalStatus::Approved);
+
+    // Approving a new endpoint while disabled approves it without re-enabling the receiver.
+    let ep2 = base_file("EpDisable0000002", Scheme::Github, "events.ep-two");
+    env.add_endpoint("ep-two", ep2, false).await;
+    let approved2 = env
+        .service
+        .approve_endpoint("ep-two", None, &HumanPress::for_test())
+        .await
+        .unwrap();
+    assert_eq!(approved2.approval, ApprovalStatus::Approved);
+    assert_eq!(env.service.receiver_status().await.state, "stopped");
+
+    // Explicit owner-press receiver_enable clears the off intent and brings the receiver live.
+    let back = env
+        .service
+        .receiver_enable(&HumanPress::for_test(), None)
+        .await
+        .unwrap();
+    assert_eq!(back.state, "live");
+    assert_eq!(env.host.enable_calls.lock().len(), 1);
+    assert_eq!(env.service.receiver_status().await.state, "live");
+
+    // RPC guard: events_receiver_disable requires owner (refuses guest, allows owner).
+    let server = rpc_core::Server::new(runtime::Runtime::new(
+        Default::default(),
+        std::env::temp_dir(),
+    ));
+    let (guest_peer, _g1) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
+    let mut guest_ext = Extensions::new();
+    guest_ext.insert(guest_peer);
+    let guest_err = server
+        .events_receiver_disable(&guest_ext)
+        .await
+        .unwrap_err();
+    assert_eq!(guest_err.code(), rpc_core::UNAUTHORIZED);
+    let unauth_err = server
+        .events_receiver_disable(&Extensions::new())
+        .await
+        .unwrap_err();
+    assert_eq!(unauth_err.code(), rpc_core::UNAUTHORIZED);
 }

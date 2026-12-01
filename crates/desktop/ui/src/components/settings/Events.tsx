@@ -16,6 +16,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { ApprovalStatus, EndpointView, EventRecord, Match, ReceiverView, SecretReveal } from '@/rpc/bindings/method.webhooks.output'
+import { isReceiverActive, useEventsStatus } from '@/store/events-status'
 
 const LOG_LIMIT = 50
 
@@ -23,12 +24,16 @@ const RECEIVER_STATE_LABEL: Record<string, string> = {
   live: 'live',
   pending: 'waiting for certificate',
   offline: 'offline (reconnecting)',
-  stopped: 'stopped',
+  stopped: 'Off',
   none: 'not enabled',
 }
 
-/** Human label for `ReceiverView.state`. */
-export function receiverStateLabel(state: string): string {
+/** Human label for `ReceiverView.state`. When off and a receiver address is known, reads `Off — <url> is not reachable`. */
+export function receiverStateLabel(state: string, url?: string | null, host?: string | null): string {
+  if (state === 'stopped' || state === 'none') {
+    const addr = url?.trim() || (host?.trim() ? `https://${host.trim()}` : '')
+    if (addr) return `Off — ${addr} is not reachable`
+  }
   return RECEIVER_STATE_LABEL[state] ?? state
 }
 
@@ -193,14 +198,27 @@ function ReceiverSection({
   onRefresh: () => void
 }) {
   const api = useApi()
+  const canDisable = useQuerySupport(['events_receiver_disable'])
   const enable = useAction(() => api.events_receiver_enable(), {
     keys: [queryKeys.events],
-    onSuccess: (r) => notify.success(r.state === 'live' ? 'Webhook receiver is live' : 'Webhook receiver turned on'),
+    onSuccess: (r) => {
+      if (useEventsStatus.getState().loaded) useEventsStatus.getState().setReceiver(r)
+      notify.success(r.state === 'live' ? 'Webhook receiver is live' : 'Webhook receiver turned on')
+    },
+  })
+  const disable = useAction(() => api.events_receiver_disable(), {
+    keys: [queryKeys.events],
+    onSuccess: (r) => {
+      if (useEventsStatus.getState().loaded) useEventsStatus.getState().setReceiver(r)
+      notify.success('Webhook receiver turned off')
+    },
   })
 
   const state = receiver?.state ?? 'none'
   const live = state === 'live'
-  const canTurnOn = receiver !== undefined && (state === 'none' || state === 'stopped')
+  const active = isReceiverActive(receiver)
+  const canTurnOn = receiver !== undefined && !active
+  const canTurnOff = receiver !== undefined && active && canDisable
   const warning = receiver ? receiverWarning(state) : null
   const baseAddress = receiver?.url || receiver?.host || ''
 
@@ -225,7 +243,7 @@ function ReceiverSection({
               <span data-receiver-status="" className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span className="inline-flex items-center gap-1.5">
                   <Dot on={live} />
-                  {receiverStateLabel(state)}
+                  {receiverStateLabel(state, receiver.url, receiver.host)}
                 </span>
                 {receiver.engine && <span>· engine {receiver.engine}</span>}
                 {receiver.bytes > 0 && <span>· {formatBytes(receiver.bytes)} accepted</span>}
@@ -235,6 +253,11 @@ function ReceiverSection({
             {canTurnOn && (
               <Button size="sm" disabled={enable.isPending} onClick={() => enable.mutate(undefined)}>
                 {enable.isPending ? 'Turning on…' : 'Turn on receiver'}
+              </Button>
+            )}
+            {canTurnOff && (
+              <Button variant="destructive" size="sm" disabled={disable.isPending} onClick={() => disable.mutate(undefined)}>
+                {disable.isPending ? 'Turning off…' : 'Turn off'}
               </Button>
             )}
           </Row>

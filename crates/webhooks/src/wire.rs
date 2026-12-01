@@ -85,14 +85,27 @@ pub trait Host: Send + Sync {
     /// Current receiver share status without modifying state.
     async fn receiver_status(&self) -> ReceiverStatus;
 
-    /// Ensure the permanent receiver share exists on this engine (idempotent).
+    /// Ensure the permanent receiver share exists on this engine when not turned off (idempotent).
     ///
     /// Requires a [`share::receiver::OwnerPress`] minted from the calling owner-RPC extensions.
+    /// Respects any persistent "receiver off" intent recorded by [`Self::receiver_disable`].
     async fn receiver_ensure(
         &self,
         press: share::receiver::OwnerPress,
         name: Option<String>,
     ) -> Result<ReceiverStatus, String>;
+
+    /// Explicitly enable the permanent receiver share on this engine (owner press; clears any
+    /// persistent "receiver off" intent). Idempotent.
+    async fn receiver_enable(
+        &self,
+        press: share::receiver::OwnerPress,
+        name: Option<String>,
+    ) -> Result<ReceiverStatus, String>;
+
+    /// Stop the mesh's receiver share(s) and record a persistent "receiver off" intent until
+    /// [`Self::receiver_enable`] is called. Idempotent.
+    async fn receiver_disable(&self) -> Result<ReceiverStatus, String>;
 }
 
 /// Live engine [`Host`] backed by `schedule::SCHEDULE_ACTOR` and `share::receiver`.
@@ -145,6 +158,20 @@ impl Host for EngineHost {
         name: Option<String>,
     ) -> Result<ReceiverStatus, String> {
         let info = share::receiver::ensure(&self.rt, press, name).await?;
+        Ok(receiver_status_from_share(info))
+    }
+
+    async fn receiver_enable(
+        &self,
+        press: share::receiver::OwnerPress,
+        name: Option<String>,
+    ) -> Result<ReceiverStatus, String> {
+        let info = share::receiver::enable(&self.rt, press, name).await?;
+        Ok(receiver_status_from_share(info))
+    }
+
+    async fn receiver_disable(&self) -> Result<ReceiverStatus, String> {
+        let info = share::receiver::disable(&self.rt).await?;
         Ok(receiver_status_from_share(info))
     }
 }
@@ -260,6 +287,18 @@ impl Host for NoopHost {
         _press: share::receiver::OwnerPress,
         _name: Option<String>,
     ) -> Result<ReceiverStatus, String> {
+        Err("receiver host not wired".to_owned())
+    }
+
+    async fn receiver_enable(
+        &self,
+        _press: share::receiver::OwnerPress,
+        _name: Option<String>,
+    ) -> Result<ReceiverStatus, String> {
+        Err("receiver host not wired".to_owned())
+    }
+
+    async fn receiver_disable(&self) -> Result<ReceiverStatus, String> {
         Err("receiver host not wired".to_owned())
     }
 }
