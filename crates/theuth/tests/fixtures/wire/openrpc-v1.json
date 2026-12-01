@@ -22806,6 +22806,11 @@
           "platform": {
             "description": "`ios` | `macos` | `web` | … (from `PairHello.platform`).",
             "type": "string"
+          },
+          "push": {
+            "default": false,
+            "description": "Push notification token registered for this device (42 §5.2; token itself is never exposed).",
+            "type": "boolean"
           }
         },
         "required": [
@@ -22814,7 +22819,8 @@
           "platform",
           "paired_at_ms",
           "last_seen_ms",
-          "online"
+          "online",
+          "push"
         ],
         "type": "object"
       },
@@ -23014,6 +23020,11 @@
           "platform": {
             "description": "`ios` | `macos` | `web` | … (from `PairHello.platform`).",
             "type": "string"
+          },
+          "push": {
+            "default": false,
+            "description": "Push notification token registered for this device (42 §5.2; token itself is never exposed).",
+            "type": "boolean"
           }
         },
         "required": [
@@ -118414,6 +118425,67 @@
           }
         ]
       },
+      "method.nodes.input.PushRegistration": {
+        "description": "Input to `device_push_register` (42 §5.2, §5.4).",
+        "properties": {
+          "app": {
+            "description": "Bundle ID / Android package (`[A-Za-z0-9._-]+`, 1..=155 chars).",
+            "type": "string"
+          },
+          "family": {
+            "description": "`1` = APNs, `2` = FCM (FID). `3` (UnifiedPush) is reserved and rejected.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "keys": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.input.WebPushKeys"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reserved for UnifiedPush (family 3); must be `None` for APNs/FCM."
+          },
+          "sandbox": {
+            "default": false,
+            "description": "APNs sandbox endpoint flag (must be `false` for FCM).",
+            "type": "boolean"
+          },
+          "token": {
+            "description": "APNs: 64 hex chars; FCM: 1..=512 printable ASCII FID.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "family",
+          "token",
+          "app"
+        ],
+        "type": "object"
+      },
+      "method.nodes.input.WebPushKeys": {
+        "description": "Web Push encryption keys (reserved for UnifiedPush / family 3, 42 §5.2).",
+        "properties": {
+          "auth": {
+            "description": "Base64url authentication secret.",
+            "type": "string"
+          },
+          "p256dh": {
+            "description": "Base64url P-256 ECDH public key.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "p256dh",
+          "auth"
+        ],
+        "type": "object"
+      },
       "method.nodes.output.Accelerator": {
         "description": "The training-grade accelerator an engine advertises (126 §8.4), detected\nthe cheap way: Apple silicon → `metal`; `/dev/nvidia0` → `cuda`; else\n`cpu` (a probed machine with no training-grade GPU — an Intel iGPU still\nsays `gpu = true`). Spelled like `models.accelerator`.",
         "oneOf": [
@@ -118525,6 +118597,11 @@
           "platform": {
             "description": "`ios` | `macos` | `web` | … (from `PairHello.platform`).",
             "type": "string"
+          },
+          "push": {
+            "default": false,
+            "description": "Push notification token registered for this device (42 §5.2; token itself is never exposed).",
+            "type": "boolean"
           }
         },
         "required": [
@@ -118533,7 +118610,8 @@
           "platform",
           "paired_at_ms",
           "last_seen_ms",
-          "online"
+          "online",
+          "push"
         ],
         "type": "object"
       },
@@ -118564,6 +118642,11 @@
             "description": "`ios` | `macos` | `web` | `theuth` | …",
             "type": "string"
           },
+          "push": {
+            "default": false,
+            "description": "Push notification token registered for this device (42 §5.2; token itself is never exposed).",
+            "type": "boolean"
+          },
           "revoked": {
             "description": "`revoked_ms` is set: refused by every hub.",
             "type": "boolean"
@@ -118575,7 +118658,8 @@
           "platform",
           "paired_ms",
           "last_seen_ms",
-          "revoked"
+          "revoked",
+          "push"
         ],
         "type": "object"
       },
@@ -118872,6 +118956,11 @@
             ],
             "description": "The pending pairing, if any."
           },
+          "push": {
+            "default": true,
+            "description": "`link.push`: whether this engine sends push notifications (42 §5.2).",
+            "type": "boolean"
+          },
           "relay": {
             "description": "`link.relay`.",
             "type": "string"
@@ -118885,7 +118974,8 @@
           "connected",
           "devices",
           "pairing",
-          "mesh"
+          "mesh",
+          "push"
         ],
         "type": "object"
       },
@@ -119341,6 +119431,24 @@
           }
         ]
       },
+      "method.nodes.output.PushState": {
+        "description": "Reply from `device_push_register` (42 §5.2, §5.4).",
+        "properties": {
+          "enabled": {
+            "description": "Whether `link.push` is enabled on this engine.",
+            "type": "boolean"
+          },
+          "relay_push": {
+            "description": "Whether the active relay uplink advertised push support (`caps & 0x01 != 0`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "relay_push"
+        ],
+        "type": "object"
+      },
       "method.nodes.output.QuarantinedPeer": {
         "description": "183 R1 (S1), R4: a peer row a since-unpaired engine introduced, held back on this engine until confirmed.",
         "properties": {
@@ -119737,6 +119845,11 @@
           "platform": {
             "description": "`ios` | `macos` | `web` | … (from `PairHello.platform`).",
             "type": "string"
+          },
+          "push": {
+            "default": false,
+            "description": "Push notification token registered for this device (42 §5.2; token itself is never exposed).",
+            "type": "boolean"
           }
         },
         "required": [
@@ -119775,6 +119888,11 @@
           "platform": {
             "description": "`ios` | `macos` | `web` | `theuth` | …",
             "type": "string"
+          },
+          "push": {
+            "default": false,
+            "description": "Push notification token registered for this device (42 §5.2; token itself is never exposed).",
+            "type": "boolean"
           },
           "revoked": {
             "description": "`revoked_ms` is set: refused by every hub.",
@@ -120076,6 +120194,11 @@
               }
             ],
             "description": "The pending pairing, if any."
+          },
+          "push": {
+            "default": true,
+            "description": "`link.push`: whether this engine sends push notifications (42 §5.2).",
+            "type": "boolean"
           },
           "relay": {
             "description": "`link.relay`.",
@@ -120531,6 +120654,24 @@
             "type": "string"
           }
         ]
+      },
+      "method.nodes.receiver.PushState": {
+        "description": "Reply from `device_push_register` (42 §5.2, §5.4).",
+        "properties": {
+          "enabled": {
+            "description": "Whether `link.push` is enabled on this engine.",
+            "type": "boolean"
+          },
+          "relay_push": {
+            "description": "Whether the active relay uplink advertised push support (`caps & 0x01 != 0`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "relay_push"
+        ],
+        "type": "object"
       },
       "method.nodes.receiver.QuarantinedPeer": {
         "description": "183 R1 (S1), R4: a peer row a since-unpaired engine introduced, held back on this engine until confirmed.",
@@ -162328,6 +162469,39 @@
       "x-theuth-owner": "nodes"
     },
     {
+      "name": "device_push_register",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "reg",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.nodes.input.PushRegistration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.nodes.output.PushState"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.nodes.receiver.PushState"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "nodes"
+    },
+    {
       "name": "device_rename",
       "paramStructure": "by-position",
       "params": [
@@ -167338,6 +167512,32 @@
           "required": true,
           "schema": {
             "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "nodes"
+    },
+    {
+      "name": "link_set_push",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "enabled",
+          "required": true,
+          "schema": {
+            "type": "boolean"
           },
           "x-theuth-aliases": []
         }
