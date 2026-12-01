@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { useAnimations } from '@/lib/animations'
 import type { EndpointView, ReceiverView } from '@/rpc/bindings/method.webhooks.output'
+import { useConnection } from '@/store/connection'
 import { eventsChipModel, formatLastDelivery, shortenEndpointPath, useEventsStatus } from '@/store/events-status'
 import { EventsChipView } from './EventsChip'
 
@@ -40,6 +41,7 @@ const makeEndpoint = (over: Partial<EndpointView> = {}): EndpointView => ({
 let root: Root | undefined
 beforeEach(() => {
   useEventsStatus.getState().reset()
+  useConnection.setState({ api: null })
   useAnimations.setState({ enabled: true })
   navigate.mockClear()
 })
@@ -72,7 +74,21 @@ test('pure model helpers: shortenEndpointPath, formatLastDelivery, eventsChipMod
   expect(formatLastDelivery(now - 3_600_000, now)).toBe('1h')
   expect(formatLastDelivery(now - 2 * 86_400_000, now)).toBe('2d')
 
-  expect(eventsChipModel(makeReceiver(), [])).toBeNull()
+  expect(eventsChipModel(null, [makeEndpoint()])).toBeNull()
+  expect(eventsChipModel(makeReceiver({ state: 'stopped' }), [makeEndpoint()])).toBeNull()
+  expect(eventsChipModel(makeReceiver({ state: 'none' }), [])).toBeNull()
+  expect(eventsChipModel(makeReceiver({ state: 'live' }), [])).toMatchObject({
+    host: 'events.sky.tun.zip',
+    pendingCount: 0,
+    tone: 'ok',
+    pendingLabel: null,
+    endpoints: [],
+  })
+  expect(eventsChipModel(makeReceiver({ state: 'pending' }), [])).toMatchObject({
+    host: 'events.sky.tun.zip',
+    tone: 'ok',
+    endpoints: [],
+  })
   expect(eventsChipModel(makeReceiver(), [makeEndpoint()])).toMatchObject({
     host: 'events.sky.tun.zip',
     pendingCount: 0,
@@ -92,12 +108,41 @@ test('pure model helpers: shortenEndpointPath, formatLastDelivery, eventsChipMod
   })
 })
 
-test('hidden when no endpoints exist; shows quiet green chip when active and blips once on new delivery (respecting motionAllowed)', async () => {
+test('zero-endpoint live receiver shows chip with "No endpoints yet" popover and Turn off hides it', async () => {
+  const disable = vi.fn(async () => makeReceiver({ state: 'stopped' }))
+  useConnection.setState({ api: { events_receiver_disable: disable } as never })
+  await mount()
+  expect(chip()).toBeNull()
+
+  // Live receiver with zero endpoints -> chip is shown.
+  await act(async () => useEventsStatus.getState().replace(makeReceiver({ state: 'live' }), []))
+  expect(chip()?.dataset.tone).toBe('ok')
+  expect(chip()?.textContent).toContain('events → events.sky.tun.zip')
+
+  // Opening popover shows "No endpoints yet", Settings link, and Turn off button.
+  await act(async () => chip()!.click())
+  const p = pop()!
+  expect(p.querySelector('[data-events-empty]')?.textContent).toContain('No endpoints yet')
+  expect(p.textContent).toContain('Settings › Sharing › Events')
+  const turnOffBtn = p.querySelector<HTMLButtonElement>('[data-events-turn-off]')!
+  expect(turnOffBtn.textContent).toBe('Turn off')
+
+  // Clicking Turn off calls events_receiver_disable with no confirmation and hides the chip.
+  await act(async () => turnOffBtn.click())
+  expect(disable).toHaveBeenCalledOnce()
+  expect(chip()).toBeNull()
+})
+
+test('hidden when receiver is off/none; shows quiet green chip when active and blips once on new delivery (respecting motionAllowed)', async () => {
   await mount()
   expect(chip()).toBeNull()
 
   const rx = makeReceiver()
   const ep = makeEndpoint({ counters: { accepted: 10, rejected: {}, bytes: 100, last_ms: Date.now() - 120_000 } })
+  // Even with endpoints present, stopped receiver hides the chip.
+  await act(async () => useEventsStatus.getState().replace(makeReceiver({ state: 'stopped' }), [ep]))
+  expect(chip()).toBeNull()
+
   await act(async () => useEventsStatus.getState().replace(rx, [ep]))
 
   expect(chip()?.dataset.tone).toBe('ok')

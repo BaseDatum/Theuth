@@ -11,6 +11,7 @@ export type EventsStatusState = {
   /** Incremented whenever total accepted deliveries increase after the initial baseline load, triggering one green dot ring blip. */
   blipSeq: number
   replace(receiver: ReceiverView | null, endpoints: readonly EndpointView[]): void
+  setReceiver(receiver: ReceiverView | null): void
   reset(): void
 }
 
@@ -35,6 +36,7 @@ export const useEventsStatus = create<EventsStatusState>()((set) => ({
         blipSeq: grew ? st.blipSeq + 1 : st.blipSeq,
       }
     }),
+  setReceiver: (receiver) => set({ receiver, loaded: true }),
   reset: () => set({ ...EMPTY }),
 }))
 
@@ -69,6 +71,12 @@ export function isAwaitingApproval(ep: Pick<EndpointView, 'approval'>): boolean 
   return ep.approval === 'pending' || ep.approval === 'changed'
 }
 
+/** Whether the receiver share is on (live, starting/pending, or offline/reconnecting) rather than stopped/none. */
+export function isReceiverActive(receiver: Pick<ReceiverView, 'state'> | null | undefined): boolean {
+  if (!receiver) return false
+  return receiver.state === 'live' || receiver.state === 'pending' || receiver.state === 'offline'
+}
+
 export type EventsChipModel = {
   host: string
   pendingCount: number
@@ -80,9 +88,9 @@ export type EventsChipModel = {
   endpoints: readonly EndpointView[]
 }
 
-/** View model for the status-bar `EventsChip`; `null` when no webhook endpoints exist. */
+/** View model for the status-bar `EventsChip`; shown while the receiver share is active (even with zero endpoints), `null` when off/none. */
 export function eventsChipModel(receiver: ReceiverView | null, endpoints: readonly EndpointView[]): EventsChipModel | null {
-  if (endpoints.length === 0) return null
+  if (!isReceiverActive(receiver)) return null
   let pendingCount = 0
   let invalidCount = 0
   for (const ep of endpoints) {
