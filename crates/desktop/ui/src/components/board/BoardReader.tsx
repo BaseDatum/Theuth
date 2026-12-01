@@ -15,6 +15,7 @@ import { MermaidFence } from '@/components/chat/Mermaid'
 import { Excerpt, type ExcerptProps } from '@/components/chat/surface/Excerpt'
 import { FenceFallback, LazyJsonRenderFence as JsonRenderFence } from '@/components/chat/surface/FenceContext'
 import { Button } from '@/components/ui/button'
+import { CopyButton } from '@/components/ui/copy-button'
 import type { AttachRef } from '@/lib/attach'
 import { composeAsk } from '@/lib/board-ask'
 import { useBoards } from '@/lib/boards'
@@ -382,9 +383,12 @@ function CodeBlock({ block }: { block: Extract<DocBlock, { type: 'codeBlock' }> 
       )
     case 'code':
       return (
-        <pre className="board-code" data-block={block.id} data-lang={c.lang || undefined} {...rise}>
-          {c.text}
-        </pre>
+        <div className="board-code-wrap">
+          <pre className="board-code" data-block={block.id} data-lang={c.lang || undefined} {...rise}>
+            {c.text}
+          </pre>
+          <CopyButton text={c.text} className="board-code-copy bg-background/80" />
+        </div>
       )
   }
 }
