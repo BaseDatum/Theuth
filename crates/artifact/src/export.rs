@@ -24,6 +24,8 @@ pub enum ExportFormat {
     Markdown,
     /// A4 PDF via Typst; fences become images (`assets`) or text.
     Pdf,
+    /// `.zip` bundle with PDF, rewritten Markdown, original images, rendered diagrams & tables, and a manifest.
+    Bundle,
 }
 
 /// A diagram the client rendered: the SVG of the `json-render` fence in block `id`.
@@ -53,8 +55,8 @@ pub struct ExportResult {
 }
 
 /// `ask` → `Result<ExportResult, String>`. `markdown` is the document's text — annotated
-/// (`<!-- id -->` per block) for PDF so `assets` can be matched to their fences. Runs off the
-/// mailbox like [`crate::Show`].
+/// (`<!-- id -->` per block) for PDF and Bundle so `assets` can be matched to their fences.
+/// Runs off the mailbox like [`crate::Show`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExportDoc {
     /// Note title: PDF title block and file stem.
@@ -70,6 +72,13 @@ pub struct ExportDoc {
     /// `(session, call_id)` to record a stored artifact under (the agent's `doc_export` call);
     /// `None` = [`EXPORT_SESSION`] with a generated key.
     pub record: Option<(SessionId, String)>,
+    /// Document id (written into `manifest.json` for [`ExportFormat::Bundle`]).
+    #[serde(default)]
+    pub doc: Option<String>,
+    /// Clean (unannotated) markdown for [`ExportFormat::Bundle`]; when `None`, annotations are
+    /// stripped from `markdown`.
+    #[serde(default)]
+    pub clean_markdown: Option<String>,
 }
 
 /// The session export artifacts are recorded under: not a chat.
@@ -82,7 +91,7 @@ impl State {
     /// Front matter + print markdown for `m`. Asset SVGs are written under `scratch`; every
     /// picture fence without one is drawn by a connected client ([`crate::snapshot::render`],
     /// light, 2×) into `scratch` as PNG. A fence nobody drew prints as text or code.
-    async fn print_source(
+    pub(crate) async fn print_source(
         &self,
         m: &ExportDoc,
         scratch: &Path,
@@ -218,17 +227,17 @@ impl State {
 
 /// One markdown image found outside code blocks/spans.
 #[derive(Debug, PartialEq, Eq)]
-struct MarkdownImage {
-    range: Range<usize>,
-    alt: String,
-    dest_url: String,
-    title: String,
-    in_link: bool,
+pub(crate) struct MarkdownImage {
+    pub(crate) range: Range<usize>,
+    pub(crate) alt: String,
+    pub(crate) dest_url: String,
+    pub(crate) title: String,
+    pub(crate) in_link: bool,
 }
 
 /// Find every markdown image in `md` (inline or reference), ignoring fenced/indented code blocks
 /// and inline code spans.
-fn find_markdown_images(md: &str) -> Vec<MarkdownImage> {
+pub(crate) fn find_markdown_images(md: &str) -> Vec<MarkdownImage> {
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -285,7 +294,7 @@ fn find_markdown_images(md: &str) -> Vec<MarkdownImage> {
     out
 }
 
-fn is_external_http_url(url: &str) -> bool {
+pub(crate) fn is_external_http_url(url: &str) -> bool {
     url.get(..7)
         .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
         || url
@@ -304,7 +313,7 @@ fn is_safe_attachment_name(name: &str) -> bool {
 
 /// Extract a validated attachment filename from either `attachments/<name>` or an absolute path
 /// directly inside `<data_dir>/attachments/`. Rejects traversal and paths outside `attachments/`.
-fn extract_attachment_name<'a>(data_dir: &Path, url: &'a str) -> Option<&'a str> {
+pub(crate) fn extract_attachment_name<'a>(data_dir: &Path, url: &'a str) -> Option<&'a str> {
     let trimmed = url.strip_prefix("./").unwrap_or(url);
     if let Some(rest) = trimmed.strip_prefix("attachments/") {
         return is_safe_attachment_name(rest).then_some(rest);
@@ -358,7 +367,7 @@ fn typst_image_ext(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn escape_markdown_brackets(text: &str) -> String {
+pub(crate) fn escape_markdown_brackets(text: &str) -> String {
     let single_line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::with_capacity(single_line.len());
     for ch in single_line.chars() {
@@ -370,7 +379,7 @@ fn escape_markdown_brackets(text: &str) -> String {
     out
 }
 
-fn format_markdown_dest(dest: &str) -> String {
+pub(crate) fn format_markdown_dest(dest: &str) -> String {
     if dest
         .chars()
         .any(|c| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>'))
@@ -421,20 +430,20 @@ fn image_placeholder(alt: &str, title: &str, name_or_url: &str) -> String {
     format!("[image: {clean}]")
 }
 
-async fn create_dir(dir: &Path) -> Result<(), String> {
+pub(crate) async fn create_dir(dir: &Path) -> Result<(), String> {
     tokio::fs::create_dir_all(dir)
         .await
         .map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-async fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) async fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     tokio::fs::write(path, bytes)
         .await
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// `text` without a leading `---` block (a board's `root:`).
-fn strip_front_matter(text: &str) -> &str {
+pub(crate) fn strip_front_matter(text: &str) -> &str {
     let Some(rest) = text.strip_prefix("---\n") else {
         return text;
     };
@@ -493,7 +502,7 @@ impl State {
         self.export_doc_gated(m, crate::preview::feed_live()).await
     }
 
-    async fn export_doc_gated(
+    pub(crate) async fn export_doc_gated(
         &self,
         m: ExportDoc,
         snapshot_live: bool,
@@ -513,9 +522,15 @@ impl State {
         scratch: &Path,
         snapshot_live: bool,
     ) -> Result<ExportResult, String> {
+        if m.format == ExportFormat::Bundle {
+            return self
+                .export_bundle(m, scratch, snapshot_live, crate::MAX_BYTES)
+                .await;
+        }
         let (ext, content) = match m.format {
             ExportFormat::Markdown => ("md", m.markdown.clone()),
             ExportFormat::Pdf => ("pdf", self.print_source(&m, scratch, snapshot_live).await?),
+            ExportFormat::Bundle => unreachable!(),
         };
         let Some(dest) = m.dest else {
             let args = ShowArgs {
@@ -546,6 +561,7 @@ impl State {
                     .map_err(|d| format!("compile failed\n{}", pdf::format_diags(&d)))?;
                 (out.pdf, Some(out.pages), out.warnings)
             }
+            ExportFormat::Bundle => unreachable!(),
         };
         if let Some(parent) = dest.parent() {
             tokio::fs::create_dir_all(parent)
@@ -738,6 +754,8 @@ mod pipeline_tests {
             dest,
             assets,
             record: None,
+            doc: None,
+            clean_markdown: None,
         }
     }
 
@@ -849,6 +867,8 @@ mod pipeline_tests {
             dest,
             assets,
             record: None,
+            doc: None,
+            clean_markdown: None,
         }
     }
 
@@ -1291,6 +1311,8 @@ mod pipeline_tests {
                 dest: Some(dest.clone()),
                 assets: Vec::new(),
                 record: None,
+                doc: None,
+                clean_markdown: None,
             })
             .await
             .unwrap();

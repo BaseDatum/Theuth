@@ -29,6 +29,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
 pub mod archive;
 pub mod codeview;
 pub mod export;
+mod export_bundle;
 pub mod inline;
 pub mod kind;
 pub mod layout;
