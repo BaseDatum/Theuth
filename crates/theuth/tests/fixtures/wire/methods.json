@@ -319,6 +319,7 @@
   "events_endpoint_set_enabled",
   "events_list",
   "events_log",
+  "events_receiver_disable",
   "events_receiver_enable",
   "events_receiver_status",
   "events_replay",

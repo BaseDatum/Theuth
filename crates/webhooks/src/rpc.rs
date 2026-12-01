@@ -79,6 +79,10 @@ pub trait WebhooksApi {
     /// Ensure the permanent receiver share is live on this engine. Human press only (231 §4).
     #[method(name = "events_receiver_enable", with_extensions)]
     async fn events_receiver_enable(&self, name: Option<String>) -> RpcResult<ReceiverView>;
+
+    /// Stop the permanent receiver share(s) and persist an off intent until re-enabled.
+    #[method(name = "events_receiver_disable", with_extensions)]
+    async fn events_receiver_disable(&self) -> RpcResult<ReceiverView>;
 }
 
 #[async_trait]
@@ -187,6 +191,11 @@ impl WebhooksApiServer for Server {
             .receiver_enable(&press, name)
             .await
             .map_err(rpc_err)
+    }
+
+    async fn events_receiver_disable(&self, ext: &Extensions) -> RpcResult<ReceiverView> {
+        rpc_core::owner(ext)?;
+        service().await?.receiver_disable().await.map_err(rpc_err)
     }
 }
 

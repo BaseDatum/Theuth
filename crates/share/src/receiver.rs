@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use share_proto::names;
 
 use crate::engine::{Consent, Engine};
-use crate::model::{Share, ShareState, Source};
+use crate::model::{Share, ShareState, Source, StoppedBy};
 
 /// Reserved sub-label for the permanent webhook receiver host (`events.<name>.<domain>`).
 pub const RECEIVER_LABEL: &str = "events";
@@ -140,11 +140,11 @@ fn info_from_share(s: &Share) -> ReceiverInfo {
     }
 }
 
-/// Create (or return) the permanent receiver share on this engine. Idempotent.
+/// Create (or return) the permanent receiver share on this engine when it has not been turned
+/// off. Idempotent.
 ///
-/// Uses `name` when given (must be a held name on the attached edge), otherwise the mesh's
-/// primary held name. Fails if sharing is switched off, no sharing edge is configured, or no
-/// name is held.
+/// Respects the persistent "receiver off" intent recorded by [`disable`]: when off, returns the
+/// current status without creating or mounting a share. Only [`enable`] clears the off intent.
 pub async fn ensure(
     _rt: &runtime::Runtime,
     press: OwnerPress,
@@ -157,6 +157,32 @@ pub async fn ensure(
     ensure_on(&engine, press, name).await
 }
 
+/// Explicitly enable the permanent receiver share on this engine (owner press). Idempotent.
+///
+/// Clears any persistent "receiver off" intent recorded by [`disable`], then ensures the
+/// receiver share exists using `name` (when given) or the mesh's primary held name.
+pub async fn enable(
+    _rt: &runtime::Runtime,
+    press: OwnerPress,
+    name: Option<String>,
+) -> Result<ReceiverInfo, String> {
+    let engine = crate::ENGINE
+        .get()
+        .cloned()
+        .ok_or_else(|| "sharing is not running".to_owned())?;
+    enable_on(&engine, press, name).await
+}
+
+/// Stop the mesh's receiver share(s) (by id, [`StoppedBy::User`]) and persist a "receiver off"
+/// intent so automatic paths do not turn it back on until [`enable`] is called. Idempotent.
+pub async fn disable(_rt: &runtime::Runtime) -> Result<ReceiverInfo, String> {
+    let engine = crate::ENGINE
+        .get()
+        .cloned()
+        .ok_or_else(|| "sharing is not running".to_owned())?;
+    disable_on(&engine).await
+}
+
 /// Current receiver status without changing anything.
 pub async fn status(_rt: &runtime::Runtime) -> ReceiverInfo {
     let Some(engine) = crate::ENGINE.get().cloned() else {
@@ -166,12 +192,107 @@ pub async fn status(_rt: &runtime::Runtime) -> ReceiverInfo {
 }
 
 /// [`ensure`] against an explicit [`Engine`] (used by [`ensure`] and unit tests).
+///
+/// Respects `receiver_disabled`: if off, returns current status without enabling.
 pub(crate) async fn ensure_on(
     engine: &Engine,
     press: OwnerPress,
     name: Option<String>,
 ) -> Result<ReceiverInfo, String> {
     let _guard = engine.receiver_lock.lock().await;
+    if engine
+        .store
+        .receiver_disabled()
+        .await
+        .map_err(|e| format!("{e:#}"))?
+    {
+        return Ok(status_on(engine).await);
+    }
+    ensure_unlocked(engine, press, name).await
+}
+
+/// [`enable`] against an explicit [`Engine`] (used by [`enable`] and unit tests).
+///
+/// Clears `receiver_disabled` after verifying owner consent and name validity, restoring it if
+/// publishing fails.
+pub(crate) async fn enable_on(
+    engine: &Engine,
+    press: OwnerPress,
+    name: Option<String>,
+) -> Result<ReceiverInfo, String> {
+    let _guard = engine.receiver_lock.lock().await;
+    engine
+        .still_approved(&press.consent)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    if let Some(ref n) = name {
+        names::check_label(n).map_err(|e| format!("name: {}", e.reason()))?;
+    }
+    let was_disabled = engine
+        .store
+        .receiver_disabled()
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    if was_disabled {
+        engine
+            .store
+            .set_receiver_disabled(false)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+    }
+    match ensure_unlocked(engine, press, name).await {
+        Ok(info) => Ok(info),
+        Err(e) => {
+            if was_disabled {
+                let _ = engine.store.set_receiver_disabled(true).await;
+            }
+            Err(e)
+        }
+    }
+}
+
+/// [`disable`] against an explicit [`Engine`] (used by [`disable`] and unit tests).
+pub(crate) async fn disable_on(engine: &Engine) -> Result<ReceiverInfo, String> {
+    let _guard = engine.receiver_lock.lock().await;
+    engine
+        .store
+        .set_receiver_disabled(true)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let all = engine
+        .store
+        .list(platform::time::now_ms())
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let mut local_err: Option<anyhow::Error> = None;
+    for s in all
+        .into_iter()
+        .filter(|s| s.source == Source::Receiver && s.state != ShareState::Stopped)
+    {
+        if s.engine == engine.engine_id() {
+            if let Err(e) = engine.stop(&s.id, StoppedBy::User).await {
+                tracing::warn!("share: disable receiver {}: {e:#}", s.id);
+                local_err.get_or_insert(e);
+            }
+        } else if let Err(e) = engine.stop(&s.id, StoppedBy::User).await {
+            tracing::warn!(
+                "share: disable remote receiver {} on {}: {e:#}",
+                s.id,
+                s.engine
+            );
+        }
+    }
+    if let Some(e) = local_err {
+        return Err(format!("{e:#}"));
+    }
+    Ok(status_on(engine).await)
+}
+
+async fn ensure_unlocked(
+    engine: &Engine,
+    press: OwnerPress,
+    name: Option<String>,
+) -> Result<ReceiverInfo, String> {
     engine
         .still_approved(&press.consent)
         .await

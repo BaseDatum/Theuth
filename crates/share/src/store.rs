@@ -29,6 +29,9 @@ pub mod keys {
     pub const STOP_ALL: &str = "stop_all_ms";
     /// A Stop all the edge has not confirmed yet, Unix ms; sent again at the next `welcome`.
     pub const STOP_ALL_PENDING: &str = "stop_all_pending_ms";
+    /// Persistent "receiver off" intent (`"true"` / `"false"`): nothing auto-enables or restores
+    /// receiver shares until an explicit `events_receiver_enable` clears it.
+    pub const RECEIVER_DISABLED: &str = "receiver_disabled";
 }
 
 /// The plugin's store.
@@ -94,6 +97,20 @@ impl Store {
     pub async fn set_enabled(&self, on: bool) -> anyhow::Result<()> {
         self.set_setting(keys::ENABLED, if on { "true" } else { "false" })
             .await
+    }
+
+    /// Persistent "receiver off" intent; `false` when never set.
+    pub async fn receiver_disabled(&self) -> anyhow::Result<bool> {
+        Ok(self.setting(keys::RECEIVER_DISABLED).await?.as_deref() == Some("true"))
+    }
+
+    /// Record or clear the persistent "receiver off" intent.
+    pub async fn set_receiver_disabled(&self, disabled: bool) -> anyhow::Result<()> {
+        self.set_setting(
+            keys::RECEIVER_DISABLED,
+            if disabled { "true" } else { "false" },
+        )
+        .await
     }
 
     /// The edge choice; the default edge when never set.
@@ -454,9 +471,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let st = Store::open(&dir.path().join("share.sqlite")).await.unwrap();
         assert!(!st.enabled().await.unwrap());
+        assert!(!st.receiver_disabled().await.unwrap());
         assert_eq!(st.edge().await.unwrap(), EdgeChoice::Default);
         st.set_enabled(true).await.unwrap();
         assert!(st.enabled().await.unwrap());
+        st.set_receiver_disabled(true).await.unwrap();
+        assert!(st.receiver_disabled().await.unwrap());
+        st.set_receiver_disabled(false).await.unwrap();
+        assert!(!st.receiver_disabled().await.unwrap());
         let s = Share {
             id: "01".into(),
             engine: "e".into(),

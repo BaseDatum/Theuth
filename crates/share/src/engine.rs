@@ -685,6 +685,8 @@ impl Engine {
 
     /// Migrate any legacy `hooks.<name>.<domain>/e` receiver share in `share.sqlite` to
     /// `events.<name>.<domain>/` on start, rather than leaving a stale `hooks.` share live.
+    /// When the receiver has been explicitly turned off, legacy shares are still stopped without
+    /// creating a replacement.
     async fn migrate_legacy_receivers(&self) {
         let Ok(mine) = self.mine().await else { return };
         let legacy: Vec<Share> = mine
@@ -703,11 +705,12 @@ impl Engine {
         if legacy.is_empty() {
             return;
         }
+        let receiver_disabled = self.store.receiver_disabled().await.unwrap_or(false);
         let now = platform::time::now_ms();
         for old in legacy {
             let approved = self.store.locally_approved(&old).await.unwrap_or(false);
             let _ = self.stop(&old.id, StoppedBy::User).await;
-            if !approved {
+            if receiver_disabled || !approved {
                 continue;
             }
             let Ok(parts) = names::parse_host(&old.host, &old.domain) else {
@@ -770,8 +773,9 @@ impl Engine {
                 Vec::new()
             }
         };
+        let receiver_disabled = self.store.receiver_disabled().await.unwrap_or(false);
         for s in mine {
-            let resumes = s.source == Source::Receiver
+            let resumes = (s.source == Source::Receiver && !receiver_disabled)
                 || (matches!(s.created_by, CreatedBy::Settings(_))
                     && reserved.contains(&name_host_of(&s.host, &s.domain)));
             if !resumes {
@@ -781,19 +785,30 @@ impl Engine {
         }
     }
 
-    /// A share of this engine may be mounted (FIX4 #1): the switch is on and this engine's own
-    /// consent path recorded exactly this share. Otherwise it is left unmounted and listed in
-    /// [`Self::unmounted`]. A store error decides nothing (FIX6 N2): the share is left as it
-    /// is, so a routed one stays routed and an unmounted one stays unmounted.
+    /// A share of this engine may be mounted (FIX4 #1): the switch is on, this engine's own
+    /// consent path recorded exactly this share, and (for webhook receivers) the receiver has not
+    /// been explicitly turned off. Otherwise it is left unmounted and listed in [`Self::unmounted`].
+    /// A store error decides nothing (FIX6 N2): the share is left as it is, so a routed one stays
+    /// routed and an unmounted one stays unmounted.
     pub(crate) async fn may_mount(&self, s: &Share) -> bool {
-        let why = match (self.store.enabled().await, self.store.locally_approved(s).await) {
-            (Ok(true), Ok(true)) => {
+        let rx_off = if s.source == Source::Receiver {
+            self.store.receiver_disabled().await
+        } else {
+            Ok(false)
+        };
+        let why = match (
+            self.store.enabled().await,
+            self.store.locally_approved(s).await,
+            rx_off,
+        ) {
+            (Ok(true), Ok(true), Ok(false)) => {
                 self.unmounted.lock().remove(&s.id);
                 return true;
             }
-            (Ok(false), _) => "public sharing is off",
-            (_, Ok(false)) => "no approval for it was given on this machine",
-            (Err(e), _) | (_, Err(e)) => {
+            (Ok(false), _, _) => "public sharing is off",
+            (_, _, Ok(true)) => "webhook receiver is turned off",
+            (_, Ok(false), _) => "no approval for it was given on this machine",
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
                 let routed = self.table.routes(&s.id);
                 tracing::warn!(
                     "share: mount check of {} failed, left as is (routed: {routed}): {e:#}",
@@ -4161,5 +4176,156 @@ mod tests {
             e.table.lookup("events.sky.tun.zip", "/ep"),
             Lookup::Found(m, rest) if m.share == new_id && rest == "/ep"
         ));
+    }
+
+    /// `receiver::disable_on` stops a live receiver (`StoppedBy::User`) and persists an off
+    /// intent that blocks `ensure_on`, engine restart (`start()`), `may_mount`, and legacy
+    /// migration until an explicit `receiver::enable_on` clears it.
+    #[tokio::test]
+    async fn receiver_disable_stops_live_blocks_ensure_and_restart_and_enable_clears_it() {
+        use axum::routing::{get, post};
+
+        let (key_pem, csr_der) = keys::name_key("sky", "tun.zip").unwrap();
+        let chain = {
+            let key = rcgen::KeyPair::from_pem(&key_pem).unwrap();
+            let p = rcgen::CertificateParams::new(keys::sans("sky", "tun.zip")).unwrap();
+            share_proto::CertChain {
+                chain_pem: p.self_signed(&key).unwrap().pem(),
+                not_after: u64::MAX / 2,
+            }
+        };
+        struct OneKey(keys::NameKey);
+        #[async_trait::async_trait]
+        impl NameKeyStore for OneKey {
+            async fn get(&self, _: &str, _: &str) -> anyhow::Result<Option<keys::NameKey>> {
+                Ok(Some(self.0.clone()))
+            }
+            async fn create(
+                &self,
+                _: &str,
+                _: &str,
+                _: keys::NameKey,
+            ) -> anyhow::Result<keys::NameKey> {
+                Ok(self.0.clone())
+            }
+        }
+        let (_d, e) = engine_with(
+            8,
+            Some(Arc::new(OneKey(keys::NameKey {
+                r#gen: 1,
+                key_pem,
+                csr_der,
+            }))),
+        )
+        .await;
+        e.store.set_enabled(true).await.unwrap();
+        let (c1, c2) = (chain.clone(), chain);
+        let app = axum::Router::new()
+            .route(
+                &share_proto::paths::name_cert("sky"),
+                get(move || async move { axum::Json(c1) }),
+            )
+            .route(
+                &share_proto::paths::name_csr("sky", false),
+                post(move || async move { axum::Json(c2) }),
+            );
+        let control = Control::new(crate::edge::tests::FakeConn::new(app.clone()));
+        let info = test_info();
+        e.welcome(&control, &info, &test_welcome(&[("sky", NameState::Valid)]))
+            .await;
+
+        let press = crate::receiver::OwnerPress::test("settings");
+        let live = crate::receiver::enable_on(&e, press.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(live.state, "live");
+        assert_eq!(live.host, "events.sky.tun.zip");
+        let first_id = live.share_id.clone().unwrap();
+        assert!(e.table.routes(&first_id));
+
+        // Disable stops the live receiver with StoppedBy::User and persists receiver_disabled.
+        let off = crate::receiver::disable_on(&e).await.unwrap();
+        assert_eq!(off.state, "stopped");
+        assert_eq!(off.host, "events.sky.tun.zip");
+        assert_eq!(off.url_base, "https://events.sky.tun.zip");
+        assert!(!e.table.routes(&first_id));
+        assert!(e.store.receiver_disabled().await.unwrap());
+        let stopped_row = e.store.get(&first_id).await.unwrap().unwrap();
+        assert_eq!(
+            (stopped_row.state, stopped_row.stopped_by),
+            (ShareState::Stopped, Some(StoppedBy::User))
+        );
+
+        // Idempotent second disable.
+        let off_again = crate::receiver::disable_on(&e).await.unwrap();
+        assert_eq!(off_again, off);
+
+        // Automatic ensure_on respects the off intent and does not re-enable.
+        let ensured = crate::receiver::ensure_on(&e, press.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(ensured.state, "stopped");
+        assert!(e.mine().await.unwrap().is_empty());
+
+        // Engine restart while off stops any lingering live or legacy receiver without migrating or mounting.
+        let legacy = Share {
+            id: "rx-legacy-off".into(),
+            host: "hooks.sky.tun.zip".into(),
+            path: "/e".into(),
+            url: "https://hooks.sky.tun.zip/e/".into(),
+            source: Source::Receiver,
+            access: Access::Public,
+            interstitial: false,
+            expires_ms: None,
+            ..share("rx-legacy-off", 10, ShareState::Live, Access::Public)
+        };
+        let stray = Share {
+            id: "rx-stray-off".into(),
+            host: "events.sky.tun.zip".into(),
+            path: "/".into(),
+            url: "https://events.sky.tun.zip/".into(),
+            source: Source::Receiver,
+            access: Access::Public,
+            interstitial: false,
+            expires_ms: None,
+            ..share("rx-stray-off", 11, ShareState::Live, Access::Public)
+        };
+        put_approved(&e, &legacy).await;
+        put_approved(&e, &stray).await;
+        assert!(!e.may_mount(&stray).await);
+
+        e.start().await.unwrap();
+        assert_eq!(
+            e.store.get("rx-legacy-off").await.unwrap().unwrap().state,
+            ShareState::Stopped
+        );
+        assert_eq!(
+            e.store.get("rx-stray-off").await.unwrap().unwrap().state,
+            ShareState::Stopped
+        );
+        assert!(e.mine().await.unwrap().is_empty());
+        assert_eq!(crate::receiver::status_on(&e).await.state, "stopped");
+
+        // Re-attach fresh fake edge (start() closes the old control link) and verify enable_on clears the off intent.
+        let control2 = Control::new(crate::edge::tests::FakeConn::new(app));
+        e.welcome(
+            &control2,
+            &info,
+            &test_welcome(&[("sky", NameState::Valid)]),
+        )
+        .await;
+        let back = crate::receiver::enable_on(&e, press, None).await.unwrap();
+        assert_eq!(back.state, "live");
+        assert!(!e.store.receiver_disabled().await.unwrap());
+        let new_id = back.share_id.unwrap();
+        assert!(e.table.routes(&new_id));
+
+        // Once re-enabled, engine restart keeps the receiver live.
+        e.start().await.unwrap();
+        assert_eq!(
+            e.store.get(&new_id).await.unwrap().unwrap().state,
+            ShareState::Live
+        );
+        assert!(e.table.routes(&new_id));
     }
 }

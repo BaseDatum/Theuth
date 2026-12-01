@@ -1029,7 +1029,7 @@ impl WebhookService {
         receiver_to_view(st, bytes)
     }
 
-    /// Enable / ensure the permanent receiver share (HumanPress-gated).
+    /// Enable / ensure the permanent receiver share (HumanPress-gated; clears any off intent).
     pub async fn receiver_enable(
         &self,
         press: &HumanPress,
@@ -1037,7 +1037,18 @@ impl WebhookService {
     ) -> Result<ReceiverView, WebhooksError> {
         let st = self
             .host()
-            .receiver_ensure(press.owner_press(), name)
+            .receiver_enable(press.owner_press(), name)
+            .await
+            .map_err(WebhooksError::Unavailable)?;
+        let bytes = self.store.total_bytes().await.unwrap_or(0);
+        Ok(receiver_to_view(st, bytes))
+    }
+
+    /// Stop the permanent receiver share(s) and keep them off until explicitly re-enabled.
+    pub async fn receiver_disable(&self) -> Result<ReceiverView, WebhooksError> {
+        let st = self
+            .host()
+            .receiver_disable()
             .await
             .map_err(WebhooksError::Unavailable)?;
         let bytes = self.store.total_bytes().await.unwrap_or(0);
