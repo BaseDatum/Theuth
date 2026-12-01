@@ -8,7 +8,7 @@
 
 import { createRoot } from 'react-dom/client'
 import { rasterize, standalone } from '@/lib/diagram-export'
-import { fitPng, frameFor, type Outcome, settleAt } from '@/lib/fence-snapshot'
+import { fitPng, fitSvg, frameFor, type Outcome, settleAt } from '@/lib/fence-snapshot'
 import type { Appearance } from '@/lib/page-theme'
 import { SnapshotContext, type SnapshotMode } from '@/lib/snapshot-mode'
 import type { FenceSnapshotRequested } from "@/rpc/bindings/event.artifact_2efence_2dsnapshot_2drequested.output"
@@ -194,10 +194,12 @@ function overflowX(content: HTMLElement): number {
 async function capture(frame: HTMLElement, content: HTMLElement, requested: number, background: string, scale: number): Promise<Outcome> {
   const svg = soleDiagram(content)
   let picture: { svg: string; width: number; height: number }
+  let diagramSvg: string | undefined
   if (svg) {
     const s = standalone(svg.outerHTML, background)
     const width = Math.min(s.width, frameFor(requested, s.width).width)
     picture = { svg: s.svg, width, height: Math.round((s.height * width) / s.width) }
+    diagramSvg = fitSvg(s.svg)
   } else {
     if (!content.textContent?.trim() && !content.querySelector('svg,img,canvas')) return { reason: 'the fence rendered nothing' }
     // Re-lay wider until nothing overflows (layout is synchronous; a nested scroller may need a second pass).
@@ -210,7 +212,8 @@ async function capture(frame: HTMLElement, content: HTMLElement, requested: numb
     }
     picture = await htmlPicture(content, background)
   }
-  return fitPng(picture.width, picture.height, scale, async (s) => new Uint8Array(await (await rasterize(picture, s)).arrayBuffer()))
+  const fitted = await fitPng(picture.width, picture.height, scale, async (s) => new Uint8Array(await (await rasterize(picture, s)).arrayBuffer()))
+  return 'png' in fitted && diagramSvg !== undefined ? { png: fitted.png, svg: diagramSvg } : fitted
 }
 
 /** Mount, settle and draw `e`; `finish` gets the outcome once. Returns the cancel (unmount without an outcome). */

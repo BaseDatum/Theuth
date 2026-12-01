@@ -13,7 +13,11 @@ import { useApi } from '@/lib/rpc'
 import { useEngines } from '@/link/engines'
 import type { ExportAsset, ExportFormat } from '@/rpc/bindings/method.artifact.input'
 
-const EXT: Record<ExportFormat, { ext: string; name: string }> = { markdown: { ext: 'md', name: 'Markdown' }, pdf: { ext: 'pdf', name: 'PDF' } }
+const EXT: Record<ExportFormat, { ext: string; name: string }> = {
+  markdown: { ext: 'md', name: 'Markdown' },
+  pdf: { ext: 'pdf', name: 'PDF' },
+  bundle: { ext: 'zip', name: 'Zip' },
+}
 
 /**
  * Copies `markdown()` as plain text. WebKit (WKWebView, iOS, Safari) refuses a clipboard write begun after an
@@ -34,19 +38,20 @@ export function copyMarkdown(markdown: () => Promise<string>): Promise<void> {
 }
 
 /**
- * What `doc_export` takes along: for PDF, the diagrams mounted in document `id`'s column (`lib/doc-export`) recoloured
- * to the light palette; nothing for Markdown.
+ * What `doc_export` takes along: for PDF and Bundle, the diagrams mounted in document `id`'s column (`lib/doc-export`)
+ * recoloured to the light palette; nothing for Markdown.
  */
 export function docAssets(format: ExportFormat, id: string, root: Parameters<typeof mountedDiagrams>[0] = document): ExportAsset[] {
-  return format === 'pdf' ? exportAssets(mountedDiagrams(root, id), diagramTokens(), lightTokens()) : []
+  return format === 'pdf' || format === 'bundle' ? exportAssets(mountedDiagrams(root, id), diagramTokens(), lightTokens()) : []
 }
 
 /**
- * 72 §3: **Export ▸ Markdown… / PDF… / Copy Markdown** in the note bar. Desktop on the local daemon: a save dialog, then
- * `doc_export` writes the file and the toast reveals it. Elsewhere (web, iOS, a remote engine): `doc_export` stores an
- * artifact and the viewer opens on it. PDF takes this document's mounted single diagrams along as light-palette svgs
- * (`docAssets`); the daemon has the client draw every other diagram (mermaid, composite cards, unmounted blocks).
- * Copy Markdown puts `doc_markdown` (what the Markdown export writes) on the clipboard, everywhere alike.
+ * 72 §3: **Export ▸ Markdown… / PDF… / Bundle (.zip)… / Copy Markdown** in the note bar. Desktop on the local daemon:
+ * a save dialog, then `doc_export` writes the file and the toast reveals it. Elsewhere (web, iOS, a remote engine):
+ * `doc_export` stores an artifact and the viewer opens on it. PDF and Bundle take this document's mounted single
+ * diagrams along as light-palette svgs (`docAssets`); the daemon has the client draw every other diagram (mermaid,
+ * composite cards, unmounted blocks). Copy Markdown puts `doc_markdown` (what the Markdown export writes) on the
+ * clipboard, everywhere alike.
  */
 export function ExportMenu({ id, title, disabled }: { id: string; title: string; disabled?: boolean }) {
   const api = useApi()
@@ -86,6 +91,7 @@ export function ExportMenu({ id, title, disabled }: { id: string; title: string;
       <DropdownMenuContent align="end" className="w-44">
         <DropdownMenuItem onSelect={() => void pick('markdown')}>Markdown…</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void pick('pdf')}>PDF…</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => void pick('bundle')}>Bundle (.zip)…</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void copyMarkdown(() => api.doc_markdown(id)).then(() => toast.message('Copied Markdown'), toastError)}>Copy Markdown</DropdownMenuItem>
       </DropdownMenuContent>

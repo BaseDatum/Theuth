@@ -1,13 +1,37 @@
-// Export ▸ Copy Markdown: the clipboard helper against stubbed clipboards; the menu as static markup; the PDF assets.
+// Export ▸ Markdown / PDF / Bundle (.zip) / Copy Markdown: clipboard helper, menu markup, assets, and bundle export flow.
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, test, vi } from 'vitest'
 import { copyMarkdown, docAssets, ExportMenu } from './ExportMenu'
 
-const { pass } = vi.hoisted(() => ({ pass: ({ children }: { children: ReactNode }) => children }))
-vi.mock('@/lib/rpc', () => ({ useApi: () => ({}) }))
+const { pass, mocks } = vi.hoisted(() => ({
+  pass: ({ children }: { children: ReactNode }) => children,
+  mocks: {
+    local: false,
+    docExport: vi.fn(),
+    save: vi.fn(),
+    navigate: vi.fn(),
+    toastSuccess: vi.fn(),
+    toastWarning: vi.fn(),
+    toastError: vi.fn(),
+    toastMessage: vi.fn(),
+    selects: new Map<string, () => void>(),
+  },
+}))
+vi.mock('@/lib/rpc', () => ({ useApi: () => ({ doc_export: mocks.docExport }) }))
 vi.mock('@/link/engines', () => ({ useEngines: () => null }))
-vi.mock('@tanstack/react-router', () => ({ useNavigate: () => () => {} }))
+vi.mock('@/lib/files', () => ({ isLocal: () => mocks.local }))
+vi.mock('@tauri-apps/plugin-dialog', () => ({ save: (...args: unknown[]) => mocks.save(...args) }))
+vi.mock('@tauri-apps/plugin-opener', () => ({ revealItemInDir: vi.fn() }))
+vi.mock('@/lib/notify', () => ({
+  notify: {
+    success: (...args: unknown[]) => mocks.toastSuccess(...args),
+    warning: (...args: unknown[]) => mocks.toastWarning(...args),
+    error: (...args: unknown[]) => mocks.toastError(...args),
+    message: (...args: unknown[]) => mocks.toastMessage(...args),
+  },
+}))
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => mocks.navigate }))
 vi.mock('@/components/ui/tooltip', () => ({ Tooltip: pass, TooltipTrigger: pass, TooltipContent: () => null }))
 vi.mock('@/lib/diagram-theme', () => {
   const t = { background: '#fff', foreground: '#000', primary: '#000', muted: '#eee', mutedForeground: '#666', border: '#ccc', card: '#fff', accent: '#06c', success: '#080', danger: '#c00', font: 'sans-serif', series: [] }
@@ -17,7 +41,10 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenu: pass,
   DropdownMenuTrigger: () => null,
   DropdownMenuContent: ({ children }: { children: ReactNode }) => createElement('div', { role: 'menu' }, children),
-  DropdownMenuItem: ({ children }: { children: ReactNode }) => createElement('div', { role: 'menuitem' }, children),
+  DropdownMenuItem: ({ children, onSelect }: { children: ReactNode; onSelect?: () => void }) => {
+    if (typeof children === 'string' && onSelect) mocks.selects.set(children, onSelect)
+    return createElement('div', { role: 'menuitem' }, children)
+  },
   DropdownMenuSeparator: () => createElement('hr'),
 }))
 
@@ -42,7 +69,18 @@ function stub({ write = true, item = true, writeError }: { write?: boolean; item
   else vi.stubGlobal('ClipboardItem', undefined)
   return landed
 }
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  mocks.local = false
+  mocks.docExport.mockReset()
+  mocks.save.mockReset()
+  mocks.navigate.mockReset()
+  mocks.toastSuccess.mockReset()
+  mocks.toastWarning.mockReset()
+  mocks.toastError.mockReset()
+  mocks.toastMessage.mockReset()
+  mocks.selects.clear()
+})
 
 test('with ClipboardItem: one clipboard.write of the promised text/plain blob, no writeText', async () => {
   const landed = stub()
@@ -83,12 +121,14 @@ test('doc_markdown fails: rejects with its error on both paths, nothing copied',
   expect(landed).toEqual([])
 })
 
-test('the menu: Markdown…, PDF…, a separator, Copy Markdown', () => {
+test('the menu: Markdown…, PDF…, Bundle (.zip)…, a separator, Copy Markdown', () => {
   const html = renderToStaticMarkup(createElement(ExportMenu, { id: 'd1', title: 'Note' }))
-  expect(html).toBe('<div role="menu"><div role="menuitem">Markdown…</div><div role="menuitem">PDF…</div><hr/><div role="menuitem">Copy Markdown</div></div>')
+  expect(html).toBe(
+    '<div role="menu"><div role="menuitem">Markdown…</div><div role="menuitem">PDF…</div><div role="menuitem">Bundle (.zip)…</div><hr/><div role="menuitem">Copy Markdown</div></div>',
+  )
 })
 
-test('docAssets: PDF takes the diagrams of document `id` only, as standalone light svgs; Markdown takes none', () => {
+function stubDocRoot() {
   const svg = { outerHTML: '<svg viewBox="0 0 4 2"><path d="M0 0h4"/></svg>', getAttribute: (n: string) => (n === 'viewBox' ? '0 0 4 2' : null), closest: () => null, querySelector: () => null, querySelectorAll: () => [] }
   const block = (id: string) => ({
     outerHTML: '',
@@ -98,9 +138,51 @@ test('docAssets: PDF takes the diagrams of document `id` only, as standalone lig
     querySelectorAll: (s: string) => (s === 'svg' ? [svg] : []),
   })
   const column = { ...block(''), querySelectorAll: () => [block('g1')] }
-  const root = { querySelector: (s: string) => (s === '[data-doc="d1"]' ? column : null), querySelectorAll: () => [block('g1'), block('other')] }
-  const assets = docAssets('pdf', 'd1', root)
-  expect(assets.map((a) => a.id)).toEqual(['g1'])
-  expect(assets[0]!.svg).toMatch(/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 4 2" width="4" height="2"><rect /)
+  return { querySelector: (s: string) => (s === '[data-doc="d1"]' ? column : null), querySelectorAll: () => [block('g1'), block('other')] }
+}
+
+test('docAssets: PDF and Bundle take the diagrams of document `id` only, as standalone light svgs; Markdown takes none', () => {
+  const root = stubDocRoot()
+  for (const format of ['pdf', 'bundle'] as const) {
+    const assets = docAssets(format, 'd1', root)
+    expect(assets.map((a) => a.id)).toEqual(['g1'])
+    expect(assets[0]!.svg).toMatch(/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 4 2" width="4" height="2"><rect /)
+  }
   expect(docAssets('markdown', 'd1', root)).toEqual([])
+})
+
+test('Bundle (.zip)… local export prompts with .zip / Zip filter and calls doc_export with format "bundle" and mounted assets', async () => {
+  mocks.local = true
+  vi.stubGlobal('document', stubDocRoot())
+  mocks.save.mockResolvedValue('/tmp/My Note.zip')
+  mocks.docExport.mockResolvedValue({ path: '/tmp/My Note.zip', warnings: [] })
+
+  renderToStaticMarkup(createElement(ExportMenu, { id: 'd1', title: 'My Note' }))
+  mocks.selects.get('Bundle (.zip)…')?.()
+  await vi.waitFor(() => expect(mocks.docExport).toHaveBeenCalledOnce())
+
+  expect(mocks.save).toHaveBeenCalledWith({
+    defaultPath: 'My Note.zip',
+    filters: [{ name: 'Zip', extensions: ['zip'] }],
+  })
+  const [docId, format, dest, assets] = mocks.docExport.mock.calls[0]!
+  expect(docId).toBe('d1')
+  expect(format).toBe('bundle')
+  expect(dest).toBe('/tmp/My Note.zip')
+  expect(assets).toHaveLength(1)
+  expect(assets[0].id).toBe('g1')
+})
+
+test('Bundle (.zip)… non-local export skips save dialog, sends null dest, and opens the artifact', async () => {
+  mocks.local = false
+  vi.stubGlobal('document', stubDocRoot())
+  mocks.docExport.mockResolvedValue({ call_id: 'call-zip-1', warnings: [] })
+
+  renderToStaticMarkup(createElement(ExportMenu, { id: 'd1', title: '' }))
+  mocks.selects.get('Bundle (.zip)…')?.()
+  await vi.waitFor(() => expect(mocks.navigate).toHaveBeenCalledOnce())
+
+  expect(mocks.save).not.toHaveBeenCalled()
+  expect(mocks.docExport).toHaveBeenCalledWith('d1', 'bundle', null, expect.arrayContaining([expect.objectContaining({ id: 'g1' })]))
+  expect(mocks.navigate).toHaveBeenCalledWith({ to: '/artifacts/$callId', params: { callId: 'call-zip-1' } })
 })

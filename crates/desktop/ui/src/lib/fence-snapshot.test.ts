@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { IDLE, MAX_FRAME, MAX_PNG_BYTES, QUIET_MS, SETTLE_MS, admit, fitPng, frameFor, pngSize, release, scales, settleAt } from './fence-snapshot'
+import { IDLE, MAX_FRAME, MAX_PNG_BYTES, MAX_SVG_BYTES, QUIET_MS, SETTLE_MS, admit, buildAnswer, fitPng, fitSvg, frameFor, pngSize, release, scales, settleAt } from './fence-snapshot'
 
 test('two render at a time, the rest wait in arrival order and move up as slots free', () => {
   let r = admit(IDLE, 'a')
@@ -80,4 +80,37 @@ test('pngSize reads IHDR', () => {
   new DataView(png.buffer).setUint32(16, 1120)
   new DataView(png.buffer).setUint32(20, 70000)
   expect(pngSize(png)).toEqual({ width: 1120, height: 70000 })
+})
+
+test('fitSvg enforces the 2 MiB UTF-8 byte cap and drops empty/oversized strings', () => {
+  const small = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>'
+  expect(fitSvg(small)).toBe(small)
+  expect(fitSvg(undefined)).toBeUndefined()
+  expect(fitSvg('')).toBeUndefined()
+  const exact = 'a'.repeat(MAX_SVG_BYTES)
+  expect(fitSvg(exact)).toBe(exact)
+  expect(fitSvg(`${exact}a`)).toBeUndefined()
+  // Multi-byte UTF-8: 2-byte char pushes byte length past the cap even when UTF-16 length is below it.
+  expect(fitSvg('é'.repeat(MAX_SVG_BYTES / 2 + 1))).toBeUndefined()
+})
+
+test('buildAnswer carries svg on done when present and within cap, omits it for HTML pictures or oversized svgs', () => {
+  const png = new Uint8Array(24)
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])
+  new DataView(png.buffer).setUint32(16, 400)
+  new DataView(png.buffer).setUint32(20, 200)
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100"/>'
+
+  const withSvg = buildAnswer({ png, svg }, 'desktop')
+  expect(withSvg).toEqual({ kind: 'done', png: expect.any(String), width: 400, height: 200, svg, client: 'desktop' })
+
+  const htmlOnly = buildAnswer({ png }, 'web')
+  expect(htmlOnly).toEqual({ kind: 'done', png: expect.any(String), width: 400, height: 200, client: 'web' })
+  expect('svg' in htmlOnly).toBe(false)
+
+  const oversized = buildAnswer({ png, svg: `<svg>${'x'.repeat(MAX_SVG_BYTES)}</svg>` }, 'desktop')
+  expect(oversized).toEqual({ kind: 'done', png: expect.any(String), width: 400, height: 200, client: 'desktop' })
+  expect('svg' in oversized).toBe(false)
+
+  expect(buildAnswer({ reason: 'boom' }, 'desktop')).toEqual({ kind: 'failed', reason: 'boom', client: 'desktop' })
 })
