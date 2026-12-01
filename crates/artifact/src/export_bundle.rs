@@ -1,5 +1,5 @@
 //! Note bundle export: `.zip` archive containing the note's PDF, rewritten Markdown,
-//! original attachment images, rendered diagrams + sources, tables (CSV / MD / PNG), and a manifest.
+//! original attachment images, attached files, rendered diagrams + sources, tables (CSV / MD / PNG), and a manifest.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Write as _};
@@ -13,9 +13,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::export::{
-    EXPORT_SESSION, ExportDoc, ExportResult, create_dir, escape_markdown_brackets,
-    extract_attachment_name, file_stem, find_markdown_images, format_markdown_dest,
-    is_external_http_url, strip_front_matter, write,
+    EXPORT_SESSION, ExportDoc, ExportResult, MarkdownLink, create_dir, escape_markdown_brackets,
+    extract_attachment_name, file_stem, find_markdown_images, find_markdown_links,
+    format_markdown_dest, is_external_http_url, strip_front_matter, write,
 };
 use crate::snapshot::{self, SnapshotOutcome};
 use crate::store::State;
@@ -60,6 +60,7 @@ pub(crate) enum ManifestKind {
     Pdf,
     Markdown,
     Image,
+    File,
     Diagram,
     Table,
 }
@@ -71,6 +72,7 @@ pub(crate) enum ManifestRole {
     Render,
     Source,
     Data,
+    Original,
 }
 
 struct ZipEntry {
@@ -187,6 +189,54 @@ impl State {
                     "image `{}` skipped (not a valid attachment or http(s) URL)",
                     img.dest_url
                 ));
+            }
+        }
+
+        // 2b. Collect attached files referenced by markdown links (`attachments/<name>`).
+        let found_links = find_markdown_links(&clean_md);
+        let mut file_map: HashMap<String, Option<String>> = HashMap::new();
+        let mut file_entries: Vec<(ZipEntry, ManifestFile)> = Vec::new();
+
+        for link in &found_links {
+            let Some(name) = extract_attachment_name(&self.rt.data_dir, &link.dest_url) else {
+                continue;
+            };
+            let rel_path = if let Some(existing) = file_map.get(name) {
+                existing.clone()
+            } else {
+                match self.read_attachment_bytes(name).await {
+                    Ok(bytes) => {
+                        let idx = (file_entries.len() + 1) as u32;
+                        let sanitized = sanitize_bundle_filename(&link.text, name);
+                        let rel = format!("files/{idx:02}-{sanitized}");
+                        let caption = file_caption(&link.text, &link.title, name);
+                        file_entries.push((
+                            ZipEntry {
+                                rel_path: rel.clone(),
+                                bytes,
+                            },
+                            ManifestFile {
+                                path: rel.clone(),
+                                kind: ManifestKind::File,
+                                role: ManifestRole::Original,
+                                index: idx,
+                                caption: Some(caption),
+                            },
+                        ));
+                        file_map.insert(name.to_owned(), Some(rel.clone()));
+                        Some(rel)
+                    }
+                    Err(reason) => {
+                        warnings.push(format!("file `{name}`: {reason}"));
+                        file_map.insert(name.to_owned(), None);
+                        None
+                    }
+                }
+            };
+            if let Some(rel) = rel_path
+                && let Some(edit) = link_rewrite_edit(&clean_md, link, &rel)
+            {
+                md_edits.push(edit);
             }
         }
 
@@ -405,7 +455,7 @@ impl State {
             ));
         }
 
-        // 5. Rewrite markdown with bundle-relative image and diagram links.
+        // 5. Rewrite markdown with bundle-relative image, file, and diagram links.
         let rewritten_md = apply_edits(&clean_md, md_edits);
         let md_rel = format!("{slug}.md");
         entries.push(ZipEntry {
@@ -422,6 +472,7 @@ impl State {
 
         for (entry, mf) in image_entries
             .into_iter()
+            .chain(file_entries)
             .chain(diagram_entries)
             .chain(table_entries)
         {
@@ -559,6 +610,158 @@ fn format_rewritten_image(alt: &str, title: &str, rel_path: &str) -> String {
     } else {
         format!("![{alt}]({dest})")
     }
+}
+
+/// Maximum character length for the sanitized filename inside `<slug>/files/<nn>-<name>`.
+const MAX_BUNDLE_FILENAME_CHARS: usize = 120;
+
+fn file_caption(link_text: &str, title: &str, attachment_name: &str) -> String {
+    let trimmed = link_text.trim();
+    let usable_text = non_empty(trimmed).filter(|s| {
+        s.strip_prefix("./")
+            .unwrap_or(s)
+            .strip_prefix("attachments/")
+            != Some(attachment_name)
+    });
+    usable_text
+        .or_else(|| non_empty(title))
+        .unwrap_or(attachment_name)
+        .to_owned()
+}
+
+fn split_valid_ext(s: &str) -> Option<(&str, &str)> {
+    let (stem, ext) = s.rsplit_once('.')?;
+    if !stem.is_empty()
+        && !ext.is_empty()
+        && ext.len() <= 16
+        && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        && ext.chars().any(|c| c.is_ascii_alphabetic())
+    {
+        Some((stem, ext))
+    } else {
+        None
+    }
+}
+
+fn clean_filename_component(raw: &str) -> String {
+    let replaced: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '\0') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut s = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    while s.contains("..") {
+        s = s.replace("..", ".");
+    }
+    s.trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_owned()
+}
+
+fn cap_filename_preserving_ext(name: &str, max_chars: usize) -> String {
+    if name.chars().count() <= max_chars {
+        return name.to_owned();
+    }
+    if let Some((stem, ext)) = split_valid_ext(name) {
+        let ext_part_len = 1 + ext.len();
+        if ext_part_len < max_chars {
+            let max_stem = max_chars - ext_part_len;
+            let truncated: String = stem.chars().take(max_stem).collect();
+            let trimmed = truncated.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+            if !trimmed.is_empty() {
+                return format!("{trimmed}.{ext}");
+            }
+        }
+    }
+    let truncated: String = name.chars().take(max_chars).collect();
+    truncated
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_owned()
+}
+
+/// Sanitize the link text into a zip-safe filename (no `/`, `\`, `..`, control chars; capped at
+/// [`MAX_BUNDLE_FILENAME_CHARS`]), preserving its extension (or inheriting the attachment's
+/// extension when the link text has none) and falling back to `attachment_name`.
+fn sanitize_bundle_filename(link_text: &str, attachment_name: &str) -> String {
+    let trimmed = link_text.trim();
+    let raw_for_name = match trimmed
+        .strip_prefix("./")
+        .unwrap_or(trimmed)
+        .strip_prefix("attachments/")
+    {
+        Some(rest) if rest == attachment_name => "",
+        _ => trimmed,
+    };
+
+    let mut candidate = clean_filename_component(raw_for_name);
+    let fallback = clean_filename_component(attachment_name);
+    let fallback_ext = split_valid_ext(&fallback).map(|(_, ext)| ext);
+
+    if candidate.is_empty() {
+        candidate = if fallback.is_empty() {
+            "file".to_owned()
+        } else {
+            fallback.clone()
+        };
+    } else if split_valid_ext(&candidate).is_none()
+        && let Some(ext) = fallback_ext
+    {
+        candidate.push('.');
+        candidate.push_str(ext);
+    }
+
+    let capped = cap_filename_preserving_ext(&candidate, MAX_BUNDLE_FILENAME_CHARS);
+    if capped.is_empty() {
+        let capped_fb = cap_filename_preserving_ext(&fallback, MAX_BUNDLE_FILENAME_CHARS);
+        if capped_fb.is_empty() {
+            "file".to_owned()
+        } else {
+            capped_fb
+        }
+    } else {
+        capped
+    }
+}
+
+fn format_link_dest_tail(title: &str, rel_path: &str) -> String {
+    let dest = format_markdown_dest(rel_path);
+    if let Some(t) = non_empty(title) {
+        let escaped = t.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("]({dest} \"{escaped}\")")
+    } else {
+        format!("]({dest})")
+    }
+}
+
+fn format_rewritten_link(label: &str, title: &str, rel_path: &str) -> String {
+    let label = escape_markdown_brackets(label);
+    format!("[{label}{}", format_link_dest_tail(title, rel_path))
+}
+
+fn link_rewrite_edit(
+    md: &str,
+    link: &MarkdownLink,
+    rel_path: &str,
+) -> Option<(Range<usize>, String)> {
+    if let Some(img_end) = link.last_image_end {
+        // Link wraps an image: rewrite only the inline `](dest ...)` tail after the image so we
+        // never overlap with an image rewrite edit inside the link label.
+        let tail = md.get(img_end..link.range.end)?;
+        let rel_open = tail.find("](")?;
+        let start = img_end + rel_open;
+        return Some((
+            start..link.range.end,
+            format_link_dest_tail(&link.title, rel_path),
+        ));
+    }
+    Some((
+        link.range.clone(),
+        format_rewritten_link(&link.text, &link.title, rel_path),
+    ))
 }
 
 /// Match `diagrams` (extracted from annotated markdown) to their byte ranges and titles inside
@@ -825,6 +1028,14 @@ fn compression_for(rel_path: &str) -> CompressionMethod {
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
+    if rel_path.starts_with("files/") {
+        return match ext.as_deref() {
+            Some("txt" | "md" | "csv" | "json" | "svg" | "html" | "xml" | "log") => {
+                CompressionMethod::Deflated
+            }
+            _ => CompressionMethod::Stored,
+        };
+    }
     match ext.as_deref() {
         Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "pdf") => CompressionMethod::Stored,
         _ => CompressionMethod::Deflated,
@@ -1350,5 +1561,512 @@ mod tests {
         );
         let parsed: ExportFormat = serde_json::from_str("\"bundle\"").unwrap();
         assert_eq!(parsed, ExportFormat::Bundle);
+    }
+
+    #[test]
+    fn sanitize_bundle_filename_preserves_ext_and_strips_unsafe_chars() {
+        assert_eq!(
+            sanitize_bundle_filename("Q3 Report.pdf", "deadbeef12345678.pdf"),
+            "Q3 Report.pdf"
+        );
+        assert_eq!(
+            sanitize_bundle_filename("deadbeef12345678.zip", "deadbeef12345678.zip"),
+            "deadbeef12345678.zip"
+        );
+        assert_eq!(
+            sanitize_bundle_filename("attachments/deadbeef12345678.zip", "deadbeef12345678.zip"),
+            "deadbeef12345678.zip"
+        );
+        assert_eq!(
+            sanitize_bundle_filename("the quarterly report", "deadbeef12345678.pdf"),
+            "the quarterly report.pdf"
+        );
+        assert_eq!(
+            sanitize_bundle_filename("", "deadbeef12345678.pdf"),
+            "deadbeef12345678.pdf"
+        );
+        assert_eq!(
+            sanitize_bundle_filename("...", "deadbeef12345678.pdf"),
+            "deadbeef12345678.pdf"
+        );
+
+        let nasty = sanitize_bundle_filename("../../evil\\sub/foo..bar\x00\n.txt", "abc123.txt");
+        assert!(!nasty.contains('/'), "{nasty}");
+        assert!(!nasty.contains('\\'), "{nasty}");
+        assert!(!nasty.contains(".."), "{nasty}");
+        assert!(!nasty.chars().any(char::is_control), "{nasty}");
+        assert!(nasty.ends_with(".txt"), "{nasty}");
+
+        let long_input = format!("{}.pdf", "a".repeat(200));
+        let capped = sanitize_bundle_filename(&long_input, "abc123.pdf");
+        assert!(capped.chars().count() <= MAX_BUNDLE_FILENAME_CHARS, "{capped}");
+        assert!(capped.ends_with(".pdf"), "{capped}");
+    }
+
+    #[test]
+    fn compression_for_files_deflates_text_and_stores_binary() {
+        for ext in ["txt", "md", "csv", "json", "svg", "html", "xml", "log", "TXT"] {
+            assert_eq!(
+                compression_for(&format!("files/01-doc.{ext}")),
+                CompressionMethod::Deflated,
+                "expected Deflated for .{ext}"
+            );
+        }
+        for name in [
+            "files/01-report.pdf",
+            "files/02-archive.zip",
+            "files/03-deck.docx",
+            "files/04-clip.mp4",
+            "files/05-blob.bin",
+            "files/06-noext",
+        ] {
+            assert_eq!(
+                compression_for(name),
+                CompressionMethod::Stored,
+                "expected Stored for {name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bundle_export_includes_attached_files_and_rewrites_links() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+
+        let pdf_bytes = b"%PDF-1.4\nfake-attached-pdf\n".to_vec();
+        let txt_bytes = b"hello world\nline 2\n".to_vec();
+        let csv_bytes = b"col1,col2\n1,2\n".to_vec();
+        let log_bytes = b"INFO started\n".to_vec();
+        let bin_bytes = vec![0x50, 0x4b, 0x03, 0x04, 0x00, 0x01];
+
+        std::fs::write(att_dir.join("a1b2c3d4e5f60708.pdf"), &pdf_bytes).unwrap();
+        std::fs::write(att_dir.join("deadbeef12345678.txt"), &txt_bytes).unwrap();
+        std::fs::write(att_dir.join("1122334455667788.csv"), &csv_bytes).unwrap();
+        std::fs::write(att_dir.join("9988776655443322.log"), &log_bytes).unwrap();
+        std::fs::write(att_dir.join("cafebabe00001111.zip"), &bin_bytes).unwrap();
+
+        let md = concat!(
+            "<!-- h1 -->\n",
+            "# Files Note\n\n",
+            "<!-- f1 -->\n",
+            "[Q3 Report.pdf](attachments/a1b2c3d4e5f60708.pdf)\n\n",
+            "<!-- f2 -->\n",
+            "[notes.txt](attachments/deadbeef12345678.txt)\n\n",
+            "<!-- f3 -->\n",
+            "[1122334455667788.csv](attachments/1122334455667788.csv)\n\n",
+            "<!-- p1 -->\n",
+            "See [the raw log](attachments/9988776655443322.log) and [archive.zip](attachments/cafebabe00001111.zip) or [Docs](https://example.com).\n",
+        );
+
+        let dest = dir.path().join("files-note.zip");
+        let r = state
+            .export_doc_gated(
+                ExportDoc {
+                    title: "Files Note".into(),
+                    format: ExportFormat::Bundle,
+                    markdown: md.into(),
+                    dest: Some(dest.clone()),
+                    assets: Vec::new(),
+                    record: None,
+                    doc: Some("note:files-note".into()),
+                    clean_markdown: None,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert!(r.pages.unwrap() >= 1);
+
+        let files = read_zip_entries(&std::fs::read(&dest).unwrap());
+        let slug = "Files Note";
+        let mut listing: Vec<String> = files.keys().cloned().collect();
+        listing.sort();
+        assert_eq!(
+            listing,
+            vec![
+                format!("{slug}/{slug}.md"),
+                format!("{slug}/{slug}.pdf"),
+                format!("{slug}/files/01-Q3 Report.pdf"),
+                format!("{slug}/files/02-notes.txt"),
+                format!("{slug}/files/03-1122334455667788.csv"),
+                format!("{slug}/files/04-the raw log.log"),
+                format!("{slug}/files/05-archive.zip"),
+                format!("{slug}/manifest.json"),
+            ]
+        );
+
+        // Exact bytes and compression methods.
+        assert_eq!(files[&format!("{slug}/files/01-Q3 Report.pdf")].0, pdf_bytes);
+        assert_eq!(
+            files[&format!("{slug}/files/01-Q3 Report.pdf")].1,
+            CompressionMethod::Stored
+        );
+        assert_eq!(files[&format!("{slug}/files/02-notes.txt")].0, txt_bytes);
+        assert_eq!(
+            files[&format!("{slug}/files/02-notes.txt")].1,
+            CompressionMethod::Deflated
+        );
+        assert_eq!(
+            files[&format!("{slug}/files/03-1122334455667788.csv")].0,
+            csv_bytes
+        );
+        assert_eq!(
+            files[&format!("{slug}/files/03-1122334455667788.csv")].1,
+            CompressionMethod::Deflated
+        );
+        assert_eq!(
+            files[&format!("{slug}/files/04-the raw log.log")].0,
+            log_bytes
+        );
+        assert_eq!(
+            files[&format!("{slug}/files/04-the raw log.log")].1,
+            CompressionMethod::Deflated
+        );
+        assert_eq!(files[&format!("{slug}/files/05-archive.zip")].0, bin_bytes);
+        assert_eq!(
+            files[&format!("{slug}/files/05-archive.zip")].1,
+            CompressionMethod::Stored
+        );
+
+        // Rewritten markdown points to bundle-relative `files/...` paths; external link untouched.
+        let rewritten =
+            String::from_utf8(files[&format!("{slug}/{slug}.md")].0.clone()).unwrap();
+        assert!(
+            rewritten.contains("[Q3 Report.pdf](<files/01-Q3 Report.pdf>)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[notes.txt](files/02-notes.txt)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[1122334455667788.csv](files/03-1122334455667788.csv)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[the raw log](<files/04-the raw log.log>)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[archive.zip](files/05-archive.zip)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[Docs](https://example.com)"),
+            "{rewritten}"
+        );
+
+        // Manifest entries serialize with kind:"file", role:"original", index, caption.
+        let manifest_raw =
+            String::from_utf8(files[&format!("{slug}/manifest.json")].0.clone()).unwrap();
+        assert!(manifest_raw.contains("\"kind\": \"file\""), "{manifest_raw}");
+        assert!(
+            manifest_raw.contains("\"role\": \"original\""),
+            "{manifest_raw}"
+        );
+        let manifest: BundleManifest = serde_json::from_str(&manifest_raw).unwrap();
+        let file_entries: Vec<&ManifestFile> = manifest
+            .files
+            .iter()
+            .filter(|f| f.kind == ManifestKind::File)
+            .collect();
+        assert_eq!(
+            file_entries,
+            vec![
+                &ManifestFile {
+                    path: "files/01-Q3 Report.pdf".into(),
+                    kind: ManifestKind::File,
+                    role: ManifestRole::Original,
+                    index: 1,
+                    caption: Some("Q3 Report.pdf".into()),
+                },
+                &ManifestFile {
+                    path: "files/02-notes.txt".into(),
+                    kind: ManifestKind::File,
+                    role: ManifestRole::Original,
+                    index: 2,
+                    caption: Some("notes.txt".into()),
+                },
+                &ManifestFile {
+                    path: "files/03-1122334455667788.csv".into(),
+                    kind: ManifestKind::File,
+                    role: ManifestRole::Original,
+                    index: 3,
+                    caption: Some("1122334455667788.csv".into()),
+                },
+                &ManifestFile {
+                    path: "files/04-the raw log.log".into(),
+                    kind: ManifestKind::File,
+                    role: ManifestRole::Original,
+                    index: 4,
+                    caption: Some("the raw log".into()),
+                },
+                &ManifestFile {
+                    path: "files/05-archive.zip".into(),
+                    kind: ManifestKind::File,
+                    role: ManifestRole::Original,
+                    index: 5,
+                    caption: Some("archive.zip".into()),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn bundle_export_deduplicates_identical_file_attachments() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("aaa111.pdf"), b"%PDF-first").unwrap();
+        std::fs::write(att_dir.join("bbb222.json"), b"{\"v\":1}").unwrap();
+        std::fs::write(att_dir.join("ccc333.json"), b"{\"v\":2}").unwrap();
+
+        let md = concat!(
+            "# Dedup\n\n",
+            "[report.pdf](attachments/aaa111.pdf)\n\n",
+            "Also see [the report](attachments/aaa111.pdf) again.\n\n",
+            "[data.json](attachments/bbb222.json)\n\n",
+            "[data.json](attachments/ccc333.json)\n",
+        );
+        let dest = dir.path().join("dedup.zip");
+        let r = state
+            .export_doc_gated(
+                ExportDoc {
+                    title: "Dedup".into(),
+                    format: ExportFormat::Bundle,
+                    markdown: md.into(),
+                    dest: Some(dest.clone()),
+                    assets: Vec::new(),
+                    record: None,
+                    doc: None,
+                    clean_markdown: None,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+
+        let files = read_zip_entries(&std::fs::read(&dest).unwrap());
+        let bundled_files: Vec<&String> = files
+            .keys()
+            .filter(|k| k.starts_with("Dedup/files/"))
+            .collect();
+        assert_eq!(bundled_files.len(), 3, "{bundled_files:?}");
+        assert!(files.contains_key("Dedup/files/01-report.pdf"));
+        assert_eq!(files["Dedup/files/02-data.json"].0, b"{\"v\":1}");
+        assert_eq!(files["Dedup/files/03-data.json"].0, b"{\"v\":2}");
+
+        let rewritten = String::from_utf8(files["Dedup/Dedup.md"].0.clone()).unwrap();
+        assert!(
+            rewritten.contains("[report.pdf](files/01-report.pdf)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[the report](files/01-report.pdf)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[data.json](files/02-data.json)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[data.json](files/03-data.json)"),
+            "{rewritten}"
+        );
+
+        let manifest: BundleManifest =
+            serde_json::from_slice(&files["Dedup/manifest.json"].0).unwrap();
+        let file_entries: Vec<&ManifestFile> = manifest
+            .files
+            .iter()
+            .filter(|f| f.kind == ManifestKind::File)
+            .collect();
+        assert_eq!(file_entries.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn bundle_export_missing_and_traversal_file_links() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(att_dir.join("sub")).unwrap();
+        std::fs::write(dir.path().join("config.yaml"), b"secret: 1\n").unwrap();
+        std::fs::write(att_dir.join("sub").join("nested.txt"), b"nested").unwrap();
+        std::fs::write(att_dir.join("ok.txt"), b"good content").unwrap();
+
+        let md = concat!(
+            "# Edge Cases\n\n",
+            "[missing.pdf](attachments/doesnotexist.pdf)\n\n",
+            "Duplicate missing: [again](attachments/doesnotexist.pdf)\n\n",
+            "[passwd](attachments/../../etc/passwd)\n\n",
+            "[cfg](attachments/../config.yaml)\n\n",
+            "[nested](attachments/sub/nested.txt)\n\n",
+            "[ok.txt](attachments/ok.txt)\n",
+        );
+        let dest = dir.path().join("edges.zip");
+        let r = state
+            .export_doc_gated(
+                ExportDoc {
+                    title: "Edge Cases".into(),
+                    format: ExportFormat::Bundle,
+                    markdown: md.into(),
+                    dest: Some(dest.clone()),
+                    assets: Vec::new(),
+                    record: None,
+                    doc: None,
+                    clean_markdown: None,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+
+        // Missing attachment produces a single warning; export succeeds.
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+        assert!(
+            r.warnings[0].contains("doesnotexist.pdf"),
+            "unexpected warning: {:?}",
+            r.warnings
+        );
+
+        let files = read_zip_entries(&std::fs::read(&dest).unwrap());
+        let bundled_files: Vec<&String> = files
+            .keys()
+            .filter(|k| k.starts_with("Edge Cases/files/"))
+            .collect();
+        assert_eq!(bundled_files, vec!["Edge Cases/files/01-ok.txt"]);
+        assert_eq!(files["Edge Cases/files/01-ok.txt"].0, b"good content");
+
+        // Missing and traversal links left as-is; valid file rewritten.
+        let rewritten =
+            String::from_utf8(files["Edge Cases/Edge Cases.md"].0.clone()).unwrap();
+        assert!(
+            rewritten.contains("[missing.pdf](attachments/doesnotexist.pdf)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[passwd](attachments/../../etc/passwd)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[cfg](attachments/../config.yaml)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[nested](attachments/sub/nested.txt)"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("[ok.txt](files/01-ok.txt)"),
+            "{rewritten}"
+        );
+
+        let manifest: BundleManifest =
+            serde_json::from_slice(&files["Edge Cases/manifest.json"].0).unwrap();
+        assert_eq!(manifest.warnings, r.warnings);
+        let file_entries: Vec<&ManifestFile> = manifest
+            .files
+            .iter()
+            .filter(|f| f.kind == ManifestKind::File)
+            .collect();
+        assert_eq!(file_entries.len(), 1);
+        assert_eq!(file_entries[0].path, "files/01-ok.txt");
+    }
+
+    #[tokio::test]
+    async fn bundle_export_file_link_counts_toward_artifact_size_cap() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("payload.bin"), vec![0xAB; 4096]).unwrap();
+
+        let md = "# Sized\n\n[payload.bin](attachments/payload.bin)\n";
+
+        // dest: None enforces max_artifact_bytes.
+        let scratch = dir.path().join("cap-scratch");
+        let err = state
+            .export_bundle(
+                ExportDoc {
+                    title: "Sized".into(),
+                    format: ExportFormat::Bundle,
+                    markdown: md.into(),
+                    dest: None,
+                    assets: Vec::new(),
+                    record: None,
+                    doc: None,
+                    clean_markdown: None,
+                },
+                &scratch,
+                false,
+                2048,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("exceeding"), "{err}");
+
+        // dest: Some has no artifact cap.
+        let dest = dir.path().join("sized.zip");
+        let ok = state
+            .export_bundle(
+                ExportDoc {
+                    title: "Sized".into(),
+                    format: ExportFormat::Bundle,
+                    markdown: md.into(),
+                    dest: Some(dest.clone()),
+                    assets: Vec::new(),
+                    record: None,
+                    doc: None,
+                    clean_markdown: None,
+                },
+                &scratch,
+                false,
+                2048,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.path.as_deref(), Some(dest.as_path()));
+        let files = read_zip_entries(&std::fs::read(&dest).unwrap());
+        assert_eq!(files["Sized/files/01-payload.bin"].0.len(), 4096);
+    }
+
+    #[tokio::test]
+    async fn bundle_export_image_inside_attachment_link_rewrites_both_cleanly() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("cover.png"), sample_png()).unwrap();
+        std::fs::write(att_dir.join("book.pdf"), b"%PDF-1.4\nbook\n").unwrap();
+
+        let md = "# Linked Image\n\n[![Cover](attachments/cover.png)](attachments/book.pdf)\n";
+        let dest = dir.path().join("linked-img.zip");
+        let r = state
+            .export_doc_gated(
+                ExportDoc {
+                    title: "Linked Image".into(),
+                    format: ExportFormat::Bundle,
+                    markdown: md.into(),
+                    dest: Some(dest.clone()),
+                    assets: Vec::new(),
+                    record: None,
+                    doc: None,
+                    clean_markdown: None,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+
+        let files = read_zip_entries(&std::fs::read(&dest).unwrap());
+        assert!(files.contains_key("Linked Image/images/01-cover.png"));
+        assert!(files.contains_key("Linked Image/files/01-Cover.pdf"));
+        let rewritten =
+            String::from_utf8(files["Linked Image/Linked Image.md"].0.clone()).unwrap();
+        assert!(
+            rewritten.contains("[![Cover](images/01-cover.png)](files/01-Cover.pdf)"),
+            "{rewritten}"
+        );
     }
 }
