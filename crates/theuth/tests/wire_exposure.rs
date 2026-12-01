@@ -73,6 +73,7 @@ fn plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(sandbox::SandboxPlugin),
         Box::new(cloudnodes::CloudPlugin),
         Box::new(share::SharePlugin::engine()),
+        Box::new(webhooks::WebhooksPlugin::new()),
         Box::new(plugins::PluginsPlugin),
         Box::new(a2a::A2aPlugin),
         Box::new(update::UpdatePlugin),

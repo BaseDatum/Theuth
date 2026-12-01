@@ -35607,6 +35607,11 @@
               "dir"
             ],
             "type": "object"
+          },
+          {
+            "const": "receiver",
+            "description": "In-process webhook receiver (design 231).",
+            "type": "string"
           }
         ]
       },
@@ -35921,6 +35926,11 @@
               "dir"
             ],
             "type": "object"
+          },
+          {
+            "const": "receiver",
+            "description": "In-process webhook receiver (design 231).",
+            "type": "string"
           }
         ]
       },
@@ -137716,6 +137726,64 @@
         ],
         "type": "object"
       },
+      "method.schedule.input.OnEventConfig": {
+        "additionalProperties": false,
+        "description": "Serialized/front-matter form of `on:` (231 §3): shared by front matter,\n[`ScheduleFile`], `ScheduleArgs`, and `RoutineDraft`.",
+        "properties": {
+          "debounce": {
+            "description": "Optional debounce quiet period (`2m`, `30s`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event": {
+            "default": "",
+            "description": "Endpoint name (required).",
+            "type": "string"
+          },
+          "key": {
+            "description": "Optional dotted path for debounce/grouping key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "match": {
+            "additionalProperties": true,
+            "description": "Dotted-path match conditions into the JSON body (optional if `type` is given).",
+            "type": "object"
+          },
+          "max_per_hour": {
+            "description": "Sliding 1h cap per routine (default [`DEFAULT_MAX_PER_HOUR`]).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "pass": {
+            "description": "Dotted paths projected into the `<event>` block (default empty: meta only).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.schedule.input.StringOrList"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Event type string or list (optional if `match` is given)."
+          }
+        },
+        "type": "object"
+      },
       "method.schedule.input.ScheduleFile": {
         "description": "One schedule file as the desktop editor reads and writes it: every front\nmatter key as written (no defaults applied, `cwd` unexpanded) plus the body.\nRead leniently so a file that fails [`parse`] can still be repaired.",
         "properties": {
@@ -137867,6 +137935,18 @@
             "description": "File stem.",
             "type": "string"
           },
+          "on": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.schedule.input.OnEventConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "`on:` webhook event trigger (231 §3)."
+          },
           "project": {
             "description": "`project:`.",
             "type": [
@@ -137928,6 +138008,22 @@
         ],
         "type": "object"
       },
+      "method.schedule.input.StringOrList": {
+        "anyOf": [
+          {
+            "description": "Single string (`type: pull_request`).",
+            "type": "string"
+          },
+          {
+            "description": "List of strings (`type: [pull_request, push]`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        ],
+        "description": "String or list of strings (`on.type` in 231 §3)."
+      },
       "method.schedule.output.LastCheck": {
         "description": "The last sensor check of a watcher (40 §3.1, §6): `ScheduleInfo.last_check`.",
         "properties": {
@@ -137959,6 +138055,67 @@
           "outcome",
           "elapsed_ms",
           "hash"
+        ],
+        "type": "object"
+      },
+      "method.schedule.output.OnEventConfig": {
+        "additionalProperties": false,
+        "description": "Serialized/front-matter form of `on:` (231 §3): shared by front matter,\n[`ScheduleFile`], `ScheduleArgs`, and `RoutineDraft`.",
+        "properties": {
+          "debounce": {
+            "description": "Optional debounce quiet period (`2m`, `30s`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event": {
+            "default": "",
+            "description": "Endpoint name (required).",
+            "type": "string"
+          },
+          "key": {
+            "description": "Optional dotted path for debounce/grouping key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "match": {
+            "additionalProperties": true,
+            "description": "Dotted-path match conditions into the JSON body (optional if `type` is given).",
+            "type": "object"
+          },
+          "max_per_hour": {
+            "description": "Sliding 1h cap per routine (default [`DEFAULT_MAX_PER_HOUR`]).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "pass": {
+            "description": "Dotted paths projected into the `<event>` block (default empty: meta only).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.schedule.output.StringOrList"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Event type string or list (optional if `match` is given)."
+          }
+        },
+        "required": [
+          "event"
         ],
         "type": "object"
       },
@@ -138206,6 +138363,18 @@
             "description": "File stem.",
             "type": "string"
           },
+          "on": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.schedule.output.OnEventConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "`on:` webhook event trigger (231 §3)."
+          },
           "project": {
             "description": "`project:`.",
             "type": [
@@ -138262,6 +138431,7 @@
           "cron",
           "every",
           "at",
+          "on",
           "quiet",
           "missed_run",
           "model",
@@ -138695,6 +138865,22 @@
         "format": "uuid",
         "type": "string"
       },
+      "method.schedule.output.StringOrList": {
+        "anyOf": [
+          {
+            "description": "Single string (`type: pull_request`).",
+            "type": "string"
+          },
+          {
+            "description": "List of strings (`type: [pull_request, push]`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        ],
+        "description": "String or list of strings (`on.type` in 231 §3)."
+      },
       "method.schedule.output.Verdict": {
         "description": "The 40 §1.12 verdict: what `schedule` replies with for a `when:` file,\n`/schedules test` shows, and the desktop's Test button expands.",
         "properties": {
@@ -138787,6 +138973,64 @@
           "outcome",
           "elapsed_ms"
         ],
+        "type": "object"
+      },
+      "method.schedule.receiver.OnEventConfig": {
+        "additionalProperties": false,
+        "description": "Serialized/front-matter form of `on:` (231 §3): shared by front matter,\n[`ScheduleFile`], `ScheduleArgs`, and `RoutineDraft`.",
+        "properties": {
+          "debounce": {
+            "description": "Optional debounce quiet period (`2m`, `30s`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event": {
+            "default": "",
+            "description": "Endpoint name (required).",
+            "type": "string"
+          },
+          "key": {
+            "description": "Optional dotted path for debounce/grouping key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "match": {
+            "additionalProperties": true,
+            "description": "Dotted-path match conditions into the JSON body (optional if `type` is given).",
+            "type": "object"
+          },
+          "max_per_hour": {
+            "description": "Sliding 1h cap per routine (default [`DEFAULT_MAX_PER_HOUR`]).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "pass": {
+            "description": "Dotted paths projected into the `<event>` block (default empty: meta only).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.schedule.receiver.StringOrList"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Event type string or list (optional if `match` is given)."
+          }
+        },
         "type": "object"
       },
       "method.schedule.receiver.RunInfo": {
@@ -139027,6 +139271,18 @@
           "name": {
             "description": "File stem.",
             "type": "string"
+          },
+          "on": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.schedule.receiver.OnEventConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "`on:` webhook event trigger (231 §3)."
           },
           "project": {
             "description": "`project:`.",
@@ -139460,6 +139716,22 @@
         "description": "Identifies a conversation; every event carries one.",
         "format": "uuid",
         "type": "string"
+      },
+      "method.schedule.receiver.StringOrList": {
+        "anyOf": [
+          {
+            "description": "Single string (`type: pull_request`).",
+            "type": "string"
+          },
+          {
+            "description": "List of strings (`type: [pull_request, push]`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        ],
+        "description": "String or list of strings (`on.type` in 231 §3)."
       },
       "method.schedule.receiver.Verdict": {
         "description": "The 40 §1.12 verdict: what `schedule` replies with for a `when:` file,\n`/schedules test` shows, and the desktop's Test button expands.",
@@ -144621,6 +144893,11 @@
               "dir"
             ],
             "type": "object"
+          },
+          {
+            "const": "receiver",
+            "description": "In-process webhook receiver (design 231).",
+            "type": "string"
           }
         ]
       },
@@ -145233,6 +145510,11 @@
               "dir"
             ],
             "type": "object"
+          },
+          {
+            "const": "receiver",
+            "description": "In-process webhook receiver (design 231).",
+            "type": "string"
           }
         ]
       },
@@ -151946,6 +152228,713 @@
           "structured"
         ],
         "type": "object"
+      },
+      "method.webhooks.output.ApprovalStatus": {
+        "description": "Approval status of an endpoint YAML file on disk.",
+        "oneOf": [
+          {
+            "const": "approved",
+            "description": "File bytes match a MAC-verified grant in `webhooks.sqlite`.",
+            "type": "string"
+          },
+          {
+            "const": "pending",
+            "description": "New file with no stored grant yet.",
+            "type": "string"
+          },
+          {
+            "const": "changed",
+            "description": "File bytes changed since the stored grant, or the grant MAC failed verification.",
+            "type": "string"
+          },
+          {
+            "const": "invalid",
+            "description": "YAML failed parsing or validation.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.webhooks.output.EndpointCounters": {
+        "description": "Per-endpoint traffic counters (design 231 §2).",
+        "properties": {
+          "accepted": {
+            "description": "Accepted (non-duplicate) events.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes": {
+            "description": "Total accepted body bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_ms": {
+            "description": "Timestamp (Unix ms) of the last accepted event, if any.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rejected": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "Rejections keyed by reason (e.g. `\"unauthorized\"`, `\"ip_denied\"`, `\"rate_limited\"`).",
+            "type": "object"
+          }
+        },
+        "required": [
+          "accepted",
+          "rejected",
+          "bytes",
+          "last_ms"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.output.EndpointView": {
+        "description": "Wire view of one webhook endpoint (`events_list`, `events_endpoint_approve`, etc.).",
+        "properties": {
+          "approval": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.webhooks.output.ApprovalStatus"
+              }
+            ],
+            "description": "Current approval state."
+          },
+          "approved_at": {
+            "description": "RFC 3339 approval timestamp (present when `approval == Approved`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approved_via": {
+            "description": "Approving client label (present when `approval == Approved`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "counters": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.webhooks.output.EndpointCounters"
+              }
+            ],
+            "description": "Per-endpoint traffic counters."
+          },
+          "enabled": {
+            "description": "Whether the endpoint is enabled in its YAML file.",
+            "type": "boolean"
+          },
+          "error": {
+            "description": "Parse/validation error when `approval == Invalid`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "16-char URL path id (`\"\"` if invalid YAML).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Endpoint name (file stem).",
+            "type": "string"
+          },
+          "note": {
+            "description": "Human-readable note.",
+            "type": "string"
+          },
+          "scheme": {
+            "description": "Verification scheme (`github`, `stripe`, `slack`, `standard`, `hmac`, `bearer`, or `\"\"`).",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Vault secret name (never the secret value).",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "Lowercase hex SHA-256 of the raw YAML file bytes.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Full webhook URL (or `/e/<id>` if no public receiver host is configured yet).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "id",
+          "url",
+          "scheme",
+          "secret",
+          "enabled",
+          "note",
+          "sha256",
+          "approval",
+          "approved_at",
+          "approved_via",
+          "error",
+          "counters"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.output.EventRecord": {
+        "description": "One persisted webhook event (metadata + matched routines; raw body omitted from wire summary).",
+        "properties": {
+          "bytes": {
+            "description": "Raw body length in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "delivery_id": {
+            "description": "Delivery identifier (from header/JSON or body SHA-256).",
+            "type": "string"
+          },
+          "endpoint": {
+            "description": "Endpoint name.",
+            "type": "string"
+          },
+          "event_type": {
+            "description": "Extracted event type (or `\"\"`).",
+            "type": "string"
+          },
+          "id": {
+            "description": "Event identifier (`\"ev_<ulid>\"`).",
+            "type": "string"
+          },
+          "matched": {
+            "description": "Routine matches from dispatch.",
+            "items": {
+              "$ref": "#/components/schemas/method.webhooks.output.Match"
+            },
+            "type": "array"
+          },
+          "received_ms": {
+            "description": "Receipt timestamp in Unix milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "description": "Lifecycle status (`\"accepted\"` | `\"dispatched\"` | `\"dispatch_error\"`).",
+            "type": "string"
+          },
+          "visitor_ip": {
+            "description": "Visitor IP address (from PROXY v2).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "endpoint",
+          "delivery_id",
+          "event_type",
+          "received_ms",
+          "visitor_ip",
+          "bytes",
+          "matched",
+          "status"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.output.Match": {
+        "description": "Mirror of `schedule::EventMatch` (contract Lane B).",
+        "properties": {
+          "outcome": {
+            "description": "`\"fired\"` | `\"debounced\"` | `\"throttled\"` | `\"skipped\"` | `\"would_fire\"` | `\"no_match\"`.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "For `no_match` / `skipped`: first failing condition or reason.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "routine": {
+            "description": "Routine name (file stem).",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.webhooks.output.MatchTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Target session or task when fired."
+          }
+        },
+        "required": [
+          "routine",
+          "outcome",
+          "reason",
+          "target"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.output.MatchTarget": {
+        "description": "Mirror of `schedule::TriggerTarget` (contract Lane B).",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The routine's session received the event prompt.",
+            "properties": {
+              "Session": {
+                "$ref": "#/components/schemas/method.webhooks.output.SessionId"
+              }
+            },
+            "required": [
+              "Session"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A task was created for the routine's assigned agent.",
+            "properties": {
+              "Task": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Task"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.webhooks.output.ReceiverView": {
+        "description": "Wire view of receiver share status + aggregate accepted bytes (`events_receiver_status`).",
+        "properties": {
+          "bytes": {
+            "description": "Total accepted webhook bytes across all endpoints.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "engine": {
+            "description": "Hosting engine id or name.",
+            "type": "string"
+          },
+          "host": {
+            "description": "Public host (`hooks.<name>.<domain>`).",
+            "type": "string"
+          },
+          "share_id": {
+            "description": "Underlying share id, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "`\"live\"` | `\"pending\"` | `\"offline\"` | `\"stopped\"` | `\"none\"`.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Base URL (`https://hooks.<name>.<domain>/e`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "url",
+          "engine",
+          "state",
+          "share_id",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.output.SecretReveal": {
+        "description": "Secret value returned by `events_secret_reveal` (HumanPress-gated, never logged).",
+        "properties": {
+          "name": {
+            "description": "Endpoint name.",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Vault secret name.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Current plaintext secret value.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "secret",
+          "value"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "method.webhooks.receiver.ApprovalStatus": {
+        "description": "Approval status of an endpoint YAML file on disk.",
+        "oneOf": [
+          {
+            "const": "approved",
+            "description": "File bytes match a MAC-verified grant in `webhooks.sqlite`.",
+            "type": "string"
+          },
+          {
+            "const": "pending",
+            "description": "New file with no stored grant yet.",
+            "type": "string"
+          },
+          {
+            "const": "changed",
+            "description": "File bytes changed since the stored grant, or the grant MAC failed verification.",
+            "type": "string"
+          },
+          {
+            "const": "invalid",
+            "description": "YAML failed parsing or validation.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.webhooks.receiver.EndpointCounters": {
+        "description": "Per-endpoint traffic counters (design 231 §2).",
+        "properties": {
+          "accepted": {
+            "description": "Accepted (non-duplicate) events.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes": {
+            "description": "Total accepted body bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_ms": {
+            "description": "Timestamp (Unix ms) of the last accepted event, if any.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rejected": {
+            "additionalProperties": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "Rejections keyed by reason (e.g. `\"unauthorized\"`, `\"ip_denied\"`, `\"rate_limited\"`).",
+            "type": "object"
+          }
+        },
+        "required": [
+          "accepted",
+          "rejected",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.receiver.EndpointView": {
+        "description": "Wire view of one webhook endpoint (`events_list`, `events_endpoint_approve`, etc.).",
+        "properties": {
+          "approval": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.webhooks.receiver.ApprovalStatus"
+              }
+            ],
+            "description": "Current approval state."
+          },
+          "approved_at": {
+            "description": "RFC 3339 approval timestamp (present when `approval == Approved`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approved_via": {
+            "description": "Approving client label (present when `approval == Approved`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "counters": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.webhooks.receiver.EndpointCounters"
+              }
+            ],
+            "description": "Per-endpoint traffic counters."
+          },
+          "enabled": {
+            "description": "Whether the endpoint is enabled in its YAML file.",
+            "type": "boolean"
+          },
+          "error": {
+            "description": "Parse/validation error when `approval == Invalid`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "16-char URL path id (`\"\"` if invalid YAML).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Endpoint name (file stem).",
+            "type": "string"
+          },
+          "note": {
+            "description": "Human-readable note.",
+            "type": "string"
+          },
+          "scheme": {
+            "description": "Verification scheme (`github`, `stripe`, `slack`, `standard`, `hmac`, `bearer`, or `\"\"`).",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Vault secret name (never the secret value).",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "Lowercase hex SHA-256 of the raw YAML file bytes.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Full webhook URL (or `/e/<id>` if no public receiver host is configured yet).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "id",
+          "url",
+          "scheme",
+          "secret",
+          "enabled",
+          "note",
+          "sha256",
+          "approval",
+          "counters"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.receiver.EventRecord": {
+        "description": "One persisted webhook event (metadata + matched routines; raw body omitted from wire summary).",
+        "properties": {
+          "bytes": {
+            "description": "Raw body length in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "delivery_id": {
+            "description": "Delivery identifier (from header/JSON or body SHA-256).",
+            "type": "string"
+          },
+          "endpoint": {
+            "description": "Endpoint name.",
+            "type": "string"
+          },
+          "event_type": {
+            "description": "Extracted event type (or `\"\"`).",
+            "type": "string"
+          },
+          "id": {
+            "description": "Event identifier (`\"ev_<ulid>\"`).",
+            "type": "string"
+          },
+          "matched": {
+            "description": "Routine matches from dispatch.",
+            "items": {
+              "$ref": "#/components/schemas/method.webhooks.receiver.Match"
+            },
+            "type": "array"
+          },
+          "received_ms": {
+            "description": "Receipt timestamp in Unix milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "description": "Lifecycle status (`\"accepted\"` | `\"dispatched\"` | `\"dispatch_error\"`).",
+            "type": "string"
+          },
+          "visitor_ip": {
+            "description": "Visitor IP address (from PROXY v2).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "endpoint",
+          "delivery_id",
+          "event_type",
+          "received_ms",
+          "visitor_ip",
+          "bytes",
+          "matched",
+          "status"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.receiver.Match": {
+        "description": "Mirror of `schedule::EventMatch` (contract Lane B).",
+        "properties": {
+          "outcome": {
+            "description": "`\"fired\"` | `\"debounced\"` | `\"throttled\"` | `\"skipped\"` | `\"would_fire\"` | `\"no_match\"`.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "For `no_match` / `skipped`: first failing condition or reason.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "routine": {
+            "description": "Routine name (file stem).",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.webhooks.receiver.MatchTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Target session or task when fired."
+          }
+        },
+        "required": [
+          "routine",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.receiver.MatchTarget": {
+        "description": "Mirror of `schedule::TriggerTarget` (contract Lane B).",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The routine's session received the event prompt.",
+            "properties": {
+              "Session": {
+                "$ref": "#/components/schemas/method.webhooks.receiver.SessionId"
+              }
+            },
+            "required": [
+              "Session"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A task was created for the routine's assigned agent.",
+            "properties": {
+              "Task": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Task"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.webhooks.receiver.ReceiverView": {
+        "description": "Wire view of receiver share status + aggregate accepted bytes (`events_receiver_status`).",
+        "properties": {
+          "bytes": {
+            "description": "Total accepted webhook bytes across all endpoints.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "engine": {
+            "description": "Hosting engine id or name.",
+            "type": "string"
+          },
+          "host": {
+            "description": "Public host (`hooks.<name>.<domain>`).",
+            "type": "string"
+          },
+          "share_id": {
+            "description": "Underlying share id, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "`\"live\"` | `\"pending\"` | `\"offline\"` | `\"stopped\"` | `\"none\"`.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Base URL (`https://hooks.<name>.<domain>/e`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "url",
+          "engine",
+          "state",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.receiver.SecretReveal": {
+        "description": "Secret value returned by `events_secret_reveal` (HumanPress-gated, never logged).",
+        "properties": {
+          "name": {
+            "description": "Endpoint name.",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Vault secret name.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Current plaintext secret value.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "secret",
+          "value"
+        ],
+        "type": "object"
+      },
+      "method.webhooks.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
       },
       "method.webprofile.input.Cookie": {
         "description": "One cookie with every attribute (209 D1, §4.1). `value` is a credential: `Debug` redacts it.",
@@ -164274,6 +165263,307 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "events_dry_run",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "event_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "eventId"
+          ]
+        },
+        {
+          "name": "routine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.webhooks.output.Match"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.webhooks.receiver.Match"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "webhooks"
+    },
+    {
+      "name": "events_endpoint_approve",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "sha256",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.webhooks.output.EndpointView"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.webhooks.receiver.EndpointView"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "webhooks"
+    },
+    {
+      "name": "events_endpoint_set_enabled",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "enabled",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.webhooks.output.EndpointView"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.webhooks.receiver.EndpointView"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "webhooks"
+    },
+    {
+      "name": "events_list",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.webhooks.output.EndpointView"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.webhooks.receiver.EndpointView"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "webhooks"
+    },
+    {
+      "name": "events_log",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "endpoint",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.webhooks.output.EventRecord"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.webhooks.receiver.EventRecord"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "webhooks"
+    },
+    {
+      "name": "events_receiver_enable",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.webhooks.output.ReceiverView"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.webhooks.receiver.ReceiverView"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "webhooks"
+    },
+    {
+      "name": "events_receiver_status",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.webhooks.output.ReceiverView"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.webhooks.receiver.ReceiverView"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "webhooks"
+    },
+    {
+      "name": "events_replay",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "event_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "eventId"
+          ]
+        },
+        {
+          "name": "routine",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.webhooks.output.Match"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.webhooks.receiver.Match"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "webhooks"
+    },
+    {
+      "name": "events_secret_reveal",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.webhooks.output.SecretReveal"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.webhooks.receiver.SecretReveal"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "webhooks"
     },
     {
       "name": "export_artifact",
@@ -182850,6 +184140,7 @@
       "update",
       "voice",
       "web",
+      "webhooks",
       "webprofile"
     ],
     "protocolVersion": {
