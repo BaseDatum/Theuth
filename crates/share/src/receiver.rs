@@ -203,20 +203,21 @@ pub(crate) async fn ensure_on(
 }
 
 /// [`status`] against an explicit [`Engine`] (used by [`status`] and unit tests).
+///
+/// Reports only this engine's own receiver share (`state == "none"` if only another engine in the
+/// mesh has one), so approving an endpoint on a second engine still ensures a local receiver.
 pub(crate) async fn status_on(engine: &Engine) -> ReceiverInfo {
     let Ok(all) = engine.store.list(platform::time::now_ms()).await else {
         return ReceiverInfo::none();
     };
-    let receivers: Vec<&Share> = all
+    let mine: Vec<&Share> = all
         .iter()
-        .filter(|s| s.source == Source::Receiver)
+        .filter(|s| s.source == Source::Receiver && s.engine == engine.engine_id())
         .collect();
-    let pick = receivers
+    let pick = mine
         .iter()
-        .find(|s| s.engine == engine.engine_id() && s.state != ShareState::Stopped)
-        .or_else(|| receivers.iter().find(|s| s.state != ShareState::Stopped))
-        .or_else(|| receivers.iter().find(|s| s.engine == engine.engine_id()))
-        .or_else(|| receivers.first());
+        .find(|s| s.state != ShareState::Stopped)
+        .or_else(|| mine.first());
     match pick {
         Some(s) => info_from_share(s),
         None => ReceiverInfo::none(),
@@ -313,5 +314,72 @@ mod tests {
             resp.into_body().collect().await.unwrap().to_bytes(),
             "first|/ep123?k=v|203.0.113.9:12345"
         );
+    }
+
+    #[tokio::test]
+    async fn status_on_reports_only_this_engines_receiver() {
+        let dir = tempfile::Builder::new().prefix("rx-status").tempdir().unwrap();
+        let store = crate::store::Store::open(&dir.path().join("share.sqlite"))
+            .await
+            .unwrap();
+        let hooks = crate::engine::Hooks {
+            dialer: None,
+            delegation: None,
+            name_keys: None,
+            own_ports: Arc::new(crate::sources::NoOwnPorts),
+            process: Arc::new(crate::sources::NotTheuth),
+        };
+        let engine = Engine::new(
+            crate::config::ShareConfig::default(),
+            store,
+            dir.path().to_path_buf(),
+            "engine-b".into(),
+            hooks,
+            None,
+        )
+        .unwrap();
+
+        let peer_rx = Share {
+            id: "rx-peer".into(),
+            engine: "engine-a".into(),
+            edge: "edge-1".into(),
+            host: "hooks.peer.tun.zip".into(),
+            domain: "tun.zip".into(),
+            path: "/e".into(),
+            url: "https://hooks.peer.tun.zip/e/".into(),
+            source: Source::Receiver,
+            access: crate::model::Access::Public,
+            interstitial: false,
+            state: ShareState::Live,
+            created_ms: 1,
+            live_ms: Some(1),
+            expires_ms: None,
+            created_by: crate::model::CreatedBy::Settings("settings".into()),
+            approved_by: crate::model::ApprovedBy {
+                approval_id: "ap-1".into(),
+                surface: crate::engine::PRESS.into(),
+            },
+            stopped_ms: None,
+            stopped_by: None,
+        };
+        engine.store.put(&peer_rx).await.unwrap();
+
+        // Only another engine has a receiver -> this engine reports "none".
+        let st = status_on(&engine).await;
+        assert_eq!(st, ReceiverInfo::none());
+
+        // Once this engine has its own receiver, status_on reports it.
+        let own_rx = Share {
+            id: "rx-local".into(),
+            engine: "engine-b".into(),
+            host: "hooks.local.tun.zip".into(),
+            url: "https://hooks.local.tun.zip/e/".into(),
+            ..peer_rx
+        };
+        engine.store.put(&own_rx).await.unwrap();
+        let st2 = status_on(&engine).await;
+        assert_eq!(st2.state, "live");
+        assert_eq!(st2.engine, "engine-b");
+        assert_eq!(st2.share_id.as_deref(), Some("rx-local"));
     }
 }
