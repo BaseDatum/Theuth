@@ -60,7 +60,7 @@ function OnCanvas({ card, ...p }: ViewCardProps & { card: Card }) {
   const onTask = (task: string): boolean => {
     const { ctx: c, card: from } = live.current
     if (c.readOnly) return false
-    const r = openTaskBeside(c.doc, c.board, from.id, task, cachedTaskTitle(qc, task) ?? `Task ${task}`)
+    const r = openTaskBeside(c.doc, c.getBoard(), from.id, task, cachedTaskTitle(qc, task) ?? `Task ${task}`)
     c.stopCapturing()
     c.store.getState().set({ selection: [r.id] })
     // The graph and the task together.

@@ -87,4 +87,25 @@ describe('the Yjs ↔ React Flow binding (§8.4)', () => {
       ['d', 's-top', 's-left'], // an explicit port wins on its end
     ])
   })
+
+  it('reuses node and edge object identities for untouched entries when passed prev cache', () => {
+    const b = mkBoard({
+      frames: [F],
+      cards: [mkCard('a', 150, 160, 100, 100, { frame: 'F' }), mkCard('b', 900, 100, 100, 100)],
+    })
+    b.links = { l1: { id: 'l1', from: 'a', to: 'b', style: 'solid', arrow: 'end', by: 'owner' } }
+    const n1 = nodesOf(b, { selection: [] })
+    const prevN = new Map(n1.map((n) => [n.id, n]))
+    const n2 = nodesOf(b, { selection: ['b'] }, prevN)
+    expect(n2.find((n) => n.id === 'F')).toBe(n1.find((n) => n.id === 'F'))
+    expect(n2.find((n) => n.id === 'a')).toBe(n1.find((n) => n.id === 'a'))
+    expect(n2.find((n) => n.id === 'b')).not.toBe(n1.find((n) => n.id === 'b'))
+
+    const e1 = edgesOf(b, [])
+    const prevE = new Map(e1.map((e) => [e.id, e]))
+    const e2 = edgesOf(b, [], prevE)
+    expect(e2[0]).toBe(e1[0])
+    const e3 = edgesOf(b, ['l1'], prevE)
+    expect(e3[0]).not.toBe(e1[0])
+  })
 })

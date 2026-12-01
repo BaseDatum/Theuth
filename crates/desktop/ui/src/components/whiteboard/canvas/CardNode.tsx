@@ -9,7 +9,7 @@ import { useStore as useZustand } from 'zustand'
 import { CardBoundary, Chip, hostOf, KIND_NAME, LiveBody, Snapshot } from './cards/bodies'
 import { pageViewport } from './cards/PageCard'
 import { useWebPreview, WebFavicon } from './cards/WebCard'
-import { useCanvas } from './context'
+import { useCanvas, useCardLod, useIsSpot } from './context'
 import { LOCAL, OWNER, versionOf, type Card } from './model'
 import { archive, dim, patchCard, restore } from './ops'
 import { IN_PLACE } from './ops'
@@ -173,13 +173,14 @@ function Toolbar({ card, refreshPreview, fitNow, resetView }: { card: Card; refr
 
 export const CardNode = memo(function CardNode({ data, selected }: NodeProps<CardNodeType>) {
   const { card } = data
-  const { store, lod, readOnly, enter, doc, stopCapturing, spot, board } = useCanvas()
+  const { store, readOnly, enter, doc, stopCapturing, getBoard } = useCanvas()
   const entered = useZustand(store, (s) => s.entered === card.id)
   const hovered = useZustand(store, (s) => s.hover === card.id)
   // Hand (and Present, which locks it) pans: no card chrome there, a click-selected card included.
   const hand = useZustand(store, (s) => s.mode === 'hand')
   const scrub = useZustand(store, (s) => s.scrub[card.id])
-  const level = lod[card.id] ?? 'chip'
+  const level = useCardLod(card.id)
+  const isSpot = useIsSpot(card.id)
   const source = versionOf(card, scrub)?.source
   const web = source?.t === 'web' ? source.url : null
   const refreshPreview = useWebPreview(card)
@@ -198,13 +199,14 @@ export const CardNode = memo(function CardNode({ data, selected }: NodeProps<Car
   // Size to content (fit.ts): a card with `fit` pending is measured once its live body settles (the same size three
   // reads in a row, 250 ms apart; given up after 10 s), then sized. Pages size to their device viewport.
   const fitBox = useRef<HTMLDivElement>(null)
-  const latest = useRef({ card, board, live })
-  latest.current = { card, board, live }
+  const latest = useRef({ card, live })
+  latest.current = { card, live }
   const naturalOf = useCallback((): { w: number; h: number } | null => {
-    const { card: c, board: b, live: l } = latest.current
+    const { card: c, live: l } = latest.current
+    const b = getBoard()
     if (c.kind === 'page') return pageViewport(c, c.frame ? b.frames[c.frame]?.preset : undefined)
     return l && fitBox.current ? measureBody(fitBox.current) : null
-  }, [])
+  }, [getBoard])
   const canFit = fitsContent(card)
   useEffect(() => {
     if (!card.fit || !canFit || readOnly || !live) return
@@ -220,15 +222,15 @@ export const CardNode = memo(function CardNode({ data, selected }: NodeProps<Car
       last = k
       if (same < 2) return
       clearInterval(timer)
-      const { card: c, board: b } = latest.current
-      applyFit(doc, b, c.id, fitSize(n, headerOf(c)), LOCAL, false)
+      const { card: c } = latest.current
+      applyFit(doc, getBoard(), c.id, fitSize(n, headerOf(c)), LOCAL, false)
     }, 250)
     return () => clearInterval(timer)
-  }, [card.fit, canFit, readOnly, live, doc, naturalOf])
+  }, [card.fit, canFit, readOnly, live, doc, getBoard, naturalOf])
   const fitNow = canFit
     ? () => {
         const n = naturalOf()
-        if (n) applyFit(doc, board, card.id, fitSize(n, headerOf(card)), OWNER, true)
+        if (n) applyFit(doc, getBoard(), card.id, fitSize(n, headerOf(card)), OWNER, true)
         else patchCard(doc, card.id, { fit: true, sized: undefined }) // not live here: sized when it next renders
         stopCapturing()
       }
@@ -288,11 +290,11 @@ export const CardNode = memo(function CardNode({ data, selected }: NodeProps<Car
     placeholder && 'placeholder',
     selected && !entered && 'selected',
     entered && 'entered',
-    spot === card.id && 'spot',
+    isSpot && 'spot',
     hovered && 'hover',
   ].filter(Boolean).join(' ')
   const onResizeEnd = useResizeEnd((_, p) => {
-    const at = toAbsolute(board, card.id, { x: p.x, y: p.y })
+    const at = toAbsolute(getBoard(), card.id, { x: p.x, y: p.y })
     // The owner sized it: never sized to content on its own again (its toolbar's "Fit to content" still does).
     patchCard(doc, card.id, { x: Math.round(at.x), y: Math.round(at.y), w: Math.round(p.width), h: Math.round(p.height), sized: true })
     stopCapturing()

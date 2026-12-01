@@ -7,7 +7,7 @@ import {
   useReactFlow, useViewport, ViewportPortal,
   type Edge, type FinalConnectionState, type Node, type OnConnect, type OnEdgesChange, type OnNodesChange, type Viewport,
 } from '@xyflow/react'
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useStore as useZustand } from 'zustand'
 import { useDark } from '@/lib/theme'
 import { inkCss } from '../ink/colour'
@@ -17,19 +17,19 @@ import { unpack, type Pt } from '../ink/pack'
 import { buildStrokes } from '../ink/stroke'
 import { lookOf } from '../ink/life'
 import type { CapturedStroke, View, WhiteboardCanvasHandle, WhiteboardCanvasProps } from './api'
-import { dragEnd, edgesOf, nodesOf } from './binding'
+import { dragEnd, edgesOf, nodesOf, type FlowEdge, type FlowNode } from './binding'
 import { CardNode } from './CardNode'
 import { pagePoint, pageViewport } from './cards/PageCard'
 import type { PenMessage } from './penRelay'
 import { composeImage } from './compose'
-import { Ctx, type CanvasCtx } from './context'
+import { createCanvasLiveStore, Ctx, type CanvasCtx } from './context'
 import { FrameNode } from './FrameNode'
 import { contains, intersects, pad, scaleOf, shownCards, strokeWorldBox, union } from './geom'
-import { FreeInk, indexInk } from './InkLayer'
+import { FreeInk, indexInk, indexPinnedMarks } from './InkLayer'
 import { ERASER_PX, HOVER_IDLE_MS, hoverLook } from './hover'
 import { menuOpens, MultiTap, PALM_MS, palmActive, penPoints, pointerKind, routePointer, StrokeSamples, type PointerKind } from './input'
 import { LinkEdge } from './LinkEdge'
-import { assignLod, emptyLodState, type Lod } from './lod'
+import { assignLod, emptyLodState } from './lod'
 import { beside } from './beside'
 import { WB_SCHEMA, type Board, type Box, type Id, type Port, type Stroke } from './model'
 import { addCard, addFrame, addLink, addStrokes, eraseStrokes, holdGroup, moveItems, pinMark, raise, setSnap, archive, removeLink, removeFrame, dim } from './ops'
@@ -41,6 +41,7 @@ import { sourceOf } from './useBoard'
 
 const NODE_TYPES = { card: CardNode, frame: FrameNode }
 const EDGE_TYPES = { link: LinkEdge }
+const LINK_MARKER = { type: MarkerType.ArrowClosed, width: 16, height: 16, color: 'var(--wb-link)' }
 const FIT_VIEW_OPTIONS = { padding: 0.1, maxZoom: 1 }
 const PRO_OPTIONS = { hideAttribution: true }
 const PAN_ON_DRAG_MIDDLE = [1]
@@ -163,8 +164,31 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const viewRef = useRef<View>({ x: 0, y: 0, zoom: 1 })
   const captions = useRef(new Map<Id, Caption>()).current
   const frames = useRef(new Map<Id, HTMLIFrameElement>()).current
-  const [spot, setSpot] = useState<Id | null>(null)
-  const [lod, setLod] = useState<Record<Id, Lod>>({})
+  const live = useMemo(
+    () =>
+      createCanvasLiveStore({
+        board: src.get(),
+        lod: {},
+        spot: null,
+        inkByCard: indexInk(src.get().ink),
+        pinnedByCard: indexPinnedMarks(src.get().marks),
+      }),
+    [src],
+  )
+  useLayoutEffect(() => {
+    const sync = () => {
+      const next = src.get()
+      const prev = live.getState()
+      if (next === prev.board) return
+      live.setState({
+        board: next,
+        inkByCard: next.ink === prev.board.ink ? prev.inkByCard : indexInk(next.ink, prev.inkByCard),
+        pinnedByCard: next.marks === prev.board.marks ? prev.pinnedByCard : indexPinnedMarks(next.marks, prev.pinnedByCard),
+      })
+    }
+    sync()
+    return src.subscribe(sync)
+  }, [src, live])
   const lodState = useRef(emptyLodState())
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [rubber, setRubber] = useState<Rubber | null>(null)
@@ -285,8 +309,18 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }, [doc, host, store, windowRect])
 
   // ---- LOD (re-assigned on view end, board change, enter, and a slow tick for the 30 s demotion) ----
-  const lodRef = useRef(lod)
-  lodRef.current = lod
+  const snapTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const scheduleSnapshots = useCallback(() => {
+    clearTimeout(snapTimer.current)
+    snapTimer.current = setTimeout(async () => {
+      for (const [id, l] of Object.entries(live.getState().lod)) if (l === 'live') await captureCard(id)
+    }, SNAP_SETTLE_MS)
+  }, [captureCard, live])
+  useEffect(() => {
+    scheduleSnapshots()
+    return () => clearTimeout(snapTimer.current)
+  }, [scheduleSnapshots, theme])
+
   const holding = useRef(new Set<Id>())
   const recomputeLod = useCallback(() => {
     const v = viewRef.current
@@ -296,8 +330,9 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     })
     lodState.current = r.state
     const next = { ...r.lod }
+    const prevLod = live.getState().lod
     // A card about to be demoted with a stale snapshot stays live for one capture first.
-    for (const [id, was] of Object.entries(lodRef.current)) {
+    for (const [id, was] of Object.entries(prevLod)) {
       const c = b.cards[id]
       if (was !== 'live' || next[id] === 'live' || !c || !stale(c) || noCapture.current || holding.current.has(id)) continue
       holding.current.add(id)
@@ -309,87 +344,126 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         }, 0)
       })
     }
-    setLod((prev) => {
-      const keys = Object.keys(next)
-      return keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === next[k]) ? prev : next
-    })
-  }, [captureCard, host.liveBudget, store, worldView])
+    const keys = Object.keys(next)
+    if (keys.length !== Object.keys(prevLod).length || keys.some((k) => prevLod[k] !== next[k])) {
+      live.setState({ lod: next })
+      scheduleSnapshots()
+    }
+  }, [captureCard, host.liveBudget, live, scheduleSnapshots, store, worldView])
   useEffect(recomputeLod, [board, entered, size, recomputeLod])
   useEffect(() => {
     const t = setInterval(recomputeLod, LOD_TICK_MS)
     return () => clearInterval(t)
   }, [recomputeLod])
 
-  const snapTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const scheduleSnapshots = useCallback(() => {
-    clearTimeout(snapTimer.current)
-    snapTimer.current = setTimeout(async () => {
-      for (const [id, l] of Object.entries(lodRef.current)) if (l === 'live') await captureCard(id)
-    }, SNAP_SETTLE_MS)
-  }, [captureCard])
-  useEffect(() => {
-    scheduleSnapshots()
-    return () => clearTimeout(snapTimer.current)
-  }, [scheduleSnapshots, lod, theme])
-
   // ---- nodes and edges: derived from the board; React Flow keeps measurements and in-flight drag positions ----
   /** Space held: a mouse drag pans (the grab cursor), whatever the tool and wherever it starts. */
   const [spaceHeld, setSpaceHeld] = useState(false)
   // Space or Hand: a drag pans everywhere, so nothing drags (input.ts `dragIntent`).
   const panAll = spaceHeld || mode === 'hand'
-  const derived = useMemo(
-    () => nodesOf(board, { selection, readOnly, entered, pan: panAll }) as unknown as Node[],
-    [board, selection, readOnly, entered, panAll],
-  )
+  const prevFlowNodesRef = useRef<Map<Id, FlowNode>>(new Map())
+  const derived = useMemo(() => {
+    const list = nodesOf(board, { selection, readOnly, entered, pan: panAll }, prevFlowNodesRef.current)
+    const map = new Map<Id, FlowNode>()
+    for (const n of list) map.set(n.id, n)
+    prevFlowNodesRef.current = map
+    return list as unknown as Node[]
+  }, [board, selection, readOnly, entered, panAll])
   const [nodes, setNodes] = useState<Node[]>(derived)
   const dragging = useRef(new Set<Id>())
   useEffect(() => {
     setNodes((prev) => {
       const old = new Map(prev.map((n) => [n.id, n]))
-      return derived.map((n) => {
+      let same = prev.length === derived.length
+      const next = derived.map((n, i) => {
         const o = old.get(n.id)
-        if (!o) return n
-        return { ...n, measured: o.measured, ...(dragging.current.has(n.id) ? { position: o.position, dragging: true } : {}) }
+        if (!o) {
+          same = false
+          return n
+        }
+        const isDragging = dragging.current.has(n.id)
+        if (
+          !isDragging &&
+          !o.dragging &&
+          o.type === n.type &&
+          o.data === n.data &&
+          o.parentId === n.parentId &&
+          o.selected === n.selected &&
+          o.draggable === n.draggable &&
+          o.dragHandle === n.dragHandle &&
+          o.zIndex === n.zIndex &&
+          o.width === n.width &&
+          o.height === n.height &&
+          o.position.x === n.position.x &&
+          o.position.y === n.position.y
+        ) {
+          if (same && prev[i] !== o) same = false
+          return o
+        }
+        same = false
+        return { ...n, measured: o.measured, ...(isDragging ? { position: o.position, dragging: true } : {}) }
       })
+      return same ? prev : next
     })
   }, [derived])
   // `deleteKeyCode` is off, so no remove changes arrive: deletion is the owner's archive (keyboard/toolbar).
   const onNodesChange: OnNodesChange = useCallback((changes) => setNodes((ns) => changes.applyTo(ns)), [])
-  const derivedEdges = useMemo(
-    () =>
-      edgesOf(board, selection).map((e): Edge => {
-        const arrow = e.data.link.arrow
-        const marker = { type: MarkerType.ArrowClosed, width: 16, height: 16, color: 'var(--wb-link)' }
-        return { ...e, markerEnd: arrow === 'none' ? undefined : marker, markerStart: arrow === 'both' ? marker : undefined }
-      }),
-    [board, selection],
-  )
+  const prevFlowEdgesRef = useRef<Map<Id, FlowEdge>>(new Map())
+  const prevRfEdgesRef = useRef<Map<Id, Edge>>(new Map())
+  const derivedEdges = useMemo(() => {
+    const raw = edgesOf(board, selection, prevFlowEdgesRef.current)
+    const rawMap = new Map<Id, FlowEdge>()
+    const rfMap = new Map<Id, Edge>()
+    const out = raw.map((e): Edge => {
+      rawMap.set(e.id, e)
+      const arrow = e.data.link.arrow
+      const markerEnd = arrow === 'none' ? undefined : LINK_MARKER
+      const markerStart = arrow === 'both' ? LINK_MARKER : undefined
+      const old = prevRfEdgesRef.current.get(e.id)
+      if (
+        old &&
+        old.data === e.data &&
+        old.selected === e.selected &&
+        old.sourceHandle === e.sourceHandle &&
+        old.targetHandle === e.targetHandle &&
+        old.markerEnd === markerEnd &&
+        old.markerStart === markerStart
+      ) {
+        rfMap.set(e.id, old)
+        return old
+      }
+      const next: Edge = { ...e, markerEnd, markerStart }
+      rfMap.set(e.id, next)
+      return next
+    })
+    prevFlowEdgesRef.current = rawMap
+    prevRfEdgesRef.current = rfMap
+    return out
+  }, [board, selection])
   // Edges are controlled as nodes are: React Flow's select changes (a click on a link) must land, or the click selects
   // nothing and `onSelectionChange` never sees the link.
   const [edges, setEdges] = useState<Edge[]>(derivedEdges)
-  useEffect(() => setEdges(derivedEdges), [derivedEdges])
+  useEffect(() => {
+    setEdges((prev) => (prev.length === derivedEdges.length && prev.every((e, i) => e === derivedEdges[i]) ? prev : derivedEdges))
+  }, [derivedEdges])
   const onEdgesChange: OnEdgesChange = useCallback((changes) => setEdges((es) => changes.applyTo(es)), [])
 
   // ---- owner actions shared with nodes ----
+  const propsRef = useRef({ onPenActivity, onCanvasTap, onCardOpen, readOnly })
+  propsRef.current = { onPenActivity, onCanvasTap, onCardOpen, readOnly }
+  const getBoard = useCallback(() => boardRef.current, [])
   const enter = useCallback((id: Id | null) => {
     store.getState().set({ entered: id, ...(id ? { selection: [id] } : {}) })
   }, [store])
-  const inkByCard = useMemo(() => indexInk(board.ink), [board.ink])
-  // A pen on an entered live page inks or erases exactly when it would anywhere else on the pointer path (§8.4).
-  const pagePen = useZustand(store, (s) => {
-    const r = routePointer('pen', { mode: s.mode, fingerInk: s.fingerInk, readOnly, penDown: false, palmUntil: 0, now: 0 })
-    return r === 'ink' || r === 'erase'
-  })
-  const pagePenRef = useRef(pagePen)
-  pagePenRef.current = pagePen
+  const openCard = useCallback((id: Id) => propsRef.current.onCardOpen?.(id), [])
+  const stopCapturing = useCallback(() => undo.stopCapturing(), [undo])
   const penRef = useRef<(card: Id, m: PenMessage) => void>(() => {})
   const penFromPage = useCallback((card: Id, m: PenMessage) => penRef.current(card, m), [])
   const ctx: CanvasCtx = useMemo(
     () => ({
-      doc, store, host, board, lod, dark, readOnly, frames, enter, open: (id) => onCardOpen?.(id), stopCapturing: () => undo.stopCapturing(), spot, inkByCard,
-      pagePen, penFromPage,
+      doc, store, host, dark, readOnly, frames, live, getBoard, enter, open: openCard, stopCapturing, penFromPage,
     }),
-    [doc, store, host, board, lod, dark, readOnly, frames, enter, onCardOpen, undo, spot, inkByCard, pagePen, penFromPage],
+    [doc, store, host, dark, readOnly, frames, live, getBoard, enter, openCard, stopCapturing, penFromPage],
   )
 
   const focus = useCallback((id: Id, opts?: { spotlight?: boolean; animate?: boolean }) => {
@@ -397,10 +471,12 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     if (!b) return
     void rf.fitBounds({ x: b[0], y: b[1], width: b[2], height: b[3] }, { padding: 0.25, duration: opts?.animate === false || reducedMotion() ? 0 : 450 })
     if (opts?.spotlight) {
-      setSpot(id)
-      setTimeout(() => setSpot((s) => (s === id ? null : s)), 1800)
+      live.setState({ spot: id })
+      setTimeout(() => {
+        if (live.getState().spot === id) live.setState({ spot: null })
+      }, 1800)
     }
-  }, [boxOf, rf])
+  }, [boxOf, live, rf])
 
   // Follow (P4 stretch): when on, the agent's `wb_focus` moves this viewport.
   const focusAt = board.meta.focus?.at
@@ -420,8 +496,6 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const held = useRef<{ x: number; y: number; far: boolean } | null>(null)
   const taps = useRef(new MultiTap()).current
   const rubberRef = useRef<Rubber | null>(null)
-  const propsRef = useRef({ onPenActivity, onCanvasTap, readOnly })
-  propsRef.current = { onPenActivity, onCanvasTap, readOnly }
 
   const drawWet = useCallback(() => {
     const cv = wetCanvas.current
@@ -516,7 +590,12 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   penRef.current = (cardId, m) => {
     const b = boardRef.current
     const c = b.cards[cardId]
-    if (!c || (m.phase === 'down' && !pagePenRef.current)) return
+    if (!c) return
+    if (m.phase === 'down') {
+      const s = store.getState()
+      const r = routePointer('pen', { mode: s.mode, fingerInk: s.fingerInk, readOnly: propsRef.current.readOnly, penDown: false, palmUntil: 0, now: 0 })
+      if (r !== 'ink' && r !== 'erase') return
+    }
     const vp = pageViewport(c, c.frame ? b.frames[c.frame]?.preset : undefined)
     const scale = Math.min(c.w / vp.w, (c.h - CARD_HEADER) / vp.h)
     const pts = m.pts.map(([x, y, p, t]) => [c.x + x * scale, c.y + CARD_HEADER + y * scale, p, t] as Pt)

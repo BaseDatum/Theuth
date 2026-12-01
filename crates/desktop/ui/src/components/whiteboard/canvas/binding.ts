@@ -25,46 +25,90 @@ export const CARD_GRIP = '.wb-head, .wb-caption'
 /**
  * Cards that are drawn: not archived. A card whose frame is gone is loose. `pan`: a drag pans everywhere (Space held,
  * Hand), so nothing drags; otherwise an unselected card drags by its grip only and its body pans (`dragIntent`).
+ * Pass `prev` to structurally share unchanged node objects (cards/frames keep identity from `useBoard`).
  */
-export function nodesOf(board: Board, o: { selection: readonly Id[]; readOnly?: boolean; entered?: Id | null; pan?: boolean }): FlowNode[] {
+export function nodesOf(
+  board: Board,
+  o: { selection: readonly Id[]; readOnly?: boolean; entered?: Id | null; pan?: boolean },
+  prev?: ReadonlyMap<Id, FlowNode>,
+): FlowNode[] {
   const sel = new Set(o.selection)
   const frames = Object.values(board.frames).sort((a, b) => a.y - b.y || a.x - b.x || (a.id < b.id ? -1 : 1))
-  const out: FlowNode[] = frames.map((f) => ({
-    id: f.id, type: 'frame', position: { x: f.x, y: f.y }, width: f.w, height: f.h, zIndex: FRAME_Z,
-    data: { frame: f }, selected: sel.has(f.id), draggable: !o.readOnly && !o.pan,
-  }))
+  const out: FlowNode[] = []
+  for (const f of frames) {
+    const selected = sel.has(f.id)
+    const draggable = !o.readOnly && !o.pan
+    const p = prev?.get(f.id)
+    if (p && p.type === 'frame' && p.data.frame === f && p.selected === selected && p.draggable === draggable) {
+      out.push(p)
+    } else {
+      out.push({
+        id: f.id, type: 'frame', position: { x: f.x, y: f.y }, width: f.w, height: f.h, zIndex: FRAME_Z,
+        data: { frame: f }, selected, draggable,
+      })
+    }
+  }
   const cards = Object.values(board.cards).filter((c) => c.state !== 'archived').sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : 1))
   for (const c of cards) {
     const parent = c.frame ? board.frames[c.frame] : undefined
-    out.push({
-      id: c.id, type: 'card',
-      position: parent ? { x: c.x - parent.x, y: c.y - parent.y } : { x: c.x, y: c.y },
-      ...(parent ? { parentId: parent.id } : {}),
-      width: c.w, height: c.h, zIndex: c.z, data: { card: c }, selected: sel.has(c.id),
-      draggable: !o.readOnly && !o.pan && o.entered !== c.id,
-      ...(dragIntent('body', { mode: 'idle', selected: sel.has(c.id) }) === 'pan' ? { dragHandle: CARD_GRIP } : {}),
-    })
+    const px = parent ? c.x - parent.x : c.x
+    const py = parent ? c.y - parent.y : c.y
+    const parentId = parent?.id
+    const selected = sel.has(c.id)
+    const draggable = !o.readOnly && !o.pan && o.entered !== c.id
+    const dragHandle = dragIntent('body', { mode: 'idle', selected }) === 'pan' ? CARD_GRIP : undefined
+    const p = prev?.get(c.id)
+    if (
+      p &&
+      p.type === 'card' &&
+      p.data.card === c &&
+      p.parentId === parentId &&
+      p.position.x === px &&
+      p.position.y === py &&
+      p.selected === selected &&
+      p.draggable === draggable &&
+      p.dragHandle === dragHandle
+    ) {
+      out.push(p)
+    } else {
+      out.push({
+        id: c.id, type: 'card',
+        position: { x: px, y: py },
+        ...(parentId ? { parentId } : {}),
+        width: c.w, height: c.h, zIndex: c.z, data: { card: c }, selected,
+        draggable,
+        ...(dragHandle ? { dragHandle } : {}),
+      })
+    }
   }
   return out
 }
 
-/** Links whose both cards are drawn. */
-export function edgesOf(board: Board, selection: readonly Id[]): FlowEdge[] {
+/** Links whose both cards are drawn. Pass `prev` to structurally share unchanged edge objects. */
+export function edgesOf(board: Board, selection: readonly Id[], prev?: ReadonlyMap<Id, FlowEdge>): FlowEdge[] {
   const sel = new Set(selection)
   const shown = (id: Id) => {
     const c = board.cards[id]
     return !!c && c.state !== 'archived'
   }
-  return Object.values(board.links)
-    .filter((l) => shown(l.from) && shown(l.to))
-    .map((l) => {
-      const [fp, tp] = facing(board.cards[l.from]!, board.cards[l.to]!)
-      return {
-        id: l.id, source: l.from, target: l.to, type: 'link' as const, data: { link: l }, selected: sel.has(l.id),
-        sourceHandle: `s-${l.from_port ?? fp}`,
-        targetHandle: `s-${l.to_port ?? tp}`,
-      }
-    })
+  const out: FlowEdge[] = []
+  for (const l of Object.values(board.links)) {
+    if (!shown(l.from) || !shown(l.to)) continue
+    const [fp, tp] = facing(board.cards[l.from]!, board.cards[l.to]!)
+    const sourceHandle = `s-${l.from_port ?? fp}`
+    const targetHandle = `s-${l.to_port ?? tp}`
+    const selected = sel.has(l.id)
+    const p = prev?.get(l.id)
+    if (p && p.data.link === l && p.selected === selected && p.sourceHandle === sourceHandle && p.targetHandle === targetHandle) {
+      out.push(p)
+    } else {
+      out.push({
+        id: l.id, source: l.from, target: l.to, type: 'link', data: { link: l }, selected,
+        sourceHandle, targetHandle,
+      })
+    }
+  }
+  return out
 }
 
 /** The sides two cards face each other with, for a link drawn without explicit ports. */
