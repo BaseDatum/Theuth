@@ -2,7 +2,7 @@
 // CardNode's. Heavy live views (pages) are budgeted by lod.ts; terminals never run live on the canvas, and a web card
 // only while entered (a native view over it, WebCard.tsx); otherwise it shows its stored snapshot.
 import { AppWindow, FileCode2, FileDiff, FileText, Globe, Image as ImageIcon, Layers, LayoutDashboard, ListTodo, MessageSquare, Shapes, StickyNote, Terminal as TerminalIcon, type LucideIcon } from 'lucide-react'
-import { Component, lazy, memo, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from 'react'
+import { Component, lazy, memo, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { CustomRendererProps } from 'streamdown'
 import { useFileUrl } from '@/components/chat/Attachments'
@@ -61,7 +61,20 @@ function Info({ icon: Icon, lines, children }: { icon: LucideIcon; lines: string
 function Sticky({ card, text, editing }: { card: Card; text: string; editing: boolean }) {
   const { doc, readOnly, enter, stopCapturing } = useCanvas()
   const [draft, setDraft] = useState(text)
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const textRef = useRef(text)
+  textRef.current = text
   useEffect(() => setDraft(text), [text])
+  useEffect(
+    () => () => {
+      if (!readOnly && draftRef.current !== textRef.current) {
+        setSticky(doc, card.id, draftRef.current)
+        stopCapturing()
+      }
+    },
+    [doc, card.id, readOnly, stopCapturing],
+  )
   if (editing && !readOnly) {
     return (
       <div className="wb-sticky-text nodrag nopan nowheel">
@@ -73,6 +86,7 @@ function Sticky({ card, text, editing }: { card: Card; text: string; editing: bo
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => {
             if (draft !== text) {
+              textRef.current = draft
               setSticky(doc, card.id, draft)
               stopCapturing()
             }

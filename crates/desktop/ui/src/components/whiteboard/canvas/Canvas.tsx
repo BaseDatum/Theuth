@@ -1306,7 +1306,8 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
           panActivationKeyCode="Space"
           zoomOnDoubleClick={false}
           deleteKeyCode={null}
-          onlyRenderVisibleElements={false}
+          // Cull off-screen nodes/edges once the viewport has real dimensions (jsdom stays 0×0 without layout).
+          onlyRenderVisibleElements={size.w > 0 && size.h > 0}
           minZoom={0.1}
           maxZoom={4}
           fitView={hasCards}
