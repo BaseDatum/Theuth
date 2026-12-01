@@ -82,11 +82,14 @@ jq -n '{key: env.PORKBUN_TUNZIP_APIKEY, secret: env.PORKBUN_TUNZIP_SECRET}' |
 echo "==> ensuring /srv/theuth/secrets/relay (0700, 65532:65532)"
 remote 'mkdir -p /srv/theuth/secrets/relay && chown 65532:65532 /srv/theuth/secrets/relay && chmod 0700 /srv/theuth/secrets/relay'
 
+relay_secrets_updated=false
+
 if [[ -n "${THEUTH_RELAY_APNS_KEY_FILE:-}" ]]; then
   [[ -r "$THEUTH_RELAY_APNS_KEY_FILE" && -s "$THEUTH_RELAY_APNS_KEY_FILE" ]] ||
     { echo "unreadable or empty THEUTH_RELAY_APNS_KEY_FILE: $THEUTH_RELAY_APNS_KEY_FILE" >&2; exit 1; }
   echo "==> writing /srv/theuth/secrets/relay/apns.p8 (contents not shown)"
   remote 'umask 077; f=/srv/theuth/secrets/relay/apns.p8; cat >"$f.tmp" && chown 65532:65532 "$f.tmp" && chmod 0400 "$f.tmp" && mv "$f.tmp" "$f"' <"$THEUTH_RELAY_APNS_KEY_FILE"
+  relay_secrets_updated=true
 fi
 
 if [[ -n "${THEUTH_RELAY_FCM_CREDENTIALS_FILE:-}" ]]; then
@@ -94,6 +97,7 @@ if [[ -n "${THEUTH_RELAY_FCM_CREDENTIALS_FILE:-}" ]]; then
     { echo "unreadable or empty THEUTH_RELAY_FCM_CREDENTIALS_FILE: $THEUTH_RELAY_FCM_CREDENTIALS_FILE" >&2; exit 1; }
   echo "==> writing /srv/theuth/secrets/relay/fcm.json (contents not shown)"
   remote 'umask 077; f=/srv/theuth/secrets/relay/fcm.json; cat >"$f.tmp" && chown 65532:65532 "$f.tmp" && chmod 0400 "$f.tmp" && mv "$f.tmp" "$f"' <"$THEUTH_RELAY_FCM_CREDENTIALS_FILE"
+  relay_secrets_updated=true
 fi
 
 if [[ -n "${GHCR_PULL_TOKEN:-}" ]]; then
@@ -106,6 +110,11 @@ remote 'set -e; cd /srv/theuth/app
   docker compose --profile edge pull --ignore-buildable --quiet
   docker compose build --quiet caddy
   docker compose up -d'
+
+if $relay_secrets_updated; then
+  echo "==> recreating relay to load updated push secret files"
+  remote 'set -e; cd /srv/theuth/app && docker compose up -d --force-recreate relay'
+fi
 
 if $with_edge; then
   echo "==> share edge"

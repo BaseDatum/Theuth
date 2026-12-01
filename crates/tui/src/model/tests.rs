@@ -2458,6 +2458,7 @@
             paired_ms: now - 86_400_000,
             last_seen_ms: 0,
             revoked: false,
+            push: false,
         };
         assert_eq!(
             mesh_device_line(&row, now),
@@ -2499,6 +2500,7 @@
             paired_at_ms: 1,
             last_seen_ms: 0,
             online: false,
+            push: false,
         };
         let status = link::LinkStatus {
             enabled: true,
@@ -2509,6 +2511,7 @@
             devices: vec![device.clone()],
             pairing: None,
             mesh: None,
+            push: true,
         };
         // Bare `/link` asks, the reply opens the modal; `/link off` alone only reports.
         m.submit("/link", &tx);

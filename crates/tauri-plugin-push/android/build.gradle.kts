@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "io.theuth.push"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 26

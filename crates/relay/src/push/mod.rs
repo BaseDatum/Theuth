@@ -107,7 +107,7 @@ pub struct PushMetrics {
     pub gone: AtomicU64,
     /// Pushes that failed (provider error, upstream 401/403/502/503, network).
     pub failed: AtomicU64,
-    /// Pushes dropped (no route and no upstream, paused upstream, or concurrency cap).
+    /// Pushes dropped (paused upstream or concurrency cap).
     pub dropped: AtomicU64,
     /// Malformed push frames or upstream 400/413/508 rejections.
     pub rejected: AtomicU64,
@@ -562,7 +562,7 @@ impl Push {
                     }
                 }
             } else {
-                pm.dropped.fetch_add(1, Ordering::Relaxed);
+                pm.no_route.fetch_add(1, Ordering::Relaxed);
             }
         });
     }
@@ -861,11 +861,7 @@ async fn post_push_v1(
 ) -> Response {
     let (parts, body) = req.into_parts();
     let ip = crate::client_ip(&parts.headers, addr, app.proxy_hops);
-    let is_https = match header_str(&parts.headers, "x-forwarded-proto") {
-        Some(p) if p.eq_ignore_ascii_case("https") => true,
-        Some(p) if p.eq_ignore_ascii_case("http") => false,
-        _ => parts.uri.scheme_str() == Some("https") || app.tls,
-    };
+    let is_https = request_is_https(&parts, app.proxy_hops, app.tls);
     app.relay
         .push
         .handle_post(
@@ -877,6 +873,17 @@ async fn post_push_v1(
             &app.relay.metrics,
         )
         .await
+}
+
+fn request_is_https(parts: &axum::http::request::Parts, proxy_hops: usize, tls: bool) -> bool {
+    if proxy_hops > 0 {
+        match header_str(&parts.headers, "x-forwarded-proto").map(str::trim) {
+            Some(p) if p.eq_ignore_ascii_case("https") => return true,
+            Some(p) if p.eq_ignore_ascii_case("http") => return false,
+            _ => {}
+        }
+    }
+    parts.uri.scheme_str() == Some("https") || tls
 }
 
 fn header_str<K: axum::http::header::AsHeaderName>(headers: &HeaderMap, key: K) -> Option<&str> {
@@ -999,3 +1006,149 @@ pub async fn execute_send(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::relay::Relay;
+
+    #[tokio::test]
+    async fn dispatch_uplink_no_route_and_no_upstream_increments_no_route() {
+        let push = Push::disabled();
+        let metrics = Arc::new(Metrics::default());
+        let rec = Record {
+            event: crate::record::EVENT_RESPONSE_READY,
+            family: FAMILY_APNS,
+            flags: FLAG_APNS_SANDBOX,
+            app: "io.theuth.ios".into(),
+            token: vec![0xab; 32],
+        };
+        let raw = Bytes::from(rec.encode().unwrap());
+        push.dispatch_uplink(*b"12345678", rec, raw, None, Arc::clone(&metrics));
+        for _ in 0..50 {
+            if metrics.push.no_route.load(Ordering::Relaxed) == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(metrics.push.no_route.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.push.dropped.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn request_is_https_honors_forwarded_proto_only_when_proxy_hops_nonzero() {
+        let make_parts = |uri: &str, xfp: Option<&str>| {
+            let mut b = axum::http::Request::builder().uri(uri);
+            if let Some(v) = xfp {
+                b = b.header("x-forwarded-proto", v);
+            }
+            b.body(()).unwrap().into_parts().0
+        };
+
+        // proxy_hops == 0: ignore x-forwarded-proto; rely on URI scheme / tls state
+        let p_spoof_https = make_parts("/push/v1", Some("https"));
+        assert!(!request_is_https(&p_spoof_https, 0, false));
+        assert!(request_is_https(&p_spoof_https, 0, true));
+
+        let p_spoof_http = make_parts("/push/v1", Some("http"));
+        assert!(request_is_https(&p_spoof_http, 0, true));
+        assert!(!request_is_https(&p_spoof_http, 0, false));
+
+        let p_https_uri = make_parts("https://relay.example/push/v1", Some("http"));
+        assert!(request_is_https(&p_https_uri, 0, false));
+
+        // proxy_hops > 0: trust x-forwarded-proto when present, else fall back to URI / tls
+        assert!(request_is_https(&p_spoof_https, 1, false));
+        assert!(!request_is_https(&p_spoof_http, 1, true));
+        let p_no_hdr = make_parts("/push/v1", None);
+        assert!(!request_is_https(&p_no_hdr, 1, false));
+        assert!(request_is_https(&p_no_hdr, 1, true));
+    }
+
+    #[tokio::test]
+    async fn post_push_v1_ignores_spoofed_forwarded_proto_when_proxy_hops_zero() {
+        let spawn = |proxy_hops: usize| async move {
+            let push = Arc::new(
+                Push::from_config(PushConfig {
+                    push_serve: ServeMode::Open,
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+            let relay = Arc::new(Relay::with_push(16, push));
+            let app = App {
+                relay,
+                web: None,
+                oauth: Arc::new(crate::oauth_do::DoOauth::new(None)),
+                claims: Arc::default(),
+                proxy_hops,
+                tls: false,
+            };
+            let router = crate::build_router(app);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    router.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .await
+                .unwrap();
+            });
+            addr
+        };
+
+        let direct_addr = spawn(0).await;
+        let proxied_addr = spawn(1).await;
+
+        let caller = CallerIdentity::random();
+        let rec = Record {
+            event: crate::record::EVENT_RESPONSE_READY,
+            family: FAMILY_APNS,
+            flags: FLAG_APNS_SANDBOX,
+            app: "io.theuth.ios".into(),
+            token: vec![0xcd; 32],
+        };
+        let raw = rec.encode().unwrap();
+        // Signed assuming HTTPS default-port stripping: `relay.example:443` -> `relay.example`.
+        let signed = caller.sign_request("relay.example", unix_now(), 1, &raw);
+        let client = reqwest::Client::new();
+
+        // proxy_hops = 0: x-forwarded-proto: https is ignored, so :443 is NOT stripped -> 401 signature.
+        let res_direct = client
+            .post(format!("http://{direct_addr}/push/v1"))
+            .header(HOST, "relay.example:443")
+            .header("x-forwarded-proto", "https")
+            .header(CONTENT_TYPE, CONTENT_TYPE_PUSH_V1)
+            .header(HDR_KEY, &signed.key)
+            .header(HDR_TIME, &signed.time)
+            .header(HDR_HOPS, &signed.hops)
+            .header(HDR_SIG, &signed.sig)
+            .body(raw.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_direct.status(), StatusCode::UNAUTHORIZED);
+        let body_direct: serde_json::Value = res_direct.json().await.unwrap();
+        assert_eq!(body_direct["reason"], "signature");
+
+        // proxy_hops = 1: x-forwarded-proto: https IS trusted, so :443 IS stripped -> signature verifies,
+        // reaching route lookup (404 no_route since no routes are configured).
+        let res_proxied = client
+            .post(format!("http://{proxied_addr}/push/v1"))
+            .header(HOST, "relay.example:443")
+            .header("x-forwarded-proto", "https")
+            .header(CONTENT_TYPE, CONTENT_TYPE_PUSH_V1)
+            .header(HDR_KEY, &signed.key)
+            .header(HDR_TIME, &signed.time)
+            .header(HDR_HOPS, &signed.hops)
+            .header(HDR_SIG, &signed.sig)
+            .body(raw)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_proxied.status(), StatusCode::NOT_FOUND);
+        let body_proxied: serde_json::Value = res_proxied.json().await.unwrap();
+        assert_eq!(body_proxied["reason"], "no_route");
+    }
+}

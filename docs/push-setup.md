@@ -65,12 +65,12 @@ Once Step 1.1 is saved, add the two-line `aps-environment` entry inside `<dict>`
 		<string>applinks:relay.theuth.io</string>
 	</array>
 	<key>aps-environment</key>
-	<string>production</string>
+	<string>development</string>
 </dict>
 </plist>
 ```
 
-Xcode overrides `aps-environment` to `development` for local debug builds signed with a development profile (which registers with `sandbox: true`) and preserves `production` for TestFlight / App Store archives (`sandbox: false`).
+Keep `development` in the source `.entitlements` file so local debug builds signed with a development profile register with APNs sandbox (`sandbox: true`). During Xcode archive export / App Store Connect Cloud Signing for TestFlight and App Store distribution, Xcode re-signs the app with a distribution profile and rewrites `aps-environment` to `production` (tokens then register with `sandbox: false`).
 
 Reference:
 - [`aps-environment` Entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/aps-environment)
@@ -200,7 +200,7 @@ What `deploy.sh` does on `209.38.160.174`:
 2. Streams `THEUTH_RELAY_APNS_KEY_FILE` over stdin to `/srv/theuth/secrets/relay/apns.p8` atomically (`umask 077`, `chown 65532:65532`, `chmod 0400`, `mv`).
 3. Streams `THEUTH_RELAY_FCM_CREDENTIALS_FILE` over stdin to `/srv/theuth/secrets/relay/fcm.json` identically.
 4. Renders `/srv/theuth/app/.env` (`umask 077`) with `THEUTH_RELAY_APNS_KEY_ID`, `THEUTH_RELAY_APNS_TEAM`, `THEUTH_RELAY_APNS_TOPICS`, `THEUTH_RELAY_FCM_PACKAGES`, and `THEUTH_RELAY_PUSH_KEY`.
-5. Pulls/restarts the compose stack (`docker compose up -d`).
+5. Pulls/restarts the compose stack (`docker compose up -d`), and when either `apns.p8` or `fcm.json` was streamed in this run, runs `docker compose up -d --force-recreate relay` so the container reloads the updated secret files.
 
 Check startup logs to confirm both routes loaded cleanly (no missing-file warnings):
 
@@ -309,5 +309,5 @@ After running the three checks in Step 5.2, confirm `push_sent_apns >= 1`, `push
 
 ### 5.4 Rotating Keys or Tightening Access Later
 
-- **Rotate APNs `.p8` or FCM service-account JSON:** generate the new key in Apple Developer Portal / Google Cloud Console, re-run `deploy/do/scripts/deploy.sh 209.38.160.174` with the updated `THEUTH_RELAY_APNS_KEY_FILE` / `THEUTH_RELAY_APNS_KEY_ID` or `THEUTH_RELAY_FCM_CREDENTIALS_FILE`, verify with Step 5.2, then revoke the old key in the portal.
+- **Rotate APNs `.p8` or FCM service-account JSON:** generate the new key in Apple Developer Portal / Google Cloud Console, re-run `deploy/do/scripts/deploy.sh 209.38.160.174` with the updated `THEUTH_RELAY_APNS_KEY_FILE` / `THEUTH_RELAY_APNS_KEY_ID` or `THEUTH_RELAY_FCM_CREDENTIALS_FILE` (`deploy.sh` automatically runs `docker compose up -d --force-recreate relay` whenever `apns.p8` or `fcm.json` is streamed so the rotated key takes effect even if `.env` and the image did not change), verify with Step 5.2, then revoke the old key in the portal.
 - **Switch to registered-only callers:** if `push_callers` or `push_served_429` indicates abuse, mount a YAML caller list (`- { key: "<b64url>", name: "...", per_hour: 600 }`) via `--push-callers` (`THEUTH_RELAY_PUSH_CALLERS`, reloadable with `SIGHUP`) and switch `--push-serve open` to `--push-serve registered` in `deploy/do/host/compose.yaml`.
