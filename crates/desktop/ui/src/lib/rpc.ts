@@ -173,6 +173,11 @@ export const queryKeys = {
   contactPair: ['contact-pair'] as const,
   /** 213 §2: every `sharing_list(kinds)`; refetched on `share.changed@1`, `a2a.changed@1`, `document.changed@1`, `document.sharing@1`. */
   sharing: ['sharing'] as const,
+  /** 231 §5: Settings › Sharing › Events — receiver status, endpoints list, and recent event log. */
+  events: ['events'] as const,
+  eventsReceiver: ['events', 'receiver'] as const,
+  eventsEndpoints: ['events', 'endpoints'] as const,
+  eventsLog: (endpoint: string | null) => ['events', 'log', endpoint] as const,
   // 53 (03 §3): `meetings` is the prefix of the list and every `meeting(id)`; status/topics are the current recording.
   meetings: ['meetings'] as const,
   meeting: (id: string) => ['meetings', id] as const,
@@ -343,7 +348,11 @@ export function useInvalidateOn(): void {
       }),
       // 213 §4: a document's members or links changed (create, revoke, join, role change).
       onTopic('document.sharing@1', () => void qc.invalidateQueries({ queryKey: queryKeys.sharing })),
-      onTopic('share.changed@1', () => void qc.invalidateQueries({ queryKey: queryKeys.sharing })),
+      onTopic('share.changed@1', () => {
+        void qc.invalidateQueries({ queryKey: queryKeys.sharing })
+        void qc.invalidateQueries({ queryKey: queryKeys.eventsReceiver })
+        void qc.invalidateQueries({ queryKey: queryKeys.eventsEndpoints })
+      }),
       on("secrets.events@1", 'SecretsChanged', () => void qc.invalidateQueries({ queryKey: queryKeys.secrets })),
       on("secrets.events@1", 'SecretResolved', () => void qc.invalidateQueries({ queryKey: queryKeys.secrets })),
       // 221 §9.4: an agent's call waits on a locked connection; `UnlockHost` shows the card until it resolves.

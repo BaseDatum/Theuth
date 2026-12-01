@@ -33,6 +33,7 @@ const KIND_CLASS: Record<Kind, string> = {
   Once: 'bg-layer-2 text-fg-secondary',
   Watcher: 'bg-info/15 text-info',
   Loop: 'bg-warning/15 text-warning',
+  event: 'bg-success/15 text-success',
 }
 
 /** `/routines`: every schedule file as a row — badge · name · sentence · health; open a row, run it, pause it, or describe a new one. */

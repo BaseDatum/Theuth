@@ -3,7 +3,7 @@
 // (the lazy chunk), so `@xyflow/react` stays out of the main bundle.
 import { Link } from '@tanstack/react-router'
 import { Handle, type Node, type NodeProps, Position } from '@xyflow/react'
-import { Bot, CalendarClock, Clock, Eye, FileText, Flag, History, type LucideIcon, Repeat, Send, ShieldCheck, SquareTerminal } from 'lucide-react'
+import { Bot, CalendarClock, Clock, Eye, FileText, Flag, History, type LucideIcon, Repeat, Send, ShieldCheck, SquareTerminal, Webhook } from 'lucide-react'
 import { createContext, memo, type ReactNode, use, useState } from 'react'
 import { Pulse } from '@/components/chat/Pulse'
 import { cn } from '@/lib/utils'
@@ -46,9 +46,9 @@ const ROLE: Record<Role, { icon: LucideIcon; strip: string; tint: string }> = {
   end: { icon: Flag, strip: 'bg-fg-tertiary', tint: 'text-fg-tertiary' },
   history: { icon: History, strip: 'bg-project-sand', tint: 'text-project-sand' },
 }
-const TRIGGER_ICON: Record<Kind, LucideIcon> = { Clock, Once: CalendarClock, Watcher: Eye, Loop: Repeat }
+const TRIGGER_ICON: Record<Kind, LucideIcon> = { Clock, Once: CalendarClock, Watcher: Eye, Loop: Repeat, event: Webhook }
 const TONE: Record<Tone, string> = { ok: 'text-success', warn: 'text-warning', danger: 'text-danger', muted: 'text-fg-tertiary' }
-const KINDS: readonly string[] = ['Clock', 'Once', 'Watcher', 'Loop']
+const KINDS: readonly string[] = ['Clock', 'Once', 'Watcher', 'Loop', 'event']
 
 const HANDLE = { opacity: 0, width: 1, height: 1, minWidth: 0, minHeight: 0, border: 0, pointerEvents: 'none' } as const
 const SIDE = { ...HANDLE, top: HANDLE_Y } as const

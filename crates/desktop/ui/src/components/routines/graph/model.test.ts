@@ -259,6 +259,29 @@ test('the graph window is the `/routines/$name/graph` page, one window per routi
   expect(popoutLabel(t)).toMatch(/^popout-page-[A-Za-z0-9_-]+$/)
 })
 
+test('231: event routine shows endpoint and type on Trigger with event badge', () => {
+  const g = routineGraph(
+    info({ when: 'on github-theuth (pull_request)', describe: 'when github-theuth receives pull_request', mode: 'queue', memory: 'clear' }),
+    file({ on: { event: 'github-theuth', type: 'pull_request', debounce: '2m', max_per_hour: 20 }, mode: 'queue', memory: 'clear' }),
+    [],
+    undefined,
+    { now: NOW },
+  )
+  expect(node(g, 'trigger').data.badge).toBe('event')
+  expect(rowText(g, 'trigger')).toEqual([
+    'endpoint: github-theuth',
+    'type: pull_request',
+    'debounce: 2m',
+    'max/hr: 20',
+    'next: on event',
+    'by hand: Run now',
+  ])
+  expect(rowText(g, 'gate')).toContain('busy: queue — waits for the run')
+  expect(rowText(g, 'run')).toContain('memory: clear — fresh each fire')
+  expect(g.edges.find((e) => e.kind === 'loop')?.label).toBe('next event')
+  expectNoOverlap(g)
+})
+
 test('a link in a popped graph opens a window of its own', () => {
   expect(linkPopout({ kind: 'session', session: 's1' })).toEqual({ kind: 'chat', session: 's1' })
   expect(linkPopout({ kind: 'task', id: 't/1' })).toEqual({ kind: 'page', path: '/tasks/t%2F1' })

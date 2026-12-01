@@ -123,10 +123,28 @@ test('213: Sharing holds the shared items in contract order; Network keeps the s
     ['shared-notes', 'Notes and notebooks'],
     ['sharing', 'Public shares'],
     ['domains', 'Domains'],
+    ['events', 'Events'],
   ])
   expect(tabsOf('network')?.map(([id]) => id)).toEqual(['machine', 'mesh', 'devices', 'messaging'])
   expect(tabsOf('network')?.find(([id]) => id === 'mesh')?.[1]).toBe('Mesh')
   expect(tabsOf('compute')).toEqual([['vms', 'Sandbox VMs']])
+})
+
+test('231: Sharing › Events declares the events_* methods', () => {
+  const sharing = CATEGORIES.find((category) => category.id === 'sharing')!
+  const events = sharing.tabs.find((tab) => tab.id === 'events')!
+  expect(events.label).toBe('Events')
+  expect(events.required?.methods).toEqual([
+    'events_dry_run',
+    'events_endpoint_approve',
+    'events_endpoint_set_enabled',
+    'events_list',
+    'events_log',
+    'events_receiver_enable',
+    'events_receiver_status',
+    'events_replay',
+    'events_secret_reveal',
+  ])
 })
 
 test('213: an engine without sharing_list hides Overview and Notes; Contacts leads Sharing', () => {
@@ -139,9 +157,9 @@ test('213: an engine without sharing_list hides Overview and Notes; Contacts lea
     unavailable: new Set(),
     document: { methods: methods.filter((m) => !without.includes(m)).map((name) => ({ name, params: [], result: { schema: {} } })), 'x-theuth': { events: [], subscriptions: [] } } as never,
   })
-  expect(shownTabs(sharing, engine([])).map((tab) => tab.id)).toEqual(['shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains'])
+  expect(shownTabs(sharing, engine([])).map((tab) => tab.id)).toEqual(['shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'events'])
   const old = engine(['sharing_list', 'sharing_revoke'])
-  expect(shownTabs(sharing, old).map((tab) => tab.id)).toEqual(['contacts', 'shared-chats', 'sharing', 'domains'])
+  expect(shownTabs(sharing, old).map((tab) => tab.id)).toEqual(['contacts', 'shared-chats', 'sharing', 'domains', 'events'])
   expect(shownTab('shared', old)).toBe('contacts')
 })
 
@@ -169,7 +187,7 @@ test('the scope of every tab, as the settings recon placed it', () => {
   expect(by('everywhere')).toEqual(['prompts', 'mesh', 'devices', 'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'tools', 'browser'])
   expect(by('hub')).toEqual(['dreaming', 'double', 'signal', 'slack', 'telegram'])
   expect(by('machine', true)).toEqual(['models', 'helpers', 'providers', 'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'system', 'voice-dictionary', 'templates', 'briefs', 'categories', 'builtins', 'search', 'plugins'])
-  expect(by('machine', false)).toEqual(['app', 'harnesses', 'decision', 'voice', 'dictation', 'voice-key', 'voice-history', 'meetings', 'detection', 'live', 'speakers', 'calendar', 'upcoming', 'machine', 'messaging', 'vms', 'vault', 'external-secrets', 'mcp', 'computer'])
+  expect(by('machine', false)).toEqual(['app', 'harnesses', 'decision', 'voice', 'dictation', 'voice-key', 'voice-history', 'meetings', 'detection', 'live', 'speakers', 'calendar', 'upcoming', 'machine', 'messaging', 'vms', 'events', 'vault', 'external-secrets', 'mcp', 'computer'])
 })
 
 test('notApplicable: a headless engine dims the mic, display and user tabs only; the desktop daemon dims none', () => {

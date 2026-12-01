@@ -46,7 +46,7 @@ export const TAB_IDS = [
   'calendar', 'briefs', 'upcoming',
   'machine', 'mesh', 'devices', 'messaging',
   'vms',
-  'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains',
+  'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'events',
   'vault', 'external-secrets',
   'signal', 'slack', 'telegram',
   'categories', 'tools', 'builtins', 'search', 'mcp', 'computer', 'browser',

@@ -1,5 +1,6 @@
-import { AtSign, Contact, Globe, LayoutList, MessagesSquare, NotebookText } from 'lucide-react'
+import { AtSign, Contact, Globe, LayoutList, MessagesSquare, NotebookText, Webhook } from 'lucide-react'
 import { ContactsTab } from '@/components/settings/Contacts'
+import { EventsTab } from '@/components/settings/Events'
 import { DomainsTab, SharingTab } from '@/components/settings/Sharing'
 import { SharedChatsTab, SharedNotesTab, SharingOverviewTab } from '@/components/settings/SharingHub'
 import type { SettingsCategory } from '@/components/settings/types'
@@ -19,5 +20,27 @@ export const sharing: SettingsCategory = {
     { id: 'shared-notes', scope: 'everywhere', copyable: false, label: 'Notes and notebooks', icon: NotebookText, Component: SharedNotesTab, required: { methods: ['sharing_list', 'sharing_revoke'] } },
     { id: 'sharing', scope: 'everywhere', copyable: false, label: 'Public shares', icon: Globe, Component: SharingTab, required: { methods: ['share_settings_get', 'share_list'] } },
     { id: 'domains', scope: 'everywhere', copyable: false, label: 'Domains', icon: AtSign, Component: DomainsTab, required: { methods: ['share_settings_get', 'share_list'] } },
+    {
+      id: 'events',
+      scope: 'machine',
+      copyable: false,
+      copyNote: 'Webhook endpoints and receiver grants live on this machine.',
+      label: 'Events',
+      icon: Webhook,
+      Component: EventsTab,
+      required: {
+        methods: [
+          'events_dry_run',
+          'events_endpoint_approve',
+          'events_endpoint_set_enabled',
+          'events_list',
+          'events_log',
+          'events_receiver_enable',
+          'events_receiver_status',
+          'events_replay',
+          'events_secret_reveal',
+        ],
+      },
+    },
   ],
 }
