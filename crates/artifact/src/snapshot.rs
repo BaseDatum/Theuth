@@ -138,6 +138,9 @@ pub enum FenceSnapshotAnswer {
         height: u32,
         /// Who drew it.
         client: Client,
+        /// Optional self-contained SVG markup when the renderer produced vector output.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        svg: Option<String>,
     },
     /// The client could not draw it.
     Failed {
@@ -157,6 +160,7 @@ impl FenceSnapshotAnswer {
             width,
             height,
             client,
+            svg: None,
         }
     }
 }
@@ -174,6 +178,8 @@ pub enum SnapshotOutcome {
         height: u32,
         /// Who drew it.
         client: Client,
+        /// Optional self-contained SVG markup when the renderer provided one.
+        svg: Option<String>,
     },
     /// No event subscriber, no `Started` within 3 s, or the engine is in its back-off.
     NoRenderer,
@@ -282,13 +288,14 @@ struct Waiting {
     engine: ActorId,
 }
 
-/// One drawn PNG.
+/// One drawn PNG (and optional SVG).
 #[derive(Clone)]
 struct Png {
     bytes: Vec<u8>,
     width: u32,
     height: u32,
     client: Client,
+    svg: Option<String>,
 }
 
 /// Per-engine state: the D5 cache, the D3 back-off and the ids a late answer may name.
@@ -410,13 +417,17 @@ pub(crate) async fn render_gated(
         let deadline = asked + if started { TOTAL } else { NO_RENDERER };
         match tokio::time::timeout_at(deadline, rx.recv()).await {
             Ok(Some(FenceSnapshotAnswer::Started { .. })) => started = true,
-            Ok(Some(FenceSnapshotAnswer::Done { png, client, .. })) => {
+            Ok(Some(FenceSnapshotAnswer::Done {
+                png, client, svg, ..
+            })) => {
+                let svg = svg.filter(|s| !s.trim().is_empty());
                 break match decode(&png) {
                     Ok((bytes, width, height)) => Ok(Png {
                         bytes,
                         width,
                         height,
                         client,
+                        svg,
                     }),
                     Err(why) => Err(SnapshotOutcome::Failed(why)),
                 };
@@ -469,6 +480,7 @@ fn done(png: Png) -> SnapshotOutcome {
         width: png.width,
         height: png.height,
         client: png.client,
+        svg: png.svg,
     }
 }
 
@@ -724,6 +736,7 @@ mod tests {
             width: 1,
             height: 1,
             client: Client::Desktop,
+            svg: None,
         }
     }
 
@@ -746,6 +759,7 @@ mod tests {
             serde_json::to_value(FenceSnapshotResolved { id }).unwrap()["type"],
             "FenceSnapshotResolved"
         );
+        // Older clients omit `svg`.
         let a: FenceSnapshotAnswer = serde_json::from_value(serde_json::json!(
             {"kind": "done", "png": "AA==", "width": 3, "height": 4, "client": "web"}
         ))
@@ -756,7 +770,25 @@ mod tests {
                 png: "AA==".into(),
                 width: 3,
                 height: 4,
-                client: Client::Web
+                client: Client::Web,
+                svg: None,
+            }
+        );
+        // `svg: None` is omitted on serialization.
+        assert!(serde_json::to_value(&a).unwrap().get("svg").is_none());
+        // Newer clients may send optional `svg`.
+        let with_svg: FenceSnapshotAnswer = serde_json::from_value(serde_json::json!(
+            {"kind": "done", "png": "AA==", "width": 3, "height": 4, "client": "desktop", "svg": "<svg/>"}
+        ))
+        .unwrap();
+        assert_eq!(
+            with_svg,
+            FenceSnapshotAnswer::Done {
+                png: "AA==".into(),
+                width: 3,
+                height: 4,
+                client: Client::Desktop,
+                svg: Some("<svg/>".into()),
             }
         );
         let f: FenceSnapshotAnswer = serde_json::from_value(
@@ -778,7 +810,8 @@ mod tests {
                 png: pic,
                 width: 1120,
                 height: 400,
-                client: Client::Desktop
+                client: Client::Desktop,
+                svg: None,
             }
         );
         let seen = lock(&h.seen).clone();
@@ -798,6 +831,35 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert_eq!(*lock(&h.resolved), vec![seen[0].id]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn round_trip_preserves_optional_svg_and_caches_it() {
+        let pic = png(800, 300);
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_owned();
+        let h = Harness::new(Mode::Answer(vec![FenceSnapshotAnswer::Done {
+            png: b64(&pic),
+            width: 800,
+            height: 300,
+            client: Client::Desktop,
+            svg: Some(svg.clone()),
+        }]))
+        .await;
+        let first = h.render("graph TD\n  X --> Y\n").await;
+        assert_eq!(
+            first,
+            SnapshotOutcome::Done {
+                png: pic,
+                width: 800,
+                height: 300,
+                client: Client::Desktop,
+                svg: Some(svg),
+            }
+        );
+        // Cache hit preserves optional SVG without issuing a second request.
+        h.set(Mode::Silent);
+        assert_eq!(h.render("graph TD\n  X --> Y\n").await, first);
+        assert_eq!(h.requests(), 1);
     }
 
     #[tokio::test(start_paused = true)]

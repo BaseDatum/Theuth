@@ -7,7 +7,7 @@
 
 import { clientKind } from '@/lib/page-preview'
 import { container } from '@/lib/platform'
-import type { FenceSnapshotAnswer } from '@/rpc/bindings/method.artifact.input'
+import type { Client, FenceSnapshotAnswer } from '@/rpc/bindings/method.artifact.input'
 import type { FenceSnapshotRequested } from "@/rpc/bindings/event.artifact_2efence_2dsnapshot_2drequested.output"
 import { useConnection } from '@/store/connection'
 import { on } from '@/store/sessions'
@@ -23,6 +23,7 @@ export const QUIET_MS = 300
 export const SETTLE_MS = 8_000
 /** D4 caps. */
 export const MAX_PNG_BYTES = 4 * 1024 * 1024
+export const MAX_SVG_BYTES = 2 * 1024 * 1024
 export const MAX_SIDE = 8000
 /** Widest frame a picture re-lays to so nothing the chat scrolls to is lost; wider content clips there. */
 export const MAX_FRAME = 1600
@@ -101,8 +102,23 @@ export async function fitPng(
   return { reason: `picture too large at scale 1: ${last}` }
 }
 
+/** Keep a standalone SVG only when its UTF-8 encoding fits within `MAX_SVG_BYTES`. */
+export function fitSvg(svg: string | undefined): string | undefined {
+  if (!svg) return undefined
+  return new TextEncoder().encode(svg).byteLength <= MAX_SVG_BYTES ? svg : undefined
+}
+
 /** One render's answer: `done`/`failed` without the client, which the runner adds. */
-export type Outcome = { png: Uint8Array } | { reason: string }
+export type Outcome = { png: Uint8Array; svg?: string } | { reason: string }
+
+/** Build the wire `FenceSnapshotAnswer` from a render `Outcome`, omitting `svg` when absent or over `MAX_SVG_BYTES`. */
+export function buildAnswer(o: Outcome, client: Client): FenceSnapshotAnswer {
+  if ('png' in o) {
+    const svg = fitSvg(o.svg)
+    return { kind: 'done', png: encode(o.png), ...pngSize(o.png), ...(svg !== undefined ? { svg } : {}), client }
+  }
+  return { kind: 'failed', reason: o.reason, client }
+}
 
 /**
  * Draw one request; `finish` gets the outcome once. Returns the cancel (unmount without answering). Mount, settle
@@ -144,11 +160,7 @@ export function installFenceSnapshot(): () => void {
     job.cancel?.()
     const next = release(queue, id)
     queue = next.queue
-    if (o) {
-      const client = clientKind()
-      if ('png' in o) answer(id, { kind: 'done', png: encode(o.png), ...pngSize(o.png), client })
-      else answer(id, { kind: 'failed', reason: o.reason, client })
-    }
+    if (o) answer(id, buildAnswer(o, clientKind()))
     run(next.start)
   }
 

@@ -12,8 +12,10 @@ use std::path::PathBuf;
 #[rpc(server, client)]
 pub trait ArtifactHubApi {
     /// Export `doc` (72): `markdown` = `doc_markdown`'s text, `pdf` = the print lowering through Typst
-    /// with `assets` (client-rendered diagram SVGs by block id) as figures. `dest` (owner only, under
-    /// the home directory) is written owner-only and atomically; `None` stores an artifact instead.
+    /// with `assets` (client-rendered diagram SVGs by block id) as figures, `bundle` = `.zip` archive
+    /// with PDF, rewritten Markdown, original images, rendered diagrams & tables, and a manifest.
+    /// `dest` (owner only, under the home directory) is written owner-only and atomically; `None`
+    /// stores an artifact instead.
     #[method(name = "doc_export", with_extensions)]
     async fn doc_export(
         &self,
@@ -62,11 +64,24 @@ impl ArtifactHubApiServer for Server {
         .await;
         member_outcome(&peer, &meta);
         let meta = meta?;
-        let annotate = format == artifact::ExportFormat::Pdf;
+        let annotate = matches!(
+            format,
+            artifact::ExportFormat::Pdf | artifact::ExportFormat::Bundle
+        );
+        let doc_str = doc.to_string();
         // 171 §4.4: the user's export carries each cell's last output and run line.
-        let markdown = document::reader_markdown(&docs, doc, None, annotate)
+        let markdown = document::reader_markdown(&docs, doc.clone(), None, annotate)
             .await
             .map_err(|e| failed(e.to_string()))?;
+        let clean_markdown = if format == artifact::ExportFormat::Bundle {
+            Some(
+                document::reader_markdown(&docs, doc, None, false)
+                    .await
+                    .map_err(|e| failed(e.to_string()))?,
+            )
+        } else {
+            None
+        };
         send(
             &artifact()?,
             artifact::ExportDoc {
@@ -76,6 +91,8 @@ impl ArtifactHubApiServer for Server {
                 dest,
                 assets,
                 record: None,
+                doc: Some(doc_str),
+                clean_markdown,
             },
         )
         .await

@@ -46,7 +46,7 @@ mime_guess = { workspace = true }
 chrono = { workspace = true }
 csv = { workspace = true }
 gray_matter = { workspace = true }
-zip = { workspace = true }
+zip = { workspace = true, features = ["deflate"] }
 tar = { workspace = true }
 flate2 = { workspace = true }
 bzip2 = { workspace = true }

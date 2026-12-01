@@ -107,6 +107,44 @@ pub async fn compile(
     }
 }
 
+/// Compile raw Typst `content` and rasterize page 1 to a high-PPI PNG (used for bundle table
+/// PNG fallback when no client renderer is connected).
+pub(crate) async fn render_typst_png(
+    content: &str,
+    extra_fonts: &[PathBuf],
+) -> anyhow::Result<Vec<u8>> {
+    let content = content.to_owned();
+    let fonts = extra_fonts.to_vec();
+    let work = tokio::task::spawn_blocking(move || render_typst_png_blocking(&content, &fonts));
+    match tokio::time::timeout(DEADLINE, work).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(join)) => Err(anyhow!("compiler panicked: {join}")),
+        Err(_) => Err(anyhow!("compile exceeded {} s", DEADLINE.as_secs())),
+    }
+}
+
+fn render_typst_png_blocking(content: &str, fonts: &[PathBuf]) -> anyhow::Result<Vec<u8>> {
+    let engine = engine(fonts);
+    let (output, _warnings) = engine.typst(content)?;
+    let doc = output.map_err(|diags| anyhow!("typst compile failed:\n{}", format_diags(&diags)))?;
+    let page = doc
+        .pages()
+        .first()
+        .ok_or_else(|| anyhow!("document has no pages"))?;
+    let size = page.frame.size();
+    let long = size.x.to_pt().max(size.y.to_pt()).max(1.0);
+    // 3 px/pt (= 216 ppi) for crisp table renders, capped so huge tables do not blow memory.
+    const MAX_TABLE_EDGE: f64 = 3600.0;
+    let ppp = ((MAX_TABLE_EDGE - 0.5) / long).min(3.0);
+    let opts = RenderOptions {
+        pixel_per_pt: Scalar::new(ppp),
+        ..RenderOptions::default()
+    };
+    typst_render::render(page, &opts)
+        .encode_png()
+        .context("encode table png")
+}
+
 /// `"{line}:{col}: {message}"` per diag with `hint: …` lines under each, at most eight diags then
 /// `… and N more`.
 pub fn format_diags(diags: &[Diag]) -> String {
