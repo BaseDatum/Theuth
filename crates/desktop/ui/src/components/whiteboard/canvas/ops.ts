@@ -297,6 +297,19 @@ export function setSnap(doc: Y.Doc, id: Id, snap: { v: number; at: number; theme
   doc.transact(() => m.set('snap', { ...snap }), LOCAL)
 }
 
+/** Batch `card.snap` updates into one local transaction (one React/Yjs notification). */
+export function setSnaps(doc: Y.Doc, snaps: readonly { id: Id; snap: { v: number; at: number; theme: 'light' | 'dark' } }[]): void {
+  if (snaps.length === 0) return
+  chunked(
+    doc,
+    LOCAL,
+    snaps.map(({ id, snap }) => () => {
+      const m = entry(doc, 'cards', id)
+      if (m) m.set('snap', { ...snap })
+    }),
+  )
+}
+
 export type Move = { id: Id; x: number; y: number; frame?: Id | null /* null clears, undefined keeps */ }
 
 /**

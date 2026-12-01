@@ -29,10 +29,10 @@ import { FreeInk, indexInk, indexPinnedMarks } from './InkLayer'
 import { ERASER_PX, HOVER_IDLE_MS, hoverLook } from './hover'
 import { menuOpens, MultiTap, PALM_MS, palmActive, penPoints, pointerKind, routePointer, StrokeSamples, type PointerKind } from './input'
 import { LinkEdge } from './LinkEdge'
-import { assignLod, emptyLodState } from './lod'
+import { assignLod, BUDGETED, CHEAP, emptyLodState } from './lod'
 import { beside } from './beside'
 import { WB_SCHEMA, type Board, type Box, type Id, type Port, type Stroke } from './model'
-import { addCard, addFrame, addLink, addStrokes, eraseStrokes, holdGroup, moveItems, pinMark, raise, setSnap, archive, removeLink, removeFrame, dim } from './ops'
+import { addCard, addFrame, addLink, addStrokes, eraseStrokes, holdGroup, moveItems, pinMark, raise, setSnap, setSnaps, archive, removeLink, removeFrame, dim } from './ops'
 import { lassoSelect } from './lasso'
 import { InkSelection, LassoPath, Offscreen, SelectionBar } from './Overlays'
 import { CARD_HEADER, commitSend as writeSend, headerOf, planSend as plan, type Caption } from './send'
@@ -58,6 +58,14 @@ const PAGE_PEN = -1
 const CONTROL = '.wb-tools, .wb-scrub, .wb-menu, button, input, textarea, select, a, [contenteditable="true"]'
 
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+const scheduleIdle = (cb: () => void): (() => void) => {
+  if (typeof requestIdleCallback === 'function') {
+    const id = requestIdleCallback(() => cb(), { timeout: 2000 })
+    return () => cancelIdleCallback(id)
+  }
+  const id = setTimeout(cb, 0)
+  return () => clearTimeout(id)
+}
 const nextFrame = () => {
   const { promise, resolve } = Promise.withResolvers<void>()
   requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
@@ -275,51 +283,83 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }, [])
 
   // ---- snapshots (§8.5): 500 ms after a live card settles fully on screen, again when the theme changed (A1), and
-  // once more just before a demotion ----
+  // once more just before a demotion. Non-budgeted CHEAP kinds (sticky, excerpt, image) are skipped; idle-scheduled
+  // captures batch their `setSnap` writes into one local Yjs transaction. ----
   const theme: 'light' | 'dark' = dark ? 'dark' : 'light'
   const themeRef = useRef(theme)
   themeRef.current = theme
   const snapping = useRef(new Set<string>())
   const noCapture = useRef(false)
   const stale = (c: Board['cards'][string]) =>
-    c.placeholder === undefined && c.versions.length > 0 && !(c.snap && c.snap.v === c.versions.length && c.snap.theme === themeRef.current)
-  /** Captures a live card's body if its snapshot is stale and it is fully on screen. Never throws. */
-  const captureCard = useCallback(async (id: Id): Promise<void> => {
+    !(CHEAP.includes(c.kind) && !BUDGETED.includes(c.kind)) &&
+    c.placeholder === undefined &&
+    c.versions.length > 0 &&
+    !(c.snap && c.snap.v === c.versions.length && c.snap.theme === themeRef.current)
+  /** Captures a live card's body to blob storage and returns its snap metadata without writing to Yjs. Never throws. */
+  const captureCardBlob = useCallback(async (id: Id): Promise<{ id: Id; snap: { v: number; at: number; theme: 'light' | 'dark' } } | null> => {
     const c = boardRef.current.cards[id]
-    if (!c || noCapture.current || !stale(c) || store.getState().scrub[id] !== undefined) return
+    if (!c || noCapture.current || !stale(c) || store.getState().scrub[id] !== undefined) return null
     const v = c.versions.length
     const th = themeRef.current
     const key = `snap/${c.id}/${v}`
-    if (snapping.current.has(key + th)) return
+    if (snapping.current.has(key + th)) return null
     const head = headerOf(c)
     const rect = windowRect([c.x, c.y + head, c.w, c.h - head])
-    if (!rect || rect.width < 8 || rect.height < 8) return
+    if (!rect || rect.width < 8 || rect.height < 8) return null
     snapping.current.add(key + th)
     try {
       const blob = await host.capture({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }, SNAP_MAX)
       if (!blob) {
         noCapture.current = true // no native capture on this client (web, relay): cards stay chips when not live
-        return
+        return null
       }
       await host.blobPut(key, blob)
-      setSnap(doc, c.id, { v, at: Date.now(), theme: th })
+      return { id: c.id, snap: { v, at: Date.now(), theme: th } }
     } catch {
       snapping.current.delete(key + th)
+      return null
     }
-  }, [doc, host, store, windowRect])
+  }, [host, store, windowRect])
+  const captureCard = useCallback(async (id: Id): Promise<void> => {
+    const res = await captureCardBlob(id)
+    if (res) setSnap(doc, res.id, res.snap)
+  }, [captureCardBlob, doc])
 
   // ---- LOD (re-assigned on view end, board change, enter, and a slow tick for the 30 s demotion) ----
   const snapTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const scheduleSnapshots = useCallback(() => {
+  const snapIdleCancel = useRef<(() => void) | null>(null)
+  const snapGen = useRef(0)
+  const cancelSnapshots = useCallback(() => {
+    snapGen.current++
     clearTimeout(snapTimer.current)
-    snapTimer.current = setTimeout(async () => {
-      for (const [id, l] of Object.entries(live.getState().lod)) if (l === 'live') await captureCard(id)
+    snapIdleCancel.current?.()
+    snapIdleCancel.current = null
+  }, [])
+  const scheduleSnapshots = useCallback(() => {
+    cancelSnapshots()
+    const gen = snapGen.current
+    snapTimer.current = setTimeout(() => {
+      if (gen !== snapGen.current || noCapture.current) return
+      snapIdleCancel.current = scheduleIdle(() => {
+        snapIdleCancel.current = null
+        if (gen !== snapGen.current || noCapture.current) return
+        void (async () => {
+          const batch: { id: Id; snap: { v: number; at: number; theme: 'light' | 'dark' } }[] = []
+          for (const [id, l] of Object.entries(live.getState().lod)) {
+            if (gen !== snapGen.current || noCapture.current) break
+            if (l !== 'live') continue
+            const res = await captureCardBlob(id)
+            if (res) batch.push(res)
+          }
+          if (batch.length > 0) setSnaps(doc, batch)
+        })()
+      })
     }, SNAP_SETTLE_MS)
-  }, [captureCard, live])
+  }, [cancelSnapshots, captureCardBlob, doc, live])
   useEffect(() => {
     scheduleSnapshots()
-    return () => clearTimeout(snapTimer.current)
-  }, [scheduleSnapshots, theme])
+    return cancelSnapshots
+  }, [cancelSnapshots, scheduleSnapshots, theme])
 
   const holding = useRef(new Set<Id>())
   const recomputeLod = useCallback(() => {
@@ -1179,11 +1219,12 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }, [])
   const onMove = useCallback((ev: unknown, v: Viewport) => {
     if (ev) fitted.current = true // the owner moved: no late fit
+    cancelSnapshots()
     viewRef.current = { x: v.x, y: v.y, zoom: v.zoom }
     setZoomVar(v.zoom, false)
     hoverRepaint.current()
     onViewChange?.(viewRef.current, 'move')
-  }, [onViewChange, setZoomVar])
+  }, [cancelSnapshots, onViewChange, setZoomVar])
   const onMoveEnd = useCallback((_: unknown, v: Viewport) => {
     viewRef.current = { x: v.x, y: v.y, zoom: v.zoom }
     setZoomVar(v.zoom, true)

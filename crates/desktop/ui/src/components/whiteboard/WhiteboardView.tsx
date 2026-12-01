@@ -263,14 +263,18 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const [planned, setPlanned] = useState<SendPlan>(NO_PLAN)
   const [offScreen, setOffScreen] = useState(false)
   const [removed, setRemoved] = useState<ReadonlySet<string>>(() => new Set())
-  const hasFreshInk = useMemo(() => {
+  // Signature of fresh strokes + their anchored cards: edits to unrelated cards skip replan & clustering.
+  const freshInkSig = useMemo(() => {
+    let sig = ''
     for (const s of Object.values(board.ink)) {
-      if (lifeOf(board, s.id) === 'fresh') return true
+      if (lifeOf(board, s.id) !== 'fresh') continue
+      const c = s.card ? board.cards[s.card] : undefined
+      sig += `${s.id}:${c ? `${c.x},${c.y},${c.w},${c.h},${c.versions.length}` : ''};`
     }
-    return false
+    return sig
   }, [board])
-  const hasFreshInkRef = useRef(hasFreshInk)
-  hasFreshInkRef.current = hasFreshInk
+  const hasFreshInkRef = useRef(false)
+  hasFreshInkRef.current = freshInkSig !== ''
   const replanTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const replan = useCallback(() => {
     clearTimeout(replanTimer.current)
@@ -290,7 +294,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   useEffect(() => {
     replan()
     return () => clearTimeout(replanTimer.current)
-  }, [replan, board])
+  }, [replan, freshInkSig])
   const plan = useMemo(() => [...removed].reduce((p, key) => withoutImage(p, p.images.findIndex((i) => imageKey(i) === key)), planned), [planned, removed])
   const composeThumb = useCallback((i: PlannedImage) => handle.current?.composeImage(i, 160) ?? Promise.reject(new Error('no canvas')), [])
   const can = useQuerySupport(['list_models', 'vision_model'])
@@ -381,9 +385,21 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
     },
     [timer],
   )
-  const onViewChange = useCallback((_view: View, phase: 'move' | 'end') => {
+  const lastReplanView = useRef<View | null>(null)
+  const onViewChange = useCallback((view: View, phase: 'move' | 'end') => {
+    const el = frameEl.current
+    if (el) {
+      if (phase === 'move') el.setAttribute('data-moving', '')
+      else el.removeAttribute('data-moving')
+    }
     recomputeEdgesRef.current()
-    if (phase === 'end' && hasFreshInkRef.current) replanRef.current()
+    if (phase === 'end' && hasFreshInkRef.current) {
+      const prev = lastReplanView.current
+      if (!prev || Math.round(prev.x) !== Math.round(view.x) || Math.round(prev.y) !== Math.round(view.y) || Math.round(prev.zoom * 100) !== Math.round(view.zoom * 100)) {
+        lastReplanView.current = view
+        replanRef.current()
+      }
+    }
   }, [])
 
   // ── Follow: any finger or mouse touch on the canvas turns it off for 60 s, then it comes back (design §4.5).
