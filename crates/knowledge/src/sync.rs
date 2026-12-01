@@ -52,8 +52,8 @@ const MAX_CONCURRENT_DIALS: usize = 4;
 /// Per-(knowledge root, peer) lock so concurrent outbound dials and inbound accepts for the same
 /// peer never race on `apply()` / `save_base()`.
 fn peer_sync_lock(k: &Knowledge, peer: &PeerId) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: LazyLock<Mutex<HashMap<(PathBuf, PeerId), Arc<tokio::sync::Mutex<()>>>>> =
-        LazyLock::new(Default::default);
+    type PeerSyncLocks = HashMap<(PathBuf, PeerId), Arc<tokio::sync::Mutex<()>>>;
+    static LOCKS: LazyLock<Mutex<PeerSyncLocks>> = LazyLock::new(Default::default);
     let mut map = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
     map.retain(|_, v| Arc::strong_count(v) > 1);
     map.entry((k.root().to_path_buf(), peer.clone()))

@@ -436,6 +436,8 @@ impl Default for DocsLive {
     }
 }
 
+type DialLockMap = HashMap<(EndpointId, String), Arc<tokio::sync::Mutex<()>>>;
+
 /// Everything iroh: shared by the actor, the connector tasks and the handlers.
 pub struct Net {
     /// The endpoint (one per process, 67 §4.2).
@@ -472,7 +474,7 @@ pub struct Net {
     presence: Mutex<HashMap<EndpointId, Presence>>,
     outbound: tokio::sync::Mutex<HashMap<(EndpointId, String), Connection>>,
     /// Per-(peer, alpn) singleflight dial locks so a slow/offline dial never blocks other peers.
-    outbound_dialing: Mutex<HashMap<(EndpointId, String), Arc<tokio::sync::Mutex<()>>>>,
+    outbound_dialing: Mutex<DialLockMap>,
     events: broadcast::Sender<PeerEvent>,
     /// Bumped on every peer-set change; the connector and the lease loop watch it.
     pub peers_gen: watch::Sender<u64>,
