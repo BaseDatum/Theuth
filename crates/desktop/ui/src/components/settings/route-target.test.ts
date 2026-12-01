@@ -28,7 +28,7 @@ test('a shown tab renders, whatever the search', () => {
 
 test('213: the Sharing hub tabs render; Contacts keeps its id and its access focus after moving out of Network', () => {
   hide()
-  for (const tab of ['shared', 'shared-chats', 'shared-notes', 'sharing', 'domains']) expect(routeTarget(tab, {})).toEqual({ kind: 'render' })
+  for (const tab of ['shared', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'events']) expect(routeTarget(tab, {})).toEqual({ kind: 'render' })
   expect(routeTarget('contacts', { focus: 'access:bob' })).toEqual({ kind: 'render' })
 })
 

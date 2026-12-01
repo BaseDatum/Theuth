@@ -150,6 +150,35 @@ test('fromInfo renders the same sentence as the file; kindOf badge (D6)', () => 
   expect(kindOf(fromInfo(info({ when: 'every 1h' })))).toBe('Clock')
 })
 
+test('231 §5: on: event routines summarise trigger sentence, cadence, and event badge from ScheduleFile and ScheduleInfo', () => {
+  expect(sentence(r({ on: { event: 'github-theuth', type: 'pull_request' } }))).toBe('When github-theuth receives pull_request')
+  expect(sentence(r({ on: { event: 'github-theuth', type: ['push', 'pull_request'] } }))).toBe('When github-theuth receives push, pull_request')
+  expect(sentence(r({ on: { event: 'stripe', match: { livemode: true } } }))).toBe('When stripe receives an event')
+  expect(sentence(r({ on: { event: 'github-theuth', type: 'pull_request', debounce: '2m' }, quiet: true }))).toBe(
+    'When github-theuth receives pull_request · 2m debounce · quietly',
+  )
+  expect(kindOf(r({ on: { event: 'github-theuth', type: 'pull_request' } }))).toBe('event')
+
+  const fromPr = info({ when: 'on github-theuth (pull_request)', describe: 'when github-theuth receives pull_request' })
+  expect(kindOf(fromInfo(fromPr))).toBe('event')
+  expect(sentence(fromInfo(fromPr))).toBe('When github-theuth receives pull_request')
+  expect(cadence(fromPr)).toBe('when github-theuth receives pull_request')
+
+  const fromAny = info({ when: 'on stripe', describe: 'when stripe receives matching event' })
+  expect(kindOf(fromInfo(fromAny))).toBe('event')
+  expect(sentence(fromInfo(fromAny))).toBe('When stripe receives an event')
+  expect(cadence(fromAny)).toBe('when stripe receives an event')
+
+  const f = draftToFile({
+    name: 'pr-triage',
+    sentence: 'When github-theuth receives pull_request',
+    on: { event: 'github-theuth', type: 'pull_request', pass: ['pull_request.number'] },
+    prompt: 'Review the PR.',
+  })
+  expect(sentence(fromFile(f))).toBe('When github-theuth receives pull_request')
+  expect(fileText(f)).toContain('on:\n  event: github-theuth\n  type: pull_request\n  pass: ["pull_request.number"]\n')
+})
+
 test('verdict line matches /schedules test', () => {
   const v = {
     sensor: 'pr_watch.py',

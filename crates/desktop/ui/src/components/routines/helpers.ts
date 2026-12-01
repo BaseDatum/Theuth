@@ -1,6 +1,7 @@
 import { engineName } from '@/components/tasks/home'
 import type { LastCheck } from "@/rpc/bindings/method.schedule.output"
 import type { MeshStatus } from "@/rpc/bindings/method.nodes.output"
+import type { OnEventConfig } from "@/rpc/bindings/method.schedule.output"
 import type { RunInfo, RunKind } from "@/rpc/bindings/method.schedule.output"
 import type { ScheduleFile } from "@/rpc/bindings/method.schedule.output"
 import type { ScheduleInfo } from "@/rpc/bindings/method.schedule.output"
@@ -97,9 +98,42 @@ function onceAt(clause: string): string {
   return `once at ${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+/** Parse `ScheduleInfo.when` after `on ` (`<endpoint>` or `<endpoint> (<t1>, <t2>)`) into an `OnEventConfig`. */
+export function parseOnClause(clause: string): OnEventConfig | null {
+  const m = /^([^\s(]+)(?:\s*\((.+)\))?$/.exec(clause.trim())
+  if (!m?.[1]) return null
+  const types = m[2]
+    ? m[2]
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean)
+    : []
+  return {
+    event: m[1],
+    type: types.length === 0 ? null : types.length === 1 ? types[0]! : types,
+  }
+}
+
+/** Readable event type list for `on: event` triggers (`pull_request`, `push, pull_request`, or `an event`). */
+export function onTypeText(on: Pick<OnEventConfig, 'type'>): string {
+  if (typeof on.type === 'string') return on.type.trim() || 'an event'
+  if (Array.isArray(on.type)) {
+    const items = on.type.map((t) => t.trim()).filter(Boolean)
+    if (items.length > 0) return items.join(', ')
+  }
+  return 'an event'
+}
+
+/** `When <event> receives <type or 'an event'>` for `on: event` triggers (231 §5). */
+export function onSentence(on: Pick<OnEventConfig, 'event' | 'type'>): string {
+  const event = on.event?.trim()
+  if (!event) return ''
+  return `When ${event} receives ${onTypeText(on)}`
+}
+
 /**
- * Cadence in words from a routine's `when` clause (`cron 0 9 * * *` / `every 5m` / `at 2026-09-16T15:00`):
- * `every day at 09:00` · `every 5m` · `once at 16 Sep 15:00`; cron shapes without words use `describe`.
+ * Cadence in words from a routine's `when` clause (`cron 0 9 * * *` / `every 5m` / `at 2026-09-16T15:00` / `on github (push)`):
+ * `every day at 09:00` · `every 5m` · `once at 16 Sep 15:00` · `when github receives push`; cron shapes without words use `describe`.
  */
 export function cadence(s: Pick<ScheduleInfo, 'when' | 'describe'>): string {
   const [kind, ...rest] = s.when.split(' ')
@@ -107,6 +141,10 @@ export function cadence(s: Pick<ScheduleInfo, 'when' | 'describe'>): string {
   if (kind === 'every') return `every ${clause}`
   if (kind === 'at') return onceAt(clause)
   if (kind === 'cron') return cronWords(clause) ?? s.describe
+  if (kind === 'on') {
+    const on = parseOnClause(clause)
+    return on ? `when ${on.event} receives ${onTypeText(on)}` : s.describe
+  }
   return s.describe
 }
 
@@ -117,15 +155,17 @@ export function cadence(s: Pick<ScheduleInfo, 'when' | 'describe'>): string {
 export type Readable = Pick<
   ScheduleFile,
   'cron' | 'every' | 'at' | 'when' | 'missed_run' | 'fire' | 'for' | 'cooldown' | 'mode' | 'memory' | 'timeout' | 'until' | 'max_runs' | 'expires' | 'quiet' | 'agent' | 'project' | 'approvals' | 'model' | 'cwd' | 'run_timeout'
-> & { prompt: string | null }
+> & { on?: OnEventConfig | null; prompt: string | null }
 
 export function fromInfo(s: ScheduleInfo): Readable {
   const [kind, ...rest] = s.when.split(' ')
   const clause = rest.join(' ')
+  const rawOn = (s as { on?: OnEventConfig | null }).on
   return {
     cron: kind === 'cron' ? clause : null,
     every: kind === 'every' ? clause : null,
     at: kind === 'at' ? clause : null,
+    on: rawOn ?? (kind === 'on' ? parseOnClause(clause) : null),
     when: s.when_sensor,
     // `missed:` is not in `ScheduleInfo`; the list sentence cannot say "catching up".
     missed_run: false,
@@ -149,12 +189,13 @@ export function fromInfo(s: ScheduleInfo): Readable {
   }
 }
 
-export const fromFile = (f: Readable, gist = false): Readable => ({ ...f, prompt: gist ? f.prompt : null })
+export const fromFile = (f: Readable, gist = false): Readable => ({ ...f, on: f.on ?? null, prompt: gist ? f.prompt : null })
 
-export type Kind = 'Clock' | 'Once' | 'Watcher' | 'Loop'
+export type Kind = 'Clock' | 'Once' | 'Watcher' | 'Loop' | 'event'
 
-/** D6 — what wakes it: a sensor → Watcher; `at:` → Once; `every: 0s` (the trigger is the stop) → Loop; else Clock. */
-export function kindOf(r: Pick<Readable, 'when' | 'at' | 'every'>): Kind {
+/** D6 — what wakes it: `on: event` → event; a sensor → Watcher; `at:` → Once; `every: 0s` (the trigger is the stop) → Loop; else Clock. */
+export function kindOf(r: Pick<Readable, 'when' | 'at' | 'every' | 'on'>): Kind {
+  if (r.on != null) return 'event'
   if (r.when !== null) return 'Watcher'
   if (r.at !== null) return 'Once'
   if (r.every?.trim() === '0s') return 'Loop'
@@ -183,7 +224,9 @@ export function sentence(r: Readable, args?: readonly SensorArg[]): string {
   const clauses: string[] = []
   // TRIGGER
   let trigger: string
-  if (r.cron !== null) {
+  if (r.on != null) {
+    trigger = onSentence(r.on)
+  } else if (r.cron !== null) {
     const c = r.cron.trim()
     trigger = c ? cap(cronWords(c) ?? `on cron ${c}`) : ''
     if (trigger && r.missed_run) trigger += ', catching up a missed run'
@@ -200,8 +243,16 @@ export function sentence(r: Readable, args?: readonly SensorArg[]): string {
     } else trigger = `Every ${d}`
   } else trigger = ''
   if (trigger) clauses.push(trigger)
-  // GATE — watchers only; the fire rule is always said.
-  if (r.when !== null && r.when.trim() && r.every !== null) {
+  // GATE — watchers always say the fire rule; `on: event` says only non-default gate options.
+  if (r.on != null) {
+    const g: string[] = []
+    if (nonDefault(r.on.debounce ?? null, '0s')) g.push(`${r.on.debounce} debounce`)
+    if (nonDefault(r.cooldown, '0s')) g.push(`${r.cooldown} cooldown`)
+    if (r.mode === 'queue') g.push('queues while running')
+    else if (r.mode === 'restart') g.push('restarts the run')
+    if (r.memory === 'clear') g.push('fresh context each fire')
+    if (g.length) clauses.push(g.join(', '))
+  } else if (r.when !== null && r.when.trim() && r.every !== null) {
     const g = [r.fire === 'while_true' ? 'fires while true' : r.fire === 'once' ? 'fires once' : 'fires on change']
     if (nonDefault(r.for, '0s')) g.push(`after ${r.for} true`)
     if (nonDefault(r.cooldown, '0s')) g.push(`${r.cooldown} cooldown`)
@@ -289,6 +340,8 @@ export function plainError(msg: string): { text: string; field: string | null } 
 
 const PLAIN: readonly [string | RegExp, string, string][] = [
   ['exactly one of cron / every / at', 'Pick one trigger.', 'trigger'],
+  ['on: exclusive with cron / every / at / when', 'A webhook event trigger cannot be combined with a clock or sensor.', 'trigger'],
+  ['on: requires type or match', 'Specify an event type or match condition.', 'on'],
   [/^every: below (10s|30s with when:)$/, 'The interval is too short: 10 s for a clock, 30 s for a sensor.', 'every'],
   ['every: 0s needs until or max_runs', '"Again as soon as a run ends" needs a stop.', 'stop'],
   ['at: in the past', 'That moment has passed.', 'at'],

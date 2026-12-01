@@ -7,7 +7,7 @@
 import { fnv } from '@/lib/diagram/elk'
 import type { PopoutTarget } from '@/lib/popout'
 import type { RunInfo, ScheduleFile, ScheduleInfo, SensorInfo } from '@/rpc/bindings/method.schedule.output'
-import { type Kind, type Result, type Section, cadence, durationMs, fold, fromInfo, kindOf, lastCheckText, leftText, parseWhen, relative, resultKind, resultLabel } from '../helpers'
+import { type Kind, type Result, type Section, cadence, durationMs, fold, fromInfo, kindOf, lastCheckText, leftText, onTypeText, parseWhen, relative, resultKind, resultLabel } from '../helpers'
 
 /** `/routines/$name/graph`: the routine's graph alone, full height (its pop-out window's page). A static segment, so it
  * outranks `/routines/$name/$section`; `graph` is no section. */
@@ -126,7 +126,15 @@ export function routineGraph(info: ScheduleInfo, file: ScheduleFile, history: re
   const trigger: Row[] = []
   let sensorMissing = false
   if (broken) trigger.push({ label: 'broken', text: info.error ?? '', tone: 'danger', title: info.error ?? undefined })
-  if (kind === 'Watcher' && file.when) {
+  if (kind === 'event') {
+    const on = file.on ?? fromInfo(info).on
+    trigger.push({ label: 'endpoint', text: on?.event ?? info.when, mono: true })
+    trigger.push({ label: 'type', text: on ? onTypeText(on) : 'an event' })
+    if (on?.match && Object.keys(on.match).length > 0) trigger.push({ label: 'match', text: `${Object.keys(on.match).length} rule${Object.keys(on.match).length === 1 ? '' : 's'}` })
+    if (!isZero(on?.debounce ?? null)) trigger.push({ label: 'debounce', text: on!.debounce! })
+    if (!isZero(file.cooldown)) trigger.push({ label: 'cooldown', text: `${file.cooldown} between fires` })
+    if (on?.max_per_hour != null) trigger.push({ label: 'max/hr', text: String(on.max_per_hour) })
+  } else if (kind === 'Watcher' && file.when) {
     const { file: sensor, args } = parseWhen(file.when)
     const known = sensors?.find((s) => s.name === sensor)
     sensorMissing = sensors !== undefined && !known
@@ -148,7 +156,7 @@ export function routineGraph(info: ScheduleInfo, file: ScheduleFile, history: re
     if (file.missed_run) trigger.push({ label: 'missed', text: 'runs at boot if missed' })
   }
   if (info.next) trigger.push({ label: 'next', text: relative(info.next, now), title: info.next, tone: 'ok' })
-  else if (!broken) trigger.push({ label: 'next', text: info.enabled ? (kind === 'Once' ? 'already fired' : 'none') : 'paused', tone: 'muted' })
+  else if (!broken) trigger.push({ label: 'next', text: info.enabled ? (kind === 'Once' ? 'already fired' : kind === 'event' ? 'on event' : 'none') : 'paused', tone: 'muted' })
   trigger.push({ label: 'by hand', text: 'Run now', tone: 'muted' })
   card('trigger', 'Trigger', trigger, { badge: kind, danger: broken || sensorMissing })
 
@@ -159,7 +167,7 @@ export function routineGraph(info: ScheduleInfo, file: ScheduleFile, history: re
   else gate.push({ label: 'machine', text: info.engine ? (opts.machine?.(info.engine) ?? info.engine) : 'the hub', title: info.engine ?? undefined })
   // Watchers: `mode` (40 §1.9). Others: the tick skips a running routine, so a fire due mid-run stays due and fires at
   // the first tick after the run ends; only a forced Run now mid-run is recorded `skipped: busy` (lib.rs tick / fire_with).
-  if (kind === 'Watcher') gate.push({ label: 'busy', text: MODE[file.mode ?? 'skip'] ?? `mode ${file.mode}` })
+  if (kind === 'Watcher' || kind === 'event') gate.push({ label: 'busy', text: MODE[file.mode ?? 'skip'] ?? `mode ${file.mode}` })
   else gate.push({ label: 'busy', text: 'a due fire waits for the run', title: 'A fire that comes due mid-run fires once the run ends; Run now while running is skipped: busy' })
   gate.push(info.approvals ? { label: 'approvals', text: 'asks before risky tools' } : { label: 'approvals', text: 'off — never prompts', tone: 'warn' })
   if (file.cap) gate.push({ label: 'cap', text: file.cap, mono: true })
@@ -194,7 +202,7 @@ export function routineGraph(info: ScheduleInfo, file: ScheduleFile, history: re
   else run.push({ label: 'session', text: 'made on the first fire', tone: 'muted' })
   run.push({ label: 'model', text: `${info.model ?? 'engine default'}${file.effort ? ` · ${file.effort}` : ''}` })
   if (info.cwd) run.push({ label: 'cwd', text: info.cwd, mono: true, title: info.cwd })
-  if (kind === 'Watcher') run.push({ label: 'memory', text: MEMORY[info.memory ?? 'continue'] ?? (info.memory ?? '') })
+  if (kind === 'Watcher' || kind === 'event') run.push({ label: 'memory', text: MEMORY[info.memory ?? 'continue'] ?? (info.memory ?? '') })
   if (file.runtime) run.push({ label: 'runtime', text: `python ${file.runtime}` })
   if (info.run_timeout) run.push({ label: 'limit', text: `${info.run_timeout} per run` })
   if (info.running) run.push({ label: 'now', text: 'running', tone: 'ok' })
@@ -299,7 +307,7 @@ function place(cards: Map<Role, CardData>, kind: Kind, repeating: boolean, info:
     edges.push({ id: `${stopper}-end`, source: stopper, target: 'end', kind: 'stop', sourceHandle: 'ts', targetHandle: 'bt', label: why.filter(Boolean).join(' · ') || 'stop', lane: null })
   }
   if (lane !== null) {
-    const label = kind === 'Loop' ? 'again at once' : kind === 'Watcher' ? `next check · ${cadence(info)}` : `next · ${cadence(info)}`
+    const label = kind === 'Loop' ? 'again at once' : kind === 'Watcher' ? `next check · ${cadence(info)}` : kind === 'event' ? 'next event' : `next · ${cadence(info)}`
     edges.push({ id: 'loop', source: 'deliver', target: 'trigger', kind: 'loop', sourceHandle: 'b', targetHandle: 'bt', label, lane })
   }
 

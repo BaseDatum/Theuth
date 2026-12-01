@@ -138,8 +138,9 @@ export function trayBadge(attention: number, sharing: number): { title: string |
   return { title: title || null, tooltip: sharing > 0 ? `theuth · sharing publicly (${sharing}) · ${needs}` : `theuth · ${needs}` }
 }
 
-/** `localhost:5173` or the directory. */
+/** `localhost:5173`, the directory, or webhook receiver. */
 export function sourceLabel(source: ShareSource): string {
+  if (source === 'receiver') return 'webhook receiver'
   return 'port' in source ? `localhost:${source.port}` : source.dir
 }
 

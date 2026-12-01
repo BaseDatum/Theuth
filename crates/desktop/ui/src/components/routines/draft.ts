@@ -1,6 +1,6 @@
 import { FRESH } from '@/components/chat/slash'
 import type { Api } from '@/rpc/bindings/client'
-import type { ScheduleFile } from "@/rpc/bindings/method.schedule.output"
+import type { OnEventConfig, ScheduleFile } from "@/rpc/bindings/method.schedule.output"
 import type { ScheduleFile as InputFile } from "@/rpc/bindings/method.schedule.input"
 import { type Entry, useSessions } from '@/store/sessions'
 
@@ -14,6 +14,7 @@ export type RoutineDraft = {
   cron?: string | null
   every?: string | null
   at?: string | null
+  on?: OnEventConfig | null
   prompt: string
   quiet?: boolean
   model?: string | null
@@ -43,6 +44,7 @@ export const NEW: Form = {
   cron: '0 9 * * 1-5',
   every: null,
   at: null,
+  on: null,
   quiet: false,
   missed_run: false,
   model: null,
@@ -76,6 +78,7 @@ export function draftToFile(d: RoutineDraft): Form {
     cron: d.cron ?? null,
     every: d.every ?? null,
     at: d.at ?? null,
+    on: d.on ?? null,
     quiet: d.quiet ?? false,
     model: d.model ?? null,
     effort: d.effort ?? undefined,
@@ -115,11 +118,27 @@ export function latestDraft(entries: readonly Entry[]): Draft | null {
 /** A `ScheduleFile` back as the markdown the engine wrote (front matter + body), for Edit by chat (§6.6). */
 export function fileText(f: Form): string {
   const keys: (keyof Form)[] = ['cron', 'every', 'at', 'when', 'fire', 'for', 'cooldown', 'mode', 'memory', 'timeout', 'until', 'max_runs', 'expires', 'quiet', 'approvals', 'agent', 'project', 'model', 'effort', 'cwd', 'run_timeout', 'engine', 'enabled', 'created']
-  const lines = keys.flatMap((k) => {
+  const lines: string[] = []
+  if (f.on) {
+    lines.push('on:')
+    lines.push(`  event: ${f.on.event}`)
+    if (f.on.type !== undefined && f.on.type !== null) {
+      lines.push(`  type: ${Array.isArray(f.on.type) ? JSON.stringify(f.on.type) : f.on.type}`)
+    }
+    if (f.on.match && Object.keys(f.on.match).length > 0) {
+      lines.push('  match:')
+      for (const [mk, mv] of Object.entries(f.on.match)) lines.push(`    ${mk}: ${JSON.stringify(mv)}`)
+    }
+    if (f.on.pass && f.on.pass.length > 0) lines.push(`  pass: ${JSON.stringify(f.on.pass)}`)
+    if (f.on.debounce) lines.push(`  debounce: ${f.on.debounce}`)
+    if (f.on.key) lines.push(`  key: ${f.on.key}`)
+    if (f.on.max_per_hour != null) lines.push(`  max_per_hour: ${f.on.max_per_hour}`)
+  }
+  for (const k of keys) {
     const v = f[k]
-    if (v === null || v === undefined || v === '' || (k === 'quiet' && v === false) || (k === 'approvals' && v === true) || (k === 'enabled' && v === true)) return []
-    return [`${k}: ${typeof v === 'string' && /[:#]/.test(v) ? JSON.stringify(v) : String(v)}`]
-  })
+    if (v === null || v === undefined || v === '' || (k === 'quiet' && v === false) || (k === 'approvals' && v === true) || (k === 'enabled' && v === true)) continue
+    lines.push(`${k}: ${typeof v === 'string' && /[:#]/.test(v) ? JSON.stringify(v) : String(v)}`)
+  }
   if (f.missed_run) lines.push('missed: run')
   return `---\n${lines.join('\n')}\n---\n\n${f.prompt}\n`
 }

@@ -289,7 +289,7 @@ function Facts({ s, notHub, verdict, sensors, prompt }: { s: ScheduleInfo; notHu
             <RoutineChips s={{ ...s, last_result: null, running: false }} notHub={notHub} />
           </span>
         </Fact>
-        <Fact label="Concurrency">{kind === 'Watcher' ? (MODE_TEXT[s.mode ?? 'skip'] ?? `mode ${s.mode}`) : 'a fire due mid-run waits for the first tick after the run ends; a forced Run now while running is `skipped: busy`'}</Fact>
+        <Fact label="Concurrency">{kind === 'Watcher' || kind === 'event' ? (MODE_TEXT[s.mode ?? 'skip'] ?? `mode ${s.mode}`) : 'a fire due mid-run waits for the first tick after the run ends; a forced Run now while running is `skipped: busy`'}</Fact>
       </div>
     </div>
   )
@@ -324,8 +324,8 @@ function VerdictCard({ v }: { v: Verdict }) {
   )
 }
 
-type Trigger = 'cron' | 'every' | 'at' | 'when'
-const TRIGGERS: Record<Trigger, string> = { cron: 'On a clock', every: 'Every so often', at: 'Once', when: 'When a sensor says so' }
+type Trigger = 'cron' | 'every' | 'at' | 'when' | 'on'
+const TRIGGERS: Record<Trigger, string> = { cron: 'On a clock', every: 'Every so often', at: 'Once', when: 'When a sensor says so', on: 'When a webhook event arrives' }
 const FIRES: [string, string][] = [
   ['on_change', 'on change — each time the sensor’s payload differs from the last fire'],
   ['while_true', 'while true — every check that says so (cooldown spaces them)'],
@@ -345,6 +345,7 @@ const SECTION_OF: Record<string, 'trigger' | 'stop' | 'run' | 'concurrency' | 'n
   cron: 'trigger',
   at: 'trigger',
   when: 'trigger',
+  on: 'trigger',
   missed_run: 'trigger',
   fire: 'trigger',
   for: 'trigger',
@@ -420,7 +421,7 @@ function Editor({
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((x) => ({ ...x, [k]: v }))
   // 194 row 18: `effort:` beside `model:`; a model change keeps it only when the new model takes it.
   const runModel = models.data?.find((m) => m.id === f.model)
-  const trigger: Trigger = f.when !== null ? 'when' : f.every !== null ? 'every' : f.at !== null ? 'at' : 'cron'
+  const trigger: Trigger = f.on != null ? 'on' : f.when !== null ? 'when' : f.every !== null ? 'every' : f.at !== null ? 'at' : 'cron'
   const setTrigger = (k: Trigger) =>
     setF((x) => ({
       ...x,
@@ -429,6 +430,7 @@ function Editor({
       every: k === 'every' ? '1h' : k === 'when' ? '60s' : null,
       at: k === 'at' ? '' : null,
       when: k === 'when' ? '' : null,
+      on: k === 'on' ? { event: '', type: null } : null,
       missed_run: k === 'cron' ? x.missed_run : false,
     }))
   const [verdict, setVerdict] = useState<{ v: Verdict; when: string } | null>(null)
@@ -586,6 +588,63 @@ function Editor({
                 </Advanced>
               </>
             )}
+            {trigger === 'on' && f.on && (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Endpoint" id="rt-on-event" hint="webhook endpoint name from Settings › Sharing › Events" error={errAt('on')}>
+                    <Input
+                      id="rt-on-event"
+                      className="font-mono"
+                      value={f.on.event}
+                      placeholder="github-theuth"
+                      onChange={(e) => set('on', { ...f.on!, event: e.target.value })}
+                    />
+                  </Field>
+                  <Field label="Event type" id="rt-on-type" hint="comma-separated for multiple; optional if match rules are set">
+                    <Input
+                      id="rt-on-type"
+                      className="font-mono"
+                      value={Array.isArray(f.on.type) ? f.on.type.join(', ') : (f.on.type ?? '')}
+                      placeholder="pull_request"
+                      onChange={(e) => {
+                        const parts = e.target.value
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                        set('on', { ...f.on!, type: parts.length === 0 ? null : parts.length === 1 ? parts[0]! : parts })
+                      }}
+                    />
+                  </Field>
+                </div>
+                {((f.on.match && Object.keys(f.on.match).length > 0) || (f.on.pass && f.on.pass.length > 0) || f.on.debounce || f.on.key || f.on.max_per_hour != null) && (
+                  <p className="text-xs text-fg-tertiary">
+                    {[
+                      f.on.match && Object.keys(f.on.match).length > 0 ? `${Object.keys(f.on.match).length} match rule${Object.keys(f.on.match).length === 1 ? '' : 's'}` : null,
+                      f.on.pass && f.on.pass.length > 0 ? `passes ${f.on.pass.join(', ')}` : null,
+                      f.on.debounce ? `debounce ${f.on.debounce}` : null,
+                      f.on.key ? `key ${f.on.key}` : null,
+                      f.on.max_per_hour != null ? `max ${f.on.max_per_hour}/hr` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}{' '}
+                    — edit in chat or the file for match and pass rules.
+                  </p>
+                )}
+                <Advanced>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Cooldown" id="rt-on-cooldown" hint="quiet time after a fire" error={errAt('cooldown')}>
+                      <Input id="rt-on-cooldown" className="font-mono" value={f.cooldown ?? ''} placeholder="0s" onChange={(e) => set('cooldown', str(e.target.value))} />
+                    </Field>
+                    <Field label="Debounce" id="rt-on-debounce" hint="quiet period before firing; latest event wins">
+                      <Input id="rt-on-debounce" className="font-mono" value={f.on.debounce ?? ''} placeholder="2m" onChange={(e) => set('on', { ...f.on!, debounce: str(e.target.value) })} />
+                    </Field>
+                  </div>
+                  <label className="flex items-center gap-2 text-[13px] text-fg-secondary">
+                    <Switch size="sm" checked={f.memory !== 'clear'} onCheckedChange={(v) => set('memory', v ? null : 'clear')} /> keep the session between fires
+                  </label>
+                </Advanced>
+              </>
+            )}
             {trigger === 'cron' && (
               <Advanced>
                 <label className="flex items-center gap-2 text-[13px] text-fg-secondary">
@@ -676,7 +735,7 @@ function Editor({
           </Part>
 
           <Part legend="Concurrency" hint="what happens if it is due while a run is going" error={errIn('concurrency')}>
-            {trigger === 'when' ? (
+            {trigger === 'when' || trigger === 'on' ? (
               <Radio id="rt-mode" label="Mode" value={f.mode ?? 'skip'} options={MODES} onChange={(v) => set('mode', v === 'skip' ? null : v)} />
             ) : (
               <p className="text-[13px] text-fg-secondary">
