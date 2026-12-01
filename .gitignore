@@ -9,3 +9,4 @@ __pycache__/
 crates/desktop/ui/.link-smoke-identity.json
 deploy/relay/.iroh-relay/
 deploy/relay/k8s/rwx-dev/secret.yaml
+crates/desktop/gen/android/app/google-services.json

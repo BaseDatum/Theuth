@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- theuth mark derived from crates/desktop/icons/icon.svg -->
+    <path
+        android:fillColor="#FFE8DCC8"
+        android:fillType="evenOdd"
+        android:pathData="M26,54 A28,28 0 1,0 82,54 A28,28 0 1,0 26,54 Z M32,54 A24.67,24.67 0 1,0 81.33,54 A24.67,24.67 0 1,0 32,54 Z" />
+    <path
+        android:fillColor="#FF8F2F1F"
+        android:pathData="M30,51.67 H71.33 L81.33,54 L71.33,56.33 H30 Z" />
+</vector>
