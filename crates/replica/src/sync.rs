@@ -465,7 +465,7 @@ async fn run_stream(
                     }
                     sink.feed(frame(TAG_BATCH, &bytes)).await?;
                     fed += 1;
-                    if fed % CATCHUP_FLUSH_EVERY == 0 {
+                    if fed.is_multiple_of(CATCHUP_FLUSH_EVERY) {
                         sink.flush().await?;
                     }
                 }

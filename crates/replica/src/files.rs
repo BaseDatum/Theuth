@@ -501,9 +501,11 @@ impl Mirror {
             hlc: Option<String>,
         }
 
+        type ScanRow = (String, Option<i64>, Option<i64>, i64, Option<String>);
+
         let _io = self.io.lock().await;
         // Fetch metadata for every row in one query (no BLOB reads).
-        let rows: Vec<(String, Option<i64>, Option<i64>, i64, Option<String>)> =
+        let rows: Vec<ScanRow> =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT path, mtime_ms, length(bytes), deleted, hlc FROM {}",
                 quote(&self.table)

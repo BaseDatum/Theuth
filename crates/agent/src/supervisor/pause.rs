@@ -170,7 +170,7 @@ pub(super) async fn paused_desks(store: &Store, data_dir: &Path) -> Vec<(String,
 /// once the first sync with the mesh is done (it resumes the tree, or closes
 /// the turn when the task it served moved to another engine meanwhile).
 /// Without peers nothing is held. `(agent, desk)`, `already` skipped.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn sync_held(
     store: &Store,
     data_dir: &Path,
