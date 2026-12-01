@@ -31,6 +31,7 @@ import { CELL_STARTER, makeCell, makePlain, runnableLang } from '@/components/ce
 import { useOpenCite, usePulseBlock } from '@/components/chat/Citations'
 import { codeBlock } from '@/components/editor/CodeBlock'
 import { CODE_BLOCK_OPTIONS } from '@/components/editor/codeLanguages'
+import { fileBlock } from '@/components/editor/FileBlock'
 import { frontmatterBlock } from '@/components/editor/FrontmatterBlock'
 import { imageBlock } from '@/components/editor/ImageBlock'
 import { MobileToolbar } from '@/components/editor/MobileToolbar'
@@ -55,9 +56,9 @@ import { cn } from 'cn'
 
 /**
  * The schema of 59 §9.2 with the React frontmatter block, the UI's code block (languages table, diagram render),
- * and the pinning image block; identical ProseMirror shape to the helper's.
+ * and the pinning image/file blocks; identical ProseMirror shape to the helper's.
  */
-const schema = createDocumentSchema(frontmatterBlock, codeBlock, imageBlock)
+const schema = createDocumentSchema(frontmatterBlock, codeBlock, imageBlock, fileBlock)
 /** Code block colours: the app's shiki (`lib/shiki.ts`), loaded when the first code block needs it. */
 const highlighter = SyntaxHighlightingExtension(CODE_BLOCK_OPTIONS)
 
@@ -79,13 +80,17 @@ export const SLASH_KEYS: Record<string, true> = {
   quote: true,
   divider: true,
   image: true,
+  file: true,
 }
 
-/** Filter BlockNote's default slash menu items to `SLASH_KEYS` (omitting `image` in guest mode). */
+const OWNER_ONLY_SLASH_KEYS = new Set(['image', 'file'])
+
+/** Filter BlockNote's default slash menu items to `SLASH_KEYS` (omitting `image` and `file` in guest mode). */
 export function filterNoteSlashItems<T extends { key?: string }>(items: readonly T[], isOwner: boolean): T[] {
   return items.filter((item) => {
     const k = item.key ?? ''
-    return k === 'image' ? isOwner && Boolean(SLASH_KEYS.image) : Boolean(SLASH_KEYS[k])
+    if (OWNER_ONLY_SLASH_KEYS.has(k)) return isOwner && Boolean(SLASH_KEYS[k])
+    return Boolean(SLASH_KEYS[k])
   })
 }
 

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { blocks, editor, frontmatterOf, importMarkdown, isOurs, lcs, markdown, open, outline, type Open } from "../src/convert.ts";
 import { domWindow } from "../src/inproc/dom.ts";
-import { FRAGMENT, parseImageBlock } from "../src/schema.ts";
+import { FRAGMENT, parseFileBlock, parseImageBlock } from "../src/schema.ts";
 
 /** A fresh mirror with `text` imported as a knowledge document (frontmatter on). */
 async function doc(text: string, frontmatter = true): Promise<Open> {
@@ -46,6 +46,8 @@ describe("markdown round trip per block type", () => {
     ["code: link", "See [parse()](code:crates/surface/src/lib.rs#L71-L84) and [x](theuth://notes/1).", "See [parse()](code:crates/surface/src/lib.rs#L71-L84) and [x](theuth://notes/1)."],
     ["image with relative attachment src", "![](attachments/abc.png)", "![](attachments/abc.png)"],
     ["image with alt name", "![diagram](attachments/abc123.png)", "![diagram](attachments/abc123.png)"],
+    ["file with relative attachment url", "[report.pdf](attachments/a1b2c3d4e5f60708.pdf)", "[report.pdf](attachments/a1b2c3d4e5f60708.pdf)"],
+    ["file without original name", "[attachments/a1b2c3d4e5f60708.zip](attachments/a1b2c3d4e5f60708.zip)", "[a1b2c3d4e5f60708.zip](attachments/a1b2c3d4e5f60708.zip)"],
   ];
   for (const [name, md, expected] of cases) {
     test(name, async () => {
@@ -109,6 +111,53 @@ describe("markdown round trip per block type", () => {
     fig.appendChild(img);
     fig.appendChild(cap);
     expect(parseImageBlock(fig)).toMatchObject({ url: "attachments/abc.png", name: "clip", caption: "My caption" });
+  });
+
+  test("file block exports to [name](attachments/...) and round-trips back to a file block", async () => {
+    const o = await doc("[Q3 Report.pdf](attachments/deadbeef12345678.pdf)\n", false);
+    const bs = blocks(o);
+    expect(bs).toHaveLength(1);
+    expect(bs[0]?.type).toBe("file");
+    expect(bs[0]?.props).toMatchObject({
+      name: "Q3 Report.pdf",
+      url: "attachments/deadbeef12345678.pdf",
+    });
+    expect((await markdown(o)).trim()).toBe("[Q3 Report.pdf](attachments/deadbeef12345678.pdf)");
+  });
+
+  test("inline attachment links and standalone web links stay paragraphs, not file blocks", async () => {
+    const o = await doc(
+      "See [Q3 Report.pdf](attachments/deadbeef12345678.pdf) for details.\n\n[Example](https://example.com/spec.pdf)\n",
+      false,
+    );
+    const bs = blocks(o);
+    expect(bs.map((b) => b.type)).toEqual(["paragraph", "paragraph"]);
+  });
+
+  test("parseFileBlock reads getAttribute('src'/'href') even when DOM properties resolve against baseURI", () => {
+    const win = domWindow();
+
+    const embed = win.document.createElement("embed");
+    embed.setAttribute("src", "attachments/abc123.pdf");
+    Object.defineProperty(embed, "src", { value: "http://localhost:5173/notes/attachments/abc123.pdf", configurable: true });
+    expect(parseFileBlock(embed)).toMatchObject({ url: "attachments/abc123.pdf" });
+
+    const fig = win.document.createElement("figure");
+    const cap = win.document.createElement("figcaption");
+    cap.textContent = "Spec";
+    fig.appendChild(embed);
+    fig.appendChild(cap);
+    expect(parseFileBlock(fig)).toMatchObject({ url: "attachments/abc123.pdf", caption: "Spec" });
+
+    const a = win.document.createElement("a");
+    a.setAttribute("href", "attachments/abc123.zip");
+    a.textContent = "archive.zip";
+    Object.defineProperty(a, "href", { value: "http://localhost:5173/notes/attachments/abc123.zip", configurable: true });
+    expect(parseFileBlock(a)).toMatchObject({ url: "attachments/abc123.zip", name: "archive.zip" });
+
+    const p = win.document.createElement("p");
+    p.appendChild(a);
+    expect(parseFileBlock(p)).toMatchObject({ url: "attachments/abc123.zip", name: "archive.zip" });
   });
 });
 
@@ -309,6 +358,13 @@ describe("outline", () => {
     const lines = outline(o).outline.split("\n");
     expect(lines[0]).toMatch(/^[0-9a-f-]{36} \[image\] architecture$/);
     expect(lines[1]).toMatch(/^[0-9a-f-]{36} \[image\] attachments\/def\.png$/);
+  });
+
+  test("file block shows [file] <name> in outline", async () => {
+    const o = await doc("[quarterly.pdf](attachments/abc123.pdf)\n\n[attachments/def456.zip](attachments/def456.zip)\n", false);
+    const lines = outline(o).outline.split("\n");
+    expect(lines[0]).toMatch(/^[0-9a-f-]{36} \[file\] quarterly\.pdf$/);
+    expect(lines[1]).toMatch(/^[0-9a-f-]{36} \[file\] attachments\/def456\.zip$/);
   });
 });
 

@@ -5,34 +5,59 @@ import { SLASH_KEYS, filterNoteSlashItems } from './Editor'
 import {
   type BlockLike,
   type InsertableEditor,
+  MAX_AUDIO_BYTES,
+  MAX_FILE_BYTES,
+  MAX_IMAGE_BYTES,
+  MAX_PDF_BYTES,
   createNoteImageResolver,
   createNoteImageUploader,
   createNotePasteHandler,
   extractTransferFiles,
+  fileExtFor,
   handleNoteFileDrop,
   imageExtFor,
+  insertNoteFiles,
   insertNoteImages,
   isAttachmentPath,
   isImageFile,
+  maxBytesForFile,
+  sanitizeExt,
 } from './noteImages'
 
 const pinMock = vi.hoisted(() => vi.fn())
 const unpinMock = vi.hoisted(() => vi.fn())
+const fileSizeMock = vi.hoisted(() => vi.fn<(path: string) => number | undefined>(() => undefined))
+const triggerDownloadMock = vi.hoisted(() => vi.fn())
+const openExternalMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/files', async (actual) => {
   const mod = await actual<typeof import('@/lib/files')>()
   return {
     ...mod,
     pin: pinMock,
     unpin: unpinMock,
+    fileSize: fileSizeMock,
+    triggerDownload: triggerDownloadMock,
+  }
+})
+vi.mock('@/lib/platform', async (actual) => {
+  const mod = await actual<typeof import('@/lib/platform')>()
+  return {
+    ...mod,
+    openExternal: openExternalMock,
   }
 })
 
+import { fileBlock } from './FileBlock'
 import { imageBlock } from './ImageBlock'
 
 afterEach(() => {
   vi.restoreAllMocks()
   pinMock.mockReset()
   unpinMock.mockReset()
+  fileSizeMock.mockReset()
+  fileSizeMock.mockReturnValue(undefined)
+  triggerDownloadMock.mockReset()
+  openExternalMock.mockReset()
 })
 
 function makeFakeEditor(initial: BlockLike[] = [{ id: 'p1', type: 'paragraph', content: [] }]) {
@@ -112,6 +137,34 @@ describe('path and file predicates', () => {
     expect(imageExtFor(new File(['x'], '', { type: 'image/webp' }))).toBe('webp')
   })
 
+  test('sanitizeExt and fileExtFor enforce ASCII alphanumeric <=16 chars or empty', () => {
+    expect(sanitizeExt('PDF')).toBe('pdf')
+    expect(sanitizeExt('a-b!_1')).toBe('ab1')
+    expect(sanitizeExt('---')).toBe('')
+    expect(sanitizeExt('a'.repeat(16))).toBe('a'.repeat(16))
+    expect(sanitizeExt('a'.repeat(17))).toBe('')
+
+    expect(fileExtFor(new File(['x'], 'report.PDF', { type: 'application/pdf' }))).toBe('pdf')
+    expect(fileExtFor(new File(['x'], 'archive.tar.gz', { type: 'application/gzip' }))).toBe('gz')
+    expect(fileExtFor(new File(['x'], 'Makefile', { type: '' }))).toBe('')
+    expect(fileExtFor(new File(['x'], 'LICENSE', { type: 'text/plain' }))).toBe('')
+    expect(fileExtFor(new File(['x'], 'weird.a-b!', { type: '' }))).toBe('ab')
+    expect(fileExtFor(new File(['x'], 'weird.---', { type: '' }))).toBe('')
+    expect(fileExtFor(new File(['x'], 'doc.superlongextension12345', { type: '' }))).toBe('')
+    expect(fileExtFor(new File(['x'], '', { type: 'application/pdf' }))).toBe('pdf')
+    expect(fileExtFor(new File(['x'], '', { type: 'application/octet-stream' }))).toBe('')
+    expect(fileExtFor(new File(['x'], '', { type: 'audio/mp4' }))).toBe('m4a')
+    expect(fileExtFor(new File(['x'], '', { type: 'video/mp4' }))).toBe('mp4')
+  })
+
+  test('maxBytesForFile matches server caps per kind', () => {
+    expect(maxBytesForFile(new File(['x'], 'a.png', { type: 'image/png' }), 'png').maxBytes).toBe(MAX_IMAGE_BYTES)
+    expect(maxBytesForFile(new File(['x'], 'a.pdf', { type: 'application/pdf' }), 'pdf').maxBytes).toBe(MAX_PDF_BYTES)
+    expect(maxBytesForFile(new File(['x'], 'a.mp3', { type: 'audio/mpeg' }), 'mp3').maxBytes).toBe(MAX_AUDIO_BYTES)
+    expect(maxBytesForFile(new File(['x'], 'a.mp4', { type: 'video/mp4' }), 'mp4').maxBytes).toBe(MAX_AUDIO_BYTES)
+    expect(maxBytesForFile(new File(['x'], 'a.zip', { type: 'application/zip' }), 'zip').maxBytes).toBe(MAX_FILE_BYTES)
+  })
+
   test('extractTransferFiles prefers items over files and falls back to files', () => {
     const f1 = new File(['a'], 'a.png', { type: 'image/png' })
     const f2 = new File(['b'], 'b.png', { type: 'image/png' })
@@ -152,23 +205,84 @@ describe('createNoteImageUploader', () => {
     expect(editor.getBlock('p1')).toBeDefined()
   })
 
-  test('rejects non-image files, notifies error, and removes placeholder block', async () => {
+  test('routes non-image files to file block preserving original name', async () => {
+    const api = {} as Api
     const notifyError = vi.fn()
-    const put = vi.fn()
-    const editor = makeFakeEditor([{ id: 'img1', type: 'image' }])
+    const put = vi.fn(async () => '/Users/sky/.theuth/attachments/cafebabe12345678.pdf')
+    const seed = vi.fn()
+    const editor = makeFakeEditor([{ id: 'f1', type: 'file' }])
 
     const upload = createNoteImageUploader({
-      getApi: () => ({}) as Api,
+      getApi: () => api,
       getEditor: () => editor,
       notifyError,
       put,
+      seed,
     })
 
-    const pdf = new File(['%PDF'], 'spec.pdf', { type: 'application/pdf' })
-    await expect(upload(pdf, 'img1')).rejects.toThrow(/Only image files/)
-    expect(put).not.toHaveBeenCalled()
-    expect(notifyError).toHaveBeenCalledWith('Only image files can be inserted into notes')
-    expect(editor.getBlock('img1')).toBeUndefined()
+    const pdf = new File(['%PDF'], 'Quarterly Spec (Final).pdf', { type: 'application/pdf' })
+    const result = await upload(pdf, 'f1')
+    expect(result).toEqual({
+      type: 'file',
+      props: { name: 'Quarterly Spec (Final).pdf', url: 'attachments/cafebabe12345678.pdf' },
+    })
+    expect(put).toHaveBeenCalledWith(api, pdf, 'pdf')
+    expect(seed).toHaveBeenCalledWith('attachments/cafebabe12345678.pdf', pdf)
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(editor.getBlock('f1')).toBeDefined()
+  })
+
+  test('routes image uploaded on a file block placeholder to an image block', async () => {
+    const api = {} as Api
+    const put = vi.fn(async () => '/Users/sky/.theuth/attachments/feedface12345678.png')
+    const seed = vi.fn()
+    const editor = makeFakeEditor([{ id: 'f1', type: 'file', props: { url: '' } }])
+
+    const upload = createNoteImageUploader({
+      getApi: () => api,
+      getEditor: () => editor,
+      notifyError: vi.fn(),
+      put,
+      seed,
+    })
+
+    const img = new File(['png'], 'diagram.png', { type: 'image/png' })
+    expect(await upload(img, 'f1')).toEqual({
+      type: 'image',
+      props: { name: 'diagram.png', url: 'attachments/feedface12345678.png' },
+    })
+  })
+
+  test('enforces client-side size caps before calling putAttachment and cleans up empty placeholders', async () => {
+    const makeSized = (name: string, type: string, size: number) => {
+      const f = new File(['x'], name, { type })
+      Object.defineProperty(f, 'size', { value: size })
+      return f
+    }
+
+    const cases = [
+      { file: makeSized('huge.png', 'image/png', MAX_IMAGE_BYTES + 1), expected: /5 MiB/ },
+      { file: makeSized('long.mp3', 'audio/mpeg', MAX_AUDIO_BYTES + 1), expected: /16 MiB/ },
+      { file: makeSized('giant.pdf', 'application/pdf', MAX_PDF_BYTES + 1), expected: /32 MiB/ },
+      { file: makeSized('archive.zip', 'application/zip', MAX_FILE_BYTES + 1), expected: /32 MiB/ },
+    ]
+
+    for (const { file, expected } of cases) {
+      const notifyError = vi.fn()
+      const put = vi.fn()
+      const editor = makeFakeEditor([{ id: 'tmp1', type: 'file', props: { url: '' } }])
+      const upload = createNoteImageUploader({
+        getApi: () => ({}) as Api,
+        getEditor: () => editor,
+        notifyError,
+        put,
+      })
+
+      await expect(upload(file, 'tmp1')).rejects.toThrow(expected)
+      expect(put).not.toHaveBeenCalled()
+      expect(notifyError).toHaveBeenCalledWith(expect.stringMatching(expected))
+      expect(editor.getBlock('tmp1')).toBeUndefined()
+    }
   })
 
   test('fails cleanly when offline (api is null), notifies error, and removes placeholder block', async () => {
@@ -304,41 +418,62 @@ describe('pasteHandler and drop handler', () => {
     expect(defaultPasteHandler).toHaveBeenCalledTimes(1)
   })
 
-  test('non-image clipboard files are ignored without crashing or calling defaultPasteHandler', () => {
+  test('pasting a PDF or zip creates a file block and uploads it instead of ignoring it', async () => {
     const paste = createNotePasteHandler()
     const editor = makeFakeEditor()
-    editor.uploadFile = vi.fn(async () => 'attachments/a.png')
+    editor.uploadFile = vi.fn(async (file: File) => ({
+      type: 'file',
+      props: { name: file.name, url: `attachments/hash.${fileExtFor(file)}` },
+    }))
     const defaultPasteHandler = vi.fn(() => true)
     const pdf = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' })
+    const zip = new File(['PK'], 'bundle.zip', { type: 'application/zip' })
 
     const handled = paste({
-      event: { clipboardData: { types: ['Files'], files: [pdf] } },
+      event: { clipboardData: { types: ['Files'], files: [pdf, zip] } },
       editor,
       defaultPasteHandler,
     })
 
     expect(handled).toBe(true)
     expect(defaultPasteHandler).not.toHaveBeenCalled()
-    expect(editor.uploadFile).not.toHaveBeenCalled()
-    expect(editor.blocks).toHaveLength(1)
-    expect(editor.blocks[0]!.type).toBe('paragraph')
+    await vi.waitFor(() => {
+      expect(editor.uploadFile).toHaveBeenCalledTimes(2)
+    })
+    expect(editor.blocks.map((b) => b.type)).toEqual(['file', 'file'])
+    expect(editor.blocks.map((b) => b.props)).toEqual([
+      { name: 'report.pdf', url: 'attachments/hash.pdf' },
+      { name: 'bundle.zip', url: 'attachments/hash.zip' },
+    ])
   })
 
-  test('mixed image and non-image paste inserts only images and ignores non-images', async () => {
+  test('mixed image and non-image insertion inserts images as image blocks and non-images as file blocks', async () => {
     const editor = makeFakeEditor([{ id: 'p1', type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }])
-    const upload = vi.fn(async () => 'attachments/a1b2c3d4e5f60708.png')
+    const upload = vi.fn(async (file: File) =>
+      isImageFile(file)
+        ? 'attachments/a1b2c3d4e5f60708.png'
+        : { type: 'file', props: { name: file.name, url: `attachments/1122334455667788.${fileExtFor(file)}` } },
+    )
     editor.uploadFile = upload
 
     const png = new File(['png'], 'clip.png', { type: 'image/png' })
-    const pdf = new File(['pdf'], 'ignore.pdf', { type: 'application/pdf' })
-    await insertNoteImages(editor, [pdf, png])
+    const pdf = new File(['pdf'], 'spec.pdf', { type: 'application/pdf' })
+    const mp3 = new File(['mp3'], 'voice.mp3', { type: 'audio/mpeg' })
+    await insertNoteFiles(editor, [pdf, png, mp3])
 
-    expect(upload).toHaveBeenCalledTimes(1)
-    expect(upload).toHaveBeenCalledWith(png, 'b2')
-    expect(editor.blocks.map((b) => b.type)).toEqual(['paragraph', 'image'])
-    expect((editor.blocks[1] as { props?: Record<string, unknown> }).props).toEqual({
+    expect(upload).toHaveBeenCalledTimes(3)
+    expect(editor.blocks.map((b) => b.type)).toEqual(['paragraph', 'file', 'image', 'file'])
+    expect(editor.blocks[1]?.props).toEqual({
+      name: 'spec.pdf',
+      url: 'attachments/1122334455667788.pdf',
+    })
+    expect(editor.blocks[2]?.props).toEqual({
       name: 'clip.png',
       url: 'attachments/a1b2c3d4e5f60708.png',
+    })
+    expect(editor.blocks[3]?.props).toEqual({
+      name: 'voice.mp3',
+      url: 'attachments/1122334455667788.mp3',
     })
   })
 
@@ -359,9 +494,13 @@ describe('pasteHandler and drop handler', () => {
     expect(editor.blocks.map((b) => b.id)).toEqual(['p1'])
   })
 
-  test('handleNoteFileDrop ignores non-file drags and blocks non-image file drops cleanly', () => {
-    const editor = makeFakeEditor()
-    editor.uploadFile = vi.fn(async () => 'attachments/a.png')
+  test('handleNoteFileDrop ignores non-file drags and inserts mixed image + non-image dropped files', async () => {
+    const editor = makeFakeEditor([{ id: 'p1', type: 'paragraph', content: [{ type: 'text', text: 'drop here' }] }])
+    editor.uploadFile = vi.fn(async (file: File) =>
+      isImageFile(file)
+        ? 'attachments/img123.png'
+        : { type: 'file', props: { name: file.name, url: 'attachments/doc456.pdf' } },
+    )
 
     const nonFileEvent = {
       dataTransfer: { types: ['text/plain'], files: [] },
@@ -373,17 +512,28 @@ describe('pasteHandler and drop handler', () => {
     expect(handleNoteFileDrop(nonFileEvent, editor)).toBe(false)
     expect(nonFileEvent.preventDefault).not.toHaveBeenCalled()
 
-    const pdfEvent = {
-      dataTransfer: { types: ['Files'], files: [new File(['pdf'], 'a.pdf', { type: 'application/pdf' })] },
+    const mixedEvent = {
+      dataTransfer: {
+        types: ['Files'],
+        files: [
+          new File(['pdf'], 'a.pdf', { type: 'application/pdf' }),
+          new File(['png'], 'b.png', { type: 'image/png' }),
+        ],
+      },
       clientX: 0,
       clientY: 0,
       preventDefault: vi.fn(),
       stopPropagation: vi.fn(),
     }
-    expect(handleNoteFileDrop(pdfEvent, editor)).toBe(true)
-    expect(pdfEvent.preventDefault).toHaveBeenCalledTimes(1)
-    expect(pdfEvent.stopPropagation).toHaveBeenCalledTimes(1)
-    expect(editor.uploadFile).not.toHaveBeenCalled()
+    expect(handleNoteFileDrop(mixedEvent, editor)).toBe(true)
+    expect(mixedEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(mixedEvent.stopPropagation).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(editor.uploadFile).toHaveBeenCalledTimes(2)
+    })
+    expect(editor.blocks.map((b) => b.type)).toEqual(['paragraph', 'file', 'image'])
+    expect(editor.blocks[1]?.props).toEqual({ name: 'a.pdf', url: 'attachments/doc456.pdf' })
+    expect(editor.blocks[2]?.props).toEqual({ name: 'b.png', url: 'attachments/img123.png' })
   })
 })
 
@@ -448,9 +598,85 @@ describe('imageBlock LRU pinning', () => {
   })
 })
 
-describe('slash menu image item', () => {
-  test('owner mode includes image in SLASH_KEYS and filtered slash menu; guest mode omits image', () => {
+describe('fileBlock LRU pinning, size display, and click download', () => {
+  test('pins attachments/... while mounted, shows size when known, downloads with original name on click, and skips in guest mode', async () => {
+    const makeBlock = (url: string, name = 'Q3 Report.pdf') => ({
+      id: 'file1',
+      type: 'file' as const,
+      props: {
+        backgroundColor: 'default',
+        name,
+        url,
+        caption: '',
+      },
+      content: undefined,
+      children: [],
+    })
+
+    fileSizeMock.mockReturnValue(420_000)
+    const resolveFileUrl = vi.fn(async () => 'blob:http://localhost/pinned-pdf')
+    const ownerEditor = {
+      resolveFileUrl,
+      isEditable: true,
+      onUploadStart: () => () => {},
+      dictionary: { file_blocks: { file: { add_button_text: 'Add file' } } },
+    } as unknown as Parameters<typeof fileBlock.implementation.render>[1]
+
+    const view = fileBlock.implementation.render.call(
+      { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: fileBlock.config.propSchema } as never,
+      makeBlock('attachments/abc123.pdf'),
+      ownerEditor,
+    )
+
+    expect(pinMock).toHaveBeenCalledWith('attachments/abc123.pdf')
+    expect(unpinMock).not.toHaveBeenCalled()
+    expect(view.dom.querySelector('.bn-file-name')?.textContent).toBe('Q3 Report.pdf')
+    expect(view.dom.querySelector('.bn-file-size')?.textContent).toBe('420 kB')
+
+    const row = view.dom.querySelector<HTMLElement>('.bn-file-name-with-icon')!
+    row.click()
+    await vi.waitFor(() => {
+      expect(triggerDownloadMock).toHaveBeenCalledWith('blob:http://localhost/pinned-pdf', 'Q3 Report.pdf')
+    })
+
+    view.destroy?.()
+    expect(unpinMock).toHaveBeenCalledWith('attachments/abc123.pdf')
+
+    pinMock.mockReset()
+    unpinMock.mockReset()
+    triggerDownloadMock.mockReset()
+
+    // External URL: never pinned, opens via openExternal on click.
+    const httpView = fileBlock.implementation.render.call(
+      { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: fileBlock.config.propSchema } as never,
+      makeBlock('https://example.com/spec.pdf', 'spec.pdf'),
+      ownerEditor,
+    )
+    httpView.dom.querySelector<HTMLElement>('.bn-file-name-with-icon')!.click()
+    expect(openExternalMock).toHaveBeenCalledWith('https://example.com/spec.pdf')
+    httpView.destroy?.()
+    expect(pinMock).not.toHaveBeenCalled()
+    expect(unpinMock).not.toHaveBeenCalled()
+
+    // Guest editor (no resolveFileUrl): never pinned and click does not trigger download.
+    const guestEditor = { ...ownerEditor, resolveFileUrl: undefined } as unknown as Parameters<typeof fileBlock.implementation.render>[1]
+    const guestView = fileBlock.implementation.render.call(
+      { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: fileBlock.config.propSchema } as never,
+      makeBlock('attachments/abc123.pdf'),
+      guestEditor,
+    )
+    guestView.dom.querySelector<HTMLElement>('.bn-file-name-with-icon')!.click()
+    expect(triggerDownloadMock).not.toHaveBeenCalled()
+    guestView.destroy?.()
+    expect(pinMock).not.toHaveBeenCalled()
+    expect(unpinMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('slash menu image and file items', () => {
+  test('owner mode includes image and file in SLASH_KEYS and filtered slash menu; guest mode omits both', () => {
     expect(SLASH_KEYS.image).toBe(true)
+    expect(SLASH_KEYS.file).toBe(true)
     const defaults = [
       { key: 'paragraph' },
       { key: 'heading' },
@@ -460,7 +686,7 @@ describe('slash menu image item', () => {
       { key: 'file' },
       { key: 'emoji' },
     ]
-    expect(filterNoteSlashItems(defaults, true).map((i) => i.key)).toEqual(['paragraph', 'heading', 'image'])
+    expect(filterNoteSlashItems(defaults, true).map((i) => i.key)).toEqual(['paragraph', 'heading', 'image', 'file'])
     expect(filterNoteSlashItems(defaults, false).map((i) => i.key)).toEqual(['paragraph', 'heading'])
   })
 })
