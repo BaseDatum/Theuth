@@ -40,6 +40,9 @@ pub struct RoutineDraft {
     pub every: Option<String>,
     /// One instant, local (`2026-09-16T15:00`).
     pub at: Option<String>,
+    /// Webhook event trigger (`{ event, type?, match?, pass?, debounce?, key?, max_per_hour? }`). Exclusive with cron / every / at / when.
+    #[serde(default)]
+    pub on: Option<file::OnEventConfig>,
     /// The body: what the run does.
     pub prompt: String,
     /// The reply is not delivered; only `message_user` reaches the user.
@@ -90,6 +93,7 @@ impl RoutineDraft {
             cron: self.cron.clone(),
             every: self.every.clone(),
             at: self.at.clone(),
+            on: self.on.clone(),
             prompt: self.prompt.clone(),
             quiet: self.quiet,
             model: self.model.clone(),
@@ -154,8 +158,9 @@ impl Tool for RoutineDraftTool {
 
     fn description(&self) -> String {
         "Propose a routine (a schedules/<name>.md file) for the user's approval before anything is written. \
-         After the `routines` skill's questions, call this with 1..n drafts {name, sentence, cron|every|at, \
-         prompt, …the schedule keys, `effort` beside `model`}. Each renders as a card (sentence, Trigger · Stop · Run · Concurrency, \
+         After the `routines` skill's questions, call this with 1..n drafts {name, sentence, cron|every|at|on, \
+         prompt, …the schedule keys, `effort` beside `model`}. For `on:` event routines, the sentence says \
+         \"when <endpoint> receives <type>\". Each renders as a card (sentence, Trigger · Stop · Run · Concurrency, \
          prompt) with three buttons: Create paused, Create and start, Open in form. Then STOP and wait: the \
          press arrives as the user's next message (it begins `[app routine-drafts …]`) naming the draft id and \
          the choice; the receipt says what to call. The draft is validated as `schedule` would (name, parse, \
@@ -279,14 +284,15 @@ fn validate(d: &RoutineDraft, sensors: &agent::sensor::SensorRunner) -> Result<(
 /// `Trigger … · Stop … · Run … · Concurrency …` from the fields with clause
 /// labels only (the sentence grammar lives in the skill and the UI, not here).
 fn parts(d: &RoutineDraft) -> String {
-    let trigger = match (&d.cron, &d.every, &d.at, &d.when) {
-        (Some(c), _, _, _) => format!("cron {c}"),
-        (_, Some(e), _, Some(w)) => format!(
+    let trigger = match (&d.cron, &d.every, &d.at, &d.when, &d.on) {
+        (Some(c), _, _, _, _) => format!("cron {c}"),
+        (_, Some(e), _, Some(w), _) => format!(
             "every {e} when {}",
             w.split_whitespace().next().unwrap_or_default()
         ),
-        (_, Some(e), _, None) => format!("every {e}"),
-        (_, _, Some(a), _) => format!("at {a}"),
+        (_, Some(e), _, None, _) => format!("every {e}"),
+        (_, _, Some(a), _, _) => format!("at {a}"),
+        (_, _, _, _, Some(on)) => on.describe_trigger(),
         _ => "—".to_owned(),
     };
     let mut stop = Vec::new();
@@ -331,10 +337,10 @@ fn parts(d: &RoutineDraft) -> String {
             v.join(", ")
         }
     };
-    let concurrency = match (&d.when, &d.mode) {
-        (Some(_), Some(m)) => m.clone(),
-        (Some(_), None) => "skip".to_owned(),
-        (None, _) => "deferred".to_owned(),
+    let concurrency = match (&d.when, &d.on, &d.mode) {
+        (Some(_), _, Some(m)) | (_, Some(_), Some(m)) => m.clone(),
+        (Some(_), _, None) | (_, Some(_), None) => "skip".to_owned(),
+        (None, None, _) => "deferred".to_owned(),
     };
     format!(
         "Trigger `{trigger}` · Stop `{}` · Run `{}` · Concurrency `{concurrency}`",
@@ -397,9 +403,23 @@ pub fn source(
             lit(&d.name),
             lit(&format!("routine draft {id}"))
         ));
+        let sentence = match &d.on {
+            Some(on) => {
+                let phrase = on.describe_trigger();
+                let s = d.sentence.trim();
+                if s.to_ascii_lowercase()
+                    .contains(&phrase.to_ascii_lowercase())
+                {
+                    s.to_owned()
+                } else {
+                    format!("{phrase} — {s}")
+                }
+            }
+            None => d.sentence.trim().to_owned(),
+        };
         out.push_str(&format!(
             "{c}_sentence = TextContent({})\n",
-            lit(&format!("**{}**", d.sentence.trim()))
+            lit(&format!("**{sentence}**"))
         ));
         out.push_str(&format!(
             "{c}_parts = TextContent({}, \"small\")\n",
@@ -445,6 +465,7 @@ mod tests {
             cron: Some("0 9 * * 1-5".into()),
             every: None,
             at: None,
+            on: None,
             prompt: "Brief me on \"today\".\nKeep it short.".into(),
             quiet: false,
             model: None,
@@ -642,6 +663,76 @@ mod tests {
         assert_eq!(
             validate(&bare, &sensors).unwrap_err(),
             "effort: needs model:"
+        );
+    }
+
+    #[test]
+    fn on_event_draft_validates_and_card_mentions_endpoint_and_type() {
+        let on = file::OnEventConfig {
+            event: "github-theuth".into(),
+            r#type: Some(file::StringOrList::One("pull_request".into())),
+            r#match: [(
+                "action".into(),
+                serde_json::json!(["opened", "synchronize"]),
+            )]
+            .into_iter()
+            .collect(),
+            pass: vec!["pull_request.number".into(), "pull_request.title".into()],
+            debounce: Some("2m".into()),
+            key: Some("pull_request.number".into()),
+            max_per_hour: Some(20),
+        };
+        let d = RoutineDraft {
+            cron: None,
+            on: Some(on.clone()),
+            sentence: "Review incoming PRs".into(),
+            mode: Some("queue".into()),
+            ..draft("pr-review")
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        );
+        assert!(validate(&d, &sensors).is_ok());
+
+        let (src, _) = source(std::slice::from_ref(&d), &BTreeSet::new(), "");
+        assert!(
+            src.contains("c1_sentence = TextContent(\"**when github-theuth receives pull_request — Review incoming PRs**\")"),
+            "{src}"
+        );
+        assert!(
+            src.contains("Trigger `when github-theuth receives pull_request` · Stop `never` · Run `defaults` · Concurrency `queue`"),
+            "{src}"
+        );
+
+        // If sentence already mentions the trigger phrase, do not duplicate it.
+        let d2 = RoutineDraft {
+            sentence: "When github-theuth receives pull_request · review it".into(),
+            ..d.clone()
+        };
+        let (src2, _) = source(std::slice::from_ref(&d2), &BTreeSet::new(), "");
+        assert!(
+            src2.contains(
+                "c1_sentence = TextContent(\"**When github-theuth receives pull_request · review it**\")"
+            ),
+            "{src2}"
+        );
+
+        // Invalid `on` (neither type nor match) is refused via parse.
+        let invalid = RoutineDraft {
+            on: Some(file::OnEventConfig {
+                event: "github-theuth".into(),
+                ..Default::default()
+            }),
+            ..d
+        };
+        assert_eq!(
+            validate(&invalid, &sensors).unwrap_err(),
+            "on: requires type or match"
         );
     }
 }
