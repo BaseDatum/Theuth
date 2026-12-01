@@ -7,7 +7,7 @@ import {
   useReactFlow, useViewport, ViewportPortal,
   type Edge, type FinalConnectionState, type Node, type OnConnect, type OnEdgesChange, type OnNodesChange, type Viewport,
 } from '@xyflow/react'
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useStore as useZustand } from 'zustand'
 import { useDark } from '@/lib/theme'
 import { inkCss } from '../ink/colour'
@@ -41,6 +41,11 @@ import { sourceOf } from './useBoard'
 
 const NODE_TYPES = { card: CardNode, frame: FrameNode }
 const EDGE_TYPES = { link: LinkEdge }
+const FIT_VIEW_OPTIONS = { padding: 0.1, maxZoom: 1 }
+const PRO_OPTIONS = { hideAttribution: true }
+const PAN_ON_DRAG_MIDDLE = [1]
+const BG_DOTS_COLOR = 'color-mix(in oklab, var(--fg-tertiary) 42%, transparent)'
+const BG_GRID_COLOR = 'color-mix(in oklab, var(--fg-tertiary) 18%, transparent)'
 const SNAP_SETTLE_MS = 500
 const SNAP_MAX = 1024
 const LOD_TICK_MS = 5000
@@ -69,14 +74,28 @@ type Rubber = { id: number; x0: number; y0: number; x1: number; y1: number }
 /** B4's anchored nodes (the reply bubble, 262 px wide): beside a card in screen space, on the first side that stays
  *  in the frame (minus `right`, the raised cluster) and covers no other card (`beside.ts`). */
 function Anchored({ items, board, size, right }: { items: NonNullable<WhiteboardCanvasProps['anchored']>; board: Board; size: { w: number; h: number }; right: number }) {
+  const valid = useMemo(
+    () =>
+      items.filter((a) => {
+        const c = a.card ? board.cards[a.card] : undefined
+        return !!c && c.state !== 'archived'
+      }),
+    [items, board.cards],
+  )
+  if (valid.length === 0) return null
+  return <AnchoredInner items={valid} board={board} size={size} right={right} />
+}
+
+function AnchoredInner({ items, board, size, right }: { items: NonNullable<WhiteboardCanvasProps['anchored']>; board: Board; size: { w: number; h: number }; right: number }) {
   const { x, y, zoom } = useViewport()
+  const activeCards = useMemo(() => Object.values(board.cards).filter((o) => o.state !== 'archived'), [board.cards])
   const screen = (c: { x: number; y: number; w: number; h: number }) => ({ x: c.x * zoom + x, y: c.y * zoom + y, w: c.w * zoom, h: c.h * zoom })
   return (
     <>
       {items.map((a) => {
         const c = a.card ? board.cards[a.card] : undefined
         if (!c || c.state === 'archived') return null
-        const others = Object.values(board.cards).filter((o) => o.id !== c.id && o.state !== 'archived').map(screen)
+        const others = activeCards.filter((o) => o.id !== c.id).map(screen)
         const at = beside(screen(c), { w: 262, h: 120 }, others, { ...size, right })
         return (
           <div key={a.key} className="absolute z-10" style={{ left: at.x, top: at.y }}>
@@ -184,6 +203,13 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }, [doc, store])
 
   // ---- geometry ----
+  const wrapRect = useRef<DOMRect | null>(null)
+  const getWrapRect = useCallback((): DOMRect => {
+    const el = wrap.current
+    if (!el) return new DOMRect()
+    if (!wrapRect.current) wrapRect.current = el.getBoundingClientRect()
+    return wrapRect.current
+  }, [])
   const worldView = useCallback((): Box => {
     const v = viewRef.current
     const el = wrap.current
@@ -192,19 +218,19 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     return [-v.x / v.zoom, -v.y / v.zoom, w / v.zoom, h / v.zoom]
   }, [])
   const toWorld = useCallback((clientX: number, clientY: number) => {
-    const r = wrap.current!.getBoundingClientRect()
+    const r = getWrapRect()
     const v = viewRef.current
     return { x: (clientX - r.left - v.x) / v.zoom, y: (clientY - r.top - v.y) / v.zoom }
-  }, [])
+  }, [getWrapRect])
   const windowRect = useCallback((b: Box, full = true): DOMRect | null => {
     const el = wrap.current
     if (!el) return null
-    const r = el.getBoundingClientRect()
+    const r = getWrapRect()
     const v = viewRef.current
     const rect = new DOMRect(r.left + b[0] * v.zoom + v.x, r.top + b[1] * v.zoom + v.y, b[2] * v.zoom, b[3] * v.zoom)
     if (!full) return rect
     return rect.left >= r.left - 0.5 && rect.top >= r.top - 0.5 && rect.right <= r.right + 0.5 && rect.bottom <= r.bottom + 0.5 ? rect : null
-  }, [])
+  }, [getWrapRect])
   const boxOf = useCallback((id: Id): Box | null => {
     const b = boardRef.current
     const c = b.cards[id]
@@ -614,7 +640,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
             const mark = markAt(p.x, p.y)
             if (!mark || propsRef.current.readOnly) return
             suppressClick.current = true
-            const r = el.getBoundingClientRect()
+            const r = getWrapRect()
             setMarkMenu({ x: cx - r.left, y: cy - r.top, mark })
           }, LONG_PRESS_MS),
         }
@@ -857,7 +883,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         dot.hidden = true
         return
       }
-      const r = el.getBoundingClientRect()
+      const r = getWrapRect()
       const x = at.x - r.left
       const y = at.y - r.top
       dot.hidden = false
@@ -897,13 +923,26 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     }
   }, [store])
 
-  // Wrapper size (for LOD and the wet canvas).
+  // Wrapper size and cached bounding rect (for LOD, hover preview, pointer geometry, and the wet canvas).
   useEffect(() => {
     const el = wrap.current
     if (!el) return
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }))
+    const invalidate = () => {
+      wrapRect.current = null
+    }
+    const ro = new ResizeObserver(() => {
+      wrapRect.current = null
+      setSize({ w: el.clientWidth, h: el.clientHeight })
+    })
     ro.observe(el)
-    return () => ro.disconnect()
+    window.addEventListener('resize', invalidate)
+    window.addEventListener('scroll', invalidate, { capture: true, passive: true })
+    return () => {
+      wrapRect.current = null
+      ro.disconnect()
+      window.removeEventListener('resize', invalidate)
+      window.removeEventListener('scroll', invalidate, { capture: true })
+    }
   }, [])
 
   // ---- keyboard (full window; a tile only while focused). The shell owns V P E L F N O, ⌘0, ⌘↵ and Esc for
@@ -1000,7 +1039,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
       }
       if (!u) return
       // fitBounds has no maxZoom: one small card would fill the window at 3×+. Cap at 100 %, centred.
-      const r = wrap.current?.getBoundingClientRect()
+      const r = wrap.current ? getWrapRect() : undefined
       const zoom = r ? Math.min(1, r.width / (u[2] * 1.3), r.height / (u[3] * 1.3)) : 1
       void rf.setCenter(u[0] + u[2] / 2, u[1] + u[3] / 2, { zoom, duration })
     },
@@ -1009,7 +1048,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     setView(v, opts) {
       void rf.setViewport({ x: v.x, y: v.y, zoom: v.zoom }, { duration: opts?.animate && !reducedMotion() ? 350 : 0 })
     },
-    frameRect: () => wrap.current?.getBoundingClientRect() ?? new DOMRect(),
+    frameRect: () => getWrapRect(),
     screenRectOf(id) {
       const b = boxOf(id)
       return b ? windowRect(b, false) : null
@@ -1095,9 +1134,9 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     if (st.isValid || !st.fromNode || st.toNode) return
     const pt = 'changedTouches' in e ? e.changedTouches[0] : e
     if (!pt || !wrap.current) return
-    const r = wrap.current.getBoundingClientRect()
+    const r = getWrapRect()
     setMenu({ x: pt.clientX - r.left, y: pt.clientY - r.top, world: toWorld(pt.clientX, pt.clientY), from: st.fromNode.id, port: portOf(st.fromHandle?.id) })
-  }, [toWorld])
+  }, [getWrapRect, toWorld])
 
   const onNodeClick = useCallback((_: unknown, n: Node) => {
     const s = store.getState()
@@ -1148,6 +1187,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     undo.stopCapturing()
   }, [doc, readOnly, undo])
 
+  const focusAnimated = useCallback((id: Id) => focus(id, { animate: true }), [focus])
   const bg = board.meta.bg
   const cls = ['wb-canvas relative size-full', mode === 'link' && 'link-mode', className].filter(Boolean).join(' ')
   // The pointer's cursor follows the latched tool: React Flow's grab hand only to pan (no ink tool, Space held, a drag).
@@ -1179,7 +1219,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
           connectionMode={ConnectionMode.Loose}
           // A plain drag pans (on a card's body too, unless selected: binding `dragHandle`); the select and frame tools
           // keep their drag, and the middle button pans in every tool.
-          panOnDrag={mode !== 'select' && mode !== 'frame' ? true : [1]}
+          panOnDrag={mode !== 'select' && mode !== 'frame' ? true : PAN_ON_DRAG_MIDDLE}
           // With an ink tool the mouse drag draws: a two-finger trackpad scroll pans instead of zooming (pinch, ⌘-scroll zoom).
           panOnScroll={mode === 'draw' || mode === 'erase'}
           selectionOnDrag={mode === 'select'}
@@ -1190,14 +1230,14 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
           onlyRenderVisibleElements={false}
           minZoom={0.1}
           maxZoom={4}
-          fitView={Object.keys(board.cards).length > 0}
-          fitViewOptions={{ padding: 0.1, maxZoom: 1 }}
-          proOptions={{ hideAttribution: true }}
+          fitView={hasCards}
+          fitViewOptions={FIT_VIEW_OPTIONS}
+          proOptions={PRO_OPTIONS}
           forceColorMode={dark ? 'dark' : 'light'}
           aria-label="Whiteboard canvas"
         >
-          {bg === 'dots' && <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color="color-mix(in oklab, var(--fg-tertiary) 42%, transparent)" />}
-          {bg === 'grid' && <Background variant={BackgroundVariant.Lines} gap={44} color="color-mix(in oklab, var(--fg-tertiary) 18%, transparent)" />}
+          {bg === 'dots' && <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color={BG_DOTS_COLOR} />}
+          {bg === 'grid' && <Background variant={BackgroundVariant.Lines} gap={44} color={BG_GRID_COLOR} />}
           <ViewportPortal>
             <FreeInk />
             {inkSel.length > 0 && !present && <InkSelection board={board} ids={inkSel} />}
@@ -1215,7 +1255,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         <div ref={hoverDot} className="wb-hover" data-hover-preview="" hidden aria-hidden />
         {rubber && <RubberBand r={rubber} />}
         {lasso && <LassoPath pts={lasso.pts} />}
-        {!present && <Offscreen board={board} width={size.w} height={size.h} onGo={(id) => focus(id, { animate: true })} />}
+        {!present && <Offscreen board={board} width={size.w} height={size.h} onGo={focusAnimated} />}
         {markMenu && !present && board.marks[markMenu.mark] && (
           <Menu x={markMenu.x} y={markMenu.y}>
             {board.marks[markMenu.mark]!.state === 'pinned' ? (
@@ -1284,12 +1324,14 @@ function Menu({ x, y, children }: { x: number; y: number; children: ReactNode })
   )
 }
 
-const Canvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCanvasProps>(function Canvas(props, ref) {
-  return (
-    <ReactFlowProvider>
-      <Inner {...props} handle={ref} />
-    </ReactFlowProvider>
-  )
-})
+const Canvas = memo(
+  forwardRef<WhiteboardCanvasHandle, WhiteboardCanvasProps>(function Canvas(props, ref) {
+    return (
+      <ReactFlowProvider>
+        <Inner {...props} handle={ref} />
+      </ReactFlowProvider>
+    )
+  }),
+)
 
 export default Canvas
