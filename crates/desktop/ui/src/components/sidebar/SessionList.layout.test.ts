@@ -364,3 +364,123 @@ test('switching open chat away and back after children grow measures live height
   expect(remounted.items.map((i) => i.h)).toEqual([38, 36, 144, 36])
   expectTightNonOverlappingLayout(remounted.items, remounted.totalHeight)
 })
+
+test('Pinned and lingering Active sections measure async AgentTrees and switching open chat between them never overlaps', async () => {
+  const nowIso = new Date().toISOString()
+  const hot = summary('hot-events', nowIso, { title: 'Events naming', running: true })
+  const lingering = summary('lingering-wb', nowIso, { title: 'Whiteboard lag fix', running: false, finished_at: nowIso })
+  const pinned1 = summary('pinned-1', '2026-11-29T10:00:00Z', { title: 'Pinned top', running: false, pinned: true })
+  const pinned2 = summary('pinned-2', '2026-11-28T10:00:00Z', { title: 'Why desks go unused', running: false, pinned: true })
+  const older = summary('older-1', '2026-11-20T10:00:00Z', { title: 'Older chat', running: false })
+  listSessionsData = [hot, lingering, pinned1, pinned2, older]
+
+  // Deferred `list_agents` so `AgentTree` first mounts empty (0px) and populates asynchronously.
+  let resolveHot!: (rows: AgentInfo[]) => void
+  let resolvePinned!: (rows: AgentInfo[]) => void
+  const origListAgents = api.list_agents
+  api.list_agents = (session: string) => {
+    if (session === hot.id) return new Promise<AgentInfo[]>((r) => { resolveHot = r })
+    if (session === pinned2.id) return new Promise<AgentInfo[]>((r) => { resolvePinned = r })
+    return origListAgents(session)
+  }
+
+  try {
+    usePanes.setState({ leaves: [hot.id], focused: hot.id })
+    await mount(hot.id)
+
+    // Before `list_agents` resolves: `t:hot` is 0px, no overlap across Active (hot + lingering), Pinned, and Older.
+    const beforeAgents = readLayout()
+    // Active(38), hot(36), t:hot(0), lingering(36), Pinned(38), pinned1(36), pinned2(36), Older(38), older(36)
+    expect(beforeAgents.items.map((i) => i.h)).toEqual([38, 36, 0, 36, 38, 36, 36, 38, 36])
+    expectTightNonOverlappingLayout(beforeAgents.items, beforeAgents.totalHeight)
+
+    // `list_agents(hot)` resolves with 2 children (2*28+4 = 60px): lingering row below must shift down cleanly.
+    await act(async () => {
+      resolveHot([
+        agent(hot.id, 'sub-1', nowIso),
+        agent(hot.id, 'sub-2', nowIso),
+      ])
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    await act(async () => {
+      flushResize()
+    })
+    const hotLoaded = readLayout()
+    expect(hotLoaded.items.map((i) => i.h)).toEqual([38, 36, 60, 36, 38, 36, 36, 38, 36])
+    expectTightNonOverlappingLayout(hotLoaded.items, hotLoaded.totalHeight)
+
+    // Switch open chat from Active (`hot`) to bottom of Pinned (`pinned2`) at the exact same rows.length (9).
+    await act(async () => {
+      usePanes.setState({ leaves: [pinned2.id], focused: pinned2.id })
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    await act(async () => {
+      flushResize()
+    })
+    // Before `list_agents(pinned2)` resolves: `t:pinned2` is 0px.
+    const switchedEmpty = readLayout()
+    // Active(38), hot(36), lingering(36), Pinned(38), pinned1(36), pinned2(36), t:pinned2(0), Older(38), older(36)
+    expect(switchedEmpty.items.map((i) => i.h)).toEqual([38, 36, 36, 38, 36, 36, 0, 38, 36])
+    expectTightNonOverlappingLayout(switchedEmpty.items, switchedEmpty.totalHeight)
+
+    // `list_agents(pinned2)` resolves with 3 children (3*28+4 = 88px): `Older` section below shifts down without clipping.
+    await act(async () => {
+      resolvePinned([
+        agent(pinned2.id, 'p-1', nowIso),
+        agent(pinned2.id, 'p-2', nowIso),
+        agent(pinned2.id, 'p-3', nowIso),
+      ])
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    await act(async () => {
+      flushResize()
+    })
+    const pinnedLoaded = readLayout()
+    expect(pinnedLoaded.items.map((i) => i.h)).toEqual([38, 36, 36, 38, 36, 36, 88, 38, 36])
+    expectTightNonOverlappingLayout(pinnedLoaded.items, pinnedLoaded.totalHeight)
+  } finally {
+    api.list_agents = origListAgents
+  }
+})
+
+test('scrolling down to a Pinned AgentTree that mounts during scroll measures its real height without overlapping following rows', async () => {
+  // Fill Active with enough rows that the Pinned section starts below the 800px viewport + overscan.
+  const activeSessions = Array.from({ length: 30 }, (_, i) =>
+    summary(`active-${i}`, `2026-11-30T10:${String(59 - i).padStart(2, '0')}:00Z`, { running: true }),
+  )
+  const pinned = summary('pinned-desks', '2026-11-28T10:00:00Z', { title: 'Why desks go unused', running: false, pinned: true })
+  const afterPinned = summary('after-pinned', '2026-11-20T10:00:00Z', { title: 'After pinned', running: false })
+  listSessionsData = [...activeSessions, pinned, afterPinned]
+  agentsBySession = {
+    [pinned.id]: [
+      agent(pinned.id, 'k1', '2026-11-28T10:01:00Z'),
+      agent(pinned.id, 'k2', '2026-11-28T10:02:00Z'),
+      agent(pinned.id, 'k3', '2026-11-28T10:03:00Z'),
+    ],
+  }
+  usePanes.setState({ leaves: [pinned.id], focused: pinned.id })
+
+  const scrollEl = await mount(pinned.id)
+  const ul = scrollEl.querySelector<HTMLUListElement>('ul')!
+  // In a real browser, the list's viewport rect shifts by `-scrollTop` as the container scrolls.
+  ul.getBoundingClientRect = () => ({ top: -scrollEl.scrollTop, left: 0, right: 260, bottom: 800 - scrollEl.scrollTop, width: 260, height: 800, x: 0, y: -scrollEl.scrollTop, toJSON() {} })
+
+  // Scroll down so the Pinned section (including `t:pinned`) enters the virtual window while `isScrolling` is true.
+  await act(async () => {
+    scrollEl.scrollTop = 900
+    scrollEl.dispatchEvent(new Event('scroll'))
+    await new Promise((r) => setTimeout(r, 0))
+  })
+  await act(async () => {
+    flushResize()
+  })
+
+  const afterScroll = readLayout()
+  const pinnedRow = afterScroll.items.find((i) => i.text.includes('Why desks go unused'))!
+  const treeRow = afterScroll.items.find((i) => i.index === pinnedRow.index + 1)!
+  const nextHeader = afterScroll.items.find((i) => i.index === pinnedRow.index + 2)!
+  expect(pinnedRow).toBeDefined()
+  expect(treeRow.h).toBe(88) // 3 * 28 + 4
+  expect(treeRow.y).toBe(pinnedRow.y + pinnedRow.h)
+  expect(nextHeader.y).toBe(treeRow.y + treeRow.h)
+})
