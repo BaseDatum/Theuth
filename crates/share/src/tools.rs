@@ -272,7 +272,7 @@ impl Tool for SharePublishTool {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StopArgs {
-    /// A share id, or `all` to stop every share of the mesh at the edge.
+    /// A share id, or `all` to stop all temporary shares; event endpoints are not affected.
     pub id: String,
 }
 
@@ -289,7 +289,7 @@ impl Tool for ShareStopTool {
     type Args = StopArgs;
 
     fn description(&self) -> String {
-        "Stop a public share by id, or `all` to stop every public share of the mesh. Always allowed."
+        "Stop a public share by id, or `all` to stop all temporary shares; event endpoints are not affected. Always allowed."
             .into()
     }
 

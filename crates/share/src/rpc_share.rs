@@ -86,7 +86,7 @@ pub trait ShareApi {
     #[method(name = "share_list")]
     async fn share_list(&self) -> RpcResult<Vec<Share>>;
 
-    /// Stop a share or `all` (§7.4). Never gated.
+    /// Stop a share by id, or `all` to stop all temporary shares; event endpoints are not affected (§7.4). Never gated.
     #[method(name = "share_stop", with_extensions)]
     async fn share_stop(&self, id: String) -> RpcResult<Stopped>;
 

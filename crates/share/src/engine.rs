@@ -626,13 +626,15 @@ impl Engine {
     }
 
     /// This engine's routes with each host's `published_ms`: the earliest `live_ms` of a live
-    /// share under it, so the edge's `stopped_all` check judges every host by its own publish.
+    /// temporary share under it, so the edge's `stopped_all` check judges every temporary host by
+    /// its own publish while permanent webhook receivers (`Source::Receiver`) survive Stop all.
     async fn routes_put(&self) -> share_proto::RoutesPut {
         let hosts = self.table.hosts();
         let mut published_ms = std::collections::BTreeMap::new();
         if let Ok(mine) = self.mine().await {
             for s in mine {
-                if let Some(live) = s.live_ms
+                if s.source != Source::Receiver
+                    && let Some(live) = s.live_ms
                     && hosts.contains(&s.host)
                 {
                     let e = published_ms.entry(s.host.clone()).or_insert(live);
@@ -1572,10 +1574,12 @@ impl Engine {
         Ok(s)
     }
 
-    /// Stop all (§7.4): every local share created before now, the shares of other machines
-    /// (each asked over `theuth/rpc/1`), then `POST /v1/mesh/stop` with retries. Detached or
-    /// refused, the edge stop stays pending (sent again at the next `welcome`) and the outcome
-    /// says so. Shares created before it never go live (M7).
+    /// Stop all (§7.4): every local temporary share (`source != Source::Receiver`) created before
+    /// now, temporary shares of other machines (each asked over `theuth/rpc/1`), then
+    /// `POST /v1/mesh/stop` with retries. Event endpoints (`Source::Receiver`) are not affected
+    /// (stop them by id or via Events settings / switching sharing off). Detached or refused, the
+    /// edge stop stays pending (sent again at the next `welcome`) and the outcome says so.
+    /// Temporary shares created before it never go live (M7).
     pub async fn stop_all(&self) -> anyhow::Result<StopAllOutcome> {
         self.stop_all_with(true).await
     }
@@ -1591,7 +1595,7 @@ impl Engine {
         // Pending publish cards are withdrawn; an `Allow` already given is refused by the
         // `stop_all_ms >= asked_ms` check in `publish` (§7.4, M7).
         ::tools::approval::dismiss_tool(PUBLISH_TOOL).await;
-        let stopped = self.stop_local(StoppedBy::User, Some(now)).await;
+        let stopped = self.stop_local(StoppedBy::User, Some(now), false).await;
         if fan_out {
             self.stop_all_elsewhere().await;
         }
@@ -1669,7 +1673,11 @@ impl Engine {
         };
         let mut engines: Vec<String> = all
             .into_iter()
-            .filter(|s| s.engine != self.engine_id && s.state != ShareState::Stopped)
+            .filter(|s| {
+                s.engine != self.engine_id
+                    && s.state != ShareState::Stopped
+                    && s.source != Source::Receiver
+            })
             .map(|s| s.engine)
             .collect();
         engines.sort();
@@ -1692,11 +1700,20 @@ impl Engine {
     }
 
     /// Stop every local share (created before `before`, when given), continuing past errors;
-    /// the first error is returned after the rest were tried.
-    async fn stop_local(&self, by: StoppedBy, before: Option<u64>) -> anyhow::Result<usize> {
+    /// when `include_receivers` is `false`, permanent `Source::Receiver` shares are left live.
+    /// The first error is returned after the rest were tried.
+    async fn stop_local(
+        &self,
+        by: StoppedBy,
+        before: Option<u64>,
+        include_receivers: bool,
+    ) -> anyhow::Result<usize> {
         let mut n = 0;
         let mut first = None;
         for s in self.mine().await? {
+            if !include_receivers && s.source == Source::Receiver {
+                continue;
+            }
             if before.is_some_and(|b| s.created_ms > b) {
                 continue;
             }
@@ -1744,7 +1761,7 @@ impl Engine {
         self.store.set_enabled(false).await?;
         // A publish card still on screen must not outlive the switch (§7.4).
         ::tools::approval::dismiss_tool(PUBLISH_TOOL).await;
-        self.stop_local(StoppedBy::SwitchOff, None).await?;
+        self.stop_local(StoppedBy::SwitchOff, None, true).await?;
         Ok(())
     }
 
@@ -1882,8 +1899,8 @@ impl Engine {
             if !under || s.state != ShareState::Pending {
                 continue;
             }
-            // M7: a share asked for before a Stop all never goes live after it.
-            if stop_all.is_some_and(|b| s.created_ms <= b) {
+            // M7: a temporary share asked for before a Stop all never goes live after it.
+            if s.source != Source::Receiver && stop_all.is_some_and(|b| s.created_ms <= b) {
                 let _ = self.stop(&s.id, StoppedBy::User).await;
                 continue;
             }
@@ -1968,8 +1985,10 @@ impl Attachment for Engine {
             }
         }
         if let Some(stop_all) = welcome.stop_all_ms {
-            // Every share asked for before it, pending ones included (M7).
-            let _ = self.stop_local(StoppedBy::User, Some(stop_all.saturating_sub(1))).await;
+            // Every temporary share asked for before it, pending ones included (M7); event receivers stay live.
+            let _ = self
+                .stop_local(StoppedBy::User, Some(stop_all.saturating_sub(1)), false)
+                .await;
         }
         if self.store.stop_all_pending().await.ok().flatten().is_some()
             && let Err(e) = control.stop_all().await
@@ -2022,6 +2041,9 @@ impl Attachment for Engine {
                 };
                 let Ok(mine) = self.mine().await else { return };
                 for s in mine {
+                    if k.reason == KillReason::StopAll && s.source == Source::Receiver {
+                        continue;
+                    }
                     if k.host.as_deref().is_none_or(|h| h == s.host) {
                         let _ = self.stop(&s.id, by).await;
                     }
@@ -2053,7 +2075,7 @@ impl Attachment for Engine {
     }
 
     async fn removed(&self) {
-        let _ = self.stop_local(StoppedBy::User, None).await;
+        let _ = self.stop_local(StoppedBy::User, None, true).await;
         // TODO(210-M2): drop the stale `mesh/share_key` and `share/*` rows. Not done: a
         // `revoked` answer alone does not prove this engine left the family, and deleting a
         // replicated vault row while still paired would delete the family's key.
@@ -3910,10 +3932,10 @@ mod tests {
         assert_eq!(explicit_rx.state, "live");
     }
 
-    /// 231: a receiver share survives `stop_at_start` (even under a non-reserved name) and is
-    /// remounted by `restore`, while `stop_all` and `disable` still stop it.
+    /// 231: a receiver share survives `stop_at_start` (even under a non-reserved name) and
+    /// `stop_all` (which stops only temporary shares), while stopping by id or `disable` still stops it.
     #[tokio::test]
-    async fn receiver_survives_stop_at_start_and_stops_on_stop_all_and_disable() {
+    async fn receiver_survives_stop_at_start_and_stop_all_and_stops_on_id_and_disable() {
         let (_d, e) = engine(8).await;
         // Note: no reserved name row in `share_names` — receiver must still survive stop_at_start.
         let rx = Share {
@@ -3947,11 +3969,53 @@ mod tests {
             Lookup::Found(m, rest) if m.share == "rx1" && rest == "/ep"
         ));
 
-        // Stop all stops the receiver too.
+        // With both a live receiver and a live port share, Stop all stops only the port share
+        // and leaves the receiver live and routed (and omitted from RoutesPut::published_ms so
+        // the edge does not refuse it as stopped_all on reconnect).
+        let port = Share {
+            id: "p1".into(),
+            host: "demo.sky.tun.zip".into(),
+            path: "/".into(),
+            url: "https://demo.sky.tun.zip/".into(),
+            source: Source::Port(5173),
+            ..share("p1", 3, ShareState::Live, Access::Public)
+        };
+        put_approved(&e, &port).await;
+        e.restore().await;
+        assert!(e.table.routes("p1"));
+        assert!(e.table.routes("rx1"));
+
         let out = e.stop_all().await.unwrap();
-        assert_eq!(out.stopped, 1);
+        assert_eq!(out.stopped, 1, "only the temporary port share counts as stopped");
+        assert!(out.edge_pending.is_some(), "detached engine still reports edge_pending");
+        let stopped_port = e.store.get("p1").await.unwrap().unwrap();
+        assert_eq!(
+            (stopped_port.state, stopped_port.stopped_by),
+            (ShareState::Stopped, Some(StoppedBy::User))
+        );
+        assert!(!e.table.routes("p1"));
+        assert_eq!(
+            e.store.get("rx1").await.unwrap().unwrap().state,
+            ShareState::Live,
+            "receiver stays live across Stop all"
+        );
+        assert!(e.table.routes("rx1"));
+        assert_eq!(crate::receiver::status_on(&e).await.state, "live");
+
+        let routes = e.routes_put().await;
+        assert_eq!(routes.hosts, vec!["events.rand99.tun.zip".to_owned()]);
+        assert!(
+            routes.stopped_hosts(u64::MAX).is_empty(),
+            "receiver host is not rejected by edge stopped_all check"
+        );
+
+        // Stopping explicitly by id still stops the receiver.
+        e.stop("rx1", StoppedBy::User).await.unwrap();
         let stopped = e.store.get("rx1").await.unwrap().unwrap();
-        assert_eq!((stopped.state, stopped.stopped_by), (ShareState::Stopped, Some(StoppedBy::User)));
+        assert_eq!(
+            (stopped.state, stopped.stopped_by),
+            (ShareState::Stopped, Some(StoppedBy::User))
+        );
         assert!(!e.table.routes("rx1"));
         assert_eq!(crate::receiver::status_on(&e).await.state, "stopped");
 

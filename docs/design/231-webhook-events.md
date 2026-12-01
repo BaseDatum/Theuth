@@ -38,7 +38,7 @@ integration), wiring in `crates/theuth`.
 - Permanent: `expires_ms: None` end to end (publish, pending-cert path, `share_requests`, `go_live`); a
   receiver survives `stop_at_start()`; it does not count against `max_live`; no PortGuard/DirPin.
 - `share_publish` (agent tool) cannot create a receiver; only `share::receiver::ensure` with an owner press.
-- `Stop all` and switching sharing off stop receivers too (kill switch). Re-enabling needs a new owner press.
+- `Stop all` stops all temporary shares only (event endpoints are not affected). Stopping the receiver share by id or switching sharing off still stops receivers; re-enabling needs a new owner press.
 - `Proxy::handle`: for a `Source::Receiver` mount, after host lookup and the SNI/Host same-name check and
   **before** `gate.step`, call the installed handler with the request, the path rest and the PROXY v2
   visitor address; responses keep `until_stopped`. No handler installed → `503`.

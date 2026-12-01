@@ -70,7 +70,7 @@ function engine(rows: Share[], edge_pending: string | null = null) {
   const api = {
     share_stop: async (id: string): Promise<Stopped> => {
       calls.push(['share_stop', [id]])
-      const targets = id === 'all' ? rows : rows.filter((s) => s.id === id)
+      const targets = id === 'all' ? rows.filter((s) => s.source !== 'receiver') : rows.filter((s) => s.id === id)
       for (const s of targets) usePublicShares.getState().changed({ ...s, state: 'stopped', stopped_by: 'user' })
       return { stopped: targets.length, edge_pending }
     },
@@ -107,7 +107,7 @@ test('permanent events receiver share is excluded from the pill and untouched by
   expect(pill()?.textContent).toContain('Public · demo.sky.tun.zip · 41m')
 
   await act(async () => inlineStop()!.click())
-  expect(calls).toEqual([['share_stop', ['demo']]])
+  expect(calls).toEqual([['share_stop', ['all']]])
   expect(usePublicShares.getState().shares.rx?.state).toBe('live')
   expect(usePublicShares.getState().shares.demo?.state).toBe('stopped')
   expect(pill()).toBeNull()
