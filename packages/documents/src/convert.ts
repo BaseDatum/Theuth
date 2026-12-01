@@ -436,6 +436,11 @@ function outlineLine(b: DocBlock): string {
     return `${tag(b)}${lines[0] ?? ""}${lines.length > 1 ? ` … (${lines.length} lines)` : ""}`;
   }
   if (b.type === "table") return textOf(b);
+  if (b.type === "image") {
+    const label = b.props.caption || b.props.name || b.props.url;
+    if (!label) return "[image]";
+    return `[image] ${label.length > TRUNCATE ? `${label.slice(0, TRUNCATE)}…` : label}`;
+  }
   const t = textOf(b);
   return `${tag(b)}${t.length > TRUNCATE ? `${t.slice(0, TRUNCATE)}…` : t}`;
 }

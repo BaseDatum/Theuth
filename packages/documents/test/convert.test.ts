@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { blocks, frontmatterOf, importMarkdown, isOurs, lcs, markdown, open, outline, type Open } from "../src/convert.ts";
-import { FRAGMENT } from "../src/schema.ts";
+import { blocks, editor, frontmatterOf, importMarkdown, isOurs, lcs, markdown, open, outline, type Open } from "../src/convert.ts";
+import { domWindow } from "../src/inproc/dom.ts";
+import { FRAGMENT, parseImageBlock } from "../src/schema.ts";
 
 /** A fresh mirror with `text` imported as a knowledge document (frontmatter on). */
 async function doc(text: string, frontmatter = true): Promise<Open> {
@@ -43,6 +44,8 @@ describe("markdown round trip per block type", () => {
     // 71 §2.3: a board's prose anchor survives BlockNote's link gate; so does a `theuth:` note citation
     // (schema.ts allowlists the scheme, 144 §6).
     ["code: link", "See [parse()](code:crates/surface/src/lib.rs#L71-L84) and [x](theuth://notes/1).", "See [parse()](code:crates/surface/src/lib.rs#L71-L84) and [x](theuth://notes/1)."],
+    ["image with relative attachment src", "![](attachments/abc.png)", "![](attachments/abc.png)"],
+    ["image with alt name", "![diagram](attachments/abc123.png)", "![diagram](attachments/abc123.png)"],
   ];
   for (const [name, md, expected] of cases) {
     test(name, async () => {
@@ -64,6 +67,48 @@ describe("markdown round trip per block type", () => {
     const b = blocks(o)[0];
     expect(b?.type).toBe("codeBlock");
     expect(b?.props).toMatchObject({ language: "mermaid" });
+  });
+
+  test("an <img src=\"attachments/abc.png\"> parses with relative url and round-trips to markdown", async () => {
+    const win = domWindow();
+    const g = globalThis as { window?: unknown; document?: unknown };
+    const prevWin = g.window;
+    const prevDoc = g.document;
+    g.window = win;
+    g.document = win.document;
+    try {
+      const parsed = editor.editor.tryParseHTMLToBlocks('<img src="attachments/abc.png" alt="shot">');
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0]?.type).toBe("image");
+      expect(parsed[0]?.props).toMatchObject({ url: "attachments/abc.png", name: "shot" });
+      const md = (await editor.blocksToMarkdownLossy(parsed)).trim();
+      expect(md).toBe("![shot](attachments/abc.png)");
+
+      const bare = editor.editor.tryParseHTMLToBlocks('<img src="attachments/abc.png">');
+      expect(bare[0]?.type).toBe("image");
+      expect(bare[0]?.props).toMatchObject({ url: "attachments/abc.png" });
+      expect((await editor.blocksToMarkdownLossy(bare)).trim()).toBe("![](attachments/abc.png)");
+    } finally {
+      g.window = prevWin;
+      g.document = prevDoc;
+    }
+  });
+
+  test("parseImageBlock reads getAttribute('src') even when el.src resolves against baseURI", () => {
+    const win = domWindow();
+    const img = win.document.createElement("img");
+    img.setAttribute("src", "attachments/abc.png");
+    img.setAttribute("alt", "clip");
+    // Simulate a real browser DOM where `.src` resolves relative paths against `document.baseURI`.
+    Object.defineProperty(img, "src", { value: "http://localhost:5173/notes/attachments/abc.png", configurable: true });
+    expect(parseImageBlock(img)).toMatchObject({ url: "attachments/abc.png", name: "clip" });
+
+    const fig = win.document.createElement("figure");
+    const cap = win.document.createElement("figcaption");
+    cap.textContent = "My caption";
+    fig.appendChild(img);
+    fig.appendChild(cap);
+    expect(parseImageBlock(fig)).toMatchObject({ url: "attachments/abc.png", name: "clip", caption: "My caption" });
   });
 });
 
@@ -257,6 +302,13 @@ describe("outline", () => {
     const line = outline(o).outline.split("\n")[0]!;
     expect(line.endsWith("…")).toBe(true);
     expect(line.length).toBeLessThan(36 + 1 + 122);
+  });
+
+  test("image block shows [image] <caption or name> in outline", async () => {
+    const o = await doc("![architecture](attachments/abc.png)\n\n![](attachments/def.png)\n", false);
+    const lines = outline(o).outline.split("\n");
+    expect(lines[0]).toMatch(/^[0-9a-f-]{36} \[image\] architecture$/);
+    expect(lines[1]).toMatch(/^[0-9a-f-]{36} \[image\] attachments\/def\.png$/);
   });
 });
 

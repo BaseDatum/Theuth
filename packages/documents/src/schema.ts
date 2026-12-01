@@ -1,7 +1,7 @@
 /**
  * The one block schema every theuth document uses (design 59 §9.2, §4.5): BlockNote's
- * defaults minus the media blocks (image/video/audio/file — attachments live elsewhere)
- * plus the custom `frontmatter` block a knowledge document carries first.
+ * defaults minus the non-image media blocks (video/audio/file) plus the custom `frontmatter`
+ * block a knowledge document carries first.
  *
  * Imported by the helper (`inproc.ts`, headless, embedded in `t`) and by the desktop UI, so this file
  * must stay free of Node-only and React imports. The frontmatter block's *config*
@@ -16,9 +16,13 @@ import {
   type PartialBlockNoDefaults,
   createBlockConfig,
   createBlockSpec,
+  createImageBlockConfig,
   defaultBlockSpecs,
   defaultInlineContentSpecs,
   defaultStyleSpecs,
+  imageParse,
+  imageRender,
+  imageToExternalHTML,
 } from "@blocknote/core";
 
 /** Name of the `Y.XmlFragment` a document's blocks live in (59 §4.2 `fragment`). */
@@ -55,6 +59,35 @@ export const frontmatterSpec = createBlockSpec(frontmatterConfig, {
   toExternalHTML: () => ({ dom: document.createElement("span") }),
 })();
 
+/** The image block's config (BlockNote's default); shared between headless helper and UI. */
+export const imageConfig = createImageBlockConfig({});
+
+const rawImageParse = imageParse();
+
+/**
+ * Parse `<img>` / `<figure>` reading `getAttribute("src")` rather than `el.src` so relative
+ * attachment paths (`attachments/<sha16>.<ext>`) are not resolved against `document.baseURI`.
+ */
+export function parseImageBlock(element: HTMLElement) {
+  const parsed = rawImageParse(element);
+  if (!parsed) return undefined;
+  const img = element.tagName === "IMG" ? element : element.querySelector("img");
+  if (!img) return parsed;
+  const rawSrc = img.getAttribute("src")?.trim() || undefined;
+  return { ...parsed, url: rawSrc };
+}
+
+/** Default image spec with relative-src-preserving parser; the UI substitutes a pinning render. */
+export const imageSpec = createBlockSpec(imageConfig, {
+  meta: {
+    fileBlockAccept: ["image/*"],
+  },
+  parse: parseImageBlock,
+  render: imageRender(),
+  toExternalHTML: imageToExternalHTML(),
+  runsBefore: ["file"],
+})();
+
 /** Every default block the schema keeps (59 §9.2); `toggleListItem` allowed, exports as a bullet. */
 const {
   audio: _audio,
@@ -65,15 +98,17 @@ const {
 } = defaultBlockSpecs;
 
 /**
- * Build the schema around a frontmatter spec whose config is {@link frontmatterConfig}. `codeBlock` may be
- * substituted the same way (UI: languages table + diagram render), provided its config is the default's.
+ * Build the schema around a frontmatter spec whose config is {@link frontmatterConfig}. `codeBlock` and `image` may be
+ * substituted the same way (UI: languages table + diagram render; pinned attachment render), provided their configs
+ * match the defaults.
  */
 export function createDocumentSchema(
   frontmatter: BlockSpec<"frontmatter", typeof frontmatterConfig.propSchema, "none">,
   codeBlock: BlockSpec<"codeBlock", { language: { default: string } }, "plain"> = keptBlockSpecs.codeBlock,
+  image: BlockSpec<"image", typeof imageConfig.propSchema, "none"> = imageSpec,
 ) {
   return BlockNoteSchema.create({
-    blockSpecs: { ...keptBlockSpecs, codeBlock, frontmatter },
+    blockSpecs: { ...keptBlockSpecs, codeBlock, image, frontmatter },
     inlineContentSpecs: defaultInlineContentSpecs,
     styleSpecs: defaultStyleSpecs,
   });
@@ -106,4 +141,5 @@ export const SLASH_MENU_BLOCKS = [
   "table",
   "quote",
   "divider",
+  "image",
 ] as const;
