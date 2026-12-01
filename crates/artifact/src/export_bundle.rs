@@ -1,7 +1,7 @@
 //! Note bundle export: `.zip` archive containing the note's PDF, rewritten Markdown,
 //! original attachment images, rendered diagrams + sources, tables (CSV / MD / PNG), and a manifest.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Write as _};
 use std::ops::Range;
 use std::path::Path;
@@ -25,6 +25,10 @@ use crate::{ShowArgs, Source, mesh, pdf};
 const BUNDLE_DIAGRAM_WIDTH: u32 = 1200;
 /// Device-pixel ratio for bundle diagram PNGs (clamped to max 3 by snapshot contract).
 const BUNDLE_DIAGRAM_SCALE: u32 = 3;
+/// Table snapshot width (CSS px) for bundle exports.
+const BUNDLE_TABLE_WIDTH: u32 = 960;
+/// Device-pixel ratio for bundle table PNGs.
+const BUNDLE_TABLE_SCALE: u32 = 3;
 
 /// `manifest.json` schema (version 1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,11 +317,61 @@ impl State {
             ));
         }
 
-        // 4. Collect tables (CSV + raw GFM markdown; PNG added in step 2).
+        // 4. Collect tables (PNG via json-render Table snapshot with Typst fallback, CSV, raw MD).
         let tables = parse_gfm_tables(&clean_md);
+        let table_specs: Vec<Result<String, String>> = tables.iter().map(table_spec_json).collect();
+        let drawn_tables = futures::future::join_all(table_specs.iter().map(|spec_res| async {
+            match spec_res {
+                Ok(spec_json) => Some(
+                    snapshot::render_gated(
+                        snapshot_live,
+                        &self.rt,
+                        snapshot::FenceLang::JsonRender,
+                        spec_json,
+                        BUNDLE_TABLE_WIDTH,
+                        snapshot::Appearance::Light,
+                        BUNDLE_TABLE_SCALE,
+                    )
+                    .await,
+                ),
+                Err(_) => None,
+            }
+        }))
+        .await;
+
         let mut table_entries: Vec<(ZipEntry, ManifestFile)> = Vec::new();
-        for (i, tbl) in tables.iter().enumerate() {
+        for (i, (tbl, outcome)) in tables.iter().zip(drawn_tables).enumerate() {
             let idx = (i + 1) as u32;
+
+            let table_png = match outcome {
+                Some(SnapshotOutcome::Done { png, .. }) => Ok(png),
+                _ => {
+                    let typst_src = table_to_typst(tbl);
+                    pdf::render_typst_png(&typst_src, &self.fonts)
+                        .await
+                        .map_err(|e| format!("{e:#}"))
+                }
+            };
+            match table_png {
+                Ok(png) => {
+                    let png_rel = format!("tables/{idx:02}.png");
+                    table_entries.push((
+                        ZipEntry {
+                            rel_path: png_rel.clone(),
+                            bytes: png,
+                        },
+                        ManifestFile {
+                            path: png_rel,
+                            kind: ManifestKind::Table,
+                            role: ManifestRole::Render,
+                            index: idx,
+                            caption: None,
+                        },
+                    ));
+                }
+                Err(e) => warnings.push(format!("table {idx:02}: PNG not rendered ({e})")),
+            }
+
             match table_to_csv(tbl) {
                 Ok(csv_bytes) => {
                     let csv_rel = format!("tables/{idx:02}.csv");
@@ -690,6 +744,73 @@ pub(crate) fn parse_gfm_tables(md: &str) -> Vec<ParsedTable> {
     tables
 }
 
+/// Build a valid `json-render` spec containing a single `Table` component for `table`.
+pub(crate) fn table_spec_json(table: &ParsedTable) -> Result<String, String> {
+    if table.headers.is_empty() {
+        return Err("table has no columns".to_owned());
+    }
+    let mut elements = BTreeMap::new();
+    elements.insert(
+        "table".to_owned(),
+        surface::Element {
+            component: surface::Component::Table(surface::TableProps {
+                columns: table.headers.clone(),
+                rows: table.rows.clone(),
+            }),
+            children: Vec::new(),
+        },
+    );
+    let spec = surface::Spec {
+        root: "table".to_owned(),
+        elements,
+    };
+    serde_json::to_string(&spec).map_err(|e| e.to_string())
+}
+
+/// Build a self-contained single-page Typst document rendering `table` (fallback when no client
+/// snapshot renderer is connected).
+fn table_to_typst(table: &ParsedTable) -> String {
+    let cols = table.headers.len().max(1);
+    let mut out = String::from(
+        "#set page(width: auto, height: auto, margin: 16pt, fill: white)\n\
+         #set text(font: (\"Newsreader\", \"Libertinus Serif\", \"New Computer Modern\"), size: 11pt, fill: rgb(\"#1a1612\"))\n\
+         #set table(\n\
+           stroke: 0.5pt + rgb(\"#d4d0c8\"),\n\
+           inset: (x: 10pt, y: 7pt),\n\
+           fill: (_, y) => if y == 0 { rgb(\"#f5f3ef\") } else if calc.odd(y) { white } else { rgb(\"#faf9f6\") },\n\
+         )\n\
+         #show table.cell.where(y: 0): strong\n",
+    );
+    out.push_str(&format!("#table(\n  columns: {cols},\n"));
+    for cell in &table.headers {
+        out.push_str("  [#(\"");
+        push_typst_string_escaped(&mut out, cell);
+        out.push_str("\")],\n");
+    }
+    for row in &table.rows {
+        for cell in row {
+            out.push_str("  [#(\"");
+            push_typst_string_escaped(&mut out, cell);
+            out.push_str("\")],\n");
+        }
+    }
+    out.push_str(")\n");
+    out
+}
+
+fn push_typst_string_escaped(out: &mut String, s: &str) {
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+}
+
 /// Serialize `table` to RFC 4180 CSV bytes.
 pub(crate) fn table_to_csv(table: &ParsedTable) -> Result<Vec<u8>, String> {
     let mut wtr = csv::Writer::from_writer(Vec::new());
@@ -864,12 +985,13 @@ mod tests {
         let files = read_zip_entries(&zip_bytes);
         let slug = "Q3 Review";
 
-        // Expected files present.
+        // Expected files present (tables/01.png comes from the Typst fallback when no renderer).
         for expected in [
             format!("{slug}/{slug}.pdf"),
             format!("{slug}/{slug}.md"),
             format!("{slug}/images/01-arch.png"),
             format!("{slug}/diagrams/01-mermaid.mmd"),
+            format!("{slug}/tables/01.png"),
             format!("{slug}/tables/01.csv"),
             format!("{slug}/tables/01.md"),
             format!("{slug}/manifest.json"),
@@ -880,6 +1002,17 @@ mod tests {
                 files.keys().collect::<Vec<_>>()
             );
         }
+
+        // Typst fallback produced a valid, Stored PNG for table 01.
+        assert!(
+            files[&format!("{slug}/tables/01.png")]
+                .0
+                .starts_with(&[0x89, b'P', b'N', b'G'])
+        );
+        assert_eq!(
+            files[&format!("{slug}/tables/01.png")].1,
+            CompressionMethod::Stored
+        );
 
         // Compression methods: Stored for pdf/png, Deflated for text.
         assert_eq!(
@@ -997,7 +1130,8 @@ mod tests {
         assert!(files[&png_key].0.starts_with(&[0x89, b'P', b'N', b'G']));
         assert_eq!(files[&png_key].1, CompressionMethod::Stored);
 
-        // Renderer received high-res 1200px scale 3 request for the bundle diagram.
+        // Renderer received high-res 1200px scale 3 request for the diagram AND 960px scale 3
+        // json-render Table request for table 01.
         {
             let seen = seen.lock().unwrap();
             assert!(
@@ -1005,7 +1139,29 @@ mod tests {
                     .any(|req| req.lang == FenceLang::Mermaid && req.width == 1200 && req.scale == 3),
                 "expected 1200px scale 3 mermaid request, got {seen:?}"
             );
+            let tbl_req = seen
+                .iter()
+                .find(|req| {
+                    req.lang == FenceLang::JsonRender && req.width == 960 && req.scale == 3
+                })
+                .expect("expected 960px scale 3 json-render table request");
+            let parsed = surface::parse(&tbl_req.source).expect("table spec must validate");
+            let root = parsed.spec.elements.get(&parsed.spec.root).unwrap();
+            assert_eq!(
+                root.component,
+                surface::Component::Table(surface::TableProps {
+                    columns: vec!["Metric".into(), "Value".into()],
+                    rows: vec![
+                        vec!["Latency".into(), "12ms".into()],
+                        vec!["Errors".into(), "0".into()],
+                    ],
+                })
+            );
         }
+        let tbl_png_key = format!("{slug}/tables/01.png");
+        assert!(files.contains_key(&tbl_png_key), "missing {tbl_png_key}");
+        assert!(files[&tbl_png_key].0.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert_eq!(files[&tbl_png_key].1, CompressionMethod::Stored);
 
         // Rewritten markdown keeps fence AND inserts link to rendered diagram PNG.
         let md = String::from_utf8(files[&format!("{slug}/{slug}.md")].0.clone()).unwrap();
@@ -1080,6 +1236,42 @@ mod tests {
             stripped,
             "# Title\n\n```html\n<!-- keep-me -->\n```\n\nBody\n"
         );
+    }
+
+    #[tokio::test]
+    async fn bundle_table_special_chars_escape_for_csv_and_typst_fallback() {
+        let (state, dir) = open().await;
+        let md = concat!(
+            "# Special Table\n\n",
+            "| Key | Value |\n",
+            "| --- | --- |\n",
+            "| price | $100, \"quoted\" |\n",
+            "| markup | #hash *star* a_b <tag> \\\\slash |\n",
+        );
+        let dest = dir.path().join("special.zip");
+        let r = state
+            .export_doc_gated(
+                ExportDoc {
+                    title: "Special Table".into(),
+                    format: ExportFormat::Bundle,
+                    markdown: md.into(),
+                    dest: Some(dest.clone()),
+                    assets: Vec::new(),
+                    record: None,
+                    doc: None,
+                    clean_markdown: None,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+
+        let files = read_zip_entries(&std::fs::read(&dest).unwrap());
+        let png = &files["Special Table/tables/01.png"].0;
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+        let csv_text = String::from_utf8(files["Special Table/tables/01.csv"].0.clone()).unwrap();
+        assert!(csv_text.contains("\"$100, \"\"quoted\"\"\""), "{csv_text}");
     }
 
     #[test]
