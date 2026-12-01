@@ -81,3 +81,27 @@ export function assignLod(
   }
   return { lod, state: { since, demoted } }
 }
+
+export type CullFlags = {
+  lod: Lod
+  entered?: boolean
+  selected?: boolean
+  spot?: boolean
+  anchored?: boolean
+}
+
+/**
+ * Whether an off-reach card should render as a lightweight shell (frame + title only, no body/observers/snapshot).
+ * Never culls live cards, cards within `reach(view)`, unmeasured viewports, or cards that are entered, selected,
+ * spotlit, anchored (e.g. reply bubble), or awaiting auto-fit measurement (`card.fit`).
+ */
+export function culled(
+  card: Pick<Card, 'x' | 'y' | 'w' | 'h' | 'fit' | 'placeholder'>,
+  view: Box,
+  flags: CullFlags,
+): boolean {
+  if (view[2] <= 0 || view[3] <= 0) return false
+  if (flags.lod === 'live' || card.placeholder !== undefined || card.fit) return false
+  if (flags.entered || flags.selected || flags.spot || flags.anchored) return false
+  return !intersects([card.x, card.y, card.w, card.h], reach(view))
+}

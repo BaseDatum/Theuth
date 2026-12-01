@@ -9,7 +9,8 @@ import { useStore as useZustand } from 'zustand'
 import { CardBoundary, Chip, hostOf, KIND_NAME, LiveBody, Snapshot } from './cards/bodies'
 import { pageViewport } from './cards/PageCard'
 import { useWebPreview, WebFavicon } from './cards/WebCard'
-import { useCanvas, useCardLod, useIsSpot } from './context'
+import { useCanvas, useCardCulled, useCardLod, useIsAnchored, useIsSpot } from './context'
+import type { Lod } from './lod'
 import { LOCAL, OWNER, versionOf, type Card } from './model'
 import { archive, dim, patchCard, restore } from './ops'
 import { IN_PLACE } from './ops'
@@ -173,14 +174,43 @@ function Toolbar({ card, refreshPreview, fitNow, resetView }: { card: Card; refr
 
 export const CardNode = memo(function CardNode({ data, selected }: NodeProps<CardNodeType>) {
   const { card } = data
-  const { store, readOnly, enter, doc, stopCapturing, getBoard } = useCanvas()
+  const { store, readOnly } = useCanvas()
   const entered = useZustand(store, (s) => s.entered === card.id)
   const hovered = useZustand(store, (s) => s.hover === card.id)
+  const level = useCardLod(card.id)
+  const isSpot = useIsSpot(card.id)
+  const isAnchored = useIsAnchored(card.id)
+  const isCulled = useCardCulled(card.id)
+  const bare = isBare(card)
+  // Off-reach non-live cards render a lightweight shell (frame + title + handles only — no body, ResizeObserver, or snapshot image).
+  if (isCulled && level !== 'live' && !entered && !selected && !isSpot && !isAnchored && !card.fit && card.placeholder === undefined) {
+    const cls = ['wb-card', card.kind === 'sticky' && 'sticky', bare && 'bare', card.state === 'dimmed' && 'dimmed', hovered && 'hover'].filter(Boolean).join(' ')
+    return (
+      <>
+        <div className={cls} data-card={card.id} data-culled="" aria-label={`${KIND_NAME[card.kind]}: ${card.title}`}>
+          {bare ? (
+            card.title && <div className="wb-caption">{card.title}</div>
+          ) : (
+            <div className="wb-head">
+              <span className="wb-title">{card.title || 'Untitled'}</span>
+              <span className="wb-kind">{KIND_NAME[card.kind]}</span>
+            </div>
+          )}
+        </div>
+        {PORTS.map(([name, pos]) => (
+          <Handle key={name} id={`s-${name}`} type="source" position={pos} className="wb-handle" isConnectable={!readOnly} />
+        ))}
+      </>
+    )
+  }
+  return <CardFull card={card} selected={!!selected} level={level} entered={entered} hovered={hovered} isSpot={isSpot} />
+})
+
+function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: Card; selected: boolean; level: Lod; entered: boolean; hovered: boolean; isSpot: boolean }) {
+  const { store, readOnly, enter, doc, stopCapturing, getBoard } = useCanvas()
   // Hand (and Present, which locks it) pans: no card chrome there, a click-selected card included.
   const hand = useZustand(store, (s) => s.mode === 'hand')
   const scrub = useZustand(store, (s) => s.scrub[card.id])
-  const level = useCardLod(card.id)
-  const isSpot = useIsSpot(card.id)
   const source = versionOf(card, scrub)?.source
   const web = source?.t === 'web' ? source.url : null
   const refreshPreview = useWebPreview(card)
@@ -392,4 +422,4 @@ export const CardNode = memo(function CardNode({ data, selected }: NodeProps<Car
       ))}
     </>
   )
-})
+}

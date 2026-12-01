@@ -29,7 +29,7 @@ import { FreeInk, indexInk, indexPinnedMarks } from './InkLayer'
 import { ERASER_PX, HOVER_IDLE_MS, hoverLook } from './hover'
 import { menuOpens, MultiTap, PALM_MS, palmActive, penPoints, pointerKind, routePointer, StrokeSamples, type PointerKind } from './input'
 import { LinkEdge } from './LinkEdge'
-import { assignLod, BUDGETED, CHEAP, emptyLodState } from './lod'
+import { assignLod, BUDGETED, CHEAP, culled, emptyLodState } from './lod'
 import { beside } from './beside'
 import { WB_SCHEMA, type Board, type Box, type Id, type Port, type Stroke } from './model'
 import { addCard, addFrame, addLink, addStrokes, eraseStrokes, holdGroup, moveItems, pinMark, raise, setSnap, setSnaps, archive, removeLink, removeFrame, dim } from './ops'
@@ -177,6 +177,8 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
       createCanvasLiveStore({
         board: src.get(),
         lod: {},
+        culled: {},
+        anchored: {},
         spot: null,
         inkByCard: indexInk(src.get().ink),
         pinnedByCard: indexPinnedMarks(src.get().marks),
@@ -197,6 +199,17 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     sync()
     return src.subscribe(sync)
   }, [src, live])
+  useLayoutEffect(() => {
+    const next: Record<Id, true> = {}
+    if (anchored) {
+      for (const a of anchored) if (a.card) next[a.card] = true
+    }
+    const prev = live.getState().anchored
+    const nextKeys = Object.keys(next)
+    if (nextKeys.length !== Object.keys(prev).length || nextKeys.some((k) => !prev[k])) {
+      live.setState({ anchored: next })
+    }
+  }, [anchored, live])
   const lodState = useRef(emptyLodState())
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [rubber, setRubber] = useState<Rubber | null>(null)
@@ -365,12 +378,16 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const recomputeLod = useCallback(() => {
     const v = viewRef.current
     const b = boardRef.current
-    const r = assignLod(shownCards(b), {
-      zoom: v.zoom, view: worldView(), budget: host.liveBudget, entered: store.getState().entered, now: Date.now(), state: lodState.current,
+    const view = worldView()
+    const st = store.getState()
+    const cards = shownCards(b)
+    const r = assignLod(cards, {
+      zoom: v.zoom, view, budget: host.liveBudget, entered: st.entered, now: Date.now(), state: lodState.current,
     })
     lodState.current = r.state
     const next = { ...r.lod }
-    const prevLod = live.getState().lod
+    const prevState = live.getState()
+    const prevLod = prevState.lod
     // A card about to be demoted with a stale snapshot stays live for one capture first.
     for (const [id, was] of Object.entries(prevLod)) {
       const c = b.cards[id]
@@ -384,10 +401,31 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         }, 0)
       })
     }
-    const keys = Object.keys(next)
-    if (keys.length !== Object.keys(prevLod).length || keys.some((k) => prevLod[k] !== next[k])) {
-      live.setState({ lod: next })
-      scheduleSnapshots()
+    const selSet = new Set(st.selection)
+    const nextCulled: Record<Id, true> = {}
+    for (const c of cards) {
+      if (
+        culled(c, view, {
+          lod: next[c.id] ?? 'chip',
+          entered: c.id === st.entered,
+          selected: selSet.has(c.id),
+          spot: c.id === prevState.spot,
+          anchored: prevState.anchored[c.id] === true,
+        })
+      ) {
+        nextCulled[c.id] = true
+      }
+    }
+    const lodKeys = Object.keys(next)
+    const lodChanged = lodKeys.length !== Object.keys(prevLod).length || lodKeys.some((k) => prevLod[k] !== next[k])
+    const culledKeys = Object.keys(nextCulled)
+    const culledChanged = culledKeys.length !== Object.keys(prevState.culled).length || culledKeys.some((k) => prevState.culled[k] !== nextCulled[k])
+    if (lodChanged || culledChanged) {
+      live.setState({
+        ...(lodChanged ? { lod: next } : {}),
+        ...(culledChanged ? { culled: nextCulled } : {}),
+      })
+      if (lodChanged) scheduleSnapshots()
     }
   }, [captureCard, host.liveBudget, live, scheduleSnapshots, store, worldView])
   useEffect(recomputeLod, [board, entered, size, recomputeLod])
@@ -1351,8 +1389,9 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
           panActivationKeyCode="Space"
           zoomOnDoubleClick={false}
           deleteKeyCode={null}
-          // Cull off-screen nodes/edges once the viewport has real dimensions (jsdom stays 0×0 without layout).
-          onlyRenderVisibleElements={size.w > 0 && size.h > 0}
+          // Keep false: React Flow culls at the exact viewport edge and would unmount live cards inside lod's 1.5× reach;
+          // off-reach non-live cards instead collapse to a lightweight shell in CardNode.
+          onlyRenderVisibleElements={false}
           minZoom={0.1}
           maxZoom={4}
           fitView={hasCards}

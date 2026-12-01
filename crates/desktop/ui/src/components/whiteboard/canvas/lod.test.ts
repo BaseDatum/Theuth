@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mkCard } from './fixtures/testing'
-import { assignLod, emptyLodState, naturalLod, type LodState } from './lod'
+import { assignLod, culled, emptyLodState, naturalLod, type LodState } from './lod'
 import type { Card } from './model'
 
 const VIEW: [number, number, number, number] = [0, 0, 1000, 800]
@@ -82,5 +82,27 @@ describe('LOD (§8.5)', () => {
     const p = page('p', 0)
     const r = assignLod([p], { zoom: 1, view: VIEW, budget: 4, entered: null, now: 60_000, state: { since: { p: 0 }, demoted: {} } })
     expect(r.lod.p).toBe('live')
+  })
+
+  it('culled: shells non-live cards outside reach(view), but keeps live, in-reach, entered, selected, spot, anchored, and pending-fit cards', () => {
+    const far = mkCard('far', 2000, 0, 300, 200, { kind: 'page', snap })
+    const near = mkCard('near', 1100, 0, 300, 200, { kind: 'page', snap }) // off viewport (1000) but inside reach (1250)
+    // Off-reach and not live → culled to lightweight shell.
+    expect(culled(far, VIEW, { lod: 'snapshot' })).toBe(true)
+    expect(culled(far, VIEW, { lod: 'chip' })).toBe(true)
+    // Inside reach(view) (even if off the exact viewport edge) → never culled.
+    expect(culled(near, VIEW, { lod: 'snapshot' })).toBe(false)
+    expect(culled(near, VIEW, { lod: 'live' })).toBe(false)
+    // Live cards → never culled even if far.
+    expect(culled(far, VIEW, { lod: 'live' })).toBe(false)
+    // Special states → never culled even if far & non-live.
+    expect(culled(far, VIEW, { lod: 'chip', entered: true })).toBe(false)
+    expect(culled(far, VIEW, { lod: 'chip', selected: true })).toBe(false)
+    expect(culled(far, VIEW, { lod: 'chip', spot: true })).toBe(false)
+    expect(culled(far, VIEW, { lod: 'chip', anchored: true })).toBe(false)
+    expect(culled({ ...far, fit: true }, VIEW, { lod: 'chip' })).toBe(false)
+    expect(culled({ ...far, placeholder: 'working' }, VIEW, { lod: 'chip' })).toBe(false)
+    // Unmeasured viewport (0×0) → never culled.
+    expect(culled(far, [0, 0, 0, 0], { lod: 'chip' })).toBe(false)
   })
 })

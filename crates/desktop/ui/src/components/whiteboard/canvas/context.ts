@@ -14,6 +14,10 @@ import type { WbStore } from './store'
 export type CanvasLiveState = {
   board: Board
   lod: Record<Id, Lod>
+  /** Off-reach non-live cards reduced to a lightweight shell (recomputed on move end, never per frame). */
+  culled: Record<Id, true>
+  /** Cards currently carrying an anchored overlay (e.g. reply bubble). */
+  anchored: Record<Id, true>
   spot: Id | null
   /** Strokes by anchor card ('' = free), oldest first; structurally shared per card. */
   inkByCard: ReadonlyMap<Id, Stroke[]>
@@ -60,6 +64,16 @@ const NO_MARKS: Mark[] = []
 export function useCardLod(id: Id): Lod {
   const { live } = useCanvas()
   return useZustand(live, (s) => s.lod[id] ?? 'chip')
+}
+
+export function useCardCulled(id: Id): boolean {
+  const { live } = useCanvas()
+  return useZustand(live, (s) => s.culled[id] === true)
+}
+
+export function useIsAnchored(id: Id): boolean {
+  const { live } = useCanvas()
+  return useZustand(live, (s) => s.anchored[id] === true)
 }
 
 export function useIsSpot(id: Id): boolean {
