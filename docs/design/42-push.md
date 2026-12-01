@@ -1,16 +1,30 @@
 # 42 — Push: wake a suspended phone when the engine has news
 
-Status: design v2 · 2026-11-27 (verified against `46f35e084`; v1 · 2026-11-23, v0 · 2026-09-17) ·
+Status: design v3 · 2026-12-01 (verified against `fc1e75f57`; v2 · 2026-11-27 against `46f35e084`, v1 · 2026-11-23, v0 · 2026-09-17) ·
 extends `31-link.md` §4.2 (relay frames), §5 (relay), §6 (link plugin), §7.7 (containers),
 §8.2 (phone behaviour), §8.3 (iOS packaging), §10 (threat model); `69-devices.md` decision 3
 (device registry); `155-activity.md` §7 (alerts); `25-desktop.md` §6 (notifications); and
-coordinates with `224` (cloud nodes), `225` (sealed vault), `226` (lean engines) and `227`
-(per-machine settings). §12 lists the amendments to 31 and the other designs. Nothing here
-is built: `rg -i 'apns|fcm|push_upstream|OP_PUSH'` over `crates/relay`, `crates/link` and
-`crates/desktop/src` finds nothing (2026-11-27).
+coordinates with `224` (cloud nodes), `225` (sealed vault), `226` (lean engines), `227`
+(per-machine settings), `228` (private relay bridge), `230` (harness integration) and `231`
+(webhook events). §12 lists the amendments to 31 and the other designs. Build contract for
+parallel lanes: [`42-push-contract.md`](./42-push-contract.md). Nothing here is built yet:
+`rg -i 'apns|fcm|push_upstream|OP_PUSH'` over `crates/relay`, `crates/link` and
+`crates/desktop/src` finds nothing (2026-12-01).
 
 Vocabulary follows `fd784d083`: **engine** is a running theuth (v0 said "harness");
 **harness** now means an ACP coding agent and does not appear here.
+
+## Changes since v2 (2026-11-27 → 2026-12-01, verified against `fc1e75f57`)
+
+| # | What changed | Why |
+|---|---|---|
+| W1 | Owner decisions (2026-12-01) locked: `relay.theuth.io` serves `--push-serve open`; Android id `io.theuth.android` Play-only first (family 3 UnifiedPush stays reserved in wire format, no sender built now); owner owns Firebase project & APNs key on operator relay; 225 `UnsealPrompt` wakes deferred to post-foundation notification pass (§0.6, §5.5, §7.3–7.5, §10, §13 opens 5/7/8/12) | Owner sign-off; scopes this build to phases 1–8 (iOS + Android Play/FCM + relay + engine + UI + deploy/docs) |
+| W2 | Production deploy target moved from k8s (`deploy/relay/k8s`, now rollback-only) to DigitalOcean droplet Docker Compose: `deploy/do/host/compose.yaml`, `deploy/do/host/.env.example`, `deploy/do/scripts/deploy.sh`, `deploy/do/README.md` (plus `deploy/relay/compose.yaml` for self-hosters) (§2.1, §5.5, §10 phase 5) | Production relay, iroh-relay and share edge now run on the DO droplet behind HAProxy (TCP SNI + PROXY v2) → Caddy (TLS, 1 XFF hop → `--proxy-hops 1`), with host secrets in `/srv/theuth/secrets/` (uid `65532:65532`, `0400`, mounted `:ro`) |
+| W3 | Engine RPC & peer refinements: add `RpcPeer::open_remote_device([u8; 32])` (leaving `RpcPeer::open_remote()` untouched) and `link_set_push(enabled: bool)` in `nodes::NetworkApi` alongside `device_push_register` (§2.2, §4.2, §6.2) | Keeping `open_remote()` avoids churning 6 unrelated crates (`share`, `cells`, `plugins`, `theuth`, `rpc-compose`); `link_set_push` toggles `link.push` live without touching `ConfigFlagKey` (which is duplicated in `ios_engine.rs`) |
+| W4 | `crates/link`, `crates/relay`, `crates/nodes` and `crates/roster` anchors re-verified after 335 commits (`656be3fcf`, `470ee3634`, `1380fd246`, `2869e040b`, `dab367b0d`) (§2.1–2.3, §6.4) | `link` added mode 3 desktop tunnel (`conn.rs:521-524`), `Reassembler` caps, non-blocking `try_send` pings (`uplink.rs:209-228`, `mesh_uplink.rs:242-253`); `roster::attention` moved `gather()` off-mailbox to `gather_snapshot()` (`:1756`) and already wakes immediately in `Message<RegisterSource>` (`:3506-3513`), leaving `SecretsEvent` subscription + `GetExternals::unlock_requests()` (`secrets/src/connections.rs:612`) for Phase 3 |
+| W5 | `crates/tauri-plugin-push` surface aligned with tree conventions: commands `plugin:push|register`, `unregister`, `status`, events `push-token`, `push-tapped`; CI-safe rule enforced (no `aps-environment` or `google-services.json` committed) (§7.1–7.4, §8.1) | Matches hyphenated event names used across `crates/desktop` (`ios-engine-ready`, `auth-browser-dismissed`, `hardware-keyboard`); conditional Gradle plugin in `gen/android/app/build.gradle.kts` and deferred `aps-environment` guarantee CI passes before owner portal setup |
+| W6 | UI & settings anchors re-verified after settings reorg (`88c4c0a91`, `4eb993f16`, `1fde9cee9`) and iOS pinch-zoom (`16740661a`) (§2.4, §7.3, §8.1–8.4) | Settings files live at `ui/src/components/settings/{registry.ts,scope.ts,SettingsPage.tsx,categories/general.tsx}` (`TAB_IDS` enforced by `registry.test.ts`); `Link.tsx:54-80` `DevicesTab` now gates `<NodeSide />` on `useQuerySupport(['link_status'])` (`bare` moved to `<Reachable />` `:312`); pinch-zoom (`isIosDevice()`) stays iOS-only; `App.tsx` anchors shifted (`:95`, `:472`, `:623`, `:880-894`) |
+| W7 | Designs 228, 230, 231 checked for interactions (§2.2–2.3, §12) | 228 confirms `theuth-relay` is independent of `iroh-relay` and LAN-only engines never hold the hub lease; 230 harness turns emit standard `TurnFinished` → `roster` alerts; 231 unapproved webhook endpoints file attention cards that flow through `roster::attention` automatically |
 
 ## Changes since v1 (2026-11-23 → 2026-11-27, verified against `46f35e084`)
 
@@ -99,16 +113,13 @@ Vocabulary follows `fd784d083`: **engine** is a running theuth (v0 said "harness
      suspend drain) and for any remote engine whose relay lacks push support, while
      preventing duplicates on push-enabled remote engines (on iOS during the grace
      window, and on Android for as long as the WebView runs).
-6. **Three token families.**
+6. **Token families (`1` APNs, `2` FCM built now; `3` UnifiedPush reserved).**
    - `1` APNs and `2` FCM (Firebase Installation ID): sent by a relay that holds the
-     publisher's credential.
-   - `3` UnifiedPush: the engine sends it itself, because no credential exists (the
-     endpoint is a capability URL and the payload is RFC 8291-encrypted to the device).
-   - Family 3 earns its place. Phones without Play services (GrapheneOS by default,
-     /e/OS, LineageOS) get no FCM, and self-hosters are over-represented among them.
-     It needs no operator and no upstream. The cost is contained: about 100 lines of
-     RFC 8291 in the engine and a connector library in the Android plugin.
-   - Family 3 ships last (§10 phase 9).
+     publisher's credential (owned by the operator on `relay.theuth.io`).
+   - `3` UnifiedPush: reserved in the wire format and schema for a future phase (for
+     phones without Google Play services). **Not built now** (owner decision 2026-12-01:
+     Android ships Play-only first as `io.theuth.android`, no `foss` flavor, no
+     UnifiedPush sender or connector in this build).
 7. **A relay is a set of routes `(family, app) → sender`, else upstream, else drop.**
    - Apple only accepts pushes signed by the team that published the bundle id, and
      FCM only from the Firebase project the app registered with. So one published
@@ -117,11 +128,12 @@ Vocabulary follows `fd784d083`: **engine** is a running theuth (v0 said "harness
    - The record names the app. A self-hoster with their own build configures their
      own key for their own bundle id/package and still forwards the official app's
      tokens upstream. Mixed fleets work.
-8. **Upstream is `POST /push/v1`, signed, open by default, switchable to registered-only.**
+8. **Upstream is `POST /push/v1`, signed, served `--push-serve open` on `relay.theuth.io`, switchable to registered-only.**
    - Every request is signed with the forwarding relay's Ed25519 key. The key is
      self-generated, so there is zero config and nothing to register.
-   - The operator's relay rate-limits per caller key, per source IP and per token,
-     and suspends callers whose tokens are mostly dead.
+   - `relay.theuth.io` runs `--push-serve open` (owner decision 2026-12-01). It
+     rate-limits per caller key, per source IP and per token, and suspends callers
+     whose tokens are mostly dead.
    - The operator can require listed keys (`--push-serve registered`) without a
      protocol change, and every downstream relay already signs (§4.4).
 9. **Dead tokens flow back.** A `410` from upstream, or a gone/bad-token answer
@@ -149,7 +161,8 @@ Vocabulary follows `fd784d083`: **engine** is a running theuth (v0 said "harness
     objc2 (`class_addMethod` on tao's app delegate). On Android, FID registration
     arrives in `FirebaseMessagingService.onRegistered`, a Kotlin override with no
     Rust route. Both sides live in one in-repo Tauri plugin crate,
-    `crates/tauri-plugin-push`, with one command `plugin:push|register`.
+    `crates/tauri-plugin-push`, with commands `plugin:push|register`, `unregister`,
+    and `status`, and events `push-token` and `push-tapped`.
 13. **The relay grows three signers and reuses its existing HTTP stack.**
     - `crates/relay` already depends on `reqwest` (rustls, http2), `serde`,
       `serde_json`, `sha2`, `hmac`, `hex`, `base64` and `rustls[aws-lc-rs]`. Adding
@@ -182,7 +195,7 @@ build of `io.theuth.android` can only go through the publisher's Firebase projec
 relay can *forward* to the one that can, and the forwarded bytes must be worthless
 to read (§0.2, §9).
 
-## 2. Facts relied on (recon 2026-11-27, HEAD `46f35e084`; "v0 cited …" marks an anchor that moved, "new since v1" / "void" a fact that changed)
+## 2. Facts relied on (recon 2026-12-01, HEAD `fc1e75f57`; "v0 cited …" / "v2 cited …" marks an anchor that moved)
 
 ### 2.1 Relay (`crates/relay`)
 
@@ -191,318 +204,324 @@ to read (§0.2, §9).
   (`frame.rs:10-18`); `MAX_PAYLOAD 65_535` (`:21`). `0x05` and `0x06` are free; no
   other design claims them (184's "frames" are mesh-protocol frames, not relay ops).
   Close reason `HUB_MOVED = 5` (`frame.rs:41`).
-- **An unknown op still closes the uplink.** The uplink read loop (`relay.rs:345-372`,
-  v0 cited 352-371) handles `DATA` and `CLOSE` and closes with `PROTOCOL` on any
-  other op (`:365`). The engine is just as strict in the other direction
-  (`link/src/uplink.rs:264`, `mesh_uplink.rs:276`).
+- **An unknown op still closes the uplink.** The uplink read loop (`relay.rs:345-373`)
+  handles `DATA` and `CLOSE` and closes with `PROTOCOL` on any other op (`:365`).
+  The engine is just as strict in the other direction (`link/src/uplink.rs:278`,
+  `mesh_uplink.rs:302`; v2 cited `264`/`276`).
 - **NK HELLO carries no capabilities.**
   - Relay side: `hello()` (`relay.rs:384-445`) writes msg1 with an empty payload
     (`:402`, buffer 128 bytes). It accepts msg2 when it reads and finishes the
-    handshake, and discards msg2's payload (`:428-429`).
+    handshake, and discards msg2's payload (`:428-430`).
   - Engine side: it reads msg1, ignores the payload, and replies with an empty
-    payload (`uplink.rs:190-191`, `mesh_uplink.rs:204-205`).
+    payload (`uplink.rs:190-191`, `mesh_uplink.rs:213-214`; v2 cited `204-205`).
   - Prologue `theuth-link-1` + id; `Noise_NK_25519_AESGCM_SHA256` (`relay.rs:24-25`).
   - **v0's "trailer after the Noise message" is replaced by these payloads (C9).**
 - **Per-uplink state is unchanged.** `Uplink { tx, conns, next, gone }`
-  (`relay.rs:101-106`, v0 cited 105-110); nothing is retained past NK. Since
-  `Relay { uplinks, parked, buckets, metrics, max_conns, shutdown }` (`:151-162`),
-  the relay has no static key of its own (NK's initiator is anonymous).
-- **CLI & routes.** `Cli` (`main.rs:43-77`) adds four DigitalOcean OAuth flags/envs
-  (`THEUTH_DO_OAUTH_*`, `:66-76`) alongside `THEUTH_RELAY_COOKIE_SECRET`. `App`
-  (`:81-87`) adds `oauth` and `claims`. The router (`:141-145`) serves `/h/{id}`,
-  `/healthz`, `/metrics`, merges `oauth_do::routes()` (`/oauth/digitalocean/*`) and
+  (`relay.rs:101-106`); nothing is retained past NK. `Relay { uplinks, parked,
+  buckets, metrics, max_conns, shutdown }` (`:151-162`) has no static key of its own
+  (NK's initiator is anonymous).
+- **CLI & routes.** `Cli` (`main.rs:43-77`) carries `THEUTH_DO_OAUTH_*` (`:66-76`)
+  alongside `THEUTH_RELAY_COOKIE_SECRET` (`:63`). `App` (`:81-87`) carries `relay`,
+  `web`, `oauth`, and `claims`. The router (`:140-148`) serves `/h/{id}`, `/healthz`,
+  `/metrics`, merges `oauth_do::routes()` (`/oauth/digitalocean/*`) and
   `claim::routes()` (`/claim/{id}`), and falls back to `web::pages`, plus the second
   listener for `--site` (`:158-162`).
 - **Rate limit and client IP.**
   - Per-IP bucket: `relay.allow(ip)`, 10/s, burst 30 (`relay.rs:32-33,178`), called
-    on the WS upgrade (`main.rs:219`), DigitalOcean OAuth (`oauth_do.rs:244`) and
-    claim routes (`claim.rs:94`).
+    on the WS upgrade (`main.rs:219`), DigitalOcean OAuth (`oauth_do.rs:380`, v2
+    cited `:244`) and claim routes (`claim.rs:94`).
   - `client_ip` takes the **first** `X-Forwarded-For` hop, else the peer
     (`main.rs:265-271`). That is spoofable behind an appending proxy (C13); fixing
     it with `--proxy-hops` fixes WS, OAuth, claim and `/push/v1` together.
 - **Timers.**
   - Relay: `PING_EVERY 30 s`, `PONG_TIMEOUT 15 s`, `DEVICE_IDLE 600 s`
     (`relay.rs:27-29`), so §0.5's 45 s still holds (also 31 §7.8, `31-link.md:802`).
-  - The engine pings its uplinks itself every 20 s with a 10 s pong timeout
-    (`uplink.rs:54-56`, `mesh_uplink.rs:45-46`).
+  - The engine pings its uplinks every 20 s with a 10 s pong timeout using
+    non-blocking `out.try_send(Message::Ping(...))` (`470ee3634`, `uplink.rs:54-56,
+    209-228`, `mesh_uplink.rs:45-46, 242-253`).
 - **`/metrics` is plain `name value` lines.** `render_metrics()` (`relay.rs:207`) emits
   `sockets uplinks conns parked frames_total bytes_total close_reason_0..5
   rate_limited cookie_rejected`.
-- **Deps (updated since v1).**
-  - `crates/relay/Cargo.toml` **already** depends on `reqwest = { workspace = true }`
+- **Deps.**
+  - `crates/relay/Cargo.toml` already depends on `reqwest = { workspace = true }`
     (`:34`), `serde` (`:35`), `serde_json` (`:36`), `sha2` (`:30`), `hmac` (`:31`),
     `hex` (`:32`), `base64` (`:24`) and `rustls[aws-lc-rs]` (`:39`).
-    `oauth_do.rs:105` already installs `rustls::crypto::aws_lc_rs::default_provider()`
-    at startup.
-  - Root `Cargo.toml` pins `reqwest 0.13` (`:215`, `rustls json form query http2 stream`),
-    `serde_yaml 0.9` (`:239`) and workspace license `GPL-3.0-or-later` (`:9`,
-    `deny.toml:21-39`). `aws-lc-rs` is already in `Cargo.lock` and passes `deny.toml`;
-    only direct `aws-lc-rs` (and `serde_yaml` if used for `--push-callers`) remain to
-    add to `crates/relay/Cargo.toml`.
-- **Docker (updated since v1).**
+    `oauth_do.rs:163-165` (v2 cited `:105`) already installs
+    `rustls::crypto::aws_lc_rs::default_provider()` in `DoOauth::new`.
+  - Root `Cargo.toml` pins `reqwest` (`rustls json form query http2 stream`),
+    `serde_yaml = "0.9"` (`:241`) and workspace license `GPL-3.0-or-later`.
+    `aws-lc-rs 1.19.0` is already in `Cargo.lock` and passes `deny.toml`; adding
+    direct `aws-lc-rs = "1"` (and `serde_yaml = { workspace = true }` for
+    `--push-callers`) in `crates/relay/Cargo.toml` needs no root `Cargo.toml` edit.
+- **Docker.**
   - `deploy/relay/Dockerfile` builds `-p relay` musl-static `FROM scratch` (`:66`).
-    It **already** installs `ca-certificates` alongside `cmake`/`perl` (`:49`), copies
+    It installs `ca-certificates` alongside `cmake`/`perl` (`:49`), copies
     `/etc/ssl/certs/ca-certificates.crt` (`:70`) and sets `ENV
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt` (`:71`).
   - It rewrites the workspace to `members = ["crates/relay", "crates/platform"]` and
     drops `[patch.crates-io]` (`:54-55`). **New relay deps must be crates.io crates
     or `platform`.**
-- **compose.**
+- **Production deploy — DigitalOcean droplet (`deploy/do/`, changed since v2).**
+  - Production `relay`, `iroh-relay`, `tunzip-site`, and `share-edge` now run under
+    Docker Compose on a DigitalOcean droplet (`deploy/do/host/compose.yaml`, deployed
+    by `deploy/do/scripts/deploy.sh`, documented in `deploy/do/README.md`).
+  - Traffic path (`haproxy.cfg:25,36-37`, `Caddyfile:18-24,40-43`): HAProxy
+    (`172.30.0.10`) runs `mode tcp` and passes SNI `relay.theuth.io`/`app.theuth.io`
+    to Caddy (`172.30.0.11`) with `send-proxy-v2`; Caddy terminates TLS and
+    `reverse_proxy`s to `relay` (`172.30.0.12:8787`), appending **one**
+    `X-Forwarded-For` hop → `--proxy-hops 1` on the droplet.
+  - `relay` uses `*hardening` (`user: "65532:65532"`, `read_only: true`,
+    `cap_drop: [ALL]`, `no-new-privileges:true`, `compose.yaml:15-20,68-84`).
+    Persistent host secrets live under `/srv/theuth/secrets/` (mode `0400`, owner
+    `65532:65532`, matching `tunzip-dns.json` at `deploy.sh:71-73`), mounted
+    read-only. `deploy.sh` writes `/srv/theuth/app/.env` (`umask 077`) from
+    `deploy/do/host/.env.example` + caller environment variables.
+  - `deploy/relay/k8s` is **rollback-only** and is not modified for push.
+- **Self-hosted compose.**
   - `deploy/relay/compose.yaml` runs `relay` with `--listen 0.0.0.0:8787 --web /web`,
-    `THEUTH_RELAY_COOKIE_SECRET` and `THEUTH_DO_OAUTH_{CLIENT_ID,CLIENT_SECRET,REDIRECT}`
-    (`:26-29`), behind Caddy and beside `iroh-relay`.
-- **k8s (updated since v1).**
-  - `k8s/base/deployment.yaml` now runs `replicas: 1` (`:15`, until relays share their
-    uplink table); `readOnlyRootFilesystem: true` (`:79`); cookie secret comes from
-    `secretKeyRef theuth-relay/cookie-secret, optional: true`.
-  - `k8s/rwx-dev/secret.yaml` has been **deleted** from git; `kustomization.yaml:10-12`
-    and `deploy/relay/README.md:12` create Secret `theuth-relay` out of band via
-    `kubectl`. Push credentials follow the same out-of-band Secret pattern (§5.5).
-  - `k8s/rwx-dev/ingress.yaml` keeps haproxy `load-balance: uri`, `hash-type:
-    consistent` (`:13-14`), so even if replicas scale back up, `/push/v1` lands on
-    one replica and in-memory buckets stay coherent.
+    `THEUTH_RELAY_COOKIE_SECRET` and `THEUTH_DO_OAUTH_*` (`:26-29`), behind Caddy
+    (1 hop → `--proxy-hops 1` optional) and beside `iroh-relay`.
 
-### 2.2 Link plugin (`crates/link`) and cross-cutting engine rules (224–227)
+### 2.2 Link plugin (`crates/link`) and cross-cutting engine rules (224–228)
 
 - **The device registry is a replicated sqlite table.**
-  - It lives in `<data_dir>/link.sqlite` (`store.rs:20`), with schema in
+  - It lives in `<data_dir>/link.sqlite` (`store.rs:22`), with schema in
     `crates/link/migrations/0001_link.sql:12-29` (`devices(id, name, platform,
     static_pub, paired_ms, last_seen_ms, revoked_ms, hlc)`, 69 decision 3; SELECT
-    at `store.rs:135`). The next migration is `0002_device_push.sql`.
-  - `Row { id, key ("pub"), name, platform, paired_at_ms, last_seen_ms, revoked_ms }`
-    (`devices.rs:47-62`). Revoke is `Op::Revoke` (`store.rs:46,205-211`).
-    New since v1: rows ARE now deleted by `Op::DeleteDevice` (`store.rs:72,246-251`
-    via `device_delete`; `Devices::delete` at `devices.rs:245-258` revokes first then
-    deletes) and `Op::Purge` (`store.rs:75-78,252-262`, run every 3 s at
-    `follow.rs:252-260`, purging rows revoked ≥ `REVOKED_TTL_MS` = 30 d, `devices.rs:22`).
-    Clearing `push_*` inside `Op::Revoke` covers both `device_revoke` and `device_delete`.
-  - `devices.yaml` is **never imported** — `remove_legacy` (`devices.rs:24-43`, called
-    at `link/src/lib.rs:586`) unconditionally deletes it at boot. Other engines re-read
-    the table every `REFRESH_EVERY` = 3 s (`follow.rs:13,34`). At most 16 devices per
-    engine (`types.rs:23,34`).
-  - **v0's "`devices.yaml` rows gain `push`" is void (C2).**
+    at `store.rs:138-141`). The next migration is `0002_device_push.sql`.
+  - `Row { id, key, name, platform, paired_at_ms, last_seen_ms, revoked_ms }`
+    (`devices.rs:47-62`). Revoke is `Op::Revoke` (`store.rs:48-53,209-215`). Rows
+    delete via `Op::DeleteDevice` (`store.rs:74,250-255`; `Devices::delete` at
+    `devices.rs:245-258` revokes first then deletes) and `Op::Purge`
+    (`store.rs:77-80,256-266`, run every 3 s at `follow.rs:252-262`, purging rows
+    revoked ≥ `REVOKED_TTL_MS` = 30 d, `devices.rs:22`). Clearing `push_*` inside
+    `Op::Revoke` covers `device_revoke`, `device_delete`, and `ResetDevices`.
+  - `devices.yaml` is unconditionally deleted at boot (`remove_legacy`,
+    `devices.rs:30-43`, called at `link/src/lib.rs:586`). Other engines re-read the
+    table every `REFRESH_EVERY` = 3 s (`follow.rs:34`). At most 16 devices per engine
+    (`types.rs:23,34`).
 - **`platform` comes from `PairHello.platform`.** `PairHello { name, platform, pending }`,
   which tolerates unknown fields (`conn.rs:44-55`). Values include `theuth`
-  (engine-to-engine rows, `types.rs:87`).
-- **The `IK` responder is `respond()` (`conn.rs:128`).**
+  (engine-to-engine rows, `types.rs:87`) and now `android` alongside `ios`.
+- **The `IK` responder is `respond()` (`conn.rs:133`, v2 cited `:128`).**
   - The msg1 payload is `[] → 0`, `[mode] → mode`, anything longer → `None`
-    (refused, `:148-151`). The phone sends an empty payload
-    (`desktop/ui/src/link/transport.ts:238-240`); only the Rust initiator sends `[1]`
-    (`initiator.rs:56-66`).
+    (refused, `:153-157`). Modes: `0` API (`:516`), `1` ACP (`:517`), `2` guest
+    (`:158`), and `3` remote desktop tunnel (`656be3fcf`, `:521-524`). The phone
+    sends an empty payload (`desktop/ui/src/link/transport.ts:238-240`).
   - An unknown static that completes `IK` is a **guest** (`Handshake::Guest`,
-    `conn.rs:169`, handled `:409-445`). Guests get `GUEST_METHODS` only, a 10/min
+    `conn.rs:177`, handled `:466-502`). Guests get `GUEST_METHODS` only, a 10/min
     handshake bucket, and 5 s to join a document.
-  - Message 2 is still `SessionHello { name, version }` (`conn.rs:65-68`).
+  - Message 2 is `SessionHello { name, version }` (`conn.rs:65-68`).
 - **Dispatch.**
-  - Mode 0 runs `run_api` (`conn.rs:477`, called `:459`). It opens
-    `RpcPeer::open_remote()` with **no device key** (`:486`) and dispatches
-    `raw_json_request` on a per-conn clone of `Methods` whose extensions carry that
-    peer (`peer_methods`, `:767-771`; call `:784`).
+  - Mode 0 runs `run_api` (`conn.rs:538`, called `:516`; v2 cited `:477`/`:459`). It
+    opens `RpcPeer::open_remote()` with **no device key** (`:547`, v2 cited `:486`)
+    and dispatches `raw_json_request` on a per-conn clone of `Methods` whose
+    extensions carry that peer (`peer_methods`, `:1109`, v2 cited `:767-771`), with
+    `Reassembler::with_limit(MAX_AUTH_MSG)` (`:227,557`) and `MAX_AUTH_INFLIGHT = 64`
+    (`:231,556`, `470ee3634`).
   - `RpcPeer { id, closed, remote, guest, internal }` (`rpc-core/src/peer.rs:14-21`,
-    `open_remote` `:118`).
-  - **`ConnectionId(0)` no longer exists.** A method can tell owner/guest/local/remote
-    and this conn from that one, but not which paired device called. 155 records the
-    same gap (`155-activity.md:30`).
-- **Two uplinks — and 224/225/226 interactions.**
+    `open_remote` `:118`). Six other crates call `RpcPeer::open_remote()` (`share`,
+    `cells`, `plugins`, `rpc-compose`, `theuth`), so we keep `open_remote()`
+    unchanged (`device: None`) and add `RpcPeer::open_remote_device(device: [u8; 32])`
+    for `conn.rs:547`.
+- **Two uplinks — and 224/225/226/228 interactions.**
   - The engine uplink (`uplink.rs`, `OUT_QUEUE 4096` `:44,161`) and, on the hub-lease
     holder when `mesh/device_key` exists, the mesh uplink at `/h/<mesh device id>`
-    (`mesh_uplink.rs:1-14`, `OUT_QUEUE 4096` `:40,175`), with `State.conns` and
-    `State.mesh_conns`. `pub enum Uplink { Engine, Mesh }` (`conn.rs:281`);
-    `mark_online(c, key, uplink)` (`:674`); `State` (`state.rs:75-103`) still holds no
-    writer handle; `State::online(key)` covers both maps (`state.rs:150-152`).
+    (`mesh_uplink.rs:1-14`, `OUT_QUEUE 4096` `:40,184`), with `State.conns` and
+    `State.mesh_conns`. `pub enum Uplink { Engine, Mesh }` (`conn.rs:338`, v2 cited
+    `:281`); `mark_online(c, key, uplink)` (`:1016`, v2 cited `:674`); `State`
+    (`state.rs:75-103`) holds no writer handle yet; `State::online(key)` covers both
+    maps (`state.rs:150-152`).
   - **224 phone-only cloud nodes (224 §16.12):** run a single-node mesh (hub) yet
     pair via `device_pair_claim` against the **engine identity** and never mint
     `mesh/device_key`, so `mesh_uplink` is `None` (`follow.rs:168-170`) and ONLY the
     engine `uplink` is up.
-  - **225 sealed vault:** `SecretsPlugin::start` (`secrets/src/lib.rs:1264-1278`)
-    defers `SECRETS_ACTOR` until unseal while `LinkPlugin::start` (`link/src/lib.rs:587-668`)
-    starts immediately. Because `link/identity` and `link.sqlite` are unencrypted, a
-    sealed phone-only cloud node keeps engine `uplink` + push tokens readable; a
-    sealed mesh hub waits for unseal before `mesh_uplink` comes up (`mesh/device_key`
-    is in the vault; `follow.rs:158-167` retries every 30 s).
-  - **226 lean engines:** `crates/theuth/src/subsystems.rs:73-82` gates only
-    `dreaming`, `signal`, `slack`, `telegram`, `meeting`, `voice`, `talk`, `computer`.
-    `link` and `roster` are ungated on all desktop/CLI/cloud engines. `mesh::hub_watch()`
-    (226 §3) is available.
+  - **225 sealed vault:** `SecretsPlugin::start` defers `SECRETS_ACTOR` until unseal
+    while `LinkPlugin::start` (`link/src/lib.rs:578-669`) starts immediately.
+    Because `link/identity` and `link.sqlite` are unencrypted, a sealed phone-only
+    cloud node keeps engine `uplink` + push tokens readable; a sealed mesh hub waits
+    for unseal before `mesh_uplink` comes up (`mesh/device_key` is in the vault;
+    `follow.rs:158-167` retries every 30 s).
+  - **226 lean engines:** `crates/theuth/src/subsystems.rs` leaves `link` and
+    `roster` ungated on all desktop/CLI/cloud engines.
   - **227 per-machine settings:** `SETTINGS_FORWARDABLE`
-    (`crates/agent/src/rpc_machines.rs:68-107`) forwards machine-tab calls as an
+    (`crates/agent/src/rpc_machines.rs:70-120+`) forwards machine-tab calls as an
     internal peer (`peer.device() == None`) and 227 §2 forbids forwarding credentials,
-    tokens or device mutations. `device_push_register` MUST NEVER be listed there.
-- **`frame(op, conn, payload) -> Message`** (`uplink.rs:59-65`, v0 cited 48-54).
+    tokens or device mutations. `device_push_register` MUST NEVER be listed there
+    (nor `link_set_push`, matching `link_enable`).
+  - **228 private relay bridge:** `theuth-relay` (`link.relay`) is separate from
+    `iroh-relay` (`mesh.relay` / `mesh.private_relay`), and LAN-only engines never
+    hold the public hub lease (`228-private-relay-bridge.md:11-16,248`), so pushes
+    always originate from the public-homed hub on `link.relay` with no extra bridge
+    wiring.
+- **`frame(op, conn, payload) -> Message`** (`uplink.rs:59-65`).
 - **`SetDispatch { methods, acp }`** (`types.rs:311-316`) is sent from
-  `rpc-compose/src/bootstrap.rs:117-127` (`:125`), which looks up `link::LINK_ACTOR`
-  and `tell`s it. It is the one place that holds both rpc's runtime and link.
-- **Revoke and delete.** `impl Message<Revoke>` (`lib.rs:392-419`) closes conns on
-  both uplinks, sets `revoked_ms`, and publishes `LinkRevoked` and `DevicesChanged`.
-  `impl Message<DeleteDevice>` (`lib.rs:421-446`) revokes then deletes; `ResetDevices`
-  (`lib.rs:450-490`) revokes all devices.
+  `rpc-compose/src/bootstrap.rs:118-132`, which looks up `link::LINK_ACTOR` and
+  `tell`s it. It is the one place that holds both rpc's runtime and link.
+- **Revoke and delete.** `impl Message<Revoke>` (`lib.rs:392-419`), `DeleteDevice`
+  (`:421-446`), and `ResetDevices` (`:450-490`).
 - **UI shapes & events.** `Device { id, name, platform, paired_at_ms, last_seen_ms, online }`
   (`types.rs:43-56`); `DeviceInfo { …, revoked }` (`:82-97`); `LinkStatus { …,
-  devices, mesh }` (`:129-147`). `LinkEvent` (`:153-205`) declares
+  devices, mesh }` (`:129-147`). `LinkEvent` (`:153-198`) declares
   `const DROP = &["LinkPairing"]` (`:204`, 216 §7.3) — push tokens must never appear
   in `DeviceInfo` or `LinkEvent`.
-  - `crates/link/Cargo.toml:9-46` now already includes `sha2`, `hmac`, `hex`,
-    `zeroize` and `reqwest`; still no `roster` dependency.
-  - The link RPC methods live in `crates/nodes/src/rpc.rs` (`NetworkApi`, owner
-    audience, `:16-134`, including `device_delete` `:54-55` and `device_pair_claim`
-    `:69-70`). Adding `device_push_register` requires regenerating schemars TS
-    bindings (`ui/src/rpc/bindings/method.nodes.output.ts`) and OpenRPC wire
-    snapshots via `just ts-desktop` + `just wire-schema-accept` (additive-only).
+  - `crates/link/Cargo.toml:9-46` already includes `sha2`, `hmac`, `hex`, `zeroize`
+    and `reqwest`; still no `roster` dependency.
+  - The link/device RPC methods live in `crates/nodes/src/rpc.rs` (`NetworkApi`,
+    owner audience, `:16-143`, including `device_delete` `:54-55`,
+    `device_pair_claim` `:69-70`, and recent `mesh_set_name` / `mesh_set_class` /
+    `mesh_force_hub` `:102-109`). Adding `device_push_register` and `link_set_push`
+    requires regenerating schemars TS bindings (`ui/src/rpc/bindings/client.ts`,
+    `method.nodes.*.ts`) and OpenRPC wire snapshots (`crates/theuth/tests/fixtures/wire/`)
+    via `just wire-schema-accept` + `just ts-desktop` (additive-only).
 
 ### 2.3 Events and alerts
 
-- **Agent and tools events.**
+- **Agent, tools, harness, and webhook events.**
   - `AgentEvent::TurnFinished { session, turn, stop_reason, usage, context }` still
-    has no `parent` (`agent/src/lib.rs:3984-3995`, v0 cited 904-915).
-  - `SubagentSpawned` (`:4047-4067`).
-  - `ApprovalRequested` (`tools/src/approval.rs:76-103`) gained `human_only` (`:91`,
-    210) and `always_ask` / `always_ask_why` (`:96-102`, 219); both flow cleanly into
-    `AttentionKind::Approval` → `NeedsYou`.
-  - `AskRequested` (`tools/src/ask.rs:87-94`) and `SecretsEvent::Requested`
-    (`secrets/src/lib.rs:331-356`) exist, plus new `SecretsEvent::UnlockRequested`
+    has no `parent`. 230 harness sessions (Claude Code, Codex, OMP, Antigravity)
+    emit the same `TurnFinished` and approval/ask events, so they flow into
+    `roster::attention` with no special push code.
+  - `ApprovalRequested` (`tools/src/approval.rs`) carries `human_only` (210) and
+    `always_ask` / `always_ask_why` (219); both flow into `AttentionKind::Approval`
+    → `NeedsYou`.
+  - `AskRequested` (`tools/src/ask.rs`) and `SecretsEvent::Requested`
+    (`secrets/src/lib.rs:331-356`) exist, plus `SecretsEvent::UnlockRequested`
     (`ExternalUnlockRequested`, `:372-384`, 221) and `UnlockResolved` (`:386-392`).
+    Open unlock requests are already queryable via `secrets::GetExternals`
+    (`secrets/src/connections.rs:612`) → `Externals::unlock_requests()`
+    (`secrets/src/external.rs:626`, returning `Vec<UnlockRequestView>`).
+  - 231 webhook events (`231-webhook-events.md:85`) file attention cards for
+    unapproved endpoint files; these ride `roster::attention` automatically.
 - **The event broadcast** is `wire::RuntimeWire::wire_feed() ->
-  broadcast::Sender<Arc<WireFrame>>`, capacity 1024 (`wire/src/lib.rs:402,477,564-566`).
-  `rpc::bridge` is gone.
+  broadcast::Sender<Arc<WireFrame>>`, capacity 1024 (`wire/src/lib.rs`).
 - **The alert (155 §7, built).**
-  - `AttentionItem.alert: Option<Alert>` (`roster/src/attention.rs:104-218`, field `:168`);
+  - `AttentionItem.alert: Option<Alert>` (`roster/src/attention.rs`);
     `Alert { id: "<item id>@<at_ms>", class: NeedsYou | Finished, why, at_ms }`
     (`roster/src/alert.rs:31-41`).
   - `class_of` (`alert.rs:48-80`) maps Approval, Decision, Hire, Blocked, Review,
-    Handoff, Secret, Ask, Home, ContactFirst, Resume, paused Budget and (new since v1)
-    `K::Plugin => own("plugin:")` (`:76`, `NeedsYou`; `plugin-notify:` returns `None` /
-    silent) to `NeedsYou`, and `finished:*` to `Finished`.
-  - A `finished` item exists only for root/desk sessions. It records the outcome:
-    `error` → failed, `cancelled`, `timed_out`, else finished (207 §4,
-    `207-attention-flat-list.md:121-127`). `why_of` reads it (`alert.rs`, "turn
-    failed").
-  - The alert appears only once the item has survived `roster.alert_delay_ms`
-    (2000, `config.rs:31,46`).
+    Handoff, Secret, Ask, Home, ContactFirst, Resume, paused Budget and
+    `K::Plugin => own("plugin:")` (`:76`, `NeedsYou`; `plugin-notify:` returns `None`)
+    to `NeedsYou`, and `finished:*` to `Finished`.
+  - A `finished` item exists only for root/desk sessions (`StopOutcome`: `Failed`,
+    `TimedOut`, `Cancelled`, `Finished`; `alert.rs:115-134`).
+  - The alert appears only once the item has survived `roster.alert_delay_ms` (2000).
   - `AttentionChanged { …, alerts_changed }` (`attention.rs:508-536`) carries items
-    with `alert: None`. The alerts come from `ask(ListAttention)` (`:627`).
-  - Focus masking and the finished-seen set are per RPC connection, in rpc (155 §7.3–7.5).
-- **Attention gaps identified at `46f35e084` (§6.4, §10 phase 3, §13):**
-  1. `RegisterSource` (`roster/src/attention.rs:3067-3073`) triggers no immediate
-     recheck, and `Attention` does not subscribe to `SecretsEvent` — causing up to a
-     60 s `RescoreTick` delay for new plugin cards and secret requests. Phase 3 adds
-     the immediate wake.
-  2. 221 `SecretsEvent::UnlockRequested` (Bitwarden / external vault locked during a
-     tool call) is not in `Attention::gather()` (`attention.rs:1845`) at all, so a
-     locked-phone user would time out silently. Phase 3 adds it as a `NeedsYou` source.
-  3. 225 `UnsealPrompt` (`vault_peer_ask` with `auto=false`, `secrets/src/seal.rs:775-813`)
-     is polled via `vault_unseal_requests` (`secrets/src/rpc.rs:256-257`,
-     `UnsealHost.tsx:7`) with no bus event and no `Attention` source. Deferred cleanly
-     to §13 open 12.
-  4. 224 `CloudEvent` (`cloudnodes/src/types.rs:414-447`) is not in `roster::attention`;
-     intentionally excluded for v2 (iOS freezes its local engine anyway; relevant only
-     for background provisioning on a remote hub).
+    with `alert: None`. The alerts come from `ask(ListAttention)` (`:627`, served
+    from `Attention`'s cached snapshot at `:3218`).
+- **Attention state at `fc1e75f57` (§6.4, §10 phase 3, §13):**
+  1. **Already fixed since v2 (`1380fd246`):** `Message<RegisterSource>`
+     (`roster/src/attention.rs:3506-3513`) now calls
+     `self.schedule_gather(ctx.actor_ref().clone(), None)` immediately, and gathering
+     runs off-mailbox in `gather_snapshot()` (`:1756`).
+  2. **Still needed in Phase 3:** `Attention::spawn` (`attention.rs:2343-2351`) still
+     does **not** subscribe to `SecretsEvent` (causing up to a 60 s `RescoreTick`
+     delay for `SecretsEvent::Requested` / `UnlockRequested` / `UnlockResolved`).
+     Phase 3 adds the subscription.
+  3. **Still needed in Phase 3:** 221 `SecretsEvent::UnlockRequested` (Bitwarden /
+     external vault locked during a tool call) is not yet queried in
+     `gather_snapshot()` (`attention.rs:1756-1870`). Phase 3 queries
+     `secrets_actor.ask(secrets::GetExternals).await?.unlock_requests()` alongside
+     `secrets::ListRequests` and maps each pending `UnlockRequestView` to an
+     `AttentionKind::Secret` item with id `secret:unlock:<id>` → `NeedsYou` (never
+     including secret values; `roster` already depends on `secrets` at
+     `crates/roster/Cargo.toml:24`, so `crates/secrets` needs no edits).
+  4. **Deferred (owner decision 2026-12-01):** 225 `UnsealPrompt` (`vault_peer_ask`
+     with `auto=false`) stays deferred until the post-foundation notification pass
+     (§13 open 12). 224 `CloudEvent` stays excluded from `roster::attention`.
 - **`link` does not depend on `roster`** (`link/Cargo.toml:9-46`). `rpc-compose`
   depends on both (`rpc-compose/Cargo.toml:28,35`).
 
 ### 2.4 Phone shells (`crates/desktop`)
 
 - **Plugins.**
-  - Shared: opener and notification (`lib.rs:77-78`).
-  - Mobile: barcode-scanner, deep-link, haptics and `tauri-plugin-ink` (`lib.rs:130-135`;
-    `Cargo.toml:68-72`). On iOS, `lib.rs:136-137` manages `IosEngine::new()` and
-    `.setup` starts `ios_engine::init(app.handle())` (`:182-183`). Mobile commands
-    (`:139-180`) include `connection`, `page_put`/`page_drop`, and iOS-only
-    `ios_auth::open/close_auth_browser`, `web_view_*`/`web_profile_*` and
-    `apple_tile::wb_capture`.
-  - Mobile emits Tauri events (`ios_webview.rs:543,966`, `apple_cookies.rs:810`,
-    `ios_engine.rs:109`); the pattern is there to reuse.
+  - Shared: opener and notification (`lib.rs:81-82`).
+  - Mobile: barcode-scanner, deep-link, haptics and `tauri-plugin-ink` (`lib.rs:134-139`;
+    `Cargo.toml:68-72`). On iOS, `lib.rs:140-141` manages `IosEngine::new()` and
+    `.setup` starts `ios_engine::init(app.handle())` (`:188-189`). Mobile commands
+    (`:143-186`) include `connection`, `page_put`/`page_drop`, `wb_capture`, and
+    iOS-only `ios_auth::*`, `ios_webview::*`, `apple_tile::wb_capture`,
+    `ios_keyboard::hardware_keyboard_connected`.
+  - Mobile emits hyphenated lowercase Tauri events (`ios-engine-ready`,
+    `auth-browser-dismissed`, `hardware-keyboard`). `tauri-plugin-push` follows this
+    convention (`push-token`, `push-tapped`).
 - **Embedded on-device iOS engine (`3201514e8`) & TN2277 (`986416f11`).**
-  - iOS is no longer a bare link client: `hasLocal()` is `true` on iOS
-    (`ui/src/link/engines.ts:168-169`, boots directly into `LOCAL` "This iPhone",
-    `useNeedsPairing()` is false on iOS).
-  - `crates/desktop/src/ios_engine.rs` runs a slim 14-plugin in-process loopback
-    engine on `127.0.0.1:0` (`tools`, `secrets`, `document`, `knowledge`, `web`,
-    `scrape`, `routes`, `artifact`, `app`, `search_providers`, `agent`, `cloudnodes`
-    without k8s, `IosSearchToolsPlugin`, `IosRpcPlugin`). It intentionally omits
-    `link`, `nodes`, `roster`, `mesh`, `sessionsync`, `meeting`, `browser`,
-    `computer`, `schedule`, `tasks` and `cells`: no `link.sqlite`, no relay uplink,
-    no `device_push_register`, and **cannot send remote pushes**.
+  - `hasLocal()` is `true` on iOS (`ui/src/link/engines.ts:168-169`, boots into
+    `LOCAL` "This iPhone"). `ios_engine.rs` runs a slim 14-plugin loopback engine on
+    `127.0.0.1:0` with no `link`, `roster`, `mesh`, or relay uplink, so it cannot
+    send remote pushes.
   - **Two independent `UIBackgroundTask`s:**
-    1. `lib.rs:226-247` (`on_event`) maps `Suspended | Focused(false)` →
+    1. `lib.rs:238-256` (`on_event`) maps `Suspended | Focused(false)` →
        `background::hold()` and `Resumed | Focused(true)` → `release()`
-       (`mod background` at `lib.rs:254-295`), keeping remote WS connections alive
-       across brief switches (`RunEvent::Exit` calls `ios_engine::shutdown(app)` before
-       `apple_cookies::unwatch(app)`, `:238-241`; non-iOS mobile `on_event` is a no-op
-       `:246-247`). The stale doc comment at `lib.rs:249-253` still says push "the
-       relay cannot do without seeing plaintext"; Phase 4 rewrites it.
-    2. `ios_engine.rs:2767-2829` observes `UIApplicationDidEnterBackgroundNotification`
-       with its own `UIBackgroundTask`: runs `agent::suspend_engine(&rt)`
-       (`SUSPEND_TIMEOUT = 20 s` at `:73`; default `drain_secs = 10` in
-       `crates/agent/src/durability/mod.rs:53`), closes the loopback `TcpListener`
-       (`listener.suspend_for_background(bg_epoch)`, TN2277) so XNU does not reclaim
-       it into a defunct descriptor, then ends the task. On foreground/active/protected-data
-       return, `on_resume` (`:2831-2866`) bumps epoch, rebinds loopback (`ensure_alive`),
-       emits `ios-engine-ready` (`:109`), and calls `agent::thaw_engine(&rt)`.
+       (`mod background` at `lib.rs:267-307`; stale comment at `:261-265`, non-iOS
+       mobile `on_event` no-op at `:258-259`).
+    2. `ios_engine.rs:2767-2829` (`on_did_enter_background`, `SUSPEND_TIMEOUT = 20 s`
+       at `:73`) suspends the loopback engine and closes its listener per TN2277;
+       `on_resume` (`:2831`) rebinds and emits `ios-engine-ready` (`:109`).
 - **iOS bindings.** `objc2 0.6`, `block2 0.6`, `objc2-ui-kit 0.3`, `objc2-foundation`,
-  `objc2-web-kit` plus ~40 embedded iOS engine crates (`Cargo.toml:112-162`). Still no
-  `objc2-user-notifications`.
-- **Native source.** `gen/apple/Sources/desktop/main.mm` is the only native source
-  (`ffi::start_app()`); there is no app delegate of our own. The Xcode project is
-  committed and generated from `project.yml`. The "do not `tauri ios init`" warning
-  is in `scripts/package-ios.sh:10`.
-- **iOS packaging & TestFlight CI (`c70e490d1`).**
-  - `gen/apple/desktop_iOS/desktop_iOS.entitlements:1-10` still holds only
-    `associated-domains = applinks:relay.theuth.io`; no `aps-environment`.
-  - `Info.plist` has no `UIBackgroundModes` and has `UIApplicationSceneManifest`.
-  - Bundle `io.theuth.ios`, team `8H548FVL95`; `tauri.ios.conf.json:10` says iOS 17.4
-    while `project.yml:5` still says 17.0.
-  - `scripts/package-ios.sh:20-22,52-62` adds `THEUTH_IOS_CLOUD_SIGN=1` and `--ci`, and
-    `.github/workflows/release.yml:1155-1315` (`publish-ios` on `macos-26`)
-    automatically builds and uploads an IPA via `scripts/upload-testflight.sh` on
-    every `v*` tag. **Sequencing hazard:** committing `aps-environment` before
-    enabling Push Notifications on App ID `io.theuth.ios` in Apple Developer Portal
-    breaks `THEUTH_IOS_CLOUD_SIGN=1` provisioning in `publish-ios` (§7.2, §10 phase 1).
+  `objc2-web-kit` plus ~40 embedded iOS engine crates (`Cargo.toml:112-162`). No
+  `objc2-user-notifications` in `crates/desktop` (lives in `crates/tauri-plugin-push`
+  if needed, or uses `UNUserNotificationCenter` via `objc2::msg_send!` /
+  `objc2-user-notifications`).
+- **Native source & packaging.**
+  - `gen/apple/Sources/desktop/main.mm` is the only native source; Xcode project is
+    committed (`scripts/package-ios.sh:10`: "Do not `tauri ios init` over it").
+  - `gen/apple/desktop_iOS/desktop_iOS.entitlements:1-10` holds only
+    `associated-domains = applinks:relay.theuth.io`; **no `aps-environment`**.
+  - Bundle `io.theuth.ios`, team `8H548FVL95`; `tauri.ios.conf.json:10` says iOS
+    17.4, `project.yml:5` says 17.0.
+  - `.github/workflows/release.yml:1402,1456` (`publish-ios`,
+    `THEUTH_IOS_CLOUD_SIGN=1`) uploads an IPA on every `v*` tag. **Hard CI rule:**
+    do NOT commit `aps-environment` to `desktop_iOS.entitlements` during the build;
+    the owner enables Push Notifications on App ID `io.theuth.ios` first and then
+    adds the one-line key (§7.2, `docs/push-setup.md`).
 - **Android: still none.**
-  - There is still no `gen/android`, no `tauri.android.conf.json` and no CI.
-  - Verified directly in `ui/src/lib/platform.ts:4-18`: `Container` is still
-    `'macos' | 'linux' | 'windows' | 'ios' | 'web'` (no `'android'` yet; `/Linux/` is
-    tested at `:15` and the touch heuristic at `:17`, so `/Android/` must precede both).
-  - `hasLocal()` is `false` on Android (`engines.ts:168-169`, no embedded Android
-    engine yet). `tauri-plugin-ink` (`Cargo.toml:72`, `capabilities/mobile.json:18`)
-    is safely `#[cfg(target_os = "ios")]`-gated in `crates/tauri-plugin-ink/src/mobile.rs:7-20`
-    (no-op on Android), as are all `ios_*.rs` / `apple_*.rs` modules.
-  - Only cfgs exist: `Cargo.toml:32,68` `cfg(any(target_os="ios", target_os="android"))`
-    and `capabilities/mobile.json:6`.
+  - No `gen/android`, no `tauri.android.conf.json`, no `scripts/package-android.sh`.
+  - `ui/src/lib/platform.ts:4-18`: `Container` is still
+    `'macos' | 'linux' | 'windows' | 'ios' | 'web'`. `/Linux/` is tested at `:15`
+    and `navigator.maxTouchPoints > 1` at `:17`, so `/Android/` must precede both.
+  - `hasLocal()` is `false` on Android (`engines.ts:168-169`). `tauri-plugin-ink`
+    (`Cargo.toml:72`, `capabilities/mobile.json:18`) is `#[cfg(target_os = "ios")]`-gated
+    in `crates/tauri-plugin-ink/src/mobile.rs:7-20` (no-op on Android), as are all
+    `ios_*.rs` / `apple_*.rs` modules and `wb_capture` (`lib.rs:63-68,184-185`).
+  - Pinch-zoom (`16740661a`, `ui/src/lib/ios-zoom-guard.ts`, `pinch-zoom.tsx`) is
+    intentionally gated to iOS (`isIosDevice()`) and stays iOS-only.
   - The phone's Noise is WebCrypto X25519 (`ui/src/link/noise.ts:3,30-34`).
-- **UI notifications (moved since v1).**
-  - `ui/src/lib/notify.ts:1-35` is now the 217 status-bar notice helper. System
-    notifications moved to `ui/src/lib/os-notify.ts:7-21`: `notifyIfHidden` (`:7-12`)
-    and `primeNotifications` (iOS-only permission prompt, `:18-21`), called from
-    `useTauri()` (`App.tsx:407,441`). `cells/store.ts:6,101` imports `os-notify`.
-  - Event-driven notifications go through `AlertNotifier`
-    (`ui/src/lib/alerts.ts:15`, `App.tsx:592`) inside `useEventSideEffects`
-    (`App.tsx:551-663`). That path posts one notification per unseen `alert.id` from
-    `attention_list`.
-  - The macOS companion suppresses webview notifications (130 D8, `App.tsx:567-594`).
-- **Foreground & multi-engine path.**
-  - `RpcClient.#foreground` (`ui/src/rpc/client.ts:344-356`, listeners `:116-117`)
-    redials or probes — including iOS loopback (`LOCAL_IOS_PROBE_MS = 1_000`,
-    `:32,355,367`). `onIosEngineReady` updates the loopback endpoint via
-    `client.updateLocalEndpoint` (`App.tsx:817`, `client.ts:132-152`). `watchDrops`
-    (`store/connection.ts:78-122`) pauses `ROUTER_GRACE_MS = 10_000` while
-    `document.visibilityState === 'hidden'`. `useForegroundReseed` (`App.tsx:189-199`,
-    142 F4) reseeds after a hidden gap.
-  - `App.tsx:827-843` opens a `LinkTransport` client for **every** paired remote
-    engine: QR-paired meshes, Shape A multi-mesh, and 224 phone-only cloud nodes
-    auto-paired via `CloudNodeWizard.tsx:125-129` + `phoneLink.ts:1-67`.
-- **Device identity is per mesh.** `getIdentity(meshId?)` (`ui/src/link/keys.ts:69-87`)
-  is stored in IDB `link` (`idb.ts`, stores `identity`, `harnesses`). The phone is a
-  different static to each mesh (69 decision 9).
-- **Settings & Link UI (227).**
+- **UI notifications & foreground path.**
+  - `ui/src/lib/notify.ts` is the 217 status-bar notice helper; system notifications
+    live in `ui/src/lib/os-notify.ts:7-21` (`notifyIfHidden`, `primeNotifications`),
+    called from `useTauri()` (`App.tsx:472`, v2 cited `:441`) and `AlertNotifier`
+    (`ui/src/lib/alerts.ts:15`, `App.tsx:623`, v2 cited `:592`).
+    `cells/store.ts:6,101` and `PublicShareHost.tsx:8,53,57` also call `notifyIfHidden`.
+  - `RpcClient.#foreground` (`ui/src/rpc/client.ts:360-372`, v2 cited `:344-356`)
+    redials or probes; `watchDrops` (`store/connection.ts:78-122`);
+    `useForegroundReseed` (`App.tsx:218-228`).
+  - `App.tsx:880-894` (v2 cited `:827-843`) opens a `LinkTransport` client for every
+    paired remote engine (QR meshes, multi-mesh, 224 cloud nodes).
+  - `App.tsx:95` sets `CLIENT_TAG` (`isIos() ? 'ios-main' : 'desktop-main'`; Android
+    adds `'android-main'`).
+- **Device identity is per mesh.** `getIdentity(meshId?)` (`ui/src/link/keys.ts`)
+  in IDB `link` (`idb.ts`, stores `identity`, `harnesses`).
+- **Settings & Link UI (227 + reorg `88c4c0a91`, `4eb993f16`, `1fde9cee9`).**
+  - Settings files live at `ui/src/components/settings/`: `registry.ts` (15
+    categories including `Network` (`machine, mesh, devices, messaging`), `Compute`
+    (`vms`), `Security` (`vault, external-secrets`); `TAB_IDS` at `:38-54` is
+    enforced by `registry.test.ts:22-25`), `scope.ts` (`deviceKind()` at `:44-50`),
+    `SettingsPage.tsx:169-280`, and `categories/general.tsx:12-16` (`appearance`,
+    `app`, `shortcuts`).
   - `Settings › General › App` (`categories/general.tsx:14`) is `scope: 'machine'`
-    and requires `documents_status` + `update_status`, so it is **hidden on iOS
-    `LOCAL`**. Client-scoped tabs (`scope: 'device'`) render under **"This `<device>`"**
-    (`SettingsPage.tsx:169-275`, `registry.ts:64-75`, `scope.ts:43`).
-  - Settings › Link is **Network › Devices** (`settings/registry.ts:90` `MOVED_TABS.link`).
-    `Link.tsx:54` (`if (!hasLocal() || isIos())`) hides `<NodeSide />` (its disclosure
-    at `:155-159` and `<DeviceList />` at `:233`) on iOS and bare devices, showing
-    only "Pair with a mesh" and `<Reachable />` (`:67,303`).
-  - `@tauri-apps/plugin-deep-link` JS remains absent from `ui/package.json`.
+    and requires `documents_status` + `update_status` (holds the `1fde9cee9` update
+    channel), so it is hidden on iOS `LOCAL`. Adding a mobile-only `notifications`
+    tab with `scope: 'device'` in `categories/general.tsx` + `TAB_IDS` renders it
+    under **"This `<device>`"** via `deviceTabs()` (`registry.ts:97`).
+  - Settings › Network › Devices (`components/settings/Link.tsx:54-80`): `DevicesTab`
+    now gates `<NodeSide />` on `useQuerySupport(['link_status'])` (not
+    `if (!hasLocal() || isIos())`, which now lives inside `<Reachable />` at `:312`
+    as `bare = !hasLocal() || isIos()`). On iOS `LOCAL` (`link_status` unsupported),
+    only "Pair with a mesh" + `<Reachable />` render; when scoped to a paired remote
+    engine/hub, `<NodeSide />` (relay disclosure at `:158-162`, `DeviceList` at
+    `:236-243`) renders too. `DeviceList.tsx:20` maps `PLATFORM` labels (needs
+    `android: 'Android'`).
 
 ## 3. Shape
 
@@ -566,36 +585,42 @@ the engine static. A missing byte means `caps = 0`. Unknown bits are ignored.
 
 ### 4.2 Registration (replaces v0's channel-layer tail)
 
-New RPC in `nodes::NetworkApi` (`crates/nodes/src/rpc.rs`), owner audience,
-`with_extensions`:
+New RPCs in `nodes::NetworkApi` (`crates/nodes/src/rpc.rs`), owner audience:
 
 ```rust
 /// 42 §4.2: register (Some) or clear (None) this device's push target. The caller must be a paired
-/// device on a link session (RpcPeer::device()); local sockets and guests get UNAUTHORIZED.
+/// device on a link session (RpcPeer::device()); local sockets, guests and forwarded calls get UNAUTHORIZED.
 #[method(name = "device_push_register", with_extensions)]
-async fn device_push_register(&self, reg: Option<PushRegistration>) -> RpcResult<PushState>;
+async fn device_push_register(&self, reg: Option<link::PushRegistration>) -> RpcResult<link::PushState>;
+
+/// 42 §6.4: enable or disable outbound push sending on this engine (persisted as `link.push`, live without restart).
+#[method(name = "link_set_push")]
+async fn link_set_push(&self, enabled: bool) -> RpcResult<()>;
 
 pub struct PushRegistration {
-    pub family: u8,                 // 1 APNs, 2 FCM (FID), 3 UnifiedPush
-    pub token: String,              // 1: 64 hex; 2: the FID; 3: the endpoint URL (https, ≤ 1000 bytes)
-    pub app: String,                // bundle id / Android package (1, 2); "" for 3
+    pub family: u8,                 // 1 APNs, 2 FCM (FID); 3 UnifiedPush reserved (rejected in v3)
+    pub token: String,              // 1: 64 hex; 2: the FID (1..=512 printable ASCII)
+    pub app: String,                // bundle id / Android package (1, 2): [A-Za-z0-9._-]{1,155}
     pub sandbox: bool,              // 1 only: a development-signed install
-    pub keys: Option<WebPushKeys>,  // 3 only: { p256dh: b64url 65 bytes, auth: b64url 16 bytes } (RFC 8291)
+    #[serde(default)]
+    pub keys: Option<WebPushKeys>,  // reserved for family 3 (must be None in v3)
 }
 pub struct PushState {
     pub enabled: bool,       // link.push on this engine
-    pub relay_push: bool,    // the active push uplink (mesh_uplink if connected, else engine uplink) has caps bit 0 (or family 3)
+    pub relay_push: bool,    // the active push uplink (mesh_uplink if connected, else engine uplink) has caps bit 0
 }
 ```
 
-- **Binding & 227 non-forwarding.** `RpcPeer` gains `device: Option<[u8; 32]>` and
-  `device()`. `RpcPeer::open_remote(device)` takes the session's static at
-  `conn.rs:486` (`Some(*key)`). Guests, local sockets, and forwarded mesh-settings
-  calls leave it `None`. `device_push_register` **MUST NEVER** be added to
-  `SETTINGS_FORWARDABLE` (`crates/agent/src/rpc_machines.rs:68-107`): forwarded calls
-  run as an internal peer with `peer.device() == None`, and 227 §2 forbids forwarding
-  credentials, tokens, or device mutations. This also closes 155's "RpcPeer carries
-  no device id" (`155-activity.md:30`).
+- **Binding & 227 non-forwarding.** `RpcPeer` gains `device: Option<[u8; 32]>`,
+  `RpcPeer::open_remote_device(device: [u8; 32])`, and `pub fn device(&self) -> Option<[u8; 32]>`.
+  `RpcPeer::open_remote()` stays unchanged (`device: None`) so other crates need no
+  churn; `conn.rs:547` calls `RpcPeer::open_remote_device(*key)`. Guests, local
+  sockets, and forwarded mesh-settings calls leave `device` as `None`.
+  `device_push_register` **MUST NEVER** be added to `SETTINGS_FORWARDABLE`
+  (`crates/agent/src/rpc_machines.rs:70-120+`): forwarded calls run as an internal
+  peer with `peer.device() == None`, and 227 §2 forbids forwarding credentials,
+  tokens, or device mutations. This also closes 155's "RpcPeer carries no device id"
+  (`155-activity.md:30`).
 - **Effect.**
   - The method `ask`s link `SetPush { key, reg }`. Link resolves the row by
     static, sets `push_via` to the id of the uplink the device's live conn is on
@@ -604,18 +629,16 @@ pub struct PushState {
     on `State.conns` → engine id), and writes the columns (§6.1) only when they
     changed.
   - It returns `PushState`, computing `relay_push` against the uplink that will send
-    (`mesh_uplink` when connected, else engine `uplink`, §6.3; always `true` for
-    family 3). The phone shows "This relay can't send notifications" when `relay_push`
-    is false.
+    (`mesh_uplink` when connected, else engine `uplink`, §6.3). The phone shows
+    "This relay can't send notifications" when `relay_push` is false.
 - **Old engine.** The answer is "method not found": the phone keeps local
   notifications and retries after the next reconnect to an engine whose
   `SessionHello.version` changed.
 - **Pairing** (`IKpsk2` and 224 `device_pair_claim`) is unchanged. The first session
   after pairing registers.
 - **Validation.**
-  - Family 1: 64 hex chars. Family 2: 1–512 printable ASCII.
-  - Family 3: an `https` URL ≤ 1000 bytes ([UnifiedPush AND_3](https://unifiedpush.org/developers/spec/android/))
-    with keys present.
+  - Family 1: 64 hex chars, `keys` absent. Family 2: 1–512 printable ASCII (`0x21..=0x7e`), `keys` absent.
+  - Family 3: reserved in wire format; returns `INVALID_PARAMS` ("unifiedpush not supported") until a future phase ships the sender.
   - `app`: `[A-Za-z0-9._-]{1,155}` for families 1 and 2.
   - Anything else → `INVALID_PARAMS`, nothing stored.
 
@@ -837,7 +860,12 @@ authorization: Bearer <access token>
   with an EAP client SDK ([v2 API](https://firebase.google.com/docs/cloud-messaging/send/v2-api)).
   §13 open 6 tracks it.
 
-### 4.7 UnifiedPush (family 3, engine-delivered)
+### 4.7 UnifiedPush (family 3, reserved — deferred past v3)
+
+> **v3 scope note (owner decision 2026-12-01):** Family `3` remains reserved in the
+> wire/schema numbering, and the design below is preserved as the future spec, but
+> no UnifiedPush engine sender, Android connector, or `foss` Gradle flavor is built
+> in this cycle. Android ships Play-only (`io.theuth.android`, FCM) first.
 
 ```
 POST <endpoint>                          https only; no redirects
@@ -953,23 +981,43 @@ impl Push {
 
 ### 5.5 Deploy
 
-- **compose** (`deploy/relay/compose.yaml:26-29`, alongside `THEUTH_RELAY_COOKIE_SECRET`
-  and `THEUTH_DO_OAUTH_*`): pass `THEUTH_RELAY_PUSH_UPSTREAM:
-  ${PUSH_UPSTREAM:-https://relay.theuth.io}` (set `none` to opt out) and
-  `THEUTH_RELAY_PUSH_KEY: ${PUSH_KEY:-}`. The header comment documents both and
-  the "own app" variables.
-- **k8s base** (`k8s/base/deployment.yaml`, currently `replicas: 1` at `:15`): the
-  operator's relay adds args `--push-serve open --push-upstream none --apns-topic
-  io.theuth.ios --fcm-package io.theuth.android --proxy-hops 1`.
-  - Env comes from Secret `theuth-relay-push` with keys `apns-key-id`, `apns-team`
-    and `push-key`. Files `apns.p8` and `fcm.json` are mounted read-only at
-    `/secrets` (`readOnlyRootFilesystem: true` at `:79` stays).
-  - The Secret is `optional: true`, so a relay without it starts with no routes.
-  - It is **created out of band** (`kubectl -n theuth create secret generic
-    theuth-relay-push …`), following the same out-of-band pattern already used for
-    Secret `theuth-relay` (`kustomization.yaml:10-12`, `deploy/relay/README.md:12`).
+- **Production — DigitalOcean droplet (`deploy/do/`, replaces k8s).**
+  - `deploy/do/host/compose.yaml`: the `relay` service (behind HAProxy TCP SNI +
+    PROXY v2 → Caddy TLS with 1 XFF hop) runs with args:
+    `--listen 0.0.0.0:8787 --web /web --site /site --site-listen 0.0.0.0:8788
+    --push-serve open --push-upstream none --proxy-hops 1` plus optional
+    `THEUTH_RELAY_APNS_KEY=/run/secrets/theuth-relay/apns.p8`,
+    `THEUTH_RELAY_APNS_KEY_ID`, `THEUTH_RELAY_APNS_TEAM`,
+    `THEUTH_RELAY_APNS_TOPICS=io.theuth.ios`,
+    `THEUTH_RELAY_FCM_CREDENTIALS=/run/secrets/theuth-relay/fcm.json`,
+    `THEUTH_RELAY_FCM_PACKAGES=io.theuth.android`, and `THEUTH_RELAY_PUSH_KEY`
+    (all optional/empty-safe: if APNs or FCM key files or env vars are absent,
+    that route is simply not mounted and `relay` still starts cleanly).
+  - Secret files live on the droplet volume at `/srv/theuth/secrets/apns.p8` and
+    `/srv/theuth/secrets/fcm.json` (mode `0400`, owner `65532:65532`, matching
+    `tunzip-dns.json`), mounted read-only at `/run/secrets/theuth-relay/`
+    (`read_only: true` stays).
+  - `deploy/do/host/.env.example` adds empty-default entries for
+    `THEUTH_RELAY_APNS_KEY_ID`, `THEUTH_RELAY_APNS_TEAM`,
+    `THEUTH_RELAY_APNS_TOPICS`, `THEUTH_RELAY_FCM_PACKAGES`, and
+    `THEUTH_RELAY_PUSH_KEY`.
+  - `deploy/do/scripts/deploy.sh` optionally ships `THEUTH_RELAY_APNS_KEY_FILE`
+    and `THEUTH_RELAY_FCM_CREDENTIALS_FILE` (paths on the operator's laptop) to
+    `/srv/theuth/secrets/{apns.p8,fcm.json}` with `umask 077`, `chown 65532:65532`,
+    `chmod 0400` (never in git, never in Terraform state, never on argv).
+  - `deploy/do/README.md` documents the push env vars and secret files;
+    `deploy/relay/k8s` is rollback-only and untouched.
+- **Self-hosted compose (`deploy/relay/compose.yaml:24-29`).**
+  - Pass `THEUTH_RELAY_PUSH_UPSTREAM: ${PUSH_UPSTREAM:-https://relay.theuth.io}`
+    (set `none` to opt out), `THEUTH_RELAY_PUSH_KEY: ${PUSH_KEY:-}`, and
+    `THEUTH_RELAY_PROXY_HOPS: ${PROXY_HOPS:-1}` (behind Caddy). The header comment
+    documents opting out and self-built app overrides.
 - **`deploy/relay/README.md`** gets a "Push" section: what is forwarded and to
   whom, how to opt out, how to serve your own app.
+- **`docs/push-setup.md` (NEW):** step-by-step owner checklist for Apple Developer
+  Portal (App ID push capability → one-line `aps-environment` commit → `.p8` APNs
+  key), Google Firebase Console (`io.theuth.android`, `google-services.json`,
+  `roles/firebase.messagingAdmin` service account), and `deploy/do/scripts/deploy.sh`.
 
 ## 6. Engine changes (`crates/link`, `crates/rpc-core`, `crates/nodes`, `crates/rpc-compose`, `crates/roster`)
 
@@ -994,17 +1042,20 @@ impl Push {
 
 ### 6.2 RPC peer and method
 
-- `rpc-core/src/peer.rs`: `device: Option<[u8; 32]>` and `pub fn device()`.
-  `open_remote(device)` gets a new parameter, and all callers are migrated
-  (`conn.rs:486`, plus any test helpers).
-- `nodes/src/rpc.rs`: `device_push_register` (§4.2) → `link.ask(SetPush { key, reg })`.
-  It rejects `peer.guest().is_some()` and `peer.device().is_none()`.
-- **227 non-forwarding invariant:** `device_push_register` MUST NOT be added to
-  `SETTINGS_FORWARDABLE` (`crates/agent/src/rpc_machines.rs:68-107`).
-- **Wire schema & TS bindings:** Adding `device_push_register` to `NetworkApi`
-  (`nodes/src/rpc.rs:16-134`, `owner` audience) is additive-only and requires
-  running `just ts-desktop` + `just wire-schema-accept` so discovery and
-  `ui/src/rpc/bindings/method.nodes.output.ts` stay in sync.
+- `rpc-core/src/peer.rs`: `device: Option<[u8; 32]>`, `pub fn open_remote_device(device: [u8; 32]) -> (Self, RpcPeerGuard)`,
+  and `pub fn device(&self) -> Option<[u8; 32]>`. Existing `RpcPeer::open_remote()` stays unchanged (`device: None`),
+  avoiding churn across `share`, `cells`, `plugins`, `rpc-compose`, and `theuth`. `link/src/conn.rs:547` calls
+  `RpcPeer::open_remote_device(*key)`.
+- `nodes/src/rpc.rs`: `device_push_register` (§4.2) → `link.ask(SetPush { key, reg })`,
+  rejecting `peer.guest().is_some()`, `peer.is_internal()`, and `peer.device().is_none()`;
+  and `link_set_push(enabled: bool)` → `link.ask(SetPushEnabled { enabled })`
+  (persists `link.push` to `config.yaml` and updates `State.cfg.push` live).
+- **227 non-forwarding invariant:** `device_push_register` (and `link_set_push`)
+  MUST NOT be added to `SETTINGS_FORWARDABLE` (`crates/agent/src/rpc_machines.rs:70-120+`).
+- **Wire schema & TS bindings:** Adding `device_push_register`, `link_set_push`,
+  `Device.push`, `DeviceInfo.push`, and `LinkStatus.push` to `NetworkApi` / `link`
+  is additive-only and regenerated at integration via `just wire-schema-accept` +
+  `just ts-desktop`.
 
 ### 6.3 Uplink handles, fallback dispatch, and 224/225/226
 
@@ -1059,22 +1110,23 @@ roster dependency.
 - `AttentionKind::Plugin` (`plugin:` → `NeedsYou`, `plugin-notify:` silent,
   `roster/src/alert.rs:76`) and 210 (`human_only`) / 219 (`always_ask`) approvals
   already flow through `alert.rs` into `push_feed`.
-- **Immediate wake:** trigger an immediate `Recheck` inside `Message<RegisterSource>`
-  (`attention.rs:3067-3073`) and subscribe `Attention` (`:1788-1797`) to
-  `SecretsEvent` (`Requested`, `UnlockRequested`, `UnlockResolved`) so plugin cards
-  and secret requests push after the 2 s settle delay instead of waiting up to 60 s
-  for `RescoreTick`.
-- **221 external vault unlock:** add pending `SecretsEvent::UnlockRequested`
-  (Bitwarden locked during a tool call, `secrets/src/lib.rs:372-384`) to
-  `Attention::gather()` (`attention.rs:1845`) as a `NeedsYou` source, so a
-  locked-phone user is woken instead of timing out silently (respecting
-  `SecretsEvent::DROP` so no secret material leaves the engine).
-- **Explicit non-sources in v2:** 225 `UnsealPrompt` (`vault_peer_ask` with
-  `auto=false`, `secrets/src/seal.rs:775-813`) has no bus event or `Attention`
-  source and is deferred as an explicit follow-up (§13 open 12). 224 `CloudEvent`
-  (`cloudnodes/src/types.rs:414-447`) is intentionally excluded from
-  `roster::attention` for v2 (iOS freezes its local engine when backgrounded anyway;
-  only relevant for background provisioning on a remote hub).
+- **Immediate wake:** `Message<RegisterSource>` (`attention.rs:3506-3513`) already
+  calls `self.schedule_gather(...)` as of `1380fd246`. Phase 3 subscribes
+  `Attention` (`attention.rs:2343-2351`) to `SecretsEvent` and handles
+  `Requested` / `Resolved` / `UnlockRequested` / `UnlockResolved` by calling
+  `self.schedule_gather(ctx.actor_ref().clone(), None)` so secret and unlock
+  requests push after the 2 s settle delay instead of waiting up to 60 s for
+  `RescoreTick`.
+- **221 external vault unlock:** in `gather_snapshot()` (`attention.rs:1756-1870`),
+  query `secrets_actor.ask(secrets::GetExternals).await?.unlock_requests()`
+  (`secrets/src/connections.rs:612`, `external.rs:626`) alongside
+  `secrets::ListRequests`, mapping each pending `UnlockRequestView` to an
+  `AttentionItem` with `id = format!("secret:unlock:{}", req.id)`,
+  `kind = AttentionKind::Secret` → `NeedsYou` (never including secret values;
+  no `crates/secrets` edits needed).
+- **Explicit non-sources in v3:** 225 `UnsealPrompt` (`vault_peer_ask` with
+  `auto=false`) stays deferred per owner decision 2026-12-01 (§13 open 12).
+  224 `CloudEvent` stays excluded from `roster::attention`.
 
 **link** handles `Alerts`:
 - **Dedupe.** `pushed: HashSet<String>` holds alert ids. The first `Alerts` after
@@ -1113,146 +1165,134 @@ roster dependency.
 
 ### 7.1 Plugin crate `crates/tauri-plugin-push`
 
-- **JS surface.** One command `plugin:push|register` → `Registration | null` and
-  one event `push://registration`, emitted when the platform hands over a new
-  token or FID.
-- **Registration** is `{ family, token, app, sandbox, keys? }`, the §4.2 shape
-  minus the engine-side fields.
+- **JS surface.** Follows `crates/tauri-plugin-ink`'s layout (`links = "tauri-plugin-push"`,
+  `permissions/default.toml`, `build.rs` using `tauri_plugin::Builder`).
+  - Commands:
+    - `plugin:push|register` → `PushRegistrationPayload | null` (`{ family, token, app, sandbox }`)
+    - `plugin:push|unregister` → `void` (calls `unregisterForRemoteNotifications()` on iOS; deletes cached FID / clears local state on Android)
+    - `plugin:push|status` → `{ supported: bool, permission: "granted" | "denied" | "prompt" | "unknown", registered: bool, token: PushRegistrationPayload | null }`
+  - Events (matching `crates/desktop`'s hyphenated event convention):
+    - `push-token` — payload `{ family, token, app, sandbox }`, emitted whenever APNs/FCM hands over a fresh or rotated token/FID.
+    - `push-tapped` — payload `{}`, emitted when the user opens the app by tapping a push notification (so the UI can immediately run the multi-engine alert scan even if `visibilitychange` fired without a long gap).
 - **Platforms.** iOS is Rust (objc2). Android is Kotlin under `android/`, built by
-  the plugin's `build.rs` (`tauri_plugin::Builder::new(&["register"]).android_path("android")`).
-  Desktop returns `null`.
-- **Registration in the app.** `crates/desktop` registers the plugin in `mod mobile`
-  (`lib.rs:130-135`), and `capabilities/mobile.json` gains `push:default`.
+  the plugin's `build.rs` (`tauri_plugin::Builder::new(&["register", "unregister", "status"]).android_path("android")`).
+  Desktop compiles a stub returning `null` / `{ supported: false, … }`.
+- **Registration in the app.** `crates/desktop` registers `tauri_plugin_push::init()`
+  in `mod mobile` (`lib.rs:134-139`), and `capabilities/mobile.json` gains `push:default`.
+- **CI-safe build rule.** The repository MUST compile and CI MUST pass with **no**
+  Apple `aps-environment` entitlement committed and **no** `google-services.json`
+  committed (§7.2, §7.4).
 
 ### 7.2 iOS
 
 - **Command.** `register` runs on the main thread (`run_on_main_thread`).
   1. `install_delegate_methods(app)` (idempotent).
-  2. `UIApplication::sharedApplication(mtm).registerForRemoteNotifications()`.
-  3. Resolve with the token when `didRegister…` fires, `null` on `didFail…` (logged).
+  2. Request/check `UNUserNotificationCenter` authorization (alert + sound + badge) if not yet decided.
+  3. `UIApplication::sharedApplication(mtm).registerForRemoteNotifications()`.
+  4. Resolve with `{ family: 1, token, app, sandbox }` when `didRegister…` fires (and emit `push-token`), `null` on `didFail…` (logged; expected cleanly when built without `aps-environment`).
 - **Delegate methods.** `install_delegate_methods` takes
   `UIApplication.sharedApplication.delegate`'s class and `class_addMethod`s
   `application:didRegisterForRemoteNotificationsWithDeviceToken:` (hex of the
   `NSData`) and `application:didFailToRegisterForRemoteNotificationsWithError:`.
+  Optionally swizzles/installs a `UNUserNotificationCenterDelegate` `didReceiveNotificationResponse`
+  hook to emit `push-tapped` without installing `willPresentNotification` (so foreground
+  pushes remain silent per §0.5).
 - **Scenes.** Both selectors stay on the *app* delegate under the scene lifecycle
   that `Info.plist`'s `UIApplicationSceneManifest` enables
   ([Registering your app with APNs](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns)).
 - **Coexistence with embedded iOS engine (`ios_engine.rs`) & TN2277.** Push
-  registration touches neither `lib.rs:254-295`'s remote-WS `UIBackgroundTask` nor
+  registration touches neither `lib.rs:267-307`'s remote-WS `UIBackgroundTask` nor
   `ios_engine.rs:2767-2829`'s `agent::suspend_engine` `UIBackgroundTask`
   (`SUSPEND_TIMEOUT = 20 s` / `drain_secs = 10`) and TN2277 loopback socket
-  suspend/rebind (`on_resume` `:2831-2866` → `ios-engine-ready` →
+  suspend/rebind (`on_resume` `:2831` → `ios-engine-ready` →
   `RpcClient.updateLocalEndpoint`, `LOCAL_IOS_PROBE_MS = 1_000`, visibility-aware
   `watchDrops` in `store/connection.ts:78-122`). The embedded `LOCAL` engine has no
   `link` or relay uplink and never registers or sends remote pushes.
 - **Unverified.** `[INFERENCE: tao's delegate class accepts class_addMethod after
-  launch and UIKit's respondsToSelector: finds the new IMPs. Phase 1 verifies it on
-  a device; the fallback is a category on the delegate class by name in main.mm.]`
-- **Fields.** `app` is the bundle id. `sandbox` is `cfg!(debug_assertions)`
-  `[INFERENCE: Xcode signs debug builds with aps-environment=development;
-  TestFlight/App Store are production. Phase 4 confirms with one install of each]`.
-- **Entitlement & TestFlight CI hard sequencing rule.** `desktop_iOS.entitlements`
-  gains `aps-environment = production` (Xcode swaps in `development` for debug
-  device installs). Because `.github/workflows/release.yml:1155-1315` (`publish-ios`
-  on `macos-26`, `THEUTH_IOS_CLOUD_SIGN=1` via `scripts/package-ios.sh:20-22,52-62`
-  and `scripts/upload-testflight.sh`) automatically builds and uploads an IPA on
-  every `v*` tag, **Push Notifications MUST be enabled on App ID `io.theuth.ios` in
-  Apple Developer Portal BEFORE committing `aps-environment` to
-  `desktop_iOS.entitlements`**, or cloud provisioning breaks `publish-ios` CI.
-- **One-time portal steps (user, before Phase 1 entitlement commit).** Enable Push
-  Notifications on the `io.theuth.ios` App ID. Create an APNs auth key; its `.p8`,
-  Key ID and Team ID are §5.1's inputs. The key never enters the repo.
-- **Unchanged.** No `UIBackgroundModes`. `project.yml` (the entitlements file is
-  referenced by path) and `scripts/package-ios.sh` stay as they are.
-- **Comment.** Rewrite `lib.rs:249-253`'s "push … the relay cannot do without
+  launch and UIKit's respondsToSelector: finds the new IMPs. Device testing verifies
+  it; the fallback is a category on the delegate class by name in main.mm.]`
+- **Fields.** `app` is `NSBundle.mainBundle.bundleIdentifier` (`io.theuth.ios`).
+  `sandbox` is `cfg!(debug_assertions)`.
+- **Entitlement & TestFlight CI hard sequencing rule.** Because
+  `.github/workflows/release.yml:1402,1456` (`publish-ios`, `THEUTH_IOS_CLOUD_SIGN=1`
+  via `scripts/package-ios.sh:20-22,52-62`) uploads an IPA on every `v*` tag, **no
+  `aps-environment` key is committed in `desktop_iOS.entitlements` by the build.**
+  After enabling Push Notifications on App ID `io.theuth.ios` in Apple Developer
+  Portal (see `docs/push-setup.md`), the owner adds the two-line entry
+  (`<key>aps-environment</key><string>production</string>`) to
+  `crates/desktop/gen/apple/desktop_iOS/desktop_iOS.entitlements`.
+- **Unchanged.** No `UIBackgroundModes`. `project.yml` and `scripts/package-ios.sh`
+  stay as they are.
+- **Comment.** Rewrite `lib.rs:261-265`'s "push … the relay cannot do without
   seeing plaintext" to point here.
 
 ### 7.3 Android prerequisite: an Android build at all
 
-None of this exists today (§2.4). Phase 6 delivers it without push:
+None of this exists today (§2.4). Phase 6 delivers it (Play-only, `io.theuth.android`,
+owner decision 2026-12-01):
 
-1. **Config.** `tauri.android.conf.json`: identifier `io.theuth.android` (§13 open 7),
+1. **Config.** `crates/desktop/tauri.android.conf.json`: identifier `io.theuth.android`,
    `minSdkVersion 26`. Channels need API 26, and Tauri's default is 24.
-2. **Generated project.** `just android-init` → `tauri android init`. Commit
-   `crates/desktop/gen/android` the way `gen/apple` is committed, then add
-   `scripts/package-android.sh` (AAB, upload-keystore signing). `.env.signing.example`
-   gains `ANDROID_KEYSTORE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
-   `ANDROID_KEY_PASSWORD`.
+2. **Project scaffold.** Hand-written deterministic Gradle/Android project committed
+   at `crates/desktop/gen/android/` (matching Tauri 2's layout and `gen/apple`'s
+   "committed, do not `init` over it" discipline) + `scripts/package-android.sh`
+   (AAB, upload-keystore signing). `.env.signing.example` gains `ANDROID_KEYSTORE`,
+   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
 3. **Toolchain.** Android SDK/NDK, `rustup target add aarch64-linux-android
-   x86_64-linux-android` (emulator), and `armv7-linux-androideabi` if 32-bit phones
-   matter.
+   x86_64-linux-android` (emulator).
 4. **Rust cfgs.** Audit `cfg(mobile)` code for iOS-only calls. `lib.rs` already
-   gates the UIKit parts and `ios_engine` with `target_os = "ios"`, the non-iOS
-   mobile `on_event` is a no-op (`:246-247`), and `tauri-plugin-ink` is safely
-   `#[cfg(target_os = "ios")]`-gated (`crates/tauri-plugin-ink/src/mobile.rs:7-20`,
-   no-op on Android). barcode-scanner, deep-link and haptics all support Android.
-5. **UI container.** `Container` (`ui/src/lib/platform.ts:4-18`) still lacks
-   `'android'`. Add `'android'` and test `/Android/` **before** `/Linux/` (`:15`,
-   because Android WebView's UA contains `Linux; Android`) as well as before the
-   touch heuristic (`:17`). Audit every `container() === 'ios'` / `isIos()` branch:
-   `primeNotifications`, `canPopout`, safe areas, the pairing scanner. Android has
-   `hasLocal() === false` (`engines.ts:168-169`, no embedded Android engine yet), so
-   it boots to `PairScreen` and every engine is a `LinkTransport`, without iOS-only
-   `web_view_*` commands.
+   gates UIKit and `ios_engine` with `target_os = "ios"`, non-iOS mobile `on_event`
+   is a no-op (`:258-259`), `wb_capture` has a non-Apple stub (`:63-68,184-185`),
+   and `tauri-plugin-ink` is `#[cfg(target_os = "ios")]`-gated (`mobile.rs:7-20`).
+5. **UI container.** `Container` (`ui/src/lib/platform.ts:4-18`) gains `'android'`.
+   Test `/Android/` **before** `/Linux/` (`:15`) and before `maxTouchPoints > 1`
+   (`:17`). Export `isAndroid()` and `isMobile()`. Update `deviceName()` (`:48-57`),
+   `scope.ts:44-50` (`deviceKind()`), `App.tsx:95` (`CLIENT_TAG`), `QrScan.tsx:9`,
+   `popout.ts:455`, `AttachChip.tsx:54`, `PairScreen.tsx:35`, and `DeviceList.tsx:20`.
+   Keep `hasLocal() === false` (`engines.ts:169`) and pinch-zoom (`isIosDevice()`,
+   `16740661a`) iOS-only.
 6. **WebCrypto.** The phone's Noise uses WebCrypto X25519 (`noise.ts:30-34`).
-   `[INFERENCE: Android System WebView supports it from Chromium 133.]` The app
-   checks at start and asks the user to update Android System WebView rather than
-   failing a handshake.
-7. **App links.** `relay.theuth.io/link` needs `/.well-known/assetlinks.json` from
-   the relay's web fallback, with the Play App Signing certificate's SHA-256.
-   Today's pairing works from the URL hash without it (`components/link/PairScreen.tsx:14-18`),
-   so this is nice-to-have.
-8. **Permissions.** `CAMERA` (QR) and `POST_NOTIFICATIONS` (Android 13+, requested
-   through the notification plugin's `requestPermission`). `INTERNET` is default.
-9. **Distribution (user).** A Play Console app, the data-safety form (FCM
-   identifiers), and an internal-testing track.
+   Check at start and show an actionable notice to update Android System WebView if
+   unsupported.
+7. **Permissions.** `CAMERA` (QR), `POST_NOTIFICATIONS` (Android 13+), `INTERNET`.
 
-### 7.4 Android push (FCM)
+### 7.4 Android push (FCM, Play-only)
 
-- **Firebase (user).** A Firebase project (`theuth`) with the Android app
-  `io.theuth.android`. `google-services.json` is committed under
-  `gen/android/app/` (it identifies the project and is not a secret). A fork with
-  another `applicationId` must supply its own, or the Gradle plugin refuses to
-  build. Create a dedicated service account with `roles/firebase.messagingAdmin`;
-  its JSON key is §5.1's `--fcm-credentials`.
-- **Gradle.** `com.google.gms.google-services` plugin and
-  `firebase-messaging` via the Firebase BoM, inside the plugin's `android/`.
-- **Manifest** (plugin):
+- **Firebase (owner, out-of-band).** Owner creates Firebase project (`theuth`) with
+  Android app `io.theuth.android` and service account holding only
+  `roles/firebase.messagingAdmin` (see `docs/push-setup.md`).
+- **CI-safe Gradle wiring (hard rule).** `google-services.json` is **NOT committed**
+  to git (and listed in `.gitignore` under `crates/desktop/gen/android/app/google-services.json`).
+  `crates/desktop/gen/android/app/build.gradle.kts` applies
+  `com.google.gms.google-services` **only when `file("google-services.json").exists()`**.
+  Without it, the APK/AAB compiles and CI passes cleanly, and `plugin:push|register`
+  returns `null` gracefully.
+- **Plugin Kotlin (`crates/tauri-plugin-push/android/`):**
   - `TheuthMessagingService : FirebaseMessagingService`, overriding **only**
-    `onRegistered(installationId)`, which stores the FID in `SharedPreferences`
-    and emits `push://registration`.
+    `onRegistered(installationId)` (and `onNewToken` fallback if needed by SDK version),
+    storing the FID in `SharedPreferences` and emitting `push-token`.
   - **No `onMessageReceived` override:** foreground messages are dropped (§0.5).
-  - Meta-data: `firebase_messaging_installation_id_enabled = true` (FID
-    registration, [get started](https://firebase.google.com/docs/cloud-messaging/android/get-started)),
+  - Meta-data: `firebase_messaging_installation_id_enabled = true`,
     `com.google.firebase.messaging.default_notification_channel_id = turns`,
-    `default_notification_icon = @drawable/ic_stat_theuth` (a monochrome glyph).
-- **`register`.** Calls `FirebaseMessaging.getInstance().register()`, then
-  resolves with the stored or freshly delivered FID. With no Play services the
-  call fails → `null` → the UI tries family 3 when a distributor exists (§7.5),
-  else stays on local notifications.
-- **Channels.** Created by the UI at launch with `@tauri-apps/plugin-notification`
-  `createChannel`: `needs_you` (importance high) and `turns` (default), with the
-  user-visible names "Needs you" and "Finished". Channels are the user's per-kind
-  switch in Android settings. A message naming a channel that does not exist yet
-  falls back to the manifest default (FCM `channel_id` doc).
-- **Tap.** It opens the launcher activity. The WebView resumes and
-  `visibilitychange` runs `#foreground` `[INFERENCE: Android WebView fires
-  visibilitychange on activity resume; phase 8 checks]`.
+    `default_notification_icon = @drawable/ic_stat_theuth` (monochrome vector drawable).
+- **`register` / `unregister` / `status`.** `register` calls
+  `FirebaseMessaging.getInstance().register()` (or returns cached FID), returning
+  `null` cleanly when Play services or Firebase init are unavailable. `unregister`
+  deletes the cached registration. `status` reports Android 13+ `POST_NOTIFICATIONS`
+  permission and current registration state.
+- **Channels.** Created on Android at launch (both in Kotlin on plugin load and/or
+  via `@tauri-apps/plugin-notification` `createChannel`):
+  - `needs_you` — name `"Needs you"`, importance `IMPORTANCE_HIGH` (4)
+  - `turns` — name `"Finished"`, importance `IMPORTANCE_DEFAULT` (3)
+- **Tap.** Opens `MainActivity` (launcher activity). `MainActivity.onNewIntent` /
+  `onCreate` checks notification tap intent extras and notifies the plugin to emit
+  `push-tapped`; WebView resume also triggers `visibilitychange` → `#foreground`.
 
-### 7.5 Android push (UnifiedPush, family 3)
+### 7.5 Android push (UnifiedPush, family 3 — deferred)
 
-- **Library.** `org.unifiedpush.android:connector` in the plugin. `register`, when
-  FCM is unavailable or the user picks it in Settings, links to the default
-  distributor (`unifiedpush://link`) and registers.
-- **Registration.** `NEW_ENDPOINT` → `{ family: 3, token: endpoint, keys }`.
-  `[INFERENCE: connector 3.x generates the RFC 8291 key pair and auth secret and
-  decrypts messages; otherwise the plugin does it with Tink/BouncyCastle.]`
-- **Message.** Decrypt, read `e`. If the app is in the foreground
-  (`ProcessLifecycleOwner`), drop it. Otherwise post the fixed notification on the
-  §7.4 channel with `setTimeoutAfter(3_600_000)` and a per-event id, so the latest
-  of each event replaces the previous one.
-- **Flavors.** A `foss` Gradle product flavor without Firebase (UnifiedPush only)
-  is what F-Droid would need. §13 open 7.
+> **v3 scope note (owner decision 2026-12-01):** Deferred past this build. No
+> UnifiedPush connector, RFC 8291 engine sender, or `foss` flavor is built now;
+> family `3` remains reserved in the protocol and schema for a future phase.
 
 ## 8. Device UI changes (`crates/desktop/ui`)
 
@@ -1260,31 +1300,32 @@ None of this exists today (§2.4). Phase 6 delivers it without push:
 
 ```ts
 /** The platform registration, or null when refused/unavailable; undefined until the shell answers. Persisted in IDB `link`. */
-export const usePush = create<{ reg?: Registration | null; off: boolean; states: Record<string, PushState | 'unsupported'> }>()
+export const usePush = create<{ reg?: PushRegistration | null; off: boolean; states: Record<string, PushState | 'unsupported'> }>()
 
 export async function primePush(): Promise<void> {
-  const c = container()
-  if (c !== 'ios' && c !== 'android') return
-  await listen<Registration>('push://registration', (e) => usePush.setState({ reg: e.payload }))   // before invoke
+  if (!isMobile()) return
+  await listen<PushRegistration>('push-token', (e) => usePush.setState({ reg: e.payload }))   // before invoke
+  await listen('push-tapped', () => void onPushTapped())
   if (!usePush.getState().off && (await isPermissionGranted())) usePush.setState({ reg: await invoke('plugin:push|register') })
 }
 ```
 
 - **Deferred permission prompt.** Do **not** call `primeNotifications()`
-  (`os-notify.ts:18-21`) unconditionally at cold boot on mobile (`App.tsx:441`), so
+  (`os-notify.ts:18-21`) unconditionally at cold boot on mobile (`App.tsx:472`), so
   local-only iPhone users are not hit with an OS notification prompt on first open.
   Instead, invoke `primeNotifications()` + `primePush()` once at least one remote
   or 224 cloud engine is paired (`engines.some((h) => h.pairedAt > 0)`), or when
   the user turns on Notifications in Settings (§8.3). On Android,
   `primeNotifications()` also prompts (`POST_NOTIFICATIONS`) and creates the two
-  notification channels.
-- **Register on every `LinkTransport` `open`, skipping `LOCAL`.** `App.tsx:827-843`
+  notification channels (`needs_you`, `turns`).
+- **Register on every `LinkTransport` `open`, skipping `LOCAL`.** `App.tsx:880-894`
   opens a `LinkTransport` for every paired remote engine: QR-paired meshes, Shape A
-  multi-mesh, and 224 phone-only cloud nodes paired via `CloudNodeWizard.tsx:125-129`
-  + `phoneLink.ts:1-67`. On each `LinkTransport` `open` (guarded on discovery
-  listing `device_push_register`), call `device_push_register(off ? null : reg)`
-  when `hash(reg, off)` differs from the hash stored for that engine/mesh id in the
-  IDB `harnesses` store, and save the returned `PushState` in `states[engineId]`.
+  multi-mesh, and 224 phone-only cloud nodes paired via `CloudNodeWizard.tsx` +
+  `phoneLink.ts`. On each `LinkTransport` `open` (inside `boot()`'s discovery-ready
+  callback in `App.tsx:403-413`, guarded on `supports(discovery, { methods:
+  ['device_push_register'] })`), call `device_push_register(off ? null : reg)` when
+  `hash(reg, off)` differs from the hash stored for that engine/mesh id in the IDB
+  `harnesses` store, and save the returned `PushState` in `states[engineId]`.
   Explicitly skip `LOCAL` (iOS's embedded loopback engine has no `link` plugin and
   never registers).
 - **Why per engine.** Identities are per mesh/node (`keys.ts:69-87`), so each
@@ -1294,15 +1335,14 @@ export async function primePush(): Promise<void> {
 
 ### 8.2 Local notifications retire per active engine (`ui/src/lib/os-notify.ts`)
 
-`notify.ts:1-35` is now the 217 status-bar notice helper; system notifications live in
+`notify.ts` is the 217 status-bar notice helper; system notifications live in
 `ui/src/lib/os-notify.ts:7-21`. `notifyIfHidden` retires **per active engine**, NOT
 globally on iOS:
 
 ```ts
-const isMobile = container() === 'ios' || container() === 'android'
 const active = useEngines.getState().active
 const push = usePush.getState()
-if (isMobile && active !== LOCAL && push.reg && push.states[active] !== 'unsupported' && push.states[active]?.relay_push === true) return
+if (isMobile() && active !== LOCAL && push.reg && push.states[active] !== 'unsupported' && push.states[active]?.relay_push === true) return
 ```
 
 - **iOS `LOCAL`** keeps local notifications working (e.g. a fast turn finishing
@@ -1312,21 +1352,26 @@ if (isMobile && active !== LOCAL && push.reg && push.states[active] !== 'unsuppo
 - **Push-enabled remote engines** (`active !== LOCAL && relay_push === true`)
   suppress `notifyIfHidden` so iOS (during the grace window) and Android (while the
   WebView runs in the background) never post duplicate banners.
-- `cells/store.ts:6,101`'s job-exit notification is not a push event and keeps the
-  local path.
+- `cells/store.ts:6,101`'s job-exit notification and `PublicShareHost.tsx` stay on
+  the local path.
 
 ### 8.3 Settings (227 device scope)
 
 - **Mobile Notifications tab (`scope: 'device'`).** `Settings › General › App`
-  (`categories/general.tsx:14`) is `scope: 'machine'` and requires
-  `documents_status` + `update_status`, so it is hidden on iOS `LOCAL` and wrong for
-  a phone-local preference. Instead, add a mobile-only **`notifications`** tab with
-  `scope: 'device'` (`categories/general.tsx`, `registry.ts:64-75`) so it renders
-  under **"This `<device>`"** (`SettingsPage.tsx:169-275`, `scope.ts:43`).
+  (`components/settings/categories/general.tsx:14`) is `scope: 'machine'` and
+  requires `documents_status` + `update_status`, so it is hidden on iOS `LOCAL`
+  and wrong for a phone-local preference. Add a mobile-only **`notifications`** tab
+  with `scope: 'device'` and `visible: () => isMobile()` in
+  `components/settings/categories/general.tsx` (and add `'notifications'` to
+  `TAB_IDS` in `components/settings/registry.ts:38-54`, verified by
+  `registry.test.ts`), so it renders under **"This `<device>`"**
+  (`SettingsPage.tsx:169-280`, `scope.ts:44-50`).
   - Contains the *Notifications* switch:
-    - Off: `off = true` and `device_push_register(null)` to every paired remote
-      engine on its next open (and immediately on currently open `LinkTransport`s).
-    - On: calls `primeNotifications()` + `register` and re-registers paired engines.
+    - Off: `off = true`, calls `plugin:push|unregister`, and sends
+      `device_push_register(null)` to every open `LinkTransport` (and on next open
+      for offline paired engines).
+    - On: `off = false`, calls `primeNotifications()` + `plugin:push|register` and
+      re-registers paired engines.
     - Turning OS notification permission off has the same effect at the next launch
       (`isPermissionGranted()` false → `null`).
   - Lists per-engine push status for paired remote/cloud engines, showing *"This
@@ -1335,33 +1380,33 @@ if (isMobile && active !== LOCAL && push.reg && push.states[active] !== 'unsuppo
   - Carries the phone-side relay disclosure: *"When a turn finishes or something
     needs you on a paired node, its relay asks Apple or Google to wake this device.
     They and the relay learn that, and when — not what."*
-- **Network › Devices (`Link.tsx` & `DeviceList.tsx`).**
-  - `Link.tsx:54` (`if (!hasLocal() || isIos())`) hides `<NodeSide />` (and
-    `<DeviceList />` at `:233` and the disclosure at `:155-159`) on iOS and bare
-    devices. On mobile, show per-engine push status and a link to the disclosure in
-    `<Reachable />` (`Link.tsx:67,303`) alongside the device Notifications tab.
-  - On desktop/node views (`<NodeSide />` / `DeviceList.tsx`), show a bell icon on
-    rows with `push: true`, add the push disclosure sentence to `Link.tsx:155-159`,
-    and expose the machine-scoped `link.push` switch in the same tab.
+- **Network › Devices (`components/settings/Link.tsx` & `DeviceList.tsx`).**
+  - `Link.tsx:54-80` (`DevicesTab`) renders `<NodeSide />` whenever the scoped
+    engine supports `link_status`, and always renders `<Reachable />` (`:306-383`,
+    where `bare = !hasLocal() || isIos()` at `:312` becomes `!hasLocal() || isMobile()`).
+    On mobile, show per-engine push status in `<Reachable />` rows alongside the
+    device Notifications tab.
+  - On `<NodeSide />` / `DeviceList.tsx`, show a bell icon on rows with `push: true`,
+    add `android: 'Android'` to `PLATFORM` (`DeviceList.tsx:20`), add the push
+    disclosure sentence to `Link.tsx:158-162`, and expose the machine-scoped
+    `link.push` switch (`link_set_push`) in `<NodeSide />`'s Relay section.
 
 ### 8.4 Tap and multi-engine landing
 
-- **Same resume path on both platforms.** No payload, no custom native handler:
-  the OS foregrounds the app, `visibilitychange` runs `RpcClient.#foreground`
-  (`client.ts:344-356`, listeners `:116-117`, probing iOS loopback with
-  `LOCAL_IOS_PROBE_MS = 1_000` at `:32,355,367`), `onIosEngineReady` updates the
-  rebound loopback endpoint (`App.tsx:817`, `client.ts:132-152`), `watchDrops`
+- **Same resume path on both platforms.** No payload: the OS foregrounds the app,
+  `visibilitychange` runs `RpcClient.#foreground` (`client.ts:360-372`), `onIosEngineReady`
+  updates the rebound loopback endpoint (`App.tsx:868`), `watchDrops`
   (`store/connection.ts:78-122`) resumes its grace timer, and `useForegroundReseed`
-  reseeds (`App.tsx:189-199`).
+  reseeds (`App.tsx:218-228`). `push-tapped` triggers the alert scan directly too.
 - **Multi-engine auto-switch (preserving zero-metadata).** Because an iPhone user
   often leaves the app on `LOCAL` ("This iPhone") or Mesh A while a 224 cloud node
   or Mesh B pushes, landing blindly on `LOCAL` would hide the alert that woke the
-  phone. On foreground after a hidden gap, check the background `LinkTransport`
-  clients (`App.tsx:827-843`) for fresh unread alerts: if the active engine is
-  `LOCAL` (or has no fresh unread alert) and **exactly one** paired remote engine
-  has a fresh unread alert, auto-switch to that engine so `reload()` lands directly
-  on its attention list. If multiple paired engines have fresh alerts, stay put and
-  surface the engine switcher's unread indicators.
+  phone. On foreground after a hidden gap (or on `push-tapped`), check the
+  background `LinkTransport` clients (`App.tsx:880-894`) for fresh unread alerts:
+  if the active engine is `LOCAL` (or has no fresh unread alert) and **exactly one**
+  paired remote engine has a fresh unread alert, auto-switch to that engine so
+  `reload()` lands directly on its attention list. If multiple paired engines have
+  fresh alerts, stay put and surface the engine switcher's unread indicators.
 - **Landing.** `reload()` refetches and the attention list shows the item that
   alerted at the top. One more tap reaches the chat or the approval.
 - §13 open 1 is the encrypted deep link; §13 open 3 tracks an optional
@@ -1400,15 +1445,17 @@ and self-hosted relays. Phases 6–8 add Android. Phase 9 is the de-Googled path
 1. **iOS delegate spike (with TestFlight CI portal gate).**
    - *Hard sequencing gate **(user)**:* enable Push Notifications on App ID
      `io.theuth.ios` in Apple Developer Portal **before** committing
-     `aps-environment` to `desktop_iOS.entitlements`, or `.github/workflows/release.yml:1155-1315`
+     `aps-environment` to `desktop_iOS.entitlements`, or `.github/workflows/release.yml:1402,1456`
      (`publish-ios`, `THEUTH_IOS_CLOUD_SIGN=1`) breaks on the next `v*` tag (§7.2).
-   - *Scope:* `crates/tauri-plugin-push` (iOS half: `register`,
-     `install_delegate_methods`); `crates/desktop` registers it (`lib.rs:130-135`);
-     `desktop_iOS.entitlements` gets `aps-environment = production` (Xcode uses
-     `development` for local debug installs).
-   - *Depends on:* the portal gate above.
-   - *Mockable:* nothing; this phase exists to touch the real device.
-   - *User:* Push capability on the App ID (first); a physical iPhone; a dev build.
+     The build commits **no** `aps-environment`; the owner adds the one-line key
+     after enabling the capability (`docs/push-setup.md`).
+   - *Scope:* `crates/tauri-plugin-push` (iOS half: `register`, `unregister`,
+     `status`, `install_delegate_methods`, `push-token`, `push-tapped`);
+     `crates/desktop` registers it (`lib.rs:134-139`) and `capabilities/mobile.json`
+     adds `push:default`.
+   - *Depends on:* nothing for compile/CI; the portal gate above before live APNs device test.
+   - *Mockable:* nothing for the live device check; compiles and returns `null` cleanly without `aps-environment`.
+   - *User:* Push capability on the App ID (first), one-line entitlement commit, physical iPhone, dev build.
    - *Check:* the Web Inspector console shows `await invoke('plugin:push|register')`
      resolving `{family:1, token:<64 hex>, app:'io.theuth.ios', sandbox:true}` within
      2 s of granting permission. A second call does not crash. If the IMPs never
@@ -1435,15 +1482,16 @@ and self-hosted relays. Phases 6–8 add Android. Phase 9 is the de-Googled path
      - The same record with a zeroed token → `410 bad_token`.
      - Flag bit 1 set → `400 malformed`.
 3. **Engine: registration, caps, PUSH/PUSH_GONE, alert feed & attention wakes.**
-   - *Scope:* `rpc-core` `RpcPeer.device`; `nodes` `device_push_register` (excluded
-     from `SETTINGS_FORWARDABLE`, with `just ts-desktop` + `just wire-schema-accept`);
+   - *Scope:* `rpc-core` `RpcPeer.device` + `open_remote_device`; `nodes`
+     `device_push_register` + `link_set_push` (excluded from `SETTINGS_FORWARDABLE`,
+     with orchestrator running `just wire-schema-accept` + `just ts-desktop`);
      `link` migration `0002_device_push.sql`, `Op::SetPush`, clearing push columns
      in `Op::Revoke`, `UplinkHandle`, NK payload caps on both uplinks, `PUSH` send
      with **`mesh_uplink` → engine `uplink` fallback**, `PUSH_GONE` arm, `Alerts`
      handler with seeding and the per-device cap; `rpc-compose` `push_feed`;
-     `roster::attention` immediate `Recheck` on `RegisterSource` + `SecretsEvent`
-     subscription + 221 `SecretsEvent::UnlockRequested` `NeedsYou` source (225
-     `UnsealPrompt` stays deferred to §13 open 12).
+     `roster::attention` `SecretsEvent` subscription + 221 `GetExternals::unlock_requests()`
+     `NeedsYou` source (`RegisterSource` already wakes immediately since `1380fd246`;
+     225 `UnsealPrompt` stays deferred per owner decision 2026-12-01).
    - *Depends on:* 2 (frame and caps on the relay side).
    - *Mockable:* the phone. A Rust test client pairs and calls
      `device_push_register` with a fixed token. Relay B's stub APNs records the
@@ -1457,13 +1505,13 @@ and self-hosted relays. Phases 6–8 add Android. Phase 9 is the de-Googled path
      from `main` today (no caps) the engine logs `push: relay … does not forward
      pushes` once and the uplink stays up.
 4. **iOS end to end.**
-   - *Scope:* UI `push.ts`, deferred `primeNotifications()` on mobile (`App.tsx:441`),
+   - *Scope:* UI `push.ts`, deferred `primeNotifications()` on mobile (`App.tsx:472`),
      registration on every `LinkTransport` `open` (skipping `LOCAL`), per-engine
      `os-notify.ts` `notifyIfHidden` gate, mobile-only `scope: 'device'`
      `notifications` tab under "This `<device>`" (§8.3), phone-side status/disclosure
-     outside `<NodeSide />` + desktop/node `DeviceList` bell and `Link.tsx:155-159`
-     disclosure, multi-engine tap-to-open auto-switch (§8.4), and `lib.rs:249-253`
-     comment rewrite.
+     in `<Reachable />` + desktop/node `DeviceList` bell, `Link.tsx:158-162`
+     disclosure and `link_set_push` toggle, multi-engine tap-to-open auto-switch
+     (§8.4), and `lib.rs:261-265` comment rewrite.
    - *Depends on:* 1, 3; a relay from 2 reachable by the phone.
    - *Mockable:* none for the check.
    - *User:* a physical iPhone and an Xcode/TestFlight build.
@@ -1487,25 +1535,29 @@ and self-hosted relays. Phases 6–8 add Android. Phase 9 is the de-Googled path
      - On macOS nothing changed: no `register`, local notifications as before.
      - One TestFlight install confirms the `sandbox:false` path and that
        `publish-ios` CI passes with `aps-environment`.
-5. **Ship: operator relay and self-hosted defaults.**
-   - *Scope:* `deploy/relay` k8s args, the out-of-band Secret `theuth-relay-push`
-     (following the existing out-of-band `theuth-relay` Secret pattern), compose
-     env and comments, `deploy/relay/README.md`, `.env.signing.example` names,
-     the §12 amendments to 31 and the other designs. (No Dockerfile CA bundle work
-     remains: `deploy/relay/Dockerfile:49,70-71` already ships it.)
+5. **Ship: operator droplet relay and self-hosted defaults.**
+   - *Scope:* `deploy/do/host/compose.yaml`, `deploy/do/host/.env.example`,
+     `deploy/do/scripts/deploy.sh`, `deploy/do/README.md` (droplet relay args
+     `--push-serve open --push-upstream none --proxy-hops 1`, `/srv/theuth/secrets/`
+     read-only mount), `deploy/relay/compose.yaml` + `deploy/relay/README.md`
+     (self-hosted defaults), `docs/push-setup.md` (owner Apple + Google checklist),
+     and the §12 amendments to 31 and the other designs. (`deploy/relay/k8s` is
+     rollback-only and untouched; `deploy/relay/Dockerfile:49,70-71` already ships
+     the CA bundle.)
    - *Depends on:* 4.
    - *Mockable:* the provider (stub host) for the compose check.
-   - *User:* creating the Secret on the cluster.
-   - *Check:* `docker compose up` with defaults logs `push: upstream
-     https://relay.theuth.io` and `GET /push/v1` on relay.theuth.io lists
-     `io.theuth.ios`. With `PUSH_UPSTREAM=none` the relay counts `push_dropped`
-     for a test engine's push.
+   - *User:* providing `THEUTH_RELAY_APNS_KEY_FILE`, `THEUTH_RELAY_FCM_CREDENTIALS_FILE`,
+     and env vars to `deploy/do/scripts/deploy.sh`.
+   - *Check:* `deploy/relay/compose.yaml` with defaults logs `push: upstream
+     https://relay.theuth.io` and `GET /push/v1` on `relay.theuth.io` lists
+     `io.theuth.ios` and `io.theuth.android`. With `PUSH_UPSTREAM=none` the relay
+     counts `push_dropped` for a test engine's push.
 6. **Android build (no push).**
-   - *Scope:* §7.3 items 1–8: `tauri.android.conf.json`, committed
-     `gen/android`, `scripts/package-android.sh`, adding `'android'` to
-     `container()` in `platform.ts:4-18` (before `/Linux/` and touch) + the
-     `isIos()` branch audit (`hasLocal() === false` on Android), the WebCrypto
-     check, `assetlinks.json`.
+   - *Scope:* §7.3 items 1–7: `tauri.android.conf.json`, hand-written committed
+     `gen/android`, `scripts/package-android.sh`, `.env.signing.example` Android
+     signing vars, adding `'android'` to `container()` in `platform.ts:4-18`
+     (before `/Linux/` and touch) + the `isIos()` branch audit (`hasLocal() === false`
+     on Android), and the WebCrypto check.
    - *Depends on:* nothing in this design; it can start any time.
    - *Mockable:* an emulator for everything except the camera.
    - *User:* a physical Android phone; a Play Console app and upload keystore for
@@ -1514,8 +1566,8 @@ and self-hosted relays. Phases 6–8 add Android. Phase 9 is the de-Googled path
      app for a minute, come back: the transcript resumes (31 §8.2 behaviour, no push).
 7. **Relay: FCM sender.**
    - *Scope:* `push.rs` `Fcm` (service-account parse, RS256 assertion, token
-     exchange, `messages:send`, error mapping), `--fcm-*` flags, k8s
-     `fcm.json` mount.
+     exchange, `messages:send`, error mapping), `--fcm-*` flags, droplet
+     `/srv/theuth/secrets/fcm.json` mount.
    - *Depends on:* 2.
    - *Mockable:* both the OAuth token endpoint (`token_uri` comes from the JSON, so
      a test JSON points at a stub) and FCM (`--fcm-host` override in debug builds).
@@ -1526,29 +1578,21 @@ and self-hosted relays. Phases 6–8 add Android. Phase 9 is the de-Googled path
      the phone. A random FID → `410` (`bad_token` or `unregistered`).
 8. **Android push end to end.**
    - *Scope:* the plugin's Kotlin half (`TheuthMessagingService.onRegistered`,
-     `register`, manifest meta-data, icon), Firebase Gradle wiring,
-     `google-services.json`, channel creation, UI `primePush` on Android.
+     `register`, `unregister`, `status`, manifest meta-data, `ic_stat_theuth` icon),
+     conditional Firebase Gradle wiring (no `google-services.json` committed),
+     channel creation (`needs_you`, `turns`), UI `primePush` on Android.
    - *Depends on:* 3, 6, 7.
-   - *Mockable:* none for the check.
-   - *User:* Firebase project, physical Android phone with Play services.
+   - *Mockable:* none for the live check; Gradle/CI build passes without `google-services.json`.
+   - *User:* Firebase project, `google-services.json` dropped locally before signed build, physical Android phone with Play services.
    - *Check:*
      - The long-turn check of phase 4 on Android, screen off and the device idle
        (`adb shell dumpsys deviceidle force-idle`): *Response ready* arrives.
      - With the app in the foreground no tray notification appears.
      - Long-press the notification → channel "Finished"; turning that channel off
        silences turn pushes while *Needs you* still arrives.
-9. **UnifiedPush (family 3).**
-   - *Scope:* the engine's RFC 8030/8291 sender in `link` (aws-lc-rs ECDH P-256 +
-     HKDF + AES-128-GCM), the endpoint guard, `link.push_private_endpoints`; the
-     plugin's UnifiedPush connector and local notification; the Settings choice
-     "Notifications via: Google / UnifiedPush".
-   - *Depends on:* 3, 6.
-   - *Mockable:* the push server. A local ntfy (`docker run binwiederhier/ntfy
-     serve`) and the RFC 8291 test vectors in `cargo test -p link webpush_`.
-   - *User:* a phone with a distributor (ntfy app), ideally one without Play services.
-   - *Check:* with ntfy as distributor and FCM unavailable, the long-turn check
-     posts *Response ready* through the app's own notification. ntfy's web UI
-     shows only ciphertext.
+9. **UnifiedPush (family 3) — DEFERRED (out of scope for this build, owner decision 2026-12-01).**
+   - Preserved for a future cycle: RFC 8030/8291 sender in `link`, `link.push_private_endpoints`,
+     UnifiedPush connector in `tauri-plugin-push`, `foss` Gradle flavor, Settings choice.
 
 ## 11. Rejected
 
@@ -1645,26 +1689,33 @@ and self-hosted relays. Phases 6–8 add Android. Phase 9 is the de-Googled path
   push controls and disclosure live in a mobile-only `scope: 'device'`
   `notifications` tab under "This `<device>`" (42 §8.3), leaving `link.push`
   machine-scoped on desktop/node views.
+- **228 (private relay bridge):** `theuth-relay` (`link.relay`) is separate from
+  `iroh-relay`; LAN-only engines never hold the hub lease, so pushes always emit
+  from the public-homed hub with no bridge changes.
+- **230 (harness integration) & 231 (webhook events):** harness turn finishes and
+  unapproved webhook endpoint attention cards flow through `roster::attention` into
+  `push_feed` automatically.
 - **70-as-built-MOBILE-FIXES.md** `:9,49`: `Container` gains `android` (42 phase 6).
 - **67-loose-ends.md** `:25` / **67-as-built-H.md** `:61`: escalations push as
   *Needs you* once they are attention items with a `NeedsYou` alert; nothing extra.
 - **142-as-built-SHOW-CARD-RELAY-OPEN.md** `:59-60`: phase 4's check is the device
   verification it lists as missing.
-- **deploy/relay/README.md** (not a design): the "Push" section (§5.5).
+- **deploy/do/README.md**, **deploy/relay/README.md**, and **`docs/push-setup.md` (NEW)**:
+  droplet push secrets, self-hosted push forwarding, and owner Apple/Google setup checklist (§5.5).
 
-## 13. Open
+## 13. Open (and 2026-12-01 decisions)
 
-| # | question | default |
+| # | question | status / default |
 |---|---|---|
-| 1 | Encrypted payload (session id, title) sealed to the device static, so a tap deep-links and the banner can show the title (iOS Notification Service Extension; Android `AndroidConfigV2` `mutable_content`) | not in v2; revisit if the extra tap is complained about. The seal is ~20 lines each side; the NSE (a second iOS target) and the Android v2 SDK (EAP today) are the cost |
-| 2 | Skip the push when a **desktop** connection focuses the session (155 focus), since the user is evidently watching elsewhere | no: focus is per connection and a phone's zombie conn holds focus too (§6.4); a desktop-only rule needs `Client` on link conns, which 130-as-built-W0 says is never set |
-| 3 | Distinguish meshes/cloud nodes on a phone with several (`thread-id`, title, channel, or exact tap routing when multiple engines alert simultaneously) | keep `theuth` fixed and zero-metadata in v2: §8.4's foreground alert scan auto-switches when exactly one paired engine has a fresh unread alert (covering the common `LOCAL` → cloud-node case). If simultaneous multi-engine alerts need exact routing later, add an optional device-chosen opaque `route_tag` (never a plaintext mesh name) |
-| 4 | VAPID (RFC 8292) for UnifiedPush, needed by distributors that answer `VAPID_REQUIRED` | no in v2; the engine would need a per-mesh P-256 key the phone learns before registering |
-| 5 | **Needs your decision:** is the operator's relay `--push-serve open` (any self-generated key, limits bound abuse) or `registered` from day one | `open`; flip to `registered` on metrics (`push_callers`, `push_served_403/429`) — no protocol change either way |
-| 6 | `AndroidConfigV2` (`android_v2.remote_notification`) once GA | stay on `AndroidConfig` notification messages; v2 changes foreground behaviour (shown unless silenced), so adopting it means an `onNotificationReceived` that silences in the foreground |
-| 7 | **Needs your decision:** Android identifier (`io.theuth.android`?) and distribution — Play only, or also a `foss` flavor (UnifiedPush only, no Firebase) for F-Droid/APK | `io.theuth.android`, Play first; the `foss` flavor only with phase 9 |
-| 8 | **Needs your decision:** who owns the Firebase project and the Apple APNs key, and where the k8s Secret is created | the operator account that owns `relay.theuth.io` and team `8H548FVL95` |
-| 9 | Alerts from non-hub engines reaching a mesh-paired phone | a phone is pushed what its serving engine's attention list shows; whether the hub's list carries other engines' sessions is 207/69's call, not this design's |
-| 10 | Pushes lost during a hub failover (~30 s, 69 §0.6) | accepted; the alert is still in the list when the phone opens |
-| 11 | `--proxy-hops` also changes the existing IP bucket keys (`main.rs:219`, `oauth_do.rs:244`, `claim.rs:94`) | yes, in phase 2; the rwx-dev ingress sets 1 |
-| 12 | 225 `UnsealPrompt` (`vault_peer_ask` with `auto=false`, `secrets/src/seal.rs:775-813`) waking an away hub/owner phone | defer from v2 (no bus event or `Attention` source today; polled via `vault_unseal_requests`). When remote manual-unseal wakeups are needed, emit a non-secret event or register a `roster::attention` `Source` → `NeedsYou` push |
+| 1 | Encrypted payload (session id, title) sealed to the device static, so a tap deep-links and the banner can show the title (iOS Notification Service Extension; Android `AndroidConfigV2` `mutable_content`) | open (deferred): not in v3; revisit after foundation deploys. The seal is ~20 lines each side; the NSE (a second iOS target) and Android v2 SDK are the cost |
+| 2 | Skip the push when a **desktop** connection focuses the session (155 focus), since the user is evidently watching elsewhere | open (deferred): no in v3; focus is per connection and a phone's zombie conn holds focus too (§6.4) |
+| 3 | Distinguish meshes/cloud nodes on a phone with several (`thread-id`, title, channel, or exact tap routing when multiple engines alert simultaneously) | open (deferred): keep `theuth` fixed and zero-metadata in v3; §8.4's foreground alert scan auto-switches when exactly one paired engine has a fresh unread alert |
+| 4 | VAPID (RFC 8292) for UnifiedPush, needed by distributors that answer `VAPID_REQUIRED` | open (deferred with family 3) |
+| 5 | Operator relay serve mode: `--push-serve open` vs `registered` | **Decided (2026-12-01):** `relay.theuth.io` serves `--push-serve open`; flip to `registered` on metrics (`push_callers`, `push_served_403/429`) without protocol changes |
+| 6 | `AndroidConfigV2` (`android_v2.remote_notification`) once GA | open (deferred): stay on `AndroidConfig` notification messages |
+| 7 | Android identifier and distribution (`io.theuth.android`, Play-only vs `foss`/UnifiedPush flavor) | **Decided (2026-12-01):** `io.theuth.android`, Play-only first. No `foss` flavor now; family 3 (UnifiedPush) stays reserved in the wire format but is NOT built (no sender) |
+| 8 | Ownership of Firebase project, Apple APNs key, and where credentials live | **Decided (2026-12-01):** the owner owns the Firebase project and Apple APNs key; credentials live on the operator's DigitalOcean droplet relay (`/srv/theuth/secrets/{apns.p8,fcm.json}`, mounted read-only via `deploy/do/host/compose.yaml`) |
+| 9 | Alerts from non-hub engines reaching a mesh-paired phone | open (207/69's call): a phone is pushed what its serving engine's attention list shows |
+| 10 | Pushes lost during a hub failover (~30 s, 69 §0.6) | accepted: the alert is still in the list when the phone opens |
+| 11 | `--proxy-hops` also changes the existing IP bucket keys (`main.rs:219`, `oauth_do.rs:380`, `claim.rs:94`) | accepted: yes, in phase 2; droplet compose sets `--proxy-hops 1` (HAProxy TCP PROXY v2 → Caddy 1 XFF hop) |
+| 12 | 225 `UnsealPrompt` (`vault_peer_ask` with `auto=false`, `secrets/src/seal.rs:775-813`) waking an away hub/owner phone | **Decided (2026-12-01):** deferred. A broader notification pass on the apps follows after this foundation is built, merged, and deployed |
