@@ -3,6 +3,7 @@
 import { X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { CloudCreatingChip } from '@/components/cloud/CloudStatusChip'
+import { PublicSharePill } from '@/components/public-share/PublicSharePill'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
@@ -37,6 +38,7 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
           <Text leaving={leaving && !!notice}>{notice ? notice.text : idle}</Text>
         </>
       }
+      extra={<PublicSharePill compact />}
       header={(close) => (
         <>
           <StatusDot dot={s.dot} />
@@ -71,13 +73,25 @@ function Text({ leaving, children }: { leaving: boolean; children: string }) {
   return <span className={cn('max-w-[70vw] truncate transition-opacity duration-200', leaving && 'opacity-0')}>{children}</span>
 }
 
-function Line({ defaultOpen, notice, label, header }: { defaultOpen: boolean; notice: Notice | null; label: ReactNode; header: (close: () => void) => ReactNode }) {
+function Line({
+  defaultOpen,
+  notice,
+  label,
+  extra,
+  header,
+}: {
+  defaultOpen: boolean
+  notice: Notice | null
+  label: ReactNode
+  extra?: ReactNode
+  header: (close: () => void) => ReactNode
+}) {
   const [open, setOpen] = useState(defaultOpen)
   useMarkReadWhile(open)
   return (
     <>
       <div className="flex h-[max(var(--safe-bottom),16px)] w-full shrink-0 items-start justify-center">
-        <div className="flex h-[14px] max-w-full items-center gap-1 px-4 text-[10px] leading-none text-fg-tertiary tabular-nums">
+        <div className="flex h-[14px] max-w-full items-center gap-1.5 px-4 text-[10px] leading-none text-fg-tertiary tabular-nums">
           <button type="button" data-phone-status aria-label="Status and recent notices" className="relative flex min-w-0 items-center gap-1" onClick={() => setOpen(true)}>
             {/* A finger-sized target over the 14 px line, without growing the band. */}
             <span aria-hidden className="absolute -inset-x-3 top-1/2 h-9 -translate-y-1/2" />
@@ -89,6 +103,7 @@ function Line({ defaultOpen, notice, label, header }: { defaultOpen: boolean; no
               <X className="size-2.5" />
             </button>
           )}
+          {extra}
         </div>
       </div>
       <Sheet open={open} onOpenChange={setOpen}>
