@@ -18,8 +18,226 @@ pub const MIN_EVERY_WHEN: Duration = Duration::from_secs(30);
 pub const DEFAULT_SENSOR_TIMEOUT: Duration = Duration::from_secs(20);
 /// `timeout:` ceiling (40 §5); an explicit value is also checked `< every / 2`.
 pub const MAX_SENSOR_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default `on.max_per_hour` sliding-window ceiling per routine (231 §3).
+pub const DEFAULT_MAX_PER_HOUR: u32 = 60;
 /// Nanos per whole currency unit (`budget: 1 USD` = 1_000_000_000 nanos; 136 §2.3).
 pub const NANOS_PER_UNIT: u64 = 1_000_000_000;
+
+/// String or list of strings (`on.type` in 231 §3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum StringOrList {
+    /// Single string (`type: pull_request`).
+    One(String),
+    /// List of strings (`type: [pull_request, push]`).
+    Many(Vec<String>),
+}
+
+impl StringOrList {
+    /// Normalize into a `Vec<String>` of trimmed items.
+    pub fn items(&self) -> Vec<&str> {
+        match self {
+            Self::One(s) => vec![s.as_str()],
+            Self::Many(v) => v.iter().map(String::as_str).collect(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StringOrList {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = StringOrList;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a string or a list of strings")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(StringOrList::One(v.to_owned()))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(StringOrList::One(v))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(item) = seq.next_element::<String>()? {
+                    out.push(item);
+                }
+                Ok(StringOrList::Many(out))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// Serialized/front-matter form of `on:` (231 §3): shared by front matter,
+/// [`ScheduleFile`], `ScheduleArgs`, and `RoutineDraft`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct OnEventConfig {
+    /// Endpoint name (required).
+    #[serde(default)]
+    pub event: String,
+    /// Event type string or list (optional if `match` is given).
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "string | string[] | null"))]
+    pub r#type: Option<StringOrList>,
+    /// Dotted-path match conditions into the JSON body (optional if `type` is given).
+    #[serde(rename = "match", default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "Record<string, unknown>"))]
+    pub r#match: BTreeMap<String, serde_json::Value>,
+    /// Dotted paths projected into the `<event>` block (default empty: meta only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub pass: Vec<String>,
+    /// Optional debounce quiet period (`2m`, `30s`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub debounce: Option<String>,
+    /// Optional dotted path for debounce/grouping key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub key: Option<String>,
+    /// Sliding 1h cap per routine (default [`DEFAULT_MAX_PER_HOUR`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub max_per_hour: Option<u32>,
+}
+
+impl OnEventConfig {
+    /// Human-readable trigger phrase: `when <endpoint> receives <type>` (or
+    /// `when <endpoint> receives matching event` when `type` is omitted).
+    pub fn describe_trigger(&self) -> String {
+        let ep = self.event.trim();
+        let types: Vec<&str> = self
+            .r#type
+            .as_ref()
+            .map(|t| {
+                t.items()
+                    .into_iter()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if types.is_empty() {
+            format!("when {ep} receives matching event")
+        } else {
+            format!("when {ep} receives {}", types.join(", "))
+        }
+    }
+}
+
+/// Parsed `on:` webhook event trigger (231 §3).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnEvent {
+    /// Endpoint name (required).
+    pub event: String,
+    /// Event types (from `type:` string or list).
+    pub types: Vec<String>,
+    /// Dotted-path match conditions into the JSON body.
+    pub r#match: BTreeMap<String, crate::event_match::Cond>,
+    /// Dotted paths projected into the `<event>` block.
+    pub pass: Vec<String>,
+    /// Optional debounce quiet period; latest event wins.
+    pub debounce: Option<Duration>,
+    /// Optional dotted path for debounce/grouping key.
+    pub key: Option<String>,
+    /// Sliding 1h cap per routine (default [`DEFAULT_MAX_PER_HOUR`]).
+    pub max_per_hour: u32,
+}
+
+impl OnEvent {
+    /// Validate and parse an [`OnEventConfig`] into [`OnEvent`].
+    pub fn parse(raw: &OnEventConfig) -> Result<Self, String> {
+        let event = raw.event.trim().to_owned();
+        if event.is_empty() || event.chars().any(char::is_whitespace) {
+            return Err("on.event: non-empty endpoint name required".into());
+        }
+        let mut types = Vec::new();
+        if let Some(t) = &raw.r#type {
+            for item in t.items() {
+                let s = item.trim();
+                if s.is_empty() {
+                    return Err("on.type: empty".into());
+                }
+                types.push(s.to_owned());
+            }
+        }
+        let mut r#match = BTreeMap::new();
+        for (path, val) in &raw.r#match {
+            let p = path.trim();
+            if !crate::event_match::valid_path(p) {
+                return Err(format!("on.match: invalid path {path:?}"));
+            }
+            let cond = crate::event_match::Cond::from_value(val)
+                .map_err(|e| format!("on.match.{p}: {e}"))?;
+            r#match.insert(p.to_owned(), cond);
+        }
+        if types.is_empty() && r#match.is_empty() {
+            return Err("on: requires type or match".into());
+        }
+        let mut pass = Vec::with_capacity(raw.pass.len());
+        for p in &raw.pass {
+            let p = p.trim();
+            if !crate::event_match::valid_path(p) {
+                return Err(format!("on.pass: invalid path {p:?}"));
+            }
+            pass.push(p.to_owned());
+        }
+        let debounce = raw
+            .debounce
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| parse_dur("on.debounce", s))
+            .transpose()?;
+        let key = raw
+            .key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|k| {
+                if !crate::event_match::valid_path(k) {
+                    return Err(format!("on.key: invalid path {k:?}"));
+                }
+                Ok(k.to_owned())
+            })
+            .transpose()?;
+        let max_per_hour = raw.max_per_hour.unwrap_or(DEFAULT_MAX_PER_HOUR);
+        if max_per_hour == 0 {
+            return Err("on.max_per_hour: at least 1".into());
+        }
+        Ok(Self {
+            event,
+            types,
+            r#match,
+            pass,
+            debounce,
+            key,
+            max_per_hour,
+        })
+    }
+
+    /// English trigger description: `when <endpoint> receives <types>`.
+    pub fn describe(&self) -> String {
+        if self.types.is_empty() {
+            format!("when {} receives matching event", self.event)
+        } else {
+            format!("when {} receives {}", self.event, self.types.join(", "))
+        }
+    }
+}
 
 /// `budget: <number> <CUR>` (136 §2.3): the run's money cap, sent to the
 /// session as `agent::SetBudget` on every fire.
@@ -319,11 +537,13 @@ pub enum When {
     Every(Duration),
     /// `at:` — one instant; the file is consumed by its fire.
     At(DateTime<Local>),
+    /// `on:` — inbound webhook event trigger (231 §3).
+    On(Box<OnEvent>),
 }
 
 impl When {
     /// Next fire strictly after `now`: Cron → next occurrence; Every → `last + d`,
-    /// or `now` when never fired; At → `t` while it is still ahead.
+    /// or `now` when never fired; At → `t` while it is still ahead; On → `None`.
     pub fn next(
         &self,
         now: DateTime<Local>,
@@ -333,23 +553,26 @@ impl When {
             When::Cron(c) => c.find_next_occurrence(&now, false).ok(),
             When::Every(d) => Some(last.map_or(now, |l| l + *d)),
             When::At(t) => (*t > now).then_some(*t),
+            When::On(_) => None,
         }
     }
 
-    /// Cron only: an occurrence lies in `(last, now]`. Every/At → false.
+    /// Cron only: an occurrence lies in `(last, now]`. Every/At/On → false.
     pub fn missed(&self, last: DateTime<Local>, now: DateTime<Local>) -> bool {
         match self {
             When::Cron(c) => c.find_next_occurrence(&last, false).is_ok_and(|t| t <= now),
-            When::Every(_) | When::At(_) => false,
+            When::Every(_) | When::At(_) | When::On(_) => false,
         }
     }
 
-    /// English line: `Cron::describe()`, `every 30m`, `at 2026-09-16T15:00`.
+    /// English line: `Cron::describe()`, `every 30m`, `at 2026-09-16T15:00`,
+    /// `when <endpoint> receives <types>`.
     pub fn describe(&self) -> String {
         match self {
             When::Cron(c) => c.describe(),
             When::Every(d) => format!("every {}", humantime::format_duration(*d)),
             When::At(t) => format!("at {}", t.format("%Y-%m-%dT%H:%M")),
+            When::On(on) => on.describe(),
         }
     }
 }
@@ -360,6 +583,14 @@ impl Spec {
         match &self.sensor {
             Some(s) => format!("{} when {}", self.when.describe(), s.render()),
             None => self.when.describe(),
+        }
+    }
+
+    /// The parsed `on:` event trigger, when this routine is event-driven (231 §3).
+    pub fn on_event(&self) -> Option<&OnEvent> {
+        match &self.when {
+            When::On(on) => Some(on),
+            _ => None,
         }
     }
 }
@@ -441,6 +672,7 @@ struct FrontMatter {
     cron: Option<String>,
     every: Option<String>,
     at: Option<String>,
+    on: Option<OnEventConfig>,
     quiet: Option<bool>,
     missed: Option<String>,
     model: Option<String>,
@@ -512,6 +744,13 @@ pub fn parse(name: &str, text: &str) -> Result<Spec, String> {
         }
     };
 
+    // 231 §3: `on:` is exclusive with `cron` / `every` / `at` / `when`.
+    if fm.on.is_some()
+        && (fm.cron.is_some() || fm.every.is_some() || fm.at.is_some() || fm.when.is_some())
+    {
+        return Err("on: exclusive with cron / every / at / when".into());
+    }
+
     // 40 §2: `when` requires `every`, is exclusive with `cron` / `at`. The floor,
     // the stop, `missed` and the bounds follow once `every` is known. Whether the
     // file exists in `<data_dir>/sensors/` is the tool's / loader's check.
@@ -531,45 +770,56 @@ pub fn parse(name: &str, text: &str) -> Result<Spec, String> {
         }
     };
 
-    let (when, when_text) = match (&fm.cron, &fm.every, &fm.at) {
-        (Some(c), None, None) => {
-            let c = c.trim();
-            let cron = croner::Cron::from_str(c).map_err(|e| format!("cron: {e}"))?;
-            (When::Cron(Box::new(cron)), format!("cron {c}"))
-        }
-        (None, Some(e), None) => {
-            let e = e.trim();
-            let d = humantime::parse_duration(e).map_err(|err| format!("every: {err}"))?;
-            // 40 §2: floor MIN_EVERY_WHEN with `when`; 34's 10s / 33's 0s rules otherwise.
-            if let Some(s) = &sensor {
-                if d < MIN_EVERY_WHEN {
-                    return Err("every: below 30s with when:".into());
+    let (when, when_text) = if let Some(raw_on) = &fm.on {
+        let on = OnEvent::parse(raw_on)?;
+        let text = if on.types.is_empty() {
+            format!("on {}", on.event)
+        } else {
+            format!("on {} ({})", on.event, on.types.join(", "))
+        };
+        (When::On(Box::new(on)), text)
+    } else {
+        match (&fm.cron, &fm.every, &fm.at) {
+            (Some(c), None, None) => {
+                let c = c.trim();
+                let cron = croner::Cron::from_str(c).map_err(|e| format!("cron: {e}"))?;
+                (When::Cron(Box::new(cron)), format!("cron {c}"))
+            }
+            (None, Some(e), None) => {
+                let e = e.trim();
+                let d = humantime::parse_duration(e).map_err(|err| format!("every: {err}"))?;
+                // 40 §2: floor MIN_EVERY_WHEN with `when`; 34's 10s / 33's 0s rules otherwise.
+                if let Some(s) = &sensor {
+                    if d < MIN_EVERY_WHEN {
+                        return Err("every: below 30s with when:".into());
+                    }
+                    (When::Every(d), format!("every {e} when {}", s.file))
+                } else {
+                    if d < MIN_EVERY && !has_stop {
+                        return Err(if d.is_zero() {
+                            "every: 0s needs until or max_runs".into()
+                        } else {
+                            "every: below 10s".into()
+                        });
+                    }
+                    (When::Every(d), format!("every {e}"))
                 }
-                (When::Every(d), format!("every {e} when {}", s.file))
-            } else {
-                if d < MIN_EVERY && !has_stop {
-                    return Err(if d.is_zero() {
-                        "every: 0s needs until or max_runs".into()
-                    } else {
-                        "every: below 10s".into()
-                    });
+            }
+            (None, None, Some(a)) => {
+                if has_stop {
+                    return Err("at: a one-shot has no loop to stop".into());
                 }
-                (When::Every(d), format!("every {e}"))
+                let a = a.trim();
+                let t = parse_at(a)?;
+                if t <= Local::now() {
+                    return Err("at: in the past".into());
+                }
+                (When::At(t), format!("at {a}"))
             }
+            _ => return Err("exactly one of cron / every / at".into()),
         }
-        (None, None, Some(a)) => {
-            if has_stop {
-                return Err("at: a one-shot has no loop to stop".into());
-            }
-            let a = a.trim();
-            let t = parse_at(a)?;
-            if t <= Local::now() {
-                return Err("at: in the past".into());
-            }
-            (When::At(t), format!("at {a}"))
-        }
-        _ => return Err("exactly one of cron / every / at".into()),
     };
+    let is_on = matches!(when, When::On(_));
 
     let missed_run = match fm.missed.as_deref().map(str::trim) {
         None | Some("skip") => false,
@@ -583,12 +833,19 @@ pub fn parse(name: &str, text: &str) -> Result<Spec, String> {
     for (key, present) in [
         ("fire", fm.fire.is_some()),
         ("for", fm.for_.is_some()),
-        ("cooldown", fm.cooldown.is_some()),
-        ("mode", fm.mode.is_some()),
-        ("memory", fm.memory.is_some()),
         ("timeout", fm.timeout.is_some()),
     ] {
         if present && sensor.is_none() {
+            return Err(format!("{key}: needs when:"));
+        }
+    }
+    // 231 §3: `cooldown`, `mode`, `memory` are allowed with both `when:` and `on:`.
+    for (key, present) in [
+        ("cooldown", fm.cooldown.is_some()),
+        ("mode", fm.mode.is_some()),
+        ("memory", fm.memory.is_some()),
+    ] {
+        if present && sensor.is_none() && !is_on {
             return Err(format!("{key}: needs when:"));
         }
     }
@@ -600,6 +857,9 @@ pub fn parse(name: &str, text: &str) -> Result<Spec, String> {
         if !has_stop && fm.expires.is_none() {
             return Err("when: needs a stop (until, max_runs or expires)".into());
         }
+    }
+    if is_on && fm.missed.is_some() {
+        return Err("missed: not allowed with on:".into());
     }
     let fire = fm
         .fire
@@ -630,7 +890,11 @@ pub fn parse(name: &str, text: &str) -> Result<Spec, String> {
         .as_deref()
         .map(parse_memory)
         .transpose()?
-        .unwrap_or_default();
+        .unwrap_or(if is_on {
+            Memory::Clear
+        } else {
+            Memory::default()
+        });
     let runtime = fm
         .runtime
         .as_deref()
@@ -944,6 +1208,8 @@ pub struct FileArgs<'a> {
     pub every: Option<&'a str>,
     /// `at:` instant.
     pub at: Option<&'a str>,
+    /// `on:` webhook event trigger (231 §3).
+    pub on: Option<&'a OnEventConfig>,
     /// `quiet:` — written only when true.
     pub quiet: bool,
     /// `model:` — written only when present.
@@ -1012,6 +1278,10 @@ pub struct ScheduleFile {
     pub every: Option<String>,
     /// `at:` instant.
     pub at: Option<String>,
+    /// `on:` webhook event trigger (231 §3).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub on: Option<OnEventConfig>,
     /// `quiet:` (default false).
     pub quiet: bool,
     /// `missed: run` (default skip).
@@ -1087,6 +1357,7 @@ impl ScheduleFile {
             cron: fm.cron,
             every: fm.every,
             at: fm.at,
+            on: fm.on,
             quiet: fm.quiet.unwrap_or(false),
             missed_run: fm.missed.as_deref().map(str::trim) == Some("run"),
             model: fm.model,
@@ -1125,6 +1396,7 @@ impl ScheduleFile {
             cron: some(&self.cron),
             every: some(&self.every),
             at: some(&self.at),
+            on: self.on.as_ref(),
             quiet: self.quiet,
             model: some(&self.model),
             effort: some(&self.effort),
@@ -1161,6 +1433,76 @@ fn yaml_str(s: &str) -> String {
     serde_json::to_string(s).expect("a str serialises to JSON")
 }
 
+/// Flow YAML rendering of a JSON value with spaces after `:` and `,` so both
+/// YAML 1.1 (`gray_matter` / `yaml-rust`) and YAML 1.2 parse it back identically.
+fn yaml_val(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => "null".to_owned(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::String(s) => yaml_str(s),
+        serde_json::Value::Array(arr) => {
+            let items: Vec<String> = arr.iter().map(yaml_val).collect();
+            format!("[{}]", items.join(", "))
+        }
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            let items: Vec<String> = entries
+                .into_iter()
+                .map(|(k, val)| format!("{}: {}", yaml_str(k), yaml_val(val)))
+                .collect();
+            format!("{{{}}}", items.join(", "))
+        }
+    }
+}
+
+fn yaml_key(k: &str) -> String {
+    if !k.is_empty()
+        && k.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        k.to_owned()
+    } else {
+        yaml_str(k)
+    }
+}
+
+fn render_on(s: &mut String, on: &OnEventConfig) {
+    s.push_str("on:\n");
+    s.push_str(&format!("  event: {}\n", yaml_str(on.event.trim())));
+    if let Some(t) = &on.r#type {
+        match t {
+            StringOrList::One(v) => {
+                s.push_str(&format!("  type: {}\n", yaml_str(v.trim())));
+            }
+            StringOrList::Many(vs) => {
+                let items: Vec<String> = vs.iter().map(|v| yaml_str(v.trim())).collect();
+                s.push_str(&format!("  type: [{}]\n", items.join(", ")));
+            }
+        }
+    }
+    if !on.r#match.is_empty() {
+        s.push_str("  match:\n");
+        for (k, v) in &on.r#match {
+            s.push_str(&format!("    {}: {}\n", yaml_key(k.trim()), yaml_val(v)));
+        }
+    }
+    if !on.pass.is_empty() {
+        let items: Vec<String> = on.pass.iter().map(|p| yaml_str(p.trim())).collect();
+        s.push_str(&format!("  pass: [{}]\n", items.join(", ")));
+    }
+    if let Some(d) = on.debounce.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        s.push_str(&format!("  debounce: {d}\n"));
+    }
+    if let Some(k) = on.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        s.push_str(&format!("  key: {}\n", yaml_str(k)));
+    }
+    if let Some(m) = on.max_per_hour {
+        s.push_str(&format!("  max_per_hour: {m}\n"));
+    }
+}
+
 /// Render the file text: front matter with only the keys present, a blank
 /// line, the prompt, trailing newline.
 pub fn render(a: &FileArgs<'_>) -> String {
@@ -1173,6 +1515,9 @@ pub fn render(a: &FileArgs<'_>) -> String {
     }
     if let Some(t) = a.at {
         s.push_str(&format!("at: {}\n", t.trim()));
+    }
+    if let Some(on) = a.on {
+        render_on(&mut s, on);
     }
     // 40 §2: written only when present (the tool passes non-defaults only).
     if let Some(v) = a.when {
@@ -1435,6 +1780,7 @@ mod tests {
         cron: None,
         every: None,
         at: None,
+        on: None,
         quiet: false,
         model: None,
         effort: None,
@@ -2229,5 +2575,170 @@ mod tests {
         let long = clash_name(&"r".repeat(40), "bbbbbbbb33334444");
         assert!(valid_name(&long) && long.ends_with("-bbbbbbbb"), "{long}");
         assert!(is_local_routine("dreaming.md") && !is_local_routine("dreaming-2.md"));
+    }
+
+    #[test]
+    fn on_event_parse_refuse_and_round_trip() {
+        use crate::event_match::Cond;
+        use serde_json::json;
+
+        let full = md(
+            "on:\n  event: github-theuth\n  type: pull_request\n  match:\n    action: [opened, synchronize, ready_for_review]\n    repository.full_name: skymoore/theuth\n    pull_request.draft: false\n    sender.login: { not: [\"dependabot[bot]\"] }\n    pull_request.head.ref: { glob: \"feat/*\" }\n    pull_request.merged_at: { exists: true }\n  pass: [pull_request.number, pull_request.title, pull_request.html_url]\n  debounce: 2m\n  key: pull_request.number\n  max_per_hour: 20\ncooldown: 30s\nmode: queue\nmemory: continue\nmax_runs: 10\nexpires: 7d",
+            "Review the pull request.",
+        );
+        let spec = parse("pr-review", &full).expect("valid on: routine");
+        let on = spec.on_event().expect("When::On");
+        assert_eq!(on.event, "github-theuth");
+        assert_eq!(on.types, vec!["pull_request"]);
+        assert_eq!(
+            on.r#match.get("action"),
+            Some(&Cond::AnyOf(vec![
+                json!("opened"),
+                json!("synchronize"),
+                json!("ready_for_review")
+            ]))
+        );
+        assert_eq!(
+            on.r#match.get("repository.full_name"),
+            Some(&Cond::Eq(json!("skymoore/theuth")))
+        );
+        assert_eq!(
+            on.r#match.get("pull_request.draft"),
+            Some(&Cond::Eq(json!(false)))
+        );
+        assert_eq!(
+            on.r#match.get("sender.login"),
+            Some(&Cond::Ops {
+                not: Some(vec![json!("dependabot[bot]")]),
+                glob: None,
+                exists: None,
+            })
+        );
+        assert_eq!(
+            on.r#match.get("pull_request.head.ref"),
+            Some(&Cond::Ops {
+                not: None,
+                glob: Some("feat/*".into()),
+                exists: None,
+            })
+        );
+        assert_eq!(
+            on.r#match.get("pull_request.merged_at"),
+            Some(&Cond::Ops {
+                not: None,
+                glob: None,
+                exists: Some(true),
+            })
+        );
+        assert_eq!(
+            on.pass,
+            vec![
+                "pull_request.number",
+                "pull_request.title",
+                "pull_request.html_url"
+            ]
+        );
+        assert_eq!(on.debounce, Some(Duration::from_secs(120)));
+        assert_eq!(on.key.as_deref(), Some("pull_request.number"));
+        assert_eq!(on.max_per_hour, 20);
+        assert_eq!(spec.cooldown, Duration::from_secs(30));
+        assert_eq!(spec.mode, Mode::Queue);
+        assert_eq!(spec.memory, Memory::Continue);
+        assert_eq!(spec.when.next(Local::now(), None), None);
+        assert_eq!(spec.describe(), "when github-theuth receives pull_request");
+
+        // Render round trip via ScheduleFile
+        let sf = ScheduleFile::read("pr-review", &full).expect("ScheduleFile::read");
+        let rendered = render(&sf.args());
+        let reparsed = parse("pr-review", &rendered).expect("reparse rendered");
+        assert_eq!(reparsed.on_event(), spec.on_event());
+        assert_eq!(reparsed.cooldown, spec.cooldown);
+        assert_eq!(reparsed.mode, spec.mode);
+        assert_eq!(reparsed.memory, spec.memory);
+        let sf2 = ScheduleFile::read("pr-review", &rendered).expect("read rendered");
+        assert_eq!(render(&sf2.args()), rendered, "idempotent render");
+
+        // Defaults: type as list, max_per_hour default 60, memory defaults to Clear
+        let multi = md(
+            "on:\n  event: stripe\n  type: [invoice.paid, charge.succeeded]",
+            "Log payment.",
+        );
+        let s_multi = parse("pay", &multi).unwrap();
+        let on_m = s_multi.on_event().unwrap();
+        assert_eq!(on_m.types, vec!["invoice.paid", "charge.succeeded"]);
+        assert_eq!(on_m.max_per_hour, DEFAULT_MAX_PER_HOUR);
+        assert_eq!(s_multi.memory, Memory::Clear);
+        assert_eq!(
+            s_multi.describe(),
+            "when stripe receives invoice.paid, charge.succeeded"
+        );
+        let sf_m = ScheduleFile::read("pay", &multi).unwrap();
+        let rt_m = parse("pay", &render(&sf_m.args())).unwrap();
+        assert_eq!(rt_m.on_event(), s_multi.on_event());
+
+        // Match-only without type is allowed
+        let match_only = md("on:\n  event: hook\n  match:\n    ok: true", "Handle.");
+        assert!(parse("m", &match_only).is_ok());
+
+        // Refusals: neither type nor match
+        assert_eq!(
+            parse("x", &md("on:\n  event: hook", "p")).unwrap_err(),
+            "on: requires type or match"
+        );
+        // Empty event
+        assert!(
+            parse("x", &md("on:\n  event: \"\"\n  type: push", "p"))
+                .unwrap_err()
+                .contains("on.event")
+        );
+        // Exclusivity with cron / every / at / when
+        for extra in [
+            "cron: \"0 9 * * *\"",
+            "every: 1h",
+            "at: 2099-01-01T10:00",
+            "when: a.py",
+        ] {
+            let text = md(&format!("on:\n  event: hook\n  type: push\n{extra}"), "p");
+            assert_eq!(
+                parse("x", &text).unwrap_err(),
+                "on: exclusive with cron / every / at / when",
+                "extra={extra}"
+            );
+        }
+        // Sensor-only keys refused with on:
+        for key in ["fire: once", "for: 1m", "timeout: 10s"] {
+            let text = md(&format!("on:\n  event: hook\n  type: push\n{key}"), "p");
+            assert!(
+                parse("x", &text).unwrap_err().contains("needs when:"),
+                "key={key}"
+            );
+        }
+        // missed refused with on:
+        assert_eq!(
+            parse(
+                "x",
+                &md("on:\n  event: hook\n  type: push\nmissed: run", "p")
+            )
+            .unwrap_err(),
+            "missed: not allowed with on:"
+        );
+        // max_per_hour: 0 refused
+        assert_eq!(
+            parse(
+                "x",
+                &md("on:\n  event: hook\n  type: push\n  max_per_hour: 0", "p")
+            )
+            .unwrap_err(),
+            "on.max_per_hour: at least 1"
+        );
+        // Unknown operator refused
+        assert!(
+            parse(
+                "x",
+                &md("on:\n  event: hook\n  match:\n    a: { regex: \".*\" }", "p")
+            )
+            .unwrap_err()
+            .contains("unknown operator")
+        );
     }
 }

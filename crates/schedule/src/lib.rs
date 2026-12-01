@@ -18,12 +18,13 @@ pub mod rpc;
 /// Provider-owned helpers used by RPC method owners.
 pub mod rpc_support;
 pub use rpc::{RoutinesApiClient, rpc_module};
+pub mod event_match;
 pub mod file;
 pub mod store;
 pub mod tools;
 pub mod validate;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -218,8 +219,8 @@ pub struct FireWith {
     pub overrides: FireOverrides,
 }
 
-/// What a [`FireTrigger`] call dispatched into.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, kameo::Reply)]
+/// What a [`FireTrigger`] or [`DispatchEvent`] call dispatched into.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
 pub enum TriggerTarget {
     /// The routine's session received the trigger prompt.
     Session(SessionId),
@@ -257,6 +258,47 @@ pub struct FireTrigger {
     pub name: String,
     /// Structured trigger event payload.
     pub event: TriggerEventPayload,
+}
+
+/// Inbound webhook event dispatched to [`SCHEDULE_ACTOR`] via [`DispatchEvent`] (231 §3).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InboundEvent {
+    /// Endpoint name (file stem).
+    pub endpoint: String,
+    /// Event type (`""` when unknown).
+    pub event_type: String,
+    /// `"ev_<ulid>"` from webhooks store.
+    pub event_id: String,
+    /// Delivery identifier.
+    pub delivery_id: String,
+    /// Receipt timestamp in Unix milliseconds.
+    pub received_ms: u64,
+    /// Full parsed JSON body (`Value::Null` if not JSON).
+    pub body: serde_json::Value,
+}
+
+/// `ask` → `Vec<EventMatch>`; with `dry_run: true` nothing fires; `only`: restrict to one routine name.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DispatchEvent {
+    /// The inbound event to match and dispatch.
+    pub event: InboundEvent,
+    /// When `true`, report `would_fire` / `no_match` / `skipped` with no side effects.
+    pub dry_run: bool,
+    /// Restrict evaluation to one routine name.
+    pub only: Option<String>,
+}
+
+/// Per-routine result of [`DispatchEvent`] (231 §3).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EventMatch {
+    /// Routine file stem.
+    pub routine: String,
+    /// `"fired" | "debounced" | "throttled" | "skipped" | "would_fire" | "no_match"`.
+    pub outcome: String,
+    /// For `no_match`/`skipped`/`throttled`: first failing condition or skip reason.
+    pub reason: Option<String>,
+    /// Target session or created task when `outcome == "fired"`.
+    pub target: Option<TriggerTarget>,
 }
 
 /// `ask` → `u64`: the live `schedule.run_timeout_secs` — seconds one run may
@@ -1066,10 +1108,10 @@ fn stamp_created(
     spec: Result<file::Spec, String>,
     now: DateTime<Local>,
 ) -> (String, Result<file::Spec, String>) {
-    if !spec
-        .as_ref()
-        .is_ok_and(|s| s.sensor.is_some() && s.created.is_none())
-    {
+    if !spec.as_ref().is_ok_and(|s| {
+        (s.sensor.is_some() || (s.on_event().is_some() && s.expires.is_some()))
+            && s.created.is_none()
+    }) {
         return (raw, spec);
     }
     let text = file::set_created(&raw, now);
@@ -1144,6 +1186,20 @@ struct Tick;
 #[derive(Clone, Copy, Debug)]
 struct NextWake;
 
+/// Internal `tell`: debounce timer for `(routine, key)` expired (231 §3).
+struct DebounceFire {
+    routine: String,
+    key: String,
+    r#gen: u64,
+}
+
+/// One pending in-memory debounce slot for an `on:` routine (231 §3).
+struct DebounceSlot {
+    r#gen: u64,
+    event: InboundEvent,
+    timer: Option<tokio::task::AbortHandle>,
+}
+
 /// The [`SCHEDULE_ACTOR`] actor (34 §5): the live set of schedule files, the
 /// runs in flight, and the run history.
 #[derive(kameo::Actor)]
@@ -1169,6 +1225,14 @@ pub struct Schedule {
     checking: HashSet<String>,
     /// `mode: queue` pending payloads, one per watcher, newest wins (40 §1.9); memory only.
     pending: HashMap<String, WhenFire>,
+    /// `mode: queue` pending webhook events, one per `on:` routine, newest wins (231 §3).
+    pending_events: HashMap<String, InboundEvent>,
+    /// In-memory per-`(routine, key)` latest-wins debounce slots (231 §3).
+    debounced: HashMap<(String, String), DebounceSlot>,
+    /// Monotonic generation counter for debounce timers.
+    debounce_seq: u64,
+    /// Sliding 1-hour fire timestamps per `on:` routine for `max_per_hour` throttling (231 §3).
+    event_fires: HashMap<String, VecDeque<DateTime<Local>>>,
     /// Watchers loaded or changed since their last check (40 §1.12): the first
     /// check is the file's dry run — a failing one is `check broken`, not a strike.
     unvalidated: HashSet<String>,
@@ -1263,6 +1327,10 @@ impl Schedule {
             hub: mesh::is_hub(),
             checking: HashSet::new(),
             pending: HashMap::new(),
+            pending_events: HashMap::new(),
+            debounced: HashMap::new(),
+            debounce_seq: 0,
+            event_fires: HashMap::new(),
             unvalidated,
             peered,
             me,
@@ -1373,7 +1441,8 @@ impl Schedule {
     }
 
     /// [`Self::fire`] with 136 §2.3 per-run `overrides` (budget, run timeout,
-    /// `<request>` payload) or a typed host-evaluated [`TriggerEventPayload`].
+    /// `<request>` payload) or a pre-rendered untrusted trigger/event block
+    /// (`<trigger …>` or `<event …>`).
     async fn fire_with(
         &mut self,
         name: &str,
@@ -1381,7 +1450,7 @@ impl Schedule {
         forced: bool,
         when: Option<WhenFire>,
         overrides: Option<&FireOverrides>,
-        trigger: Option<&TriggerEventPayload>,
+        extra_block: Option<&str>,
     ) -> Result<Fired, String> {
         let entry = self.entries.get(name).ok_or("no such schedule")?;
         let spec = entry.spec.as_ref().map_err(Clone::clone)?;
@@ -1397,6 +1466,7 @@ impl Schedule {
         let (agent, project) = (spec.agent.clone(), spec.project.clone());
         let stamped = spec.engine.clone();
         let (memory, sensor_file) = (spec.memory, spec.sensor.as_ref().map(|s| s.file.clone()));
+        let is_event = spec.on_event().is_some();
         let reset_runtime = resets_runtime(spec);
         let run_timeout = overrides
             .and_then(|o| o.run_timeout_secs)
@@ -1476,10 +1546,10 @@ impl Schedule {
             text.push_str(p.trim_end());
             text.push_str("\n</request>");
         }
-        // Host-evaluated trigger event payload (framed as untrusted metric data).
-        if let Some(ev) = trigger {
+        // Host-evaluated trigger or webhook event payload (framed as untrusted data).
+        if let Some(block) = extra_block {
             text.push_str("\n\n");
-            text.push_str(&ev.render_block());
+            text.push_str(block);
         }
         // 40 §3.3: body, blank line, `<when>` block.
         if let (Some(w), Some(sensor)) = (&when, &sensor_file) {
@@ -1588,9 +1658,9 @@ impl Schedule {
 
         let session = match session {
             Some(s) => {
-                // 40 §1.11: a watcher's `memory: continue` keeps the frame; `clear`
-                // (and every clock-only file) is 34 §4 step 3.
-                if sensor_file.is_none() || memory == file::Memory::Clear {
+                // 40 §1.11 / 231 §3: a watcher's or event routine's `memory: continue`
+                // keeps the frame; `clear` (and every clock-only file) is 34 §4 step 3.
+                if (sensor_file.is_none() && !is_event) || memory == file::Memory::Clear {
                     // `Err("nothing to clear")` on an empty session is fine (34 §4.3).
                     if let Err(e) = agents
                         .ask(agent::Compact {
@@ -1839,6 +1909,9 @@ impl Schedule {
             // 40 §3.4: the sensor's state goes with the file; a re-created watcher
             // starts fresh. Unconditional: a watcher broken on load parses as `Err`.
             self.pending.remove(&name);
+            self.pending_events.remove(&name);
+            self.event_fires.remove(&name);
+            self.clear_debounce_for(&name);
             self.unvalidated.remove(&name);
             if let Err(err) = self.store.watch_delete(&name).await {
                 tracing::error!(%name, "watch state not forgotten: {err:#}");
@@ -2202,12 +2275,14 @@ fn deliver(session: Option<SessionId>, name: String, text: String) {
     });
 }
 
-/// 131 D1: a fire that clears the frame (every clock-only file; a watcher
-/// with `memory: clear`) also resets the python runtime, unless the file says
-/// `runtime: keep`. A watcher with `memory: continue` clears neither.
+/// 131 D1: a fire that clears the frame (every clock-only file; a watcher or
+/// event routine with `memory: clear`) also resets the python runtime, unless
+/// the file says `runtime: keep`. A watcher or event routine with `memory: continue`
+/// clears neither.
 fn resets_runtime(spec: &file::Spec) -> bool {
-    (spec.sensor.is_none() || spec.memory == file::Memory::Clear)
-        && spec.runtime == file::Runtime::Clear
+    let keeps_memory = (spec.sensor.is_some() || spec.on_event().is_some())
+        && spec.memory == file::Memory::Continue;
+    !keeps_memory && spec.runtime == file::Runtime::Clear
 }
 
 /// 183 §4.5 (D4): the file's `approvals:` on the run's session, every fire.
@@ -2692,8 +2767,13 @@ impl Schedule {
         e.spec = file::parse(name, &raw);
         e.raw = raw;
         e.next = next_of(&e.spec, Local::now(), e.last);
+        let is_watcher = e.spec.as_ref().is_ok_and(|s| s.sensor.is_some());
+        if !enabled {
+            self.clear_debounce_for(name);
+            self.pending_events.remove(name);
+        }
         if enabled
-            && e.spec.as_ref().is_ok_and(|s| s.sensor.is_some())
+            && is_watcher
             && let Err(err) = self.store.watch_reset_strikes(name).await
         {
             tracing::error!(%name, "strikes not reset: {err:#}");
@@ -2914,23 +2994,37 @@ impl Schedule {
 
         // 40 §1.7, §5: a watcher's run commits its check when it succeeds; `error` /
         // `timeout` keep the old state and strike; `cancelled` is a human's (or a restart).
-        let Some(w) = run.watch else { return };
-        if run_succeeded(kind) {
-            match self
-                .store
-                .watch_commit(&name, &w.state, &w.hash, run.fired_at)
-                .await
-            {
-                Ok(()) => tracing::info!(%name, hash = %w.hash, "watch committed"),
-                Err(e) => tracing::error!(%name, "watch not committed: {e:#}"),
+        if let Some(w) = run.watch {
+            if run_succeeded(kind) {
+                match self
+                    .store
+                    .watch_commit(&name, &w.state, &w.hash, run.fired_at)
+                    .await
+                {
+                    Ok(()) => tracing::info!(%name, hash = %w.hash, "watch committed"),
+                    Err(e) => tracing::error!(%name, "watch not committed: {e:#}"),
+                }
+                if let Some(p) = self.pending.remove(&name) {
+                    self.deliver_pending(&name, p).await;
+                }
+            } else if matches!(kind, "error" | "timeout") {
+                self.strike(&name, Local::now(), &result).await;
+            } else {
+                tracing::info!(%name, "watch not committed: run {kind}");
             }
-            if let Some(p) = self.pending.remove(&name) {
-                self.deliver_pending(&name, p).await;
-            }
-        } else if matches!(kind, "error" | "timeout") {
-            self.strike(&name, Local::now(), &result).await;
-        } else {
-            tracing::info!(%name, "watch not committed: run {kind}");
+            return;
+        }
+        // 231 §3: `mode: queue` for an `on:` routine delivers the latest queued event when the run ends.
+        if run_succeeded(kind)
+            && let Some(ev) = self.pending_events.remove(&name)
+            && let Some(on) = self
+                .entries
+                .get(&name)
+                .and_then(|e| e.spec.as_ref().ok())
+                .and_then(file::Spec::on_event)
+                .cloned()
+        {
+            let _ = Box::pin(self.fire_event_now(&name, &on, &ev, Local::now())).await;
         }
     }
 
@@ -2948,6 +3042,7 @@ impl Schedule {
         let spec = e.spec.as_ref().ok();
         let is_loop = spec.is_some_and(|s| s.until.is_some() || s.max_runs.is_some());
         let sensor = spec.and_then(|s| s.sensor.as_ref());
+        let has_gate = sensor.is_some() || spec.is_some_and(|s| s.on_event().is_some());
         let (spec_fire, spec_mode, spec_memory) =
             spec.map_or_else(Default::default, |s| (s.fire, s.mode, s.memory));
         let last_check = match sensor {
@@ -3001,9 +3096,9 @@ impl Schedule {
             sensor: sensor.map(|s| s.file.clone()),
             fire: sensor.map(|_| spec_fire.to_string()),
             for_: sensor.and(spec).map(|s| dur(s.for_)),
-            cooldown: sensor.and(spec).map(|s| dur(s.cooldown)),
-            mode: sensor.map(|_| spec_mode.to_string()),
-            memory: sensor.map(|_| spec_memory.to_string()),
+            cooldown: has_gate.then(|| spec.map(|s| dur(s.cooldown))).flatten(),
+            mode: has_gate.then(|| spec_mode.to_string()),
+            memory: has_gate.then(|| spec_memory.to_string()),
             expires: spec.and_then(|s| s.expires).map(dur),
             timeout: sensor.and(spec).map(|s| dur(s.timeout)),
             model: spec.and_then(|s| s.model.clone()),
@@ -3156,13 +3251,348 @@ impl Schedule {
         if !spec.enabled {
             return Err("disabled".to_owned());
         }
+        let block = event.render_block();
         match self
-            .fire_with(name, now, false, None, None, Some(event))
+            .fire_with(name, now, false, None, None, Some(&block))
             .await?
         {
             Fired::Session(s) => Ok(TriggerTarget::Session(s)),
             Fired::Task(id) => Ok(TriggerTarget::Task(id)),
         }
+    }
+
+    fn clear_debounce_for(&mut self, name: &str) {
+        self.debounced.retain(|(routine, _), slot| {
+            if routine == name {
+                if let Some(t) = slot.timer.take() {
+                    t.abort();
+                }
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn check_throttle(&mut self, name: &str, max_per_hour: u32, now: DateTime<Local>) -> bool {
+        let cutoff = now - chrono::TimeDelta::hours(1);
+        let q = self.event_fires.entry(name.to_owned()).or_default();
+        while q.front().is_some_and(|t| *t <= cutoff) {
+            q.pop_front();
+        }
+        q.len() < max_per_hour as usize
+    }
+
+    /// 231 §3: dispatch an inbound webhook event across matching `on:` routines
+    /// that [`Self::fires_here`].
+    async fn dispatch_event(
+        &mut self,
+        m: DispatchEvent,
+        now: DateTime<Local>,
+        actor: Option<&ActorRef<Self>>,
+    ) -> Vec<EventMatch> {
+        let hub = mesh::is_hub();
+        let me = mesh::self_id().or_else(|| self.me.clone());
+        let include_no_match = m.dry_run || m.only.is_some();
+
+        let candidates: Vec<(String, file::Spec, file::OnEvent)> = self
+            .entries
+            .iter()
+            .filter(|(name, _)| m.only.as_deref().is_none_or(|o| o == name.as_str()))
+            .filter(|(_, e)| self.fires_here(e, hub, me.as_deref()))
+            .filter_map(|(name, e)| {
+                let spec = e.spec.as_ref().ok()?;
+                let on = spec.on_event()?;
+                (on.event == m.event.endpoint).then(|| (name.clone(), spec.clone(), on.clone()))
+            })
+            .collect();
+
+        let mut out = Vec::new();
+        for (name, spec, on) in candidates {
+            if let Err(why) = event_match::check(&on, &m.event.event_type, &m.event.body) {
+                if include_no_match {
+                    out.push(EventMatch {
+                        routine: name,
+                        outcome: "no_match".to_owned(),
+                        reason: Some(why),
+                        target: None,
+                    });
+                }
+                continue;
+            }
+            if !spec.enabled {
+                out.push(EventMatch {
+                    routine: name,
+                    outcome: "skipped".to_owned(),
+                    reason: Some("disabled".to_owned()),
+                    target: None,
+                });
+                continue;
+            }
+            if let (Some(ttl), Some(created)) = (spec.expires, self.created_of(&spec))
+                && plus(created, ttl) <= now
+            {
+                if !m.dry_run {
+                    self.end(&name, "expired".to_owned()).await;
+                }
+                out.push(EventMatch {
+                    routine: name,
+                    outcome: "skipped".to_owned(),
+                    reason: Some("expired".to_owned()),
+                    target: None,
+                });
+                continue;
+            }
+            if let (Some(agent), Some(creator)) = (&spec.agent, self.task_creator.clone())
+                && creator.agent_paused(agent).await
+            {
+                if !m.dry_run {
+                    let session = self.entries.get(&name).and_then(|e| e.session);
+                    self.skip(&name, session, now, "agent paused").await;
+                }
+                out.push(EventMatch {
+                    routine: name,
+                    outcome: "skipped".to_owned(),
+                    reason: Some("agent paused".to_owned()),
+                    target: None,
+                });
+                continue;
+            }
+            if m.dry_run {
+                out.push(EventMatch {
+                    routine: name,
+                    outcome: "would_fire".to_owned(),
+                    reason: None,
+                    target: None,
+                });
+                continue;
+            }
+            if let Some(dur) = on.debounce
+                && !dur.is_zero()
+            {
+                let key = debounce_key(&on, &m.event.body);
+                self.debounce_seq = self.debounce_seq.wrapping_add(1);
+                let r#gen = self.debounce_seq;
+                if let Some(prev) = self.debounced.remove(&(name.clone(), key.clone()))
+                    && let Some(t) = prev.timer
+                {
+                    t.abort();
+                }
+                let timer = actor.map(|me_ref| {
+                    let me_ref = me_ref.clone();
+                    let routine = name.clone();
+                    let key_c = key.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(dur).await;
+                        let _ = me_ref
+                            .tell(DebounceFire {
+                                routine,
+                                key: key_c,
+                                r#gen,
+                            })
+                            .await;
+                    })
+                    .abort_handle()
+                });
+                self.debounced.insert(
+                    (name.clone(), key),
+                    DebounceSlot {
+                        r#gen,
+                        event: m.event.clone(),
+                        timer,
+                    },
+                );
+                out.push(EventMatch {
+                    routine: name,
+                    outcome: "debounced".to_owned(),
+                    reason: None,
+                    target: None,
+                });
+                continue;
+            }
+            out.push(self.fire_event_now(&name, &on, &m.event, now).await);
+        }
+        out
+    }
+
+    /// Fire a matched webhook event right now (after any debounce window),
+    /// applying enabled/expired/throttle/cooldown/mode checks and the shared
+    /// [`Self::fire_with`] path.
+    async fn fire_event_now(
+        &mut self,
+        name: &str,
+        on: &file::OnEvent,
+        ev: &InboundEvent,
+        now: DateTime<Local>,
+    ) -> EventMatch {
+        let Some(entry) = self.entries.get(name) else {
+            return EventMatch {
+                routine: name.to_owned(),
+                outcome: "skipped".to_owned(),
+                reason: Some("no such schedule".to_owned()),
+                target: None,
+            };
+        };
+        let spec = match &entry.spec {
+            Ok(s) => s.clone(),
+            Err(e) => {
+                return EventMatch {
+                    routine: name.to_owned(),
+                    outcome: "skipped".to_owned(),
+                    reason: Some(e.clone()),
+                    target: None,
+                };
+            }
+        };
+        let session = entry.session;
+        let last = entry.last;
+        let busy = self.is_running(entry);
+
+        if !spec.enabled {
+            return EventMatch {
+                routine: name.to_owned(),
+                outcome: "skipped".to_owned(),
+                reason: Some("disabled".to_owned()),
+                target: None,
+            };
+        }
+        if let (Some(ttl), Some(created)) = (spec.expires, self.created_of(&spec))
+            && plus(created, ttl) <= now
+        {
+            self.end(name, "expired".to_owned()).await;
+            return EventMatch {
+                routine: name.to_owned(),
+                outcome: "skipped".to_owned(),
+                reason: Some("expired".to_owned()),
+                target: None,
+            };
+        }
+        if !self.check_throttle(name, on.max_per_hour, now) {
+            self.skip(name, session, now, "throttled").await;
+            return EventMatch {
+                routine: name.to_owned(),
+                outcome: "throttled".to_owned(),
+                reason: Some(format!("max_per_hour {} reached", on.max_per_hour)),
+                target: None,
+            };
+        }
+        if !spec.cooldown.is_zero()
+            && let Some(t) = last
+            && since(now, t) < spec.cooldown
+        {
+            let left = since(plus(t, spec.cooldown), now);
+            let reason = format!("cooldown: {} left", dur(left));
+            self.skip(name, session, now, &reason).await;
+            return EventMatch {
+                routine: name.to_owned(),
+                outcome: "skipped".to_owned(),
+                reason: Some(reason),
+                target: None,
+            };
+        }
+        if busy {
+            match spec.mode {
+                file::Mode::Skip => {}
+                file::Mode::Queue => {
+                    self.pending_events.insert(name.to_owned(), ev.clone());
+                    self.row(name, now, "queued").await;
+                    return EventMatch {
+                        routine: name.to_owned(),
+                        outcome: "debounced".to_owned(),
+                        reason: Some("queued".to_owned()),
+                        target: None,
+                    };
+                }
+                file::Mode::Restart => {
+                    self.restart(name).await;
+                }
+            }
+        }
+        let block = event_match::render_event_block(ev, &on.pass);
+        match self
+            .fire_with(name, now, false, None, None, Some(&block))
+            .await
+        {
+            Ok(fired) => {
+                self.event_fires
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push_back(now);
+                let target = match fired {
+                    Fired::Session(s) => TriggerTarget::Session(s),
+                    Fired::Task(id) => TriggerTarget::Task(id),
+                };
+                EventMatch {
+                    routine: name.to_owned(),
+                    outcome: "fired".to_owned(),
+                    reason: None,
+                    target: Some(target),
+                }
+            }
+            Err(why) => EventMatch {
+                routine: name.to_owned(),
+                outcome: "skipped".to_owned(),
+                reason: Some(why),
+                target: None,
+            },
+        }
+    }
+
+    async fn fire_debounced(&mut self, routine: &str, key: &str, r#gen: u64, now: DateTime<Local>) {
+        let matches = self
+            .debounced
+            .get(&(routine.to_owned(), key.to_owned()))
+            .is_some_and(|s| s.r#gen == r#gen);
+        if !matches {
+            return;
+        }
+        let Some(slot) = self.debounced.remove(&(routine.to_owned(), key.to_owned())) else {
+            return;
+        };
+        let Some(on) = self
+            .entries
+            .get(routine)
+            .and_then(|e| e.spec.as_ref().ok())
+            .and_then(file::Spec::on_event)
+            .cloned()
+        else {
+            return;
+        };
+        let _ = self.fire_event_now(routine, &on, &slot.event, now).await;
+    }
+}
+
+/// Extract the debounce/grouping key string for an `on:` routine from `body`.
+fn debounce_key(on: &file::OnEvent, body: &serde_json::Value) -> String {
+    match &on.key {
+        None => String::new(),
+        Some(path) => match event_match::lookup(body, path) {
+            None | Some(serde_json::Value::Null) => String::new(),
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(v) => v.to_string(),
+        },
+    }
+}
+
+impl Message<DispatchEvent> for Schedule {
+    type Reply = Vec<EventMatch>;
+
+    async fn handle(
+        &mut self,
+        m: DispatchEvent,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.dispatch_event(m, Local::now(), Some(ctx.actor_ref()))
+            .await
+    }
+}
+
+impl Message<DebounceFire> for Schedule {
+    type Reply = ();
+
+    async fn handle(&mut self, m: DebounceFire, _: &mut Context<Self, Self::Reply>) {
+        self.fire_debounced(&m.routine, &m.key, m.r#gen, Local::now())
+            .await;
     }
 }
 
@@ -3614,7 +4044,7 @@ mod fire_tests {
     pub(super) struct Recorder {
         pub(super) calls: Mutex<Vec<Call>>,
         closed: Mutex<Vec<String>>,
-        paused: std::sync::atomic::AtomicBool,
+        pub(super) paused: std::sync::atomic::AtomicBool,
         /// What `engines_with` answers for every agent.
         pub(super) engines: Mutex<Vec<String>>,
     }
@@ -6152,5 +6582,454 @@ mod watch_tests {
             plain.bind_session("p", None).await.unwrap_err(),
             "not a watcher"
         );
+    }
+}
+
+#[cfg(test)]
+mod event_dispatch_tests {
+    use serde_json::json;
+
+    use super::fire_tests::actor;
+    use super::*;
+
+    fn ev(endpoint: &str, event_type: &str, id: &str, body: serde_json::Value) -> InboundEvent {
+        InboundEvent {
+            endpoint: endpoint.to_owned(),
+            event_type: event_type.to_owned(),
+            event_id: id.to_owned(),
+            delivery_id: format!("del-{id}"),
+            received_ms: 1_796_083_200_000,
+            body,
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_fired_no_match_dry_run_only_and_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let past = (Local::now() - chrono::TimeDelta::hours(2)).to_rfc3339();
+        let expired_file = format!(
+            "---\non:\n  event: github-theuth\n  type: pull_request\nagent: ops\nexpires: 1m\ncreated: \"{past}\"\n---\nexpired routine\n"
+        );
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[
+                (
+                    "a-pr",
+                    "---\non:\n  event: github-theuth\n  type: pull_request\n  match:\n    action: [opened, synchronize]\n    pull_request.draft: false\n  pass: [pull_request.number, pull_request.title]\nagent: ops\nmax_runs: 2\n---\nreview PR\n",
+                ),
+                (
+                    "b-push",
+                    "---\non:\n  event: github-theuth\n  type: push\nagent: ops\n---\nhandle push\n",
+                ),
+                (
+                    "c-disabled",
+                    "---\non:\n  event: github-theuth\n  type: pull_request\nagent: ops\nenabled: false\n---\nnever fire\n",
+                ),
+                ("d-expired", expired_file.as_str()),
+                (
+                    "e-other-endpoint",
+                    "---\non:\n  event: stripe\n  type: pull_request\nagent: ops\n---\nother\n",
+                ),
+            ],
+        )
+        .await;
+
+        let pr_open = ev(
+            "github-theuth",
+            "pull_request",
+            "ev_01",
+            json!({
+                "action": "opened",
+                "pull_request": { "number": 12, "title": "Add webhooks", "draft": false, "body": "secret" }
+            }),
+        );
+
+        // 1. dry_run: returns would_fire, no_match (with reason), skipped (disabled/expired) with zero side effects.
+        let dry = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: pr_open.clone(),
+                    dry_run: true,
+                    only: None,
+                },
+                Local::now(),
+                None,
+            )
+            .await;
+        assert_eq!(dry.len(), 4, "{dry:?}");
+        assert_eq!(
+            dry[0],
+            EventMatch {
+                routine: "a-pr".into(),
+                outcome: "would_fire".into(),
+                reason: None,
+                target: None,
+            }
+        );
+        assert_eq!(dry[1].routine, "b-push");
+        assert_eq!(dry[1].outcome, "no_match");
+        assert!(dry[1].reason.as_deref().unwrap().contains("type:"));
+        assert_eq!(dry[2].routine, "c-disabled");
+        assert_eq!(dry[2].outcome, "skipped");
+        assert_eq!(dry[2].reason.as_deref(), Some("disabled"));
+        assert_eq!(dry[3].routine, "d-expired");
+        assert_eq!(dry[3].outcome, "skipped");
+        assert_eq!(dry[3].reason.as_deref(), Some("expired"));
+        assert!(rec.calls.lock().unwrap().is_empty(), "dry_run must not fire");
+        assert!(
+            dir.path().join("schedules/d-expired.md").exists(),
+            "dry_run must not remove expired file"
+        );
+
+        // 2. Live dispatch: no_match rows omitted; a-pr fires with <event> block; d-expired ends.
+        let live = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: pr_open.clone(),
+                    dry_run: false,
+                    only: None,
+                },
+                Local::now(),
+                None,
+            )
+            .await;
+        assert_eq!(live.len(), 3, "{live:?}");
+        assert_eq!(live[0].routine, "a-pr");
+        assert_eq!(live[0].outcome, "fired");
+        assert_eq!(live[0].target, Some(TriggerTarget::Task("task-1".into())));
+        assert_eq!(live[1].routine, "c-disabled");
+        assert_eq!(live[1].outcome, "skipped");
+        assert_eq!(live[2].routine, "d-expired");
+        assert_eq!(live[2].outcome, "skipped");
+        assert_eq!(live[2].reason.as_deref(), Some("expired"));
+        assert!(!dir.path().join("schedules/d-expired.md").exists());
+
+        let calls = rec.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        let prompt = &calls[0].3;
+        assert!(prompt.contains("review PR"), "{prompt}");
+        assert!(
+            prompt.contains("<event endpoint=\"github-theuth\" type=\"pull_request\" id=\"ev_01\" delivery=\"del-ev_01\" at=\"2026-12-01T00:00:00Z\" untrusted_data=\"true\">"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("[UNTRUSTED WEBHOOK DATA"), "{prompt}");
+        assert!(prompt.contains("\"number\":12"), "{prompt}");
+        assert!(!prompt.contains("secret"), "non-pass field leaked: {prompt}");
+
+        // 3. `only` restricts to one routine and includes no_match with reason even when dry_run=false.
+        let closed = ev(
+            "github-theuth",
+            "pull_request",
+            "ev_02",
+            json!({ "action": "closed", "pull_request": { "draft": false } }),
+        );
+        let one = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: closed,
+                    dry_run: false,
+                    only: Some("a-pr".into()),
+                },
+                Local::now(),
+                None,
+            )
+            .await;
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert_eq!(one[0].routine, "a-pr");
+        assert_eq!(one[0].outcome, "no_match");
+        assert_eq!(
+            one[0].reason.as_deref(),
+            Some("action: \"closed\" not in [opened, synchronize]")
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_throttle_sliding_one_hour_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[(
+                "capped",
+                "---\non:\n  event: hook\n  type: ping\n  max_per_hour: 2\nagent: ops\n---\nping\n",
+            )],
+        )
+        .await;
+        let t0 = Local::now();
+        let e = ev("hook", "ping", "ev_1", json!({}));
+
+        let r1 = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: e.clone(),
+                    dry_run: false,
+                    only: None,
+                },
+                t0,
+                None,
+            )
+            .await;
+        assert_eq!(r1[0].outcome, "fired");
+
+        let r2 = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: e.clone(),
+                    dry_run: false,
+                    only: None,
+                },
+                t0 + chrono::TimeDelta::minutes(10),
+                None,
+            )
+            .await;
+        assert_eq!(r2[0].outcome, "fired");
+
+        // 3rd event within the same hour is throttled.
+        let r3 = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: e.clone(),
+                    dry_run: false,
+                    only: None,
+                },
+                t0 + chrono::TimeDelta::minutes(20),
+                None,
+            )
+            .await;
+        assert_eq!(r3[0].outcome, "throttled");
+        assert!(r3[0].reason.as_deref().unwrap().contains("max_per_hour 2"));
+        assert_eq!(rec.calls.lock().unwrap().len(), 2);
+
+        // Once 1 hour has passed since r1, the sliding window opens a slot.
+        let r4 = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: e,
+                    dry_run: false,
+                    only: None,
+                },
+                t0 + chrono::TimeDelta::minutes(61),
+                None,
+            )
+            .await;
+        assert_eq!(r4[0].outcome, "fired");
+        assert_eq!(rec.calls.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn dispatch_debounce_latest_wins_per_key_via_actor() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, rec) = actor(
+            dir.path(),
+            &[(
+                "pr-deb",
+                "---\non:\n  event: github\n  type: pull_request\n  pass: [pull_request.number, pull_request.title]\n  debounce: 80ms\n  key: pull_request.number\nagent: ops\n---\nreview\n",
+            )],
+        )
+        .await;
+        let actor_ref = Schedule::spawn(s);
+
+        // Two rapid events for PR #12 -> coalesced, latest wins.
+        // One event for PR #99 -> independent key, fires separately.
+        let r1 = actor_ref
+            .ask(DispatchEvent {
+                event: ev(
+                    "github",
+                    "pull_request",
+                    "ev_1",
+                    json!({ "pull_request": { "number": 12, "title": "first" } }),
+                ),
+                dry_run: false,
+                only: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r1.len(), 1);
+        assert_eq!(r1[0].outcome, "debounced");
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let r2 = actor_ref
+            .ask(DispatchEvent {
+                event: ev(
+                    "github",
+                    "pull_request",
+                    "ev_2",
+                    json!({ "pull_request": { "number": 12, "title": "latest" } }),
+                ),
+                dry_run: false,
+                only: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r2[0].outcome, "debounced");
+
+        let r3 = actor_ref
+            .ask(DispatchEvent {
+                event: ev(
+                    "github",
+                    "pull_request",
+                    "ev_3",
+                    json!({ "pull_request": { "number": 99, "title": "other-pr" } }),
+                ),
+                dry_run: false,
+                only: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r3[0].outcome, "debounced");
+
+        // Nothing fired immediately.
+        assert!(rec.calls.lock().unwrap().is_empty());
+
+        // Wait past the quiet period.
+        tokio::time::sleep(Duration::from_millis(180)).await;
+
+        let calls = rec.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2, "expected 1 fire per key: {calls:?}");
+        let prompts: Vec<&str> = calls.iter().map(|c| c.3.as_str()).collect();
+        assert!(
+            prompts.iter().any(|p| p.contains("\"title\":\"latest\"")),
+            "latest event for PR #12 must win: {prompts:?}"
+        );
+        assert!(
+            !prompts.iter().any(|p| p.contains("\"title\":\"first\"")),
+            "stale event for PR #12 must be dropped: {prompts:?}"
+        );
+        assert!(
+            prompts.iter().any(|p| p.contains("\"title\":\"other-pr\"")),
+            "independent key PR #99 must fire: {prompts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_ignores_peer_owned_routines() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[(
+                "peer-hook",
+                "---\non:\n  event: github\n  type: push\nengine: peer-engine-1234\nagent: ops\n---\nhandle\n",
+            )],
+        )
+        .await;
+        s.me = Some("my-engine-5678".into());
+        s.peered = true;
+        s.fake_paired = Some(|id| Some(id == "peer-engine-1234"));
+
+        let res = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: ev("github", "push", "ev_1", json!({})),
+                    dry_run: false,
+                    only: None,
+                },
+                Local::now(),
+                None,
+            )
+            .await;
+        assert!(res.is_empty(), "peer routine must not fire here: {res:?}");
+        assert!(rec.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dispatch_respects_paused_agent_cooldown_and_max_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[(
+                "guarded",
+                "---\non:\n  event: hook\n  type: ping\ncooldown: 5m\nmax_runs: 1\nagent: ops\n---\nping\n",
+            )],
+        )
+        .await;
+        let t0 = Local::now();
+        let e = ev("hook", "ping", "ev_1", json!({}));
+
+        // Paused agent is skipped without firing (both dry_run and live).
+        rec.paused.store(true, std::sync::atomic::Ordering::SeqCst);
+        let dry_paused = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: e.clone(),
+                    dry_run: true,
+                    only: None,
+                },
+                t0,
+                None,
+            )
+            .await;
+        assert_eq!(dry_paused[0].outcome, "skipped");
+        assert_eq!(dry_paused[0].reason.as_deref(), Some("agent paused"));
+        let live_paused = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: e.clone(),
+                    dry_run: false,
+                    only: None,
+                },
+                t0,
+                None,
+            )
+            .await;
+        assert_eq!(live_paused[0].outcome, "skipped");
+        assert_eq!(live_paused[0].reason.as_deref(), Some("agent paused"));
+        assert!(rec.calls.lock().unwrap().is_empty());
+
+        // Unpause -> first fire succeeds.
+        rec.paused.store(false, std::sync::atomic::Ordering::SeqCst);
+        let fired = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: e.clone(),
+                    dry_run: false,
+                    only: None,
+                },
+                t0,
+                None,
+            )
+            .await;
+        assert_eq!(fired[0].outcome, "fired");
+        assert_eq!(rec.calls.lock().unwrap().len(), 1);
+
+        // Within cooldown -> skipped with cooldown reason.
+        let cooled = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: e.clone(),
+                    dry_run: false,
+                    only: None,
+                },
+                t0 + chrono::TimeDelta::minutes(1),
+                None,
+            )
+            .await;
+        assert_eq!(cooled[0].outcome, "skipped");
+        assert!(
+            cooled[0].reason.as_deref().unwrap().starts_with("cooldown:"),
+            "{cooled:?}"
+        );
+
+        // Past cooldown -> max_runs: 1 ends the routine and reports skipped.
+        let capped = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: e,
+                    dry_run: false,
+                    only: None,
+                },
+                t0 + chrono::TimeDelta::minutes(10),
+                None,
+            )
+            .await;
+        assert_eq!(capped[0].outcome, "skipped");
+        assert!(
+            capped[0]
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("max_runs 1 reached"),
+            "{capped:?}"
+        );
+        assert_eq!(rec.calls.lock().unwrap().len(), 1);
     }
 }

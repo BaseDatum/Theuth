@@ -103,6 +103,9 @@ pub struct ScheduleArgs {
     pub every: Option<String>,
     /// One instant, local (`2026-09-16T15:00`) or RFC 3339. Runs once; the schedule is then gone.
     pub at: Option<String>,
+    /// Webhook event trigger (231 §3): `{ event, type?, match?, pass?, debounce?, key?, max_per_hour? }`. Exclusive with cron / every / at / when.
+    #[serde(default)]
+    pub on: Option<file::OnEventConfig>,
     /// What to do when it fires. Written for a run with nobody present.
     pub prompt: String,
     /// `true`: the run's reply is not sent to the user; only `message_user` reaches them.
@@ -172,11 +175,15 @@ pub fn render_args(a: &ScheduleArgs) -> String {
 /// keeps the engine it fires on).
 fn render_args_on(a: &ScheduleArgs, engine: Option<&str>) -> String {
     let watcher = a.when.is_some();
-    let created = watcher.then(|| Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
+    let has_on = a.on.is_some();
+    let gated = watcher || has_on;
+    let created = (watcher || (has_on && a.expires.is_some()))
+        .then(|| Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
     file::render(&FileArgs {
         cron: a.cron.as_deref(),
         every: a.every.as_deref(),
         at: a.at.as_deref(),
+        on: a.on.as_ref(),
         quiet: a.quiet,
         model: a.model.as_deref(),
         effort: a.effort.as_deref(),
@@ -200,9 +207,13 @@ fn render_args_on(a: &ScheduleArgs, engine: Option<&str>) -> String {
         when: a.when.as_deref(),
         fire: non_default(a.fire.as_deref(), "on_change", watcher),
         for_: non_default(a.for_.as_deref(), "0s", watcher),
-        cooldown: non_default(a.cooldown.as_deref(), "0s", watcher),
-        mode: non_default(a.mode.as_deref(), "skip", watcher),
-        memory: non_default(a.memory.as_deref(), "continue", watcher),
+        cooldown: non_default(a.cooldown.as_deref(), "0s", gated),
+        mode: non_default(a.mode.as_deref(), "skip", gated),
+        memory: if has_on {
+            non_default(a.memory.as_deref(), "clear", true)
+        } else {
+            non_default(a.memory.as_deref(), "continue", watcher)
+        },
         // 131 D1: `clear` is the default for every kind, so it is dropped always.
         runtime: non_default(a.runtime.as_deref(), "clear", true),
         expires: a.expires.as_deref(),
@@ -278,6 +289,7 @@ impl Tool for ScheduleTool {
         let next_line = match (&spec.when, next) {
             _ if !spec.enabled => "next: — (disabled)".to_owned(),
             (When::Every(_), _) => "next: now (first fire within a minute)".to_owned(),
+            (When::On(_), _) => "next: on event".to_owned(),
             (_, Some(t)) => format!("next {} (in {})", t.format("%a %d %b %H:%M"), rel(t - now)),
             (_, None) => "next: never".to_owned(),
         };
@@ -786,5 +798,78 @@ mod tests {
             sensor_line(&s),
             "pr_watch.py · PR babysitter. · when: pr_watch.py repo=<o/r> · args: repo (required, e.g. o/r) — the repository; n (optional) · needs cpython (none found) · edited"
         );
+    }
+
+    #[tokio::test]
+    async fn schedule_tool_accepts_and_validates_on_event() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+        };
+        let cx = || ToolCx {
+            session: runtime::SessionId::new(),
+            call_id: String::new(),
+            quiet: false,
+            resources: Arc::new(tools::SessionResources {
+                root: tmp.path().to_path_buf(),
+                retention: tools::Retention::Durable,
+                generation: 1,
+            }),
+            cancel: tools::CancellationToken::new(),
+            promote_after: None,
+        };
+
+        // Invalid `on` (neither type nor match) is refused before writing.
+        let bad: ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "bad-hook",
+            "on": { "event": "github-theuth" },
+            "prompt": "handle it"
+        }))
+        .unwrap();
+        let out = tool.call(bad, cx()).await.unwrap();
+        assert!(out.is_error, "{}", out.content);
+        assert_eq!(out.content, "on: requires type or match");
+        assert!(!dir.join("bad-hook.md").exists());
+
+        // Valid `on` writes the file and parses back cleanly.
+        let good: ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "pr-hook",
+            "on": {
+                "event": "github-theuth",
+                "type": "pull_request",
+                "match": {
+                    "action": ["opened", "synchronize"],
+                    "pull_request.draft": false
+                },
+                "pass": ["pull_request.number", "pull_request.title"],
+                "debounce": "2m",
+                "key": "pull_request.number",
+                "max_per_hour": 20
+            },
+            "cooldown": "30s",
+            "mode": "queue",
+            "memory": "continue",
+            "prompt": "Review the PR."
+        }))
+        .unwrap();
+        let out = tool.call(good, cx()).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("next: on event"), "{}", out.content);
+        let written = std::fs::read_to_string(dir.join("pr-hook.md")).unwrap();
+        let spec = file::parse("pr-hook", &written).unwrap();
+        let on = spec.on_event().unwrap();
+        assert_eq!(on.event, "github-theuth");
+        assert_eq!(on.types, vec!["pull_request"]);
+        assert_eq!(on.max_per_hour, 20);
+        assert_eq!(spec.mode, file::Mode::Queue);
+        assert_eq!(spec.memory, file::Memory::Continue);
     }
 }
