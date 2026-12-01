@@ -120,6 +120,119 @@ pub fn attachments_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("attachments")
 }
 
+/// Subdirectories under `<root>` that [`resolve_attachment_file`] may serve.
+pub const ATTACHMENT_DIRS: &[&str] = &["attachments", "browser", "computer", "artifacts", "spill"];
+
+/// Resolve an incoming attachment path before canonicalization or mesh fetch:
+/// - Reject any `..` traversal component outright.
+/// - For relative paths (e.g. `attachments/<sha16>.pdf`), require the first normal component
+///   to be one of [`ATTACHMENT_DIRS`] and resolve against `data_dir`.
+/// - Preserve existing absolute paths unchanged.
+pub fn resolve_attachment_candidate(data_dir: &Path, path: &Path) -> Result<PathBuf, &'static str> {
+    use std::path::Component;
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("not an attachment");
+    }
+    if path.is_relative() {
+        let mut normals = path.components().filter_map(|c| match c {
+            Component::Normal(s) => s.to_str(),
+            _ => None,
+        });
+        let Some(first) = normals.next() else {
+            return Err("not an attachment");
+        };
+        if !ATTACHMENT_DIRS.contains(&first) || normals.next().is_none() {
+            return Err("not an attachment");
+        }
+        return Ok(data_dir.join(path));
+    }
+    Ok(path.to_path_buf())
+}
+
+/// Check that a canonicalized path lies strictly inside one of
+/// `<root>/{attachments,browser,computer,artifacts,spill}`.
+pub fn is_allowed_attachment(root: &Path, real: &Path) -> bool {
+    ATTACHMENT_DIRS
+        .iter()
+        .any(|d| std::fs::canonicalize(root.join(d)).is_ok_and(|dir| real.starts_with(dir)))
+}
+
+/// Resolve `path` to an existing canonical file under `root`'s attachment directories,
+/// fetching missing `artifacts/`, `attachments/`, or `spill/` entries from mesh peers
+/// (calling `prefer` only on a local miss) and caching them under `root`.
+pub async fn resolve_attachment_file_with<F, Fut>(
+    root: &Path,
+    data_dir: &Path,
+    path: &Path,
+    prefer: F,
+) -> Result<PathBuf, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Option<PeerId>>,
+{
+    let candidate = resolve_attachment_candidate(data_dir, path)
+        .map_err(|msg| format!("{}: {msg}", path.display()))?;
+    let real = match std::fs::canonicalize(&candidate) {
+        Ok(p) => p,
+        // 68 §7: a blob (`…/artifacts/<hash>.<ext>`), spill file
+        // (`…/spill/<session>/<call_id>.txt`) or attachment
+        // (`…/attachments/<sha16>.<ext>`) this engine never wrote is fetched
+        // from a peer — the session's owner first — and cached under ours.
+        Err(e) => {
+            let prefer = prefer().await;
+            let prefer = prefer.as_ref();
+            let dir = |n: usize| {
+                candidate
+                    .ancestors()
+                    .nth(n)
+                    .and_then(Path::file_name)
+                    .and_then(|d| d.to_str())
+            };
+            let fetched = match (
+                candidate.file_name().and_then(|n| n.to_str()),
+                dir(1),
+                dir(2),
+            ) {
+                (Some(name), Some("artifacts"), _) => {
+                    fetch_blob(&root.join("artifacts"), name, prefer).await
+                }
+                (Some(name), Some("attachments"), _) => {
+                    fetch_attachment(&root.join("attachments"), name, prefer).await
+                }
+                (Some(_), Some(session), Some("spill")) => {
+                    match (
+                        session.parse(),
+                        candidate.file_stem().and_then(|s| s.to_str()),
+                    ) {
+                        (Ok(session), Some(call_id)) => {
+                            fetch_spill(root, session, call_id, prefer).await
+                        }
+                        _ => return Err(format!("{}: {e}", path.display())),
+                    }
+                }
+                _ => return Err(format!("{}: {e}", path.display())),
+            }
+            .map_err(|e| format!("{}: {e:#}", path.display()))?;
+            std::fs::canonicalize(&fetched).map_err(|e| format!("{}: {e}", fetched.display()))?
+        }
+    };
+    if !is_allowed_attachment(root, &real) {
+        return Err(format!("{}: not an attachment", path.display()));
+    }
+    Ok(real)
+}
+
+/// [`resolve_attachment_file_with`] with an already-known preferred peer (or `None`).
+pub async fn resolve_attachment_file(
+    root: &Path,
+    data_dir: &Path,
+    path: &Path,
+    prefer: Option<&PeerId>,
+) -> Result<PathBuf, String> {
+    let prefer = prefer.cloned();
+    resolve_attachment_file_with(root, data_dir, path, || async move { prefer }).await
+}
+
 /// The store name of `path` when it is an attachment
 /// (`…/attachments/<sha16>.<ext>`); anything else → `None`.
 pub fn attachment_name(path: &Path) -> Option<&str> {

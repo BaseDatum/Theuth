@@ -27,6 +27,7 @@ bytes = { workspace = true }
 postcard = { version = "1", features = ["alloc"] }
 parking_lot = { workspace = true }
 markdown = { workspace = true }
+pulldown-cmark = { workspace = true }
 kameo = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }

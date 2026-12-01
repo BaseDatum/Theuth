@@ -15,7 +15,7 @@ use jsonrpsee::server::{PendingSubscriptionSink, SubscriptionMessage};
 use jsonrpsee::types::ErrorObjectOwned;
 use rpc_core::{ASK_FAILED, Server, failed, owner, send};
 use runtime::SessionId;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Artifacts RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "artifact", descriptors = rpc_descriptors, audience = "owner")]
@@ -503,100 +503,24 @@ impl ArtifactArtifactsApiServer for Server {
             Some(s) => self.authorize(ext, s).await?.resources.root.clone(),
             None => self.rt.data_dir.clone(),
         };
-        let candidate = resolve_attachment_candidate(&self.rt.data_dir, &path)
-            .map_err(|msg| failed(format!("{}: {msg}", path.display())))?;
-        let real = match std::fs::canonicalize(&candidate) {
-            Ok(p) => p,
-            // 68 §7: a blob (`…/artifacts/<hash>.<ext>`), spill file
-            // (`…/spill/<session>/<call_id>.txt`) or attachment
-            // (`…/attachments/<sha16>.<ext>`) this engine never wrote is fetched
-            // from a peer — the session's owner first — and cached under ours.
-            Err(e) => {
-                let prefer = match session {
+        let real = artifact::mesh::resolve_attachment_file_with(
+            &root,
+            &self.rt.data_dir,
+            &path,
+            || async move {
+                match session {
                     Some(s) => forward::owner_peer(s).await,
                     None => None,
-                };
-                let prefer = prefer.as_ref();
-                let dir = |n: usize| {
-                    candidate
-                        .ancestors()
-                        .nth(n)
-                        .and_then(Path::file_name)
-                        .and_then(|d| d.to_str())
-                };
-                let fetched = match (
-                    candidate.file_name().and_then(|n| n.to_str()),
-                    dir(1),
-                    dir(2),
-                ) {
-                    (Some(name), Some("artifacts"), _) => {
-                        artifact::mesh::fetch_blob(&root.join("artifacts"), name, prefer).await
-                    }
-                    (Some(name), Some("attachments"), _) => {
-                        artifact::mesh::fetch_attachment(&root.join("attachments"), name, prefer)
-                            .await
-                    }
-                    (Some(_), Some(session), Some("spill")) => {
-                        match (
-                            session.parse(),
-                            candidate.file_stem().and_then(|s| s.to_str()),
-                        ) {
-                            (Ok(session), Some(call_id)) => {
-                                artifact::mesh::fetch_spill(&root, session, call_id, prefer).await
-                            }
-                            _ => return Err(failed(format!("{}: {e}", path.display()))),
-                        }
-                    }
-                    _ => return Err(failed(format!("{}: {e}", path.display()))),
                 }
-                .map_err(|e| failed(format!("{}: {e:#}", path.display())))?;
-                std::fs::canonicalize(&fetched)
-                    .map_err(|e| failed(format!("{}: {e}", fetched.display())))?
-            }
-        };
-        if !is_allowed_attachment(&root, &real) {
-            return Err(failed(format!("{}: not an attachment", path.display())));
-        }
+            },
+        )
+        .await
+        .map_err(failed)?;
         let bytes = tokio::fs::read(&real)
             .await
             .map_err(|e| failed(format!("{}: {e}", path.display())))?;
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     }
-}
-
-const ATTACHMENT_DIRS: &[&str] = &["attachments", "browser", "computer", "artifacts", "spill"];
-
-/// Resolve an incoming `get_attachment` path before canonicalization or mesh fetch:
-/// - Reject any `..` traversal component outright.
-/// - For relative paths (e.g. `attachments/<sha16>.pdf`), require the first normal component
-///   to be one of [`ATTACHMENT_DIRS`] and resolve against `data_dir`.
-/// - Preserve existing absolute paths unchanged.
-fn resolve_attachment_candidate(data_dir: &Path, path: &Path) -> Result<PathBuf, &'static str> {
-    use std::path::Component;
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err("not an attachment");
-    }
-    if path.is_relative() {
-        let mut normals = path.components().filter_map(|c| match c {
-            Component::Normal(s) => s.to_str(),
-            _ => None,
-        });
-        let Some(first) = normals.next() else {
-            return Err("not an attachment");
-        };
-        if !ATTACHMENT_DIRS.contains(&first) || normals.next().is_none() {
-            return Err("not an attachment");
-        }
-        return Ok(data_dir.join(path));
-    }
-    Ok(path.to_path_buf())
-}
-
-/// Check that a canonicalized path lies strictly inside one of `<root>/{attachments,browser,computer,artifacts,spill}`.
-fn is_allowed_attachment(root: &Path, real: &Path) -> bool {
-    ATTACHMENT_DIRS
-        .iter()
-        .any(|d| std::fs::canonicalize(root.join(d)).is_ok_and(|dir| real.starts_with(dir)))
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
@@ -610,6 +534,8 @@ pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use artifact::mesh::{is_allowed_attachment, resolve_attachment_candidate};
+    use std::path::Path;
 
     #[test]
     fn resolve_attachment_candidate_handles_relative_absolute_and_traversal() {
