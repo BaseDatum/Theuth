@@ -2,11 +2,12 @@ using Theuth.Companion.Rpc;
 
 namespace Theuth.Companion.Core;
 
-// 130 §4.4 (the policy table) and §5.5 (the state machine). Pure: items in, banners out; the app posts them
+// 130 §4.4 / §5.5 + push-only desktop fallback: only attention items carrying an `alert` from the engine
+// notify (`needs_you` → Blocking, `finished` → Deferrable). Pure: items in, banners out; the app posts them
 // (W3's Notifier: AppNotificationManager, design 134 D8). Times are DateTimeOffset, intervals seconds.
 
-/// <summary>The four rows of the §4.4 table.</summary>
-public enum NotificationClass { Blocking, Deferrable, Error, Never }
+/// <summary>The alert-driven notification classes.</summary>
+public enum NotificationClass { Blocking, Deferrable, Never }
 
 /// <summary>Per-class user preference (Settings › Notifications).</summary>
 public enum NotifyMode { Immediate, AtBreak, Off }
@@ -35,30 +36,20 @@ public record struct NotificationPrefs()
 {
     public NotifyMode Blocking { get; set; } = NotifyMode.Immediate;
     public NotifyMode Deferrable { get; set; } = NotifyMode.AtBreak;
-    public NotifyMode Error { get; set; } = NotifyMode.Immediate;
-    public bool SoundOnErrors { get; set; } = true;
-
-    /// <summary>
-    /// Errors may break through Do-not-disturb (<see cref="BannerLevel.TimeSensitive"/>). On the Mac: the restricted
-    /// time-sensitive entitlement is available. On Windows (design 134 D8, R2): Settings › Notifications "Errors break
-    /// through Do not disturb" is on (off by default) → the Notifier posts the level as <c>AppNotificationScenario.Urgent</c>.
-    /// </summary>
-    public bool TimeSensitiveAvailable { get; set; } = false;
 
     public readonly NotifyMode ModeFor(NotificationClass c) => c switch
     {
         NotificationClass.Blocking => Blocking,
         NotificationClass.Deferrable => Deferrable,
-        NotificationClass.Error => Error,
         _ => NotifyMode.Off,
     };
 }
 
-/// <summary>Registered categories (D8); <c>Error</c> and the batch's reuse for plain kinds are W2 additions.</summary>
-public enum BannerCategory { Question, Approval, Review, Finished, Batch, Error }
+/// <summary>Registered categories (D8).</summary>
+public enum BannerCategory { Question, Approval, Review, Finished, Batch }
 
-/// <summary>Active: a normal banner. Passive: quiet, deferrable. TimeSensitive: breaks through Do-not-disturb (Windows: Urgent).</summary>
-public enum BannerLevel { Active, Passive, TimeSensitive }
+/// <summary>Active: a normal banner. Passive: quiet, deferrable.</summary>
+public enum BannerLevel { Active, Passive }
 
 /// <summary>One notification the app should post (Swift: one <c>UNNotificationRequest</c>; Windows: one <c>AppNotification</c>).</summary>
 public sealed record Banner(
@@ -74,8 +65,6 @@ public sealed record Banner(
     /// <summary><see cref="Thread"/>: the agent, so an agent's banners stack (Windows: <c>SetGroup</c>).
     /// <see cref="ItemIds"/>: the items it covers (one, or the batch); withdrawn when they are all gone.</summary>
     public const string FloodId = "flood";
-
-    public const string EngineId = "engine";
 }
 
 public sealed class PolicyOutput
@@ -100,14 +89,13 @@ public sealed class NotificationPolicy
     /// <summary>Steady state: at most one deferrable banner per window (seconds).</summary>
     public const double Rate = 120;
 
-    /// <summary>More than this many needs-you items → flood mode.</summary>
+    /// <summary>More than this many alert-bearing needs-you items → flood mode.</summary>
     public const int FloodThreshold = 10;
 
     public NotificationPrefs Prefs { get; set; }
     public DateTimeOffset? PausedUntil { get; private set; }
 
     private bool primed;
-    private HashSet<string> known = new(StringComparer.Ordinal);
     private List<AttentionItem> held = new();
     private DateTimeOffset? holdingSince;
     private bool breakpointPending;
@@ -115,26 +103,12 @@ public sealed class NotificationPolicy
     private bool flood;
     private int floodShown;
     private int waitingNow;
-    private bool engineLost;
-    /// <summary>A lost connection waiting out <see cref="EngineGrace"/> (134 W6 item 10); null when none is pending.</summary>
-    private DateTimeOffset? engineLostAt;
-    /// <summary>The companion is quitting on purpose (its own <c>theuth://quit</c>): the engine going away is expected, never an error.</summary>
-    private bool quitting;
-
-    /// <summary>
-    /// How long a lost connection is held before the error toast (134 W6 item 10). The shell's quit handshake stops the engine
-    /// ~60 ms before it closes the companion (WM_CLOSE), an update kills the engine seconds before the companion, and an engine
-    /// restart reconnects within a few seconds — each of those posted "theuth engine unreachable" into Notification Center for
-    /// nothing. 5 s is longer than the shell's 2 s TerminateProcess grace and an installer's kill sequence, and the rail already
-    /// dims the wordmark and shows the carnelian dot at once, so only the toast waits. A lasting loss notifies exactly as before.
-    /// </summary>
-    public static readonly TimeSpan EngineGrace = TimeSpan.FromSeconds(5);
-
-    /// <summary>Whether a lost connection is waiting out the grace (the app's probe reads it).</summary>
-    public bool EngineLossPending => engineLostAt is not null;
 
     /// <summary>Posted banner id → item ids still waiting.</summary>
     private readonly Dictionary<string, HashSet<string>> live = new(StringComparer.Ordinal);
+
+    /// <summary>155 §7.6: item id → the <c>alert.id</c> already bannered (or held); a new episode is a new id.</summary>
+    private Dictionary<string, string> alerted = new(StringComparer.Ordinal);
 
     public NotificationPolicy() : this(new NotificationPrefs()) { }
 
@@ -145,18 +119,17 @@ public sealed class NotificationPolicy
 
     public bool IsPaused(DateTimeOffset now) => PausedUntil is { } until && now < until;
 
-    // MARK: classification (§4.4)
+    // MARK: classification
 
-    public static NotificationClass Classify(AttentionItem item) => item.Kind.Tag switch
+    /// <summary>
+    /// Only attention items carrying an <c>alert</c> notify: <c>needs_you</c> → <see cref="NotificationClass.Blocking"/>,
+    /// <c>finished</c> → <see cref="NotificationClass.Deferrable"/>. Items without an <c>alert</c> never notify.
+    /// </summary>
+    public static NotificationClass ClassOf(AttentionItem item) => item.Alert switch
     {
-        AttentionKindTag.Approval or AttentionKindTag.Ask or AttentionKindTag.Decision or AttentionKindTag.Secret or AttentionKindTag.Handoff
-            => NotificationClass.Blocking,
-        AttentionKindTag.Review or AttentionKindTag.Hire or AttentionKindTag.Finished or AttentionKindTag.Blocked
-            => NotificationClass.Deferrable,
-        // attention.rs: "paused at the cap; …" vs "at 80 %: the cap pauses it".
-        AttentionKindTag.Budget => item.Detail?.StartsWith("paused", StringComparison.Ordinal) == true ? NotificationClass.Error : NotificationClass.Deferrable,
-        AttentionKindTag.Node => NotificationClass.Error,
-        _ => NotificationClass.Never, // show · resume · other
+        null => NotificationClass.Never,
+        { Class: AlertClass.NeedsYou } => NotificationClass.Blocking,
+        _ => NotificationClass.Deferrable,
     };
 
     public static BannerCategory CategoryFor(AttentionItem item) => item.Kind.Tag switch
@@ -165,21 +138,21 @@ public sealed class NotificationPolicy
         AttentionKindTag.Approval => BannerCategory.Approval,
         AttentionKindTag.Review => BannerCategory.Review,
         AttentionKindTag.Finished => BannerCategory.Finished,
-        AttentionKindTag.Node => BannerCategory.Error,
-        AttentionKindTag.Budget => Classify(item) == NotificationClass.Error ? BannerCategory.Error : BannerCategory.Batch,
         _ => BannerCategory.Batch,
     };
 
     // MARK: inputs
 
     /// <summary>
-    /// Items from <c>attention_list</c>; the first call seeds the known set without posting (those were waiting before
-    /// the companion started) and only takes the flood reading.
+    /// Items from <c>attention_list</c>; the first call seeds the alerted set without posting (those were waiting before
+    /// the companion started) and only takes the flood reading. Only items carrying a non-null <c>alert</c> can notify —
+    /// one banner per <c>alert.id</c>.
     /// </summary>
     public PolicyOutput Update(IReadOnlyList<AttentionItem> items, DateTimeOffset now)
     {
         var output = new PolicyOutput();
         var ids = new HashSet<string>(items.Select(i => i.Id), StringComparer.Ordinal);
+        var alertedItemIds = new HashSet<string>(items.Where(i => i.Alert is not null).Select(i => i.Id), StringComparer.Ordinal);
         foreach (var (bid, set) in live.ToList())
         {
             if (set.Count == 0) continue;
@@ -194,27 +167,31 @@ public sealed class NotificationPolicy
                 live[bid] = left;
             }
         }
-        held.RemoveAll(i => !ids.Contains(i.Id));
+        held.RemoveAll(i => !alertedItemIds.Contains(i.Id));
         if (held.Count == 0)
         {
             holdingSince = null;
             breakpointPending = false;
         }
-        var fresh = items.Where(i => !known.Contains(i.Id)).ToList();
-        known = ids;
-        int waiting = items.Count(i => i.Kind.NeedsYou);
+        var fresh = items.Where(i => i.Alert is { } a && (!alerted.TryGetValue(i.Id, out var seen) || seen != a.Id)).ToList();
+        alerted = alerted.Where(kv => ids.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            if (item.Alert is { } a) alerted[item.Id] = a.Id;
+        }
+        int waiting = items.Count(i => i.Alert?.Class == AlertClass.NeedsYou);
         waitingNow = waiting;
 
         if (!primed)
         {
             primed = true;
-            flood = waiting > FloodThreshold;
+            flood = Prefs.Blocking != NotifyMode.Off && waiting > FloodThreshold;
             floodShown = flood ? waiting : 0;
             return output;
         }
         if (IsPaused(now)) return output;
 
-        if (waiting > FloodThreshold)
+        if (Prefs.Blocking != NotifyMode.Off && waiting > FloodThreshold)
         {
             if (!flood)
             {
@@ -234,9 +211,8 @@ public sealed class NotificationPolicy
 
         foreach (var item in fresh)
         {
-            var cls = Classify(item);
-            // Flood: no per-item banners except errors.
-            if (flood && cls != NotificationClass.Error) continue;
+            var cls = ClassOf(item);
+            if (flood) continue;
             switch (Prefs.ModeFor(cls))
             {
                 case NotifyMode.Off:
@@ -259,7 +235,7 @@ public sealed class NotificationPolicy
     {
         var output = new PolicyOutput();
         if (IsPaused(now)) return output;
-        if (flood && FloodWaiting is int waiting && waiting != floodShown)
+        if (flood && Prefs.Blocking != NotifyMode.Off && FloodWaiting is int waiting && waiting != floodShown)
         {
             output.Post.Add(FloodBanner(waiting));
         }
@@ -267,66 +243,20 @@ public sealed class NotificationPolicy
         return output;
     }
 
-    /// <summary>The 1 Hz timer: the 2-minute cap, the rate window, the end of a pause, the engine-loss grace.</summary>
+    /// <summary>The 1 Hz timer: the 2-minute cap, the rate window, the end of a pause.</summary>
     public PolicyOutput Tick(DateTimeOffset now)
     {
         if (PausedUntil is { } until && now >= until) PausedUntil = null;
-        var output = EngineDue(now);
-        if (IsPaused(now)) return output;
-        output.Merge(Release(now, breakpoint: false));
-        return output;
-    }
-
-    /// <summary>The companion is quitting on purpose: drop a pending engine loss and never post one from here on.</summary>
-    public void Quitting()
-    {
-        quitting = true;
-        engineLostAt = null;
-    }
-
-    /// <summary>A pending loss whose grace has passed becomes the error banner (unless paused, Off or quitting).</summary>
-    private PolicyOutput EngineDue(DateTimeOffset now)
-    {
-        var output = new PolicyOutput();
-        if (engineLostAt is not { } at || quitting || now - at < EngineGrace) return output;
-        engineLostAt = null;
-        engineLost = true;
-        if (IsPaused(now) || Prefs.Error == NotifyMode.Off) return output;
-        var b = new Banner(Banner.EngineId, BannerCategory.Error, "theuth engine unreachable",
-            "The companion lost the engine; reconnecting.", "theuth", ErrorLevel, Prefs.SoundOnErrors, new ValueList<string>());
-        live[b.Id] = new HashSet<string>(StringComparer.Ordinal);
-        output.Post.Add(b);
-        return output;
+        if (IsPaused(now)) return new PolicyOutput();
+        return Release(now, breakpoint: false);
     }
 
     /// <summary>Menu: Pause 1 h / until tomorrow; null resumes. Nothing is posted while paused; the rail is live.</summary>
     public void Pause(DateTimeOffset? until) => PausedUntil = until;
 
-    /// <summary>
-    /// The RPC connection dropped / came back. A drop is held for <see cref="EngineGrace"/> (the banner comes from
-    /// <see cref="Tick"/> when the grace has passed and the engine is still gone); a reconnect inside the grace drops it
-    /// silently; a reconnect after the banner withdraws it.
-    /// </summary>
-    public PolicyOutput Engine(bool connected, DateTimeOffset now)
-    {
-        var output = new PolicyOutput();
-        if (connected)
-        {
-            engineLostAt = null;
-            engineLost = false;
-            if (live.Remove(Banner.EngineId)) output.Withdraw.Add(Banner.EngineId);
-            return output;
-        }
-        if (engineLost || engineLostAt is not null || quitting) return output;
-        engineLostAt = now;
-        return output;
-    }
-
     // MARK: internals
 
     private int? FloodWaiting => flood ? waitingNow : null;
-
-    private BannerLevel ErrorLevel => Prefs.TimeSensitiveAvailable ? BannerLevel.TimeSensitive : BannerLevel.Active;
 
     private PolicyOutput Release(DateTimeOffset now, bool breakpoint)
     {
@@ -336,7 +266,7 @@ public sealed class NotificationPolicy
         if (!breakpointPending && (now - since).TotalSeconds < Cap) return output;
         // §5.5 last-but-one row: hold even at a breakpoint until the rate window passes.
         if (lastDeferrableAt is { } last && (now - last).TotalSeconds < Rate) return output;
-        var b = held.Count == 1 ? MakeBanner(held[0], Classify(held[0])) : BatchBanner(held, now);
+        var b = held.Count == 1 ? MakeBanner(held[0], ClassOf(held[0])) : BatchBanner(held, now);
         output.Post.Add(b);
         held = new();
         holdingSince = null;
@@ -348,22 +278,17 @@ public sealed class NotificationPolicy
     private Banner MakeBanner(AttentionItem item, NotificationClass cls)
     {
         var who = item.Agent ?? Card.ShortSession(item.Session) ?? "theuth";
-        BannerLevel level;
-        bool sound;
-        switch (cls)
-        {
-            case NotificationClass.Error: level = ErrorLevel; sound = Prefs.SoundOnErrors; break;
-            case NotificationClass.Deferrable: level = BannerLevel.Passive; sound = false; break;
-            default: level = BannerLevel.Active; sound = false; break;
-        }
-        var b = new Banner(item.Id, CategoryFor(item), $"{who} · {Label(item)}", item.Title, who, level, sound, ValueList.Of(item.Id));
+        var level = cls == NotificationClass.Deferrable ? BannerLevel.Passive : BannerLevel.Active;
+        // 155 §7.6: one banner per `alert.id`, the engine's `why` as the body.
+        var b = new Banner(item.Alert?.Id ?? item.Id, CategoryFor(item), $"{who} · {Label(item)}",
+            item.Alert?.Why ?? item.Title, who, level, false, ValueList.Of(item.Id));
         live[b.Id] = new HashSet<string>(StringComparer.Ordinal) { item.Id };
         return b;
     }
 
     private Banner BatchBanner(List<AttentionItem> items, DateTimeOffset now)
     {
-        int finished = items.Count(i => i.Kind == AttentionKind.Finished);
+        int finished = items.Count(i => i.Alert?.Class == AlertClass.Finished);
         int later = items.Count - finished;
         var parts = new List<string>();
         if (later > 0) parts.Add($"{later} for later");
@@ -394,7 +319,7 @@ public sealed class NotificationPolicy
         AttentionKindTag.Hire => "hire",
         AttentionKindTag.Finished => "finished",
         AttentionKindTag.Blocked => "blocked",
-        AttentionKindTag.Budget => Classify(item) == NotificationClass.Error ? "paused · budget" : "budget 80 %",
+        AttentionKindTag.Budget => item.Detail?.StartsWith("paused", StringComparison.Ordinal) == true ? "paused · budget" : "budget 80 %",
         AttentionKindTag.Node => "unreachable",
         AttentionKindTag.Show => "show",
         AttentionKindTag.Resume => "resume",

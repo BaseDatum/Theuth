@@ -1,11 +1,12 @@
 import Foundation
 import TheuthKit
 
-// 130 §4.4 (the policy table) and §5.5 (the state machine). Pure: items in, banners out; the app posts them.
+// 130 §4.4 / §5.5 + push-only desktop fallback: only attention items carrying an `alert` from the engine
+// notify (`needs_you` → blocking, `finished` → deferrable). Pure: items in, banners out; the app posts them.
 
-/// The four rows of the §4.4 table.
+/// The alert-driven notification classes.
 public enum NotificationClass: String, Sendable, CaseIterable {
-    case blocking, deferrable, error, never
+    case blocking, deferrable, never
 }
 
 /// Per-class user preference (Settings › Notifications).
@@ -16,10 +17,6 @@ public enum NotifyMode: String, Sendable, Codable {
 public struct NotificationPrefs: Equatable, Sendable {
     public var blocking: NotifyMode = .immediate
     public var deferrable: NotifyMode = .atBreak
-    public var error: NotifyMode = .immediate
-    public var soundOnErrors = true
-    /// R1-4: the restricted entitlement needs a provisioning profile; false until the release Mac has one.
-    public var timeSensitiveAvailable = false
 
     public init() {}
 
@@ -27,7 +24,6 @@ public struct NotificationPrefs: Equatable, Sendable {
         switch c {
         case .blocking: return blocking
         case .deferrable: return deferrable
-        case .error: return error
         case .never: return .off
         }
     }
@@ -35,9 +31,9 @@ public struct NotificationPrefs: Equatable, Sendable {
 
 /// One `UNNotificationRequest` the app should post.
 public struct Banner: Equatable, Sendable {
-    /// Registered categories (D8); `error` and the batch's reuse for plain kinds are W2 additions.
-    public enum Category: String, Sendable, CaseIterable { case question, approval, review, finished, batch, error }
-    public enum Level: String, Sendable { case active, passive, timeSensitive }
+    /// Registered categories (D8).
+    public enum Category: String, Sendable, CaseIterable { case question, approval, review, finished, batch }
+    public enum Level: String, Sendable { case active, passive }
 
     public var id: String
     public var category: Category
@@ -56,7 +52,6 @@ public struct Banner: Equatable, Sendable {
     }
 
     public static let floodId = "flood"
-    public static let engineId = "engine"
 }
 
 public struct PolicyOutput: Equatable, Sendable {
@@ -72,16 +67,13 @@ public struct NotificationPolicy: Sendable {
     public static let cap: TimeInterval = 120
     /// Steady state: at most one deferrable banner per window.
     public static let rate: TimeInterval = 120
-    /// More than this many needs-you items → flood mode.
+    /// More than this many alert-bearing needs-you items → flood mode.
     public static let floodThreshold = 10
-    /// 176 K3: a drop the client redials within this long posts no "engine unreachable" banner.
-    public static let engineGrace: TimeInterval = 5
 
     public var prefs: NotificationPrefs
     public private(set) var pausedUntil: Date?
 
     private var primed = false
-    private var known: Set<String> = []
     private var held: [AttentionItem] = []
     private var holdingSince: Date?
     private var breakpointPending = false
@@ -89,9 +81,6 @@ public struct NotificationPolicy: Sendable {
     private var flood = false
     private var floodShown = 0
     private var waitingNow = 0
-    /// The current outage began here; `engineDecided` once its banner was posted (or suppressed by a pause / prefs).
-    private var engineLostAt: Date?
-    private var engineDecided = false
     /// Posted banner id → item ids still waiting.
     private var live: [String: Set<String>] = [:]
     /// 155 §7.6: item id → the `alert.id` already bannered (or held); a new episode is a new id.
@@ -103,23 +92,12 @@ public struct NotificationPolicy: Sendable {
     public var inFlood: Bool { flood }
     public func isPaused(now: Date) -> Bool { pausedUntil.map { now < $0 } ?? false }
 
-    // MARK: classification (§4.4)
+    // MARK: classification
 
-    public static func classify(_ item: AttentionItem) -> NotificationClass {
-        switch item.kind {
-        case .approval, .ask, .decision, .secret, .handoff: return .blocking
-        case .review, .hire, .finished, .blocked: return .deferrable
-        // `attention.rs:548-551`: "paused at the cap; …" vs "at 80 %: the cap pauses it".
-        case .budget: return item.detail?.hasPrefix("paused") == true ? .error : .deferrable
-        case .node: return .error
-        case .show, .resume, .other: return .never
-        }
-    }
-
-    /// 155 §7.6 (D6): the engine's class when it decided (`alert`: needs_you → blocking, finished → deferrable),
-    /// else the §4.4 table.
+    /// Only attention items carrying an `alert` notify: `needs_you` → `.blocking`, `finished` → `.deferrable`.
+    /// Items without an `alert` never notify.
     public static func classOf(_ item: AttentionItem) -> NotificationClass {
-        guard let a = item.alert else { return classify(item) }
+        guard let a = item.alert else { return .never }
         return a.cls == .needsYou ? .blocking : .deferrable
     }
 
@@ -129,49 +107,43 @@ public struct NotificationPolicy: Sendable {
         case .approval: return .approval
         case .review: return .review
         case .finished: return .finished
-        case .node: return .error
-        case .budget: return classify(item) == .error ? .error : .batch
         default: return .batch
         }
     }
 
     // MARK: inputs
 
-    /// Items from `attention_list`; the first call seeds the known set without posting (those were
+    /// Items from `attention_list`; the first call seeds the alerted set without posting (those were
     /// waiting before the companion started) and only takes the flood reading.
-    /// 155 §7.6: an item from an engine that decides (`engineDecides`) is new when its `alert.id` is — one
-    /// banner per alert id, none while the engine blanks it; items from older engines are new by item id.
+    /// Only items with a non-nil `alert` can trigger a notification — one banner per `alert.id`.
     public mutating func update(items: [AttentionItem], now: Date) -> PolicyOutput {
         var out = PolicyOutput()
         let ids = Set(items.map(\.id))
+        let alertedItemIds = Set(items.compactMap { $0.alert != nil ? $0.id : nil })
         for (bid, set) in live where !set.isEmpty {
             let left = set.intersection(ids)
             if left.isEmpty { out.withdraw.append(bid); live[bid] = nil } else { live[bid] = left }
         }
-        held.removeAll { !ids.contains($0.id) }
+        held.removeAll { !alertedItemIds.contains($0.id) }
         if held.isEmpty { holdingSince = nil; breakpointPending = false }
         let fresh = items.filter { item in
-            if item.engineDecides {
-                guard let a = item.alert else { return false }
-                return alerted[item.id] != a.id
-            }
-            return !known.contains(item.id)
+            guard let a = item.alert else { return false }
+            return alerted[item.id] != a.id
         }
-        known = ids
         alerted = alerted.filter { ids.contains($0.key) }
         for item in items { if let a = item.alert { alerted[item.id] = a.id } }
-        let waiting = items.filter { $0.kind.needsYou }.count
+        let waiting = items.filter { $0.alert?.cls == .needsYou }.count
         waitingNow = waiting
 
         if !primed {
             primed = true
-            flood = waiting > Self.floodThreshold
+            flood = prefs.blocking != .off && waiting > Self.floodThreshold
             floodShown = flood ? waiting : 0
             return out
         }
         if isPaused(now: now) { return out }
 
-        if waiting > Self.floodThreshold {
+        if prefs.blocking != .off && waiting > Self.floodThreshold {
             if !flood {
                 flood = true
                 held = []; holdingSince = nil; breakpointPending = false
@@ -185,8 +157,7 @@ public struct NotificationPolicy: Sendable {
 
         for item in fresh {
             let cls = Self.classOf(item)
-            // Flood: no per-item banners except errors.
-            if flood && cls != .error { continue }
+            if flood { continue }
             switch prefs.mode(for: cls) {
             case .off: continue
             case .immediate:
@@ -204,57 +175,26 @@ public struct NotificationPolicy: Sendable {
     public mutating func breakpoint(now: Date) -> PolicyOutput {
         var out = PolicyOutput()
         if isPaused(now: now) { return out }
-        if flood, let waiting = floodWaiting, waiting != floodShown {
+        if flood, prefs.blocking != .off, let waiting = floodWaiting, waiting != floodShown {
             out.post.append(floodBanner(waiting))
         }
         out.merge(release(now: now, breakpoint: true))
         return out
     }
 
-    /// The 1 Hz `.common` timer: the 2-minute cap, the rate window, the end of a pause, the engine banner's grace.
+    /// The 1 Hz `.common` timer: the 2-minute cap, the rate window, the end of a pause.
     public mutating func tick(now: Date) -> PolicyOutput {
         if let until = pausedUntil, now >= until { pausedUntil = nil }
-        var out = engineDue(now: now)
-        if isPaused(now: now) { return out }
-        out.merge(release(now: now, breakpoint: false))
-        return out
+        if isPaused(now: now) { return PolicyOutput() }
+        return release(now: now, breakpoint: false)
     }
 
     /// Menu: Pause 1 h / until tomorrow; `nil` resumes. Nothing is posted while paused; the rail is live.
     public mutating func pause(until: Date?) { pausedUntil = until }
 
-    /// The RPC connection dropped (error class, after `engineGrace`; `tick` posts it) / came back (withdraw).
-    public mutating func engine(connected: Bool, now: Date) -> PolicyOutput {
-        var out = PolicyOutput()
-        if connected {
-            engineLostAt = nil
-            engineDecided = false
-            if live[Banner.engineId] != nil { live[Banner.engineId] = nil; out.withdraw.append(Banner.engineId) }
-            return out
-        }
-        if engineLostAt == nil { engineLostAt = now }
-        return engineDue(now: now)
-    }
-
     // MARK: internals
 
-    /// One banner per outage, once it has lasted `engineGrace`.
-    private mutating func engineDue(now: Date) -> PolicyOutput {
-        var out = PolicyOutput()
-        guard let since = engineLostAt, !engineDecided, now.timeIntervalSince(since) >= Self.engineGrace else { return out }
-        engineDecided = true
-        guard !isPaused(now: now), prefs.error != .off else { return out }
-        let b = Banner(id: Banner.engineId, category: .error, title: "theuth engine unreachable",
-                       body: "The companion lost the engine; reconnecting.", thread: "theuth",
-                       level: errorLevel, sound: prefs.soundOnErrors, itemIds: [])
-        live[b.id] = []
-        out.post.append(b)
-        return out
-    }
-
     private var floodWaiting: Int? { flood ? waitingNow : nil }
-
-    private var errorLevel: Banner.Level { prefs.timeSensitiveAvailable ? .timeSensitive : .active }
 
     private mutating func release(now: Date, breakpoint: Bool) -> PolicyOutput {
         var out = PolicyOutput()
@@ -272,22 +212,16 @@ public struct NotificationPolicy: Sendable {
 
     private mutating func banner(_ item: AttentionItem, cls: NotificationClass) -> Banner {
         let who = item.agent ?? item.session.map { String($0.prefix(8)) } ?? "theuth"
-        let level: Banner.Level
-        let sound: Bool
-        switch cls {
-        case .error: level = errorLevel; sound = prefs.soundOnErrors
-        case .deferrable: level = .passive; sound = false
-        default: level = .active; sound = false
-        }
+        let level: Banner.Level = cls == .deferrable ? .passive : .active
         // 155 §7.6: one banner per `alert.id`, the engine's `why` as the body.
         let b = Banner(id: item.alert?.id ?? item.id, category: Self.category(for: item), title: "\(who) · \(Self.label(item))",
-                       body: item.alert?.why ?? item.title, thread: who, level: level, sound: sound, itemIds: [item.id])
+                       body: item.alert?.why ?? item.title, thread: who, level: level, sound: false, itemIds: [item.id])
         live[b.id] = [item.id]
         return b
     }
 
     private mutating func batchBanner(_ items: [AttentionItem], now: Date) -> Banner {
-        let finished = items.filter { $0.kind == .finished }.count
+        let finished = items.filter { $0.alert?.cls == .finished }.count
         let later = items.count - finished
         var parts: [String] = []
         if later > 0 { parts.append("\(later) for later") }
@@ -319,7 +253,7 @@ public struct NotificationPolicy: Sendable {
         case .hire: return "hire"
         case .finished: return "finished"
         case .blocked: return "blocked"
-        case .budget: return classify(item) == .error ? "paused · budget" : "budget 80 %"
+        case .budget: return item.detail?.hasPrefix("paused") == true ? "paused · budget" : "budget 80 %"
         case .node: return "unreachable"
         case .show: return "show"
         case .resume: return "resume"

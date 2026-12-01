@@ -98,7 +98,7 @@ final class NotificationsInstaller: NSObject {
             func count<T>(_ xs: [T], by key: (T) -> String) -> String {
                 Dictionary(grouping: xs, by: key).map { "\($0.key)×\($0.value.count)" }.sorted().joined(separator: " ")
             }
-            notifier.probeLine("live items=\(s?.items.count ?? 0) [\(count(s?.items ?? [], by: { $0.kind.rawValue }))] classes=[\(count(s?.items ?? [], by: { NotificationPolicy.classify($0).rawValue }))] new-while-running→would-have-posted=\(notifier.probeCounts) flood=\(notifier.inFlood) held=\(notifier.heldCount) paused=\(notifier.pausedUntil != nil) connection=\(s.map { "\($0.connection)" } ?? "?")")
+            notifier.probeLine("live items=\(s?.items.count ?? 0) [\(count(s?.items ?? [], by: { $0.kind.rawValue }))] classes=[\(count(s?.items ?? [], by: { NotificationPolicy.classOf($0).rawValue }))] new-while-running→would-have-posted=\(notifier.probeCounts) flood=\(notifier.inFlood) held=\(notifier.heldCount) paused=\(notifier.pausedUntil != nil) connection=\(s.map { "\($0.connection)" } ?? "?")")
             replay(s?.items ?? [])
             notifier.probeLine("done after \(seconds) s active=\(NSApp.isActive) key=\(NSApp.keyWindow.map { "\($0.className)" } ?? "none") frontmost=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?") — quitting")
             NSApp.terminate(nil)
@@ -163,7 +163,7 @@ final class NotificationsInstaller: NSObject {
         _ = one.update(items: [], now: t0)
         let few = Array(items.prefix(NotificationPolicy.floodThreshold))
         for (i, item) in few.enumerated() {
-            log("item \(i + 1) \(item.kind.rawValue) (\(NotificationPolicy.classify(item).rawValue))",
+            log("item \(i + 1) \(item.kind.rawValue) (\(NotificationPolicy.classOf(item).rawValue))",
                 one.update(items: Array(few.prefix(i + 1)), now: t0.addingTimeInterval(Double(i))))
         }
         log("tick +60 s (cap not elapsed, held=\(one.heldCount))", one.tick(now: t0.addingTimeInterval(60)))

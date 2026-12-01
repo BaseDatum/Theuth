@@ -7,7 +7,8 @@ internal static class PolicyFx
 {
     public static readonly DateTimeOffset T0 = DateTimeOffset.FromUnixTimeSeconds(1_791_448_800);
 
-    public static AttentionItem It(string id, AttentionKind kind, string agent = "w2", string? detail = null) => new()
+    /// <summary>An attention item without an <c>alert</c> (must never notify).</summary>
+    public static AttentionItem Unalerted(string id, AttentionKind kind, string agent = "w2", string? detail = null) => new()
     {
         Id = id,
         Kind = kind,
@@ -16,6 +17,22 @@ internal static class PolicyFx
         AtMs = 1_791_448_000_000,
         Agent = agent,
         Approval = kind == AttentionKind.Approval ? $"ap-{id}" : null,
+        Alert = null,
+    };
+
+    /// <summary>An attention item carrying an engine <c>alert</c> (or explicitly blanked).</summary>
+    public static AttentionItem Alerted(string id, AttentionKind kind, AlertClass cls = AlertClass.NeedsYou, ulong episode = 1,
+        bool blanked = false, string agent = "w2", string session = "s1", string? detail = null) => new()
+    {
+        Id = id,
+        Kind = kind,
+        Title = $"title {id}",
+        Detail = detail,
+        AtMs = 1_791_448_000_000,
+        Agent = agent,
+        Session = session,
+        Approval = kind == AttentionKind.Approval ? $"ap-{id}" : null,
+        Alert = blanked ? null : new Alert($"{id}@{episode}", cls, $"why {id}", episode),
     };
 
     public static DateTimeOffset At(double s) => T0.AddSeconds(s);
@@ -32,160 +49,179 @@ internal static class PolicyFx
 public sealed class PolicyClassTests
 {
     private static readonly DateTimeOffset T0 = PolicyFx.T0;
-    private static AttentionItem It(string id, AttentionKind kind, string agent = "w2", string? detail = null) => PolicyFx.It(id, kind, agent, detail);
 
     [Fact]
-    public void EveryKindHasItsRow()
+    public void OnlyAlertBearingItemsNotify()
     {
-        Assert.All(new[] { AttentionKind.Approval, AttentionKind.Ask, AttentionKind.Decision, AttentionKind.Secret, AttentionKind.Handoff },
-            k => Assert.Equal(NotificationClass.Blocking, NotificationPolicy.Classify(It("x", k))));
-        Assert.All(new[] { AttentionKind.Review, AttentionKind.Hire, AttentionKind.Finished, AttentionKind.Blocked },
-            k => Assert.Equal(NotificationClass.Deferrable, NotificationPolicy.Classify(It("x", k))));
-        Assert.Equal(NotificationClass.Deferrable, NotificationPolicy.Classify(It("b", AttentionKind.Budget, detail: "at 80 %: the cap pauses it")));
-        Assert.Equal(NotificationClass.Error, NotificationPolicy.Classify(It("b", AttentionKind.Budget, detail: "paused at the cap; un-pause to override for the month")));
-        Assert.Equal(NotificationClass.Error, NotificationPolicy.Classify(It("n", AttentionKind.Node)));
-        Assert.All(new[] { AttentionKind.Show, AttentionKind.Resume, AttentionKind.Other("later") },
-            k => Assert.Equal(NotificationClass.Never, NotificationPolicy.Classify(It("x", k))));
+        // Without an alert, every kind maps to Never and never posts.
+        var allKinds = new[]
+        {
+            AttentionKind.Approval, AttentionKind.Ask, AttentionKind.Decision, AttentionKind.Secret, AttentionKind.Handoff,
+            AttentionKind.Review, AttentionKind.Hire, AttentionKind.Finished, AttentionKind.Blocked, AttentionKind.Budget,
+            AttentionKind.Node, AttentionKind.Show, AttentionKind.Resume, AttentionKind.Other("later"),
+        };
+        Assert.All(allKinds, k => Assert.Equal(NotificationClass.Never, NotificationPolicy.ClassOf(PolicyFx.Unalerted("x", k))));
+        Assert.Equal(NotificationClass.Never, NotificationPolicy.ClassOf(PolicyFx.Unalerted("b", AttentionKind.Budget, detail: "paused at the cap")));
+
+        var p = PolicyFx.Primed();
+        var items = allKinds.Select((k, i) => PolicyFx.Unalerted($"{k.RawValue}:{i}", k, detail: k == AttentionKind.Budget ? "paused at the cap" : null)).ToList();
+        Assert.True(p.Update(items, T0).IsEmpty);
+        Assert.True(p.HeldCount == 0 && !p.InFlood);
+        Assert.True(p.Breakpoint(PolicyFx.At(1)).IsEmpty);
+        Assert.True(p.Tick(PolicyFx.At(130)).IsEmpty);
+
+        // With an alert, the engine's AlertClass rules: needs_you → Blocking, finished → Deferrable.
+        Assert.Equal(NotificationClass.Blocking, NotificationPolicy.ClassOf(PolicyFx.Alerted("review:1", AttentionKind.Review, AlertClass.NeedsYou)));
+        Assert.Equal(NotificationClass.Blocking, NotificationPolicy.ClassOf(PolicyFx.Alerted("budget:1", AttentionKind.Budget, AlertClass.NeedsYou, detail: "paused at the cap")));
+        Assert.Equal(NotificationClass.Deferrable, NotificationPolicy.ClassOf(PolicyFx.Alerted("finished:1", AttentionKind.Finished, AlertClass.Finished)));
+        Assert.Equal(NotificationClass.Deferrable, NotificationPolicy.ClassOf(PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.Finished)));
     }
 
     [Fact]
-    public void BlockingIsImmediateActiveSilent()
+    public void BlockingAlertIsImmediateActiveSilent()
     {
         var p = PolicyFx.Primed();
-        var output = p.Update(new[] { It("ask:1", AttentionKind.Ask), It("show:1", AttentionKind.Show) }, T0);
+        var output = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou), PolicyFx.Unalerted("approval:1", AttentionKind.Approval), PolicyFx.Unalerted("show:1", AttentionKind.Show) }, T0);
         var b = Assert.Single(output.Post);
-        Assert.True(b.Id == "ask:1" && b.Category == BannerCategory.Question && b.Level == BannerLevel.Active && !b.Sound && b.Thread == "w2");
+        Assert.True(b.Id == "ask:1@1" && b.Body == "why ask:1" && b.Category == BannerCategory.Question && b.Level == BannerLevel.Active && !b.Sound && b.Thread == "w2");
+        Assert.Equal(new[] { "ask:1" }, b.ItemIds);
         Assert.Empty(output.Withdraw);
-    }
-
-    [Fact]
-    public void ErrorIsActiveWithSoundAndTimeSensitiveOnlyWhenAvailable()
-    {
-        var p = PolicyFx.Primed();
-        var plain = p.Update(new[] { It("node:1", AttentionKind.Node) }, T0);
-        Assert.Equal(new[] { BannerLevel.Active }, plain.Post.Select(b => b.Level));
-        Assert.Equal(new[] { true }, plain.Post.Select(b => b.Sound));
-        var prefs = new NotificationPrefs { TimeSensitiveAvailable = true };
-        p = PolicyFx.Primed(prefs);
-        var ts = p.Update(new[] { It("budget:ops", AttentionKind.Budget, detail: "paused at the cap") }, T0);
-        Assert.Equal(new[] { BannerLevel.TimeSensitive }, ts.Post.Select(b => b.Level));
-        Assert.Equal(new[] { BannerCategory.Error }, ts.Post.Select(b => b.Category));
-        prefs.SoundOnErrors = false;
-        p = PolicyFx.Primed(prefs);
-        var quiet = p.Update(new[] { It("node:2", AttentionKind.Node) }, T0);
-        Assert.Equal(new[] { false }, quiet.Post.Select(b => b.Sound));
     }
 
     [Fact]
     public void FirstSnapshotIsSeededNotPosted()
     {
         var p = new NotificationPolicy();
-        var seed = p.Update(new[] { It("ask:old", AttentionKind.Ask), It("review:old", AttentionKind.Review) }, T0);
+        var seed = p.Update(new[] { PolicyFx.Alerted("ask:old", AttentionKind.Ask, AlertClass.NeedsYou), PolicyFx.Alerted("finished:old", AttentionKind.Finished, AlertClass.Finished) }, T0);
         Assert.True(seed.IsEmpty);
-        var output = p.Update(new[] { It("ask:old", AttentionKind.Ask), It("review:old", AttentionKind.Review), It("ask:new", AttentionKind.Ask) }, PolicyFx.At(1));
-        Assert.Equal(new[] { "ask:new" }, output.Post.Select(b => b.Id)); // only the genuinely new item posts
+        var output = p.Update(new[] { PolicyFx.Alerted("ask:old", AttentionKind.Ask, AlertClass.NeedsYou), PolicyFx.Alerted("finished:old", AttentionKind.Finished, AlertClass.Finished), PolicyFx.Alerted("ask:new", AttentionKind.Ask, AlertClass.NeedsYou) }, PolicyFx.At(1));
+        Assert.Equal(new[] { "ask:new@1" }, output.Post.Select(b => b.Id)); // only the genuinely new alert posts
     }
 }
 
 public sealed class PolicyDeferralTests
 {
     private static readonly DateTimeOffset T0 = PolicyFx.T0;
-    private static AttentionItem It(string id, AttentionKind kind, string agent = "w2") => PolicyFx.It(id, kind, agent);
     private static DateTimeOffset At(double s) => PolicyFx.At(s);
 
     [Fact]
     public void HeldUntilBreakpointThenOneBatch()
     {
-        var p = PolicyFx.Primed();
-        var a = p.Update(new[] { It("review:1", AttentionKind.Review) }, T0);
-        var b2 = p.Update(new[] { It("review:1", AttentionKind.Review), It("finished:1", AttentionKind.Finished, agent: "w1") }, At(10));
+        var p = PolicyFx.Primed(new NotificationPrefs { Blocking = NotifyMode.AtBreak });
+        var a = p.Update(new[] { PolicyFx.Alerted("review:1", AttentionKind.Review, AlertClass.NeedsYou) }, T0);
+        var b2 = p.Update(new[] { PolicyFx.Alerted("review:1", AttentionKind.Review, AlertClass.NeedsYou), PolicyFx.Alerted("finished:1", AttentionKind.Finished, AlertClass.Finished, agent: "w1") }, At(10));
         Assert.True(a.IsEmpty && b2.IsEmpty && p.HeldCount == 2);
         var early = p.Tick(At(60));
         Assert.True(early.IsEmpty); // the cap has not elapsed
         var output = p.Breakpoint(At(70));
         var b = Assert.Single(output.Post);
-        Assert.True(b.Category == BannerCategory.Batch && b.Level == BannerLevel.Passive && b.Body == "1 for later · 1 finished");
+        Assert.True(b.Category == BannerCategory.Batch && b.Level == BannerLevel.Passive && !b.Sound && b.Body == "1 for later · 1 finished");
         Assert.Equal(new HashSet<string> { "review:1", "finished:1" }, b.ItemIds.ToHashSet());
         Assert.Equal(0, p.HeldCount);
+    }
+
+    [Fact]
+    public void BlankingAHeldItemsAlertDropsItFromTheBatch()
+    {
+        var p = PolicyFx.Primed();
+        _ = p.Update(new[] { PolicyFx.Alerted("finished:1", AttentionKind.Finished, AlertClass.Finished), PolicyFx.Alerted("finished:2", AttentionKind.Finished, AlertClass.Finished) }, T0);
+        Assert.Equal(2, p.HeldCount);
+        _ = p.Update(new[] { PolicyFx.Alerted("finished:1", AttentionKind.Finished, AlertClass.Finished, blanked: true), PolicyFx.Alerted("finished:2", AttentionKind.Finished, AlertClass.Finished) }, At(5));
+        Assert.Equal(1, p.HeldCount);
+        var output = p.Breakpoint(At(10));
+        var b = Assert.Single(output.Post);
+        Assert.Equal("finished:2@1", b.Id);
+        Assert.Equal(new[] { "finished:2" }, b.ItemIds);
     }
 
     [Fact]
     public void SingleHeldItemKeepsItsOwnCategory()
     {
         var p = PolicyFx.Primed();
-        _ = p.Update(new[] { It("review:1", AttentionKind.Review) }, T0);
+        _ = p.Update(new[] { PolicyFx.Alerted("finished:1", AttentionKind.Finished, AlertClass.Finished) }, T0);
         var output = p.Breakpoint(At(5));
-        Assert.Equal(new[] { BannerCategory.Review }, output.Post.Select(b => b.Category));
+        Assert.Equal(new[] { BannerCategory.Finished }, output.Post.Select(b => b.Category));
         Assert.Equal(new[] { BannerLevel.Passive }, output.Post.Select(b => b.Level));
+        Assert.Equal(new[] { false }, output.Post.Select(b => b.Sound));
     }
 
     [Fact]
     public void TwoMinuteCapReleasesWithoutBreakpoint()
     {
         var p = PolicyFx.Primed();
-        _ = p.Update(new[] { It("review:1", AttentionKind.Review) }, T0);
+        _ = p.Update(new[] { PolicyFx.Alerted("finished:1", AttentionKind.Finished, AlertClass.Finished) }, T0);
         var before = p.Tick(At(119));
         var after = p.Tick(At(120));
         Assert.True(before.IsEmpty);
-        Assert.Equal(new[] { "review:1" }, after.Post.Select(b => b.Id));
+        Assert.Equal(new[] { "finished:1@1" }, after.Post.Select(b => b.Id));
     }
 
     [Fact]
     public void SteadyStateOneDeferrablePerTwoMinutes()
     {
         var p = PolicyFx.Primed();
-        _ = p.Update(new[] { It("review:1", AttentionKind.Review) }, T0);
+        _ = p.Update(new[] { PolicyFx.Alerted("finished:1", AttentionKind.Finished, AlertClass.Finished) }, T0);
         var first = p.Breakpoint(At(1));
         Assert.Single(first.Post);
-        _ = p.Update(new[] { It("review:1", AttentionKind.Review), It("review:2", AttentionKind.Review) }, At(30));
+        _ = p.Update(new[] { PolicyFx.Alerted("finished:1", AttentionKind.Finished, AlertClass.Finished), PolicyFx.Alerted("finished:2", AttentionKind.Finished, AlertClass.Finished) }, At(30));
         var inWindow = p.Breakpoint(At(40));
         Assert.True(inWindow.IsEmpty); // held even at a breakpoint inside the rate window
         var edge = p.Tick(At(120));
         var past = p.Tick(At(121));
         Assert.True(edge.IsEmpty);
-        Assert.Equal(new[] { "review:2" }, past.Post.Select(b => b.Id)); // the pending breakpoint releases once the window passes
+        Assert.Equal(new[] { "finished:2@1" }, past.Post.Select(b => b.Id)); // the pending breakpoint releases once the window passes
     }
 
     [Fact]
-    public void PerClassModesOverrideTheTable()
+    public void PerClassModesOverrideTheDefaults()
     {
-        var prefs = new NotificationPrefs { Blocking = NotifyMode.AtBreak, Deferrable = NotifyMode.Immediate, Error = NotifyMode.Off };
+        var prefs = new NotificationPrefs { Blocking = NotifyMode.AtBreak, Deferrable = NotifyMode.Immediate };
         var p = PolicyFx.Primed(prefs);
-        var output = p.Update(new[] { It("ask:1", AttentionKind.Ask), It("review:1", AttentionKind.Review), It("node:1", AttentionKind.Node) }, T0);
-        Assert.Equal(new[] { "review:1" }, output.Post.Select(b => b.Id));
+        var output = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou), PolicyFx.Alerted("finished:1", AttentionKind.Finished, AlertClass.Finished) }, T0);
+        Assert.Equal(new[] { "finished:1@1" }, output.Post.Select(b => b.Id));
         Assert.Equal(new[] { BannerLevel.Passive }, output.Post.Select(b => b.Level));
         Assert.Equal(1, p.HeldCount);
         var released = p.Breakpoint(At(1));
-        Assert.Equal(new[] { "ask:1" }, released.Post.Select(b => b.Id));
+        Assert.Equal(new[] { "ask:1@1" }, released.Post.Select(b => b.Id));
     }
 }
 
 public sealed class PolicyFloodPauseWithdrawTests
 {
     private static readonly DateTimeOffset T0 = PolicyFx.T0;
-    private static AttentionItem It(string id, AttentionKind kind, string agent = "w2") => PolicyFx.It(id, kind, agent);
     private static DateTimeOffset At(double s) => PolicyFx.At(s);
 
     [Fact]
-    public void FloodPostsOneSummaryAndNoPerItemBanners()
+    public void FloodOnlyCountsAlertBearingNeedsYouItems()
     {
         var p = PolicyFx.Primed();
-        var items = Enumerable.Range(1, 11).Select(i => It($"ask:{i}", AttentionKind.Ask, agent: $"w{i}")).ToList();
-        var enter = p.Update(items, T0);
+        // 12 unalerted items must never enter flood or post a summary banner.
+        var unalertedItems = Enumerable.Range(1, 12).Select(i => PolicyFx.Unalerted($"ask:{i}", AttentionKind.Ask, agent: $"w{i}")).ToList();
+        Assert.True(p.Update(unalertedItems, T0).IsEmpty);
+        Assert.False(p.InFlood);
+
+        // 11 alert-bearing needs_you items enter flood with one summary banner.
+        var items = Enumerable.Range(1, 11).Select(i => PolicyFx.Alerted($"ask:{i}", AttentionKind.Ask, AlertClass.NeedsYou, agent: $"w{i}")).ToList();
+        var enter = p.Update(items, At(1));
         Assert.Equal(new[] { Banner.FloodId }, enter.Post.Select(b => b.Id));
         Assert.Equal("11 agents need you — open the panel", enter.Post.First().Body);
         Assert.True(p.InFlood);
-        items.Add(It("ask:12", AttentionKind.Ask));
-        var more = p.Update(items, At(1));
+        items.Add(PolicyFx.Alerted("ask:12", AttentionKind.Ask, AlertClass.NeedsYou));
+        var more = p.Update(items, At(2));
         Assert.True(more.IsEmpty); // no per-item banners while flooded
-        var refreshed = p.Breakpoint(At(2));
+        var refreshed = p.Breakpoint(At(3));
         Assert.Equal(new[] { "12 agents need you — open the panel" }, refreshed.Post.Select(b => b.Body)); // the count refreshes at a breakpoint
-        items.Add(It("node:1", AttentionKind.Node));
-        var err = p.Update(items, At(3));
-        Assert.Equal(new[] { "node:1" }, err.Post.Select(b => b.Id)); // errors still get through
         var drained = p.Update(items.Take(5).ToList(), At(4));
-        Assert.Contains(Banner.FloodId, drained.Withdraw);
-        Assert.Contains("node:1", drained.Withdraw);
+        Assert.Equal(new[] { Banner.FloodId }, drained.Withdraw);
+        Assert.False(p.InFlood);
+    }
+
+    [Fact]
+    public void FloodStaysSilentWhenBlockingIsOff()
+    {
+        var p = PolicyFx.Primed(new NotificationPrefs { Blocking = NotifyMode.Off });
+        var items = Enumerable.Range(1, 12).Select(i => PolicyFx.Alerted($"ask:{i}", AttentionKind.Ask, AlertClass.NeedsYou, agent: $"w{i}")).ToList();
+        Assert.True(p.Update(items, T0).IsEmpty);
         Assert.False(p.InFlood);
     }
 
@@ -193,15 +229,15 @@ public sealed class PolicyFloodPauseWithdrawTests
     public void AnsweredElsewhereWithdrawsItsBanner()
     {
         var p = PolicyFx.Primed();
-        _ = p.Update(new[] { It("ask:1", AttentionKind.Ask), It("ask:2", AttentionKind.Ask) }, T0);
-        var output = p.Update(new[] { It("ask:2", AttentionKind.Ask) }, At(1));
-        Assert.Equal(new[] { "ask:1" }, output.Withdraw);
+        _ = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou), PolicyFx.Alerted("ask:2", AttentionKind.Ask, AlertClass.NeedsYou) }, T0);
+        var output = p.Update(new[] { PolicyFx.Alerted("ask:2", AttentionKind.Ask, AlertClass.NeedsYou) }, At(1));
+        Assert.Equal(new[] { "ask:1@1" }, output.Withdraw);
         Assert.Empty(output.Post);
         // A held item that disappears is dropped silently; a batch is withdrawn once every item is gone.
-        _ = p.Update(new[] { It("ask:2", AttentionKind.Ask), It("review:1", AttentionKind.Review), It("review:2", AttentionKind.Review) }, At(2));
+        _ = p.Update(new[] { PolicyFx.Alerted("ask:2", AttentionKind.Ask, AlertClass.NeedsYou), PolicyFx.Alerted("finished:1", AttentionKind.Finished, AlertClass.Finished), PolicyFx.Alerted("finished:2", AttentionKind.Finished, AlertClass.Finished) }, At(2));
         var batch = p.Breakpoint(At(3)).Post.First();
-        var partial = p.Update(new[] { It("ask:2", AttentionKind.Ask), It("review:2", AttentionKind.Review) }, At(4));
-        var gone = p.Update(new[] { It("ask:2", AttentionKind.Ask) }, At(5));
+        var partial = p.Update(new[] { PolicyFx.Alerted("ask:2", AttentionKind.Ask, AlertClass.NeedsYou), PolicyFx.Alerted("finished:2", AttentionKind.Finished, AlertClass.Finished) }, At(4));
+        var gone = p.Update(new[] { PolicyFx.Alerted("ask:2", AttentionKind.Ask, AlertClass.NeedsYou) }, At(5));
         Assert.Empty(partial.Withdraw);
         Assert.Equal(new[] { batch.Id }, gone.Withdraw);
     }
@@ -211,31 +247,65 @@ public sealed class PolicyFloodPauseWithdrawTests
     {
         var p = PolicyFx.Primed();
         p.Pause(At(3600));
-        var a = p.Update(new[] { It("ask:1", AttentionKind.Ask), It("review:1", AttentionKind.Review) }, T0);
+        var a = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou), PolicyFx.Alerted("finished:1", AttentionKind.Finished, AlertClass.Finished) }, T0);
         var b = p.Breakpoint(At(1));
-        var c = p.Engine(connected: false, At(2));
-        Assert.True(a.IsEmpty && b.IsEmpty && c.IsEmpty);
+        Assert.True(a.IsEmpty && b.IsEmpty);
         Assert.True(p.IsPaused(At(3599)) && !p.IsPaused(At(3600)));
         _ = p.Tick(At(3600));
         Assert.Null(p.PausedUntil);
-        var after = p.Update(new[] { It("ask:1", AttentionKind.Ask), It("ask:2", AttentionKind.Ask) }, At(3601));
-        Assert.Equal(new[] { "ask:2" }, after.Post.Select(x => x.Id)); // the item that arrived during the pause was seen
+        var after = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou), PolicyFx.Alerted("ask:2", AttentionKind.Ask, AlertClass.NeedsYou) }, At(3601));
+        Assert.Equal(new[] { "ask:2@1" }, after.Post.Select(x => x.Id)); // the item that arrived during the pause was seen
+    }
+}
+
+public sealed class PolicyAlertTests
+{
+    private static readonly DateTimeOffset T0 = PolicyFx.T0;
+    private static DateTimeOffset At(double s) => PolicyFx.At(s);
+
+    [Fact]
+    public void OneBannerPerAlertIdWithWhyAsBody()
+    {
+        var p = PolicyFx.Primed();
+        var first = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou), PolicyFx.Alerted("show:1", AttentionKind.Show, AlertClass.NeedsYou, blanked: true) }, T0);
+        var b = Assert.Single(first.Post);
+        Assert.True(b.Id == "ask:1@1" && b.Body == "why ask:1" && b.Category == BannerCategory.Question && b.Level == BannerLevel.Active);
+        Assert.Equal(new[] { "ask:1" }, b.ItemIds);
+        var again = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou) }, At(5));
+        Assert.True(again.IsEmpty); // the same episode never posts twice
+        // Blanked by the engine (the session is in view there) → nothing; back with the same id → still nothing.
+        var blanked = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou, blanked: true) }, At(6));
+        var back = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou) }, At(7));
+        Assert.True(blanked.IsEmpty && back.IsEmpty);
+        // A new episode (the item left and returned) is a new id.
+        var gone = p.Update(Array.Empty<AttentionItem>(), At(8));
+        Assert.Equal(new[] { "ask:1@1" }, gone.Withdraw);
+        var episode2 = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou, episode: 9) }, At(9));
+        Assert.Equal(new[] { "ask:1@9" }, episode2.Post.Select(x => x.Id));
     }
 
     [Fact]
-    public void EngineLostIsOneErrorBannerWithdrawnOnReconnect()
+    public void EngineClassRulesAndAbsentAlertNeverNotifies()
     {
         var p = PolicyFx.Primed();
-        // W6 item 10: the drop is held for EngineGrace; the banner comes from the tick after it (EngineLossGraceTests cover the grace).
-        Assert.True(p.Engine(connected: false, T0).IsEmpty);
-        var lost = p.Tick(T0 + NotificationPolicy.EngineGrace);
-        Assert.Equal(new[] { Banner.EngineId }, lost.Post.Select(b => b.Id));
-        Assert.Equal(new[] { true }, lost.Post.Select(b => b.Sound));
-        var again = p.Engine(connected: false, T0 + NotificationPolicy.EngineGrace + TimeSpan.FromSeconds(1));
-        var refresh = p.Update(Array.Empty<AttentionItem>(), T0 + NotificationPolicy.EngineGrace + TimeSpan.FromSeconds(2));
-        Assert.True(again.IsEmpty && refresh.Withdraw.Count == 0); // not repeated; an item refresh does not withdraw it
-        var back = p.Engine(connected: true, T0 + NotificationPolicy.EngineGrace + TimeSpan.FromSeconds(3));
-        Assert.Equal(new[] { Banner.EngineId }, back.Withdraw);
+        var output = p.Update(new[] { PolicyFx.Alerted("finished:s1:t", AttentionKind.Finished, AlertClass.Finished), PolicyFx.Alerted("review:1", AttentionKind.Review, AlertClass.NeedsYou) }, T0);
+        Assert.Equal(new[] { "review:1@1" }, output.Post.Select(b => b.Id));
+        Assert.Equal(1, p.HeldCount);
+        var quiet = p.Update(new[] { PolicyFx.Alerted("approval:9", AttentionKind.Approval, AlertClass.NeedsYou, blanked: true), PolicyFx.Unalerted("ask:9", AttentionKind.Ask), PolicyFx.Unalerted("node:9", AttentionKind.Node) }, At(1));
+        Assert.Empty(quiet.Post);
+    }
+
+    [Fact]
+    public void PausedPostsNothing()
+    {
+        var p = PolicyFx.Primed();
+        p.Pause(At(3600));
+        var during = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou) }, At(10));
+        Assert.True(during.IsEmpty && p.IsPaused(At(10)));
+        _ = p.Tick(At(3601));
+        Assert.False(p.IsPaused(At(3601)));
+        var after = p.Update(new[] { PolicyFx.Alerted("ask:1", AttentionKind.Ask, AlertClass.NeedsYou), PolicyFx.Alerted("ask:2", AttentionKind.Ask, AlertClass.NeedsYou) }, At(3602));
+        Assert.Equal(new[] { "ask:2@1" }, after.Post.Select(b => b.Id));
     }
 }
 
@@ -330,7 +400,7 @@ public sealed class SettingsPersistenceTests
         Assert.Equal(new CompanionSettings(), CompanionSettings.Load(d)); // empty defaults = the design's defaults
         var s = new CompanionSettings { RailSide = "left", RailPresence = RailPresence.AlwaysSliver, DoubleTapAlt = true, UndoDelay = 7 };
         s.Keys.Set(new Chord("n", 'N'), KeyAction.Next);
-        s.Notify = s.Notify with { Blocking = NotifyMode.AtBreak, Deferrable = NotifyMode.Off, SoundOnErrors = false };
+        s.Notify = s.Notify with { Blocking = NotifyMode.AtBreak, Deferrable = NotifyMode.Off };
         s.LaunchAtLogin = true;
         s.Save(d);
         var back = CompanionSettings.Load(d);

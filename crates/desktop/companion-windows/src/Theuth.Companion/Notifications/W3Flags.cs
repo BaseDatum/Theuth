@@ -6,8 +6,8 @@ namespace Theuth.Companion.Notifications;
 /// W3's switches (the Swift companion's <c>extension Flags</c> in SettingsStore.swift; design 134 §5.5): kept out of
 /// W1's <c>Flags</c> so sibling waves never edit one file. <c>--probe-notify N</c>: run the policy live for N s, then
 /// replay the live items for real and count the toasts (<see cref="NotifyProbe"/>); <c>--stay</c> keeps the app running
-/// after the replay so a toast button can be pressed on the live process. <c>--request-notifications</c>: the one non-UI
-/// place that may raise Windows' one-time urgent consent. <c>--settings [page]</c>: open the Settings window at launch.
+/// after the replay so a toast button can be pressed on the live process. <c>--settings [page]</c>: open the Settings
+/// window at launch.
 /// </summary>
 internal static class W3Flags
 {
@@ -15,7 +15,6 @@ internal static class W3Flags
 
     public static double? ProbeNotify { get; } = Seconds("--probe-notify");
     public static bool Stay { get; } = Args.Contains("--stay");
-    public static bool RequestNotifications { get; } = Args.Contains("--request-notifications");
 
     /// <summary>null = not asked; "" = the first page; else a page key (rail · keys · notifications · undo · login · engine).</summary>
     public static string? SettingsPage { get; } = Word("--settings");

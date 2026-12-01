@@ -6,10 +6,22 @@ import TheuthKit
 // `#expect` captures its operands as immutable values, so every mutating reducer call is hoisted into a `let`.
 
 private let t0 = Date(timeIntervalSince1970: 1_791_448_800)
-private func it(_ id: String, _ kind: AttentionKind, agent: String = "w2", detail: String? = nil) -> AttentionItem {
+
+/// An attention item without an `alert` (must never notify).
+private func unalerted(_ id: String, _ kind: AttentionKind, agent: String = "w2", detail: String? = nil, engineDecides: Bool = false) -> AttentionItem {
     AttentionItem(id: id, kind: kind, title: "title \(id)", detail: detail, atMs: 1_791_448_000_000, agent: agent,
-                  approval: kind == .approval ? "ap-\(id)" : nil)
+                  approval: kind == .approval ? "ap-\(id)" : nil, alert: nil, engineDecides: engineDecides)
 }
+
+/// An attention item carrying an engine `alert` (or explicitly blanked).
+private func alerted(_ id: String, _ kind: AttentionKind, _ cls: AlertClass = .needsYou, episode: UInt64 = 1,
+                     blanked: Bool = false, agent: String = "w2", session: String = "s1", detail: String? = nil) -> AttentionItem {
+    AttentionItem(id: id, kind: kind, title: "title \(id)", detail: detail, atMs: 1_791_448_000_000, agent: agent, session: session,
+                  approval: kind == .approval ? "ap-\(id)" : nil,
+                  alert: blanked ? nil : Alert(id: "\(id)@\(episode)", cls: cls, why: "why \(id)", atMs: episode),
+                  engineDecides: true)
+}
+
 private func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
 
 /// A policy primed with an empty list so every later item is "new".
@@ -20,177 +32,169 @@ private func primed(_ prefs: NotificationPrefs = NotificationPrefs()) -> Notific
 }
 
 struct PolicyClassTests {
-    @Test func everyKindHasItsRow() {
-        #expect([AttentionKind.approval, .ask, .decision, .secret, .handoff].allSatisfy { NotificationPolicy.classify(it("x", $0)) == .blocking })
-        #expect([AttentionKind.review, .hire, .finished, .blocked].allSatisfy { NotificationPolicy.classify(it("x", $0)) == .deferrable })
-        #expect(NotificationPolicy.classify(it("b", .budget, detail: "at 80 %: the cap pauses it")) == .deferrable)
-        #expect(NotificationPolicy.classify(it("b", .budget, detail: "paused at the cap; un-pause to override for the month")) == .error)
-        #expect(NotificationPolicy.classify(it("n", .node)) == .error)
-        #expect([AttentionKind.show, .resume, .other("later")].allSatisfy { NotificationPolicy.classify(it("x", $0)) == .never })
+    @Test func onlyAlertBearingItemsNotify() {
+        // Without an alert, every kind maps to `.never` and never posts — regardless of `engineDecides`.
+        let allKinds: [AttentionKind] = [.approval, .ask, .decision, .secret, .handoff, .review, .hire, .finished, .blocked, .budget, .node, .show, .resume, .other("later")]
+        #expect(allKinds.allSatisfy { NotificationPolicy.classOf(unalerted("x", $0)) == .never })
+        #expect(allKinds.allSatisfy { NotificationPolicy.classOf(unalerted("x", $0, engineDecides: true)) == .never })
+        #expect(NotificationPolicy.classOf(unalerted("b", .budget, detail: "paused at the cap")) == .never)
+
+        var p = primed()
+        let items = allKinds.enumerated().map { i, k in unalerted("\(k.rawValue):\(i)", k, detail: k == .budget ? "paused at the cap" : nil) }
+        #expect(p.update(items: items, now: t0).isEmpty)
+        #expect(p.heldCount == 0 && !p.inFlood)
+        #expect(p.breakpoint(now: at(1)).isEmpty)
+        #expect(p.tick(now: at(130)).isEmpty)
+
+        // With an alert, the engine's AlertClass rules: needs_you → blocking, finished → deferrable.
+        #expect(NotificationPolicy.classOf(alerted("review:1", .review, .needsYou)) == .blocking)
+        #expect(NotificationPolicy.classOf(alerted("budget:1", .budget, .needsYou, detail: "paused at the cap")) == .blocking)
+        #expect(NotificationPolicy.classOf(alerted("finished:1", .finished, .finished)) == .deferrable)
+        #expect(NotificationPolicy.classOf(alerted("ask:1", .ask, .finished)) == .deferrable)
     }
 
-    @Test func blockingIsImmediateActiveSilent() throws {
+    @Test func blockingAlertIsImmediateActiveSilent() throws {
         var p = primed()
-        let out = p.update(items: [it("ask:1", .ask), it("show:1", .show)], now: t0)
+        let out = p.update(items: [alerted("ask:1", .ask, .needsYou), unalerted("approval:1", .approval), unalerted("show:1", .show)], now: t0)
         #expect(out.post.count == 1)
         let b = try #require(out.post.first)
-        #expect(b.id == "ask:1" && b.category == .question && b.level == .active && b.sound == false && b.thread == "w2")
+        #expect(b.id == "ask:1@1" && b.body == "why ask:1" && b.category == .question && b.level == .active && b.sound == false && b.thread == "w2" && b.itemIds == ["ask:1"])
         #expect(out.withdraw.isEmpty)
-    }
-
-    @Test func errorIsActiveWithSoundAndTimeSensitiveOnlyWhenAvailable() {
-        var p = primed()
-        let plain = p.update(items: [it("node:1", .node)], now: t0)
-        #expect(plain.post.map(\.level) == [.active] && plain.post.map(\.sound) == [true])
-        var prefs = NotificationPrefs()
-        prefs.timeSensitiveAvailable = true
-        p = primed(prefs)
-        let ts = p.update(items: [it("budget:ops", .budget, detail: "paused at the cap")], now: t0)
-        #expect(ts.post.map(\.level) == [.timeSensitive] && ts.post.map(\.category) == [.error])
-        prefs.soundOnErrors = false
-        p = primed(prefs)
-        let quiet = p.update(items: [it("node:2", .node)], now: t0)
-        #expect(quiet.post.map(\.sound) == [false])
     }
 
     @Test func firstSnapshotIsSeededNotPosted() {
         var p = NotificationPolicy()
-        let seed = p.update(items: [it("ask:old", .ask), it("review:old", .review)], now: t0)
+        let seed = p.update(items: [alerted("ask:old", .ask, .needsYou), alerted("finished:old", .finished, .finished)], now: t0)
         #expect(seed.isEmpty)
-        let out = p.update(items: [it("ask:old", .ask), it("review:old", .review), it("ask:new", .ask)], now: at(1))
-        #expect(out.post.map(\.id) == ["ask:new"], "only the genuinely new item posts")
+        let out = p.update(items: [alerted("ask:old", .ask, .needsYou), alerted("finished:old", .finished, .finished), alerted("ask:new", .ask, .needsYou)], now: at(1))
+        #expect(out.post.map(\.id) == ["ask:new@1"], "only the genuinely new alert posts")
     }
 }
 
 struct PolicyDeferralTests {
     @Test func heldUntilBreakpointThenOneBatch() throws {
-        var p = primed()
-        let a = p.update(items: [it("review:1", .review)], now: t0)
-        let b2 = p.update(items: [it("review:1", .review), it("finished:1", .finished, agent: "w1")], now: at(10))
+        var prefs = NotificationPrefs()
+        prefs.blocking = .atBreak
+        var p = primed(prefs)
+        let a = p.update(items: [alerted("review:1", .review, .needsYou)], now: t0)
+        let b2 = p.update(items: [alerted("review:1", .review, .needsYou), alerted("finished:1", .finished, .finished, agent: "w1")], now: at(10))
         #expect(a.isEmpty && b2.isEmpty && p.heldCount == 2)
         let early = p.tick(now: at(60))
         #expect(early.isEmpty, "the cap has not elapsed")
         let out = p.breakpoint(now: at(70))
         #expect(out.post.count == 1)
         let b = try #require(out.post.first)
-        #expect(b.category == .batch && b.level == .passive && b.body == "1 for later · 1 finished")
+        #expect(b.category == .batch && b.level == .passive && b.sound == false && b.body == "1 for later · 1 finished")
         #expect(Set(b.itemIds) == ["review:1", "finished:1"])
         #expect(p.heldCount == 0)
     }
 
+    @Test func blankingAHeldItemsAlertDropsItFromTheBatch() {
+        var p = primed()
+        _ = p.update(items: [alerted("finished:1", .finished, .finished), alerted("finished:2", .finished, .finished)], now: t0)
+        #expect(p.heldCount == 2)
+        // Engine blanks alert on finished:1 (e.g. user viewed the session) before the breakpoint.
+        _ = p.update(items: [alerted("finished:1", .finished, .finished, blanked: true), alerted("finished:2", .finished, .finished)], now: at(5))
+        #expect(p.heldCount == 1)
+        let out = p.breakpoint(now: at(10))
+        #expect(out.post.map(\.id) == ["finished:2@1"] && out.post.map(\.itemIds) == [["finished:2"]])
+    }
+
     @Test func singleHeldItemKeepsItsOwnCategory() {
         var p = primed()
-        _ = p.update(items: [it("review:1", .review)], now: t0)
+        _ = p.update(items: [alerted("finished:1", .finished, .finished)], now: t0)
         let out = p.breakpoint(now: at(5))
-        #expect(out.post.map(\.category) == [.review] && out.post.map(\.level) == [.passive])
+        #expect(out.post.map(\.category) == [.finished] && out.post.map(\.level) == [.passive] && out.post.map(\.sound) == [false])
     }
 
     @Test func twoMinuteCapReleasesWithoutBreakpoint() {
         var p = primed()
-        _ = p.update(items: [it("review:1", .review)], now: t0)
+        _ = p.update(items: [alerted("finished:1", .finished, .finished)], now: t0)
         let before = p.tick(now: at(119))
         let after = p.tick(now: at(120))
-        #expect(before.isEmpty && after.post.map(\.id) == ["review:1"])
+        #expect(before.isEmpty && after.post.map(\.id) == ["finished:1@1"])
     }
 
     @Test func steadyStateOneDeferrablePerTwoMinutes() {
         var p = primed()
-        _ = p.update(items: [it("review:1", .review)], now: t0)
+        _ = p.update(items: [alerted("finished:1", .finished, .finished)], now: t0)
         let first = p.breakpoint(now: at(1))
         #expect(first.post.count == 1)
-        _ = p.update(items: [it("review:1", .review), it("review:2", .review)], now: at(30))
+        _ = p.update(items: [alerted("finished:1", .finished, .finished), alerted("finished:2", .finished, .finished)], now: at(30))
         let inWindow = p.breakpoint(now: at(40))
         #expect(inWindow.isEmpty, "held even at a breakpoint inside the rate window")
         let edge = p.tick(now: at(120))
         let past = p.tick(now: at(121))
-        #expect(edge.isEmpty && past.post.map(\.id) == ["review:2"], "the pending breakpoint releases once the window passes")
+        #expect(edge.isEmpty && past.post.map(\.id) == ["finished:2@1"], "the pending breakpoint releases once the window passes")
     }
 
-    @Test func perClassModesOverrideTheTable() {
+    @Test func perClassModesOverrideTheDefaults() {
         var prefs = NotificationPrefs()
         prefs.blocking = .atBreak
         prefs.deferrable = .immediate
-        prefs.error = .off
         var p = primed(prefs)
-        let out = p.update(items: [it("ask:1", .ask), it("review:1", .review), it("node:1", .node)], now: t0)
-        #expect(out.post.map(\.id) == ["review:1"] && out.post.map(\.level) == [.passive])
+        let out = p.update(items: [alerted("ask:1", .ask, .needsYou), alerted("finished:1", .finished, .finished)], now: t0)
+        #expect(out.post.map(\.id) == ["finished:1@1"] && out.post.map(\.level) == [.passive])
         #expect(p.heldCount == 1)
         let released = p.breakpoint(now: at(1))
-        #expect(released.post.map(\.id) == ["ask:1"])
+        #expect(released.post.map(\.id) == ["ask:1@1"])
     }
 }
 
 struct PolicyFloodPauseWithdrawTests {
-    @Test func floodPostsOneSummaryAndNoPerItemBanners() {
+    @Test func floodOnlyCountsAlertBearingNeedsYouItems() {
         var p = primed()
-        var items = (1...11).map { it("ask:\($0)", .ask, agent: "w\($0)") }
-        let enter = p.update(items: items, now: t0)
+        // 12 unalerted items must never enter flood or post a summary banner.
+        let unalertedItems = (1...12).map { unalerted("ask:\($0)", .ask, agent: "w\($0)") }
+        #expect(p.update(items: unalertedItems, now: t0).isEmpty && !p.inFlood)
+
+        // 12 alert-bearing needs_you items enter flood with one summary banner.
+        var items = (1...11).map { alerted("ask:\($0)", .ask, .needsYou, agent: "w\($0)") }
+        let enter = p.update(items: items, now: at(1))
         #expect(enter.post.map(\.id) == [Banner.floodId])
         #expect(enter.post.first?.body == "11 agents need you — open the panel")
         #expect(p.inFlood)
-        items.append(it("ask:12", .ask))
-        let more = p.update(items: items, now: at(1))
+        items.append(alerted("ask:12", .ask, .needsYou))
+        let more = p.update(items: items, now: at(2))
         #expect(more.isEmpty, "no per-item banners while flooded")
-        let refreshed = p.breakpoint(now: at(2))
+        let refreshed = p.breakpoint(now: at(3))
         #expect(refreshed.post.map(\.body) == ["12 agents need you — open the panel"], "the count refreshes at a breakpoint")
-        items.append(it("node:1", .node))
-        let err = p.update(items: items, now: at(3))
-        #expect(err.post.map(\.id) == ["node:1"], "errors still get through")
         let drained = p.update(items: Array(items.prefix(5)), now: at(4))
-        #expect(drained.withdraw.contains(Banner.floodId) && drained.withdraw.contains("node:1") && !p.inFlood)
+        #expect(drained.withdraw == [Banner.floodId] && !p.inFlood)
+    }
+
+    @Test func floodStaysSilentWhenBlockingIsOff() {
+        var prefs = NotificationPrefs()
+        prefs.blocking = .off
+        var p = primed(prefs)
+        let items = (1...12).map { alerted("ask:\($0)", .ask, .needsYou, agent: "w\($0)") }
+        #expect(p.update(items: items, now: t0).isEmpty && !p.inFlood)
     }
 
     @Test func answeredElsewhereWithdrawsItsBanner() throws {
         var p = primed()
-        _ = p.update(items: [it("ask:1", .ask), it("ask:2", .ask)], now: t0)
-        let out = p.update(items: [it("ask:2", .ask)], now: at(1))
-        #expect(out.withdraw == ["ask:1"] && out.post.isEmpty)
+        _ = p.update(items: [alerted("ask:1", .ask, .needsYou), alerted("ask:2", .ask, .needsYou)], now: t0)
+        let out = p.update(items: [alerted("ask:2", .ask, .needsYou)], now: at(1))
+        #expect(out.withdraw == ["ask:1@1"] && out.post.isEmpty)
         // A held item that disappears is dropped silently; a batch is withdrawn once every item is gone.
-        _ = p.update(items: [it("ask:2", .ask), it("review:1", .review), it("review:2", .review)], now: at(2))
+        _ = p.update(items: [alerted("ask:2", .ask, .needsYou), alerted("finished:1", .finished, .finished), alerted("finished:2", .finished, .finished)], now: at(2))
         let batch = try #require(p.breakpoint(now: at(3)).post.first)
-        let partial = p.update(items: [it("ask:2", .ask), it("review:2", .review)], now: at(4))
-        let gone = p.update(items: [it("ask:2", .ask)], now: at(5))
+        let partial = p.update(items: [alerted("ask:2", .ask, .needsYou), alerted("finished:2", .finished, .finished)], now: at(4))
+        let gone = p.update(items: [alerted("ask:2", .ask, .needsYou)], now: at(5))
         #expect(partial.withdraw.isEmpty && gone.withdraw == [batch.id])
     }
 
     @Test func pauseDeliversNothingAndEndsOnTick() {
         var p = primed()
         p.pause(until: at(3600))
-        let a = p.update(items: [it("ask:1", .ask), it("review:1", .review)], now: t0)
+        let a = p.update(items: [alerted("ask:1", .ask, .needsYou), alerted("finished:1", .finished, .finished)], now: t0)
         let b = p.breakpoint(now: at(1))
-        let c = p.engine(connected: false, now: at(2))
-        #expect(a.isEmpty && b.isEmpty && c.isEmpty)
+        #expect(a.isEmpty && b.isEmpty)
         #expect(p.isPaused(now: at(3599)) && !p.isPaused(now: at(3600)))
         _ = p.tick(now: at(3600))
         #expect(p.pausedUntil == nil)
-        let after = p.update(items: [it("ask:1", .ask), it("ask:2", .ask)], now: at(3601))
-        #expect(after.post.map(\.id) == ["ask:2"], "the item that arrived during the pause was seen")
-    }
-
-    @Test func engineLostIsOneErrorBannerAfterTheGraceWithdrawnOnReconnect() {
-        var p = primed()
-        let lost = p.engine(connected: false, now: t0)
-        let early = p.tick(now: at(4.9))
-        #expect(lost.isEmpty && early.isEmpty, "inside the grace")
-        let due = p.tick(now: at(5))
-        #expect(due.post.map(\.id) == [Banner.engineId] && due.post.map(\.sound) == [true])
-        let again = p.engine(connected: false, now: at(6))
-        let later = p.tick(now: at(20))
-        let refresh = p.update(items: [], now: at(21))
-        #expect(again.isEmpty && later.isEmpty && refresh.withdraw.isEmpty, "not repeated; an item refresh does not withdraw it")
-        let back = p.engine(connected: true, now: at(22))
-        #expect(back.withdraw == [Banner.engineId])
-    }
-
-    @Test func aDropShorterThanTheGracePostsNothing() {
-        var p = primed()
-        _ = p.engine(connected: false, now: t0)
-        let back = p.engine(connected: true, now: at(3))
-        let after = p.tick(now: at(10))
-        #expect(back.isEmpty && after.isEmpty)
-        _ = p.engine(connected: false, now: at(11))
-        let second = p.tick(now: at(16))
-        #expect(second.post.map(\.id) == [Banner.engineId], "the next outage counts from its own start")
+        let after = p.update(items: [alerted("ask:1", .ask, .needsYou), alerted("ask:2", .ask, .needsYou)], now: at(3601))
+        #expect(after.post.map(\.id) == ["ask:2@1"], "the item that arrived during the pause was seen")
     }
 }
 
@@ -255,7 +259,7 @@ struct SettingsPersistenceTests {
         var s = CompanionSettings()
         s.railSide = "left"; s.railPresence = .alwaysSliver; s.doubleTapOption = true; s.undoDelay = 7
         s.keys.set(Chord(chars: "n", keyCode: 45), for: .next)
-        s.notify.blocking = .atBreak; s.notify.deferrable = .off; s.notify.soundOnErrors = false; s.launchAtLogin = true
+        s.notify.blocking = .atBreak; s.notify.deferrable = .off; s.launchAtLogin = true
         s.save(to: d)
         var back = CompanionSettings.load(from: d)
         #expect(back.undoDelay == 5, "clamped 0–5")
@@ -279,12 +283,7 @@ struct SettingsPersistenceTests {
     }
 }
 
-// 155 §7.6 / §11: the engine decides whether (`alert`), the policy decides how.
-private func alerted(_ id: String, _ kind: AttentionKind, _ cls: AlertClass, episode: UInt64 = 1, blanked: Bool = false, session: String = "s1") -> AttentionItem {
-    AttentionItem(id: id, kind: kind, title: "title \(id)", atMs: 1_791_448_000_000, agent: "w2", session: session,
-                  alert: blanked ? nil : Alert(id: "\(id)@\(episode)", cls: cls, why: "why \(id)", atMs: episode), engineDecides: true)
-}
-
+// 155 §7.6 / §11 + push-only desktop fallback: only items carrying an `alert` notify.
 struct PolicyAlertTests {
     @Test func oneBannerPerAlertIdWithWhyAsBody() throws {
         var p = primed()
@@ -304,13 +303,13 @@ struct PolicyAlertTests {
         #expect(episode2.post.map(\.id) == ["ask:1@9"])
     }
 
-    @Test func engineClassRulesWhenItDecided() {
+    @Test func engineClassRulesAndAbsentAlertNeverNotifies() {
         var p = primed()
-        // A finished alert is deferrable: held, not posted; a needs-you one on a kind the table calls deferrable is blocking.
+        // A finished alert is deferrable: held, not posted; a needs-you alert on review is blocking.
         let out = p.update(items: [alerted("finished:s1:t", .finished, .finished), alerted("review:1", .review, .needsYou)], now: t0)
         #expect(out.post.map(\.id) == ["review:1@1"] && p.heldCount == 1)
-        // An item the engine decided against (alert absent on the wire = blanked) never falls back to the table.
-        let quiet = p.update(items: [alerted("approval:9", .approval, .needsYou, blanked: true)], now: at(1))
+        // An item without an alert (whether blanked or from an older engine) never notifies.
+        let quiet = p.update(items: [alerted("approval:9", .approval, .needsYou, blanked: true), unalerted("ask:9", .ask), unalerted("node:9", .node)], now: at(1))
         #expect(quiet.post.isEmpty)
     }
 
@@ -323,15 +322,5 @@ struct PolicyAlertTests {
         #expect(!p.isPaused(now: at(3601)))
         let after = p.update(items: [alerted("ask:1", .ask, .needsYou), alerted("ask:2", .ask, .needsYou)], now: at(3602))
         #expect(after.post.map(\.id) == ["ask:2@1"], "what arrived during the pause stays quiet; what arrives after posts")
-    }
-
-    @Test func olderEngineFallsBackToClassify() throws {
-        var p = primed()
-        let out = p.update(items: [it("ask:1", .ask), it("review:1", .review)], now: t0)
-        let b = try #require(out.post.first)
-        #expect(out.post.count == 1 && b.id == "ask:1" && b.body == "title ask:1" && p.heldCount == 1)
-        #expect(NotificationPolicy.classOf(it("review:1", .review)) == .deferrable)
-        #expect(NotificationPolicy.classOf(alerted("review:1", .review, .needsYou)) == .blocking)
-        #expect(NotificationPolicy.classOf(alerted("ask:1", .ask, .finished)) == .deferrable)
     }
 }

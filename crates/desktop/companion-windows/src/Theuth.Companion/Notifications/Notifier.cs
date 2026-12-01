@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Security.Principal;
 using Microsoft.UI.Dispatching;
 using Microsoft.Windows.AppNotifications;
-using Microsoft.Windows.AppNotifications.Builder;
 using Theuth.Companion.Core;
 using Theuth.Companion.Rpc;
 using Theuth.Companion.Settings;
@@ -10,13 +9,13 @@ using Theuth.Companion.Settings;
 namespace Theuth.Companion.Notifications;
 
 /// <summary>
-/// 130 D8 / §4.4 / R1-4 on Windows (design 134 §4.4, D8): the companion's toasts. Policy decisions come from Core's
-/// <see cref="NotificationPolicy"/>; this class registers with <c>AppNotificationManager</c> (handler attached first,
-/// <c>Register()</c> before any window — <see cref="RegisterEarly"/>), posts/withdraws, and routes button taps into the
-/// Store's answer path (<see cref="Store.AnswerNow"/>, no hold) — then a receipt toast. <c>NotificationInvoked</c> arrives
-/// on a background thread and is marshalled to the UI thread; a click while the companion is not running relaunches it
-/// (<c>Kind=Launch</c>) and the arguments arrive here after <c>Register()</c>, so they are held until the first refetch.
-/// Nothing asks for authorization: Windows has none for normal toasts; the Urgent opt-in makes Windows ask once.
+/// 130 D8 / §4.4 / R1-4 + push-only desktop fallback on Windows (design 134 §4.4, D8): the companion's toasts. Policy
+/// decisions come from Core's <see cref="NotificationPolicy"/> (alert-bearing attention items only); this class registers
+/// with <c>AppNotificationManager</c> (handler attached first, <c>Register()</c> before any window — <see cref="RegisterEarly"/>),
+/// posts/withdraws, and routes button taps into the Store's answer path (<see cref="Store.AnswerNow"/>, no hold).
+/// <c>NotificationInvoked</c> arrives on a background thread and is marshalled to the UI thread; a click while the companion
+/// is not running relaunches it (<c>Kind=Launch</c>) and the arguments arrive here after <c>Register()</c>, so they are held
+/// until the first refetch. Nothing asks for authorization: Windows has none for normal toasts.
 /// </summary>
 internal sealed class Notifier : IDisposable
 {
@@ -27,7 +26,6 @@ internal sealed class Notifier : IDisposable
     private static readonly object EarlyGate = new();
     private static Notifier? current;
     private static bool registered;
-    private static bool urgentSupported;
     /// <summary>W6 item 8: the toast activation that LAUNCHED this process, read right after <c>Register()</c> (the quickstart's order).</summary>
     private static AppNotificationActivatedEventArgs? launchActivation;
 
@@ -40,8 +38,6 @@ internal sealed class Notifier : IDisposable
     private readonly Dictionary<string, (string Tag, string Group)> live = new(StringComparer.Ordinal);
     /// <summary>Banner id → the items it covers (Swift's userInfo["items"]).</summary>
     private readonly Dictionary<string, ValueList<string>> itemsOf = new(StringComparer.Ordinal);
-    /// <summary>A toast action is in flight: the next Store receipt becomes a receipt toast.</summary>
-    private (string Who, string Label)? receiptFor;
     private readonly List<(string Action, string? Banner, string? Item, string? Text)> pendingActivations = new();
     private bool seeded;
     private bool refetchedOnce;
@@ -59,7 +55,6 @@ internal sealed class Notifier : IDisposable
     public bool InFlood => policy.InFlood;
     public int HeldCount => policy.HeldCount;
     public (int Posted, int Withdrawn) Counts => (posted, withdrawn);
-    public static bool UrgentSupported => urgentSupported;
 
     public Notifier(Store store, DispatcherQueue dispatcher, SettingsModel settings)
     {
@@ -87,8 +82,7 @@ internal sealed class Notifier : IDisposable
             m.NotificationInvoked += OnInvokedStatic;
             m.Register();
             registered = true;
-            urgentSupported = AppNotificationBuilder.IsUrgentScenarioSupported();
-            Log.Write($"notifications: Register() ok Setting={m.Setting} urgentSupported={(urgentSupported ? "true" : "false")} exe={Environment.ProcessPath}");
+            Log.Write($"notifications: Register() ok Setting={m.Setting} exe={Environment.ProcessPath}");
             // A toast click that LAUNCHED this process delivers its arguments only here — never through NotificationInvoked
             // (W6 item 8). Only after Register(): read earlier, the process fail-fasts in Microsoft.WindowsAppRuntime.dll.
             try
@@ -178,34 +172,20 @@ internal sealed class Notifier : IDisposable
     }
 
     public static string Describe(NotificationPrefs p) =>
-        $"(blocking: {p.Blocking.RawValue()}, deferrable: {p.Deferrable.RawValue()}, error: {p.Error.RawValue()}, soundOnErrors: {(p.SoundOnErrors ? "true" : "false")}, breakThroughDnd: {(p.TimeSensitiveAvailable ? "true" : "false")})";
+        $"(blocking: {p.Blocking.RawValue()}, deferrable: {p.Deferrable.RawValue()})";
 
     private void OnStoreChanged(object? sender, PropertyChangedEventArgs e) => Guard.Run($"notifier on {e.PropertyName}", () => StoreChanged(e));
 
     private void StoreChanged(PropertyChangedEventArgs e)
     {
-        switch (e.PropertyName)
+        if (e.PropertyName != nameof(Store.Items)) return;
+        // The first snapshot seeds the policy (items already waiting are not "new"), as the Swift Notifier's dropFirst.
+        var items = store.Items;
+        Run(p => p.Update(items, DateTimeOffset.Now));
+        if (!seeded)
         {
-            case nameof(Store.Items):
-                // The first snapshot seeds the policy (items already waiting are not "new"), as the Swift Notifier's dropFirst.
-                var items = store.Items;
-                Run(p => p.Update(items, DateTimeOffset.Now));
-                if (!seeded)
-                {
-                    seeded = true;
-                    _ = ReconcileAsync(items);
-                }
-                break;
-            case nameof(Store.Connection):
-                var s = store.Connection;
-                if (s == RpcClient.State.Connecting) return;
-                var wasPending = policy.EngineLossPending;
-                Run(p => p.Engine(s == RpcClient.State.Open, DateTimeOffset.Now));
-                if (!wasPending && policy.EngineLossPending) Log.Write($"notifications: engine lost — held for {(int)NotificationPolicy.EngineGrace.TotalSeconds} s before the error toast (item 10)");
-                break;
-            case nameof(Store.Receipt):
-                Receipt(store.Receipt);
-                break;
+            seeded = true;
+            _ = ReconcileAsync(items);
         }
     }
 
@@ -233,15 +213,6 @@ internal sealed class Notifier : IDisposable
             Changed?.Invoke();
         }
     }
-
-    /// <summary>W6 item 10: an intentional quit — a pending engine loss is dropped and none is posted from here on.</summary>
-    public void Quitting()
-    {
-        policy.Quitting();
-        Log.Write("notifications: quitting — engine-loss toast suppressed");
-    }
-
-    public bool EngineLossPending => policy.EngineLossPending;
 
     public void Pause(DateTimeOffset? until)
     {
@@ -274,23 +245,6 @@ internal sealed class Notifier : IDisposable
         }
     }
 
-    /// <summary>
-    /// The one place a dialog may come from, user-initiated (Settings' opt-in switch, <c>--request-notifications</c>):
-    /// one Urgent toast — Windows then shows "Important Notification Request … Allow / Not now" once per app.
-    /// </summary>
-    public void RequestUrgentConsent()
-    {
-        if (!registered) return;
-        if (!urgentSupported)
-        {
-            Log.Write("notifications: urgent scenario not supported on this Windows — the opt-in has no effect");
-            return;
-        }
-        var b = new Banner("consent-" + Stamp(), BannerCategory.Error, "theuth companion",
-            "Errors will break through Do not disturb. Windows asks once whether to allow that.", "theuth", BannerLevel.TimeSensitive, false, new ValueList<string>());
-        Show(b, Array.Empty<string>(), ToastBuilder.TagFor(b.Id), ToastBuilder.GroupFor(b.Thread), "consent");
-    }
-
     // MARK: policy → toasts
 
     private void Run(Func<NotificationPolicy, PolicyOutput> step)
@@ -314,10 +268,10 @@ internal sealed class Notifier : IDisposable
         }
     }
 
-    /// <summary>Real option titles from the card (≤ 3, those that need no note); none for batch/error/flood.</summary>
+    /// <summary>Real option titles from the card (≤ 3, those that need no note); none for batch/flood.</summary>
     public IReadOnlyList<string> OptionLabels(Banner b)
     {
-        if (b.ItemIds.Count != 1 || b.Category is BannerCategory.Batch or BannerCategory.Error) return Array.Empty<string>();
+        if (b.ItemIds.Count != 1 || b.Category is BannerCategory.Batch) return Array.Empty<string>();
         var item = store.Items.FirstOrDefault(i => i.Id == b.ItemIds[0]);
         if (item is null) return Array.Empty<string>();
         return store.CardFor(item).Options.Where(o => !o.Action.NeedsNote).Select(o => o.Label).ToList();
@@ -334,7 +288,7 @@ internal sealed class Notifier : IDisposable
         }
         try
         {
-            var n = ToastBuilder.Build(b, options, tag, group, urgentSupported);
+            var n = ToastBuilder.Build(b, options, tag, group);
             manager.Show(n);
             posted++;
             Log.Write($"notifications: [{origin}] {line} buttons={options.Count} toastId={n.Id}");
@@ -343,34 +297,6 @@ internal sealed class Notifier : IDisposable
         catch (Exception e)
         {
             Log.Write($"notifications: [{origin}] {line} ERROR hr=0x{e.HResult:X8} {e.Message}");
-            return false;
-        }
-    }
-
-    /// <summary>W6 item 1: the pin tip's view of W3's rules — paused (nothing is posted) and the deferrable class switched off.</summary>
-    public bool IsPaused => policy.IsPaused(DateTimeOffset.Now);
-
-    public bool DeferrableOff => settings.Value.Notify.Deferrable == NotifyMode.Off;
-
-    /// <summary>Posts the first-run pin tip (<see cref="PinTip"/>); logged like every toast. False when not registered or <c>Show</c> threw.</summary>
-    public bool ShowPinTip()
-    {
-        if (!registered)
-        {
-            Log.Write("notifications: NOT registered — pin tip dropped");
-            return false;
-        }
-        try
-        {
-            var n = ToastBuilder.BuildPinTip();
-            manager.Show(n);
-            posted++;
-            Log.Write($"notifications: [tip] post tip level=passive sound=false thread={PinTip.Group} id={PinTip.Tag} tag={PinTip.Tag} group={PinTip.Group} title=\"{PinTip.Title}\" button=\"{PinTip.ButtonLabel}\" uri={PinTip.SettingsUri} toastId={n.Id}");
-            return true;
-        }
-        catch (Exception e)
-        {
-            Log.Write($"notifications: [tip] pin tip ERROR hr=0x{e.HResult:X8} {e.Message}");
             return false;
         }
     }
@@ -420,12 +346,12 @@ internal sealed class Notifier : IDisposable
     }
 
     /// <summary>
-    /// After the first snapshot: toasts left in the centre by an earlier run whose items are gone (batches, flood, engine,
-    /// receipts, probe groups, answered items) are removed — the relaunch form of answered-elsewhere withdrawal.
+    /// After the first snapshot: toasts left in the centre by an earlier run whose alert-bearing items are gone
+    /// (batches, flood, probe groups, answered items) are removed — the relaunch form of answered-elsewhere withdrawal.
     /// </summary>
     private async Task ReconcileAsync(IReadOnlyList<AttentionItem> items)
     {
-        var keep = new HashSet<string>(items.Select(i => ToastBuilder.TagFor(i.Id)), StringComparer.Ordinal);
+        var keep = new HashSet<string>(items.Where(i => i.Alert is not null).Select(i => ToastBuilder.TagFor(i.Alert!.Id)), StringComparer.Ordinal);
         var all = await AllAsync();
         int removed = 0;
         foreach (var n in all)
@@ -437,7 +363,7 @@ internal sealed class Notifier : IDisposable
         if (all.Count > 0) Log.Write($"notifications: reconcile at start: {all.Count} in the centre, {removed} stale removed");
     }
 
-    // MARK: taps → the Store's answer path (immediately, no hold) → receipt
+    // MARK: taps → the Store's answer path (immediately, no hold)
 
     /// <summary>
     /// W2's single instance redirected a second launch's activation here (Ui.Surfaces.Redirected): a toast's arguments when the
@@ -489,11 +415,10 @@ internal sealed class Notifier : IDisposable
 
     private void Handle(string action, string? bannerId, string? itemId, string? text, bool fromRelaunch)
     {
-        // The items a banner covers: the live map; else the toast's item argument; else the banner id itself (a single-item
-        // banner's id IS its item id — the replay and the relaunch path have no map).
+        // The items a banner covers: the live map; else the toast's item argument; else matching the banner id (alert.id or item.id).
         var ids = bannerId is not null && itemsOf.TryGetValue(bannerId, out var set) ? set
             : itemId is not null ? ValueList.Of(itemId)
-            : bannerId is not null && store.Items.Any(i => i.Id == bannerId) ? ValueList.Of(bannerId)
+            : bannerId is not null && store.Items.FirstOrDefault(i => i.Alert?.Id == bannerId || i.Id == bannerId) is { } matched ? ValueList.Of(matched.Id)
             : new ValueList<string>();
         var item = ids.Count == 1 ? store.Items.FirstOrDefault(i => i.Id == ids[0]) : null;
         Log.Write($"notifications: action {action} banner={bannerId ?? "-"} items=[{string.Join(",", ids)}] text={(text is null ? "none" : $"{text.Length} chars")}{(fromRelaunch ? " (after relaunch)" : "")}");
@@ -533,35 +458,8 @@ internal sealed class Notifier : IDisposable
     private void Answer(AttentionItem item, string label, CardAction action)
     {
         var who = store.CardFor(item).Who;
-        receiptFor = (who, label);
         store.AnswerNow(new StoreModel.Held(item.Id, who, label, action), null, item.Session);
     }
-
-    /// <summary>The Store's outcome for the tapped action → a small receipt toast (withdrawn again after 8 s: Windows keeps toasts).</summary>
-    private void Receipt(StoreModel.ReceiptRow? r)
-    {
-        if (receiptFor is not { } rf || r is null) return;
-        string body;
-        switch (r)
-        {
-            case StoreModel.ReceiptRow.Sent _: body = $"{rf.Label} — sent"; break;
-            case StoreModel.ReceiptRow.Stale _: body = "already answered elsewhere"; break;
-            case StoreModel.ReceiptRow.Failed f: body = $"failed: {f.Error}"; break;
-            default: return; // holding · undone · the Ask bar's streamed reply
-        }
-        receiptFor = null;
-        var b = new Banner("receipt-" + Stamp(), BannerCategory.Batch, rf.Who, body, rf.Who, BannerLevel.Passive, false, new ValueList<string>());
-        var tag = ToastBuilder.TagFor(b.Id);
-        var group = ToastBuilder.GroupFor(b.Thread);
-        if (!Show(b, Array.Empty<string>(), tag, group, "receipt")) return;
-        var timer = dispatcher.CreateTimer();
-        timer.Interval = TimeSpan.FromSeconds(8);
-        timer.IsRepeating = false;
-        timer.Tick += (_, _) => _ = Remove(tag, group, b.Id);
-        timer.Start();
-    }
-
-    private static string Stamp() => ((ulong)DateTimeOffset.Now.ToUnixTimeMilliseconds()).ToString();
 
     // MARK: probe log (--probe-notify)
 

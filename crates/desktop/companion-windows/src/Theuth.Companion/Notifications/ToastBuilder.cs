@@ -10,9 +10,8 @@ namespace Theuth.Companion.Notifications;
 /// One <see cref="Banner"/> → one <see cref="AppNotification"/> (design 134 §4.4, D8). Categories become argument sets
 /// (<c>action=open|opt-1|opt-2|opt-3|reply|deny-note|send-back|clear|later</c>, <c>banner=&lt;id&gt;</c>, <c>item=&lt;id&gt;</c>);
 /// per-agent stacking is <c>SetGroup(agent)</c>, replacement/withdrawal is <c>SetTag</c>; buttons carry the card's ≤ 3
-/// option labels, a text box carries Reply / Deny with note / Send back; blocking kinds are silent (<c>MuteAudio</c>),
-/// errors sound; <see cref="BannerLevel.TimeSensitive"/> is <c>AppNotificationScenario.Urgent</c> (the Do-not-disturb
-/// opt-in; Windows asks once), everything else <c>Default</c> — the companion respects Do not disturb (R2, Sky).
+/// option labels, a text box carries Reply / Deny with note / Send back; banners are silent (<c>MuteAudio</c>) and use
+/// the Default scenario — the companion respects Do not disturb (R2, Sky).
 /// </summary>
 internal static class ToastBuilder
 {
@@ -31,14 +30,12 @@ internal static class ToastBuilder
     public static string GroupFor(string thread) => TagFor(thread.Length == 0 ? "theuth" : thread);
 
     /// <summary>
-    /// <paramref name="options"/>: the card's option labels that need no note (≤ 3, in key order); <paramref name="reply"/>:
-    /// the text-box action for the category (null = none); <paramref name="urgentSupported"/>: <c>IsUrgentScenarioSupported()</c>.
+    /// <paramref name="options"/>: the card's option labels that need no note (≤ 3, in key order).
     /// </summary>
-    public static AppNotification Build(Banner b, IReadOnlyList<string> options, string tag, string group, bool urgentSupported)
+    public static AppNotification Build(Banner b, IReadOnlyList<string> options, string tag, string group)
     {
-        bool receipt = b.Id.StartsWith("receipt-", StringComparison.Ordinal);
         var builder = new AppNotificationBuilder()
-            .AddArgument(ArgAction, receipt ? "later" : "open")
+            .AddArgument(ArgAction, "open")
             .AddArgument(ArgBanner, Safe(b.Id))
             .AddArgument(ArgCategory, NotificationReplay.Camel(b.Category))
             .AddText(b.Title)
@@ -47,28 +44,7 @@ internal static class ToastBuilder
             .SetGroup(group);
         if (b.ItemIds.Count == 1) builder.AddArgument(ArgItem, Safe(b.ItemIds[0]));
         if (!b.Sound) builder.MuteAudio();
-        if (b.Level == BannerLevel.TimeSensitive && urgentSupported) builder.SetScenario(AppNotificationScenario.Urgent);
-        if (!receipt) AddButtons(builder, b, options, b.ItemIds.Count == 1 ? b.ItemIds[0] : null);
-        return builder.BuildNotification();
-    }
-
-    /// <summary>
-    /// 134 W6 item 1: the first-run "pin theuth to the taskbar corner" tip (<see cref="PinTip"/>) — Default scenario (Do not
-    /// disturb applies), muted, body tap = <c>later</c> (nothing), one button that opens <c>ms-settings:taskbar</c> by protocol
-    /// activation (works whether or not the companion still runs; the Settings app, not the companion, is activated).
-    /// </summary>
-    public static AppNotification BuildPinTip()
-    {
-        var builder = new AppNotificationBuilder()
-            .AddArgument(ArgAction, "later")
-            .AddArgument(ArgBanner, PinTip.Tag)
-            .AddArgument(ArgCategory, "tip")
-            .AddText(PinTip.Title)
-            .AddText(PinTip.Body)
-            .SetTag(PinTip.Tag)
-            .SetGroup(PinTip.Group)
-            .MuteAudio()
-            .AddButton(new AppNotificationButton(PinTip.ButtonLabel).SetInvokeUri(new Uri(PinTip.SettingsUri)));
+        AddButtons(builder, b, options, b.ItemIds.Count == 1 ? b.ItemIds[0] : null);
         return builder.BuildNotification();
     }
 
@@ -104,9 +80,6 @@ internal static class ToastBuilder
             case BannerCategory.Batch:
                 builder.AddButton(Button("Open panel", "open", b.Id, item));
                 builder.AddButton(Button("Later", "later", b.Id, item));
-                break;
-            default: // Error
-                builder.AddButton(Button("Open", "open", b.Id, item));
                 break;
         }
     }

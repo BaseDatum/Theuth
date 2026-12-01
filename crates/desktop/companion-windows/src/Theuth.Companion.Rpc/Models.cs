@@ -133,9 +133,56 @@ public sealed record AttentionItem
     /// <summary>149 C: the engine's rank; 5 when absent (the value for an item without a priority).</summary>
     public uint Rank { get; init; } = 5;
 
+    /// <summary>155 §7.1: the engine's alert decision; null when none or blanked for the focused session / seen finish.</summary>
+    [JsonConverter(typeof(AlertConverter))]
+    public Alert? Alert { get; init; }
+
     /// <summary>When the wait began: E2's <c>waiting_since_ms</c>, else <c>at_ms</c>.</summary>
     [JsonIgnore]
     public DateTimeOffset WaitingSince => DateTimeOffset.FromUnixTimeMilliseconds((long)(WaitingSinceMs ?? AtMs));
+}
+
+/// <summary>155 §7.2: why a client should notify — <c>roster::alert::AlertClass</c>, snake_case.</summary>
+public enum AlertClass { NeedsYou, Finished }
+
+/// <summary>155 §7.1: the alert on one item. <c>Id</c> (<c>&lt;item id&gt;@&lt;episode start ms&gt;</c>) is stable for one episode; one banner per id.</summary>
+public sealed record Alert(string Id, AlertClass Class, string Why, ulong AtMs);
+
+/// <summary>An unknown future <c>class</c> word is no alert (null) rather than a failed <c>attention_list</c>, matching Swift.</summary>
+public sealed class AlertConverter : JsonConverter<Alert?>
+{
+    public override bool HandleNull => true;
+
+    public override Alert? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null) return null;
+        using var doc = JsonDocument.ParseValue(ref reader);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.String) return null;
+        if (!root.TryGetProperty("class", out var clsEl) || clsEl.ValueKind != JsonValueKind.String) return null;
+        AlertClass cls;
+        switch (clsEl.GetString())
+        {
+            case "needs_you": cls = AlertClass.NeedsYou; break;
+            case "finished": cls = AlertClass.Finished; break;
+            default: return null;
+        }
+        if (!root.TryGetProperty("why", out var whyEl) || whyEl.ValueKind != JsonValueKind.String) return null;
+        if (!root.TryGetProperty("at_ms", out var atEl) || !atEl.TryGetUInt64(out var atMs)) return null;
+        return new Alert(idEl.GetString()!, cls, whyEl.GetString()!, atMs);
+    }
+
+    public override void Write(Utf8JsonWriter writer, Alert? value, JsonSerializerOptions options)
+    {
+        if (value is null) { writer.WriteNullValue(); return; }
+        writer.WriteStartObject();
+        writer.WriteString("id", value.Id);
+        writer.WriteString("class", value.Class == AlertClass.NeedsYou ? "needs_you" : "finished");
+        writer.WriteString("why", value.Why);
+        writer.WriteNumber("at_ms", value.AtMs);
+        writer.WriteEndObject();
+    }
 }
 
 /// <summary>W0 E1 — optional on older engines.</summary>

@@ -22,7 +22,7 @@ public struct CompanionSettings: Equatable, Sendable {
 
     public enum Key: String, CaseIterable {
         case railSide, railDisplay, railCollapse, railPresence, doubleTapOption, undoDelay
-        case notifyBlocking, notifyDeferrable, notifyError, soundOnErrors, launchAtLogin, keyOverrides
+        case notifyBlocking, notifyDeferrable, launchAtLogin, keyOverrides
         case railPills // 149 W1
     }
 
@@ -37,8 +37,6 @@ public struct CompanionSettings: Equatable, Sendable {
         if let v = d.object(forKey: Key.undoDelay.rawValue) as? Double { s.undoDelay = min(5, max(0, v)) }
         s.notify.blocking = mode(d, .notifyBlocking) ?? s.notify.blocking
         s.notify.deferrable = mode(d, .notifyDeferrable) ?? s.notify.deferrable
-        s.notify.error = mode(d, .notifyError) ?? s.notify.error
-        if d.object(forKey: Key.soundOnErrors.rawValue) != nil { s.notify.soundOnErrors = d.bool(forKey: Key.soundOnErrors.rawValue) }
         s.launchAtLogin = d.bool(forKey: Key.launchAtLogin.rawValue)
         if let j = d.string(forKey: Key.keyOverrides.rawValue) { s.keys = KeyTable(json: j) }
         if d.object(forKey: Key.railPills.rawValue) != nil { s.railPills = d.bool(forKey: Key.railPills.rawValue) }
@@ -53,8 +51,6 @@ public struct CompanionSettings: Equatable, Sendable {
         d.set(min(5, max(0, undoDelay)), forKey: Key.undoDelay.rawValue)
         d.set(notify.blocking.rawValue, forKey: Key.notifyBlocking.rawValue)
         d.set(notify.deferrable.rawValue, forKey: Key.notifyDeferrable.rawValue)
-        d.set(notify.error.rawValue, forKey: Key.notifyError.rawValue)
-        d.set(notify.soundOnErrors, forKey: Key.soundOnErrors.rawValue)
         d.set(launchAtLogin, forKey: Key.launchAtLogin.rawValue)
         d.set(keys.json, forKey: Key.keyOverrides.rawValue)
         d.set(railPills, forKey: Key.railPills.rawValue)

@@ -273,20 +273,10 @@ internal sealed partial class SettingsWindow : Window
         Heading(page, "Notifications");
         var modes = new[] { (NotifyMode.Immediate.RawValue(), "Immediately"), (NotifyMode.AtBreak.RawValue(), "At a break"), (NotifyMode.Off.RawValue(), "Off") };
         var n = model.Value.Notify;
-        Combo(page, "Questions, approvals, decisions", "settings-notifications-blocking", modes, n.Blocking.RawValue(),
+        Combo(page, "Needs you (questions, approvals, reviews)", "settings-notifications-blocking", modes, n.Blocking.RawValue(),
             v => model.Update(s => s.Notify = s.Notify with { Blocking = NotifyModeText.FromRaw(v) ?? s.Notify.Blocking }));
-        Combo(page, "Reviews, finished, budget at 80 %", "settings-notifications-deferrable", modes, n.Deferrable.RawValue(),
+        Combo(page, "Finished work", "settings-notifications-deferrable", modes, n.Deferrable.RawValue(),
             v => model.Update(s => s.Notify = s.Notify with { Deferrable = NotifyModeText.FromRaw(v) ?? s.Notify.Deferrable }));
-        Combo(page, "Errors (paused, unreachable)", "settings-notifications-error", modes, n.Error.RawValue(),
-            v => model.Update(s => s.Notify = s.Notify with { Error = NotifyModeText.FromRaw(v) ?? s.Notify.Error }));
-        Toggle(page, "Sound on errors", "settings-notifications-sound", n.SoundOnErrors,
-            on => model.Update(s => s.Notify = s.Notify with { SoundOnErrors = on }));
-        Toggle(page, "Errors break through Do not disturb", "settings-notifications-urgent", n.TimeSensitiveAvailable, on =>
-        {
-            model.Update(s => s.Notify = s.Notify with { TimeSensitiveAvailable = on });
-            if (on) notifier.RequestUrgentConsent(); // Windows asks once per app: "Important Notification Request"
-        });
-        Caption(page, "Off: under Do not disturb an error lands in the notification centre and on the rail, with a sound. On: errors are posted as important notifications; Windows asks once whether to allow them when Do not disturb is on.");
         page.Children.Add(new Border { Height = 1, Background = Theme.Brush(NativeLook.Divider, ElementTheme.Default), Margin = new Thickness(0, 6, 0, 6) });
         var status = Caption(page, $"Windows notifications for this app: {notifier.SettingText}");
         AutomationProperties.SetAutomationId(status, "settings-notifications-status");
@@ -294,7 +284,7 @@ internal sealed partial class SettingsWindow : Window
         AutomationProperties.SetAutomationId(open, "settings-notifications-open-windows");
         open.Click += async (_, _) => { try { await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:notifications")); } catch (Exception e) { Log.Write($"settings: ms-settings failed: {e.Message}"); } };
         page.Children.Add(open);
-        Caption(page, "Banners carry the agent's own buttons — Allow · Deny, the question's options, Reply — so you answer without opening anything. Questions arrive at once; reviews and finished work wait for a pause in your typing or an app switch. Nothing is sent until you press a button.");
+        Caption(page, "Banners carry the agent's own buttons — Allow · Deny, the question's options, Reply — so you answer without opening anything. Items that need you arrive at once; finished work waits for a pause in your typing or an app switch. Nothing is sent until you press a button.");
         page.Children.Add(new Border { Height = 1, Background = Theme.Brush(NativeLook.Divider, ElementTheme.Default), Margin = new Thickness(0, 6, 0, 6) });
         var paused = Caption(page, notifier.PausedUntil is { } until
             ? $"Paused until {until.LocalDateTime:HH:mm} — nothing is posted, the rail stays live."

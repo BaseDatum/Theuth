@@ -9,7 +9,7 @@ namespace Theuth.Companion.Notifications;
 /// W3's one hook into <see cref="App"/> (the Swift <c>NotificationsInstaller</c>): <see cref="RegisterNotifications"/> before
 /// any window, then <see cref="Install"/> once the Store exists — builds the <see cref="Notifier"/>, the breakpoint
 /// sources, the double-tap Alt hook, the Settings window controller, reconciles the Run key and companion.json, wires
-/// Settings into the Store (undo delay) and runs <c>--probe-notify</c> / <c>--request-notifications</c> / <c>--settings</c>.
+/// Settings into the Store (undo delay) and runs <c>--probe-notify</c> / <c>--settings</c>.
 /// W2's tray menu reaches Pause / Settings… through <see cref="Shared"/>.
 /// </summary>
 internal sealed class NotificationsInstaller : IDisposable
@@ -24,7 +24,6 @@ internal sealed class NotificationsInstaller : IDisposable
     private readonly Store store;
     private readonly DispatcherQueue dispatcher;
     private NotifyProbe? probe;
-    private PinTipScheduler? pinTip; // W6 item 1
 
     /// <summary>Before any window (§4.4, C1): the handler, then <c>AppNotificationManager.Register()</c>.</summary>
     public static void RegisterNotifications() => Notifier.RegisterEarly();
@@ -73,7 +72,6 @@ internal sealed class NotificationsInstaller : IDisposable
             ui.LaunchAtLoginToggled += on => model.Update(s => s.LaunchAtLogin = on);
             ui.LaunchAtLoginState = () => model.Value.LaunchAtLogin;
             ui.PausedUntil = () => Notifier.PausedUntil; // W6 item 9: the submenu's check marks
-            ui.QuitRequested += Notifier.Quitting; // W6 item 10: no "engine unreachable" toast on an intentional quit
             ui.Redirected += Notifier.Redirected;
             store.OpenItemRequested += id => ui.OpenPanelOn(id);
         }
@@ -96,19 +94,6 @@ internal sealed class NotificationsInstaller : IDisposable
 
         LoginItem.Reconcile(model.Value);
 
-        // W6 item 1 (§4.5): the first-run pin tip — armed from the tray's first NIM_ADD, not during probes (they exit in seconds).
-        if (!W3Flags.AnyProbe && ui is not null)
-        {
-            pinTip = new PinTipScheduler(Notifier, model, dispatcher, () => ui.TrayAddedAt);
-            pinTip.Start();
-        }
-
-        if (W3Flags.RequestNotifications)
-        {
-            // The one non-UI place the urgent consent may be raised — the user runs it (Swift: --request-notifications).
-            Log.Write($"request-notifications: setting={Notifier.SettingText} urgentSupported={(Notifier.UrgentSupported ? "true" : "false")} optIn={(model.Value.Notify.TimeSensitiveAvailable ? "true" : "false")}");
-            Notifier.RequestUrgentConsent();
-        }
         if (W3Flags.ProbeNotify is { } seconds)
         {
             probe = new NotifyProbe(store, Notifier, Settings, Breakpoints, dispatcher, quit);
@@ -136,7 +121,6 @@ internal sealed class NotificationsInstaller : IDisposable
     /// <summary>At exit: hooks off, the COM activator unregistered (a later click launches a new process).</summary>
     public void Dispose()
     {
-        pinTip?.Dispose();
         Breakpoints.Dispose();
         DoubleTap.Dispose();
         Notifier.Dispose();

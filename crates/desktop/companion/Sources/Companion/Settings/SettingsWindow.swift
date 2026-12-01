@@ -162,10 +162,8 @@ struct SettingsView: View {
 
     private var notifications: some View {
         Form {
-            classPicker("Questions, approvals, decisions", $model.value.notify.blocking)
-            classPicker("Reviews, finished, budget at 80 %", $model.value.notify.deferrable)
-            classPicker("Errors (paused, unreachable)", $model.value.notify.error)
-            Toggle("Sound on errors", isOn: $model.value.notify.soundOnErrors)
+            classPicker("Needs you (questions, approvals, reviews)", $model.value.notify.blocking)
+            classPicker("Finished work", $model.value.notify.deferrable)
             Divider()
             HStack {
                 Button("Enable notifications") { notifier.requestAuthorization() }
@@ -173,7 +171,7 @@ struct SettingsView: View {
                 Text(authText).font(.caption).foregroundStyle(.secondary)
             }
             if notifier.authorization == .notDetermined {
-                Text("Banners carry the agent's own buttons — Allow · Deny, the question's options, Reply… — so you answer without opening anything. Questions arrive at once; reviews and finished work wait for a pause in your typing or an app switch. Nothing is sent until you press a button.")
+                Text("Banners carry the agent's own buttons — Allow · Deny, the question's options, Reply… — so you answer without opening anything. Items that need you arrive at once; finished work waits for a pause in your typing or an app switch. Nothing is sent until you press a button.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let until = notifier.pausedUntil {

@@ -4,11 +4,11 @@ import CompanionCore
 import TheuthKit
 import UserNotifications
 
-/// 130 D8 / §4.4 / R1-4: the companion's banners. Policy decisions come from `NotificationPolicy`; this class
-/// registers the categories on every launch, posts/withdraws, and routes action taps into W1's answer path
-/// (`Store.answerNow`, no hold) — then a receipt banner. Authorization is requested ONLY by
-/// `requestAuthorization()` (Settings button / `--request-notifications`). `dryRun` (`--probe-notify`) logs
-/// what would have been posted instead of posting.
+/// 130 D8 / §4.4 / R1-4 + push-only desktop fallback: the companion's banners. Policy decisions come from
+/// `NotificationPolicy` (alert-bearing attention items only); this class registers the categories on every launch,
+/// posts/withdraws, and routes action taps into W1's answer path (`Store.answerNow`, no hold). Authorization is
+/// requested ONLY by `requestAuthorization()` (Settings button / `--request-notifications`). `dryRun`
+/// (`--probe-notify`) logs what would have been posted instead of posting.
 @MainActor
 final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let probeLog = URL(fileURLWithPath: "/tmp/130-w2-probe.log")
@@ -24,8 +24,6 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     private let breakpoints = BreakpointSource()
     private var subs = Set<AnyCancellable>()
     private var dynamicCategories: [String: UNNotificationCategory] = [:]
-    /// A notification action is in flight: the next Store receipt becomes a receipt banner.
-    private var receiptFor: (who: String, label: String)?
     private(set) var probeCounts: [String: Int] = [:]
     var inFlood: Bool { policy.inFlood }
     var heldCount: Int { policy.heldCount }
@@ -49,15 +47,6 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         // The first `apply` seeds the policy (items already waiting are not "new"); `[]` before connect is skipped.
         store.$items.dropFirst().receive(on: RunLoop.main).sink { [weak self] items in
             MainActor.assumeIsolated { self?.run { $0.update(items: items, now: Date()) } }
-        }.store(in: &subs)
-        store.$connection.dropFirst().receive(on: RunLoop.main).sink { [weak self] s in
-            MainActor.assumeIsolated {
-                guard s != .connecting else { return }
-                self?.run { $0.engine(connected: s == .open, now: Date()) }
-            }
-        }.store(in: &subs)
-        store.$receipt.receive(on: RunLoop.main).sink { [weak self] r in
-            MainActor.assumeIsolated { self?.receipt(r) }
         }.store(in: &subs)
         SettingsModel.shared.$value.map(\.notify).removeDuplicates().receive(on: RunLoop.main).sink { [weak self] prefs in
             MainActor.assumeIsolated { self?.policy.prefs = prefs }
@@ -130,7 +119,6 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         case .review: actions = opts(["Approve"]) + [text("send-back", "Send back…", placeholder: "What to change"), action("open", "Open")]
         case .finished: actions = opts(["Next step 1", "Next step 2"]) + [action("clear", "Clear")]
         case .batch: actions = [action("open", "Open panel"), action("later", "Later")]
-        case .error: actions = [action("open", "Open")]
         }
         return UNNotificationCategory(identifier: id ?? c.rawValue, actions: actions, intentIdentifiers: [], options: [])
     }
@@ -152,11 +140,11 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     }
 
     private func post(_ b: Banner) {
-        var category = b.id.hasPrefix("receipt-") ? "" : b.category.rawValue
+        var category = b.category.rawValue
         // Real option titles from W1's card (≤ 3): a per-banner category variant, merged into the set.
         if b.itemIds.count == 1, let item = store.items.first(where: { $0.id == b.itemIds[0] }) {
             let labels = store.card(for: item).options.filter { !$0.action.needsNote }.map(\.label)
-            if !labels.isEmpty, b.category != .batch, b.category != .error {
+            if !labels.isEmpty, b.category != .batch {
                 category = "\(b.category.rawValue):\(b.id)"
                 dynamicCategories[category] = Self.category(b.category, id: category, titles: labels)
                 registerCategories()
@@ -178,7 +166,6 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         switch b.level {
         case .active: content.interruptionLevel = .active
         case .passive: content.interruptionLevel = .passive
-        case .timeSensitive: content.interruptionLevel = .timeSensitive
         }
         center.add(UNNotificationRequest(identifier: b.id, content: content, trigger: nil)) { err in
             Log.write("notifications: \(line)\(err.map { " ERROR \($0)" } ?? "")")
@@ -252,24 +239,6 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     private func answer(_ item: AttentionItem, label: String, action: CardAction, note: String? = nil) {
         let who = store.card(for: item).who
-        receiptFor = (who, label)
         store.answerNow(Store.Held(itemId: item.id, who: who, label: label, action: action), note: note, session: item.session)
-    }
-
-    /// The Store's outcome for the tapped action → a small `.passive` receipt banner.
-    private func receipt(_ r: Store.Receipt?) {
-        guard let (who, label) = receiptFor, let r else { return }
-        let body: String
-        switch r {
-        case .holding: return
-        case .sent: body = "\(label) — sent"
-        case .stale: body = "already answered elsewhere"
-        case .failed(let e): body = "failed: \(e)"
-        case .undone: return
-        case .reply: return // the Ask bar's streamed answer, not a tapped action's outcome
-        }
-        receiptFor = nil
-        post(Banner(id: "receipt-\(UInt64(Date().timeIntervalSince1970 * 1000))", category: .batch, title: who,
-                    body: body, thread: who, level: .passive, sound: false, itemIds: []))
     }
 }

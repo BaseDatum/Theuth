@@ -10,7 +10,7 @@ namespace Theuth.Companion.Notifications;
 /// <c>--probe-notify N</c> (130 W2 <c>NotificationsInstaller.runProbe</c>; design 134 §7 W3 gate): run the real policy
 /// against the live engine for N s, show Settings › Notifications for the last 3 s without activating, then replay the
 /// live items through fresh policies (<see cref="NotificationReplay"/>) — <b>posting every step for real</b>, one toast
-/// group per segment (<c>probe-all</c> · <c>probe-one</c> · <c>probe-engine</c>) — count what is in the centre with
+/// group per segment (<c>probe-all</c> · <c>probe-one</c>) — count what is in the centre with
 /// <c>AppNotificationManager.GetAllAsync</c> (C6: exactly one summary in the flood segment), log everything to
 /// <see cref="Notifier.ProbeLog"/>, and quit 0 (or stay with <c>--stay</c>, so a toast button can be pressed on the live
 /// process). Windows difference from the Mac's dry run: the gate counts toasts, so the replay posts them; the toasts
@@ -39,7 +39,7 @@ internal sealed class NotifyProbe
     {
         try { File.WriteAllText(Notifier.ProbeLog, ""); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         var prefs = SettingsModel.Shared.Value.Notify;
-        notifier.ProbeLine($"start probe-notify {Flags.Describe(seconds)} s exe={Environment.ProcessPath} prefs={Notifier.Describe(prefs)} registered={(Notifier.Registered ? "true" : "false")} setting={notifier.SettingText} urgentSupported={(Notifier.UrgentSupported ? "true" : "false")} stay={(stay ? "true" : "false")}");
+        notifier.ProbeLine($"start probe-notify {Flags.Describe(seconds)} s exe={Environment.ProcessPath} prefs={Notifier.Describe(prefs)} registered={(Notifier.Registered ? "true" : "false")} setting={notifier.SettingText} stay={(stay ? "true" : "false")}");
         _ = ClearAsync();
         After(Math.Max(1, seconds - 3), () =>
         {
@@ -99,8 +99,9 @@ internal sealed class NotifyProbe
         var byGroup = all.GroupBy(n => n.Group).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key}×{g.Count()}");
         int flood = all.Count(n => n.Group == "probe-" + NotificationReplay.SegmentAll);
         int floodPosted = postedBySegment.GetValueOrDefault(NotificationReplay.SegmentAll);
+        int alertNeedsYou = items.Count(i => i.Alert?.Class == AlertClass.NeedsYou);
         notifier.ProbeLine($"GetAllAsync total={all.Count} by-group=[{string.Join(" ", byGroup)}] posted-by-segment=[{string.Join(" ", postedBySegment.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}×{kv.Value}"))}]");
-        notifier.ProbeLine($"flood segment ({items.Count} items at once): posted={floodPosted} in-centre={flood} {(items.Count > NotificationPolicy.FloodThreshold ? (flood == 1 ? "→ exactly one summary (C6 ok)" : "→ C6 FAILED") : "(no flood: ≤ 10 items)")}");
+        notifier.ProbeLine($"flood segment ({items.Count} items, {alertNeedsYou} alert needs-you): posted={floodPosted} in-centre={flood} {(alertNeedsYou > NotificationPolicy.FloodThreshold ? (flood == 1 ? "→ exactly one summary (C6 ok)" : "→ C6 FAILED") : "(no flood: ≤ 10 alert needs-you items)")}");
     }
 
     private void After(double seconds, Action action)

@@ -4,17 +4,15 @@ namespace Theuth.Companion.Core;
 
 /// <summary>
 /// The <c>--probe-notify</c> replay (130 W2 <c>NotificationsInstaller.replay</c>; design 134 §7 W3, C6), Windows form:
-/// the live items fed to fresh policies as if they had just arrived — once as a whole (flood when &gt; 10), then the
-/// first ≤ 10 one at a time (per-class verdicts, the held batch at a breakpoint, the 2-minute cap and rate window,
-/// withdrawal), then the engine lost (the error class, Urgent under the Do-not-disturb opt-in). Pure, so the Mac tests
-/// pin the C6 reading — exactly one summary banner in the flood segment; the app posts every step's output for real
-/// (one toast group per segment) and counts them with <c>AppNotificationManager.GetAllAsync</c>.
+/// the live items fed to fresh policies as if they had just arrived — once as a whole (flood when &gt; 10 alert-bearing
+/// needs-you items), then the first ≤ 10 one at a time (per-class verdicts, the held batch at a breakpoint, the 2-minute
+/// cap and rate window, withdrawal). Pure, so the Mac tests pin the C6 reading — exactly one summary banner in the flood
+/// segment.
 /// </summary>
 public static class NotificationReplay
 {
     public const string SegmentAll = "all";
     public const string SegmentOne = "one";
-    public const string SegmentEngine = "engine";
 
     /// <summary>One policy call of the replay: which segment it belongs to, the Swift log label, what came out.</summary>
     public sealed record Step(string Segment, string Label, PolicyOutput Output);
@@ -42,23 +40,18 @@ public static class NotificationReplay
         steps.Add(new Step(SegmentOne, $"breakpoint +80 s inside the 2-min rate window (held={one.HeldCount})", one.Breakpoint(t0.AddSeconds(80))));
         steps.Add(new Step(SegmentOne, "tick +181 s (rate window passed)", one.Tick(t0.AddSeconds(181))));
         steps.Add(new Step(SegmentOne, "answered elsewhere (all gone)", one.Update(Array.Empty<AttentionItem>(), t0.AddSeconds(182))));
-        // Windows addition (134 D8 gate): the error class for real — Default scenario + sound, or Urgent under the opt-in.
-        // W6 item 10: the loss is held for NotificationPolicy.EngineGrace; the banner comes from the tick after it.
-        var lost = one.Engine(false, t0.AddSeconds(183));
-        lost.Merge(one.Tick(t0.AddSeconds(183) + NotificationPolicy.EngineGrace));
-        steps.Add(new Step(SegmentEngine, $"engine lost +183 s (+{(int)NotificationPolicy.EngineGrace.TotalSeconds} s grace)", lost));
         return steps;
     }
 
-    /// <summary>Swift's <c>NotificationClass.rawValue</c>: <c>blocking</c> · <c>deferrable</c> · <c>error</c> · <c>never</c>.</summary>
-    public static string ClassName(AttentionItem item) => NotificationPolicy.Classify(item).ToString().ToLowerInvariant();
+    /// <summary>Swift's <c>NotificationClass.rawValue</c>: <c>blocking</c> · <c>deferrable</c> · <c>never</c>.</summary>
+    public static string ClassName(AttentionItem item) => NotificationPolicy.ClassOf(item).ToString().ToLowerInvariant();
 
     /// <summary>The Swift replay line for one step: <c>replay &lt;label&gt;: post=[category:id level[ sound], …] withdraw=[…]</c>.</summary>
     public static string Describe(Step s) =>
         $"replay {s.Label}: post=[{string.Join(", ", s.Output.Post.Select(b => $"{Camel(b.Category)}:{b.Id} {Camel(b.Level)}{(b.Sound ? " sound" : "")}"))}]" +
         $" withdraw=[{string.Join(", ", s.Output.Withdraw.Select(w => $"\"{w}\""))}]";
 
-    /// <summary>Swift raw values: <c>timeSensitive</c>, <c>question</c> … (the enum name with a lower-case first letter).</summary>
+    /// <summary>Swift raw values: <c>question</c>, <c>active</c> … (the enum name with a lower-case first letter).</summary>
     public static string Camel<T>(T value) where T : struct, Enum
     {
         var s = value.ToString();

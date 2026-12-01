@@ -59,6 +59,31 @@ public sealed class FixtureTests
         Assert.False(item.Kind.NeedsYou);
     }
 
+    /// <summary>155 §7.1: <c>alert</c> decodes with its snake_case class; <c>null</c> or absent or an unknown class word is no alert.</summary>
+    [Fact]
+    public void AlertDecodesAndToleratesUnknownClass()
+    {
+        var item = Decode<AttentionItem>("attention_item_155_alert");
+        Assert.NotNull(item.Alert);
+        var a = item.Alert!;
+        Assert.Equal($"{item.Id}@1791448440000", a.Id);
+        Assert.Equal(AlertClass.Finished, a.Class);
+        Assert.Equal(1_791_448_440_000UL, a.AtMs);
+        Assert.Equal("turn ended: Signed tokens replace the session cookie.", a.Why);
+
+        var older = Decode<AttentionItem>("attention_item_finished");
+        Assert.Null(older.Alert);
+
+        var blanked = TheuthJson.Deserialize<AttentionItem>("""{"id":"x","kind":"ask","title":"t","at_ms":1,"alert":null}""");
+        Assert.Null(blanked.Alert);
+
+        var unknown = TheuthJson.Deserialize<AttentionItem>("""{"id":"x","kind":"ask","title":"t","at_ms":1,"alert":{"id":"x@1","class":"shouting","why":"","at_ms":1}}""");
+        Assert.Null(unknown.Alert);
+
+        var needsYou = TheuthJson.Deserialize<AttentionItem>("""{"id":"x","kind":"ask","title":"t","at_ms":1,"alert":{"id":"x@2","class":"needs_you","why":"question","at_ms":2}}""");
+        Assert.Equal(new Alert("x@2", AlertClass.NeedsYou, "question", 2), needsYou.Alert);
+    }
+
     [Fact]
     public void AgentsList()
     {
@@ -209,7 +234,7 @@ public sealed class FixtureTests
         // 149 C's shared fixtures (Fixture149Tests reads them in detail).
         ["attention_item_149_context"] = b => TheuthJson.Deserialize<AttentionItem>(b),
         ["attention_item_149_no_context"] = b => TheuthJson.Deserialize<AttentionItem>(b),
-        ["attention_item_155_alert"] = b => TheuthJson.Deserialize<AttentionItem>(b), // 155 W3's fixture on main (the C# record ignores `alert` until the 155 Windows side mirrors it)
+        ["attention_item_155_alert"] = b => TheuthJson.Deserialize<AttentionItem>(b),
         ["packet_149_if_wrong"] = b => TheuthJson.Deserialize<Packet>(b),
         ["list_sessions_149"] = b => TheuthJson.Deserialize<ValueList<SessionSummary>>(b),
         ["sessions_status_149"] = b => TheuthJson.Deserialize<SessionsStatus>(b),
