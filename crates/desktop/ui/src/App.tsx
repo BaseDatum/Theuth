@@ -12,7 +12,6 @@ import { type RelaunchHow, StartupScreen } from '@/components/launch/StartupScre
 import { PopoutBootPlaceholder, PopoutConnectScreen, PopoutLoadingPhase } from '@/components/launch/PopoutLoadingScreen'
 import { PairScreen } from '@/components/link/PairScreen'
 import { AlertNotifier } from '@/lib/alerts'
-import { describe } from '@/lib/describe'
 import { installDictationListeners, refreshStatus, setModel } from '@/lib/dictation'
 import { companionAlive, onCompanionAlive, useCompanionAlive } from '@/lib/companion'
 import { usePowerLock } from '@/lib/power-lock'
@@ -22,7 +21,7 @@ import { FocusTracker, Throttle, deriveFocus } from '@/lib/event-focus'
 import { useMeetingHotkeys } from '@/lib/meeting-hotkeys'
 import { useMeetingSettings } from '@/lib/meeting-settings'
 import { notify } from '@/lib/notify'
-import { notifyIfHidden, primeNotifications } from '@/lib/os-notify'
+import { notifyIfHidden } from '@/lib/os-notify'
 import { chatLeaves, closeWeb, resetPanes, usePanes } from '@/lib/panes'
 import { closeAllWebViews, installWebViewEvents, useWebViews } from '@/lib/web-views'
 import { webViewOpened } from '@/lib/web-arrival'
@@ -632,22 +631,6 @@ function useEventSideEffects(st: Stores): void {
         notices.call()
       }),
       ...relayGuards(st),
-      on(
-        "tools.approval-requested@1", 'ApprovalRequested',
-        (e) => {
-          if (companion) return
-          alerts.legacy(`approval:${e.id}`, `Approval: ${e.tool}`, describe(e.tool, e.args).join('\n'))
-        },
-      ),
-      on("agent.events@1", 'TurnFinished', (e) => {
-        if (companion || visible(e.session)) return
-        const slice = st.sessions.getState().sessions[e.session]
-        const summary = qc
-          .getQueryData<SessionSummary[]>(queryKeys.sessions)
-          ?.find((s) => s.id === e.session)
-        if ((slice?.parent ?? summary?.parent) != null) return
-        alerts.legacy(`finished:${e.session}:`, 'Turn finished', slice?.title ?? summary?.title ?? '')
-      }),
       // The reducer sets `browserLive`; where the chat tiles its header turns that into the live browser tile.
       on("browser.events@1", 'BrowserShowLive', (e) => {
         if (!visible(e.session)) router.history.push(`/c/${e.session}`)
@@ -688,7 +671,6 @@ function useEventSideEffects(st: Stores): void {
     ]
     return () => {
       resyncs.cancel()
-      alerts.dispose()
       for (const off of offs) off()
     }
   }, [st, qc])
@@ -832,12 +814,12 @@ function Main() {
   useEffect(() => void hydrateEngines(), [])
   useEffect(() => void hydratePushPrefs(), [])
   useEffect(() => (AUX || !isMobile() ? undefined : installPushForegroundWatcher()), [])
-  // 42 §8.1: defer mobile notification permission + push token registration until at least one remote/cloud engine is paired.
+  // 42 §8.1: defer mobile push token registration until at least one remote/cloud engine is paired.
   useEffect(() => {
     if (AUX || !isMobile() || !hydrated || pushOff || !hasPaired) return
     void hydratePushPrefs().then(() => {
       if (usePush.getState().off) return
-      return primeNotifications().then(() => primePush())
+      return primePush()
     })
   }, [hydrated, hasPaired, pushOff])
   useEffect(watchNodes, [])

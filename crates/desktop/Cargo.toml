@@ -20,7 +20,6 @@ path = "src/main.rs"
 [dependencies]
 tauri = { workspace = true }
 tauri-plugin-opener = { workspace = true }
-tauri-plugin-notification = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
@@ -30,6 +29,7 @@ rand = { workspace = true }
 
 # Desktop only: the local daemon launcher (pty) and the menubar integrations.
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+tauri-plugin-notification = { workspace = true }
 tauri-plugin-global-shortcut = { workspace = true }
 tauri-plugin-autostart = { workspace = true }
 tauri-plugin-window-state = { workspace = true }

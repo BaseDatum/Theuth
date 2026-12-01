@@ -67,8 +67,8 @@ async fn wb_capture(rect: serde_json::Value, width: Option<f64>) -> Result<(), S
     Err("wb_capture: unsupported".to_owned())
 }
 
-/// Build and run the app. Desktop and mobile share the opener/notification
-/// plugins; everything else is one `cfg` side or the other.
+/// Build and run the app. Desktop and mobile share the opener plugin;
+/// everything else is one `cfg` side or the other.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // The library crates that read the product version link on desktop and iOS (embedded engine).
@@ -79,7 +79,6 @@ pub fn run() {
     desktop::webkit_no_gpu_workaround();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_notification::init())
         // 120 §4.2: inline sandboxed pages, on both containers.
         .register_uri_scheme_protocol(pages::SCHEME, pages::handler)
         .manage(pages::Pages::default());
@@ -385,6 +384,7 @@ mod desktop {
     /// Desktop plugins, managed state, commands, menu and window hooks.
     pub(super) fn configure(builder: Builder<Wry>) -> Builder<Wry> {
         let builder = builder
+            .plugin(tauri_plugin_notification::init())
             .plugin(tauri_plugin_global_shortcut::Builder::new().build())
             .plugin(tauri_plugin_autostart::init(
                 tauri_plugin_autostart::MacosLauncher::LaunchAgent,

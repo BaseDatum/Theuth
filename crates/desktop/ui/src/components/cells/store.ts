@@ -3,7 +3,6 @@
 // every `CellEvent` hint for the scope — events are hints only, the record is always re-read, never replayed.
 import { createStore, useStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
-import { notifyIfHidden } from '@/lib/os-notify'
 import type { Api } from '@/rpc/bindings/client'
 import { RpcError } from '@/rpc/client'
 import type { CellLatest } from "@/rpc/bindings/method.cells.output"
@@ -15,9 +14,6 @@ import type { CellState } from "@/rpc/bindings/method.cells.output"
 import type { KernelState } from "@/rpc/bindings/method.cells.output"
 import type { PassEnd } from "@/rpc/bindings/method.cells.output"
 import { on } from '@/store/sessions'
-
-/** `cells.notify_after_secs` (§7.7, §15.4): a longer run that ends unfocused posts a system notification. */
-export const NOTIFY_AFTER_SECS = 30
 
 export const refKey = (r: CellRef) => (r.type === 'chat' ? `chat:${r.session}/${r.entry}/${r.ordinal}` : `note:${r.doc}/${r.key.kind}:${r.key.value}`)
 export const scopeKey = (s: CellScope) => `${s.type}:${s.id}`
@@ -92,14 +88,6 @@ const patch = (scope: string, f: (s: Slice) => Partial<Slice>) =>
 
 /** Per scope: the mounted cells, kernel-only watchers, the api the last mount brought, and the read in flight. */
 const registry = new Map<string, { scope: CellScope; api: Api; cells: Map<string, Registered>; watchers: number; inflight: boolean; again: boolean; queued: boolean }>()
-const notified = new Set<string>()
-
-function announceEnd(prev: CellRun | null | undefined, next: CellRun | null, label: string) {
-  if (!next || !ended(next) || prev?.id !== next.id || ended(prev) || notified.has(next.id)) return
-  if ((next.secs ?? 0) <= NOTIFY_AFTER_SECS) return
-  notified.add(next.id)
-  void notifyIfHidden(`${label} · ${exitText(next)} · ${duration(next.secs ?? 0)}`, next.cwd)
-}
 
 /** Re-read the scope's record; concurrent asks coalesce into one more pass. */
 export async function refresh(scope: CellScope): Promise<void> {
@@ -114,12 +102,9 @@ export async function refresh(scope: CellScope): Promise<void> {
   try {
     const reply = await r.api.cell_state(scope, [...r.cells.values()].map((c) => c.ref))
     if (registry.get(key) !== r) return
-    const prev = cells.getState().scopes[key]?.states ?? {}
     const states: Record<string, CellState> = {}
     for (const s of reply.cells) {
-      const k = refKey(s.cell)
-      states[k] = s
-      announceEnd(prev[k]?.latest, s.latest, r.cells.get(k)?.label ?? 'Cell')
+      states[refKey(s.cell)] = s
     }
     patch(key, () => ({ states, kernels: reply.kernels, error: null, pass: reply.pass ?? null }))
     if (scope.type === 'doc') void readLatest(key)

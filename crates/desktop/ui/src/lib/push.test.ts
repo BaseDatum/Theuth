@@ -8,15 +8,24 @@ import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 
 const env = vi.hoisted(() => ({
   mobile: true,
-  granted: true,
+  supported: true,
+  permission: 'granted' as 'granted' | 'denied' | 'prompt' | 'unknown',
   idb: new Map<string, unknown>(),
   listeners: new Map<string, (e: { payload: unknown }) => void>(),
   callOrder: [] as string[],
 }))
 
 const mockInvoke = vi.hoisted(() =>
-  vi.fn(async (cmd: string): Promise<PushRegistration | null> => {
+  vi.fn(async (cmd: string): Promise<unknown> => {
     env.callOrder.push(`invoke:${cmd}`)
+    if (cmd === 'plugin:push|status') {
+      return {
+        supported: env.supported,
+        permission: env.permission,
+        registered: false,
+        token: null,
+      }
+    }
     if (cmd === 'plugin:push|register') {
       return { family: 1, token: 'aa'.repeat(32), app: 'io.theuth.ios', sandbox: true }
     }
@@ -34,17 +43,8 @@ const mockListen = vi.hoisted(() =>
   }),
 )
 
-const mockIsPermissionGranted = vi.hoisted(() => vi.fn(async () => env.granted))
-const mockPrimeNotifications = vi.hoisted(() => vi.fn(async () => undefined))
-
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mockInvoke }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: mockListen }))
-vi.mock('@tauri-apps/plugin-notification', () => ({
-  isPermissionGranted: mockIsPermissionGranted,
-}))
-vi.mock('@/lib/os-notify', () => ({
-  primeNotifications: mockPrimeNotifications,
-}))
 vi.mock('@/lib/platform', async (actual) => {
   const mod = await actual<typeof import('@/lib/platform')>()
   return {
@@ -69,6 +69,7 @@ import {
   pushHash,
   scanAndSwitchOnForeground,
   setPushEnabled,
+  setPushTurns,
   syncEnginePush,
   usePush,
 } from './push'
@@ -125,7 +126,8 @@ const REG_APNS_ROTATED: PushRegistration = {
 
 beforeEach(() => {
   env.mobile = true
-  env.granted = true
+  env.supported = true
+  env.permission = 'granted'
   env.idb.clear()
   env.listeners.clear()
   env.callOrder.length = 0
@@ -143,14 +145,23 @@ afterEach(() => {
   dropScope('eng-b')
 })
 
-test('primePush installs push-token and push-tapped listeners, signals plugin:push|ready, then invokes plugin:push|register', async () => {
+test('primePush installs push-token and push-tapped listeners, signals plugin:push|ready, checks plugin:push|status, then invokes plugin:push|register', async () => {
   await primePush()
   expect(env.callOrder).toEqual([
     'listen:push-token',
     'listen:push-tapped',
     'invoke:plugin:push|ready',
+    'invoke:plugin:push|status',
     'invoke:plugin:push|register',
   ])
+  expect(usePush.getState().reg).toEqual(REG_APNS)
+})
+
+test('primePush proceeds to plugin:push|register when status permission is prompt (plugin prompts natively)', async () => {
+  env.permission = 'prompt'
+  await primePush()
+  expect(mockInvoke).toHaveBeenCalledWith('plugin:push|status')
+  expect(mockInvoke).toHaveBeenCalledWith('plugin:push|register')
   expect(usePush.getState().reg).toEqual(REG_APNS)
 })
 
@@ -164,6 +175,7 @@ test('primePush tolerates plugin:push|ready rejection on older shells and still 
     'listen:push-token',
     'listen:push-tapped',
     'invoke:plugin:push|ready',
+    'invoke:plugin:push|status',
     'invoke:plugin:push|register',
   ])
   expect(usePush.getState().reg).toEqual(REG_APNS)
@@ -175,6 +187,9 @@ test('primePush coalesces concurrent calls onto one in-flight promise', async ()
   try {
     mockInvoke.mockImplementation(async (cmd: string) => {
       env.callOrder.push(`invoke:${cmd}`)
+      if (cmd === 'plugin:push|status') {
+        return { supported: true, permission: 'granted', registered: false, token: null }
+      }
       if (cmd === 'plugin:push|register') {
         return new Promise<PushRegistration | null>((resolve) => {
           resolveReg = resolve
@@ -198,6 +213,9 @@ test('primePush coalesces concurrent calls onto one in-flight promise', async ()
     // After completion, a subsequent call runs again (e.g., re-register after toggle).
     mockInvoke.mockImplementation(async (cmd: string) => {
       env.callOrder.push(`invoke:${cmd}`)
+      if (cmd === 'plugin:push|status') {
+        return { supported: true, permission: 'granted', registered: false, token: null }
+      }
       return cmd === 'plugin:push|register' ? REG_APNS_ROTATED : null
     })
     await primePush()
@@ -215,11 +233,21 @@ test('primePush is a no-op on desktop/web', async () => {
   expect(usePush.getState().reg).toBeUndefined()
 })
 
-test('primePush sets reg to null and skips register when OS notification permission is denied', async () => {
-  env.granted = false
+test('primePush sets reg to null and skips register when plugin:push|status reports denied or unsupported', async () => {
+  env.permission = 'denied'
   await primePush()
   expect(mockListen).toHaveBeenCalledTimes(2)
   expect(mockInvoke).toHaveBeenCalledWith('plugin:push|ready')
+  expect(mockInvoke).toHaveBeenCalledWith('plugin:push|status')
+  expect(mockInvoke).not.toHaveBeenCalledWith('plugin:push|register')
+  expect(usePush.getState().reg).toBeNull()
+
+  vi.clearAllMocks()
+  usePush.setState({ reg: undefined })
+  env.permission = 'granted'
+  env.supported = false
+  await primePush()
+  expect(mockInvoke).toHaveBeenCalledWith('plugin:push|status')
   expect(mockInvoke).not.toHaveBeenCalledWith('plugin:push|register')
   expect(usePush.getState().reg).toBeNull()
 })
@@ -231,13 +259,13 @@ test('primePush does not invoke register when user toggled notifications off', a
   expect(mockInvoke).not.toHaveBeenCalledWith('plugin:push|register')
 })
 
-test('syncEnginePush skips LOCAL and non-mobile, guards on discovery, deduplicates by hash, and degrades on -32601', async () => {
+test('syncEnginePush skips LOCAL and non-mobile, guards on discovery, deduplicates by hash, sends turns, and degrades on -32601', async () => {
   const call = vi.fn(async () => ({ enabled: true, relay_push: true }))
   const client = { call } as unknown as RpcClient
   const discOk = discoveryWith(['device_push_register'])
   const discOld = discoveryWith(['link_status'])
 
-  usePush.setState({ reg: REG_APNS, off: false })
+  usePush.setState({ reg: REG_APNS, off: false, turns: true })
 
   // LOCAL is always skipped.
   await syncEnginePush(LOCAL, client, discOk)
@@ -254,12 +282,12 @@ test('syncEnginePush skips LOCAL and non-mobile, guards on discovery, deduplicat
   expect(call).not.toHaveBeenCalled()
   expect(usePush.getState().states['eng-old']).toBe('unsupported')
 
-  // Supported engine registers once and persists hash.
+  // Supported engine registers once with `turns: true` and persists hash.
   await syncEnginePush('eng-a', client, discOk)
   expect(call).toHaveBeenCalledTimes(1)
-  expect(call).toHaveBeenCalledWith('device_push_register', [REG_APNS])
+  expect(call).toHaveBeenCalledWith('device_push_register', [{ ...REG_APNS, turns: true }])
   expect(usePush.getState().states['eng-a']).toEqual({ enabled: true, relay_push: true })
-  expect(usePush.getState().hashes['eng-a']).toBe(pushHash(false, REG_APNS))
+  expect(usePush.getState().hashes['eng-a']).toBe(pushHash(false, REG_APNS, true))
 
   // Repeat with unchanged hash and known state is deduplicated.
   await syncEnginePush('eng-a', client, discOk)
@@ -289,40 +317,74 @@ test('push-token rotation immediately re-syncs all open non-LOCAL scopes', async
 
   await primePush()
   expect(callA).toHaveBeenCalledTimes(1)
-  expect(callA).toHaveBeenLastCalledWith('device_push_register', [REG_APNS])
+  expect(callA).toHaveBeenLastCalledWith('device_push_register', [{ ...REG_APNS, turns: true }])
 
   // Token rotates via native event -> immediately updates open LinkTransport.
   env.listeners.get('push-token')?.({ payload: REG_APNS_ROTATED })
   await vi.waitFor(() => expect(callA).toHaveBeenCalledTimes(2))
-  expect(callA).toHaveBeenLastCalledWith('device_push_register', [REG_APNS_ROTATED])
+  expect(callA).toHaveBeenLastCalledWith('device_push_register', [{ ...REG_APNS_ROTATED, turns: true }])
   expect(usePush.getState().reg).toEqual(REG_APNS_ROTATED)
 })
 
-test('setPushEnabled(false) unregisters and clears token on open engines; setPushEnabled(true) re-primes and re-registers', async () => {
+test('setPushEnabled(false) unregisters and clears token on open engines; setPushEnabled(true) re-registers preserving turns', async () => {
   const callA = vi.fn(async () => ({ enabled: true, relay_push: true }))
   const clientA = { call: callA } as unknown as RpcClient
   const discOk = discoveryWith(['device_push_register'])
 
   useEngines.setState({ engines: [fakeEngine('eng-a')], active: 'eng-a', hydrated: true })
   scope('eng-a').connection.setState({ client: clientA, state: 'open', discovery: discOk })
-  usePush.setState({ reg: REG_APNS, off: false })
+  usePush.setState({ reg: REG_APNS, off: false, turns: false })
 
   await setPushEnabled(false)
   expect(usePush.getState().off).toBe(true)
   expect(usePush.getState().reg).toBeNull()
-  expect(env.idb.get('identity:push:prefs')).toEqual({ off: true })
+  expect(env.idb.get('identity:push:prefs')).toEqual({ off: true, turns: false })
   expect(mockInvoke).toHaveBeenCalledWith('plugin:push|unregister')
   expect(callA).toHaveBeenLastCalledWith('device_push_register', [null])
 
   await setPushEnabled(true)
   expect(usePush.getState().off).toBe(false)
-  expect(env.idb.get('identity:push:prefs')).toEqual({ off: false })
-  expect(mockPrimeNotifications).toHaveBeenCalledOnce()
+  expect(env.idb.get('identity:push:prefs')).toEqual({ off: false, turns: false })
   expect(mockInvoke).toHaveBeenCalledWith('plugin:push|register')
-  expect(callA).toHaveBeenLastCalledWith('device_push_register', [REG_APNS])
+  expect(callA).toHaveBeenLastCalledWith('device_push_register', [{ ...REG_APNS, turns: false }])
 })
 
-test('hydratePushPrefs restores off flag and hashes from IDB identity store and unregisters open engines when off', async () => {
+test('setPushTurns persists turns pref in push:prefs and re-registers all open engines with updated turns payload', async () => {
+  const callA = vi.fn(async () => ({ enabled: true, relay_push: true }))
+  const callB = vi.fn(async () => ({ enabled: true, relay_push: true }))
+  const discOk = discoveryWith(['device_push_register'])
+
+  useEngines.setState({ engines: [fakeEngine('eng-a'), fakeEngine('eng-b')], active: 'eng-a', hydrated: true })
+  scope('eng-a').connection.setState({ client: { call: callA } as unknown as RpcClient, state: 'open', discovery: discOk })
+  scope('eng-b').connection.setState({ client: { call: callB } as unknown as RpcClient, state: 'open', discovery: discOk })
+  usePush.setState({
+    reg: REG_APNS,
+    off: false,
+    turns: true,
+    states: {
+      'eng-a': { enabled: true, relay_push: true },
+      'eng-b': { enabled: true, relay_push: true },
+    },
+    hashes: {
+      'eng-a': pushHash(false, REG_APNS, true),
+      'eng-b': pushHash(false, REG_APNS, true),
+    },
+  })
+
+  await setPushTurns(false)
+  expect(usePush.getState().turns).toBe(false)
+  expect(env.idb.get('identity:push:prefs')).toEqual({ off: false, turns: false })
+  expect(callA).toHaveBeenCalledWith('device_push_register', [{ ...REG_APNS, turns: false }])
+  expect(callB).toHaveBeenCalledWith('device_push_register', [{ ...REG_APNS, turns: false }])
+
+  await setPushTurns(true)
+  expect(usePush.getState().turns).toBe(true)
+  expect(env.idb.get('identity:push:prefs')).toEqual({ off: false, turns: true })
+  expect(callA).toHaveBeenLastCalledWith('device_push_register', [{ ...REG_APNS, turns: true }])
+  expect(callB).toHaveBeenLastCalledWith('device_push_register', [{ ...REG_APNS, turns: true }])
+})
+
+test('hydratePushPrefs restores off/turns flags and hashes from IDB and re-syncs open engines when off or turns=false', async () => {
   const callA = vi.fn(async () => ({ enabled: true, relay_push: true }))
   const clientA = { call: callA } as unknown as RpcClient
   const discOk = discoveryWith(['device_push_register'])
@@ -333,16 +395,34 @@ test('hydratePushPrefs restores off flag and hashes from IDB identity store and 
   usePush.setState({
     reg: REG_APNS,
     off: false,
+    turns: true,
     states: { 'eng-a': { enabled: true, relay_push: true } },
-    hashes: { 'eng-a': pushHash(false, REG_APNS) },
+    hashes: { 'eng-a': pushHash(false, REG_APNS, true) },
   })
 
-  env.idb.set('identity:push:prefs', { off: true })
+  env.idb.set('identity:push:prefs', { off: false, turns: false })
   env.idb.set('identity:push:hashes', { 'eng-b': 'h1' })
 
   await hydratePushPrefs()
-  expect(usePush.getState().off).toBe(true)
+  expect(usePush.getState().off).toBe(false)
+  expect(usePush.getState().turns).toBe(false)
   expect(usePush.getState().hashes['eng-b']).toBe('h1')
+  await vi.waitFor(() => expect(callA).toHaveBeenCalledWith('device_push_register', [{ ...REG_APNS, turns: false }]))
+
+  // Reset and check off: true unregisters open engines too.
+  _resetPushForTest()
+  callA.mockClear()
+  usePush.setState({
+    reg: REG_APNS,
+    off: false,
+    turns: true,
+    states: { 'eng-a': { enabled: true, relay_push: true } },
+    hashes: { 'eng-a': pushHash(false, REG_APNS, true) },
+  })
+  env.idb.set('identity:push:prefs', { off: true })
+  await hydratePushPrefs()
+  expect(usePush.getState().off).toBe(true)
+  expect(usePush.getState().turns).toBe(true)
   await vi.waitFor(() => expect(callA).toHaveBeenCalledWith('device_push_register', [null]))
 })
 

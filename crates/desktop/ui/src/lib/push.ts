@@ -3,13 +3,12 @@
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { isPermissionGranted } from '@tauri-apps/plugin-notification'
 import { type StoreApi, type UseBoundStore, create } from 'zustand'
-import { primeNotifications } from '@/lib/os-notify'
 import { isMobile } from '@/lib/platform'
 import { LOCAL, useEngines } from '@/link/engines'
 import { idbGet, idbPut } from '@/link/idb'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
+import type { PushRegistration as RpcPushRegistration } from '@/rpc/bindings/method.nodes.input'
 import { type RpcClient, RpcError } from '@/rpc/client'
 import { type Discovery, UnsupportedCapability, ready, supports } from '@/rpc/discovery'
 import { scope } from '@/store/engine-scope'
@@ -20,6 +19,9 @@ export type PushRegistration = {
   app: string
   sandbox: boolean
 }
+
+// TODO(bindings): remove local `turns` widening once `method.nodes.input.ts` PushRegistration includes `turns?: boolean | null`.
+type PushRegisterPayload = RpcPushRegistration & { turns?: boolean | null }
 
 export type PushState = {
   enabled: boolean
@@ -38,9 +40,11 @@ export type PushStore = {
   reg: PushRegistration | null | undefined
   /** User's device-local Notifications switch (persisted in IDB `link` store `identity` under key `'push:prefs'`). */
   off: boolean
+  /** Whether this device receives turn-finished pushes (persisted in `'push:prefs'`, default true). */
+  turns: boolean
   /** Per-engine registration outcome keyed by engineId. */
   states: Record<string, PushState | 'unsupported'>
-  /** Last registered hash(reg, off) per engineId, persisted in IDB `identity` under `'push:hashes'`. */
+  /** Last registered hash(reg, off, turns) per engineId, persisted in IDB `identity` under `'push:hashes'`. */
   hashes: Record<string, string>
 }
 
@@ -49,11 +53,12 @@ const HASHES_KEY = 'push:hashes'
 const FOREGROUND_SCAN_GAP_MS = 5_000
 const ALERT_WINDOW_SLACK_MS = 5_000
 
-type PersistedPrefs = { off: boolean }
+type PersistedPrefs = { off: boolean; turns?: boolean }
 
 export const usePush: UseBoundStore<StoreApi<PushStore>> = create<PushStore>()(() => ({
   reg: undefined,
   off: false,
+  turns: true,
   states: {},
   hashes: {},
 }))
@@ -67,9 +72,9 @@ let hiddenAt = 0
 let scanInFlight: Promise<void> | undefined
 
 /** Canonical hash for deduplicating `device_push_register` calls per engine. */
-export function pushHash(off: boolean, reg: PushRegistration | null | undefined): string {
+export function pushHash(off: boolean, reg: PushRegistration | null | undefined, turns = true): string {
   const eff = off ? null : (reg ?? null)
-  return JSON.stringify([off, eff?.family, eff?.token, eff?.app, eff?.sandbox])
+  return JSON.stringify([off, eff?.family, eff?.token, eff?.app, eff?.sandbox, off ? null : turns])
 }
 
 function isMethodNotFound(e: unknown): boolean {
@@ -87,9 +92,11 @@ export function hydratePushPrefs(): Promise<void> {
     ])
     usePush.setState((s) => ({
       off: typeof prefs?.off === 'boolean' ? prefs.off : s.off,
+      turns: typeof prefs?.turns === 'boolean' ? prefs.turns : s.turns,
       hashes: hashes && typeof hashes === 'object' ? { ...hashes, ...s.hashes } : s.hashes,
     }))
-    if (usePush.getState().off) {
+    const { off, turns } = usePush.getState()
+    if (off || !turns) {
       void syncAllOpenEngines()
     }
   })()
@@ -122,8 +129,9 @@ function ensureListeners(): Promise<void> {
 
 /**
  * Mobile push bootstrap (42 §8.1): installs `push-token` and `push-tapped` listeners
- * BEFORE invoking `plugin:push|register`, then syncs all currently open paired engines.
- * Concurrent invocations coalesce onto the active in-flight promise.
+ * BEFORE invoking `plugin:push|register`, checks `plugin:push|status` for support/denial,
+ * then syncs all currently open paired engines. Concurrent invocations coalesce onto the
+ * active in-flight promise.
  */
 export function primePush(): Promise<void> {
   if (!isMobile()) return Promise.resolve()
@@ -131,8 +139,8 @@ export function primePush(): Promise<void> {
   primeInFlight = (async () => {
     await ensureListeners()
     if (usePush.getState().off) return
-    const granted = await isPermissionGranted().catch(() => false)
-    if (!granted) {
+    const status = await pushStatus()
+    if (status && (!status.supported || status.permission === 'denied')) {
       usePush.setState({ reg: null })
       await syncAllOpenEngines()
       return
@@ -156,12 +164,13 @@ export function primePush(): Promise<void> {
 /**
  * Toggle device-local push notifications (Settings › This <device> › Notifications, 42 §8.3).
  * Turning off unregisters from the OS and sends `device_push_register(null)` to every open paired engine.
- * Turning on prompts for OS permission (and creates Android channels), registers, and syncs open engines.
+ * Turning on registers via `tauri-plugin-push` (which requests OS permission natively) and syncs open engines.
  */
 export async function setPushEnabled(on: boolean): Promise<void> {
+  const { turns } = usePush.getState()
   if (!on) {
     usePush.setState({ off: true, reg: null })
-    await idbPut('identity', PREFS_KEY, { off: true } satisfies PersistedPrefs).catch(() => undefined)
+    await idbPut('identity', PREFS_KEY, { off: true, turns } satisfies PersistedPrefs).catch(() => undefined)
     if (isMobile()) {
       await invoke<void>('plugin:push|unregister').catch(() => undefined)
       await syncAllOpenEngines()
@@ -169,10 +178,22 @@ export async function setPushEnabled(on: boolean): Promise<void> {
     return
   }
   usePush.setState({ off: false })
-  await idbPut('identity', PREFS_KEY, { off: false } satisfies PersistedPrefs).catch(() => undefined)
+  await idbPut('identity', PREFS_KEY, { off: false, turns } satisfies PersistedPrefs).catch(() => undefined)
   if (isMobile()) {
-    await primeNotifications()
     await primePush()
+  }
+}
+
+/**
+ * Toggle turn-finished push notifications for this device.
+ * Persists in `'push:prefs'` and re-registers with every open paired engine.
+ */
+export async function setPushTurns(turns: boolean): Promise<void> {
+  const { off } = usePush.getState()
+  usePush.setState({ turns })
+  await idbPut('identity', PREFS_KEY, { off, turns } satisfies PersistedPrefs).catch(() => undefined)
+  if (isMobile()) {
+    await syncAllOpenEngines()
   }
 }
 
@@ -195,11 +216,11 @@ export async function syncEnginePush(
     )
     return
   }
-  const { off, reg, hashes, states } = usePush.getState()
+  const { off, turns, reg, hashes, states } = usePush.getState()
   // Wait for `primePush()` to resolve the platform token before registering when enabled.
   if (!off && reg === undefined) return
-  const payload: PushRegistration | null = off ? null : (reg ?? null)
-  const hash = pushHash(off, reg)
+  const payload: PushRegisterPayload | null = off || !reg ? null : { ...reg, turns }
+  const hash = pushHash(off, reg, turns)
   if (!force && hashes[engineId] === hash && states[engineId] !== undefined) return
   try {
     const state = await client.call<PushState>('device_push_register', [payload])
@@ -304,5 +325,5 @@ export function _resetPushForTest(): void {
   unlistenTapped = undefined
   hiddenAt = 0
   scanInFlight = undefined
-  usePush.setState({ reg: undefined, off: false, states: {}, hashes: {} })
+  usePush.setState({ reg: undefined, off: false, turns: true, states: {}, hashes: {} })
 }

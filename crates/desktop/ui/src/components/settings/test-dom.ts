@@ -1,8 +1,20 @@
 // Test-only: a DOM for the tests that mount. Import it FIRST: Radix's Portal decides at import time whether a DOM exists.
 // The apps package carries the repo's jsdom.
+import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
 
-const { JSDOM } = createRequire(import.meta.url)('../../../../../../packages/apps/node_modules/jsdom')
+const req = createRequire(import.meta.url)
+const jsdomPath = (() => {
+  const local = '../../../../../../packages/apps/node_modules/jsdom'
+  try {
+    return req.resolve(local)
+  } catch {
+    const nm = realpathSync(new URL('../../../node_modules', import.meta.url))
+    return resolve(nm, '../../../../packages/apps/node_modules/jsdom')
+  }
+})()
+const { JSDOM } = req(jsdomPath)
 const { window } = new JSDOM('<!doctype html><body></body>', { pretendToBeVisual: true })
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })
 Object.assign(globalThis, { window, self: window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } })

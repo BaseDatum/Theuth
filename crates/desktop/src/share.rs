@@ -1,14 +1,13 @@
 //! 210 §7.4 item 2 (G4): the tray's "Stop public sharing (N)" calls the local engine's `share_stop("all")` from the
 //! shell itself, over the same plain-HTTP JSON-RPC `models.rs` uses (the daemon serves HTTP next to WebSocket;
 //! `?token=` authorises, and a token holder is the owner). So Stop all works with the main window hidden, closed
-//! (close only hides it) or its webview wedged. The outcome goes to a native notification and, as
-//! [`STOPPED_EVENT`], to the webview, whose strip then says when the edge stop is still pending.
+//! (close only hides it) or its webview wedged. The outcome is logged and emitted as [`STOPPED_EVENT`] to the
+//! webview, whose strip then says when the edge stop is still pending.
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_notification::NotificationExt;
 
 use crate::launch;
 
@@ -45,9 +44,16 @@ pub(crate) fn stop_all(app: &AppHandle) {
         {
             tracing::warn!(error = %e, "emit {STOPPED_EVENT}");
         }
-        let (title, body) = outcome_text(&result);
-        if let Err(e) = app.notification().builder().title(title).body(body).show() {
-            tracing::warn!(error = %e, "share stop notification");
+        match &result {
+            Ok(Stopped { stopped, edge_pending: None }) => {
+                tracing::info!(stopped, "public sharing stopped");
+            }
+            Ok(Stopped { stopped, edge_pending: Some(why) }) => {
+                tracing::warn!(stopped, edge_pending = %why, "public sharing: edge stop pending");
+            }
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "stop public sharing failed");
+            }
         }
     });
 }
@@ -80,24 +86,6 @@ pub(crate) async fn call_stop_all(ws_url: &str) -> anyhow::Result<Stopped> {
         (_, Some(e)) => anyhow::bail!("{}", e.message),
         (Some(s), None) => Ok(s),
         (None, None) => anyhow::bail!("share_stop answered nothing"),
-    }
-}
-
-/// Notification title and body for the outcome.
-pub(crate) fn outcome_text(r: &anyhow::Result<Stopped>) -> (String, String) {
-    match r {
-        Ok(Stopped { stopped, edge_pending: None }) => (
-            "Public sharing stopped".into(),
-            match stopped {
-                1 => "Stopped 1 public share.".into(),
-                n => format!("Stopped {n} public shares."),
-            },
-        ),
-        Ok(Stopped { stopped, edge_pending: Some(why) }) => (
-            "Public sharing: edge stop pending".into(),
-            format!("Stopped {stopped} here. The edge has not confirmed the stop ({why}); theuth retries when it reconnects."),
-        ),
-        Err(e) => ("Stop public sharing failed".into(), format!("{e:#}")),
     }
 }
 
@@ -142,9 +130,6 @@ mod tests {
         let req = seen.await.unwrap();
         assert!(req.starts_with("POST /?token=tok HTTP/1.1"), "{req}");
         assert!(req.contains(r#""method":"share_stop""#) && req.contains(r#""params":["all"]"#), "{req}");
-        let (title, body) = outcome_text(&Ok(got));
-        assert_eq!(title, "Public sharing: edge stop pending");
-        assert!(body.contains("Stopped 2 here") && body.contains("edge detached"), "{body}");
     }
 
     #[tokio::test]
@@ -152,9 +137,9 @@ mod tests {
         let (url, _) = daemon_once(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"no share engine"}}"#).await;
         let err = call_stop_all(&url).await.unwrap_err();
         assert_eq!(err.to_string(), "no share engine");
-        assert_eq!(
-            outcome_text(&Ok(Stopped { stopped: 1, edge_pending: None })),
-            ("Public sharing stopped".into(), "Stopped 1 public share.".into())
-        );
+
+        let (url_ok, _) = daemon_once(r#"{"jsonrpc":"2.0","id":1,"result":{"stopped":1}}"#).await;
+        let got = call_stop_all(&url_ok).await.unwrap();
+        assert_eq!(got, Stopped { stopped: 1, edge_pending: None });
     }
 }

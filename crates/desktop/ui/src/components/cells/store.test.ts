@@ -1,7 +1,11 @@
 import { expect, test, vi } from 'vitest'
+
+const mockNotifyIfHidden = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/os-notify', () => ({ notifyIfHidden: mockNotifyIfHidden }))
+
 import type { PassEnd } from "@/rpc/bindings/method.cells.output"
 import { RpcError } from '@/rpc/client'
-import { cells, duration, exitText, lastPass, mintId, press, refKey, register, registeredCells, scopeKey } from './store'
+import { cells, duration, exitText, lastPass, mintId, press, refKey, refresh, register, registeredCells, scopeKey } from './store'
 import { dispatch } from '@/store/sessions'
 import { SESSION, chatRef, fakeApi, run, spec, state } from './test-fixtures'
 
@@ -91,5 +95,21 @@ test('184 §6.5: CellLatestChanged for an open note re-reads cell_latest; other 
   dispatch([{key: 'document.cell-latest@1', event: { type: 'CellLatestChanged', doc: 'other' } as never}])
   dispatch([{key: 'document.cell-latest@1', event: { type: 'CellLatestChanged', doc } as never}])
   await vi.waitFor(() => expect(reads()).toBe(before + 1))
+  off()
+})
+
+test('long cell runs finishing do not raise local OS notifications', async () => {
+  mockNotifyIfHidden.mockClear()
+  const scope = { type: 'session', id: SESSION } as const
+  const ref = chatRef(1, 'long')
+  let latest = run({ id: 'r_LONG', cell: ref, state: 'running', secs: 0 })
+  const { api } = fakeApi({ cell_state: () => ({ cells: [state(ref, { latest })], kernels: [] }) })
+  const off = register(api, scope, { ref, spec: spec(0), label: 'Long job' })
+  await vi.waitFor(() => expect(cells.getState().scopes[scopeKey(scope)]?.states[refKey(ref)]?.latest?.state).toBe('running'))
+
+  latest = run({ id: 'r_LONG', cell: ref, state: 'done', secs: 45 })
+  await refresh(scope)
+  expect(cells.getState().scopes[scopeKey(scope)]?.states[refKey(ref)]?.latest?.state).toBe('done')
+  expect(mockNotifyIfHidden).not.toHaveBeenCalled()
   off()
 })
