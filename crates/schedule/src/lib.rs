@@ -1193,10 +1193,18 @@ struct DebounceFire {
     r#gen: u64,
 }
 
+/// Maximum byte length of a debounce key before SHA-256 hashing (231 §3).
+const DEBOUNCE_KEY_MAX_BYTES: usize = 128;
+
+/// Maximum distinct pending debounce slots per `on:` routine (231 §3).
+const DEBOUNCE_MAX_SLOTS_PER_ROUTINE: usize = 256;
+
 /// One pending in-memory debounce slot for an `on:` routine (231 §3).
+/// Stores only the pre-rendered `<event … untrusted_data="true">` block (projected `pass:` fields,
+/// redacted and capped at 4 KiB) — never the full raw webhook body.
 struct DebounceSlot {
     r#gen: u64,
-    event: InboundEvent,
+    block: String,
     timer: Option<tokio::task::AbortHandle>,
 }
 
@@ -1225,8 +1233,8 @@ pub struct Schedule {
     checking: HashSet<String>,
     /// `mode: queue` pending payloads, one per watcher, newest wins (40 §1.9); memory only.
     pending: HashMap<String, WhenFire>,
-    /// `mode: queue` pending webhook events, one per `on:` routine, newest wins (231 §3).
-    pending_events: HashMap<String, InboundEvent>,
+    /// `mode: queue` pending rendered `<event>` blocks, one per `on:` routine, newest wins (231 §3).
+    pending_events: HashMap<String, String>,
     /// In-memory per-`(routine, key)` latest-wins debounce slots (231 §3).
     debounced: HashMap<(String, String), DebounceSlot>,
     /// Monotonic generation counter for debounce timers.
@@ -1873,11 +1881,18 @@ impl Schedule {
                     // XTICK: a stamp that changed is a claim from elsewhere, not a create here.
                     let claimed =
                         spec.as_ref().ok().and_then(|s| s.engine.as_deref()) != stamp_of(e);
+                    let old_on = e.spec.as_ref().ok().and_then(file::Spec::on_event).cloned();
+                    let new_on = spec.as_ref().ok().and_then(file::Spec::on_event);
+                    let on_changed = old_on.as_ref() != new_on;
                     e.next = next_of(&spec, now, e.last);
                     e.spec = spec;
                     e.raw = raw;
                     if claimed || !here {
                         e.hold_first(now);
+                    }
+                    if on_changed {
+                        self.pending_events.remove(&name);
+                        self.clear_debounce_for(&name);
                     }
                 }
                 None => {
@@ -3016,15 +3031,21 @@ impl Schedule {
         }
         // 231 §3: `mode: queue` for an `on:` routine delivers the latest queued event when the run ends.
         if run_succeeded(kind)
-            && let Some(ev) = self.pending_events.remove(&name)
-            && let Some(on) = self
-                .entries
-                .get(&name)
-                .and_then(|e| e.spec.as_ref().ok())
-                .and_then(file::Spec::on_event)
-                .cloned()
+            && let Some(block) = self.pending_events.remove(&name)
         {
-            let _ = Box::pin(self.fire_event_now(&name, &on, &ev, Local::now())).await;
+            let hub = mesh::is_hub();
+            let me = mesh::self_id().or_else(|| self.me.clone());
+            if let Some(entry) = self.entries.get(&name)
+                && self.fires_here(entry, hub, me.as_deref())
+                && let Some(on) = entry
+                    .spec
+                    .as_ref()
+                    .ok()
+                    .and_then(file::Spec::on_event)
+                    .cloned()
+            {
+                let _ = Box::pin(self.fire_event_now(&name, &on, &block, Local::now())).await;
+            }
         }
     }
 
@@ -3367,16 +3388,41 @@ impl Schedule {
                 });
                 continue;
             }
-            if let Some(dur) = on.debounce
+            let block = event_match::render_event_block(&m.event, &on.pass);
+            // Replay (`only: Some(_)` with `dry_run == false`) fires immediately, bypassing debounce.
+            let is_replay = m.only.is_some();
+            if !is_replay
+                && let Some(dur) = on.debounce
                 && !dur.is_zero()
             {
                 let key = debounce_key(&on, &m.event.body);
                 self.debounce_seq = self.debounce_seq.wrapping_add(1);
                 let r#gen = self.debounce_seq;
-                if let Some(prev) = self.debounced.remove(&(name.clone(), key.clone()))
-                    && let Some(t) = prev.timer
-                {
-                    t.abort();
+                let mut throttled_oldest = false;
+                if let Some(prev) = self.debounced.remove(&(name.clone(), key.clone())) {
+                    if let Some(t) = prev.timer {
+                        t.abort();
+                    }
+                } else {
+                    let count = self
+                        .debounced
+                        .keys()
+                        .filter(|(routine, _)| routine == &name)
+                        .count();
+                    if count >= DEBOUNCE_MAX_SLOTS_PER_ROUTINE
+                        && let Some(oldest_k) = self
+                            .debounced
+                            .iter()
+                            .filter(|((routine, _), _)| routine == &name)
+                            .min_by_key(|(_, slot)| slot.r#gen)
+                            .map(|(k, _)| k.clone())
+                        && let Some(evicted) = self.debounced.remove(&oldest_k)
+                    {
+                        if let Some(t) = evicted.timer {
+                            t.abort();
+                        }
+                        throttled_oldest = true;
+                    }
                 }
                 let timer = actor.map(|me_ref| {
                     let me_ref = me_ref.clone();
@@ -3398,19 +3444,30 @@ impl Schedule {
                     (name.clone(), key),
                     DebounceSlot {
                         r#gen,
-                        event: m.event.clone(),
+                        block,
                         timer,
                     },
                 );
-                out.push(EventMatch {
-                    routine: name,
-                    outcome: "debounced".to_owned(),
-                    reason: None,
-                    target: None,
-                });
+                if throttled_oldest {
+                    out.push(EventMatch {
+                        routine: name,
+                        outcome: "throttled".to_owned(),
+                        reason: Some(format!(
+                            "debounce slot cap ({DEBOUNCE_MAX_SLOTS_PER_ROUTINE}) reached; dropped oldest"
+                        )),
+                        target: None,
+                    });
+                } else {
+                    out.push(EventMatch {
+                        routine: name,
+                        outcome: "debounced".to_owned(),
+                        reason: None,
+                        target: None,
+                    });
+                }
                 continue;
             }
-            out.push(self.fire_event_now(&name, &on, &m.event, now).await);
+            out.push(self.fire_event_now(&name, &on, &block, now).await);
         }
         out
     }
@@ -3422,7 +3479,7 @@ impl Schedule {
         &mut self,
         name: &str,
         on: &file::OnEvent,
-        ev: &InboundEvent,
+        block: &str,
         now: DateTime<Local>,
     ) -> EventMatch {
         let Some(entry) = self.entries.get(name) else {
@@ -3494,7 +3551,7 @@ impl Schedule {
             match spec.mode {
                 file::Mode::Skip => {}
                 file::Mode::Queue => {
-                    self.pending_events.insert(name.to_owned(), ev.clone());
+                    self.pending_events.insert(name.to_owned(), block.to_owned());
                     self.row(name, now, "queued").await;
                     return EventMatch {
                         routine: name.to_owned(),
@@ -3508,9 +3565,8 @@ impl Schedule {
                 }
             }
         }
-        let block = event_match::render_event_block(ev, &on.pass);
         match self
-            .fire_with(name, now, false, None, None, Some(&block))
+            .fire_with(name, now, false, None, None, Some(block))
             .await
         {
             Ok(fired) => {
@@ -3549,28 +3605,42 @@ impl Schedule {
         let Some(slot) = self.debounced.remove(&(routine.to_owned(), key.to_owned())) else {
             return;
         };
-        let Some(on) = self
-            .entries
-            .get(routine)
-            .and_then(|e| e.spec.as_ref().ok())
+        let hub = mesh::is_hub();
+        let me = mesh::self_id().or_else(|| self.me.clone());
+        let Some(entry) = self.entries.get(routine) else {
+            return;
+        };
+        if !self.fires_here(entry, hub, me.as_deref()) {
+            return;
+        }
+        let Some(on) = entry
+            .spec
+            .as_ref()
+            .ok()
             .and_then(file::Spec::on_event)
             .cloned()
         else {
             return;
         };
-        let _ = self.fire_event_now(routine, &on, &slot.event, now).await;
+        let _ = self.fire_event_now(routine, &on, &slot.block, now).await;
     }
 }
 
 /// Extract the debounce/grouping key string for an `on:` routine from `body`.
+/// Keys longer than [`DEBOUNCE_KEY_MAX_BYTES`] are SHA-256 hashed so memory stays bounded.
 fn debounce_key(on: &file::OnEvent, body: &serde_json::Value) -> String {
-    match &on.key {
+    let raw = match &on.key {
         None => String::new(),
         Some(path) => match event_match::lookup(body, path) {
             None | Some(serde_json::Value::Null) => String::new(),
             Some(serde_json::Value::String(s)) => s.clone(),
             Some(v) => v.to_string(),
         },
+    };
+    if raw.len() > DEBOUNCE_KEY_MAX_BYTES {
+        format!("sha256:{}", platform::sha256::hex(raw.as_bytes()))
+    } else {
+        raw
     }
 }
 
@@ -7031,5 +7101,284 @@ mod event_dispatch_tests {
             "{capped:?}"
         );
         assert_eq!(rec.calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn debounce_caps_key_length_slots_and_stores_only_projected_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _rec) = actor(
+            dir.path(),
+            &[(
+                "deb",
+                "---\non:\n  event: hook\n  type: push\n  pass: [k]\n  debounce: 60s\n  key: k\nagent: ops\n---\nhandle\n",
+            )],
+        )
+        .await;
+
+        let t0 = Local::now();
+
+        // 1. Key longer than 128 B is hashed; raw non-pass body field is never stored in DebounceSlot.
+        let long_key = "k".repeat(500);
+        let r_long = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: ev(
+                        "hook",
+                        "push",
+                        "ev_long",
+                        json!({
+                            "k": long_key,
+                            "unlisted_giant_blob": "Z".repeat(20_000),
+                        }),
+                    ),
+                    dry_run: false,
+                    only: None,
+                },
+                t0,
+                None,
+            )
+            .await;
+        assert_eq!(r_long.len(), 1);
+        assert_eq!(r_long[0].outcome, "debounced");
+        assert_eq!(s.debounced.len(), 1);
+        let ((_, stored_key), stored_slot) = s.debounced.iter().next().unwrap();
+        assert!(
+            stored_key.len() <= DEBOUNCE_KEY_MAX_BYTES,
+            "key exceeded 128B: {}",
+            stored_key.len()
+        );
+        assert!(stored_key.starts_with("sha256:"), "{stored_key}");
+        assert!(
+            !stored_slot.block.contains("unlisted_giant_blob"),
+            "DebounceSlot must not retain unprojected body fields"
+        );
+        assert!(
+            !stored_slot.block.contains("ZZZZZZ"),
+            "DebounceSlot must not retain unprojected body payload"
+        );
+
+        // Clear to test exact 256-slot cap cleanly.
+        s.debounced.clear();
+
+        for i in 0..DEBOUNCE_MAX_SLOTS_PER_ROUTINE {
+            let r = s
+                .dispatch_event(
+                    DispatchEvent {
+                        event: ev("hook", "push", &format!("ev_{i}"), json!({ "k": format!("key-{i}") })),
+                        dry_run: false,
+                        only: None,
+                    },
+                    t0,
+                    None,
+                )
+                .await;
+            assert_eq!(r[0].outcome, "debounced", "slot {i}");
+        }
+        assert_eq!(s.debounced.len(), DEBOUNCE_MAX_SLOTS_PER_ROUTINE);
+        assert!(s.debounced.contains_key(&("deb".to_owned(), "key-0".to_owned())));
+
+        // 257th distinct key drops oldest (key-0), keeps total at 256, and reports outcome "throttled".
+        let r_over = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: ev("hook", "push", "ev_over", json!({ "k": "key-overflow" })),
+                    dry_run: false,
+                    only: None,
+                },
+                t0,
+                None,
+            )
+            .await;
+        assert_eq!(r_over.len(), 1);
+        assert_eq!(r_over[0].outcome, "throttled");
+        assert_eq!(s.debounced.len(), DEBOUNCE_MAX_SLOTS_PER_ROUTINE);
+        assert!(
+            !s.debounced.contains_key(&("deb".to_owned(), "key-0".to_owned())),
+            "oldest slot key-0 must be evicted"
+        );
+        assert!(s.debounced.contains_key(&("deb".to_owned(), "key-1".to_owned())));
+        assert!(s.debounced.contains_key(&("deb".to_owned(), "key-overflow".to_owned())));
+
+        // Updating an already-present key does NOT evict or throttle.
+        let r_upd = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: ev("hook", "push", "ev_upd", json!({ "k": "key-1" })),
+                    dry_run: false,
+                    only: None,
+                },
+                t0,
+                None,
+            )
+            .await;
+        assert_eq!(r_upd[0].outcome, "debounced");
+        assert_eq!(s.debounced.len(), DEBOUNCE_MAX_SLOTS_PER_ROUTINE);
+    }
+
+    #[tokio::test]
+    async fn debounce_and_pending_cleared_on_edit_and_fires_here_rechecked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[(
+                "editable",
+                "---\non:\n  event: hook\n  type: push\n  pass: [a]\n  debounce: 60s\n  key: a\nagent: ops\n---\nhandle\n",
+            )],
+        )
+        .await;
+
+        let t0 = Local::now();
+        let r = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: ev("hook", "push", "ev_1", json!({ "a": "k1" })),
+                    dry_run: false,
+                    only: None,
+                },
+                t0,
+                None,
+            )
+            .await;
+        assert_eq!(r[0].outcome, "debounced");
+        s.pending_events
+            .insert("editable".into(), "<event>queued</event>".into());
+        assert_eq!(s.debounced.len(), 1);
+        assert_eq!(s.pending_events.len(), 1);
+
+        // Editing `on:` spec and rescanning clears both debounced slots and pending_events.
+        std::fs::write(
+            dir.path().join("schedules/editable.md"),
+            "---\non:\n  event: hook\n  type: push\n  pass: [b]\n  debounce: 60s\n  key: b\nagent: ops\n---\nhandle\n",
+        )
+        .unwrap();
+        s.rescan(t0).await;
+        assert!(s.debounced.is_empty(), "debounced must clear when on: changes");
+        assert!(
+            s.pending_events.is_empty(),
+            "pending_events must clear when on: changes"
+        );
+
+        // Re-debounce an event, then transfer routine ownership to a peer engine -> fire_debounced
+        // must re-check fires_here and refuse to fire.
+        let r2 = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: ev("hook", "push", "ev_2", json!({ "b": "k2" })),
+                    dry_run: false,
+                    only: None,
+                },
+                t0,
+                None,
+            )
+            .await;
+        assert_eq!(r2[0].outcome, "debounced");
+        let gen2 = s.debounced[&("editable".into(), "k2".into())].r#gen;
+        std::fs::write(
+            dir.path().join("schedules/editable.md"),
+            "---\non:\n  event: hook\n  type: push\n  pass: [b]\n  debounce: 60s\n  key: b\nengine: peer-engine-9999\nagent: ops\n---\nhandle\n",
+        )
+        .unwrap();
+        s.me = Some("my-engine-1111".into());
+        s.peered = true;
+        s.fake_paired = Some(|id| Some(id == "peer-engine-9999"));
+        // Note: on: didn't change, only engine: changed -> slot still exists until fire_debounced checks fires_here.
+        s.rescan(t0).await;
+        s.fire_debounced("editable", "k2", gen2, t0).await;
+        assert!(
+            rec.calls.lock().unwrap().is_empty(),
+            "fire_debounced must not fire when fires_here is false"
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_bypasses_debounce_and_fires_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[(
+                "deb-replay",
+                "---\non:\n  event: hook\n  type: push\n  pass: [msg]\n  debounce: 60s\nagent: ops\n---\nhandle\n",
+            )],
+        )
+        .await;
+
+        let t0 = Local::now();
+        // Normal dispatch debounces.
+        let normal = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: ev("hook", "push", "ev_n", json!({ "msg": "norm" })),
+                    dry_run: false,
+                    only: None,
+                },
+                t0,
+                None,
+            )
+            .await;
+        assert_eq!(normal[0].outcome, "debounced");
+        assert!(rec.calls.lock().unwrap().is_empty());
+
+        // Replay (`only: Some(_)`, `dry_run: false`) bypasses debounce and fires immediately.
+        let replayed = s
+            .dispatch_event(
+                DispatchEvent {
+                    event: ev("hook", "push", "ev_r", json!({ "msg": "replay-now" })),
+                    dry_run: false,
+                    only: Some("deb-replay".into()),
+                },
+                t0,
+                None,
+            )
+            .await;
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(replayed[0].outcome, "fired");
+        assert_eq!(rec.calls.lock().unwrap().len(), 1);
+        assert!(rec.calls.lock().unwrap()[0].3.contains("replay-now"));
+    }
+
+    #[test]
+    fn render_on_quotes_debounce_with_yaml_str() {
+        let cfg = file::OnEventConfig {
+            event: "github".into(),
+            r#type: Some(file::StringOrList::One("push".into())),
+            debounce: Some("30s\nevery: 1m".into()),
+            ..Default::default()
+        };
+        let rendered = file::render(&file::FileArgs {
+            cron: None,
+            every: None,
+            at: None,
+            on: Some(&cfg),
+            quiet: false,
+            model: None,
+            effort: None,
+            until: None,
+            max_runs: None,
+            cwd: None,
+            approvals: true,
+            enabled: true,
+            missed_run: false,
+            agent: None,
+            project: None,
+            engine: None,
+            when: None,
+            fire: None,
+            for_: None,
+            cooldown: None,
+            mode: None,
+            memory: None,
+            runtime: None,
+            expires: None,
+            timeout: None,
+            created: None,
+            run_timeout: None,
+            budget: None,
+            cap: None,
+            prompt: "hello",
+        });
+        assert!(
+            rendered.contains("  debounce: \"30s\\nevery: 1m\"\n"),
+            "debounce must be YAML-quoted via yaml_str: {rendered}"
+        );
     }
 }

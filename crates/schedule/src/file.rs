@@ -1493,7 +1493,7 @@ fn render_on(s: &mut String, on: &OnEventConfig) {
         s.push_str(&format!("  pass: [{}]\n", items.join(", ")));
     }
     if let Some(d) = on.debounce.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
-        s.push_str(&format!("  debounce: {d}\n"));
+        s.push_str(&format!("  debounce: {}\n", yaml_str(d)));
     }
     if let Some(k) = on.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
         s.push_str(&format!("  key: {}\n", yaml_str(k)));

@@ -199,13 +199,52 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     pi == pat.len()
 }
 
+/// Maximum byte length of a scalar preview embedded in [`check`] mismatch reasons.
+const REASON_PREVIEW_MAX_BYTES: usize = 120;
+
+fn fmt_str_preview(s: &str) -> String {
+    let redacted = ::tools::secrets::redact(s);
+    let quoted =
+        serde_json::to_string(redacted.as_ref()).unwrap_or_else(|_| format!("{redacted:?}"));
+    if quoted.len() <= REASON_PREVIEW_MAX_BYTES {
+        quoted
+    } else {
+        // Reserve 4 bytes for the trailing `…"` (3-byte ellipsis + 1-byte closing quote).
+        let budget = REASON_PREVIEW_MAX_BYTES.saturating_sub(4);
+        let head = cap_utf8(&quoted, budget).trim_end_matches('\\');
+        format!("{head}…\"")
+    }
+}
+
 fn fmt_val(v: &Value) -> String {
-    serde_json::to_string(v).unwrap_or_else(|_| v.to_string())
+    match v {
+        Value::Object(_) => "<object>".to_owned(),
+        Value::Array(_) => "<array>".to_owned(),
+        Value::String(s) => fmt_str_preview(s),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {
+            let raw = serde_json::to_string(v).unwrap_or_else(|_| v.to_string());
+            let redacted = ::tools::secrets::redact(&raw);
+            if redacted.len() <= REASON_PREVIEW_MAX_BYTES {
+                redacted.into_owned()
+            } else {
+                let budget = REASON_PREVIEW_MAX_BYTES.saturating_sub(3);
+                format!("{}…", cap_utf8(redacted.as_ref(), budget))
+            }
+        }
+    }
 }
 
 fn fmt_list_item(v: &Value) -> String {
     match v {
-        Value::String(s) => s.clone(),
+        Value::String(s) => {
+            let redacted = ::tools::secrets::redact(s);
+            if redacted.len() <= REASON_PREVIEW_MAX_BYTES {
+                redacted.into_owned()
+            } else {
+                let budget = REASON_PREVIEW_MAX_BYTES.saturating_sub(3);
+                format!("{}…", cap_utf8(redacted.as_ref(), budget))
+            }
+        }
         other => fmt_val(other),
     }
 }
@@ -225,8 +264,8 @@ fn fmt_list(items: &[Value]) -> String {
 pub fn check(on: &OnEvent, event_type: &str, body: &Value) -> Result<(), String> {
     if !on.types.is_empty() && !on.types.iter().any(|t| t == event_type) {
         return Err(format!(
-            "type: {:?} not in [{}]",
-            event_type,
+            "type: {} not in [{}]",
+            fmt_str_preview(event_type),
             on.types.join(", ")
         ));
     }
@@ -290,7 +329,10 @@ pub fn check(on: &OnEvent, event_type: &str, body: &Value) -> Result<(), String>
                         }
                         Some(Value::String(s)) if glob_match(pat, s) => {}
                         Some(Value::String(s)) => {
-                            return Err(format!("{path}: {s:?} does not match glob {pat:?}"));
+                            return Err(format!(
+                                "{path}: {} does not match glob {pat:?}",
+                                fmt_str_preview(s)
+                            ));
                         }
                         Some(v) => {
                             return Err(format!(
@@ -729,5 +771,93 @@ mod tests {
             .replace("&amp;", "&");
         let parsed: Value = serde_json::from_str(&unescaped).expect("valid JSON");
         assert_eq!(parsed["truncated"], json!(true));
+    }
+
+    #[test]
+    fn check_reason_sanitizes_objects_arrays_long_strings_and_secrets() {
+        const SECRET: &str = "sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234567890";
+
+        struct FakeSecrets;
+        impl ::tools::secrets::Secrets for FakeSecrets {
+            fn expand(&self, _: &mut Value) -> Result<usize, String> {
+                Ok(0)
+            }
+            fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+                if text.contains(SECRET) {
+                    std::borrow::Cow::Owned(text.replace(SECRET, "[REDACTED:API_KEY]"))
+                } else {
+                    std::borrow::Cow::Borrowed(text)
+                }
+            }
+            fn redact_value(&self, v: &mut Value) {
+                match v {
+                    Value::String(s) => {
+                        if let std::borrow::Cow::Owned(r) = self.redact(s) {
+                            *s = r;
+                        }
+                    }
+                    Value::Array(a) => a.iter_mut().for_each(|x| self.redact_value(x)),
+                    Value::Object(m) => m.values_mut().for_each(|x| self.redact_value(x)),
+                    _ => {}
+                }
+            }
+            fn redact_spans(&self, _: &str) -> Vec<std::ops::Range<usize>> {
+                vec![]
+            }
+        }
+        ::tools::secrets::install(Arc::new(FakeSecrets));
+
+        // 1. Objects and arrays are formatted as `<object>` / `<array>`, never dumping raw JSON.
+        let body_containers = json!({
+            "obj": { "private_key": "super-secret-inside-obj" },
+            "arr": ["leaked-elem-1", "leaked-elem-2"],
+        });
+        let on_obj = on_with(&[], vec![("obj", json!("expected"))]);
+        let err_obj = check(&on_obj, "push", &body_containers).unwrap_err();
+        assert_eq!(err_obj, "obj: <object> != \"expected\"");
+        assert!(!err_obj.contains("super-secret-inside-obj"));
+
+        let on_arr = on_with(&[], vec![("arr", json!({"glob": "foo*"}))]);
+        let err_arr = check(&on_arr, "push", &body_containers).unwrap_err();
+        assert_eq!(err_arr, "arr: <array> is not a string (expected glob \"foo*\")");
+        assert!(!err_arr.contains("leaked-elem-1"));
+
+        // 2. 10 KB ASCII and multi-byte UTF-8 strings are capped at 120 bytes (char-boundary safe).
+        let huge_ascii = "A".repeat(10 * 1024);
+        let huge_utf8 = "🚀".repeat(3000);
+        let body_huge = json!({
+            "payload": huge_ascii,
+            "emoji": huge_utf8,
+        });
+        let on_eq = on_with(&[], vec![("payload", json!("ok"))]);
+        let err_eq = check(&on_eq, "push", &body_huge).unwrap_err();
+        assert!(!err_eq.contains(&huge_ascii));
+        assert!(err_eq.len() < 200, "reason too long: {} bytes", err_eq.len());
+
+        let on_glob = on_with(&[], vec![("emoji", json!({"glob": "ok*"}))]);
+        let err_glob = check(&on_glob, "push", &body_huge).unwrap_err();
+        assert!(!err_glob.contains(&huge_utf8));
+        assert!(err_glob.len() < 200, "reason too long: {} bytes", err_glob.len());
+
+        // 3. Secret-looking scalars are redacted via ::tools::secrets::redact across all ops.
+        let secret_body = json!({
+            "token": format!("bearer {SECRET} tail"),
+            "long_secret": format!("{SECRET}-{}", "x".repeat(10 * 1024)),
+        });
+        let on_sec_eq = on_with(&[], vec![("token", json!("other"))]);
+        let err_sec_eq = check(&on_sec_eq, "push", &secret_body).unwrap_err();
+        assert!(!err_sec_eq.contains(SECRET), "secret leaked in eq: {err_sec_eq}");
+        assert!(err_sec_eq.contains("[REDACTED:API_KEY]"), "{err_sec_eq}");
+
+        let on_sec_glob = on_with(&[], vec![("long_secret", json!({"glob": "other*"}))]);
+        let err_sec_glob = check(&on_sec_glob, "push", &secret_body).unwrap_err();
+        assert!(!err_sec_glob.contains(SECRET), "secret leaked in glob: {err_sec_glob}");
+        assert!(err_sec_glob.contains("[REDACTED:API_KEY]"), "{err_sec_glob}");
+        assert!(err_sec_glob.len() < 220, "reason too long: {} bytes", err_sec_glob.len());
+
+        let on_sec_type = on_with(&["push"], vec![]);
+        let err_sec_type = check(&on_sec_type, &format!("evt-{SECRET}"), &json!({})).unwrap_err();
+        assert!(!err_sec_type.contains(SECRET), "secret leaked in type: {err_sec_type}");
+        assert!(err_sec_type.contains("[REDACTED:API_KEY]"), "{err_sec_type}");
     }
 }
