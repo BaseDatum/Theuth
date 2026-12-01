@@ -12,6 +12,8 @@ pub enum Source {
     Port(u16),
     /// Files under an absolute directory.
     Dir(String),
+    /// In-process webhook receiver (design 231).
+    Receiver,
 }
 
 /// Who may open a share.

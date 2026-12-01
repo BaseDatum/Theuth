@@ -22,6 +22,7 @@ pub mod model;
 pub mod names;
 pub mod page;
 pub mod proxy;
+pub mod receiver;
 pub mod rekey;
 pub mod routes;
 pub mod rpc_share;

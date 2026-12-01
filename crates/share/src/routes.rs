@@ -38,7 +38,7 @@ impl Mount {
     pub fn of(s: &Share, dir: Option<DirPin>) -> Self {
         let dir = match &s.source {
             Source::Dir(_) => dir,
-            Source::Port(_) => None,
+            Source::Port(_) | Source::Receiver => None,
         };
         Self {
             share: s.id.clone(),

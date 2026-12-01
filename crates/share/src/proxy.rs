@@ -179,6 +179,21 @@ impl Proxy {
         B: hyper::body::Body<Data = Bytes> + Send + 'static,
         B::Error: Into<BoxError>,
     {
+        self.handle_with_receiver(req, visitor, sni, crate::receiver::handler())
+            .await
+    }
+
+    async fn handle_with_receiver<B>(
+        &self,
+        req: Request<B>,
+        visitor: SocketAddr,
+        sni: &str,
+        receiver: Option<Arc<dyn crate::receiver::ReceiverHandler>>,
+    ) -> Response<Body>
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
         let host = req
             .uri()
             .authority()
@@ -216,6 +231,18 @@ impl Proxy {
         }
         // §7.4: stopping the share resets what is still streaming for it (bodies, upgrades).
         let stop = self.table.stop_token(&m.share);
+        if matches!(m.source, Source::Receiver) {
+            let rest = match req.uri().query() {
+                Some(q) => format!("{rest}?{q}"),
+                None => rest,
+            };
+            let req = req.map(|b| b.map_err(Into::into).boxed_unsync());
+            let resp = match receiver {
+                Some(h) => h.handle(req, &rest, visitor).await,
+                None => text(StatusCode::SERVICE_UNAVAILABLE, "receiver not ready"),
+            };
+            return resp.map(|b| until_stopped(b, stop));
+        }
         let resp = match self.gate.step(&m, &rest, req.method(), req.headers()) {
             Step::Pass => match &m.source {
                 Source::Port(port) => {
@@ -223,6 +250,7 @@ impl Proxy {
                         .await
                 }
                 Source::Dir(_) => serve_dir(&m, &rest, req.method(), req.headers()).await,
+                Source::Receiver => unreachable!("receiver mounts return before the gate"),
             },
             Step::Respond(r) => r,
             Step::Continue => self.gate.proceed(&m, req.headers()),
@@ -448,7 +476,7 @@ mod tests {
             Source::Dir(d) => {
                 crate::sources::pin_root(d, std::path::Path::new("/nonexistent"), None).ok()
             }
-            Source::Port(_) => None,
+            Source::Port(_) | Source::Receiver => None,
         };
         Mount {
             share: "s1".into(),
@@ -627,5 +655,117 @@ mod tests {
         assert_eq!(r.headers()["location"], "https://app.sky.tun.zip/next");
         let body = r.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(body, format!("localhost:{port}|198.51.100.7|/a?b=1"));
+    }
+
+    struct EchoReceiver;
+
+    #[async_trait::async_trait]
+    impl crate::receiver::ReceiverHandler for EchoReceiver {
+        async fn handle(
+            &self,
+            req: crate::receiver::Request<crate::receiver::ReqBody>,
+            rest: &str,
+            visitor: SocketAddr,
+        ) -> crate::receiver::Response<crate::receiver::RespBody> {
+            let method = req.method().as_str().to_owned();
+            let body = req.into_body().collect().await.unwrap().to_bytes();
+            let msg = format!(
+                "{method}|{rest}|{visitor}|{}",
+                String::from_utf8_lossy(&body)
+            );
+            text(StatusCode::ACCEPTED, &msg)
+        }
+    }
+
+    #[tokio::test]
+    async fn receiver_routes_to_handler_bypasses_gate_and_returns_503_when_missing() {
+        let table = Arc::new(Table::default());
+        // Deliberately turn interstitial + password on to prove receiver bypasses gate.step.
+        table.insert(Mount {
+            share: "rx".into(),
+            host: "hooks.sky.tun.zip".into(),
+            prefix: "/e".into(),
+            source: Source::Receiver,
+            access: Access::Password,
+            interstitial: true,
+            domain: "tun.zip".into(),
+            dir: None,
+        });
+        let p = proxy(table.clone());
+        let v: SocketAddr = "198.51.100.42:54321".parse().unwrap();
+
+        let post = |path: &str, body: &'static str| {
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header("host", "hooks.sky.tun.zip")
+                .header("accept", "text/html")
+                .body(Full::new(Bytes::from_static(body.as_bytes())))
+                .unwrap()
+        };
+
+        // No handler installed -> 503 "receiver not ready".
+        let r = p
+            .handle_with_receiver(post("/e/k7Qx2mPa9rTe4vWb", "hi"), v, "hooks.sky.tun.zip", None)
+            .await;
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            r.into_body().collect().await.unwrap().to_bytes(),
+            "receiver not ready"
+        );
+
+        // Installed handler receives rest (with and without query), visitor, and body; bypasses gate.
+        let h: Arc<dyn crate::receiver::ReceiverHandler> = Arc::new(EchoReceiver);
+        let r = p
+            .handle_with_receiver(
+                post("/e/k7Qx2mPa9rTe4vWb?src=gh", "{\"ok\":true}"),
+                v,
+                "hooks.sky.tun.zip",
+                Some(h.clone()),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            r.into_body().collect().await.unwrap().to_bytes(),
+            "POST|/k7Qx2mPa9rTe4vWb?src=gh|198.51.100.42:54321|{\"ok\":true}"
+        );
+
+        let r = p
+            .handle_with_receiver(
+                post("/e/k7Qx2mPa9rTe4vWb", "plain"),
+                v,
+                "sky.tun.zip",
+                Some(h.clone()),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            r.into_body().collect().await.unwrap().to_bytes(),
+            "POST|/k7Qx2mPa9rTe4vWb|198.51.100.42:54321|plain"
+        );
+
+        // SNI/Host mismatch still returns 421 before calling the handler.
+        let r = p
+            .handle_with_receiver(
+                post("/e/k7Qx2mPa9rTe4vWb", "bad"),
+                v,
+                "other.tun.zip",
+                Some(h.clone()),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::MISDIRECTED_REQUEST);
+
+        // Paths outside /e still return 404.
+        let r = p
+            .handle_with_receiver(post("/evil", "bad"), v, "hooks.sky.tun.zip", Some(h.clone()))
+            .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+        // Stopping the receiver share cancels in-flight response bodies via until_stopped.
+        let r = p
+            .handle_with_receiver(post("/e/k7Qx2mPa9rTe4vWb", "hi"), v, "hooks.sky.tun.zip", Some(h))
+            .await;
+        assert!(table.remove("rx"));
+        assert!(r.into_body().collect().await.is_err());
     }
 }

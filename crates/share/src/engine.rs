@@ -268,6 +268,21 @@ enum CertStep {
     Pending(PendingCert),
 }
 
+/// Internal publish specification: lets normal shares carry a finite `Expiry` while permanent
+/// receiver shares carry `expiry_ms: None` without exposing a "never" expiry to `share_publish`.
+struct PublishSpec {
+    source: Source,
+    label: Option<String>,
+    name: Option<String>,
+    path: String,
+    expiry_ms: Option<u64>,
+    access: Access,
+    interstitial: bool,
+    created_by: CreatedBy,
+    require_held_name: bool,
+    bypass_max_live: bool,
+}
+
 /// Seams other crates implement (see the as-built doc).
 pub struct Hooks {
     /// `mesh`'s `Net::dial_alpn`.
@@ -297,7 +312,7 @@ pub struct Engine {
     pub store: Store,
     data_dir: PathBuf,
     engine_id: String,
-    table: Arc<Table>,
+    pub(crate) table: Arc<Table>,
     certs: Arc<Certs>,
     gate: Arc<Gate>,
     ports: PortGuard,
@@ -312,6 +327,8 @@ pub struct Engine {
     /// Publishes admitted but not yet stored; read with the store under `admit` (m6).
     reserved: AtomicU32,
     admit: tokio::sync::Mutex<()>,
+    /// Serializes `receiver::ensure` on this engine so concurrent calls stay idempotent.
+    pub(crate) receiver_lock: tokio::sync::Mutex<()>,
     /// `<name>.D` → the welcome's `(not_after, spki)` of the installed chain (B2).
     installed: Mutex<HashMap<String, NameInfo>>,
     /// Generated passwords of this run, for the owner's `share_password` (M9); never logged.
@@ -382,6 +399,7 @@ impl Engine {
             attached: watch::channel(false).0,
             reserved: AtomicU32::new(0),
             admit: tokio::sync::Mutex::new(()),
+            receiver_lock: tokio::sync::Mutex::new(()),
             installed: Mutex::new(HashMap::new()),
             passwords: Mutex::new(HashMap::new()),
             unmounted: Mutex::new(std::collections::BTreeSet::new()),
@@ -481,7 +499,7 @@ impl Engine {
         }
     }
 
-    async fn mine(&self) -> anyhow::Result<Vec<Share>> {
+    pub(crate) async fn mine(&self) -> anyhow::Result<Vec<Share>> {
         Ok(self
             .store
             .list(platform::time::now_ms())
@@ -491,7 +509,7 @@ impl Engine {
             .collect())
     }
 
-    async fn refresh_need(&self) {
+    pub(crate) async fn refresh_need(&self) {
         let busy = self.mine().await.map(|v| !v.is_empty()).unwrap_or(false);
         self.need
             .send_if_modified(|n| std::mem::replace(n, busy) != busy);
@@ -598,7 +616,7 @@ impl Engine {
         }
     }
 
-    async fn push_routes(&self) {
+    pub(crate) async fn push_routes(&self) {
         let control = self.link.lock().as_ref().map(|l| l.control.clone());
         let Some(c) = control else { return };
         if let Err(e) = c.put_routes_at(self.routes_put().await).await {
@@ -664,9 +682,8 @@ impl Engine {
 
     /// §7.4: "Quitting the engine stops its shares; only reserved-name shares started from
     /// Settings without expiry resume on restart." Run once at start, before [`Self::restore`]:
-    /// every share of this engine not stopped is stopped unless it was created from Settings
-    /// under a reserved name the mesh still holds (those keep their own expiry: every share has
-    /// one, `Expiry` has no "never").
+    /// every share of this engine not stopped is stopped unless it is a permanent webhook receiver
+    /// (design 231) or was created from Settings under a reserved name the mesh still holds.
     async fn stop_at_start(&self) {
         let Ok(mine) = self.mine().await else { return };
         let reserved: Vec<String> = match self.store.names().await {
@@ -681,8 +698,9 @@ impl Engine {
             }
         };
         for s in mine {
-            let resumes = matches!(s.created_by, CreatedBy::Settings(_))
-                && reserved.contains(&name_host_of(&s.host, &s.domain));
+            let resumes = s.source == Source::Receiver
+                || (matches!(s.created_by, CreatedBy::Settings(_))
+                    && reserved.contains(&name_host_of(&s.host, &s.domain)));
             if !resumes {
                 tracing::info!("share: {} stopped with the engine's last run (§7.4)", s.id);
                 let _ = self.stop(&s.id, StoppedBy::User).await;
@@ -694,7 +712,7 @@ impl Engine {
     /// consent path recorded exactly this share. Otherwise it is left unmounted and listed in
     /// [`Self::unmounted`]. A store error decides nothing (FIX6 N2): the share is left as it
     /// is, so a routed one stays routed and an unmounted one stays unmounted.
-    async fn may_mount(&self, s: &Share) -> bool {
+    pub(crate) async fn may_mount(&self, s: &Share) -> bool {
         let why = match (self.store.enabled().await, self.store.locally_approved(s).await) {
             (Ok(true), Ok(true)) => {
                 self.unmounted.lock().remove(&s.id);
@@ -724,7 +742,7 @@ impl Engine {
     }
 
     /// The switch is on and no Stop all happened since the owner was asked (§7.4, FIX4 #6).
-    async fn still_approved(&self, consent: &Consent) -> anyhow::Result<()> {
+    pub(crate) async fn still_approved(&self, consent: &Consent) -> anyhow::Result<()> {
         anyhow::ensure!(self.store.enabled().await?, SWITCH_OFF);
         if let Some(b) = self.store.stop_all_ms().await?
             && b >= consent.asked_ms()
@@ -738,7 +756,7 @@ impl Engine {
     /// stored at publish, never re-pinned: when its path no longer names that directory (device
     /// and inode), now leads elsewhere, or now falls under a protected place (this engine's data
     /// dir, `$HOME`, a dot dir), or no pin was stored, the share stops as `source_gone`.
-    async fn mount(&self, s: &Share) -> Option<Mount> {
+    pub(crate) async fn mount(&self, s: &Share) -> Option<Mount> {
         let Source::Dir(d) = &s.source else {
             return Some(Mount::of(s, None));
         };
@@ -785,6 +803,10 @@ impl Engine {
         origin: CallOrigin,
         consent: Consent,
     ) -> anyhow::Result<Published> {
+        anyhow::ensure!(
+            plan.source != Source::Receiver,
+            "receiver shares cannot be published with share_publish"
+        );
         self.publish_with(plan, origin, consent, None).await
     }
 
@@ -798,6 +820,10 @@ impl Engine {
         consent: Consent,
         preview: PublishPreview,
     ) -> anyhow::Result<Published> {
+        anyhow::ensure!(
+            plan.source != Source::Receiver,
+            "receiver shares cannot be published with share_publish"
+        );
         let candidate = if preview.drawn {
             Some(preview.name)
         } else {
@@ -807,10 +833,61 @@ impl Engine {
         self.publish_with(plan, origin, consent, candidate).await
     }
 
+    /// Publish a permanent webhook receiver share (design 231 §1). Only callable from
+    /// [`crate::receiver::ensure`] under an [`crate::receiver::OwnerPress`].
+    pub(crate) async fn publish_receiver(
+        &self,
+        name: Option<String>,
+        via: String,
+        consent: Consent,
+    ) -> anyhow::Result<Published> {
+        let spec = PublishSpec {
+            source: Source::Receiver,
+            label: Some("hooks".into()),
+            name,
+            path: "/e".into(),
+            expiry_ms: None,
+            access: Access::Public,
+            interstitial: false,
+            created_by: CreatedBy::Settings(via),
+            require_held_name: true,
+            bypass_max_live: true,
+        };
+        let res = self.publish_spec(spec, consent, None).await;
+        if res.is_err() {
+            self.refresh_need().await;
+        }
+        res
+    }
+
     async fn publish_with(
         &self,
         plan: Plan,
         origin: CallOrigin,
+        consent: Consent,
+        candidate: Option<String>,
+    ) -> anyhow::Result<Published> {
+        let spec = PublishSpec {
+            source: plan.source,
+            label: plan.label,
+            name: plan.name,
+            path: plan.path,
+            expiry_ms: Some(plan.expiry.duration().as_millis() as u64),
+            access: plan.access,
+            interstitial: self.cfg.interstitial,
+            created_by: match origin {
+                CallOrigin::Call { session, call_id } => CreatedBy::Call { session, call_id },
+                CallOrigin::Settings => CreatedBy::Settings("settings".into()),
+            },
+            require_held_name: false,
+            bypass_max_live: false,
+        };
+        self.publish_spec(spec, consent, candidate).await
+    }
+
+    async fn publish_spec(
+        &self,
+        spec: PublishSpec,
         consent: Consent,
         candidate: Option<String>,
     ) -> anyhow::Result<Published> {
@@ -823,7 +900,7 @@ impl Engine {
             !self.store.edge().await?.tickets().is_empty(),
             NO_SHARING_EDGE
         );
-        let pin = match &plan.source {
+        let pin = match &spec.source {
             Source::Port(p) => {
                 drop(self.ports.connect(*p).await?);
                 None
@@ -833,19 +910,32 @@ impl Engine {
                 &self.data_dir,
                 std::env::home_dir().as_deref(),
             )?),
+            Source::Receiver => None,
         };
-        self.reserve().await?;
-        let r = self.publish_admitted(plan, origin, consent, pin, candidate).await;
-        let _g = self.admit.lock().await;
-        self.reserved.fetch_sub(1, Ordering::SeqCst);
+        let bypass_max_live = spec.bypass_max_live;
+        if !bypass_max_live {
+            self.reserve().await?;
+        }
+        let r = self.publish_admitted(spec, consent, pin, candidate).await;
+        if !bypass_max_live {
+            let _g = self.admit.lock().await;
+            self.reserved.fetch_sub(1, Ordering::SeqCst);
+        }
         r
     }
 
     /// `share.max_live` as one step with the store (m6): the count and the reservation happen
-    /// under `admit`, and a reservation is released only after its row is stored.
+    /// under `admit`, and a reservation is released only after its row is stored. Receiver shares
+    /// do not count against `max_live` (design 231 §1).
     async fn reserve(&self) -> anyhow::Result<()> {
         let _g = self.admit.lock().await;
-        let live = self.mine().await?.len() as u32 + self.reserved.load(Ordering::SeqCst);
+        let live = self
+            .mine()
+            .await?
+            .into_iter()
+            .filter(|s| s.source != Source::Receiver)
+            .count() as u32
+            + self.reserved.load(Ordering::SeqCst);
         anyhow::ensure!(
             live < self.cfg.max_live,
             "{live} shares are live on this machine (share.max_live): stop one first"
@@ -856,8 +946,7 @@ impl Engine {
 
     async fn publish_admitted(
         &self,
-        plan: Plan,
-        origin: CallOrigin,
+        spec: PublishSpec,
         consent: Consent,
         pin: Option<DirPin>,
         candidate: Option<String>,
@@ -865,23 +954,35 @@ impl Engine {
         let link = self.wait_attached().await?;
         let domain = link.info.domain.clone();
         let edge = link.info.edge_id.to_string();
-        let (name, claimed) = self
-            .pick_name(&link, plan.name.as_deref(), candidate.as_deref())
-            .await?;
+        let (name, claimed) = if spec.require_held_name {
+            let name = self
+                .held_pick(&link, spec.name.as_deref())
+                .await?
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no name is held at {}; reserve or claim a name in Settings › Sharing first",
+                        domain
+                    )
+                })?;
+            (name, false)
+        } else {
+            self.pick_name(&link, spec.name.as_deref(), candidate.as_deref())
+                .await?
+        };
         // Every way out before the share row is stored (an error, the caller dropping this
         // future) gives a name claimed here back.
         let claim = Claim {
             engine: self.me.clone(),
             name: claimed.then(|| name.clone()),
         };
-        let host = names::host(&name, plan.label.as_deref(), &domain);
-        let url = names::share_url(&host, &plan.path);
-        let prefix = if plan.path == "/" {
+        let host = names::host(&name, spec.label.as_deref(), &domain);
+        let url = names::share_url(&host, &spec.path);
+        let prefix = if spec.path == "/" {
             ""
         } else {
-            plan.path.as_str()
+            spec.path.as_str()
         };
-        if let Lookup::Found(m, _) = self.table.lookup(&host, &plan.path)
+        if let Lookup::Found(m, _) = self.table.lookup(&host, &spec.path)
             && m.prefix == prefix
         {
             anyhow::bail!("{url} is already shared ({})", m.share);
@@ -895,7 +996,7 @@ impl Engine {
             tokio::spawn(async move { me.ensure_cert(&link, &name, false).await })
         };
         // Hash first (nothing stored), store it only once the share row is certain (m6).
-        let password = match plan.access {
+        let password = match spec.access {
             Access::Password => {
                 let pw = gate::generate_password();
                 let phc = tokio::task::spawn_blocking({
@@ -913,7 +1014,7 @@ impl Engine {
         };
         let have_cert = matches!(step, Some(CertStep::Installed));
         let now = platform::time::now_ms();
-        let expiry_ms = plan.expiry.duration().as_millis() as u64;
+        let expiry_ms = spec.expiry_ms;
         // The last moment before anything is stored: the switch and Stop all may have changed
         // while the certificate step and the hash ran (§7.4).
         self.still_approved(&consent).await?;
@@ -923,19 +1024,16 @@ impl Engine {
             edge,
             domain,
             host,
-            path: plan.path,
+            path: spec.path,
             url,
-            source: plan.source,
-            access: plan.access,
-            interstitial: self.cfg.interstitial,
+            source: spec.source,
+            access: spec.access,
+            interstitial: spec.interstitial,
             created_ms: now,
             live_ms: have_cert.then_some(now),
-            expires_ms: have_cert.then_some(now + expiry_ms),
+            expires_ms: have_cert.then_some(expiry_ms).flatten().map(|ms| now + ms),
             approved_by: consent.0,
-            created_by: match origin {
-                CallOrigin::Call { session, call_id } => CreatedBy::Call { session, call_id },
-                CallOrigin::Settings => CreatedBy::Settings("settings".into()),
-            },
+            created_by: spec.created_by,
             state: if have_cert {
                 ShareState::Live
             } else {
@@ -1707,8 +1805,9 @@ impl Engine {
                 continue;
             }
             let expiry = match self.store.request_expiry(&s.id).await {
-                Ok(Some(ms)) => ms,
-                _ => self.cfg.default_expiry.duration().as_millis() as u64,
+                Ok(Some(opt)) => opt,
+                _ if s.source == Source::Receiver => None,
+                _ => Some(self.cfg.default_expiry.duration().as_millis() as u64),
             };
             let pending = s.clone();
             let s = go_live(s, now, expiry);
@@ -1740,11 +1839,11 @@ impl Engine {
     }
 }
 
-/// A pending share goes live with the lifetime the owner approved (M8).
-fn go_live(mut s: Share, now: u64, expiry_ms: u64) -> Share {
+/// A pending share goes live with the lifetime the owner approved (M8), or permanent when `None`.
+fn go_live(mut s: Share, now: u64, expiry_ms: Option<u64>) -> Share {
     s.state = ShareState::Live;
     s.live_ms = Some(now);
-    s.expires_ms = Some(now + expiry_ms);
+    s.expires_ms = expiry_ms.map(|ms| now + ms);
     s
 }
 
@@ -2221,7 +2320,7 @@ mod tests {
     async fn pending_share_keeps_the_approved_expiry() {
         let (_d, e) = engine(8).await;
         let week = Expiry::D7.duration().as_millis() as u64;
-        e.store.put_request("p", week).await.unwrap();
+        e.store.put_request("p", Some(week)).await.unwrap();
         let ms = e.store.request_expiry("p").await.unwrap().unwrap();
         let s = go_live(share("p", 1, ShareState::Pending, Access::Public), 100, ms);
         assert_eq!((s.state, s.expires_ms), (ShareState::Live, Some(100 + week)));
@@ -3475,5 +3574,355 @@ mod tests {
 
         // Clean up spawned edge task.
         e.set_edge(&EdgeChoice::None, &Consent::test()).await.unwrap();
+    }
+
+    /// 231: a receiver share keeps `expires_ms: None` across the pending-cert path, records a
+    /// local `share_approvals` row that passes `may_mount`, is not expired by the tick, and
+    /// `ensure_on` is idempotent.
+    #[tokio::test]
+    async fn receiver_publish_keeps_no_expiry_through_pending_cert_and_is_idempotent() {
+        use axum::routing::{get, post};
+
+        let (key_pem, csr_der) = keys::name_key("sky", "tun.zip").unwrap();
+        let chain = {
+            let key = rcgen::KeyPair::from_pem(&key_pem).unwrap();
+            let p = rcgen::CertificateParams::new(keys::sans("sky", "tun.zip")).unwrap();
+            share_proto::CertChain {
+                chain_pem: p.self_signed(&key).unwrap().pem(),
+                not_after: u64::MAX / 2,
+            }
+        };
+        let (c1, c2) = (chain.clone(), chain);
+        let app = axum::Router::new()
+            .route(
+                &share_proto::paths::name_csr("sky", false),
+                post(move || async move { axum::Json(c1) }),
+            )
+            .route(
+                &share_proto::paths::name_cert("sky"),
+                get(move || async move { axum::Json(c2) }),
+            );
+        let slow = Arc::new(SlowKeys {
+            key: keys::NameKey {
+                r#gen: 1,
+                key_pem,
+                csr_der,
+            },
+            release: tokio::sync::Notify::new(),
+            made: Mutex::new(false),
+        });
+        let (_d, e) = engine_with(1, Some(slow.clone() as Arc<dyn NameKeyStore>)).await;
+        e.store.set_enabled(true).await.unwrap();
+        let control = Control::new(crate::edge::tests::FakeConn::new(app));
+        e.welcome(&control, &test_info(), &test_welcome(&[("sky", NameState::Allocated)]))
+            .await;
+
+        let status0 = crate::receiver::status_on(&e).await;
+        assert_eq!(status0.state, "none");
+        assert_eq!(status0.share_id, None);
+
+        // Mint a real OwnerPress through OwnerPress::from_rpc (same owner check as share RPC).
+        let (ui, _guard) = rpc_core::RpcPeer::open();
+        let mut ext = jsonrpsee::Extensions::new();
+        ext.insert(ui);
+        let press = crate::receiver::OwnerPress::from_rpc(&ext, "settings").unwrap();
+
+        let info = crate::receiver::ensure_on(&e, press.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(info.host, "hooks.sky.tun.zip");
+        assert_eq!(info.url_base, "https://hooks.sky.tun.zip/e");
+        assert_eq!(info.engine, "me");
+        assert_eq!(info.state, "pending");
+        let share_id = info.share_id.clone().unwrap();
+
+        let pending_row = e.store.get(&share_id).await.unwrap().unwrap();
+        assert_eq!(pending_row.source, Source::Receiver);
+        assert_eq!(pending_row.access, Access::Public);
+        assert!(!pending_row.interstitial);
+        assert_eq!(pending_row.expires_ms, None);
+        assert_eq!(pending_row.path, "/e");
+        assert_eq!(e.store.request_expiry(&share_id).await.unwrap(), Some(None));
+
+        // Idempotent while pending: second ensure returns the exact same share without duplicating.
+        let again = crate::receiver::ensure_on(&e, press.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(again, info);
+        assert_eq!(e.mine().await.unwrap().len(), 1);
+
+        // Release the slow key so the background cert finishes and promotes Pending -> Live.
+        slow.release.notify_one();
+        let live = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let s = e.store.get(&share_id).await.unwrap().unwrap();
+                if s.state == ShareState::Live {
+                    break s;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("receiver share goes live once cert is issued");
+
+        assert_eq!(live.expires_ms, None, "permanent receiver keeps expires_ms None");
+        assert!(live.live_ms.is_some());
+        assert!(!live.interstitial);
+        assert_eq!(live.access, Access::Public);
+        assert!(e.store.request_expiry(&share_id).await.unwrap().is_none());
+        assert!(
+            e.store.locally_approved(&live).await.unwrap(),
+            "OwnerPress recorded a local share_approvals row"
+        );
+        assert!(e.may_mount(&live).await);
+        assert!(matches!(
+            e.table.lookup("hooks.sky.tun.zip", "/e/abc"),
+            Lookup::Found(m, rest) if m.share == share_id && rest == "/abc"
+        ));
+
+        // Expiry ticker leaves permanent receiver alone.
+        e.expire().await;
+        assert_eq!(e.store.get(&share_id).await.unwrap().unwrap().state, ShareState::Live);
+        assert!(e.table.routes(&share_id));
+
+        // Idempotent while live and status reflects live.
+        let live_info = crate::receiver::ensure_on(&e, press, Some("sky".into()))
+            .await
+            .unwrap();
+        assert_eq!(live_info.state, "live");
+        assert_eq!(live_info.share_id.as_deref(), Some(share_id.as_str()));
+        assert_eq!(crate::receiver::status_on(&e).await, live_info);
+    }
+
+    /// 231: `receiver::ensure` fails when sharing is off or no name is held (without allocating
+    /// a random name), and picks either the requested held name or the primary held name.
+    #[tokio::test]
+    async fn receiver_ensure_errors_when_off_or_unheld_and_picks_held_name() {
+        use axum::routing::{get, post};
+
+        let (_d, e) = engine(8).await;
+        let err = crate::receiver::ensure_on(&e, crate::receiver::OwnerPress::test("settings"), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("Public sharing is off"), "{err}");
+
+        // Switch on, attach with zero held names: must fail and must NOT allocate a random name.
+        e.store.set_enabled(true).await.unwrap();
+        let edge = Arc::new(NameEdge::default());
+        let info = test_info();
+        e.store
+            .set_terms_rev(&info.edge_id.to_string(), &info.terms_rev)
+            .await
+            .unwrap();
+        e.welcome(&name_edge(&edge), &info, &test_welcome(&[])).await;
+
+        let err = crate::receiver::ensure_on(&e, crate::receiver::OwnerPress::test("settings"), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("no name is held"), "{err}");
+        assert!(edge.claims.lock().is_empty(), "receiver must not allocate a random name");
+
+        // Explicitly asking for an unheld name fails too.
+        let err = crate::receiver::ensure_on(
+            &e,
+            crate::receiver::OwnerPress::test("settings"),
+            Some("missing".into()),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("holds no name missing"), "{err}");
+
+        // With two held names where `second` is primary, None picks `second` and Some("first")
+        // picks `first`.
+        let (k1, csr1) = keys::name_key("first", "tun.zip").unwrap();
+        let (k2, csr2) = keys::name_key("second", "tun.zip").unwrap();
+        let make_chain = |name: &str, kp: &str| {
+            let key = rcgen::KeyPair::from_pem(kp).unwrap();
+            let p = rcgen::CertificateParams::new(keys::sans(name, "tun.zip")).unwrap();
+            share_proto::CertChain {
+                chain_pem: p.self_signed(&key).unwrap().pem(),
+                not_after: u64::MAX / 2,
+            }
+        };
+        let ch1 = make_chain("first", &k1);
+        let ch2 = make_chain("second", &k2);
+        struct TwoKeys(HashMap<String, keys::NameKey>);
+        #[async_trait::async_trait]
+        impl NameKeyStore for TwoKeys {
+            async fn get(&self, _: &str, name: &str) -> anyhow::Result<Option<keys::NameKey>> {
+                Ok(self.0.get(name).cloned())
+            }
+            async fn create(&self, _: &str, name: &str, _: keys::NameKey) -> anyhow::Result<keys::NameKey> {
+                Ok(self.0.get(name).cloned().unwrap())
+            }
+        }
+        let mut map = HashMap::new();
+        map.insert("first".into(), keys::NameKey { r#gen: 1, key_pem: k1, csr_der: csr1 });
+        map.insert("second".into(), keys::NameKey { r#gen: 1, key_pem: k2, csr_der: csr2 });
+        let (_d2, e2) = engine_with(8, Some(Arc::new(TwoKeys(map)))).await;
+        e2.store.set_enabled(true).await.unwrap();
+        let app = axum::Router::new()
+            .route(
+                &share_proto::paths::name_cert("first"),
+                get({
+                    let c = ch1.clone();
+                    move || async move { axum::Json(c) }
+                }),
+            )
+            .route(
+                &share_proto::paths::name_csr("first", false),
+                post(move || async move { axum::Json(ch1) }),
+            )
+            .route(
+                &share_proto::paths::name_cert("second"),
+                get({
+                    let c = ch2.clone();
+                    move || async move { axum::Json(c) }
+                }),
+            )
+            .route(
+                &share_proto::paths::name_csr("second", false),
+                post(move || async move { axum::Json(ch2) }),
+            );
+        let control = Control::new(crate::edge::tests::FakeConn::new(app));
+        let edge_id = info.edge_id.to_string();
+        e2.store
+            .put_name(&edge_id, "tun.zip", "first", NameKind::Reserved)
+            .await
+            .unwrap();
+        let id2 = e2
+            .store
+            .put_name(&edge_id, "tun.zip", "second", NameKind::Reserved)
+            .await
+            .unwrap();
+        e2.store.set_primary(&id2).await.unwrap();
+        e2.welcome(
+            &control,
+            &info,
+            &test_welcome(&[("first", NameState::Valid), ("second", NameState::Valid)]),
+        )
+        .await;
+
+        let primary_rx = crate::receiver::ensure_on(
+            &e2,
+            crate::receiver::OwnerPress::test("settings"),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(primary_rx.host, "hooks.second.tun.zip");
+        assert_eq!(primary_rx.state, "live");
+
+        let explicit_rx = crate::receiver::ensure_on(
+            &e2,
+            crate::receiver::OwnerPress::test("settings"),
+            Some("first".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(explicit_rx.host, "hooks.first.tun.zip");
+        assert_eq!(explicit_rx.state, "live");
+    }
+
+    /// 231: a receiver share survives `stop_at_start` (even under a non-reserved name) and is
+    /// remounted by `restore`, while `stop_all` and `disable` still stop it.
+    #[tokio::test]
+    async fn receiver_survives_stop_at_start_and_stops_on_stop_all_and_disable() {
+        let (_d, e) = engine(8).await;
+        // Note: no reserved name row in `share_names` — receiver must still survive stop_at_start.
+        let rx = Share {
+            id: "rx1".into(),
+            host: "hooks.rand99.tun.zip".into(),
+            path: "/e".into(),
+            url: "https://hooks.rand99.tun.zip/e/".into(),
+            source: Source::Receiver,
+            access: Access::Public,
+            interstitial: false,
+            expires_ms: None,
+            ..share("rx1", 1, ShareState::Live, Access::Public)
+        };
+        let normal = share("n1", 2, ShareState::Live, Access::Public);
+        put_approved(&e, &rx).await;
+        put_approved(&e, &normal).await;
+
+        e.start().await.unwrap();
+        assert_eq!(
+            e.store.get("rx1").await.unwrap().unwrap().state,
+            ShareState::Live,
+            "receiver survives stop_at_start"
+        );
+        assert_eq!(
+            e.store.get("n1").await.unwrap().unwrap().state,
+            ShareState::Stopped,
+            "normal non-reserved share stops at start"
+        );
+        assert!(matches!(
+            e.table.lookup("hooks.rand99.tun.zip", "/e/ep"),
+            Lookup::Found(m, rest) if m.share == "rx1" && rest == "/ep"
+        ));
+
+        // Stop all stops the receiver too.
+        let out = e.stop_all().await.unwrap();
+        assert_eq!(out.stopped, 1);
+        let stopped = e.store.get("rx1").await.unwrap().unwrap();
+        assert_eq!((stopped.state, stopped.stopped_by), (ShareState::Stopped, Some(StoppedBy::User)));
+        assert!(!e.table.routes("rx1"));
+        assert_eq!(crate::receiver::status_on(&e).await.state, "stopped");
+
+        // Disable (master switch off) stops a live receiver too.
+        let rx2 = Share {
+            id: "rx2".into(),
+            ..rx
+        };
+        put_approved(&e, &rx2).await;
+        e.restore().await;
+        assert!(e.table.routes("rx2"));
+        e.disable().await.unwrap();
+        let stopped2 = e.store.get("rx2").await.unwrap().unwrap();
+        assert_eq!(
+            (stopped2.state, stopped2.stopped_by),
+            (ShareState::Stopped, Some(StoppedBy::SwitchOff))
+        );
+        assert!(!e.table.routes("rx2"));
+    }
+
+    /// 231: receiver shares are excluded from `share.max_live` and `Engine::publish` refuses
+    /// `Source::Receiver`.
+    #[tokio::test]
+    async fn receiver_not_counted_in_max_live_and_publish_refuses_receiver() {
+        let (_d, e) = engine(1).await;
+        let rx = Share {
+            id: "rx".into(),
+            host: "hooks.sky.tun.zip".into(),
+            path: "/e".into(),
+            url: "https://hooks.sky.tun.zip/e/".into(),
+            source: Source::Receiver,
+            access: Access::Public,
+            interstitial: false,
+            expires_ms: None,
+            ..share("rx", 1, ShareState::Live, Access::Public)
+        };
+        put_approved(&e, &rx).await;
+
+        // max_live is 1, and 1 receiver is live: reserve() must still admit a normal share.
+        e.reserve().await.expect("receiver does not count against max_live");
+        // Second normal share now hits max_live = 1.
+        assert!(e.reserve().await.unwrap_err().to_string().contains("max_live"));
+
+        // Direct Engine::publish with Source::Receiver is refused.
+        let plan = Plan {
+            source: Source::Receiver,
+            label: Some("hooks".into()),
+            name: Some("sky".into()),
+            path: "/e".into(),
+            expiry: Expiry::H1,
+            access: Access::Public,
+        };
+        let err = e
+            .publish(plan, CallOrigin::Settings, Consent::test())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("share_publish"), "{err}");
     }
 }

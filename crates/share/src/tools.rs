@@ -86,6 +86,9 @@ pub fn plan(
         }
         (Source::Port(_), None) => Some(names::random_name(random)),
         (Source::Dir(_), None) => None,
+        (Source::Receiver, None) => {
+            return Err("receiver shares cannot be published with share_publish".into());
+        }
     };
     if matches!(source, Source::Port(_)) && path != "/" {
         return Err("a port source is always a sub-label: use label, not path".into());
@@ -394,6 +397,18 @@ mod tests {
         assert!(
             args(serde_json::json!({"source": {"port": 1}, "password": "x"})).is_err(),
             "no password argument"
+        );
+        assert!(
+            args(serde_json::json!({"source": "receiver"})).is_err(),
+            "share_publish refuses receiver string"
+        );
+        assert!(
+            args(serde_json::json!({"source": {"receiver": true}})).is_err(),
+            "share_publish refuses receiver object"
+        );
+        assert!(
+            args(serde_json::json!({"source": {"receiver": null}})).is_err(),
+            "share_publish refuses receiver null field"
         );
     }
 }
