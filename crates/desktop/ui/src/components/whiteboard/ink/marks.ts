@@ -12,10 +12,12 @@ const keyOf = (s: Stroke) => (s.card ? `${s.card}#${s.ver ?? 0}` : '')
 
 /** Clusters the given strokes (any life); strokes whose card is gone are skipped. Ordered by first stroke time. */
 export function cluster(board: Board, strokes: readonly Stroke[]): Cluster[] {
+  if (strokes.length === 0) return []
   const items = strokes
     .map((s) => ({ s, w: strokeWorldBox(s, board.cards) }))
     .filter((x): x is { s: Stroke; w: Box } => x.w !== null)
     .sort((a, b) => a.s.at - b.s.at || (a.s.id < b.s.id ? -1 : 1))
+  if (items.length === 0) return []
   const parent = items.map((_, i) => i)
   const find = (i: number): number => {
     while (parent[i] !== i) {
@@ -25,11 +27,12 @@ export function cluster(board: Board, strokes: readonly Stroke[]): Cluster[] {
     return i
   }
   for (let i = 0; i < items.length; i++) {
+    const a = items[i]!
+    const ak = keyOf(a.s)
     for (let j = i + 1; j < items.length; j++) {
-      const a = items[i]!
       const b = items[j]!
-      if (keyOf(a.s) !== keyOf(b.s)) continue
-      if (Math.abs(a.s.at - b.s.at) > LINK_MS) continue
+      if (b.s.at - a.s.at > LINK_MS) break
+      if (ak !== keyOf(b.s)) continue
       if (gap(a.w, b.w) > LINK_GAP) continue
       parent[find(j)] = find(i)
     }

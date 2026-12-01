@@ -52,11 +52,44 @@ export function scrollChain(target: Element | null, root: Element): Scroller[] {
   return out
 }
 
+const WALK_MAX_ELEMENTS = 200
+const WALK_MAX_DEPTH = 4
+
+/** Bounded breadth-first walk of descendant HTMLElements (skips SVG subtrees, caps depth and visited nodes). */
+export function walkBounded(
+  root: Element,
+  visit: (el: HTMLElement) => boolean | void,
+  maxElements = WALK_MAX_ELEMENTS,
+  maxDepth = WALK_MAX_DEPTH,
+): void {
+  const queue: { el: Element; depth: number }[] = []
+  for (let child = root.firstElementChild; child; child = child.nextElementSibling) {
+    queue.push({ el: child, depth: 1 })
+  }
+  let head = 0
+  let visited = 0
+  while (head < queue.length && visited < maxElements) {
+    const { el, depth } = queue[head++]!
+    if (el instanceof SVGElement) continue
+    visited++
+    if (el instanceof HTMLElement && visit(el) === true) return
+    if (depth < maxDepth) {
+      for (let child = el.firstElementChild; child; child = child.nextElementSibling) {
+        queue.push({ el: child, depth: depth + 1 })
+      }
+    }
+  }
+}
+
 /** Does anything inside `body` hide content behind a scroll (an un-entered card shows a "scroll ↓" hint then)? */
 export function hidesOverflow(body: Element): boolean {
-  for (const el of body.querySelectorAll<HTMLElement>('*')) {
-    if (el.scrollHeight <= el.clientHeight + 1 || el.clientHeight === 0) continue
-    if (/auto|scroll/.test(getComputedStyle(el).overflowY)) return true
-  }
-  return false
+  let found = false
+  walkBounded(body, (el) => {
+    if (el.scrollHeight <= el.clientHeight + 1 || el.clientHeight === 0) return
+    if (/auto|scroll/.test(getComputedStyle(el).overflowY)) {
+      found = true
+      return true
+    }
+  })
+  return found
 }

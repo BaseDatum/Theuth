@@ -7,7 +7,7 @@ import * as Y from 'yjs'
 import { FRAME_PAD } from './binding'
 import { shownCards, union } from './geom'
 import type { Board, Box, Card, CardKind, Id } from './model'
-import { ZOOM_SURFACE } from './scroll'
+import { walkBounded, ZOOM_SURFACE } from './scroll'
 
 export const FIT_MIN = { w: 240, h: 160 } as const
 export const FIT_MAX = { w: 1600, h: 1200 } as const
@@ -112,14 +112,14 @@ export function measureBody(body: HTMLElement): { w: number; h: number } | null 
   let h = Math.max(body.scrollHeight, content.scrollHeight)
   let extraW = 0
   let extraH = 0
-  for (const el of content.querySelectorAll<HTMLElement>('*')) {
+  walkBounded(content, (el) => {
     const dx = el.scrollWidth - el.clientWidth
     const dy = el.scrollHeight - el.clientHeight
-    if ((dx <= 1 && dy <= 1) || el.clientHeight === 0) continue
+    if ((dx <= 1 && dy <= 1) || el.clientHeight === 0) return
     const s = getComputedStyle(el)
     if (dx > 1 && /auto|scroll|hidden/.test(s.overflowX)) extraW = Math.max(extraW, dx)
     if (dy > 1 && /auto|scroll|hidden/.test(s.overflowY)) extraH += dy
-  }
+  })
   w += extraW
   h += extraH
   return w > 0 && h > 0 && (text !== '' || svgs.length > 0 || img) ? { w: Math.ceil(w), h: Math.ceil(h) } : null

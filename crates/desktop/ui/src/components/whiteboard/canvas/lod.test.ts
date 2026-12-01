@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mkCard } from './fixtures/testing'
-import { assignLod, emptyLodState, naturalLod, type LodState } from './lod'
+import { assignLod, culled, emptyLodState, naturalLod, type LodState } from './lod'
 import type { Card } from './model'
 
 const VIEW: [number, number, number, number] = [0, 0, 1000, 800]
@@ -25,9 +25,11 @@ describe('LOD (§8.5)', () => {
     }
   })
 
-  it('live only within the view ± one screen; web is never live', () => {
-    expect(naturalLod(mkCard('n', 1999, 0, 300, 200), 1, VIEW)).toBe('live')
-    expect(naturalLod(mkCard('f', 2001, 0, 300, 200), 1, VIEW)).toBe('chip')
+  it('live only within 1.5× the view (0.25 margin each side); web is never live', () => {
+    expect(naturalLod(mkCard('n', 1249, 0, 300, 200), 1, VIEW)).toBe('live')
+    expect(naturalLod(mkCard('f', 1251, 0, 300, 200), 1, VIEW)).toBe('chip')
+    expect(naturalLod(mkCard('l', -549, 0, 300, 200), 1, VIEW)).toBe('live')
+    expect(naturalLod(mkCard('fl', -551, 0, 300, 200), 1, VIEW)).toBe('chip')
     expect(naturalLod(mkCard('w', 0, 0, 300, 200, { kind: 'web', snap }), 1, VIEW)).toBe('snapshot')
   })
 
@@ -40,10 +42,22 @@ describe('LOD (§8.5)', () => {
       expect(live).toContain('p9')
       expect(cards.filter((c) => lod[c.id] === 'snapshot')).toHaveLength(10 - budget)
     }
-    // Stickies and other cheap kinds are not budgeted.
+    // Stickies, excerpts, and images are not budgeted.
     const cheap = Array.from({ length: 12 }, (_, i) => mkCard(`s${i}`, i * 10, 0, 300, 200))
     const { lod } = assignLod(cheap, { zoom: 1, view: VIEW, budget: 4, entered: null, now: 0, state: emptyLodState() })
     expect(Object.values(lod).every((l) => l === 'live')).toBe(true)
+  })
+
+  it('budgets note, diagram, diff, and session cards alongside pages and falls back over budget', () => {
+    for (const kind of ['note', 'diagram', 'diff', 'session'] as const) {
+      const cards = Array.from({ length: 7 }, (_, i) => mkCard(`${kind}-${i}`, i * 40, 0, 300 + i, 200, { kind, snap }))
+      const { lod } = assignLod(cards, { zoom: 1, view: VIEW, budget: 4, entered: `${kind}-0`, now: 0, state: emptyLodState() })
+      const live = cards.filter((c) => lod[c.id] === 'live').map((c) => c.id)
+      expect(live).toHaveLength(4)
+      expect(live).toContain(`${kind}-0`) // entered always wins a live slot
+      expect(live).toContain(`${kind}-6`) // largest remaining
+      expect(cards.filter((c) => lod[c.id] === 'snapshot')).toHaveLength(3)
+    }
   })
 
   it('30 s demotion: a live page nobody entered goes to its snapshot; entering brings it back; pin keeps it', () => {
@@ -68,5 +82,27 @@ describe('LOD (§8.5)', () => {
     const p = page('p', 0)
     const r = assignLod([p], { zoom: 1, view: VIEW, budget: 4, entered: null, now: 60_000, state: { since: { p: 0 }, demoted: {} } })
     expect(r.lod.p).toBe('live')
+  })
+
+  it('culled: shells non-live cards outside reach(view), but keeps live, in-reach, entered, selected, spot, anchored, and pending-fit cards', () => {
+    const far = mkCard('far', 2000, 0, 300, 200, { kind: 'page', snap })
+    const near = mkCard('near', 1100, 0, 300, 200, { kind: 'page', snap }) // off viewport (1000) but inside reach (1250)
+    // Off-reach and not live → culled to lightweight shell.
+    expect(culled(far, VIEW, { lod: 'snapshot' })).toBe(true)
+    expect(culled(far, VIEW, { lod: 'chip' })).toBe(true)
+    // Inside reach(view) (even if off the exact viewport edge) → never culled.
+    expect(culled(near, VIEW, { lod: 'snapshot' })).toBe(false)
+    expect(culled(near, VIEW, { lod: 'live' })).toBe(false)
+    // Live cards → never culled even if far.
+    expect(culled(far, VIEW, { lod: 'live' })).toBe(false)
+    // Special states → never culled even if far & non-live.
+    expect(culled(far, VIEW, { lod: 'chip', entered: true })).toBe(false)
+    expect(culled(far, VIEW, { lod: 'chip', selected: true })).toBe(false)
+    expect(culled(far, VIEW, { lod: 'chip', spot: true })).toBe(false)
+    expect(culled(far, VIEW, { lod: 'chip', anchored: true })).toBe(false)
+    expect(culled({ ...far, fit: true }, VIEW, { lod: 'chip' })).toBe(false)
+    expect(culled({ ...far, placeholder: 'working' }, VIEW, { lod: 'chip' })).toBe(false)
+    // Unmeasured viewport (0×0) → never culled.
+    expect(culled(far, [0, 0, 0, 0], { lod: 'chip' })).toBe(false)
   })
 })

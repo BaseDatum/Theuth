@@ -1,11 +1,14 @@
 import '../settings/test-dom'
 import { readFileSync } from 'node:fs'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
+import { EMPTY, NO_PICK, useDraftTarget, useDrafts } from '@/lib/drafts'
 import type { Api } from '@/rpc/bindings/client'
+import { useConnection } from '@/store/connection'
 import { approvalsChoice, setApprovalsLevel } from './approvals-level'
-import { ApprovalShieldView, ComposerMeta, ContextButtonView, costBallpark, shieldState } from './ComposerMeta'
+import { ApprovalShield, ApprovalShieldView, ComposerMeta, ContextButtonView, costBallpark, shieldState } from './ComposerMeta'
 
 vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { error: vi.fn(), message: vi.fn() }) }))
 
@@ -32,6 +35,10 @@ afterEach(() => {
   act(() => root?.unmount())
   host?.remove()
   root = null
+  localStorage.clear()
+  useDrafts.setState({ by: { '': EMPTY }, edits: {}, pick: NO_PICK, settings: {}, opening: null })
+  useDraftTarget.getState().set({ engine: null, cwd: null, reuse: null })
+  useConnection.setState({ api: null, info: null, discovery: { phase: 'connecting', capabilities: null, document: null, unavailable: new Set() } })
 })
 
 function mount(props: Partial<Parameters<typeof ApprovalShieldView>[0]> = {}) {
@@ -421,4 +428,144 @@ test('ContextButtonView keeps the context meter for harness sessions but disable
   click(shake)
   click(clear)
   expect(onAction).not.toHaveBeenCalled()
+})
+
+test('ContextButtonView with no session (new chat) renders an empty ring and disables all actions with a pre-chat caption', () => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  const onAction = vi.fn()
+  act(() =>
+    root!.render(
+      h(ContextButtonView, {
+        reading: null,
+        hasSession: false,
+        onAction,
+        open: true,
+      }),
+    ),
+  )
+  const button = document.querySelector<HTMLButtonElement>('[data-context-button]')!
+  expect(button.querySelector('[data-ring-used]')).toBeNull()
+  const reason = 'Available once the chat starts'
+  const compactButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-compact-style]'))
+  expect(compactButtons).toHaveLength(3)
+  for (const btn of compactButtons) {
+    expect(btn.disabled).toBe(true)
+    expect(btn.title).toBe(reason)
+  }
+  expect(document.querySelector('[data-compact-caption]')!.textContent).toBe(reason)
+  const shake = document.querySelector<HTMLButtonElement>('[data-context-action="/shake"]')!
+  const clear = document.querySelector<HTMLButtonElement>('[data-context-action="/clear"]')!
+  expect(shake.disabled).toBe(true)
+  expect(shake.title).toBe(reason)
+  expect(shake.textContent).toContain(reason)
+  expect(clear.disabled).toBe(true)
+  expect(clear.title).toBe(reason)
+  expect(clear.textContent).toContain(reason)
+  click(shake)
+  click(clear)
+  expect(onAction).not.toHaveBeenCalled()
+})
+
+const discoveryDoc = (methods: string[]) =>
+  ({
+    methods: methods.map((name) => ({ name, params: [], result: {} })),
+    'x-theuth': { subscriptions: [], events: [] },
+  }) as never
+
+test('ApprovalShield with session=null shows machine default, updates draft approvals on pick, and resets to null on default', async () => {
+  const get_approvals = vi.fn(async (_session: string | null) => ({ global: true, session: true }))
+  const set_approvals = vi.fn(async () => ({ global: true, session: true }))
+  const get_always_ask = vi.fn(async () => ({ global: [], session: [], inherited: [] }))
+  const mesh_status = vi.fn(async () => ({ self_id: 'self', self_name: 'This Mac', peers: [] }))
+  const fakeApi = { get_approvals, set_approvals, get_always_ask, mesh_status } as unknown as Api
+  const methods = ['get_approvals', 'get_always_ask', 'mesh_status']
+  useConnection.setState({
+    api: fakeApi,
+    info: { approvals: { global: true, session: true } } as never,
+    discovery: { phase: 'ready', capabilities: null, document: discoveryDoc(methods), unavailable: new Set() },
+  })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => {
+    root!.render(h(QueryClientProvider, { client: qc }, h(ApprovalShield, { session: null })))
+  })
+  await vi.waitFor(() => expect(get_approvals).toHaveBeenCalledWith(null))
+
+  // Starts on machine default (on).
+  expect(shield().dataset.shield).toBe('on')
+  click(shield())
+  let levels = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+  expect(levels.map((l) => l.textContent)).toEqual(['Ask before risky tools', 'Never ask (off)', 'Machine default (on)'])
+  expect(levels.find((l) => l.getAttribute('aria-checked') === 'true')?.dataset.level).toBe('default')
+
+  // Pick off -> draft setting becomes false, shield flips to off, no live RPC sent.
+  click(levels.find((l) => l.dataset.level === 'off')!)
+  expect(useDrafts.getState().settings.approvals).toBe(false)
+  expect(set_approvals).not.toHaveBeenCalled()
+  expect(shield().dataset.shield).toBe('off')
+
+  // Reopen -> off is checked, default option still displays machine default (on).
+  click(shield())
+  levels = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+  expect(levels.find((l) => l.getAttribute('aria-checked') === 'true')?.dataset.level).toBe('off')
+  expect(levels.find((l) => l.dataset.level === 'default')?.textContent).toBe('Machine default (on)')
+
+  // Pick default -> draft setting becomes null, shield returns to on.
+  click(levels.find((l) => l.dataset.level === 'default')!)
+  expect(useDrafts.getState().settings.approvals).toBeNull()
+  expect(shield().dataset.shield).toBe('on')
+})
+
+test('ApprovalShield with session=null falls back to info.approvals when get_approvals is unavailable', async () => {
+  const fakeApi = { get_approvals: vi.fn(), get_always_ask: vi.fn(), mesh_status: vi.fn() } as unknown as Api
+  useConnection.setState({
+    api: fakeApi,
+    info: { approvals: { global: false, session: false } } as never,
+    discovery: { phase: 'ready', capabilities: null, document: discoveryDoc([]), unavailable: new Set() },
+  })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => {
+    root!.render(h(QueryClientProvider, { client: qc }, h(ApprovalShield, { session: null })))
+  })
+  expect(shield().dataset.shield).toBe('off')
+  click(shield())
+  const levels = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+  expect(levels.find((l) => l.dataset.level === 'default')?.textContent).toBe('Machine default (off)')
+  expect(levels.find((l) => l.getAttribute('aria-checked') === 'true')?.dataset.level).toBe('default')
+
+  click(levels.find((l) => l.dataset.level === 'on')!)
+  expect(useDrafts.getState().settings.approvals).toBe(true)
+  expect(shield().dataset.shield).toBe('on')
+})
+
+test('ApprovalShield with session=null reads approvals from a remote draft target via engine_call and labels the owner', async () => {
+  const engine_call = vi.fn(async (_engine: string, method: string) => (method === 'get_approvals' ? { global: false, session: false } : null))
+  const mesh_status = vi.fn(async () => ({ self_id: 'self', self_name: 'This Mac', peers: [{ id: 'p50', name: 'Studio', reachable: true }] }))
+  const fakeApi = { engine_call, mesh_status, get_approvals: vi.fn(), get_always_ask: vi.fn() } as unknown as Api
+  const methods = ['get_approvals', 'engine_call', 'mesh_status']
+  useDraftTarget.getState().set({ engine: 'p50' })
+  useConnection.setState({
+    api: fakeApi,
+    info: { approvals: { global: true, session: true } } as never,
+    discovery: { phase: 'ready', capabilities: null, document: discoveryDoc(methods), unavailable: new Set() },
+  })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => {
+    root!.render(h(QueryClientProvider, { client: qc }, h(ApprovalShield, { session: null })))
+  })
+  await vi.waitFor(() => expect(engine_call).toHaveBeenCalledWith('p50', 'get_approvals', { session: null }))
+  await vi.waitFor(() => expect(shield().dataset.shield).toBe('off'))
+  click(shield())
+  const levels = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+  expect(levels.find((l) => l.dataset.level === 'default')?.textContent).toBe('Studio default (off)')
 })

@@ -6,23 +6,17 @@ import { inkCss } from '../ink/colour'
 import { lookOf } from '../ink/life'
 import { MARKER_OPACITY, strokePath } from '../ink/render'
 import { scaleOf } from './geom'
-import { useCanvas } from './context'
-import type { Board, Card, Id, Stroke } from './model'
+import { useCanvas, useCardInk, useCardPinnedMarks } from './context'
+import type { Board, Card, Id, Mark, Stroke } from './model'
 
 const StrokePath = memo(function StrokePath({ stroke, dark, opacity, pinned }: { stroke: Stroke; dark: boolean; opacity: number; pinned: boolean }) {
   const o = opacity * (stroke.tool === 'marker' ? MARKER_OPACITY : 1)
   return <path d={strokePath(stroke)} fill={inkCss(stroke.colour, dark)} opacity={o} className={pinned ? 'pinned' : undefined} data-stroke={stroke.id} />
 })
 
-function useView() {
-  const { store } = useCanvas()
-  const showAnswered = useZustand(store, (s) => s.showAnswered)
-  const scrub = useZustand(store, (s) => s.scrub)
-  return { showAnswered, scrub }
-}
-
-/** Strokes by anchor card ('' = free), oldest first: one pass over the ink map for all cards. */
-export function indexInk(ink: Board['ink']): Map<Id, Stroke[]> {
+/** Strokes by anchor card ('' = free), oldest first: one pass over the ink map for all cards.
+ *  Reuses previous per-card arrays when unchanged so untouched cards do not re-render. */
+export function indexInk(ink: Board['ink'], prev?: ReadonlyMap<Id, Stroke[]>): Map<Id, Stroke[]> {
   const out = new Map<Id, Stroke[]>()
   for (const s of Object.values(ink)) {
     const k = s.card ?? ''
@@ -30,14 +24,35 @@ export function indexInk(ink: Board['ink']): Map<Id, Stroke[]> {
     if (list) list.push(s)
     else out.set(k, [s])
   }
-  for (const list of out.values()) list.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1))
+  for (const [k, list] of out) {
+    list.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1))
+    const old = prev?.get(k)
+    if (old && old.length === list.length && old.every((s, i) => s === list[i])) out.set(k, old)
+  }
   return out
 }
-const NONE: Stroke[] = []
 
-function Paths({ strokes, board }: { strokes: Stroke[]; board: Board }) {
+/** Pinned marks by anchor card ('' = free): one pass over marks, reusing unchanged per-card arrays. */
+export function indexPinnedMarks(marks: Board['marks'], prev?: ReadonlyMap<Id, Mark[]>): Map<Id, Mark[]> {
+  const out = new Map<Id, Mark[]>()
+  for (const m of Object.values(marks)) {
+    if (m.state !== 'pinned') continue
+    const k = m.card ?? ''
+    const list = out.get(k)
+    if (list) list.push(m)
+    else out.set(k, [m])
+  }
+  if (prev) {
+    for (const [k, list] of out) {
+      const old = prev.get(k)
+      if (old && old.length === list.length && old.every((m, i) => m === list[i])) out.set(k, old)
+    }
+  }
+  return out
+}
+
+function Paths({ strokes, board, view }: { strokes: Stroke[]; board: Board; view: { showAnswered: boolean; scrub: Record<Id, number> } }) {
   const { dark } = useCanvas()
-  const view = useView()
   return (
     <>
       {strokes.map((s) => {
@@ -49,8 +64,8 @@ function Paths({ strokes, board }: { strokes: Stroke[]; board: Board }) {
 }
 
 /** "pinned" labels over pinned marks (the annotation style, §8.6); `card` null = free marks, in world space. */
-function PinnedLabels({ board, card }: { board: Board; card: Card | null }) {
-  const labels = Object.values(board.marks).filter((m) => m.state === 'pinned' && (m.card ?? null) === (card?.id ?? null))
+function PinnedLabels({ board, card, labels }: { board: Board; card: Card | null; labels: Mark[] }) {
+  if (labels.length === 0) return null
   return (
     <>
       {labels.map((m) => {
@@ -67,35 +82,54 @@ function PinnedLabels({ board, card }: { board: Board; card: Card | null }) {
   )
 }
 
-/** Free strokes, world coordinates; mounted in a ViewportPortal. */
-export function FreeInk() {
-  const { board } = useCanvas()
-  const strokes = useCanvas().inkByCard.get('') ?? NONE
-  if (strokes.length === 0) return null
+function FreeInkSvg({ strokes }: { strokes: Stroke[] }) {
+  const { store, live, getBoard } = useCanvas()
+  useZustand(live, (s) => s.board.marks)
+  const labels = useCardPinnedMarks('')
+  const showAnswered = useZustand(store, (s) => s.showAnswered)
+  const scrub = useZustand(store, (s) => s.scrub)
+  const board = getBoard()
   return (
     <svg className="wb-ink" width={1} height={1} style={{ zIndex: 1_000_000 }} aria-hidden>
-      <Paths strokes={strokes} board={board} />
-      <PinnedLabels board={board} card={null} />
+      <Paths strokes={strokes} board={board} view={{ showAnswered, scrub }} />
+      <PinnedLabels board={board} card={null} labels={labels} />
     </svg>
   )
 }
 
-/** A card's anchored strokes, card-local at capture size, scaled to the card's current size. */
-export function CardInk({ card }: { card: Card }) {
-  const { board } = useCanvas()
-  const strokes = useCanvas().inkByCard.get(card.id) ?? NONE
+/** Free strokes, world coordinates; mounted in a ViewportPortal. */
+export const FreeInk = memo(function FreeInk() {
+  const strokes = useCardInk('')
   if (strokes.length === 0) return null
+  return <FreeInkSvg strokes={strokes} />
+})
+
+function CardInkSvg({ card, strokes }: { card: Card; strokes: Stroke[] }) {
+  const { store, live, getBoard } = useCanvas()
+  useZustand(live, (s) => s.board.marks)
+  const labels = useCardPinnedMarks(card.id)
+  const showAnswered = useZustand(store, (s) => s.showAnswered)
+  const scrubVer = useZustand(store, (s) => s.scrub[card.id])
+  const board = getBoard()
+  const view = { showAnswered, scrub: scrubVer === undefined ? {} : { [card.id]: scrubVer } }
   return (
     <svg className="wb-ink" width={card.w} height={card.h} style={{ zIndex: 4 }} aria-hidden>
       {strokes.map((s) => {
         const [sx, sy] = scaleOf(s, card)
         return (
           <g key={s.id} transform={sx === 1 && sy === 1 ? undefined : `scale(${sx} ${sy})`}>
-            <Paths strokes={[s]} board={board} />
+            <Paths strokes={[s]} board={board} view={view} />
           </g>
         )
       })}
-      <PinnedLabels board={board} card={card} />
+      <PinnedLabels board={board} card={card} labels={labels} />
     </svg>
   )
 }
+
+/** A card's anchored strokes, card-local at capture size, scaled to the card's current size. */
+export const CardInk = memo(function CardInk({ card }: { card: Card }) {
+  const strokes = useCardInk(card.id)
+  if (strokes.length === 0) return null
+  return <CardInkSvg card={card} strokes={strokes} />
+})

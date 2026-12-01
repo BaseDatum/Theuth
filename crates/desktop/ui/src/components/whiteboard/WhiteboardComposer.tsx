@@ -3,7 +3,7 @@
 // button (`ToolsMenu`) and the planned-image/marks tray above the box.
 
 import { X } from 'lucide-react'
-import { type Ref, type RefObject, useEffect, useState } from 'react'
+import { memo, type Ref, type RefObject, useEffect, useRef, useState } from 'react'
 import { FloatingComposerDock } from '@/components/chat/floating/FloatingComposerDock'
 import type { ReplyBubbleProps } from '@/components/chat/floating/ReplyBubble'
 import { SessionChip as FloatingSessionChip, shortName, useSessionTitle } from '@/components/chat/floating/SessionChip'
@@ -45,12 +45,15 @@ export function SessionChip({ p }: { p: SessionPick }) {
   )
 }
 
-function Thumb({ image, board, compose, onRemove }: { image: PlannedImage; board: Board; compose(i: PlannedImage): Promise<Blob>; onRemove(): void }) {
+const Thumb = memo(function Thumb({ image, board, compose, onRemove }: { image: PlannedImage; board: Board; compose(i: PlannedImage): Promise<Blob>; onRemove(): void }) {
+  const key = imageKey(image)
+  const imageRef = useRef(image)
+  imageRef.current = image
   const [url, setUrl] = useState<string | null>(null)
   useEffect(() => {
     let live = true
     let made: string | null = null
-    compose(image).then(
+    compose(imageRef.current).then(
       (b) => {
         if (!live) return
         made = URL.createObjectURL(b)
@@ -62,7 +65,7 @@ function Thumb({ image, board, compose, onRemove }: { image: PlannedImage; board
       live = false
       if (made) URL.revokeObjectURL(made)
     }
-  }, [image, compose])
+  }, [key, compose])
   const name = image.card ? board.cards[image.card]?.title || 'Card' : 'Canvas'
   const label = `${image.zoomOf ? 'Close-up of ' : ''}${name}, ${image.marks.length} ${image.marks.length === 1 ? 'mark' : 'marks'}`
   return (
@@ -74,7 +77,7 @@ function Thumb({ image, board, compose, onRemove }: { image: PlannedImage; board
       </button>
     </li>
   )
-}
+})
 
 export type TrayProps = {
   board: Board

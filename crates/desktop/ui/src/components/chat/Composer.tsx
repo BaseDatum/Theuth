@@ -1963,9 +1963,9 @@ export function Composer({
           {/* #4: this chat's MCP servers, beside `+`; a HUD composer sends into a chat named on demand, so it has none. */}
           {!readOnly && !resolveSession && <McpMenu session={session ?? ''} className={cn(stage !== 'idle' && 'hidden')} />}
           {/* How full this chat's context is, and compact / shake / clear: between tools and the shield. */}
-          {!readOnly && !resolveSession && session && stage === 'idle' && <ContextButton session={session} />}
+          {!readOnly && !resolveSession && (session || !deliver) && stage === 'idle' && <ContextButton session={session} />}
           {/* This chat's approval level, right of the context button: the one composer item that never sheds on a narrow bar. */}
-          {!readOnly && !resolveSession && session && stage === 'idle' && <ApprovalShield session={session} />}
+          {!readOnly && !resolveSession && (session || !deliver) && stage === 'idle' && <ApprovalShield session={session} targetEngine={targetEngine} />}
           {/* 215 C2: the spacer, and the model's slot at its right end: `flex-1` from a 0 basis, so its width is exactly
               the room left, whatever the label shows. `-ml-1` cancels its own gap — 4px a 280px pane needs. A HUD
               composer's chat is named on demand, so no picker; a voice note takes the row, so it goes meanwhile. */}

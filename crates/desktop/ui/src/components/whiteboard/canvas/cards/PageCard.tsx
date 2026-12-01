@@ -13,7 +13,8 @@ import { isTauri } from '@/lib/tauri'
 import type { Artifact } from '@/rpc/bindings/method.artifact.output'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useSessions } from '@/store/sessions'
-import { useCanvas } from '../context'
+import { useCanvas, useFramePreset } from '../context'
+import { routePointer } from '../input'
 import { PRESETS, type Card } from '../model'
 import { PEN_CAPTURE, readPen, withPenRelay } from '../penRelay'
 import { CARD_HEADER } from '../send'
@@ -55,8 +56,13 @@ function useArtifactText(session: string, callId: string): { text: string | null
 }
 
 export function PageCard({ card, callId, session, live }: { card: Card; callId: string; session: string; live: boolean }) {
-  const { frames, board, store, pagePen, penFromPage } = useCanvas()
-  const capture = useZustand(store, (s) => s.entered === card.id) && pagePen
+  const { frames, store, readOnly, penFromPage } = useCanvas()
+  const preset = useFramePreset(card.frame)
+  const capture = useZustand(store, (s) => {
+    if (s.entered !== card.id) return false
+    const r = routePointer('pen', { mode: s.mode, fingerInk: s.fingerInk, readOnly, penDown: false, palmUntil: 0, now: 0 })
+    return r === 'ink' || r === 'erase'
+  })
   const theme = useHtmlPageTheme()
   const id = useId()
   const frame = useRef<HTMLIFrameElement>(null)
@@ -65,7 +71,6 @@ export function PageCard({ card, callId, session, live }: { card: Card; callId: 
   const { text, gone } = useArtifactText(session, callId)
   const [src, setSrc] = useState<{ url?: string; doc?: string } | null>(null)
   const [loaded, setLoaded] = useState(false)
-  const preset = card.frame ? board.frames[card.frame]?.preset : undefined
   const vp = pageViewport(card, preset)
 
   useEffect(() => {
