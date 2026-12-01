@@ -65,7 +65,7 @@ const highlighter = SyntaxHighlightingExtension(CODE_BLOCK_OPTIONS)
 const DIAGRAM_STARTER = 'flowchart LR\n  A --> B'
 
 /** The slash menu of 59 §9.3: the schema's blocks, headings 1–3 only, no toggle headings, no emoji picker. */
-const SLASH_KEYS: Record<string, true> = {
+export const SLASH_KEYS: Record<string, true> = {
   paragraph: true,
   heading: true,
   heading_2: true,
@@ -79,6 +79,14 @@ const SLASH_KEYS: Record<string, true> = {
   quote: true,
   divider: true,
   image: true,
+}
+
+/** Filter BlockNote's default slash menu items to `SLASH_KEYS` (omitting `image` in guest mode). */
+export function filterNoteSlashItems<T extends { key?: string }>(items: readonly T[], isOwner: boolean): T[] {
+  return items.filter((item) => {
+    const k = item.key ?? ''
+    return k === 'image' ? isOwner && Boolean(SLASH_KEYS.image) : Boolean(SLASH_KEYS[k])
+  })
 }
 
 /** Remote-cursor palette for owner devices (59 §8.5); the agent's colour comes from `meta.agent.color`. */
@@ -325,10 +333,7 @@ export function Editor({
               getItems={async (query) =>
                 filterSuggestionItems(
                   [
-                    ...getDefaultReactSlashMenuItems(editor).filter((item) => {
-                      const k = (item as { key?: string }).key ?? ''
-                      return k === 'image' ? isOwner : Boolean(SLASH_KEYS[k])
-                    }),
+                    ...filterNoteSlashItems(getDefaultReactSlashMenuItems(editor) as Array<{ key?: string } & ReturnType<typeof getDefaultReactSlashMenuItems>[number]>, isOwner),
                     ...extraItems,
                   ],
                   query,

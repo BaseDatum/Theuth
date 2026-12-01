@@ -1,6 +1,7 @@
 import '../settings/test-dom'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import type { Api } from '@/rpc/bindings/client'
+import { SLASH_KEYS, filterNoteSlashItems } from './Editor'
 import {
   type BlockLike,
   type InsertableEditor,
@@ -62,7 +63,7 @@ function makeFakeEditor(initial: BlockLike[] = [{ id: 'p1', type: 'paragraph', c
       const created = newBlocks.map((b) => ({
         id: `b${++seq}`,
         type: String(b.type ?? 'paragraph'),
-        props: b.props,
+        props: b.props as Record<string, unknown> | undefined,
         content: b.content,
       }))
       blocks.splice(at, 0, ...created)
@@ -186,9 +187,9 @@ describe('createNoteImageUploader', () => {
     expect(editor.getBlock('img1')).toBeUndefined()
   })
 
-  test('notifies error and removes placeholder block when putAttachment fails (e.g. >5 MiB cap)', async () => {
+  test('notifies error and removes empty placeholder block when putAttachment fails (e.g. >5 MiB cap)', async () => {
     const notifyError = vi.fn()
-    const editor = makeFakeEditor([{ id: 'img1', type: 'image' }])
+    const editor = makeFakeEditor([{ id: 'img1', type: 'image', props: { url: '' } }])
     const put = vi.fn(async () => {
       throw new Error('attachment is 6000000 bytes; the cap for .png is 5242880')
     })
@@ -204,6 +205,49 @@ describe('createNoteImageUploader', () => {
     await expect(upload(file, 'img1')).rejects.toThrow(/cap for \.png/)
     expect(notifyError).toHaveBeenCalledWith('attachment is 6000000 bytes; the cap for .png is 5242880')
     expect(editor.getBlock('img1')).toBeUndefined()
+  })
+
+  test('failed Replace upload notifies error and keeps existing populated image block intact', async () => {
+    const notifyError = vi.fn()
+    const editor = makeFakeEditor([{ id: 'img1', type: 'image', props: { url: 'attachments/existing12345678.png', name: 'old.png' } }])
+    const put = vi.fn(async () => {
+      throw new Error('attachment is 6000000 bytes; the cap for .png is 5242880')
+    })
+
+    const upload = createNoteImageUploader({
+      getApi: () => ({}) as Api,
+      getEditor: () => editor,
+      notifyError,
+      put,
+    })
+
+    const file = new File(['big'], 'replacement.png', { type: 'image/png' })
+    await expect(upload(file, 'img1')).rejects.toThrow(/cap for \.png/)
+    expect(notifyError).toHaveBeenCalledWith('attachment is 6000000 bytes; the cap for .png is 5242880')
+    expect(editor.getBlock('img1')?.props?.url).toBe('attachments/existing12345678.png')
+  })
+
+  test('cancelled file picker (missing file) returns empty patch without error toast or block removal', async () => {
+    const notifyError = vi.fn()
+    const put = vi.fn()
+    const editor = makeFakeEditor([
+      { id: 'empty1', type: 'image', props: { url: '' } },
+      { id: 'img1', type: 'image', props: { url: 'attachments/existing12345678.png' } },
+    ])
+
+    const upload = createNoteImageUploader({
+      getApi: () => ({}) as Api,
+      getEditor: () => editor,
+      notifyError,
+      put,
+    })
+
+    expect(await upload(undefined as unknown as File, 'empty1')).toEqual({})
+    expect(await upload(undefined as unknown as File, 'img1')).toEqual({})
+    expect(put).not.toHaveBeenCalled()
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(editor.getBlock('empty1')).toBeDefined()
+    expect(editor.getBlock('img1')?.props?.url).toBe('attachments/existing12345678.png')
   })
 })
 
@@ -401,5 +445,22 @@ describe('imageBlock LRU pinning', () => {
     guestView.destroy?.()
     expect(pinMock).not.toHaveBeenCalled()
     expect(unpinMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('slash menu image item', () => {
+  test('owner mode includes image in SLASH_KEYS and filtered slash menu; guest mode omits image', () => {
+    expect(SLASH_KEYS.image).toBe(true)
+    const defaults = [
+      { key: 'paragraph' },
+      { key: 'heading' },
+      { key: 'image' },
+      { key: 'video' },
+      { key: 'audio' },
+      { key: 'file' },
+      { key: 'emoji' },
+    ]
+    expect(filterNoteSlashItems(defaults, true).map((i) => i.key)).toEqual(['paragraph', 'heading', 'image'])
+    expect(filterNoteSlashItems(defaults, false).map((i) => i.key)).toEqual(['paragraph', 'heading'])
   })
 })

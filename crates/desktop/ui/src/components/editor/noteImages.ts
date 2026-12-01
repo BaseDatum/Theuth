@@ -51,7 +51,7 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-export type BlockLike = { id: string; type: string; content?: unknown }
+export type BlockLike = { id: string; type: string; props?: Record<string, unknown>; content?: unknown }
 
 export type RemovableEditor = {
   getBlock(id: string): BlockLike | undefined
@@ -90,14 +90,19 @@ export function createNoteImageUploader({
   notifyError?: (msg: string) => void
   put?: typeof putAttachment
   seed?: typeof seedFile
-}): (file: File, blockId?: string) => Promise<string> {
+}): (file: File, blockId?: string) => Promise<string | Record<string, unknown>> {
   const removePlaceholder = (blockId?: string) => {
     if (!blockId) return
     const ed = getEditor()
-    if (ed?.getBlock(blockId)) ed.removeBlocks([blockId])
+    const existing = ed?.getBlock(blockId)
+    // Only remove empty placeholders (paste/drop or fresh /image); a failed Replace on a populated image must keep it.
+    if (existing && !existing.props?.url) ed?.removeBlocks([blockId])
   }
 
-  return async (file: File, blockId?: string): Promise<string> => {
+  return async (file: File | null | undefined, blockId?: string): Promise<string | Record<string, unknown>> => {
+    // PanelFileInput passes `e.target.files![0]` which is `undefined` when the user cancels the picker.
+    // Returning an empty patch avoids an error toast, keeps any existing image, and skips `file.name` in UploadTab.
+    if (!file) return {}
     try {
       if (!isImageFile(file)) {
         throw new Error('Only image files can be inserted into notes')
