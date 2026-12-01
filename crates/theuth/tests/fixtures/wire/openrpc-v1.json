@@ -70997,6 +70997,11 @@
             "const": "pdf",
             "description": "A4 PDF via Typst; fences become images (`assets`) or text.",
             "type": "string"
+          },
+          {
+            "const": "bundle",
+            "description": "`.zip` bundle with PDF, rewritten Markdown, original images, rendered diagrams & tables, and a manifest.",
+            "type": "string"
           }
         ]
       },
@@ -71069,6 +71074,13 @@
               "png": {
                 "description": "Standard base64, no `data:` prefix.",
                 "type": "string"
+              },
+              "svg": {
+                "description": "Optional self-contained SVG markup when the renderer produced vector output.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "width": {
                 "description": "PNG width in pixels.",
