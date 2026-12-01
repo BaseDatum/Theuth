@@ -13,6 +13,13 @@
 #                                                  optional: the DigitalOcean OAuth app behind relay.theuth.io's
 #                                                  Sign in with DigitalOcean (cloud nodes); unset → those routes 503.
 #                                                  Passed through by render_env like every .env.example key.
+#   THEUTH_RELAY_APNS_KEY_FILE                     optional: local path to Apple APNs .p8 key, streamed to
+#                                                  /srv/theuth/secrets/relay/apns.p8 (0400, 65532:65532)
+#   THEUTH_RELAY_FCM_CREDENTIALS_FILE              optional: local path to Firebase service-account JSON, streamed to
+#                                                  /srv/theuth/secrets/relay/fcm.json (0400, 65532:65532)
+#   THEUTH_RELAY_APNS_KEY_ID, THEUTH_RELAY_APNS_TEAM, THEUTH_RELAY_APNS_TOPICS,
+#   THEUTH_RELAY_FCM_PACKAGES, THEUTH_RELAY_PUSH_KEY
+#                                                  optional: push config passed through by render_env (docs/push-setup.md)
 # Non-secret pins (RELAY_IMAGE, …) default to deploy/do/host/.env.example; the same names in the environment win.
 # SSH_USER (default root).
 # Remote commands are single-quoted on purpose: they expand on the droplet.
@@ -71,6 +78,23 @@ render_env | remote 'umask 077; cat >/srv/theuth/app/.env.tmp && mv /srv/theuth/
 echo "==> writing /srv/theuth/secrets/tunzip-dns.json (values not shown)"
 jq -n '{key: env.PORKBUN_TUNZIP_APIKEY, secret: env.PORKBUN_TUNZIP_SECRET}' |
   remote 'umask 077; f=/srv/theuth/secrets/tunzip-dns.json; cat >"$f.tmp" && chown 65532:65532 "$f.tmp" && chmod 0400 "$f.tmp" && mv "$f.tmp" "$f"'
+
+echo "==> ensuring /srv/theuth/secrets/relay (0700, 65532:65532)"
+remote 'mkdir -p /srv/theuth/secrets/relay && chown 65532:65532 /srv/theuth/secrets/relay && chmod 0700 /srv/theuth/secrets/relay'
+
+if [[ -n "${THEUTH_RELAY_APNS_KEY_FILE:-}" ]]; then
+  [[ -r "$THEUTH_RELAY_APNS_KEY_FILE" && -s "$THEUTH_RELAY_APNS_KEY_FILE" ]] ||
+    { echo "unreadable or empty THEUTH_RELAY_APNS_KEY_FILE: $THEUTH_RELAY_APNS_KEY_FILE" >&2; exit 1; }
+  echo "==> writing /srv/theuth/secrets/relay/apns.p8 (contents not shown)"
+  remote 'umask 077; f=/srv/theuth/secrets/relay/apns.p8; cat >"$f.tmp" && chown 65532:65532 "$f.tmp" && chmod 0400 "$f.tmp" && mv "$f.tmp" "$f"' <"$THEUTH_RELAY_APNS_KEY_FILE"
+fi
+
+if [[ -n "${THEUTH_RELAY_FCM_CREDENTIALS_FILE:-}" ]]; then
+  [[ -r "$THEUTH_RELAY_FCM_CREDENTIALS_FILE" && -s "$THEUTH_RELAY_FCM_CREDENTIALS_FILE" ]] ||
+    { echo "unreadable or empty THEUTH_RELAY_FCM_CREDENTIALS_FILE: $THEUTH_RELAY_FCM_CREDENTIALS_FILE" >&2; exit 1; }
+  echo "==> writing /srv/theuth/secrets/relay/fcm.json (contents not shown)"
+  remote 'umask 077; f=/srv/theuth/secrets/relay/fcm.json; cat >"$f.tmp" && chown 65532:65532 "$f.tmp" && chmod 0400 "$f.tmp" && mv "$f.tmp" "$f"' <"$THEUTH_RELAY_FCM_CREDENTIALS_FILE"
+fi
 
 if [[ -n "${GHCR_PULL_TOKEN:-}" ]]; then
   echo "==> ghcr.io login as ${GHCR_PULL_USER:?GHCR_PULL_USER required with GHCR_PULL_TOKEN}"

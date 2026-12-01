@@ -16,6 +16,56 @@ Two processes on `*.theuth.io`, one certificate:
 
 See `crates/relay` and design doc 31 §5. Stateless per connection except the in-memory uplink table, so the ingress hashes on URI (`/h/<id>`).
 
+## Push
+
+Push notifications wake suspended iOS and Android phones when a paired engine has an alert (design doc [`docs/design/42-push.md`](../../docs/design/42-push.md)).
+
+### Default forwarding (`https://relay.theuth.io`)
+
+Apple only accepts APNs pushes signed by the publisher of the app bundle ID (`io.theuth.ios`), and Google only accepts FCM pushes from the Firebase project registered for the Android package (`io.theuth.android`). Because a self-hosted relay does not hold the official app's publisher credentials, `theuth-relay` defaults `--push-upstream` (`THEUTH_RELAY_PUSH_UPSTREAM`) to `https://relay.theuth.io` (and `compose.yaml` exposes it as `PUSH_UPSTREAM:-https://relay.theuth.io`).
+
+- **What is forwarded:** zero message content, zero session IDs, zero titles — only the versioned binary push record (`event` byte `1` Response ready / `2` Needs you / `3` Turn failed, `family` APNs/FCM, `app` ID, APNs `sandbox` flag, and device token/FID) sent to `POST https://relay.theuth.io/push/v1`.
+- **Caller identity:** every forwarded request is signed with an Ed25519 caller key (derived from `THEUTH_RELAY_PUSH_KEY` / `--push-key`, else HMAC-derived from `THEUTH_RELAY_COOKIE_SECRET`, else random per start). No upstream registration is required while `relay.theuth.io` runs `--push-serve open`.
+- **Discovery & liveness:** on startup and hourly, the relay fetches `GET <upstream>/push/v1` and exposes `push_upstream_ok` (`0` or `1`) on `/metrics`.
+- **Proxy depth:** `compose.yaml` sets `THEUTH_RELAY_PROXY_HOPS=${PROXY_HOPS:-1}` because Caddy appends one `X-Forwarded-For` hop. Set `0` if exposing `theuth-relay` directly without a reverse proxy.
+
+### Opting out
+
+To disable upstream push forwarding completely (no outbound requests to `relay.theuth.io`), set `--push-upstream none` (case-insensitive):
+
+```sh
+# Docker Compose
+RELAY_HOST=relay.example.com PUSH_UPSTREAM=none docker compose -f deploy/relay/compose.yaml up -d
+
+# Bare binary / env
+THEUTH_RELAY_PUSH_UPSTREAM=none theuth-relay --listen 0.0.0.0:8787 --web /web
+# or: theuth-relay --push-upstream none …
+```
+
+With no local provider routes and `--push-upstream none`, the relay clears capability bit `0` in `Noise_NK` msg1 so engines do not send `0x05 PUSH` frames (and any unexpected push frame is dropped and counted in `push_dropped`). Phones fall back to local notifications while awake.
+
+### Self-hosters with their own app build
+
+A relay routes pushes by `(family, app)` first, then falls back to `--push-upstream` (if not `none`), so mixed fleets work: you can deliver pushes directly for your own custom bundle ID / package name while still forwarding official app builds (or disabling upstream with `--push-upstream none`).
+
+Configure local provider routes via CLI flags or environment variables:
+
+| Purpose | CLI flag | Environment variable |
+|---|---|---|
+| APNs `.p8` key (path or inline PEM) | `--apns-key` | `THEUTH_RELAY_APNS_KEY` |
+| APNs 10-char Key ID | `--apns-key-id` | `THEUTH_RELAY_APNS_KEY_ID` |
+| APNs 10-char Team ID | `--apns-team` | `THEUTH_RELAY_APNS_TEAM` |
+| APNs bundle ID(s), comma-separated | `--apns-topic` | `THEUTH_RELAY_APNS_TOPICS` |
+| FCM service-account JSON (path or inline) | `--fcm-credentials` | `THEUTH_RELAY_FCM_CREDENTIALS` |
+| FCM Android package(s), comma-separated | `--fcm-package` | `THEUTH_RELAY_FCM_PACKAGES` |
+| Serve `/push/v1` for downstream relays | `--push-serve off\|open\|registered` | `THEUTH_RELAY_PUSH_SERVE` (default `off`) |
+| Registered-mode caller allowlist YAML | `--push-callers <path>` | `THEUTH_RELAY_PUSH_CALLERS` (reloaded on `SIGHUP`) |
+| Persistent Ed25519 caller/self key seed | `--push-key <path\|base64url>` | `THEUTH_RELAY_PUSH_KEY` |
+| Global `/push/v1` rate cap | `--push-max-per-sec <n>` | `THEUTH_RELAY_PUSH_MAX_PER_SEC` (default `200`) |
+| Trusted reverse-proxy XFF hops | `--proxy-hops <n>` | `THEUTH_RELAY_PROXY_HOPS` (default `0`) |
+
+Mount key files read-only (`0400`, owned by `65532:65532`) into the container (e.g. `/run/secrets/theuth-relay/{apns.p8,fcm.json}`). See [`docs/push-setup.md`](../../docs/push-setup.md) for creating Apple APNs and Firebase FCM credentials and testing delivery with `theuth-relay push send`.
+
 ## iroh relay
 
 Engines default to `mesh.relay: https://iroh.relay.theuth.io` (`crates/mesh/src/config.rs`); `mesh.relay: public` uses n0's relays instead, `mesh.relay: ""` disables relaying (LAN only).

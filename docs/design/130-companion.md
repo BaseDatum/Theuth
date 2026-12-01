@@ -27,7 +27,7 @@ keeps every deep screen; the companion stays shallow.
 
 Not in this doc: a Windows or Linux companion (§5.9 names what one would need); aggregating several engines'
 attention lists into one rail (v1 connects to the local engine and routes Ask-bar requests through the hub,
-§5.2); phone push through the relay (W5, a separate design); any change to point-and-say (96) beyond
+§5.2); phone push through the relay (W5 — now [`42-push.md`](./42-push.md) v3, APNs + FCM); any change to point-and-say (96) beyond
 documenting how its voice key and the companion's hotkey coexist; the HUD scene (128); the event-focus fix
 (129).
 
@@ -104,7 +104,8 @@ companion's chord (`⌃⇧Space` by default); **voice key** = 96's `Ctrl+S`, unc
    cap 1 banner per 2 minutes; above 10 waiting items a single summary banner. Errors (budget paused, failed
    job, unreachable engine) → immediate with sound. The policy engine is a pure Swift type with unit tests.
    Actions answer immediately (no hold on a deliberate tap) and show a receipt banner. The rail is always
-   live. While the companion is alive the webview suppresses `notifyIfHidden` and the tray `●N` badge.
+   live. While the companion is alive the webview suppresses `notifyIfHidden` (`os-notify.ts`) and the tray `●N` badge
+   (macOS-only; independent of `42-push.md` §8.2's per-engine phone gate).
 9. **D9 Menu bar extra.** One theuth presence: the companion's `NSStatusItem` (template SF Symbol; a gold dot
    + count when needs-you > 0). Left click → the panel; right/⌥-click → Open theuth · Ask theuth… · Pause
    notifications ▸ · Launch at login · Settings… · Quit theuth. The Tauri shell hides its own tray while the
@@ -133,7 +134,7 @@ companion's chord (`⌃⇧Space` by default); **voice key** = 96's `Ctrl+S`, unc
     `flagsChanged` monitor · S4 `secondsSinceLastEventType` without TCC · S5 the time-sensitive entitlement
     for Developer ID). Then W0 contract (engine E1–E4 + TS bindings + prompt text) → W1 companion core → W2
     notifications + policy + settings → W3 Ask bar + voice + receipts → W4 App Intents, Shortcuts, a "Needs
-    you" widget, Focus filter → W5 phone push (separate design). One `130-as-built-<W>.md` per wave (§7).
+    you" widget, Focus filter → W5 phone push ([`42-push.md`](./42-push.md) v3). One `130-as-built-<W>.md` per wave (§7).
 15. **D15 Rejected alternatives.** Tauri/Rust in-process panels; Tauri-now + Swift-later; React cards in a
     WKWebView inside the companion; engine-side undo; screen-scraped agent detection; menu-bar Live
     Activities; WidgetKit for live state; double-tap ⌥ as the default; two menu bar icons; immediate banners
@@ -633,8 +634,9 @@ window.
 
 ### 4.7 Phone and widgets (later)
 The iOS link client already receives `AskRequested` and `ApprovalRequested` through the relay and posts local
-notifications while running (`UI/lib/notify.ts:14-21`); push through the relay (APNs) is W5 and a separate
-design. A WidgetKit "Needs you" widget (W4) shows the count and the three oldest lines, reloads on
+notifications while running (`UI/lib/os-notify.ts`, originally `notify.ts`); phone push through the relay
+(APNs + FCM) is W5 and lives in [`42-push.md`](./42-push.md) v3 (130 D8's companion gate on `notifyIfHidden`
+stays macOS-only and does not interact with 42 §8.2's per-engine phone gate). A WidgetKit "Needs you" widget (W4) shows the count and the three oldest lines, reloads on
 `AttentionChanged` while the companion is foreground and otherwise within WidgetKit's 40–70 daily refreshes;
 it is a slow glance, never live state (recon B §1.5). App Intents "Ask theuth" and "Answer theuth" give
 Spotlight actions on 26+ and Shortcuts; a Focus filter can set the companion's notification class per Focus.
@@ -1003,7 +1005,7 @@ bindings and fixtures exist, with the file ownership below; W4 waits for Xcode (
 | W2 | Notifications: categories, actions, `NotificationPolicy` + breakpoints + flood + pause; Settings window (all D12 pages) | `Sources/TheuthCompanion/Notifications/**`, `Sources/CompanionCore/Policy/**`, `Sources/TheuthCompanion/Settings/**` | Policy tests one per table row; C6, C7, C13 pass; `130-as-built-W2.md` |
 | W3 | Ask bar typed + voice (AVAudioEngine → `transcribe`) + receipts (E4 read-back, receipt history, desk reply streaming into the row); hub connection on demand | `Sources/TheuthCompanion/Ask/**`, `Sources/TheuthKit/Hub.swift` | A typed request reaches theuth's desk on the hub and the two-line receipt renders; C3, C4, C8 pass; `130-as-built-W3.md` |
 | W4 | App Intents "Ask theuth" / "Answer theuth" (Spotlight actions on 26+), Shortcuts, the "Needs you" WidgetKit widget (reload on `AttentionChanged`, budget-aware), Focus filter. **Requires Xcode (A1).** | `Companion.xcodeproj`, `Sources/Widget/**`, `Sources/Intents/**` | `xcodebuild` builds and signs the `.appex` targets inside the bundle; the widget updates within one reload of a change; `130-as-built-W4.md` |
-| W5 | Phone push via the relay (APNs) | Separate design | — |
+| W5 | Phone push via the relay (APNs + FCM) | [`42-push.md`](./42-push.md) v3 | — |
 
 Ownership rules for the parallel waves: W2 and W3 touch only their own directories under
 `Sources/TheuthCompanion/` plus new files in `CompanionCore`; W1 owns `Package.swift`, the app delegate, the

@@ -68,17 +68,41 @@ services:
   relay:
     image: ${RELAY_IMAGE:?}
     <<: *hardening
-    command: ["--listen", "0.0.0.0:8787", "--web", "/web", "--site", "/site", "--site-listen", "0.0.0.0:8788"]
+    command:
+      - "--listen"
+      - "0.0.0.0:8787"
+      - "--web"
+      - "/web"
+      - "--site"
+      - "/site"
+      - "--site-listen"
+      - "0.0.0.0:8788"
+      - "--push-serve"
+      - "open"
+      - "--push-upstream"
+      - "none"
+      - "--proxy-hops"
+      - "1"
     environment:
       # Same value as the cluster Secret theuth-relay/cookie-secret, or every __Host-link cookie is dropped.
       THEUTH_RELAY_COOKIE_SECRET: ${THEUTH_RELAY_COOKIE_SECRET:?}
       # Optional: the DigitalOcean OAuth app for cloud-node sign-in (design doc 224); empty → /oauth/digitalocean/* 503.
       THEUTH_DO_OAUTH_CLIENT_ID: ${THEUTH_DO_OAUTH_CLIENT_ID:-}
       THEUTH_DO_OAUTH_CLIENT_SECRET: ${THEUTH_DO_OAUTH_CLIENT_SECRET:-}
+      # Optional: mobile push notifications (design doc 42, docs/push-setup.md). Absent key files disable only that route.
+      THEUTH_RELAY_APNS_KEY: /run/secrets/theuth-relay/apns.p8
+      THEUTH_RELAY_APNS_KEY_ID: ${THEUTH_RELAY_APNS_KEY_ID:-}
+      THEUTH_RELAY_APNS_TEAM: ${THEUTH_RELAY_APNS_TEAM:-}
+      THEUTH_RELAY_APNS_TOPICS: ${THEUTH_RELAY_APNS_TOPICS:-io.theuth.ios}
+      THEUTH_RELAY_FCM_CREDENTIALS: /run/secrets/theuth-relay/fcm.json
+      THEUTH_RELAY_FCM_PACKAGES: ${THEUTH_RELAY_FCM_PACKAGES:-io.theuth.android}
+      THEUTH_RELAY_PUSH_KEY: ${THEUTH_RELAY_PUSH_KEY:-}
       # The relay image is FROM scratch with no CA bundle; reqwest panics at start without one (v2.32.0).
       SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
     volumes:
       - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+      # Dedicated relay secrets dir (read-only) so relay cannot read /srv/theuth/secrets/tunzip-dns.json.
+      - /srv/theuth/secrets/relay:/run/secrets/theuth-relay:ro
     stop_grace_period: 20s
     networks:
       theuth: {ipv4_address: 172.30.0.12}

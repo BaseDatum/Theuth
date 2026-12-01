@@ -65,10 +65,17 @@ No workflow change: the `FEATURES=k8s` edge binary only builds a Kubernetes clie
 | `PORKBUN_API_KEY`, `PORKBUN_SECRET_KEY` | `dns/` (provider `jianyuan/porkbun`) | same key as below: `export PORKBUN_API_KEY=$PORKBUN_TUNZIP_APIKEY PORKBUN_SECRET_KEY=$PORKBUN_TUNZIP_SECRET` |
 | `PORKBUN_TUNZIP_APIKEY`, `PORKBUN_TUNZIP_SECRET` | Caddy DNS-01 (theuth.io), edge DNS (tun.zip), `porkbun-import-ids.sh` | vault `porkbun.tunzip.*`; the key must be allowed on **both** zones |
 | `THEUTH_RELAY_COOKIE_SECRET` | relay | cluster Secret `theuth/theuth-relay` key `cookie-secret` (same value, or every `__Host-link` cookie is dropped) |
+| `THEUTH_RELAY_APNS_KEY_FILE` | `scripts/deploy.sh` → relay | optional: local path to Apple APNs `.p8` key, streamed to `/srv/theuth/secrets/relay/apns.p8` (`0400`, uid 65532) |
+| `THEUTH_RELAY_APNS_KEY_ID`, `THEUTH_RELAY_APNS_TEAM`, `THEUTH_RELAY_APNS_TOPICS` | relay | optional: 10-char Apple Key ID, Team ID (`8H548FVL95`), topics (default `io.theuth.ios`) |
+| `THEUTH_RELAY_FCM_CREDENTIALS_FILE` | `scripts/deploy.sh` → relay | optional: local path to Firebase service-account JSON (`roles/firebase.messagingAdmin`), streamed to `/srv/theuth/secrets/relay/fcm.json` (`0400`, uid 65532) |
+| `THEUTH_RELAY_FCM_PACKAGES` | relay | optional: Android package allowlist (default `io.theuth.android`) |
+| `THEUTH_RELAY_PUSH_KEY` | relay | optional: base64url (no pad) 32-byte Ed25519 caller/self key seed; unset → derived from `THEUTH_RELAY_COOKIE_SECRET` |
 | `GHCR_PULL_USER`, `GHCR_PULL_TOKEN` | `docker login ghcr.io` on the droplet | PAT with `read:packages` on both `basedatum` and `skymoore` packages |
 
-On the droplet they end up in `/srv/theuth/app/.env` (0600), `/srv/theuth/secrets/tunzip-dns.json` (0400, uid 65532)
-and `/root/.docker/config.json`. Nothing secret is in cloud-init, Terraform state, or git.
+On the droplet they end up in `/srv/theuth/app/.env` (0600), `/srv/theuth/secrets/tunzip-dns.json` (0400, uid 65532),
+`/srv/theuth/secrets/relay/{apns.p8,fcm.json}` (0400, uid 65532, inside a `0700` dir mounted read-only into `relay` at
+`/run/secrets/theuth-relay` so `relay` cannot read `tunzip-dns.json`), and `/root/.docker/config.json`. Nothing secret
+is in cloud-init, Terraform state, or git.
 
 ## Cutover runbook
 
@@ -227,3 +234,20 @@ docker compose --profile edge exec -T share-edge /theuth-share-edge --config /et
 - The edge reaches this host's iroh-relay through `extra_hosts: iroh.relay.theuth.io:host-gateway` (published 443 and
   7842/udp via Docker's userland proxy), so it homes here even while public DNS still says home.
   [INFERENCE: not exercised on a droplet yet; if the edge logs relay errors, drop the `extra_hosts` line after step 6.]
+
+## Push notifications (design 42)
+
+`relay` runs with `--push-serve open --push-upstream none --proxy-hops 1`:
+
+- **Proxy depth:** HAProxy (`172.30.0.10`) passes TCP/SNI to Caddy (`172.30.0.11`) with PROXY v2; Caddy terminates TLS
+  and appends one `X-Forwarded-For` hop when proxying to `relay` (`172.30.0.12:8787`), so `--proxy-hops 1` extracts the
+  real client IP for `/h/{id}`, `/oauth/digitalocean/*`, `/claim/{id}`, and `/push/v1`.
+- **Isolated secret mount:** `scripts/deploy.sh` creates `/srv/theuth/secrets/relay` (`0700`, `65532:65532`) and mounts
+  only that subdirectory read-only into `relay` at `/run/secrets/theuth-relay`, keeping `/srv/theuth/secrets/tunzip-dns.json`
+  unreadable by `relay`.
+- **Optional provisioning:** `relay` boots cleanly even before `apns.p8` or `fcm.json` exist on disk (missing files
+  disable only that route with a startup warning). Passing `THEUTH_RELAY_APNS_KEY_FILE` and/or
+  `THEUTH_RELAY_FCM_CREDENTIALS_FILE` to `scripts/deploy.sh` streams them over stdin into `/srv/theuth/secrets/relay/`
+  atomically (`umask 077`, `chown 65532:65532`, `chmod 0400`, `mv`).
+- **Full owner setup & verification:** see [`docs/push-setup.md`](../../docs/push-setup.md) for the ordered Apple
+  Developer Portal, Firebase, Play Console, deploy, `GET /push/v1`, `theuth-relay push send`, and `/metrics` checklist.

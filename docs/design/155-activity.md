@@ -27,7 +27,7 @@ C's calls (where the rulings left a choice; each is marked "(C's call)" where it
 - **C-d** The stall monitor is a pure struct (`ChildActivity`) with explicit `now: Instant` arguments; the actor arms one `Stall` timer at the next deadline. Tests use a fake clock by passing instants (§3.4).
 - **C-e** `wait_peer until=idle|done` on a harness whose entry lacks `turn_end` is refused at registration (`harness does not report turn end`) instead of hanging forever (§8.2).
 - **C-f** The alert's *whether* splits in two layers: roster computes `alert` (class, why, episode id, delay) for every connection; rpc masks it per connection for focus and for the finished-seen set, because focus (129) and device identity exist only at the connection (§7.3–7.5).
-- **C-g** The finished-seen set is keyed by the rpc connection id (`RpcPeer` carries no device id); it lives in memory on the rpc `Server` with `FocusMap` and dies with the connection or the engine — a reconnect re-shows unseen finishes once (§7.5).
+- **C-g** The finished-seen set is keyed by the rpc connection id (`RpcPeer` originally carried no device id — resolved for paired link sessions by `RpcPeer.device: Option<[u8; 32]>` in [`42-push.md`](./42-push.md) §4.2, §6.2); it lives in memory on the rpc `Server` with `FocusMap` and dies with the connection or the engine — a reconnect re-shows unseen finishes once (§7.5).
 - **C-h** `alert_delay_ms` is a `roster:` key (`roster.alert_delay_ms`, default 2000), since the attention actor already reads `rt.section("roster")` (§7.4).
 - **C-i** PTY thresholds are two static `tools.pty_*` keys (`pty_reaction_secs` 10, `pty_tree_cpu_pct` 2), wired like `pty_shell` as one `PtyThresholds` value, not live knobs like `pty_idle_secs` (§6.6).
 - **C-j** The tree sampler is `platform::ProcessTree::sample` (the Windows Job Object accounting is already there; unix walks descendants with `libc`); `crates/tools/src/proctree.rs` holds only the quiet rule. No new crate: nothing in the workspace depends on `sysinfo`/`libproc`/`procfs`/`nix` (§6.2).
@@ -292,6 +292,7 @@ Focus is per connection (129): `FocusMap` on the rpc `Server` (`crates/rpc/src/a
 - **Desktop UI** (`crates/desktop/ui/src/App.tsx:473-488`, `crates/desktop/ui/src/lib/notify.ts:7-12`): the two event-driven `notifyIfHidden` calls stay for items **without** `alert` (nothing changes for them); for items with `alert` the attention `QueryObserver` (`App.tsx:496-500`) posts one `notifyIfHidden(title, alert.why)` per unseen `alert.id` (a `Set<string>` in the store), skipping while `companion` is alive as today. Pause: none exists today and none is added.
 - **macOS companion** (`Notifier.swift:13-81`, `Policy.swift:70-110`): `AttentionItem` Codable gains `alert: Alert?` (`crates/desktop/companion/Sources/TheuthKit/Models.swift:45-106`); `NotificationPolicy.update` treats an item with `alert` as class `needs_you → .blocking`, `finished → .deferrable`, keyed by `alert.id` for dedupe (one banner per alert id), respects `pausedUntil` (`:199`) and the existing prefs; items without `alert` keep `classify(item)` exactly as today. The `why` is the banner body.
 - **Windows companion**: untouched (D6); its `Models.cs` ignores unknown JSON fields, so the new field is harmless.
+- **Phones (push, [`42-push.md`](./42-push.md) §6.4)**: `rpc-compose::push_feed` subscribes to `AttentionChanged` (`alerts_changed`), reads `ListAttention`, maps `AlertClass::NeedsYou` (`2`) and non-cancelled `AlertClass::Finished` (`1` finished / `3` failed or timed out) to `link::Alerts`, and `link` pushes once per `alert.id` over the active relay uplink (with a 30/h per-device cap and restart/failover seeding).
 
 ## 8 Capability entries
 
@@ -578,7 +579,7 @@ Live proofs on a scratch engine (integrator, recorded in the as-built with times
 - Per-harness screen rules, manifests, OSC title/progress parsing, plugins (D9; herdr A1 is explicitly not borrowed).
 - An attention item for a stalled child (D2 — v1 wakes the parent only); a `Blocked{why}` word on `AgentState`.
 - Network-traffic signals for PTY busy/quiet; engine-managed worktrees.
-- The Windows companion (follow-up brief); push to phones (42, not built).
+- The Windows companion (follow-up brief); push to phones (implemented in [`42-push.md`](./42-push.md)).
 - A `t agents wait` CLI; a `wait_state` for PTY jobs (`wait_peer` is for children; a PTY still uses `wait(pattern)` and `<job_idle why>`).
 - Persisting the finished-seen set across reconnects (C-g); live knobs/Settings rows for the new config keys.
 
@@ -587,7 +588,7 @@ Live proofs on a scratch engine (integrator, recorded in the as-built with times
 1. **`reports.turn_end` for omp** (§8.1): set true because the continuation turn already covers omp's post-prompt work; the cost is `idle` arriving up to `CONTINUATION_QUIET` = 120 s late. If Sky wants `done` faster for omp, the knob is `CONTINUATION_QUIET`, not this table.
 2. **`blocked` and `ask_user`**: the pending-ask map is in tools (`tools::PendingAsks`), not on `Agents`; W1 reads it through `ListAsks`-style access or the `SessionActivity.asks` count (`crates/agent/src/lib.rs:1348-1363`). The §5.1 fact is `ask: bool`; how it is fetched is W1's.
 3. **`done` for a child the parent never waited on** (a `spawn_subagent` with no `child_result` row because `call_id` was empty, `crates/agent/src/supervisor/child_waits.rs:19-22`): `result_delivered` is true vacuously; `done` then equals `idle ∧ !queued`. Acceptable.
-4. **Seen per connection vs per device** (C-g): D6 says per device. `RpcPeer` has no device id; a per-device key needs the link device registry wired into rpc, which is out of this wave. Clients persist their own set if they want more.
+4. **Seen per connection vs per device** (C-g): D6 says per device. `RpcPeer` originally had no device id; [`42-push.md`](./42-push.md) §4.2 / §6.2 adds `RpcPeer.device: Option<[u8; 32]>` for paired link sessions (`open_remote_device`), while the in-memory `SeenMap` here stays per-connection unless keyed by `device()` in a follow-up. Clients persist their own set if they want more.
 5. **Focus and the companion**: the companion never calls `set_event_focus` today; its finished items therefore stay "done" until the desktop focuses the session on the *same* connection — which never happens (different connections). W3 must either make the companion call `set_event_focus([session])` when the user opens an item, or accept that the companion's done bit clears only by dismiss. Decide in W3's DONE.
 6. **`is_delta` focus filtering** (`crates/rpc/src/api.rs:7946-7951`) is unchanged: `AttentionChanged` still reaches every connection; suppression happens in `attention_list`, not the stream.
 7. **Windows foreground rule** (§6.2) is weaker than unix (`processes ≤ baseline` instead of `tcgetpgrp`); a PowerShell `Start-Sleep` is in-process and shows only as low CPU — the reaction check still covers an ignored `send`.

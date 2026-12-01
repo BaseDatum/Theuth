@@ -254,10 +254,12 @@ unknown ops and oversize frames close the socket (code 1002/1009).
 
 | op | dir | meaning |
 |---|---|---|
-| `0x00 HELLO` | both | registration handshake (`conn = 0`): relay → harness `Noise_NK` message 1 on upgrade; harness → relay message 2. Relay checks the URL id equals the remote static it initiated against; on success the uplink is live. Until then nothing else is accepted. |
+| `0x00 HELLO` | both | registration handshake (`conn = 0`): relay → harness `Noise_NK` message 1 on upgrade (1-byte `caps` payload: bit `0` = relay accepts `PUSH`, 42 §4.1); harness → relay message 2 (1-byte `caps` payload: bit `0` = engine accepts `PUSH_GONE`, 42 §4.1). Empty payloads from older peers decode as `caps = 0`. Relay checks the URL id equals the remote static it initiated against; on success the uplink is live. Until then nothing else is accepted. |
 | `0x01 OPEN` | relay → harness | a device socket for this harness connected; `conn` is fresh |
 | `0x02 DATA` | both | one channel-layer message for `conn` |
-| `0x03 CLOSE` | both | `payload = reason:u8` (0 normal, 1 queue full, 2 idle, 3 refused, 4 harness gone) |
+| `0x03 CLOSE` | both | `payload = reason:u8` (0 normal, 1 queue full, 2 idle, 3 refused, 4 harness gone, 5 `HUB_MOVED`, 69 §0.6) |
+| `0x05 PUSH` | harness → relay | `conn = 0`; `tag[8] ‖ record` — content-free push wake (42 §4.1, §4.3); sent iff relay `caps & 0x01 != 0` |
+| `0x06 PUSH_GONE` | relay → harness | `conn = 0`; `tag[8] ‖ reason:u8` (9 bytes; 1 unregistered, 2 bad_token, 3 wrong_app) — dead-token feedback (42 §4.1, §6.5); sent iff engine `caps & 0x01 != 0` |
 
 `Noise_NK_25519_AESGCM_SHA256`: initiator (relay) has no static and knows
 the responder's (the id from the URL); two messages; the harness proves it
@@ -319,8 +321,10 @@ Noise_IK_25519_AESGCM_SHA256       prologue = "theuth-link-1" ‖ harness_id
 
 `mode` selects what the conn's records dispatch into (table in 32 §4.2):
 absent or `0` is this doc's JSON-RPC conn; `1` is the ACP conn a parent
-opens per remote child; anything else, or a payload longer than one byte,
-is `CLOSE 3`.
+opens per remote child; `2` is guest (document share, `GUEST_METHODS` only);
+`3` is remote desktop tunnel; anything else, or a payload longer than one
+byte, is `CLOSE 3`. Push registration does not touch the `IK` payload — it
+uses the authenticated `device_push_register` RPC inside mode 0 (42 §4.2).
 
 The harness learns the device's static by decrypting message 1
 (`get_remote_static` after `read_message`) and looks it up in
@@ -413,19 +417,26 @@ struct Uplink { tx: mpsc::Sender<Bytes>, conns: DashMap<u32, mpsc::Sender<Bytes>
 | `GET /h/<id>` (upgrade) | device socket (§4.2); `?role=harness` → uplink |
 | `GET /healthz` | 200 |
 | `GET /link`, `GET /`, `GET /assets/*` | the web build, when `--web <dir>` is given (§7.6); `/link` serves `index.html` |
-| `GET /metrics` | text counters: sockets, uplinks, frames, bytes, closes by reason (no labels, no per-harness rows) |
+| `GET /metrics` | text counters: sockets, uplinks, frames, bytes, closes by reason, push counters (42 §5.3; no labels, no per-harness or per-token rows) |
+| `GET /push/v1`, `POST /push/v1` | push discovery & Ed25519-signed forwarding when `--push-serve` is `open` or `registered` (42 §4.4) |
 
 ### 5.3 CLI and config
 
 ```
 theuth-relay --listen 0.0.0.0:443 [--tls <cert.pem> <key.pem>] [--web <dir>]
-          [--max-conns 64] [--cookie-secret <hex>]
+          [--max-conns 64] [--cookie-secret <hex>] [--proxy-hops <n>]
+          [--apns-key <path|PEM> --apns-key-id <KID> --apns-team <TEAM> --apns-topic <id>[,…]]
+          [--fcm-credentials <path|JSON> --fcm-package <pkg>[,…]]
+          [--push-upstream <url|none>] [--push-serve <off|open|registered>]
+          [--push-callers <yaml>] [--push-key <path|seed>] [--push-max-per-sec <n>]
 ```
 
 No config file. `--tls` terminates in-process with rustls (`axum-server`);
 without it, plain HTTP behind whatever terminates TLS. `--cookie-secret`
 seeds the HMAC that signs the browser cookie (§7.6); absent → random per
-start (browser sessions reset on restart; fine).
+start (browser sessions reset on restart; fine). Push and `--proxy-hops`
+flags and `THEUTH_RELAY_*` env vars (plus the `theuth-relay push send`
+subcommand) are specified in `42-push.md` §5.1 / `42-push-contract.md` §4.
 
 ### 5.4 Deploy
 
@@ -453,11 +464,14 @@ makes this visible.
 ### 5.6 What the relay learns
 
 Client IPs, harness ids (public keys, already public in the QR), when each
-is online, how many devices talk to it, frame sizes and timing. Not: device
-identities, method names, content, session ids, attachment bytes. This is
-the disclosure sentence in Settings › Link: *"The relay carries encrypted
-traffic between your devices and this harness. It can see that they are
-connected, not what they say."*
+is online, how many devices talk to it, frame sizes and timing — and, when
+a device asked to be woken, that an engine behind it had news for that
+device; a relay forwarding upstream also tells the operator's relay the
+token, app and event (42 §4.4). Not: device identities, method names,
+content, session ids, attachment bytes. This is the disclosure sentence in
+Settings › Link: *"The relay carries encrypted traffic between your devices
+and this harness. It can see that they are connected, not what they say."*
+(Extended with the push disclosure in 42 §8.3.)
 
 ## 6. Link plugin: `crates/link`
 
@@ -536,20 +550,22 @@ before its first dispatch — no error path, the handshake deadline bounds
 the wait. `rpc::bridge::start` is idempotent (§14): it
 registers the `Bridge` actor as `"rpc.events"` and returns the existing
 sender when one is registered, so a harness running both the rpc and the
-link plugins serializes each event once. `raw_json_request` runs every conn
-under `ConnectionId(0)`; subscription ids are random u64s from
-`RandomIntegerIdProvider`, so one device cannot unsubscribe another's by
-accident, only by guessing a 64-bit id — accepted.
+link plugins serializes each event once. Each authenticated session conn
+opens its own `RpcPeer` via `RpcPeer::open_remote_device(static_pub)` (42
+§4.2, §6.2) so handlers such as `device_push_register` bind calls to the
+verified Noise static key; subscription ids remain random u64s per peer.
 
 ### 6.3 Data on disk
 
 ```
 <data_dir>/link/identity        32 bytes, 0600; delete to rotate (every device must re-pair)
-<data_dir>/link/devices.yaml    - { id, pub: b64url, name, platform, paired_at_ms, last_seen_ms }
+<data_dir>/link.sqlite          replicated SQLite registry: devices + pending (69 decision 3;
+                                0001_link.sql + 0002_device_push.sql with nullable push_* columns, 42 §6.1)
 ```
 
-Both may be deleted; `identity` regenerates, `devices.yaml` starts empty.
-Nothing is cached elsewhere.
+`devices.yaml` is deleted on boot (69 decision 3). Both `identity` and
+`link.sqlite` may be deleted; `identity` regenerates and `devices` starts
+empty. Nothing is cached elsewhere.
 
 ### 6.4 RPC additions (`rpc::Api`; `docs/plugins.md` §4 step 2 procedure)
 
@@ -784,7 +800,8 @@ with `--web ui/dist`. Rules:
 
 ### 7.7 Capability gating
 
-`src/lib/platform.ts`: `container(): 'macos' | 'ios' | 'web'`, `touch()`
+`src/lib/platform.ts`: `container(): 'macos' | 'linux' | 'windows' | 'ios' | 'android' | 'web'`
+(`/Android/` tested before `/Linux/` and touch detection, 42 §7.3), `touch()`
 (`matchMedia('(pointer: coarse)')`). Every `isTauri()`-guarded call that
 today assumes macOS is re-keyed on `container()`; the unguarded ones in
 §2.2 (`saveAttachment`, `pickFiles`, `openUrl`) are replaced (§9).
@@ -847,10 +864,14 @@ Nothing above changes a desktop pixel at ≥ 768 px with a fine pointer; the
   `reconnecting` (backoff skipped, a parked socket dropped) and probes an
   `open` socket with `info`, `reset()`ing the transport after 5 s of silence.
   After a reconnect `reload()` marks every transcript unloaded so the chat
-  route refetches when the router remounts. No push service: APNs via the
-  relay would need the relay to see something; it cannot. A harness-side
-  push through the user's Signal/Slack (`message_user`, 24) is the honest
-  route if wanted later.
+  route refetches when the router remounts. **Push wakes:** amended by
+  [`42-push.md`](./42-push.md) — paired remote engines and cloud nodes wake
+  suspended iOS and Android phones with content-free APNs/FCM pushes via the
+  relay (`0x05 PUSH` / `POST /push/v1`), and local `os-notify.ts` notifications
+  retire per active push-enabled remote engine (42 §0.5, §8.2). iOS also embeds
+  a local loopback engine (`LOCAL`, `ios_engine.rs`) with no `link` or relay
+  uplink, so `LOCAL` cannot push remotely and keeps local notifications during
+  its ≤ 20 s background drain (42 §0.1, §7.2).
 - Attachments: `pickFiles` → `<input type="file" accept="image/*,application/pdf">`
   everywhere except macOS Tauri (native dialog kept); paste and drop use
   HTML5 events; bytes go through `put_attachment` (§9). Images render via
@@ -886,8 +907,31 @@ Nothing above changes a desktop pixel at ≥ 768 px with a fine pointer; the
   build --export-method app-store-connect`); signing via Xcode's automatic
   signing with the team in `.env.signing` (`scripts/load-signing-env.sh`
   already exists).
+- Push notifications (42 §7.2): `crates/tauri-plugin-push` registers for APNs
+  via `objc2` (no Swift). `aps-environment` (`production`) in
+  `crates/desktop/gen/apple/desktop_iOS/desktop_iOS.entitlements` MUST only be
+  committed **after** Push Notifications is enabled on App ID `io.theuth.ios`
+  in Apple Developer Portal so `publish-ios` CI (`THEUTH_IOS_CLOUD_SIGN=1`)
+  does not break (`docs/push-setup.md`). Operator relay APNs env vars:
+  `THEUTH_RELAY_APNS_KEY`, `THEUTH_RELAY_APNS_KEY_ID`, `THEUTH_RELAY_APNS_TEAM`,
+  `THEUTH_RELAY_APNS_TOPICS`.
 - The macOS `.app` is unchanged (25 §5): still a menubar app, still launches
   the local daemon, now also a link device.
+
+### 8.4 Android packaging (42 §7.3–7.5)
+
+- `crates/desktop/tauri.android.conf.json`: identifier `io.theuth.android`,
+  `minSdkVersion 26` (for notification channels), deep-link `/link` on
+  `relay.theuth.io`. Committed hand-written Gradle project at
+  `crates/desktop/gen/android/` (do not overwrite with `tauri android init`)
+  and `scripts/package-android.sh` (signed release AAB via `.env.signing`
+  `ANDROID_KEYSTORE*`).
+- Play/FCM first (`io.theuth.android`): `crates/desktop/gen/android/app/google-services.json`
+  is gitignored and never committed; `app/build.gradle.kts` applies
+  `com.google.gms.google-services` conditionally only when the file exists so
+  CI passes without secrets (`42-push.md` §7.4, `docs/push-setup.md`).
+  Family 3 (UnifiedPush / `foss` flavor) stays reserved in the wire format and
+  deferred (`42-push.md` §7.5).
 
 ## 9. Parity over link
 
@@ -928,6 +972,7 @@ rows that assume the client is on the harness host:
 | Timing side channel on the relay | nothing secret to leak: no compare, no keys held past `NK` |
 | A remote A2A agent uses link or the console token to reach `Api` | it cannot: A2A peers are served by the `a2a` plugin's own HTTPS listener with per-peer vault credentials (`a2a::config::stage` refuses a peer secret equal to `<data_dir>/token`); no A2A relay mode, no proxying of A2A through `Api` credentials, and an A2A principal is never a link device (50 §6.2, 32 §13.1) |
 | Peer text arriving over A2A forges console provenance | peer bodies are bounded (64 KiB before decode, `PEER_TEXT_MAX` after) and redacted before persistence; the device renders `PeerRecord` fields as provenance, never the body's own claims (50 §9, 37 §15.3) |
+| Upstream relay, Apple, or Google reads or abuses push wakes | zero-metadata pushes (fixed title `theuth` + 3 fixed bodies, no session id/title/text); Ed25519 caller signing, per-caller/IP/token rate buckets (`--proxy-hops`), error-budget suspension (`403 suspended`), hop cap (`508 loop`), `Op::Revoke` clears push columns, `device_push_register` excluded from `SETTINGS_FORWARDABLE` and bound to `RpcPeer.device` (full threat table in `42-push.md` §9) |
 
 ## 11. Performance budgets and how they are measured
 
@@ -1189,12 +1234,14 @@ unchanged. User visual approval is owed.
 - **One multiplexed device socket for all harnesses**: defeats path hashing
   (§5.5) and tells the relay which harnesses one device pairs with. One
   socket per harness costs nothing measurable.
-- **Push notifications via the relay**: the relay cannot know when to push.
-  §8.2.
 - **A SwiftUI/native iOS app**: 25 §4.1's reasoning; the UI already runs in
   WKWebView.
 - **Session resumption / 0-RTT**: 1 RTT per reconnect is the price of
   immediate revocation and forward secrecy per connection.
+
+*(Note: the original v0 rejection of "Push notifications via the relay" was
+reversed by [`42-push.md`](./42-push.md) — the engine notifies the relay with
+a content-free event byte.)*
 
 ## 16. Open
 
@@ -1204,4 +1251,4 @@ unchanged. User visual approval is owed.
 | 2 | `curve25519-dalek` fork under presage vs `x25519-dalek` 2 (snow's default resolver) | spike in step 2; if features do not unify, snow's `ring-resolver` |
 | 3 | `link.confirm` (Allow prompt on the harness) default | off |
 | 4 | record batching per tick | decided by §11's cellular measurement |
-| 5 | Android | nothing here is iOS-specific except §8.3; `tauri android init` is the same shape; not in scope until asked |
+| 5 | Android | asked; see [`42-push.md`](./42-push.md) §7.3–7.5 (`io.theuth.android`, Play/FCM first) |
