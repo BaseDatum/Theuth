@@ -69,6 +69,11 @@ type Entry = { p: Promise<string>; refs: number }
 const lru = new Map<string, Entry>()
 /** Entries the LRU evicted while a consumer still held them — alive until the last `unpin` revokes them. */
 const held = new Map<string, Entry>()
+/** Known byte sizes of attachments seen via `seedFile` or `resolveFile` (display-only, e.g. note file blocks). */
+const sizes = new Map<string, number>()
+
+/** Known byte size of an attachment path when uploaded or fetched in this session, else `undefined`. */
+export const fileSize = (path: string): number | undefined => sizes.get(path)
 
 /** A private tree's scratch path (`agent/src/private.rs`: `theuth-private-<128 random bits>`). */
 const SCRATCH = /\/theuth-private-[0-9a-f]{32}\//
@@ -98,6 +103,7 @@ export function forgetPrivate(): void {
     void (lru.get(path) ?? held.get(path))?.p.then(URL.revokeObjectURL, () => {})
     lru.delete(path)
     held.delete(path)
+    sizes.delete(path)
     deleteText(path)
   }
   owned.clear()
@@ -124,6 +130,7 @@ export function resolveFile(api: Api, path: string, active: string, session?: st
   }
   const p = fetchB64(api, path, session).then((b64) => {
     const bytes = decode(b64)
+    sizes.set(path, bytes.byteLength)
     return URL.createObjectURL(new Blob([bytes], { type: MIME[extOf(path)] ?? 'application/octet-stream' }))
   })
   p.catch(() => {
@@ -151,6 +158,7 @@ function remember(path: string, p: Promise<string>): void {
  * trip). No-op when cached.
  */
 export function seedFile(path: string, file: Blob, session?: string): void {
+  sizes.set(path, file.size)
   if (lru.has(path) || held.has(path) || typeof URL.createObjectURL !== 'function') return
   ownerOf(path, session)
   remember(path, Promise.resolve(URL.createObjectURL(file)))
@@ -265,6 +273,14 @@ export async function readTextOnline(api: Api, client: Pick<RpcClient, 'onState'
   }
 }
 
+/** Trigger a download of a resolved URL (e.g. a `blob:` URL from `resolveFile`) under `name`. */
+export function triggerDownload(url: string, name: string): void {
+  const el = document.createElement('a')
+  el.href = url
+  el.download = name
+  el.click()
+}
+
 /**
  * Put `blob` somewhere the user can reach. Browser and iOS: a download named `name`. Desktop shell on the local daemon:
  * the daemon's attachment store, revealed in the file manager (the only byte sink the shell has; no fs plugin).
@@ -272,11 +288,9 @@ export async function readTextOnline(api: Api, client: Pick<RpcClient, 'onState'
  */
 export async function saveBlob(api: Api, blob: Blob, name: string, ext: string) {
   if (container() === 'web' || isMobile()) {
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `${name}.${ext}`
-    a.click()
-    URL.revokeObjectURL(a.href)
+    const href = URL.createObjectURL(blob)
+    triggerDownload(href, `${name}.${ext}`)
+    URL.revokeObjectURL(href)
     return
   }
   const path = await putAttachment(api, blob, ext)

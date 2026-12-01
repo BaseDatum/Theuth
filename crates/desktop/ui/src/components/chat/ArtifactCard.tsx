@@ -46,7 +46,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { fmtBytes, isLocal, readText, readTextOnline, resolveFile } from "@/lib/files";
+import { fmtBytes, isLocal, readText, readTextOnline, resolveFile, triggerDownload } from "@/lib/files";
 import { resultLine } from "@/lib/describe";
 import { canPopout, openPopout } from "@/lib/popout";
 import { isPrivate, privateOwner } from "@/lib/private";
@@ -187,10 +187,7 @@ export async function saveAs(api: Api, a: Artifact, local: boolean) {
     return;
   }
   const url = await resolveFile(api, a.path, useEngines.getState().active, privateOwner(a.session));
-  const el = document.createElement("a");
-  el.href = url;
-  el.download = a.name;
-  el.click();
+  triggerDownload(url, a.name);
 }
 
 /** `⋯` menu: Copy (text kinds), Save as… / Download, Open (local), Open in explorer (unless `explorer`), Copy path. */

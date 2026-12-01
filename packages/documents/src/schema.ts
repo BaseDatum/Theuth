@@ -1,6 +1,6 @@
 /**
  * The one block schema every theuth document uses (design 59 §9.2, §4.5): BlockNote's
- * defaults minus the non-image media blocks (video/audio/file) plus the custom `frontmatter`
+ * defaults minus the video/audio media blocks plus the custom `frontmatter`
  * block a knowledge document carries first.
  *
  * Imported by the helper (`inproc.ts`, headless, embedded in `t`) and by the desktop UI, so this file
@@ -16,10 +16,13 @@ import {
   type PartialBlockNoDefaults,
   createBlockConfig,
   createBlockSpec,
+  createFileBlockConfig,
   createImageBlockConfig,
   defaultBlockSpecs,
   defaultInlineContentSpecs,
   defaultStyleSpecs,
+  fileParse,
+  filenameFromURL,
   imageParse,
   imageRender,
   imageToExternalHTML,
@@ -88,6 +91,107 @@ export const imageSpec = createBlockSpec(imageConfig, {
   runsBefore: ["file"],
 })();
 
+/** The file block's config (BlockNote's default); shared between headless helper and UI. */
+export const fileConfig = createFileBlockConfig();
+
+const rawFileParse = fileParse();
+const rawFileSpec = defaultBlockSpecs.file;
+
+function isRelativeAttachmentHref(href: string): boolean {
+  if (!href.startsWith("attachments/")) return false;
+  const rest = href.slice("attachments/".length);
+  if (!rest || rest.includes("\\")) return false;
+  return rest.split("/").every((p) => p !== "" && p !== "." && p !== "..");
+}
+
+function parseAttachmentAnchor(anchor: HTMLElement): { url: string; name: string } | undefined {
+  const rawHref = anchor.getAttribute("href")?.trim() || "";
+  if (!isRelativeAttachmentHref(rawHref)) return undefined;
+  const text = anchor.textContent?.trim() || "";
+  return { url: rawHref, name: text === rawHref ? "" : text };
+}
+
+/**
+ * Parse `<embed>`, `<figure><embed>`, standalone `<a href="attachments/...">`, or a paragraph whose
+ * sole content is a single `<a href="attachments/...">` (the markdown `[name](attachments/<sha>.<ext>)`
+ * export of a file block). Reads `getAttribute("src")` / `getAttribute("href")` so relative attachment
+ * paths are never resolved against `document.baseURI`.
+ */
+export function parseFileBlock(element: HTMLElement) {
+  if (element.tagName === "EMBED" || element.tagName === "FIGURE") {
+    const parsed = rawFileParse(element);
+    if (!parsed) return undefined;
+    const embed = element.tagName === "EMBED" ? element : element.querySelector("embed");
+    if (!embed) return parsed;
+    const rawSrc = embed.getAttribute("src")?.trim() || undefined;
+    return { ...parsed, url: rawSrc };
+  }
+
+  if (element.tagName === "P") {
+    if (element.parentElement?.tagName === "LI") return undefined;
+    let anchor: HTMLElement | null = null;
+    for (const node of Array.from(element.childNodes)) {
+      if (node.nodeType === 3) {
+        if (node.textContent?.trim()) return undefined;
+        continue;
+      }
+      if (node.nodeType === 1 && (node as HTMLElement).tagName === "A") {
+        if (anchor) return undefined;
+        anchor = node as HTMLElement;
+        continue;
+      }
+      return undefined;
+    }
+    if (!anchor) return undefined;
+    return parseAttachmentAnchor(anchor);
+  }
+
+  if (element.tagName === "A") {
+    const parentTag = element.parentElement?.tagName;
+    if (parentTag && /^(?:P|LI|H[1-6]|BLOCKQUOTE|TD|TH|SPAN|STRONG|EM|DEL|CODE)$/.test(parentTag)) {
+      return undefined;
+    }
+    return parseAttachmentAnchor(element);
+  }
+
+  return undefined;
+}
+
+/**
+ * Export a file block as `<a href="url">name</a>` (or wrapped with `<p>caption</p>`), falling back to the
+ * basename (`filenameFromURL(url)`) when `name` is empty so `text !== href` and markdown always emits `[label](url)`
+ * instead of collapsing a matching relative path to plain text.
+ */
+export const fileToExternalHTML: NonNullable<typeof rawFileSpec.implementation.toExternalHTML> = (block) => {
+  if (!block.props.url) {
+    return { dom: document.createElement("embed") };
+  }
+  const label = block.props.name || filenameFromURL(block.props.url) || block.props.url;
+  const link = document.createElement("a");
+  link.setAttribute("href", block.props.url);
+  link.textContent = label;
+  if (block.props.caption) {
+    const wrapper = document.createElement("div");
+    const cap = document.createElement("p");
+    cap.textContent = block.props.caption;
+    wrapper.appendChild(link);
+    wrapper.appendChild(cap);
+    return { dom: wrapper };
+  }
+  return { dom: link };
+};
+
+/** Default file spec with relative-url-preserving parser; the UI substitutes a pinning/clickable render. */
+export const fileSpec = createBlockSpec(fileConfig, {
+  meta: {
+    fileBlockAccept: ["*/*"],
+  },
+  parse: parseFileBlock,
+  render: rawFileSpec.implementation.render,
+  toExternalHTML: fileToExternalHTML,
+  runsBefore: ["paragraph"],
+})();
+
 /** Every default block the schema keeps (59 §9.2); `toggleListItem` allowed, exports as a bullet. */
 const {
   audio: _audio,
@@ -98,17 +202,18 @@ const {
 } = defaultBlockSpecs;
 
 /**
- * Build the schema around a frontmatter spec whose config is {@link frontmatterConfig}. `codeBlock` and `image` may be
- * substituted the same way (UI: languages table + diagram render; pinned attachment render), provided their configs
- * match the defaults.
+ * Build the schema around a frontmatter spec whose config is {@link frontmatterConfig}. `codeBlock`, `image`, and
+ * `file` may be substituted the same way (UI: languages table + diagram render; pinned attachment renders), provided
+ * their configs match the defaults.
  */
 export function createDocumentSchema(
   frontmatter: BlockSpec<"frontmatter", typeof frontmatterConfig.propSchema, "none">,
   codeBlock: BlockSpec<"codeBlock", { language: { default: string } }, "plain"> = keptBlockSpecs.codeBlock,
   image: BlockSpec<"image", typeof imageConfig.propSchema, "none"> = imageSpec,
+  file: BlockSpec<"file", typeof fileConfig.propSchema, "none"> = fileSpec,
 ) {
   return BlockNoteSchema.create({
-    blockSpecs: { ...keptBlockSpecs, codeBlock, image, frontmatter },
+    blockSpecs: { ...keptBlockSpecs, codeBlock, image, file, frontmatter },
     inlineContentSpecs: defaultInlineContentSpecs,
     styleSpecs: defaultStyleSpecs,
   });
@@ -142,4 +247,5 @@ export const SLASH_MENU_BLOCKS = [
   "quote",
   "divider",
   "image",
+  "file",
 ] as const;

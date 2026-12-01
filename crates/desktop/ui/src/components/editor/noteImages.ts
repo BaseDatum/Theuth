@@ -1,18 +1,66 @@
 import { getBlockInfoAtNearest, getNodeId } from '@blocknote/core'
 import { normalizeFileAttachId } from '@/lib/attach'
-import { extOf, putAttachment, resolveFile, seedFile } from '@/lib/files'
+import { extOf, fmtBytes, putAttachment, resolveFile, seedFile } from '@/lib/files'
 import { notify } from '@/lib/notify'
 import type { Api } from '@/rpc/bindings/client'
 
 const IMAGE_EXT = /^(?:png|jpe?g|gif|webp|bmp|svg|avif|heic|heif)$/i
-const MIME_EXT: Record<string, string> = { jpeg: 'jpg', 'svg+xml': 'svg' }
+const MAX_EXT_LEN = 16
+const MIME_EXT: Record<string, string> = {
+  jpeg: 'jpg',
+  'svg+xml': 'svg',
+  'octet-stream': '',
+  plain: 'txt',
+  mpeg: 'mp3',
+  'x-zip-compressed': 'zip',
+  'vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+}
+
+/** Server `put_attachment` caps (`crates/agent/src/rpc_attachments.rs`). */
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+export const MAX_PDF_BYTES = 32 * 1024 * 1024
+export const MAX_AUDIO_BYTES = 16 * 1024 * 1024
+export const MAX_FILE_BYTES = 32 * 1024 * 1024
+
+const IMAGE_CAP_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'])
+const AUDIO_CAP_EXT = new Set(['m4a', 'mp4', 'webm', 'ogg', 'opus', 'mp3', 'wav'])
+
+/** Sanitize an extension candidate for `put_attachment`: ASCII alphanumeric ≤16 chars, else `''`. */
+export function sanitizeExt(raw: string): string {
+  const clean = raw.trim().toLowerCase().replace(/[^a-z0-9]/g, '')
+  return clean.length > 0 && clean.length <= MAX_EXT_LEN ? clean : ''
+}
+
+/** Safe alphanumeric extension for `put_attachment` from any file's name or MIME subtype (`''` when none/invalid). */
+export function fileExtFor(file: Blob & { name?: string }): string {
+  if (file.name) {
+    const fromName = extOf(file.name)
+    if (fromName) return sanitizeExt(fromName)
+    if (!file.type.startsWith('image/')) return ''
+  }
+  const sub = file.type.split(/[/;]/)[1]?.toLowerCase() ?? ''
+  if (!sub) return ''
+  if (sub in MIME_EXT) return MIME_EXT[sub]!
+  if (sub === 'mp4' && file.type.startsWith('audio/')) return 'm4a'
+  if (file.type.startsWith('image/')) return sanitizeExt(sub) || 'png'
+  if (sub.startsWith('vnd.') || sub.startsWith('x-')) return ''
+  return sanitizeExt(sub)
+}
 
 /** Safe alphanumeric extension for `put_attachment` from an image file's name or MIME subtype. */
 export function imageExtFor(file: Blob & { name?: string }): string {
-  const fromName = file.name ? extOf(file.name) : ''
-  if (fromName && /^[a-z0-9]+$/.test(fromName)) return fromName
-  const sub = file.type.split(/[/;]/)[1]?.toLowerCase() ?? ''
-  return MIME_EXT[sub] ?? (sub.replace(/[^a-z0-9]/g, '') || 'png')
+  return fileExtFor(file) || 'png'
+}
+
+/** Client-side size cap matching `crates/agent/src/rpc_attachments.rs`. */
+export function maxBytesForFile(file: Pick<File, 'type' | 'name'>, ext: string): { maxBytes: number; label: string } {
+  const e = ext.toLowerCase()
+  if (IMAGE_CAP_EXT.has(e) || isImageFile(file)) return { maxBytes: MAX_IMAGE_BYTES, label: '5 MiB' }
+  if (AUDIO_CAP_EXT.has(e) || file.type.startsWith('audio/')) return { maxBytes: MAX_AUDIO_BYTES, label: '16 MiB' }
+  if (e === 'pdf' || file.type === 'application/pdf') return { maxBytes: MAX_PDF_BYTES, label: '32 MiB' }
+  return { maxBytes: MAX_FILE_BYTES, label: '32 MiB' }
 }
 
 /** Whether `url` is a portable relative attachment path (`attachments/<name>`) stored in a note. */
@@ -74,9 +122,11 @@ export type InsertableEditor = RemovableEditor & {
 
 /**
  * Create the BlockNote `uploadFile` callback for owner-mode notes:
- * accepts only `image/*`, uploads via `putAttachment`, seeds the local blob cache for instant preview,
- * and returns the portable `attachments/<sha16>.<ext>` path. On failure, notifies the user and removes
- * the placeholder block so no empty image block lingers.
+ * accepts any file, enforces client-side size caps matching `put_attachment`, uploads via `putAttachment`,
+ * seeds the local blob cache for instant preview/download, and returns either the portable
+ * `attachments/<sha16>.<ext>` path (for images on an image block) or a typed `{ type, props: { name, url } }`
+ * block patch routing images → `image` and all other files → `file` while preserving the original filename.
+ * On failure, notifies the user and removes an empty placeholder block while keeping populated blocks intact.
  */
 export function createNoteImageUploader({
   getApi,
@@ -95,25 +145,35 @@ export function createNoteImageUploader({
     if (!blockId) return
     const ed = getEditor()
     const existing = ed?.getBlock(blockId)
-    // Only remove empty placeholders (paste/drop or fresh /image); a failed Replace on a populated image must keep it.
+    // Only remove empty placeholders (paste/drop or fresh /image|/file); a failed Replace on a populated block must keep it.
     if (existing && !existing.props?.url) ed?.removeBlocks([blockId])
   }
 
   return async (file: File | null | undefined, blockId?: string): Promise<string | Record<string, unknown>> => {
     // PanelFileInput passes `e.target.files![0]` which is `undefined` when the user cancels the picker.
-    // Returning an empty patch avoids an error toast, keeps any existing image, and skips `file.name` in UploadTab.
+    // Returning an empty patch avoids an error toast, keeps any existing block, and skips `file.name` in UploadTab.
     if (!file) return {}
     try {
-      if (!isImageFile(file)) {
-        throw new Error('Only image files can be inserted into notes')
+      const image = isImageFile(file)
+      const ext = image ? imageExtFor(file) : fileExtFor(file)
+      const { maxBytes, label } = maxBytesForFile(file, ext)
+      if (file.size > maxBytes) {
+        throw new Error(`${file.name || 'File'} is too large (${fmtBytes(file.size)}; max ${label})`)
       }
       const api = getApi()
       if (!api) {
-        throw new Error('Not connected — could not upload image')
+        throw new Error(`Not connected — could not upload ${image ? 'image' : 'file'}`)
       }
-      const uploadedPath = await put(api, file, imageExtFor(file))
+      const uploadedPath = await put(api, file, ext)
       const normalized = normalizeFileAttachId(uploadedPath)
       seed(normalized, file)
+      if (!image) {
+        return { type: 'file', props: { name: file.name, url: normalized } }
+      }
+      const existing = blockId ? getEditor()?.getBlock(blockId) : undefined
+      if (existing?.type === 'file') {
+        return { type: 'image', props: { name: file.name, url: normalized } }
+      }
       return normalized
     } catch (err) {
       notifyError(errorMessage(err))
@@ -122,6 +182,8 @@ export function createNoteImageUploader({
     }
   }
 }
+
+export const createNoteFileUploader = createNoteImageUploader
 
 /**
  * Create the BlockNote `resolveFileUrl` callback for owner-mode notes:
@@ -166,17 +228,15 @@ function currentRefBlock(editor: InsertableEditor): BlockLike | undefined {
 }
 
 /**
- * Insert one image block per image file and upload each via `editor.uploadFile`.
- * Non-image files are ignored; upload failures are already notified & cleaned up by `uploadFile`.
+ * Insert one block per file (`image` for images, `file` for everything else) and upload each via
+ * `editor.uploadFile`. Upload failures are already notified & cleaned up by `uploadFile`.
  */
-export async function insertNoteImages(
+export async function insertNoteFiles(
   editor: InsertableEditor,
   files: readonly File[],
   target?: { blockId: string; placement: 'before' | 'after' },
 ): Promise<void> {
-  if (!editor.uploadFile) return
-  const images = files.filter(isImageFile)
-  if (images.length === 0) return
+  if (!editor.uploadFile || files.length === 0) return
 
   let refBlock = target ? editor.getBlock(target.blockId) : currentRefBlock(editor)
   if (!refBlock) refBlock = currentRefBlock(editor)
@@ -188,8 +248,9 @@ export async function insertNoteImages(
   const tasks: Promise<void>[] = []
   let canReplace = isEmptyParagraph(refBlock)
 
-  for (const file of images) {
-    const newBlock = { type: 'image', props: { name: file.name } }
+  for (const file of files) {
+    const blockType = isImageFile(file) ? 'image' : 'file'
+    const newBlock = { type: blockType, props: { name: file.name } }
     let insertedId: string | undefined
     if (canReplace) {
       insertedId = editor.updateBlock(refBlock, newBlock).id
@@ -219,11 +280,12 @@ export async function insertNoteImages(
   await Promise.all(tasks)
 }
 
+export const insertNoteImages = insertNoteFiles
+
 /**
  * BlockNote `pasteHandler` for owner-mode notes:
  * - Text, HTML, markdown, and internal `blocknote/html` pastes go straight to `defaultPasteHandler`.
- * - Clipboard files are filtered to images so non-image files are ignored instead of crashing on the
- *   missing `"file"` block type; images are inserted and uploaded via `uploadFile`.
+ * - Clipboard files are inserted as `image` (images) or `file` (all other files) and uploaded via `uploadFile`.
  */
 export function createNotePasteHandler() {
   return ({
@@ -243,9 +305,7 @@ export function createNotePasteHandler() {
     if (types.includes('blocknote/html')) return defaultPasteHandler()
     const files = extractTransferFiles(data)
     if (files.length === 0) return defaultPasteHandler()
-    const images = files.filter(isImageFile)
-    if (images.length === 0) return true
-    void insertNoteImages(ed, images)
+    void insertNoteFiles(ed, files)
     return true
   }
 }
@@ -271,10 +331,9 @@ function resolveDropTarget(
 }
 
 /**
- * Capture-phase drop handler for owner-mode notes: intercepts OS file drops before BlockNote's
- * `dropFile` extension so non-image files never crash on the missing `"file"` block type, while
- * dropped images insert at the drop position and upload cleanly. Non-file drags (e.g. block
- * reordering) return `false` untouched.
+ * Capture-phase drop handler for owner-mode notes: intercepts OS file drops so images insert as `image`
+ * blocks and all other files (including audio/video) insert as `file` blocks at the drop position.
+ * Non-file drags (e.g. block reordering) return `false` untouched.
  */
 export function handleNoteFileDrop(
   event: {
@@ -291,9 +350,7 @@ export function handleNoteFileDrop(
   if (files.length === 0) return false
   event.preventDefault()
   event.stopPropagation()
-  const images = files.filter(isImageFile)
-  if (images.length === 0) return true
   const target = resolveDropTarget(editor, event.clientX, event.clientY)
-  void insertNoteImages(editor, images, target)
+  void insertNoteFiles(editor, files, target)
   return true
 }
