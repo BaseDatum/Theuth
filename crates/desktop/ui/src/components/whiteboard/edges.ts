@@ -24,5 +24,18 @@ export function edgeMarks(view: Rect, targets: readonly { id: string; rect: Rect
   return out
 }
 
+/** Shallow equality for edge chevrons (rounded to whole px / deg) so pan/zoom frames skip no-op state updates. */
+export function sameEdgeMarks(a: readonly EdgeMark[], b: readonly EdgeMark[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!
+    const y = b[i]!
+    if (x.id !== y.id || Math.round(x.x) !== Math.round(y.x) || Math.round(x.y) !== Math.round(y.y) || Math.round(x.angle) !== Math.round(y.angle)) {
+      return false
+    }
+  }
+  return true
+}
+
 /** Follow (design §4.5): a finger touch turns it off for this long, then it comes back. */
 export const FOLLOW_PAUSE_MS = 60_000

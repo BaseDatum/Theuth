@@ -11,3 +11,13 @@
 [data-whiteboard][data-present][data-cursor-idle] * {
   cursor: none !important;
 }
+
+/* While panning or zooming, swap backdrop-filter blur for an opaque-ish surface (restored on move end). */
+[data-whiteboard][data-moving] .wb-glass {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: color-mix(in oklab, white 88%, transparent);
+}
+.dark [data-whiteboard][data-moving] .wb-glass {
+  background: color-mix(in oklab, #0b0a09 88%, transparent);
+}

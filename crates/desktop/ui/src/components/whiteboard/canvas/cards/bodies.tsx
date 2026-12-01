@@ -2,7 +2,7 @@
 // CardNode's. Heavy live views (pages) are budgeted by lod.ts; terminals never run live on the canvas, and a web card
 // only while entered (a native view over it, WebCard.tsx); otherwise it shows its stored snapshot.
 import { AppWindow, FileCode2, FileDiff, FileText, Globe, Image as ImageIcon, Layers, LayoutDashboard, ListTodo, MessageSquare, Shapes, StickyNote, Terminal as TerminalIcon, type LucideIcon } from 'lucide-react'
-import { Component, lazy, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from 'react'
+import { Component, lazy, memo, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { CustomRendererProps } from 'streamdown'
 import { useFileUrl } from '@/components/chat/Attachments'
@@ -61,7 +61,20 @@ function Info({ icon: Icon, lines, children }: { icon: LucideIcon; lines: string
 function Sticky({ card, text, editing }: { card: Card; text: string; editing: boolean }) {
   const { doc, readOnly, enter, stopCapturing } = useCanvas()
   const [draft, setDraft] = useState(text)
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const textRef = useRef(text)
+  textRef.current = text
   useEffect(() => setDraft(text), [text])
+  useEffect(
+    () => () => {
+      if (!readOnly && draftRef.current !== textRef.current) {
+        setSticky(doc, card.id, draftRef.current)
+        stopCapturing()
+      }
+    },
+    [doc, card.id, readOnly, stopCapturing],
+  )
   if (editing && !readOnly) {
     return (
       <div className="wb-sticky-text nodrag nopan nowheel">
@@ -73,6 +86,7 @@ function Sticky({ card, text, editing }: { card: Card; text: string; editing: bo
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => {
             if (draft !== text) {
+              textRef.current = draft
               setSticky(doc, card.id, draft)
               stopCapturing()
             }
@@ -202,7 +216,7 @@ export class CardBoundary extends Component<{ card: Card; children: ReactNode },
 }
 
 /** The live body of a card, by its version's source. */
-export function LiveBody({ card, source, editing }: { card: Card; source: Source | undefined; editing: boolean }) {
+export const LiveBody = memo(function LiveBody({ card, source, editing }: { card: Card; source: Source | undefined; editing: boolean }) {
   if (!source) return <Info icon={KIND_ICON[card.kind]} lines={[card.title || KIND_NAME[card.kind], 'no content']} />
   switch (source.t) {
     case 'sticky':
@@ -283,7 +297,7 @@ export function LiveBody({ card, source, editing }: { card: Card; source: Source
         </Suspense>
       )
   }
-}
+})
 
 export function hostOf(url: string): string {
   try {
@@ -294,7 +308,7 @@ export function hostOf(url: string): string {
 }
 
 /** Kind icon + title: below 60 px on screen, or when nothing better exists yet. */
-export function Chip({ card }: { card: Card }) {
+export const Chip = memo(function Chip({ card }: { card: Card }) {
   const Icon = KIND_ICON[card.kind]
   return (
     <div className="wb-chip" aria-hidden>
@@ -302,10 +316,10 @@ export function Chip({ card }: { card: Card }) {
       <span className="max-w-full truncate text-[max(11px,8%)] font-semibold">{card.title || KIND_NAME[card.kind]}</span>
     </div>
   )
-}
+})
 
 /** A stored snapshot `snap/<card>/<v>`. */
-export function Snapshot({ card }: { card: Card }) {
+export const Snapshot = memo(function Snapshot({ card }: { card: Card }) {
   const { host } = useCanvas()
   const [url, setUrl] = useState<string | null>(null)
   const key = card.snap ? `snap/${card.id}/${card.snap.v}` : null
@@ -320,4 +334,4 @@ export function Snapshot({ card }: { card: Card }) {
   }, [key, at, host])
   if (!url) return <Chip card={card} />
   return <img src={url} alt="" className="absolute inset-0 size-full object-cover object-top" draggable={false} />
-}
+})

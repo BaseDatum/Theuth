@@ -34,15 +34,15 @@ import { type SessionPick, WhiteboardComposer, useSessionTitle } from './Whitebo
 import { asUrl, excerptOf, parseFileRef, place, placeFromClipboard, placeImage } from './add'
 import { ViewPicker } from './ViewPicker'
 import { bubbleAnchor } from './reply'
-import type { PlannedImage, SendPlan, WhiteboardCanvasHandle } from './canvas/api'
-import type { Board, Id, Meta } from './canvas/model'
+import type { PlannedImage, SendPlan, View, WhiteboardCanvasHandle, WhiteboardCanvasProps } from './canvas/api'
+import { lifeOf, type Board, type Id, type Meta } from './canvas/model'
 import * as ops from './canvas/ops'
 import { createWhiteboardStore } from './canvas/store'
 import { useBoard } from './canvas/useBoard'
 import { clusterTimer } from './cluster-timer'
 import { createHost } from './host'
 import { briefMarkdown } from './export'
-import { type EdgeMark, FOLLOW_PAUSE_MS, edgeMarks } from './edges'
+import { type EdgeMark, FOLLOW_PAUSE_MS, edgeMarks, sameEdgeMarks } from './edges'
 import { pencilGestures } from './pencil-gestures'
 import { imageKey, sendWhiteboard, withoutImage } from './send/send'
 import { type WbTurnInfo, wbRpc } from './wire'
@@ -89,6 +89,7 @@ type Chooser = { title: string; items: { key: string; label: string; detail?: st
 
 const cardsOf = (b: Board) => Object.values(b.cards).filter((c) => c.state !== 'archived').length
 const NO_PLAN: SendPlan = { marks: [], images: [], offScreen: 0 }
+const NO_ANCHORED: NonNullable<WhiteboardCanvasProps['anchored']> = []
 
 /** The whiteboard on an open document (tests and the dev fixture mount it on a local provider). */
 export function WhiteboardShell({ doc, session: wanted = null, embedded = false, onSession, onClose, provider, frame }: WhiteboardViewProps & { provider: EngineProvider; frame: string }) {
@@ -157,6 +158,23 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   // ── The composer dock: `FloatingComposerDock` measures `--wb-dock` on `frameEl` so overlays sit above it.
   const frameEl = useRef<HTMLDivElement>(null)
   const dock = useRef<HTMLDivElement>(null)
+  const frameRectRef = useRef<DOMRect | null>(null)
+  useEffect(() => {
+    const el = frameEl.current
+    if (!el) return
+    const invalidate = () => {
+      frameRectRef.current = null
+    }
+    const ro = new ResizeObserver(invalidate)
+    ro.observe(el)
+    window.addEventListener('resize', invalidate)
+    window.addEventListener('scroll', invalidate, { capture: true, passive: true })
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', invalidate)
+      window.removeEventListener('scroll', invalidate, { capture: true })
+    }
+  }, [])
 
   // ── Notices while full-window show above the composer (the status bar is covered).
   const notice = useNotices((s) => s.current)
@@ -245,15 +263,38 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const [planned, setPlanned] = useState<SendPlan>(NO_PLAN)
   const [offScreen, setOffScreen] = useState(false)
   const [removed, setRemoved] = useState<ReadonlySet<string>>(() => new Set())
+  // Signature of fresh strokes + their anchored cards: edits to unrelated cards skip replan & clustering.
+  const freshInkSig = useMemo(() => {
+    let sig = ''
+    for (const s of Object.values(board.ink)) {
+      if (lifeOf(board, s.id) !== 'fresh') continue
+      const c = s.card ? board.cards[s.card] : undefined
+      sig += `${s.id}:${c ? `${c.x},${c.y},${c.w},${c.h},${c.versions.length}` : ''};`
+    }
+    return sig
+  }, [board])
+  const hasFreshInkRef = useRef(false)
+  hasFreshInkRef.current = freshInkSig !== ''
   const replanTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const replan = useCallback(() => {
     clearTimeout(replanTimer.current)
-    replanTimer.current = setTimeout(() => setPlanned(handle.current?.planSend({ offScreen }) ?? NO_PLAN), 200)
+    if (!hasFreshInkRef.current) {
+      setPlanned((p) => (p.marks.length === 0 && p.images.length === 0 && p.offScreen === 0 ? p : NO_PLAN))
+      return
+    }
+    replanTimer.current = setTimeout(() => {
+      const next = handle.current?.planSend({ offScreen }) ?? NO_PLAN
+      setPlanned((p) =>
+        p.marks.length === 0 && p.images.length === 0 && p.offScreen === 0 && next.marks.length === 0 && next.images.length === 0 && next.offScreen === 0
+          ? p
+          : next,
+      )
+    }, 200)
   }, [offScreen])
   useEffect(() => {
     replan()
     return () => clearTimeout(replanTimer.current)
-  }, [replan, board])
+  }, [replan, freshInkSig])
   const plan = useMemo(() => [...removed].reduce((p, key) => withoutImage(p, p.images.findIndex((i) => imageKey(i) === key)), planned), [planned, removed])
   const composeThumb = useCallback((i: PlannedImage) => handle.current?.composeImage(i, 160) ?? Promise.reject(new Error('no canvas')), [])
   const can = useQuerySupport(['list_models', 'vision_model'])
@@ -307,21 +348,59 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const edgeFrame = useRef(0)
   const recomputeEdges = useCallback(() => {
     cancelAnimationFrame(edgeFrame.current)
+    if (work.length === 0) {
+      setEdges((prev) => (prev.length === 0 ? prev : []))
+      return
+    }
     edgeFrame.current = requestAnimationFrame(() => {
       const h = handle.current
-      if (!h || work.length === 0) return setEdges([])
+      if (!h) {
+        setEdges((prev) => (prev.length === 0 ? prev : []))
+        return
+      }
       const frame = h.frameRect()
       const targets = work.flatMap((id) => {
         const r = h.screenRectOf(id)
         return r ? [{ id, rect: r }] : []
       })
-      setEdges(edgeMarks(frame, targets))
+      const next = edgeMarks(frame, targets)
+      setEdges((prev) => (sameEdgeMarks(prev, next) ? prev : next))
     })
   }, [work])
   useEffect(() => {
     recomputeEdges()
     return () => cancelAnimationFrame(edgeFrame.current)
   }, [recomputeEdges])
+  const recomputeEdgesRef = useRef(recomputeEdges)
+  recomputeEdgesRef.current = recomputeEdges
+  const replanRef = useRef(replan)
+  replanRef.current = replan
+  const onCanvasTap = useCallback(() => {
+    if (store.getState().present) exitPeek.poke()
+    else timer.tap()
+  }, [store, exitPeek, timer])
+  const onPenActivity = useCallback(
+    (down: boolean) => {
+      if (down) timer.pen()
+    },
+    [timer],
+  )
+  const lastReplanView = useRef<View | null>(null)
+  const onViewChange = useCallback((view: View, phase: 'move' | 'end') => {
+    const el = frameEl.current
+    if (el) {
+      if (phase === 'move') el.setAttribute('data-moving', '')
+      else el.removeAttribute('data-moving')
+    }
+    recomputeEdgesRef.current()
+    if (phase === 'end' && hasFreshInkRef.current) {
+      const prev = lastReplanView.current
+      if (!prev || Math.round(prev.x) !== Math.round(view.x) || Math.round(prev.y) !== Math.round(view.y) || Math.round(prev.zoom * 100) !== Math.round(view.zoom * 100)) {
+        lastReplanView.current = view
+        replanRef.current()
+      }
+    }
+  }, [])
 
   // ── Follow: any finger or mouse touch on the canvas turns it off for 60 s, then it comes back (design §4.5).
   const followPause = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -552,7 +631,8 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   // the move itself, never after a rest, and never with Hand or while presenting (`revealsCluster`).
   const onPointerMove = (e: React.PointerEvent) => {
     const st = store.getState()
-    const r = e.currentTarget.getBoundingClientRect()
+    if (!frameRectRef.current) frameRectRef.current = e.currentTarget.getBoundingClientRect()
+    const r = frameRectRef.current
     const at = { x: e.clientX, y: e.clientY }
     if (st.present) {
       cursorAwake.poke()
@@ -627,6 +707,10 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
       }
     : null
   const anchoredBubble = replyBubbleProps && anchor && !fullOutline && !present ? <Bubble {...replyBubbleProps} floating={false} /> : null
+  const anchored = useMemo(
+    () => (anchoredBubble && anchor ? [{ key: 'reply', card: anchor, node: anchoredBubble }] : NO_ANCHORED),
+    [anchoredBubble, anchor],
+  )
   const controls: Omit<ClusterProps, 'onHold'> = {
     store,
     onActivity: () => timer.activity(),
@@ -755,13 +839,10 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
               readOnly={readOnly || phone}
               embedded={embedded}
               className="size-full"
-              anchored={anchoredBubble && anchor ? [{ key: 'reply', card: anchor, node: anchoredBubble }] : []}
-              onCanvasTap={() => (store.getState().present ? exitPeek.poke() : timer.tap())}
-              onPenActivity={(down) => down && timer.pen()}
-              onViewChange={() => {
-                recomputeEdges()
-                replan()
-              }}
+              anchored={anchored}
+              onCanvasTap={onCanvasTap}
+              onPenActivity={onPenActivity}
+              onViewChange={onViewChange}
               onCardOpen={setOpenCard}
             />
           </Suspense>

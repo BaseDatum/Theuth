@@ -2,9 +2,9 @@
 // chevrons that point at the agent's off-screen placeholders (design §4.5).
 import { useViewport } from '@xyflow/react'
 import { Archive, ChevronRight, EyeOff, Pin, PinOff, Trash2, X } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { pad, strokeWorldBox, union } from './geom'
-import type { Board, Box, Id } from './model'
+import type { Board, Box, Card, Id } from './model'
 
 export function LassoPath({ pts }: { pts: [number, number][] }) {
   const { x, y, zoom } = useViewport()
@@ -103,11 +103,21 @@ export function SelectionBar(p: {
 
 /** Chevrons at the canvas edge pointing at placeholders the agent is filling off screen; tap → pan there. */
 export function Offscreen({ board, width, height, onGo }: { board: Board; width: number; height: number; onGo(id: Id): void }) {
+  const placeholders = useMemo(() => {
+    const out: Card[] = []
+    for (const c of Object.values(board.cards)) {
+      if (c.placeholder !== undefined && c.state !== 'archived') out.push(c)
+    }
+    return out
+  }, [board.cards])
+  if (width === 0 || height === 0 || placeholders.length === 0) return null
+  return <OffscreenInner cards={placeholders} width={width} height={height} onGo={onGo} />
+}
+
+function OffscreenInner({ cards, width, height, onGo }: { cards: Card[]; width: number; height: number; onGo(id: Id): void }) {
   const { x, y, zoom } = useViewport()
-  if (width === 0 || height === 0) return null
   const out: { id: Id; left: number; top: number; angle: number; label: string }[] = []
-  for (const c of Object.values(board.cards)) {
-    if (c.placeholder === undefined || c.state === 'archived') continue
+  for (const c of cards) {
     const cx = (c.x + c.w / 2) * zoom + x
     const cy = (c.y + c.h / 2) * zoom + y
     const right = (c.x + c.w) * zoom + x
