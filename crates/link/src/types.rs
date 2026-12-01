@@ -189,6 +189,11 @@ pub struct PushRegistration {
     /// Reserved for UnifiedPush (family 3); must be `None` for APNs/FCM.
     #[serde(default)]
     pub keys: Option<WebPushKeys>,
+    /// Deliver Finished-class pushes (`Response ready`, `Turn failed`) to this device;
+    /// `None` or `Some(true)` delivers them, `Some(false)` suppresses them (`Needs you` still delivers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub turns: Option<bool>,
 }
 
 /// Reply from `device_push_register` (42 §5.2, §5.4).

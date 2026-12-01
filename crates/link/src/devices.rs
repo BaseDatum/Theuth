@@ -60,6 +60,8 @@ pub struct PushReg {
     pub via: String,
     /// Unix ms of last registration write.
     pub at_ms: u64,
+    /// Whether Finished-class pushes (`Response ready`, `Turn failed`) are delivered to this device.
+    pub turns: bool,
 }
 
 impl PushReg {
@@ -71,6 +73,7 @@ impl PushReg {
             && self.flags == other.flags
             && self.keys == other.keys
             && self.via == other.via
+            && self.turns == other.turns
     }
 }
 

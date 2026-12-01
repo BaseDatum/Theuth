@@ -6,6 +6,8 @@ Design reference: [`docs/design/42-push.md`](./design/42-push.md) · Build contr
 
 > **Security invariant:** Never commit an APNs `.p8` key, a Firebase service-account JSON, `google-services.json`, or an Android upload keystore to git. Keep every key in your password manager / encrypted local store and ship relay credentials only through `deploy/do/scripts/deploy.sh`.
 
+Until push credentials are set on the relay, the engine carries on silently without delivering remote pushes: iOS and Android phones receive nothing (mobile apps do not raise local notifications), while desktop apps and companions show their local fallback notifications for alert-bearing attention items only.
+
 ---
 
 ## Summary of Inputs You Will Collect

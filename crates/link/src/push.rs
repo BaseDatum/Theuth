@@ -81,6 +81,7 @@ pub fn validate_registration(
     if !valid_app(&reg.app) {
         return Err(invalid("invalid push app identifier"));
     }
+    let turns = reg.turns.unwrap_or(true);
     match reg.family {
         FAMILY_APNS => {
             if reg.keys.is_some() {
@@ -97,6 +98,7 @@ pub fn validate_registration(
                 keys: None,
                 via,
                 at_ms,
+                turns,
             })
         }
         FAMILY_FCM => {
@@ -119,6 +121,7 @@ pub fn validate_registration(
                 keys: None,
                 via,
                 at_ms,
+                turns,
             })
         }
         FAMILY_UNIFIEDPUSH => Err(invalid("unifiedpush not supported")),
@@ -250,6 +253,7 @@ mod tests {
             keys: None,
             via: "mesh-id".into(),
             at_ms: 1,
+            turns: true,
         };
         let rec = encode_record(EVENT_RESPONSE_READY, &reg).expect("valid record");
         assert_eq!(rec.len(), 52);
@@ -269,6 +273,7 @@ mod tests {
             keys: None,
             via: "engine-id".into(),
             at_ms: 1,
+            turns: true,
         };
         let rec = encode_record(EVENT_NEEDS_YOU, &reg).expect("valid fcm record");
         assert_eq!(&rec[0..5], &[0x01, 0x02, 0x02, 0x00, 17]);
@@ -286,6 +291,7 @@ mod tests {
                 app: "io.theuth.ios".into(),
                 sandbox: true,
                 keys: None,
+                turns: None,
             },
             "via".into(),
             10,
@@ -293,6 +299,22 @@ mod tests {
         .unwrap();
         assert_eq!(ok_apns.token, "aa".repeat(32), "lowercased hex");
         assert_eq!(ok_apns.flags, 1);
+        assert!(ok_apns.turns, "default turns is true");
+
+        let ok_fcm_no_turns = validate_registration(
+            PushRegistration {
+                family: 2,
+                token: "fid-abc".into(),
+                app: "io.theuth.android".into(),
+                sandbox: false,
+                keys: None,
+                turns: Some(false),
+            },
+            "via".into(),
+            10,
+        )
+        .unwrap();
+        assert!(!ok_fcm_no_turns.turns);
 
         let up_err = validate_registration(
             PushRegistration {
@@ -301,6 +323,7 @@ mod tests {
                 app: "io.theuth.android".into(),
                 sandbox: false,
                 keys: None,
+                turns: None,
             },
             "via".into(),
             10,
@@ -318,6 +341,7 @@ mod tests {
                     app: "io.theuth.android".into(),
                     sandbox: true,
                     keys: None,
+                    turns: None,
                 },
                 "via".into(),
                 10,
@@ -334,6 +358,7 @@ mod tests {
                     app: "io.theuth.ios".into(),
                     sandbox: false,
                     keys: None,
+                    turns: None,
                 },
                 "via".into(),
                 10,
@@ -350,12 +375,35 @@ mod tests {
                     app: "bad app/id".into(),
                     sandbox: false,
                     keys: None,
+                    turns: None,
                 },
                 "via".into(),
                 10,
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn push_registration_turns_serde_round_trip() {
+        let legacy_json = serde_json::json!({
+            "family": 1,
+            "token": "aa".repeat(32),
+            "app": "io.theuth.ios",
+        });
+        let reg: PushRegistration = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(reg.turns, None);
+        let out = serde_json::to_value(&reg).unwrap();
+        assert!(out.get("turns").is_none(), "None is omitted on serialize");
+
+        let opt_out = PushRegistration {
+            turns: Some(false),
+            ..reg
+        };
+        let out = serde_json::to_value(&opt_out).unwrap();
+        assert_eq!(out["turns"], serde_json::json!(false));
+        let back: PushRegistration = serde_json::from_value(out).unwrap();
+        assert_eq!(back.turns, Some(false));
     }
 
     #[tokio::test(start_paused = true)]
@@ -581,6 +629,7 @@ mod tests {
                     keys: None,
                     via: eng.id.clone(),
                     at_ms: 1,
+                    turns: true,
                 }),
             );
             let dev_id = row.id.clone();
@@ -622,6 +671,7 @@ mod tests {
                     keys: None,
                     via: eng.id.clone(),
                     at_ms: 1,
+                    turns: true,
                 }),
             ));
             let (eng_h, mut eng_rx) = mock_handle(CAP_PUSH);
@@ -712,6 +762,7 @@ mod tests {
                     keys: None,
                     via: mesh_id.id.clone(),
                     at_ms: 1,
+                    turns: true,
                 }),
             ));
             let (mesh_h, mut mesh_rx) = mock_handle(CAP_PUSH);
@@ -809,6 +860,7 @@ mod tests {
                         app: "io.theuth.ios".into(),
                         sandbox: true,
                         keys: None,
+                        turns: None,
                     }),
                 })
                 .await
@@ -852,6 +904,241 @@ mod tests {
                 }
                 other => panic!("expected HandlerError, got {other:?}"),
             }
+        }
+
+        #[tokio::test]
+        async fn push_turns_filter_defaults_and_reregister_flips() {
+            let eng = identity();
+            let mesh_id = identity();
+            let ctx = test_ctx("wss://relay.test", Some(eng.clone()), Some(mesh_id.clone()));
+
+            let key_quiet = [0x71u8; 32];
+            let id_quiet = device_id(&key_quiet);
+            let tok_quiet = "11".repeat(32);
+
+            let key_default = [0x72u8; 32];
+            let id_default = device_id(&key_default);
+            let tok_default = "22".repeat(32);
+
+            {
+                let mut st = ctx.lock();
+                st.devices.insert(active_row(key_quiet, "Quiet iPhone", None));
+                st.devices.insert(active_row(key_default, "Default iPhone", None));
+            }
+            let (mesh_h, mut mesh_rx) = mock_handle(CAP_PUSH);
+            ctx.lock().mesh_uplink = Some(mesh_h);
+
+            let dir = tempfile::tempdir().unwrap();
+            let actor = spawn_actor(ctx.clone(), dir.path().join("config.yaml"), true);
+
+            // Register quiet device with turns = Some(false) and default device with turns = None.
+            actor
+                .ask(SetPush {
+                    key: key_quiet,
+                    reg: Some(PushRegistration {
+                        family: FAMILY_APNS,
+                        token: tok_quiet.clone(),
+                        app: "io.theuth.ios".into(),
+                        sandbox: false,
+                        keys: None,
+                        turns: Some(false),
+                    }),
+                })
+                .await
+                .unwrap();
+            actor
+                .ask(SetPush {
+                    key: key_default,
+                    reg: Some(PushRegistration {
+                        family: FAMILY_APNS,
+                        token: tok_default.clone(),
+                        app: "io.theuth.ios".into(),
+                        sandbox: false,
+                        keys: None,
+                        turns: None,
+                    }),
+                })
+                .await
+                .unwrap();
+
+            assert!(!ctx.lock().devices.by_id(&id_quiet).unwrap().push.as_ref().unwrap().turns);
+            assert!(ctx.lock().devices.by_id(&id_default).unwrap().push.as_ref().unwrap().turns);
+
+            let tag_quiet = push_tag(&id_quiet, &tok_quiet);
+            let tag_default = push_tag(&id_default, &tok_default);
+
+            let drain_events = |rx: &mut mpsc::Receiver<Message>| -> Vec<([u8; 8], u8)> {
+                let mut out = Vec::new();
+                while let Ok(Message::Binary(raw)) = rx.try_recv() {
+                    let (op, conn, payload) = parse(&raw).unwrap();
+                    assert_eq!((op, conn), (OP_PUSH, 0));
+                    let mut tag = [0u8; 8];
+                    tag.copy_from_slice(&payload[..8]);
+                    out.push((tag, payload[9]));
+                }
+                out
+            };
+
+            // Seed empty, then emit NeedsYou + ResponseReady + TurnFailed.
+            actor.tell(Alerts(vec![])).await.unwrap();
+            actor
+                .tell(Alerts(vec![
+                    AlertNote { id: "ny@1".into(), event: EVENT_NEEDS_YOU },
+                    AlertNote { id: "rr@1".into(), event: EVENT_RESPONSE_READY },
+                    AlertNote { id: "tf@1".into(), event: EVENT_TURN_FAILED },
+                ]))
+                .await
+                .unwrap();
+            let _ = actor.ask(Status).await.unwrap();
+
+            let sent = drain_events(&mut mesh_rx);
+            let quiet_events: Vec<u8> = sent.iter().filter(|(t, _)| *t == tag_quiet).map(|(_, e)| *e).collect();
+            let default_events: Vec<u8> = sent.iter().filter(|(t, _)| *t == tag_default).map(|(_, e)| *e).collect();
+            assert_eq!(quiet_events, vec![EVENT_NEEDS_YOU], "turns=false skips Finished-class pushes");
+            assert_eq!(
+                default_events,
+                vec![EVENT_NEEDS_YOU, EVENT_RESPONSE_READY, EVENT_TURN_FAILED],
+                "turns=None (default) delivers both NeedsYou and Finished-class pushes"
+            );
+
+            // Re-registering the same tokens flips turns on both devices.
+            actor
+                .ask(SetPush {
+                    key: key_quiet,
+                    reg: Some(PushRegistration {
+                        family: FAMILY_APNS,
+                        token: tok_quiet.clone(),
+                        app: "io.theuth.ios".into(),
+                        sandbox: false,
+                        keys: None,
+                        turns: Some(true),
+                    }),
+                })
+                .await
+                .unwrap();
+            actor
+                .ask(SetPush {
+                    key: key_default,
+                    reg: Some(PushRegistration {
+                        family: FAMILY_APNS,
+                        token: tok_default.clone(),
+                        app: "io.theuth.ios".into(),
+                        sandbox: false,
+                        keys: None,
+                        turns: Some(false),
+                    }),
+                })
+                .await
+                .unwrap();
+
+            assert!(ctx.lock().devices.by_id(&id_quiet).unwrap().push.as_ref().unwrap().turns);
+            assert!(!ctx.lock().devices.by_id(&id_default).unwrap().push.as_ref().unwrap().turns);
+
+            actor
+                .tell(Alerts(vec![
+                    AlertNote { id: "ny@2".into(), event: EVENT_NEEDS_YOU },
+                    AlertNote { id: "rr@2".into(), event: EVENT_RESPONSE_READY },
+                    AlertNote { id: "tf@2".into(), event: EVENT_TURN_FAILED },
+                ]))
+                .await
+                .unwrap();
+            let _ = actor.ask(Status).await.unwrap();
+
+            let sent2 = drain_events(&mut mesh_rx);
+            let quiet_events2: Vec<u8> = sent2.iter().filter(|(t, _)| *t == tag_quiet).map(|(_, e)| *e).collect();
+            let default_events2: Vec<u8> = sent2.iter().filter(|(t, _)| *t == tag_default).map(|(_, e)| *e).collect();
+            assert_eq!(
+                quiet_events2,
+                vec![EVENT_NEEDS_YOU, EVENT_RESPONSE_READY, EVENT_TURN_FAILED],
+                "flipped to turns=true now gets Finished-class pushes"
+            );
+            assert_eq!(
+                default_events2,
+                vec![EVENT_NEEDS_YOU],
+                "flipped to turns=false now skips Finished-class pushes"
+            );
+        }
+
+        #[tokio::test]
+        async fn set_push_succeeds_without_relay_or_cap_push_and_drops_silently() {
+            let eng = identity();
+            let mesh_id = identity();
+            let ctx = test_ctx("wss://relay.test", Some(eng.clone()), Some(mesh_id.clone()));
+            let dev_key = [0x88u8; 32];
+            let dev_id = device_id(&dev_key);
+            ctx.lock().devices.insert(active_row(dev_key, "Phone", None));
+
+            let dir = tempfile::tempdir().unwrap();
+            let actor = spawn_actor(ctx.clone(), dir.path().join("config.yaml"), true);
+
+            // 1. No relay uplink connected at all: registration still succeeds and stores the row.
+            let state = actor
+                .ask(SetPush {
+                    key: dev_key,
+                    reg: Some(PushRegistration {
+                        family: FAMILY_FCM,
+                        token: "fid-offline".into(),
+                        app: "io.theuth.android".into(),
+                        sandbox: false,
+                        keys: None,
+                        turns: Some(false),
+                    }),
+                })
+                .await
+                .unwrap();
+            assert!(state.enabled);
+            assert!(!state.relay_push);
+            let stored = ctx.lock().devices.by_id(&dev_id).unwrap().push.clone().unwrap();
+            assert_eq!(stored.token, "fid-offline");
+            assert!(!stored.turns);
+
+            // Alerts with no uplink drop silently.
+            actor.tell(Alerts(vec![])).await.unwrap();
+            actor
+                .tell(Alerts(vec![AlertNote {
+                    id: "no-uplink@1".into(),
+                    event: EVENT_NEEDS_YOU,
+                }]))
+                .await
+                .unwrap();
+            let _ = actor.ask(Status).await.unwrap();
+
+            // 2. Relay connected without CAP_PUSH (caps == 0): re-register succeeds and stores,
+            //    and Alerts drops silently without sending any frame.
+            let (no_push_h, mut no_push_rx) = mock_handle(0);
+            let warned_flag = no_push_h.warned_no_push.clone();
+            ctx.lock().mesh_uplink = Some(no_push_h);
+
+            let state2 = actor
+                .ask(SetPush {
+                    key: dev_key,
+                    reg: Some(PushRegistration {
+                        family: FAMILY_FCM,
+                        token: "fid-no-cap".into(),
+                        app: "io.theuth.android".into(),
+                        sandbox: false,
+                        keys: None,
+                        turns: Some(true),
+                    }),
+                })
+                .await
+                .unwrap();
+            assert!(state2.enabled);
+            assert!(!state2.relay_push);
+            let stored2 = ctx.lock().devices.by_id(&dev_id).unwrap().push.clone().unwrap();
+            assert_eq!(stored2.token, "fid-no-cap");
+            assert!(stored2.turns);
+
+            actor
+                .tell(Alerts(vec![AlertNote {
+                    id: "no-cap@2".into(),
+                    event: EVENT_NEEDS_YOU,
+                }]))
+                .await
+                .unwrap();
+            let _ = actor.ask(Status).await.unwrap();
+            assert!(no_push_rx.try_recv().is_err(), "must not send OP_PUSH when relay lacks CAP_PUSH");
+            assert!(warned_flag.load(std::sync::atomic::Ordering::Relaxed));
         }
     }
 }

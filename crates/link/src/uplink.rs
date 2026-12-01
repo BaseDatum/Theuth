@@ -306,7 +306,7 @@ async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<
                     let reason = payload[8];
                     ctx.notify_push_gone(tag, reason);
                 } else {
-                    tracing::warn!(
+                    tracing::debug!(
                         conn = id,
                         len = payload.len(),
                         "link uplink: ignoring malformed PUSH_GONE"

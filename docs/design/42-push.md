@@ -14,6 +14,16 @@ parallel lanes: [`42-push-contract.md`](./42-push-contract.md). Nothing here is 
 Vocabulary follows `fd784d083`: **engine** is a running theuth (v0 said "harness");
 **harness** now means an ACP coding agent and does not appear here.
 
+## Notifications are engine-only (2026-12-01)
+
+Owner ruling (supersedes the per-engine mobile local-notification fallback in §0.5 and §8.2):
+
+- **Engine-only notifications.** Client apps no longer raise their own notifications. Notifications originate from the engine as pushes through the relay, and only for items that land in the inbox/attention (`crates/roster/src/attention.rs` items carrying an `alert`, fed into `link` by `crates/rpc-compose/src/bootstrap.rs` `push_feed`).
+- **Phones (iOS and Android).** No local notifications at all — only pushes delivered through the relay.
+- **Per-device `turns` flag.** Turn-finished pushes (`AlertClass::Finished` → `EVENT_RESPONSE_READY` / `EVENT_TURN_FAILED`) stay enabled by default, and each device can switch them off via `PushRegistration.turns` (`None` or `Some(true)` delivers them; `Some(false)` suppresses them while `NeedsYou` events still deliver). Stored per device in `devices.push_turns` (`0003_device_push_turns.sql`, `INTEGER NOT NULL DEFAULT 1`) and updated on re-registration.
+- **Desktop local fallback.** Desktops (the Tauri app on macOS/Windows/Linux and the macOS/Windows companions) keep a local fallback notification, strictly for attention items carrying an `alert` (the same set the engine pushes), until desktop push exists.
+- **Silent when push is unavailable.** If no relay is connected or the relay does not advertise `CAP_PUSH`, `device_push_register` still succeeds and stores the registration, and the engine carries on silently (dropping pushes at debug level only — no warnings, caller errors, or retries).
+
 ## Changes since v2 (2026-11-27 → 2026-12-01, verified against `fc1e75f57`)
 
 | # | What changed | Why |

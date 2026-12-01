@@ -24,9 +24,9 @@ pub struct UplinkHandle {
     pub out: mpsc::Sender<Message>,
     /// Relay capability bits negotiated in NK HELLO msg1 (`bit 0` = `CAP_PUSH`).
     pub caps: u8,
-    /// Relay URL (for once-per-uplink warning when relay lacks `CAP_PUSH`).
+    /// Relay URL (for once-per-uplink debug note when relay lacks `CAP_PUSH`).
     pub relay_url: String,
-    /// Ensures "relay does not forward pushes" is logged at most once per uplink connection.
+    /// Ensures "relay does not forward pushes" is logged at debug at most once per uplink connection.
     pub warned_no_push: Arc<AtomicBool>,
 }
 

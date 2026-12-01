@@ -703,13 +703,20 @@ impl Message<Alerts> for LinkActor {
         }
         if uplink.caps & uplink::CAP_PUSH == 0 {
             if !uplink.warned_no_push.swap(true, Ordering::Relaxed) {
-                tracing::warn!("push: relay {} does not forward pushes", uplink.relay_url);
+                tracing::debug!("push: relay {} does not forward pushes", uplink.relay_url);
             }
             return;
         }
         let now = tokio::time::Instant::now();
         for note in &new_notes {
+            let is_finished = matches!(
+                note.event,
+                push::EVENT_RESPONSE_READY | push::EVENT_TURN_FAILED
+            );
             for (device_id, reg) in &targets {
+                if is_finished && !reg.turns {
+                    continue;
+                }
                 if !self.push_buckets.take(device_id, now) {
                     tracing::debug!(
                         device = %device_id,
@@ -755,7 +762,7 @@ impl Message<PushGone> for LinkActor {
             }
         };
         if let Some(name) = cleared {
-            tracing::info!(
+            tracing::debug!(
                 "push: {}'s token is gone ({})",
                 name,
                 push::gone_reason_name(m.reason)

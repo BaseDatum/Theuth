@@ -326,7 +326,7 @@ async fn run_once(
                     let reason = payload[8];
                     ctx.notify_push_gone(tag, reason);
                 } else {
-                    tracing::warn!(
+                    tracing::debug!(
                         conn = id,
                         len = payload.len(),
                         "mesh uplink: ignoring malformed PUSH_GONE"
