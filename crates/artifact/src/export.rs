@@ -294,6 +294,78 @@ pub(crate) fn find_markdown_images(md: &str) -> Vec<MarkdownImage> {
     out
 }
 
+/// One markdown link found outside code blocks/spans.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct MarkdownLink {
+    pub(crate) range: Range<usize>,
+    pub(crate) text: String,
+    pub(crate) dest_url: String,
+    pub(crate) title: String,
+    /// End byte offset of the last nested image inside this link, if any.
+    pub(crate) last_image_end: Option<usize>,
+}
+
+/// Find every markdown link in `md` (inline or reference), ignoring fenced/indented code blocks
+/// and inline code spans.
+pub(crate) fn find_markdown_links(md: &str) -> Vec<MarkdownLink> {
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let mut out = Vec::new();
+    let mut link_depth = 0usize;
+    let mut current: Option<(usize, String, String, String, Option<usize>)> = None;
+    for (ev, range) in Parser::new_ext(md, opts).into_offset_iter() {
+        match ev {
+            Event::Start(Tag::Link {
+                dest_url, title, ..
+            }) => {
+                if link_depth == 0 {
+                    current = Some((
+                        range.start,
+                        String::new(),
+                        dest_url.into_string(),
+                        title.into_string(),
+                        None,
+                    ));
+                }
+                link_depth += 1;
+            }
+            Event::End(TagEnd::Link) => {
+                link_depth = link_depth.saturating_sub(1);
+                if link_depth == 0
+                    && let Some((start, text, dest_url, title, last_image_end)) = current.take()
+                {
+                    out.push(MarkdownLink {
+                        range: start..range.end,
+                        text,
+                        dest_url,
+                        title,
+                        last_image_end,
+                    });
+                }
+            }
+            Event::End(TagEnd::Image) if link_depth > 0 => {
+                if let Some((_, _, _, _, last_img_end)) = &mut current {
+                    *last_img_end = Some(range.end);
+                }
+            }
+            Event::Text(t) | Event::Code(t) if link_depth > 0 => {
+                if let Some((_, text, ..)) = &mut current {
+                    text.push_str(&t);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak if link_depth > 0 => {
+                if let Some((_, text, ..)) = &mut current {
+                    text.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 pub(crate) fn is_external_http_url(url: &str) -> bool {
     url.get(..7)
         .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
@@ -703,6 +775,40 @@ mod tests {
                 ("spaced", "attachments/b2.png", "cap", false),
                 ("ref img", "attachments/c3.png", "", false),
                 ("badge", "https://example.com/b.png", "", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn find_markdown_links_ignores_code_and_images() {
+        let md = concat!(
+            "Before `[inline code](attachments/no.pdf)` text.\n\n",
+            "```markdown\n[fenced](attachments/no2.pdf)\n```\n\n",
+            "![image not link](attachments/a1.png)\n\n",
+            "[report.pdf](attachments/a1b2c3d4e5f60708.pdf)\n\n",
+            "See [notes](<attachments/b2.txt> \"my notes\") and [ref][r1].\n\n",
+            "[![thumb](attachments/t.png)](attachments/full.pdf)\n\n",
+            "[r1]: attachments/c3.csv\n",
+        );
+        let links = find_markdown_links(md);
+        let summary: Vec<_> = links
+            .iter()
+            .map(|l| {
+                (
+                    l.text.as_str(),
+                    l.dest_url.as_str(),
+                    l.title.as_str(),
+                    l.last_image_end.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("report.pdf", "attachments/a1b2c3d4e5f60708.pdf", "", false),
+                ("notes", "attachments/b2.txt", "my notes", false),
+                ("ref", "attachments/c3.csv", "", false),
+                ("thumb", "attachments/full.pdf", "", true),
             ]
         );
     }
