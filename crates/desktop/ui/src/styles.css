@@ -520,11 +520,13 @@ body.voice-hold {
   opacity: 1;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .link-dash-pulse {
+  .link-dash-pulse,
+  .dash-pulse {
     animation: link-dash-pulse 520ms ease-out both;
   }
 }
-:root[data-animations="off"] .link-dash-pulse {
+:root[data-animations="off"] .link-dash-pulse,
+:root[data-animations="off"] .dash-pulse {
   animation: none;
 }
 @keyframes link-dash-pulse {

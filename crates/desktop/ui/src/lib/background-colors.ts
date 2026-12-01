@@ -24,4 +24,12 @@ export const backgroundColors = {
   reminders: { bg: 'bg-project-plum', text: 'text-project-plum' },
   /** The links dash: a gold chain link (`LinksDash`, an SVG in `text-dash-link`); this colours the Links card's mark. */
   links: { bg: 'bg-dash-link', text: 'text-dash-link' },
+  /** Notes doc dash: solid umber. */
+  note: { bg: 'bg-project-umber', text: 'text-project-umber' },
+  /** Boards doc dash: ochre ruled into three sections by page-colour hairlines. */
+  board: { bg: 'bg-[linear-gradient(90deg,var(--project-ochre)_0_31%,var(--background)_31%_37%,var(--project-ochre)_37%_63%,var(--background)_63%_69%,var(--project-ochre)_69%_100%)]', text: 'text-project-ochre' },
+  /** Decks doc dash: lapis, two slides with a transparent gap. */
+  deck: { bg: 'bg-[linear-gradient(90deg,var(--project-lapis)_0_46%,transparent_46%_56%,var(--project-lapis)_56%_100%)]', text: 'text-project-lapis' },
+  /** Notebooks doc dash: umber with a sand spine. */
+  notebook: { bg: 'bg-[linear-gradient(90deg,var(--project-sand)_0_26%,var(--project-umber)_26%_100%)]', text: 'text-project-umber' },
 } as const
