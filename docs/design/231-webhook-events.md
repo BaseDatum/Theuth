@@ -7,7 +7,7 @@ Status: building (2026-12-01). Owner rulings: [decision/theuth-webhook-receivers
 A user can receive signed webhooks (GitHub App, Stripe, Slack, any Standard Webhooks sender, any HMAC sender)
 at a permanent public URL and have chosen event types, filtered by exact conditions, start routines.
 
-    https://hooks.<name>.<domain>/e/<endpoint-id>        e.g. https://hooks.sky.tun.zip/e/k7Qx2mPa9rTe4vWb
+    https://events.<name>.<domain>/<endpoint-id>         e.g. https://events.sky.tun.zip/k7Qx2mPa9rTe4vWb
 
 Owner rulings this design is bound by:
 
@@ -20,9 +20,9 @@ Owner rulings this design is bound by:
 
 ## Map
 
-    visitor ──TLS(SNI hooks.<name>.D)──▶ edge (blind) ──iroh──▶ engine: share visitor.rs (PROXY v2, rustls, hyper)
+    visitor ──TLS(SNI events.<name>.D)──▶ edge (blind) ──iroh──▶ engine: share visitor.rs (PROXY v2, rustls, hyper)
       ──▶ share proxy.rs Proxy::handle ── Source::Receiver ──▶ dyn ReceiverHandler (crate webhooks)
-            endpoint lookup (/e/<id>) → size/IP checks → signature verify → dedupe+persist → 202
+            endpoint lookup (/<id>) → size/IP checks → signature verify → dedupe+persist → 202
             └─(async)─▶ schedule actor: DispatchEvent → match routines with `on: event` → fire
 
 Crates touched: `share` (lane A), `schedule` (lane B), new `webhooks` (lane C), `desktop/ui` (lane D, after
@@ -32,8 +32,8 @@ integration), wiring in `crates/theuth`.
 
 ### 1. The receiver share (crate `share`, lane A)
 
-- New `Source::Receiver` variant (serde `"receiver"`). A receiver share is: host `hooks.<name>.<domain>`
-  (label `hooks`, under a name the mesh holds — the primary unless given), path `/e`, `Access::Public`,
+- New `Source::Receiver` variant (serde `"receiver"`). A receiver share is: host `events.<name>.<domain>`
+  (label `events`, reserved against `share_publish`, under a name the mesh holds — the primary unless given), path `/`, `Access::Public`,
   `interstitial: false`, `expires_ms: None`, `created_by: Settings(..)`-equivalent so it survives restart.
 - Permanent: `expires_ms: None` end to end (publish, pending-cert path, `share_requests`, `go_live`); a
   receiver survives `stop_at_start()`; it does not count against `max_live`; no PortGuard/DirPin.

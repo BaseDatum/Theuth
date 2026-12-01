@@ -61,8 +61,8 @@ impl MockHost {
         Self {
             dispatched: Mutex::new(Vec::new()),
             receiver: Mutex::new(ReceiverStatus {
-                host: "hooks.sky.tun.zip".into(),
-                url_base: "https://hooks.sky.tun.zip/e".into(),
+                host: "events.sky.tun.zip".into(),
+                url_base: "https://events.sky.tun.zip".into(),
                 engine: "test-engine".into(),
                 state: state.into(),
                 share_id: (state == "live").then(|| "sh_1".into()),
@@ -1414,8 +1414,8 @@ async fn e2e_github_signed_post_through_share_proxy_reaches_host() {
     let table = Arc::new(share::routes::Table::default());
     table.insert(share::routes::Mount {
         share: "rx-e2e".into(),
-        host: "hooks.sky.tun.zip".into(),
-        prefix: "/e".into(),
+        host: "events.sky.tun.zip".into(),
+        prefix: String::new(),
         source: share::model::Source::Receiver,
         access: share::model::Access::Public,
         interstitial: false,
@@ -1439,16 +1439,16 @@ async fn e2e_github_signed_post_through_share_proxy_reaches_host() {
     );
     let req = Request::builder()
         .method(Method::POST)
-        .uri("/e/E2eGhHook1234567")
-        .header("host", "hooks.sky.tun.zip")
-        .header("x-hub-signature-256", sig)
+        .uri("/E2eGhHook1234567")
+        .header("host", "events.sky.tun.zip")
+        .header("x-hub-signature-256", sig.clone())
         .header("x-github-event", "pull_request")
         .header("x-github-delivery", "deliv-e2e-42")
         .body(Full::new(Bytes::from_static(body)))
         .unwrap();
 
     let visitor = visitor_v4(192, 30, 252, 10);
-    let resp = proxy.handle(req, visitor, "hooks.sky.tun.zip").await;
+    let resp = proxy.handle(req, visitor, "events.sky.tun.zip").await;
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
     let resp_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let resp_json: serde_json::Value = serde_json::from_slice(&resp_bytes).unwrap();
@@ -1476,14 +1476,29 @@ async fn e2e_github_signed_post_through_share_proxy_reaches_host() {
     // Unsigned POST through the same Proxy is rejected with 401.
     let bad_req = Request::builder()
         .method(Method::POST)
-        .uri("/e/E2eGhHook1234567")
-        .header("host", "hooks.sky.tun.zip")
+        .uri("/E2eGhHook1234567")
+        .header("host", "events.sky.tun.zip")
         .header("x-github-event", "pull_request")
         .header("x-github-delivery", "deliv-e2e-bad")
         .body(Full::new(Bytes::from_static(body)))
         .unwrap();
-    let bad_resp = proxy.handle(bad_req, visitor, "hooks.sky.tun.zip").await;
+    let bad_resp = proxy.handle(bad_req, visitor, "events.sky.tun.zip").await;
     assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Legacy /e/<id> path and root / return 404.
+    for bad_path in ["/e/E2eGhHook1234567", "/", "/E2eGhHook1234567/extra"] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(bad_path)
+            .header("host", "events.sky.tun.zip")
+            .header("x-hub-signature-256", sig.clone())
+            .header("x-github-event", "pull_request")
+            .header("x-github-delivery", "deliv-e2e-404")
+            .body(Full::new(Bytes::from_static(body)))
+            .unwrap();
+        let resp = proxy.handle(req, visitor, "events.sky.tun.zip").await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "path {bad_path}");
+    }
 }
 
 #[tokio::test]
@@ -1521,14 +1536,14 @@ async fn engine_host_type_mappings_and_missing_schedule_actor() {
     );
 
     let st = crate::wire::receiver_status_from_share(share::receiver::ReceiverInfo {
-        host: "hooks.sky.tun.zip".into(),
-        url_base: "https://hooks.sky.tun.zip/e".into(),
+        host: "events.sky.tun.zip".into(),
+        url_base: "https://events.sky.tun.zip".into(),
         engine: "eng-1".into(),
         state: "live".into(),
         share_id: Some("sh-9".into()),
     });
-    assert_eq!(st.host, "hooks.sky.tun.zip");
-    assert_eq!(st.url_base, "https://hooks.sky.tun.zip/e");
+    assert_eq!(st.host, "events.sky.tun.zip");
+    assert_eq!(st.url_base, "https://events.sky.tun.zip");
     assert_eq!(st.state, "live");
     assert_eq!(st.share_id.as_deref(), Some("sh-9"));
 

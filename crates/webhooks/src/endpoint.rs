@@ -156,7 +156,7 @@ pub enum BodySizeSpec {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointFile {
-    /// 16-char `[A-Za-z0-9]` random identifier used in `/e/<id>`.
+    /// 16-char `[A-Za-z0-9]` random identifier used in `/<id>`.
     pub id: String,
     /// Verification preset.
     pub scheme: Scheme,

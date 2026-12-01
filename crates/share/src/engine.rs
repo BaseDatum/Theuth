@@ -414,6 +414,7 @@ impl Engine {
     /// ticker. Without a dialer, a delegation source or a ticket to dial (edge `none`, or the
     /// default while its tickets are placeholders) no client runs and publishing says so.
     pub async fn start(self: &Arc<Self>) -> anyhow::Result<()> {
+        self.migrate_legacy_receivers().await;
         self.stop_at_start().await;
         self.restore().await;
         let choice = self.store.edge().await?;
@@ -680,6 +681,76 @@ impl Engine {
         }
     }
 
+    /// Migrate any legacy `hooks.<name>.<domain>/e` receiver share in `share.sqlite` to
+    /// `events.<name>.<domain>/` on start, rather than leaving a stale `hooks.` share live.
+    async fn migrate_legacy_receivers(&self) {
+        let Ok(mine) = self.mine().await else { return };
+        let legacy: Vec<Share> = mine
+            .iter()
+            .filter(|s| {
+                s.source == Source::Receiver
+                    && (s.path == "/e"
+                        || names::parse_host(&s.host, &s.domain)
+                            .ok()
+                            .and_then(|p| p.label)
+                            .as_deref()
+                            == Some("hooks"))
+            })
+            .cloned()
+            .collect();
+        if legacy.is_empty() {
+            return;
+        }
+        let now = platform::time::now_ms();
+        for old in legacy {
+            let approved = self.store.locally_approved(&old).await.unwrap_or(false);
+            let _ = self.stop(&old.id, StoppedBy::User).await;
+            if !approved {
+                continue;
+            }
+            let Ok(parts) = names::parse_host(&old.host, &old.domain) else {
+                continue;
+            };
+            let new_host =
+                names::host(&parts.name, Some(crate::receiver::RECEIVER_LABEL), &old.domain);
+            let new_url = names::share_url(&new_host, "/");
+            let already = self
+                .mine()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .any(|s| s.source == Source::Receiver && s.host == new_host && s.path == "/");
+            if already {
+                continue;
+            }
+            let migrated = Share {
+                id: uuid::Uuid::now_v7().to_string(),
+                host: new_host,
+                path: "/".into(),
+                url: new_url,
+                created_ms: now,
+                stopped_ms: None,
+                stopped_by: None,
+                ..old
+            };
+            if migrated.state == ShareState::Pending {
+                let _ = self.store.put_request(&migrated.id, None).await;
+            }
+            if let Err(e) = self.store.put_approval(&migrated, now).await {
+                tracing::warn!("share: migrate receiver approval {}: {e:#}", migrated.id);
+                continue;
+            }
+            if let Err(e) = self.store.put(&migrated).await {
+                tracing::warn!("share: migrate receiver {}: {e:#}", migrated.id);
+                let _ = self.store.delete_approval(&migrated.id).await;
+                let _ = self.store.delete_request(&migrated.id).await;
+                continue;
+            }
+            self.emit(&migrated).await;
+            tracing::info!("share: migrated legacy webhook receiver to {}", migrated.url);
+        }
+    }
+
     /// §7.4: "Quitting the engine stops its shares; only reserved-name shares started from
     /// Settings without expiry resume on restart." Run once at start, before [`Self::restore`]:
     /// every share of this engine not stopped is stopped unless it is a permanent webhook receiver
@@ -807,6 +878,11 @@ impl Engine {
             plan.source != Source::Receiver,
             "receiver shares cannot be published with share_publish"
         );
+        anyhow::ensure!(
+            plan.label.as_deref() != Some(crate::receiver::RECEIVER_LABEL),
+            "label \"{}\" is reserved for webhook event endpoints",
+            crate::receiver::RECEIVER_LABEL
+        );
         self.publish_with(plan, origin, consent, None).await
     }
 
@@ -823,6 +899,11 @@ impl Engine {
         anyhow::ensure!(
             plan.source != Source::Receiver,
             "receiver shares cannot be published with share_publish"
+        );
+        anyhow::ensure!(
+            plan.label.as_deref() != Some(crate::receiver::RECEIVER_LABEL),
+            "label \"{}\" is reserved for webhook event endpoints",
+            crate::receiver::RECEIVER_LABEL
         );
         let candidate = if preview.drawn {
             Some(preview.name)
@@ -843,9 +924,9 @@ impl Engine {
     ) -> anyhow::Result<Published> {
         let spec = PublishSpec {
             source: Source::Receiver,
-            label: Some("hooks".into()),
+            label: Some(crate::receiver::RECEIVER_LABEL.into()),
             name,
-            path: "/e".into(),
+            path: "/".into(),
             expiry_ms: None,
             access: Access::Public,
             interstitial: false,
@@ -1298,6 +1379,11 @@ impl Engine {
     /// random name locally (checked with the read-only `GET /v1/names/{name}`), and
     /// [`Self::publish_previewed`] claims it only after the owner's `Allow`.
     pub async fn publish_preview(&self, plan: &Plan) -> anyhow::Result<PublishPreview> {
+        anyhow::ensure!(
+            plan.label.as_deref() != Some(crate::receiver::RECEIVER_LABEL),
+            "label \"{}\" is reserved for webhook event endpoints",
+            crate::receiver::RECEIVER_LABEL
+        );
         let link = self.wait_attached().await?;
         let (name, drawn) = match self.held_pick(&link, plan.name.as_deref()).await? {
             Some(n) => (n, false),
@@ -3630,8 +3716,8 @@ mod tests {
         let info = crate::receiver::ensure_on(&e, press.clone(), None)
             .await
             .unwrap();
-        assert_eq!(info.host, "hooks.sky.tun.zip");
-        assert_eq!(info.url_base, "https://hooks.sky.tun.zip/e");
+        assert_eq!(info.host, "events.sky.tun.zip");
+        assert_eq!(info.url_base, "https://events.sky.tun.zip");
         assert_eq!(info.engine, "me");
         assert_eq!(info.state, "pending");
         let share_id = info.share_id.clone().unwrap();
@@ -3641,7 +3727,7 @@ mod tests {
         assert_eq!(pending_row.access, Access::Public);
         assert!(!pending_row.interstitial);
         assert_eq!(pending_row.expires_ms, None);
-        assert_eq!(pending_row.path, "/e");
+        assert_eq!(pending_row.path, "/");
         assert_eq!(e.store.request_expiry(&share_id).await.unwrap(), Some(None));
 
         // Idempotent while pending: second ensure returns the exact same share without duplicating.
@@ -3676,7 +3762,7 @@ mod tests {
         );
         assert!(e.may_mount(&live).await);
         assert!(matches!(
-            e.table.lookup("hooks.sky.tun.zip", "/e/abc"),
+            e.table.lookup("events.sky.tun.zip", "/abc"),
             Lookup::Found(m, rest) if m.share == share_id && rest == "/abc"
         ));
 
@@ -3810,7 +3896,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(primary_rx.host, "hooks.second.tun.zip");
+        assert_eq!(primary_rx.host, "events.second.tun.zip");
         assert_eq!(primary_rx.state, "live");
 
         let explicit_rx = crate::receiver::ensure_on(
@@ -3820,7 +3906,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(explicit_rx.host, "hooks.first.tun.zip");
+        assert_eq!(explicit_rx.host, "events.first.tun.zip");
         assert_eq!(explicit_rx.state, "live");
     }
 
@@ -3832,9 +3918,9 @@ mod tests {
         // Note: no reserved name row in `share_names` — receiver must still survive stop_at_start.
         let rx = Share {
             id: "rx1".into(),
-            host: "hooks.rand99.tun.zip".into(),
-            path: "/e".into(),
-            url: "https://hooks.rand99.tun.zip/e/".into(),
+            host: "events.rand99.tun.zip".into(),
+            path: "/".into(),
+            url: "https://events.rand99.tun.zip/".into(),
             source: Source::Receiver,
             access: Access::Public,
             interstitial: false,
@@ -3857,7 +3943,7 @@ mod tests {
             "normal non-reserved share stops at start"
         );
         assert!(matches!(
-            e.table.lookup("hooks.rand99.tun.zip", "/e/ep"),
+            e.table.lookup("events.rand99.tun.zip", "/ep"),
             Lookup::Found(m, rest) if m.share == "rx1" && rest == "/ep"
         ));
 
@@ -3886,16 +3972,16 @@ mod tests {
         assert!(!e.table.routes("rx2"));
     }
 
-    /// 231: receiver shares are excluded from `share.max_live` and `Engine::publish` refuses
-    /// `Source::Receiver`.
+    /// 231: receiver shares are excluded from `share.max_live`, `Engine::publish` refuses
+    /// `Source::Receiver`, and ordinary shares cannot claim the reserved `events` sub-label.
     #[tokio::test]
-    async fn receiver_not_counted_in_max_live_and_publish_refuses_receiver() {
+    async fn receiver_not_counted_in_max_live_and_publish_refuses_receiver_and_events_label() {
         let (_d, e) = engine(1).await;
         let rx = Share {
             id: "rx".into(),
-            host: "hooks.sky.tun.zip".into(),
-            path: "/e".into(),
-            url: "https://hooks.sky.tun.zip/e/".into(),
+            host: "events.sky.tun.zip".into(),
+            path: "/".into(),
+            url: "https://events.sky.tun.zip/".into(),
             source: Source::Receiver,
             access: Access::Public,
             interstitial: false,
@@ -3912,9 +3998,9 @@ mod tests {
         // Direct Engine::publish with Source::Receiver is refused.
         let plan = Plan {
             source: Source::Receiver,
-            label: Some("hooks".into()),
+            label: Some("events".into()),
             name: Some("sky".into()),
-            path: "/e".into(),
+            path: "/".into(),
             expiry: Expiry::H1,
             access: Access::Public,
         };
@@ -3924,5 +4010,92 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("share_publish"), "{err}");
+
+        // Ordinary port/dir share with sub-label "events" is refused.
+        let reserved_plan = Plan {
+            source: Source::Port(5173),
+            label: Some("events".into()),
+            name: Some("sky".into()),
+            path: "/".into(),
+            expiry: Expiry::H1,
+            access: Access::Public,
+        };
+        let err = e
+            .publish(reserved_plan.clone(), CallOrigin::Settings, Consent::test())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("events") && err.contains("reserved"), "{err}");
+        let preview_err = e
+            .publish_preview(&reserved_plan)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            preview_err.contains("events") && preview_err.contains("reserved"),
+            "{preview_err}"
+        );
+    }
+
+    /// Legacy `hooks.<name>.<domain>/e` receiver rows are stopped and replaced by
+    /// `events.<name>.<domain>/` on start; unapproved legacy rows are stopped without replacement.
+    #[tokio::test]
+    async fn start_migrates_legacy_hooks_receiver_to_events_subdomain() {
+        let (_d, e) = engine(8).await;
+        let legacy = Share {
+            id: "rx-legacy".into(),
+            host: "hooks.sky.tun.zip".into(),
+            path: "/e".into(),
+            url: "https://hooks.sky.tun.zip/e/".into(),
+            source: Source::Receiver,
+            access: Access::Public,
+            interstitial: false,
+            expires_ms: None,
+            ..share("rx-legacy", 1, ShareState::Live, Access::Public)
+        };
+        put_approved(&e, &legacy).await;
+
+        let unapproved = Share {
+            id: "rx-unapproved".into(),
+            host: "hooks.other.tun.zip".into(),
+            path: "/e".into(),
+            url: "https://hooks.other.tun.zip/e/".into(),
+            source: Source::Receiver,
+            access: Access::Public,
+            interstitial: false,
+            expires_ms: None,
+            ..share("rx-unapproved", 2, ShareState::Live, Access::Public)
+        };
+        e.store.put(&unapproved).await.unwrap();
+
+        e.start().await.unwrap();
+
+        assert_eq!(
+            e.store.get("rx-legacy").await.unwrap().unwrap().state,
+            ShareState::Stopped
+        );
+        assert_eq!(
+            e.store.get("rx-unapproved").await.unwrap().unwrap().state,
+            ShareState::Stopped
+        );
+        assert_eq!(
+            e.table.lookup("hooks.sky.tun.zip", "/e/ep"),
+            Lookup::Misdirected
+        );
+        assert_eq!(
+            e.table.lookup("events.other.tun.zip", "/ep"),
+            Lookup::Misdirected
+        );
+
+        let st = crate::receiver::status_on(&e).await;
+        assert_eq!(st.state, "live");
+        assert_eq!(st.host, "events.sky.tun.zip");
+        assert_eq!(st.url_base, "https://events.sky.tun.zip");
+        let new_id = st.share_id.expect("migrated receiver share id");
+        assert_ne!(new_id, "rx-legacy");
+        assert!(matches!(
+            e.table.lookup("events.sky.tun.zip", "/ep"),
+            Lookup::Found(m, rest) if m.share == new_id && rest == "/ep"
+        ));
     }
 }

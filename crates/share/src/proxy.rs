@@ -43,6 +43,12 @@ pub fn text(status: StatusCode, msg: &str) -> Response<Body> {
     r
 }
 
+/// Exact single non-empty path segment (`/<id>`) at the root of the events receiver host.
+fn is_receiver_endpoint_path(rest: &str) -> bool {
+    rest.strip_prefix('/')
+        .is_some_and(|seg| !seg.is_empty() && !seg.contains('/'))
+}
+
 /// Forwarding headers a visitor may not supply (§5.6).
 pub const STRIPPED: &[&str] = &[
     "forwarded",
@@ -232,6 +238,9 @@ impl Proxy {
         // §7.4: stopping the share resets what is still streaming for it (bodies, upgrades).
         let stop = self.table.stop_token(&m.share);
         if matches!(m.source, Source::Receiver) {
+            if !is_receiver_endpoint_path(&rest) {
+                return fail(StatusCode::NOT_FOUND, "not found", nav, Some(&shown));
+            }
             let rest = match req.uri().query() {
                 Some(q) => format!("{rest}?{q}"),
                 None => rest,
@@ -683,8 +692,8 @@ mod tests {
         // Deliberately turn interstitial + password on to prove receiver bypasses gate.step.
         table.insert(Mount {
             share: "rx".into(),
-            host: "hooks.sky.tun.zip".into(),
-            prefix: "/e".into(),
+            host: "events.sky.tun.zip".into(),
+            prefix: String::new(),
             source: Source::Receiver,
             access: Access::Password,
             interstitial: true,
@@ -698,7 +707,7 @@ mod tests {
             Request::builder()
                 .method(Method::POST)
                 .uri(path)
-                .header("host", "hooks.sky.tun.zip")
+                .header("host", "events.sky.tun.zip")
                 .header("accept", "text/html")
                 .body(Full::new(Bytes::from_static(body.as_bytes())))
                 .unwrap()
@@ -706,7 +715,12 @@ mod tests {
 
         // No handler installed -> 503 "receiver not ready".
         let r = p
-            .handle_with_receiver(post("/e/k7Qx2mPa9rTe4vWb", "hi"), v, "hooks.sky.tun.zip", None)
+            .handle_with_receiver(
+                post("/k7Qx2mPa9rTe4vWb", "hi"),
+                v,
+                "events.sky.tun.zip",
+                None,
+            )
             .await;
         assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
@@ -718,9 +732,9 @@ mod tests {
         let h: Arc<dyn crate::receiver::ReceiverHandler> = Arc::new(EchoReceiver);
         let r = p
             .handle_with_receiver(
-                post("/e/k7Qx2mPa9rTe4vWb?src=gh", "{\"ok\":true}"),
+                post("/k7Qx2mPa9rTe4vWb?src=gh", "{\"ok\":true}"),
                 v,
-                "hooks.sky.tun.zip",
+                "events.sky.tun.zip",
                 Some(h.clone()),
             )
             .await;
@@ -732,7 +746,7 @@ mod tests {
 
         let r = p
             .handle_with_receiver(
-                post("/e/k7Qx2mPa9rTe4vWb", "plain"),
+                post("/k7Qx2mPa9rTe4vWb", "plain"),
                 v,
                 "sky.tun.zip",
                 Some(h.clone()),
@@ -747,7 +761,7 @@ mod tests {
         // SNI/Host mismatch still returns 421 before calling the handler.
         let r = p
             .handle_with_receiver(
-                post("/e/k7Qx2mPa9rTe4vWb", "bad"),
+                post("/k7Qx2mPa9rTe4vWb", "bad"),
                 v,
                 "other.tun.zip",
                 Some(h.clone()),
@@ -755,15 +769,22 @@ mod tests {
             .await;
         assert_eq!(r.status(), StatusCode::MISDIRECTED_REQUEST);
 
-        // Paths outside /e still return 404.
-        let r = p
-            .handle_with_receiver(post("/evil", "bad"), v, "hooks.sky.tun.zip", Some(h.clone()))
-            .await;
-        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        // Root, nested, trailing-slash, and legacy /e/<id> paths return 404 (exact single segment only).
+        for bad in ["/", "/e/k7Qx2mPa9rTe4vWb", "/k7Qx2mPa9rTe4vWb/", "/a/b"] {
+            let r = p
+                .handle_with_receiver(post(bad, "bad"), v, "events.sky.tun.zip", Some(h.clone()))
+                .await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "path {bad}");
+        }
 
         // Stopping the receiver share cancels in-flight response bodies via until_stopped.
         let r = p
-            .handle_with_receiver(post("/e/k7Qx2mPa9rTe4vWb", "hi"), v, "hooks.sky.tun.zip", Some(h))
+            .handle_with_receiver(
+                post("/k7Qx2mPa9rTe4vWb", "hi"),
+                v,
+                "events.sky.tun.zip",
+                Some(h),
+            )
             .await;
         assert!(table.remove("rx"));
         assert!(r.into_body().collect().await.is_err());

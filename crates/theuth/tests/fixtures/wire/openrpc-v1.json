@@ -152365,7 +152365,7 @@
             "type": "string"
           },
           "url": {
-            "description": "Full webhook URL (or `/e/<id>` if no public receiver host is configured yet).",
+            "description": "Full webhook URL (or `/<id>` if no public receiver host is configured yet).",
             "type": "string"
           }
         },
@@ -152529,7 +152529,7 @@
             "type": "string"
           },
           "host": {
-            "description": "Public host (`hooks.<name>.<domain>`).",
+            "description": "Public host (`events.<name>.<domain>`).",
             "type": "string"
           },
           "share_id": {
@@ -152544,7 +152544,7 @@
             "type": "string"
           },
           "url": {
-            "description": "Base URL (`https://hooks.<name>.<domain>/e`).",
+            "description": "Base URL (`https://events.<name>.<domain>`).",
             "type": "string"
           }
         },
@@ -152721,7 +152721,7 @@
             "type": "string"
           },
           "url": {
-            "description": "Full webhook URL (or `/e/<id>` if no public receiver host is configured yet).",
+            "description": "Full webhook URL (or `/<id>` if no public receiver host is configured yet).",
             "type": "string"
           }
         },
@@ -152880,7 +152880,7 @@
             "type": "string"
           },
           "host": {
-            "description": "Public host (`hooks.<name>.<domain>`).",
+            "description": "Public host (`events.<name>.<domain>`).",
             "type": "string"
           },
           "share_id": {
@@ -152895,7 +152895,7 @@
             "type": "string"
           },
           "url": {
-            "description": "Base URL (`https://hooks.<name>.<domain>/e`).",
+            "description": "Base URL (`https://events.<name>.<domain>`).",
             "type": "string"
           }
         },

@@ -14,8 +14,8 @@ const SHA_A = 'a'.repeat(64)
 const SHA_B = 'b'.repeat(64)
 
 const makeReceiver = (over: Partial<ReceiverView> = {}): ReceiverView => ({
-  host: 'hooks.sky.tun.zip',
-  url: 'https://hooks.sky.tun.zip/e',
+  host: 'events.sky.tun.zip',
+  url: 'https://events.sky.tun.zip',
   engine: 'studio',
   state: 'live',
   share_id: 'sh_1',
@@ -26,7 +26,7 @@ const makeReceiver = (over: Partial<ReceiverView> = {}): ReceiverView => ({
 const makeEndpoint = (over: Partial<EndpointView> = {}): EndpointView => ({
   name: 'github-theuth',
   id: 'k7Qx2mPa9rTe4vWb',
-  url: 'https://hooks.sky.tun.zip/e/k7Qx2mPa9rTe4vWb',
+  url: 'https://events.sky.tun.zip/k7Qx2mPa9rTe4vWb',
   scheme: 'github',
   secret: 'events.github-theuth',
   enabled: true,
@@ -159,7 +159,7 @@ async function mount() {
 const calls = (method: string) => state.calls.filter(([m]) => m === method).map(([, args]) => args)
 
 test('renders receiver card and empty endpoints guidance when no endpoints exist', async () => {
-  state.receiver = makeReceiver({ state: 'stopped', url: '', host: 'hooks.sky.tun.zip', engine: 'macbook' })
+  state.receiver = makeReceiver({ state: 'stopped', url: '', host: 'events.sky.tun.zip', engine: 'macbook' })
   state.endpoints = []
   state.events = []
   const { el, button, click } = await mount()
@@ -180,7 +180,7 @@ test('renders endpoints with scheme, URL, counters, and Approve calls events_end
   const pending = makeEndpoint({
     name: 'stripe-billing',
     id: 'Ab12Cd34Ef56Gh78',
-    url: '/e/Ab12Cd34Ef56Gh78',
+    url: '/Ab12Cd34Ef56Gh78',
     scheme: 'stripe',
     approval: 'pending',
     sha256: SHA_B,
@@ -200,13 +200,13 @@ test('renders endpoints with scheme, URL, counters, and Approve calls events_end
   expect(ghRow.textContent).toContain('12 accepted')
   expect(ghRow.textContent).toContain('2 rejected')
   expect(ghRow.textContent).toContain('4.0 KiB')
-  expect(ghRow.querySelector('[data-endpoint-url]')?.textContent).toBe('https://hooks.sky.tun.zip/e/k7Qx2mPa9rTe4vWb')
+  expect(ghRow.querySelector('[data-endpoint-url]')?.textContent).toBe('https://events.sky.tun.zip/k7Qx2mPa9rTe4vWb')
   expect(button(ghRow, 'Approve')).toBeUndefined()
 
   // Pending endpoint builds full URL from receiver base + id and shows Approve.
   expect(stripeRow.textContent).toContain('stripe')
   expect(stripeRow.textContent).toContain('pending')
-  expect(stripeRow.querySelector('[data-endpoint-url]')?.textContent).toBe('https://hooks.sky.tun.zip/e/Ab12Cd34Ef56Gh78')
+  expect(stripeRow.querySelector('[data-endpoint-url]')?.textContent).toBe('https://events.sky.tun.zip/Ab12Cd34Ef56Gh78')
   await click(button(stripeRow, 'Approve'))
   await vi.waitFor(() => expect(calls('events_endpoint_approve')).toEqual([['stripe-billing', SHA_B]]))
 
@@ -273,9 +273,9 @@ test('Recent events: Dry run lists matches and Replay to routine calls events_re
 })
 
 test('pure helpers: endpointUrl, formatBytes, approvalLabel, replayCandidates', () => {
-  expect(endpointUrl({ id: 'abc', url: 'https://hooks.sky.tun.zip/e/abc' }, 'https://hooks.sky.tun.zip/e')).toBe('https://hooks.sky.tun.zip/e/abc')
-  expect(endpointUrl({ id: 'abc', url: '/e/abc' }, 'https://hooks.sky.tun.zip/e/')).toBe('https://hooks.sky.tun.zip/e/abc')
-  expect(endpointUrl({ id: 'abc', url: '/e/abc' }, '')).toBe('/e/abc')
+  expect(endpointUrl({ id: 'abc', url: 'https://events.sky.tun.zip/abc' }, 'https://events.sky.tun.zip')).toBe('https://events.sky.tun.zip/abc')
+  expect(endpointUrl({ id: 'abc', url: '/abc' }, 'https://events.sky.tun.zip/')).toBe('https://events.sky.tun.zip/abc')
+  expect(endpointUrl({ id: 'abc', url: '/abc' }, '')).toBe('/abc')
   expect(formatBytes(0)).toBe('0 B')
   expect(formatBytes(512)).toBe('512 B')
   expect(formatBytes(1536)).toBe('1.5 KiB')

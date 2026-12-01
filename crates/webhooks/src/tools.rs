@@ -16,7 +16,7 @@ use crate::service::{CreateEndpointRequest, WebhookService};
 
 /// Static prompt block registered with the tool registry.
 pub const PROMPT: &str = "Webhook endpoints are YAML files in `~/.theuth/events/<name>.yaml` that \
-receive signed HTTP webhooks at `https://hooks.<name>.<domain>/e/<id>` and dispatch matching \
+receive signed HTTP webhooks at `https://events.<name>.<domain>/<id>` and dispatch matching \
 `on: event` routines. Use `event_endpoint_create` to define one (creates its vault secret if \
 absent and files an owner approval card — new or edited files stay inactive until the owner \
 approves them in Settings › Sharing › Events), `event_endpoint_list` to inspect endpoints and \
