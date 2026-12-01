@@ -1,0 +1,11 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = """
+42: remote push notification registration — register for APNs/FCM tokens, unregister, and read push status.
+"""
+permissions = [
+    "allow-register",
+    "allow-unregister",
+    "allow-status",
+]

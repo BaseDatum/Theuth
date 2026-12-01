@@ -15,6 +15,7 @@
     "barcode-scanner:allow-check-permissions",
     "deep-link:default",
     "haptics:default",
-    "ink:default"
+    "ink:default",
+    "push:default"
   ]
 }

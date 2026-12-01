@@ -126,7 +126,9 @@ fn page_background(dark: bool) -> tauri::window::Color {
 /// The phone (31 §8): plugins, the one window, and the background grace period.
 #[cfg(mobile)]
 mod mobile {
-    use tauri::{AppHandle, Builder, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
+    #[cfg(target_os = "ios")]
+    use tauri::WindowEvent;
+    use tauri::{AppHandle, Builder, RunEvent, WebviewUrl, WebviewWindowBuilder, Wry};
 
     use crate::commands;
 
@@ -136,7 +138,9 @@ mod mobile {
             .plugin(tauri_plugin_deep_link::init())
             .plugin(tauri_plugin_haptics::init())
             // 218: Pencil double-tap/squeeze and handwriting recognition for the web whiteboard (iPadOS 17.5+).
-            .plugin(tauri_plugin_ink::init());
+            .plugin(tauri_plugin_ink::init())
+            // 42 §6: remote push notification registration (APNs on iOS, FCM FID on Android).
+            .plugin(tauri_plugin_push::init());
         #[cfg(target_os = "ios")]
         let builder = builder.manage(crate::ios_engine::IosEngine::new());
         builder
@@ -261,8 +265,8 @@ mod mobile {
     /// iOS suspends the process seconds after the app leaves the screen, and the
     /// relay socket dies with it. A background task buys the ~30 s iOS grants, so
     /// a turn that finishes right after the user switches away still streams in
-    /// and posts its notification (31 §8). Anything longer needs push, which the
-    /// relay cannot do without seeing plaintext.
+    /// (31 §8). Longer background wakes use zero-metadata remote pushes delivered
+    /// through the relay via `tauri-plugin-push` (design 42).
     #[cfg(target_os = "ios")]
     mod background {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};

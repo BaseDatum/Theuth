@@ -1,0 +1,30 @@
+[package]
+name = "tauri-plugin-push"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "42: remote push notification registration (APNs via objc2 on iOS, FCM via Kotlin on Android, stub on desktop)"
+links = "tauri-plugin-push"
+
+[build-dependencies]
+# The version Cargo.lock already resolves for every Tauri plugin in the tree.
+tauri-plugin = { version = "2.7.2", features = ["build"] }
+
+[dependencies]
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { workspace = true, features = ["NSBundle", "NSData", "NSError", "NSObject", "NSString"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIApplication", "UIResponder"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationSettings", "UNNotificationResponse", "UNNotification", "UNNotificationRequest", "UNNotificationTrigger"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,441 @@
+//! iOS APNs push registration via pure Rust `objc2` (design 42 §6.4 / §7.2).
+//!
+//! - Idempotently adds `application:didRegisterForRemoteNotificationsWithDeviceToken:` and
+//!   `application:didFailToRegisterForRemoteNotificationsWithError:` to tao's `UIApplicationDelegate`
+//!   class via `class_addMethod`.
+//! - Installs a `UNUserNotificationCenterDelegate` that implements **only**
+//!   `userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:` (emitting
+//!   `push-tapped` for push taps and forwarding local notification taps to any prior delegate).
+//!   `willPresentNotification` is intentionally **not** implemented so foreground remote pushes
+//!   remain silent per design 42 §0.5.
+//! - Compiles and runs cleanly without `aps-environment` in `desktop_iOS.entitlements`: APNs
+//!   reports failure through `didFailToRegisterForRemoteNotificationsWithError:`, which logs a
+//!   warning and resolves `register` with `None` (`null`).
+
+use std::cell::RefCell;
+use std::mem::transmute;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, ProtocolObject, Sel};
+use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, ffi, msg_send, sel};
+use objc2_foundation::{NSBundle, NSData, NSError, NSObject, NSObjectProtocol};
+use objc2_ui_kit::UIApplication;
+use objc2_user_notifications::{
+    UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationDismissActionIdentifier,
+    UNNotificationResponse, UNNotificationSettings, UNPushNotificationTrigger,
+    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+};
+use tauri::{AppHandle, Emitter, Runtime};
+use tokio::sync::oneshot;
+
+use crate::models::{
+    EVENT_PUSH_TAPPED, EVENT_PUSH_TOKEN, FAMILY_APNS, PushPermission, PushStatusPayload,
+    PushTokenPayload, encode_apns_token,
+};
+
+/// Timeout waiting for `didRegisterForRemoteNotificationsWithDeviceToken:` or `didFailToRegister…`.
+const REGISTER_TIMEOUT: Duration = Duration::from_secs(10);
+
+type DidRegisterImp = unsafe extern "C-unwind" fn(&AnyObject, Sel, &AnyObject, *mut NSData);
+type DidFailImp = unsafe extern "C-unwind" fn(&AnyObject, Sel, &AnyObject, *mut NSError);
+type TokenEmitter = Arc<dyn Fn(PushTokenPayload) + Send + Sync>;
+type TapEmitter = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct IosState {
+    emit_token: Option<TokenEmitter>,
+    emit_tapped: Option<TapEmitter>,
+    cached: Option<PushTokenPayload>,
+    pending: Vec<oneshot::Sender<Option<PushTokenPayload>>>,
+}
+
+static STATE: OnceLock<Mutex<IosState>> = OnceLock::new();
+static APP_DELEGATE_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Strong reference keeping our `UNUserNotificationCenterDelegate` alive while
+    /// `UNUserNotificationCenter.delegate` holds a weak reference to it.
+    static CENTER_DELEGATE: RefCell<Option<Retained<PushCenterDelegate>>> =
+        const { RefCell::new(None) };
+}
+
+fn state() -> &'static Mutex<IosState> {
+    STATE.get_or_init(|| Mutex::new(IosState::default()))
+}
+
+/// Wire Tauri event emitters and install notification delegates on the main thread.
+pub(crate) fn init<R: Runtime>(app: &AppHandle<R>) {
+    let token_app = app.clone();
+    let tap_app = app.clone();
+    {
+        let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+        st.emit_token = Some(Arc::new(move |payload: PushTokenPayload| {
+            let _ = token_app.emit(EVENT_PUSH_TOKEN, payload);
+        }));
+        st.emit_tapped = Some(Arc::new(move || {
+            let _ = tap_app.emit(EVENT_PUSH_TAPPED, serde_json::json!({}));
+        }));
+    }
+
+    // Install delegates early on the main thread so cold-start push taps are observed even before
+    // the webview calls `plugin:push|register`.
+    let _ = app.run_on_main_thread(|| {
+        if let Some(mtm) = MainThreadMarker::new() {
+            install_center_delegate(mtm);
+            let _ = install_app_delegate_methods(mtm);
+        }
+    });
+}
+
+/// Request notification authorization (when undecided), register with APNs, and resolve with the
+/// device token payload (or `None` when denied, unentitled, or timed out).
+pub(crate) async fn register<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<Option<PushTokenPayload>, String> {
+    let auth = get_authorization_status().await;
+    match auth {
+        UNAuthorizationStatus::Denied => return Ok(None),
+        UNAuthorizationStatus::NotDetermined => {
+            if !request_authorization().await {
+                return Ok(None);
+            }
+        }
+        UNAuthorizationStatus::Authorized
+        | UNAuthorizationStatus::Provisional
+        | UNAuthorizationStatus::Ephemeral => {}
+        _ => {}
+    }
+
+    let (tx, rx) = oneshot::channel();
+    {
+        let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+        st.pending.push(tx);
+    }
+
+    let dispatch = app.run_on_main_thread(move || {
+        let Some(mtm) = MainThreadMarker::new() else {
+            tracing::warn!("push: register callback did not execute on main thread");
+            resolve_pending(None);
+            return;
+        };
+        install_center_delegate(mtm);
+        if !install_app_delegate_methods(mtm) {
+            resolve_pending(None);
+            return;
+        }
+        UIApplication::sharedApplication(mtm).registerForRemoteNotifications();
+    });
+
+    if let Err(err) = dispatch {
+        tracing::warn!("push: failed to dispatch APNs registration onto main thread: {err}");
+        resolve_pending(None);
+        return Ok(None);
+    }
+
+    match tokio::time::timeout(REGISTER_TIMEOUT, rx).await {
+        Ok(Ok(token)) => Ok(token),
+        Ok(Err(_)) => Ok(None),
+        Err(_) => {
+            tracing::warn!("push: APNs registration timed out after 10s");
+            let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+            st.pending.retain(|tx| !tx.is_closed());
+            Ok(st.cached.clone())
+        }
+    }
+}
+
+/// Unregister from APNs and clear the cached device token.
+pub(crate) async fn unregister<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    {
+        let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+        st.cached = None;
+    }
+
+    let (tx, rx) = oneshot::channel::<()>();
+    let dispatch = app.run_on_main_thread(move || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            UIApplication::sharedApplication(mtm).unregisterForRemoteNotifications();
+        }
+        let _ = tx.send(());
+    });
+    if let Err(err) = dispatch {
+        tracing::warn!("push: failed to dispatch APNs unregister onto main thread: {err}");
+        return Ok(());
+    }
+    let _ = rx.await;
+    Ok(())
+}
+
+/// Read current `UNUserNotificationCenter` authorization status and cached APNs token.
+pub(crate) async fn status<R: Runtime>(_app: AppHandle<R>) -> Result<PushStatusPayload, String> {
+    let auth = get_authorization_status().await;
+    let permission = match auth {
+        UNAuthorizationStatus::Authorized
+        | UNAuthorizationStatus::Provisional
+        | UNAuthorizationStatus::Ephemeral => PushPermission::Granted,
+        UNAuthorizationStatus::Denied => PushPermission::Denied,
+        UNAuthorizationStatus::NotDetermined => PushPermission::Prompt,
+        _ => PushPermission::Unknown,
+    };
+
+    let token = state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .cached
+        .clone();
+
+    Ok(PushStatusPayload {
+        supported: true,
+        permission,
+        registered: token.is_some(),
+        token,
+    })
+}
+
+async fn get_authorization_status() -> UNAuthorizationStatus {
+    let (tx, rx) = oneshot::channel();
+    {
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        let block = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+            // SAFETY: Apple passes a valid `UNNotificationSettings` object to the completion handler.
+            let status = unsafe { settings.as_ref() }.authorizationStatus();
+            if let Some(tx) = tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = tx.send(status);
+            }
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getNotificationSettingsWithCompletionHandler(&block);
+    }
+
+    rx.await.unwrap_or(UNAuthorizationStatus::NotDetermined)
+}
+
+async fn request_authorization() -> bool {
+    let (tx, rx) = oneshot::channel();
+    {
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        let block = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+            // SAFETY: Apple passes either a valid `NSError*` or null to the completion handler.
+            if let Some(err) = unsafe { error.as_ref() } {
+                tracing::warn!(
+                    "push: notification authorization request failed: {}",
+                    err.localizedDescription()
+                );
+            }
+            if let Some(tx) = tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = tx.send(granted.as_bool());
+            }
+        });
+        let options = UNAuthorizationOptions::Alert
+            | UNAuthorizationOptions::Sound
+            | UNAuthorizationOptions::Badge;
+        UNUserNotificationCenter::currentNotificationCenter()
+            .requestAuthorizationWithOptions_completionHandler(options, &block);
+    }
+
+    rx.await.unwrap_or(false)
+}
+
+/// Idempotently add APNs delegate IMPs to `UIApplication.sharedApplication.delegate`'s class.
+fn install_app_delegate_methods(mtm: MainThreadMarker) -> bool {
+    if APP_DELEGATE_INSTALLED.load(Ordering::Acquire) {
+        return true;
+    }
+
+    // SAFETY: called on the main thread; `delegate()` returns tao's live `AppDelegate`.
+    let Some(delegate) = (unsafe { UIApplication::sharedApplication(mtm).delegate() }) else {
+        tracing::warn!("push: UIApplication.delegate is nil; cannot install APNs delegate methods");
+        return false;
+    };
+
+    let delegate_ptr: *const AnyObject = Retained::as_ptr(&delegate).cast();
+    // SAFETY: `ProtocolObject<dyn UIApplicationDelegate>` is layout-compatible with `AnyObject`
+    // and `delegate` is retained for the duration of this call.
+    let cls: &AnyClass = unsafe { (*delegate_ptr).class() };
+    let cls_mut = (cls as *const AnyClass).cast_mut();
+
+    // SAFETY: both callbacks match the ObjC `v@:@@` encoding (void return, self, _cmd,
+    // `UIApplication*`, `NSData*` / `NSError*`). `class_addMethod` is idempotent.
+    unsafe {
+        ffi::class_addMethod(
+            cls_mut,
+            sel!(application:didRegisterForRemoteNotificationsWithDeviceToken:),
+            transmute::<DidRegisterImp, Imp>(did_register_for_remote_notifications),
+            c"v@:@@".as_ptr(),
+        );
+        ffi::class_addMethod(
+            cls_mut,
+            sel!(application:didFailToRegisterForRemoteNotificationsWithError:),
+            transmute::<DidFailImp, Imp>(did_fail_to_register_for_remote_notifications),
+            c"v@:@@".as_ptr(),
+        );
+    }
+
+    APP_DELEGATE_INSTALLED.store(true, Ordering::Release);
+    true
+}
+
+unsafe extern "C-unwind" fn did_register_for_remote_notifications(
+    _this: &AnyObject,
+    _cmd: Sel,
+    _application: &AnyObject,
+    device_token: *mut NSData,
+) {
+    // SAFETY: UIKit passes a valid `NSData*` for the duration of this delegate callback.
+    let Some(data) = (unsafe { device_token.as_ref() }) else {
+        resolve_pending(None);
+        return;
+    };
+    let bytes = data.to_vec();
+    let Some(token) = encode_apns_token(&bytes) else {
+        resolve_pending(None);
+        return;
+    };
+    let payload = PushTokenPayload {
+        family: FAMILY_APNS,
+        token,
+        app: bundle_identifier(),
+        sandbox: cfg!(debug_assertions),
+    };
+    on_token_received(payload);
+}
+
+unsafe extern "C-unwind" fn did_fail_to_register_for_remote_notifications(
+    _this: &AnyObject,
+    _cmd: Sel,
+    _application: &AnyObject,
+    error: *mut NSError,
+) {
+    // SAFETY: UIKit passes a valid `NSError*` (or nil) for the duration of this callback.
+    let desc = unsafe { error.as_ref() }
+        .map(|e| e.localizedDescription().to_string())
+        .unwrap_or_else(|| "unknown error".to_owned());
+    tracing::warn!("push: APNs registration failed: {desc}");
+    resolve_pending(None);
+}
+
+fn bundle_identifier() -> String {
+    NSBundle::mainBundle()
+        .bundleIdentifier()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "io.theuth.ios".to_owned())
+}
+
+fn on_token_received(payload: PushTokenPayload) {
+    let emitter = {
+        let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+        st.cached = Some(payload.clone());
+        for tx in st.pending.drain(..) {
+            let _ = tx.send(Some(payload.clone()));
+        }
+        st.emit_token.clone()
+    };
+    if let Some(emit) = emitter {
+        emit(payload);
+    }
+}
+
+fn resolve_pending(value: Option<PushTokenPayload>) {
+    let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+    for tx in st.pending.drain(..) {
+        let _ = tx.send(value.clone());
+    }
+}
+
+fn emit_tapped() {
+    let emitter = state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .emit_tapped
+        .clone();
+    if let Some(emit) = emitter {
+        emit();
+    }
+}
+
+struct PushCenterDelegateIvars {
+    previous: Option<Retained<ProtocolObject<dyn UNUserNotificationCenterDelegate>>>,
+}
+
+define_class!(
+    /// `UNUserNotificationCenterDelegate` that handles push notification taps via
+    /// `didReceiveNotificationResponse` and intentionally omits `willPresentNotification` so
+    /// foreground remote pushes remain silent (design 42 §0.5 / §6.4).
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = PushCenterDelegateIvars]
+    struct PushCenterDelegate;
+
+    unsafe impl NSObjectProtocol for PushCenterDelegate {}
+
+    unsafe impl UNUserNotificationCenterDelegate for PushCenterDelegate {
+        #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+        #[allow(non_snake_case)]
+        fn userNotificationCenter_didReceiveNotificationResponse_withCompletionHandler(
+            &self,
+            center: &UNUserNotificationCenter,
+            response: &UNNotificationResponse,
+            completion_handler: &block2::DynBlock<dyn Fn()>,
+        ) {
+            let is_push = response
+                .notification()
+                .request()
+                .trigger()
+                .is_some_and(|t| t.isKindOfClass(UNPushNotificationTrigger::class()));
+            if is_push {
+                // SAFETY: `UNNotificationDismissActionIdentifier` is an immutable framework constant.
+                let dismiss_id = unsafe { UNNotificationDismissActionIdentifier };
+                if &*response.actionIdentifier() != dismiss_id {
+                    emit_tapped();
+                }
+                completion_handler.call(());
+                return;
+            }
+            if let Some(prev) = &self.ivars().previous {
+                let responds = prev.respondsToSelector(sel!(
+                    userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:
+                ));
+                if responds {
+                    prev.userNotificationCenter_didReceiveNotificationResponse_withCompletionHandler(
+                        center,
+                        response,
+                        completion_handler,
+                    );
+                    return;
+                }
+            }
+            completion_handler.call(());
+        }
+    }
+);
+
+impl PushCenterDelegate {
+    fn new(
+        mtm: MainThreadMarker,
+        previous: Option<Retained<ProtocolObject<dyn UNUserNotificationCenterDelegate>>>,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(PushCenterDelegateIvars { previous });
+        // SAFETY: `NSObject`'s `init` on a freshly allocated instance.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Idempotently install [`PushCenterDelegate`] on `UNUserNotificationCenter.currentNotificationCenter`.
+fn install_center_delegate(mtm: MainThreadMarker) {
+    CENTER_DELEGATE.with_borrow_mut(|slot| {
+        if slot.is_some() {
+            return;
+        }
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        let previous = center.delegate();
+        let delegate = PushCenterDelegate::new(mtm, previous);
+        let proto = ProtocolObject::from_ref(&*delegate);
+        center.setDelegate(Some(proto));
+        *slot = Some(delegate);
+    });
+}

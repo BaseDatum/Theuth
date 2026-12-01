@@ -70,6 +70,7 @@ tauri-plugin-barcode-scanner = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-haptics = "2"
 tauri-plugin-ink = { workspace = true }
+tauri-plugin-push = { workspace = true }
 
 # macOS only: the meetings island (53 decision 8, 03 §1) — `NSPanel` swizzle, notch geometry,
 # screen-change notification. `objc2`/`block2` are the same line the iOS table pins.
