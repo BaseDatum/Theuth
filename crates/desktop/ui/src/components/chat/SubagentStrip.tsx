@@ -10,7 +10,7 @@ import { useTileHost } from '@/components/tiles/host'
 import { openJobTerminalTile, showArtifact } from '@/components/tiles/open'
 import { targetAction } from './BrowserTargets'
 import type { Tray } from './TrayItems'
-import { artifactDrag, browserDrag, jobsDrag, type TrayDrag, terminalDrag, vmDrag, whiteboardDrag } from './tray-drag'
+import { artifactDrag, browserDrag, jobsDrag, type TrayDrag, terminalDrag, vmDrag } from './tray-drag'
 import { STRIP_CAP, stripRows } from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import type { AgentInfo } from '@/store/ui-events'
@@ -62,7 +62,6 @@ export function BackgroundDashes({ session, tray }: { session: string; tray: Tra
     ['terminals', [...terminalIds].map((id) => ({ key: id, label: `Terminal ${id} · open terminal`, color: backgroundColors.terminals.bg, beat: beats?.[id], open: { terminal: id } }))],
     ['kernels', kernels.map((k) => ({ key: JSON.stringify(k.id), label: `Kernel ${kernelName(k)} · ${phaseText(k)} · show kernels`, color: cn(backgroundColors.kernels.bg, k.phase !== 'ready' && 'motion-safe:animate-pulse'), open: reveal('kernels') }))],
     ['browsers', tray.browsers.map((t) => ({ key: t.kind === 'agent' ? 'agent' : t.id, label: targetAction(t), color: backgroundColors.browser.bg, open: () => tray.openBrowser(t), drag: browserDrag(session, t) }))],
-    ['whiteboards', tray.whiteboards.map((w) => ({ key: w.doc, label: `Whiteboard ${w.title} · open`, color: backgroundColors.whiteboard.bg, open: () => tray.openWhiteboard(w), drag: whiteboardDrag(session, w) }))],
     ['artifacts', tray.artifacts.map((a) => ({ key: a.call_id, label: `Artifact ${a.title} · open`, color: backgroundColors.artifacts.bg, width: backgroundColors.artifacts.dash, open: () => showArtifact(session, a.call_id), drag: artifactDrag(session, a.call_id, a.title) }))],
     ['desktops', tray.vm ? [{ key: tray.vm.name, label: `Desktop of ${tray.vm.name}`, color: backgroundColors.desktop.bg, open: tray.vm.open, drag: vmDrag(session, tray.vm.name) }] : []],
     ['reminders', [...(reminders ?? [])].map((id) => ({ key: id, label: `Reminder ${id} · ${details?.get(id)?.message ?? 'pending'}`, color: backgroundColors.reminders.bg, open: reveal('reminders') }))],
@@ -92,8 +91,8 @@ function DashButton({ label, onClick, drag, children }: { label: string; onClick
 }
 
 /** The strip's dash: as thick as the grabber bar, coloured and blinking like the dot it replaces; `width` overrides the standard 16 px. */
-export function ActivityDash({ color, width = 'w-4', beat }: { color: string; width?: string; beat?: number }) {
-  return <span key={beat ?? 0} className={cn('subagent-dot activity-dash h-[5px] shrink-0 rounded-full transition-[height,opacity]', width, color, beat !== undefined && 'subagent-blink')} />
+export function ActivityDash({ color, width = 'w-4', beat, className }: { color: string; width?: string; beat?: number; className?: string }) {
+  return <span key={beat ?? 0} className={cn('subagent-dot activity-dash h-[5px] shrink-0 rounded-full transition-[height,opacity]', width, color, beat !== undefined && 'subagent-blink', className)} />
 }
 
 export function ActivityDot({ color, beat }: { color: string; beat?: number }) {

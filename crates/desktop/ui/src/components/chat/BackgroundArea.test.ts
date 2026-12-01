@@ -13,9 +13,44 @@ import { useSessions } from '@/store/sessions'
 import type { UiEvent } from '@/store/ui-events'
 import type { KernelState } from '@/rpc/bindings/method.cells.output'
 import { backgroundColors } from '@/lib/background-colors'
+import { DOC_DASH_KINDS, type SessionDoc, type SessionDocsByKind } from '@/lib/chat-docs-types'
 import { cells } from '@/components/cells/store'
 import { BackgroundArea, countdown } from './BackgroundArea'
 import { stripRows } from '@/lib/session-tree'
+
+const docsMock = vi.hoisted(() => {
+  const empty: SessionDocsByKind = { note: [], board: [], whiteboard: [], deck: [], notebook: [] }
+  let value: SessionDocsByKind | null = null
+  const listeners = new Set<() => void>()
+  return {
+    empty,
+    get: () => value ?? empty,
+    set: (next: SessionDocsByKind | null) => {
+      value = next
+      for (const l of listeners) l()
+    },
+    subscribe: (l: () => void) => {
+      listeners.add(l)
+      return () => { listeners.delete(l) }
+    },
+  }
+})
+vi.mock('@/lib/chat-docs', async (original) => {
+  const React = await vi.importActual<typeof import('react')>('react')
+  const mod = await original<typeof import('@/lib/chat-docs')>()
+  return {
+    ...mod,
+    useSessionDocs: () => React.useSyncExternalStore(docsMock.subscribe, docsMock.get),
+  }
+})
+const makeDocs = (part: Partial<SessionDocsByKind> = {}): SessionDocsByKind => ({
+  note: [],
+  board: [],
+  whiteboard: [],
+  deck: [],
+  notebook: [],
+  ...part,
+})
 
 const navigate = vi.fn()
 vi.mock('@tanstack/react-router', () => ({
@@ -83,6 +118,7 @@ async function mount(element: ReactNode = createElement(BackgroundArea, { sessio
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  docsMock.set(null)
   useSessions.setState({ sessions: {} })
   usePanes.setState({ focused: 's1', drag: null })
   api.list_jobs.mockResolvedValue(jobs)
@@ -93,6 +129,7 @@ afterEach(async () => {
   client?.clear()
   document.body.innerHTML = ''
   vi.useRealTimers()
+  docsMock.set(null)
   kernels = []
   sessionSummaries = []
   cells.setState({ scopes: {} })
@@ -328,8 +365,7 @@ test('a quiet terminal keeps its dash until exit; the Advisor pill can render al
   expect(document.querySelector('button')).toBeNull()
 })
 
-// 218 (owner): "if a chat creates or references a whiteboard, that whiteboard should be accessible from the bar directly
-// above the chat input." Dash W1 (nile, dot grid), after the browsers; the tray tile opens one, lists several.
+// Whiteboards moved into the single document dash group + Whiteboards tray card (no per-whiteboard dashes or tile).
 const WB1 = '01jabcdefghjkmnpqrstvwxyz1'
 const WB2 = '01jabcdefghjkmnpqrstvwxyz2'
 const wbTool = (callId: string, name: string, output: string) => ({ id: callId, kind: 'tool' as const, callId, name, args: {}, pending: false, child: callId.includes('.'), result: { output, isError: false, files: [] } })
@@ -341,36 +377,35 @@ function transcript(...entries: ReturnType<typeof wbTool>[]) {
 const created = (doc: string, title: string) => `created whiteboard "${title}" ${doc} — show it to the user with show_whiteboard("${doc}")\ntheuth://whiteboards/${doc}\n0 cards`
 const shown = (doc: string, title: string) => `opened whiteboard "${title}"\ntheuth://whiteboards/${doc}\n2 cards`
 
-test('a whiteboard the chat created gets a nile dotted dash after the browsers; the dash and the one-item tile open it', async () => {
-  transcript(wbTool('c1.1', 'wb_create', created(WB1, 'Checkout ideas')))
+test('whiteboards are no longer drawn per item or as a tray tile: one nile dotted doc dash and one Whiteboards card', async () => {
+  Element.prototype.scrollIntoView = vi.fn()
+  transcript(wbTool('c1.1', 'wb_create', created(WB1, 'Checkout ideas')), wbTool('c2', 'show_whiteboard', shown(WB2, 'Pricing')))
+  docsMock.set(makeDocs({
+    whiteboard: [
+      { kind: 'whiteboard', id: WB2, title: 'Pricing', action: 'opened', entryId: 'c2' },
+      { kind: 'whiteboard', id: WB1, title: 'Checkout ideas', action: 'created', entryId: 'c1.1' },
+    ],
+  }))
   await mount()
-  const group = document.querySelector('div[aria-label="1 whiteboards"]')!
-  const dash = group.querySelector<HTMLButtonElement>('button[aria-label="Whiteboard Checkout ideas · open"]')!
-  expect(dash.querySelector('.activity-dash')!.className.split(' ')).toEqual(expect.arrayContaining(['bg-project-nile', 'bg-size-[4px_5px]', 'w-4', 'h-[5px]']))
-  await run(() => dash.click())
-  // No tile host in this layout: the whiteboard's page, bound to the chat.
-  expect(navigate).toHaveBeenLastCalledWith({ to: '/whiteboards/$id', params: { id: WB1 }, search: { session: 's1' } })
-  await click('Show background activity')
-  const tiles = [...document.querySelectorAll('[data-tray-tiles] > *')]
-  expect(tiles.map((t) => t.textContent)).toEqual(['WhiteboardCheckout ideas1'])
-  navigate.mockClear()
-  await run(() => (tiles[0] as HTMLButtonElement).click())
-  expect(navigate).toHaveBeenCalledWith({ to: '/whiteboards/$id', params: { id: WB1 }, search: { session: 's1' } })
-})
-
-test('several whiteboards (created, then another shown) give a dash each in order and a tile that lists them', async () => {
-  transcript(wbTool('c1.1', 'wb_create', created(WB1, 'Checkout ideas')), wbTool('c2', 'show_whiteboard', shown(WB2, 'Pricing')), wbTool('c3', 'show_whiteboard', shown(WB1, 'Checkout ideas')))
-  await mount()
-  const dashes = [...document.querySelectorAll<HTMLButtonElement>('div[aria-label="2 whiteboards"] button')]
-  expect(dashes.map((d) => d.getAttribute('aria-label'))).toEqual(['Whiteboard Checkout ideas · open', 'Whiteboard Pricing · open'])
-  await click('Show background activity')
-  const tile = document.querySelector<HTMLButtonElement>('[data-tray-tiles] > button[title="Whiteboards (2)"]')!
-  expect(tile.textContent).toBe('WhiteboardCheckout ideas · Pricing2')
-  // jsdom has no PointerEvent; Radix's trigger reads only `button` and `ctrlKey`.
-  await run(() => tile.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, ctrlKey: false })))
-  const items = [...document.querySelectorAll('[role="menuitem"]')]
-  expect(items.map((i) => i.textContent)).toEqual(['Checkout ideas', 'Pricing'])
-  await run(() => (items[1] as HTMLElement).click())
+  // No legacy per-whiteboard dash group from SubagentStrip.
+  expect(document.querySelector('div[aria-label="2 whiteboards"]')).toBeNull()
+  // Exactly one whiteboard dash in the doc dashes group, with the W1 nile dot grid.
+  const dashes = document.querySelectorAll('[data-doc-dash="whiteboard"]')
+  expect(dashes).toHaveLength(1)
+  expect(dashes[0]!.getAttribute('title')).toBe('2 whiteboards')
+  expect(dashes[0]!.querySelector('.activity-dash')!.className.split(' ')).toEqual(expect.arrayContaining(['bg-project-nile', 'bg-size-[4px_5px]', 'w-4', 'h-[5px]']))
+  // Clicking the dash opens the tray with the Whiteboards card expanded; no duplicate Whiteboard tile exists.
+  await run(() => (dashes[0] as HTMLButtonElement).click())
+  expect(document.querySelector('[data-tray-tiles]')).toBeNull()
+  expect(button('Whiteboards · 2').getAttribute('aria-expanded')).toBe('true')
+  const rows = [...document.querySelectorAll('[data-doc-card="whiteboard"] ul[aria-label="Whiteboards"] > li')]
+  expect(rows).toHaveLength(2)
+  expect(rows[0]!.textContent).toContain('Pricing')
+  expect(rows[0]!.textContent).toContain('opened')
+  expect(rows[1]!.textContent).toContain('Checkout ideas')
+  expect(rows[1]!.textContent).toContain('created')
+  // Clicking a row opens it via useOpenWhiteboard (no tile host here -> /whiteboards/$id).
+  await run(() => (rows[0]!.querySelector('button') as HTMLButtonElement).click())
   expect(navigate).toHaveBeenLastCalledWith({ to: '/whiteboards/$id', params: { id: WB2 }, search: { session: 's1' } })
 })
 
@@ -583,6 +618,100 @@ test('links dash pulses once when a new link lands, not for a re-render without 
   await run(() => setReplies(replies(3)))
   expect(svg().classList.contains('link-dash-pulse')).toBe(true)
   expect(document.querySelector('[data-links-dash]')!.getAttribute('title')).toBe('3 links')
+})
+
+const docItem = (kind: SessionDoc['kind'], i: number, action: SessionDoc['action'] = 'edited', entryId?: string): SessionDoc => ({
+  kind,
+  id: `${kind}-${i}`,
+  title: `${kind} title ${i}`,
+  action,
+  ...(entryId ? { entryId } : {}),
+})
+
+test('doc dashes: hidden at zero, one per populated kind in DOC_DASH_KINDS order after Links, click expands only that card, grabber folds them', async () => {
+  Element.prototype.scrollIntoView = vi.fn()
+  useSessions.getState().ensure('s1')
+  docsMock.set(makeDocs())
+  await mount()
+  // Zero docs and nothing else: no doc dashes, no grabber.
+  expect(document.querySelector('[data-docs-dashes]')).toBeNull()
+  expect(document.querySelector('button')).toBeNull()
+
+  // Populate links + all 5 doc kinds (multiple items per kind).
+  await run(() => {
+    setReplies(replies(2))
+    docsMock.set(makeDocs({
+      note: Array.from({ length: 10 }, (_, i) => docItem('note', i, i === 0 ? 'created' : 'edited', `e-note-${i}`)),
+      board: [docItem('board', 1, 'edited', 'e-board-1'), docItem('board', 2, 'opened')],
+      whiteboard: [docItem('whiteboard', 1, 'created', 'e-wb-1')],
+      deck: [docItem('deck', 1, 'opened', 'e-deck-1'), docItem('deck', 2, 'created')],
+      notebook: [docItem('notebook', 1, 'opened')],
+    }))
+  })
+
+  // One category group immediately after the Links dash.
+  const right = document.querySelector('.tray-dash-right > div')!
+  const linksDash = document.querySelector('[data-links-dash]')!
+  const docsGroup = document.querySelector('[data-docs-dashes]')!
+  expect(linksDash.nextElementSibling).toBe(docsGroup)
+  expect(right.lastElementChild).toBe(docsGroup)
+
+  // Exactly 1 dash per kind regardless of count, in DOC_DASH_KINDS order, with approved styles.
+  const docButtons = [...docsGroup.querySelectorAll<HTMLButtonElement>('[data-doc-dash]')]
+  expect(docButtons.map((b) => b.getAttribute('data-doc-dash'))).toEqual([...DOC_DASH_KINDS])
+  expect(docButtons.map((b) => b.getAttribute('title'))).toEqual(['10 notes', '2 boards', '1 whiteboard', '2 decks', '1 notebook'])
+  for (const kind of DOC_DASH_KINDS) {
+    const dash = docsGroup.querySelector(`[data-doc-dash="${kind}"] .activity-dash`)!
+    expect(dash.className).toContain(backgroundColors[kind].bg)
+    expect(dash.className.split(' ')).toEqual(expect.arrayContaining(['h-[5px]', 'w-4', 'rounded-full']))
+  }
+
+  // Click the Decks dash -> tray opens with ONLY Decks expanded, Links & other doc cards collapsed.
+  await run(() => docsGroup.querySelector<HTMLButtonElement>('[data-doc-dash="deck"]')!.click())
+  expect(button('Decks · 2').getAttribute('aria-expanded')).toBe('true')
+  expect(button('Links · 2').getAttribute('aria-expanded')).toBe('false')
+  expect(button('Notes · 10').getAttribute('aria-expanded')).toBe('false')
+  expect(button('Boards · 2').getAttribute('aria-expanded')).toBe('false')
+  expect(button('Whiteboards · 1').getAttribute('aria-expanded')).toBe('false')
+  expect(button('Notebooks · 1').getAttribute('aria-expanded')).toBe('false')
+
+  // Card order in tray: Links, then Notes, Boards, Whiteboards, Decks, Notebooks.
+  const panel = document.getElementById('background-s1')!
+  const cards = [...panel.querySelectorAll('[data-links-card], [data-doc-card]')]
+  expect(cards.map((c) => c.getAttribute('data-doc-card') ?? 'links')).toEqual(['links', ...DOC_DASH_KINDS])
+
+  // Click the Notes dash -> Notes expands and shows search filter (> 8 items).
+  await run(() => docsGroup.querySelector<HTMLButtonElement>('[data-doc-dash="note"]')!.click())
+  expect(button('Notes · 10').getAttribute('aria-expanded')).toBe('true')
+  expect(document.querySelector('input[aria-label="Filter notes"]')).not.toBeNull()
+  expect(document.querySelectorAll('[data-doc-card="note"] ul[aria-label="Notes"] > li')).toHaveLength(10)
+
+  // Grabber closes and re-opens with all doc cards (and Links) folded closed.
+  await click('Hide background activity')
+  await click('Show background activity')
+  expect(button('Links · 2').getAttribute('aria-expanded')).toBe('false')
+  expect(button('Notes · 10').getAttribute('aria-expanded')).toBe('false')
+  expect(button('Decks · 2').getAttribute('aria-expanded')).toBe('false')
+})
+
+test('doc dashes pulse once only for the kind whose count grew', async () => {
+  useSessions.getState().ensure('s1')
+  docsMock.set(makeDocs({
+    note: [docItem('note', 1)],
+    board: [docItem('board', 1)],
+  }))
+  await mount()
+  const dash = (kind: SessionDoc['kind']) => document.querySelector(`[data-doc-dash="${kind}"] .activity-dash`)!
+  expect(dash('note').classList.contains('dash-pulse')).toBe(false)
+  expect(dash('board').classList.contains('dash-pulse')).toBe(false)
+
+  // Grow notes only: notes pulses, boards does not.
+  await run(() => docsMock.set(makeDocs({
+    note: [docItem('note', 2), docItem('note', 1)],
+    board: [docItem('board', 1)],
+  })))
+  expect(dash('note').classList.contains('dash-pulse')).toBe(true)
+  expect(dash('board').classList.contains('dash-pulse')).toBe(false)
 })
 
 const observedMeta: ObservedMeta = {

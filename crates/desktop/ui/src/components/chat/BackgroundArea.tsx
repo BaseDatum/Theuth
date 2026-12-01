@@ -25,7 +25,10 @@ import { openSurface, surfaceOf } from './slash'
 import { TodoCard } from './TodoCard'
 import { TrayTiles, trayHasItems, useTray } from './TrayItems'
 import { LinksCard, LinksDash } from './LinksTray'
+import { DocsCards, DocsDashes } from './DocsTray'
 import { useChatLinks } from '@/lib/chat-links'
+import { useSessionDocs } from '@/lib/chat-docs'
+import { DOC_DASH_KINDS } from '@/lib/chat-docs-types'
 
 function useClock(enabled: boolean) {
   const [now, setNow] = useState(Date.now)
@@ -78,6 +81,8 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
   const subagentsExpanded = useSessionField(session, 'subagentsExpanded') ?? false
   const jobsExpanded = useSessionField(session, 'jobsExpanded') ?? false
   const links = useChatLinks(session)
+  const docs = useSessionDocs(session)
+  const hasDocs = DOC_DASH_KINDS.some((k) => docs[k].length > 0)
   const remindersExpanded = useSessionField(session, 'remindersExpanded') ?? false
   const kernelsExpanded = useSessionField(session, 'kernelsExpanded') ?? false
   const kernels = useSessionKernels(session)
@@ -95,7 +100,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
   const busyKernels = kernels.filter((k) => k.phase !== 'ready').length
   // `agents` (liveRows) is the uncapped stripRows, so every dash the row could show keeps the bar visible; so does any
   // panel (`trayHasItems`), the bar being its only way in.
-  const hasActivity = hasTodos || !!agents.length || jobCount > 0 || terminalCount > 0 || kernels.length > 0 || reminderCount > 0 || links.length > 0 || trayHasItems(tray)
+  const hasActivity = hasTodos || !!agents.length || jobCount > 0 || terminalCount > 0 || kernels.length > 0 || reminderCount > 0 || links.length > 0 || hasDocs || trayHasItems(tray)
   const sessionRow = useMemo(() => sessions?.find((s) => s.id === session), [sessions, session])
   const parentId = parent ?? sessionRow?.parent ?? null
   const isObserved = Boolean(observed ?? sessionRow?.observed)
@@ -188,6 +193,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
                 </BackgroundCard>
               )}
               {links.length > 0 && <LinksCard session={session} links={links} settled={phase === 'open'} />}
+              {hasDocs && <DocsCards session={session} docs={docs} settled={phase === 'open'} />}
             </div>
           </div>
         </div>
@@ -207,8 +213,12 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
         </div>
         {hasActivity ? (
           <button type="button" aria-expanded={shown} aria-controls={blockId} aria-label={label} title={label} onClick={() => {
-            // The grabber opens the area with the Links card folded to its header; only the links dash opens it expanded.
-            if (!shown) store.getState().setBackgroundExpanded(session, 'links', false)
+            // The grabber opens the area with the Links and document cards folded to their headers; only their dashes open them expanded.
+            if (!shown) {
+              const st = store.getState()
+              st.setBackgroundExpanded(session, 'links', false)
+              for (const kind of DOC_DASH_KINDS) st.setBackgroundExpanded(session, kind, false)
+            }
             store.getState().setTodosShown(session, !shown)
           }} className="group flex h-6 w-20 shrink-0 cursor-pointer touch-manipulation select-none items-center justify-center rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
             <span ref={pillRef} className="tray-grabber-pill h-[5px] w-12 rounded-full bg-fg-tertiary/40 group-hover:bg-fg-secondary group-active:bg-fg-secondary" />
@@ -221,6 +231,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
             <div className="flex min-w-0 flex-wrap-reverse items-end justify-start gap-x-[7px] py-1">
               <BackgroundDashes session={session} tray={tray} />
               <LinksDash session={session} links={links} />
+              <DocsDashes session={session} docs={docs} />
             </div>
           )}
           {trailing && <div className="flex shrink-0 items-center">{trailing}</div>}
