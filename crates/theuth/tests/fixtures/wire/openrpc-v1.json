@@ -118459,6 +118459,13 @@
           "token": {
             "description": "APNs: 64 hex chars; FCM: 1..=512 printable ASCII FID.",
             "type": "string"
+          },
+          "turns": {
+            "description": "Deliver Finished-class pushes (`Response ready`, `Turn failed`) to this device;\n`None` or `Some(true)` delivers them, `Some(false)` suppresses them (`Needs you` still delivers).",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [

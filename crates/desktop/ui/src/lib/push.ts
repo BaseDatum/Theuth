@@ -20,9 +20,6 @@ export type PushRegistration = {
   sandbox: boolean
 }
 
-// TODO(bindings): remove local `turns` widening once `method.nodes.input.ts` PushRegistration includes `turns?: boolean | null`.
-type PushRegisterPayload = RpcPushRegistration & { turns?: boolean | null }
-
 export type PushState = {
   enabled: boolean
   relay_push: boolean
@@ -219,7 +216,7 @@ export async function syncEnginePush(
   const { off, turns, reg, hashes, states } = usePush.getState()
   // Wait for `primePush()` to resolve the platform token before registering when enabled.
   if (!off && reg === undefined) return
-  const payload: PushRegisterPayload | null = off || !reg ? null : { ...reg, turns }
+  const payload: RpcPushRegistration | null = off || !reg ? null : { ...reg, turns }
   const hash = pushHash(off, reg, turns)
   if (!force && hashes[engineId] === hash && states[engineId] !== undefined) return
   try {
