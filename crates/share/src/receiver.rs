@@ -1,0 +1,317 @@
+//! Permanent in-process webhook receiver share (design 231 §1).
+//!
+//! A receiver share mounts `https://hooks.<name>.<domain>/e` with `Source::Receiver`,
+//! `Access::Public`, `interstitial: false`, and `expires_ms: None`. Incoming visitor requests
+//! skip the interstitial/password gate and dispatch directly to the process-wide
+//! [`ReceiverHandler`] registered via [`install_handler`].
+
+use std::net::SocketAddr;
+use std::sync::{Arc, OnceLock};
+
+pub use http::{Request, Response};
+pub use jsonrpsee::Extensions;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use share_proto::names;
+
+use crate::engine::{Consent, Engine};
+use crate::model::{Share, ShareState, Source};
+
+/// Request body handed to [`ReceiverHandler::handle`].
+///
+/// Uses the share crate's [`crate::proxy::Body`] (`UnsyncBoxBody<Bytes, BoxError>`) so
+/// [`crate::proxy::Proxy::handle`] stays generic over both `hyper::body::Incoming` (live visitor
+/// connections) and in-memory test bodies.
+pub type ReqBody = crate::proxy::Body;
+
+/// Response body returned by [`ReceiverHandler::handle`], matching [`crate::proxy::Body`].
+pub type RespBody = crate::proxy::Body;
+
+/// In-process HTTP handler for `Source::Receiver` mounts.
+#[async_trait::async_trait]
+pub trait ReceiverHandler: Send + Sync + 'static {
+    /// Handle one request routed to a receiver share.
+    ///
+    /// `rest` is the path after the mount path `/e` (e.g. `"/k7Qx2mPa9rTe4vWb"`), with the
+    /// URI query string included when present.
+    async fn handle(
+        &self,
+        req: Request<ReqBody>,
+        rest: &str,
+        visitor: SocketAddr,
+    ) -> Response<RespBody>;
+}
+
+static HANDLER: OnceLock<Arc<dyn ReceiverHandler>> = OnceLock::new();
+
+/// Install the process-wide receiver handler. The first call wins; later calls return `false`.
+pub fn install_handler(h: Arc<dyn ReceiverHandler>) -> bool {
+    HANDLER.set(h).is_ok()
+}
+
+/// The installed process-wide receiver handler, if any.
+pub(crate) fn handler() -> Option<Arc<dyn ReceiverHandler>> {
+    HANDLER.get().cloned()
+}
+
+/// Proof of an owner human press, minted only by owner-RPC code.
+///
+/// Carries a [`Consent`] equivalent to [`Consent::of_press`] so publishing the receiver share
+/// records a local `share_approvals` row and passes `may_mount` across restarts.
+#[derive(Clone, Debug)]
+pub struct OwnerPress {
+    consent: Consent,
+    via: String,
+}
+
+impl OwnerPress {
+    /// Mint proof of an owner human press from an owner-RPC call's extensions.
+    ///
+    /// Applies the same owner check as the share RPC (`rpc_core::owner` + `Consent::of_press`):
+    /// unauthenticated, guest, closed, and internal (agent/MCP/ACP/forwarded) peers are refused.
+    /// `via` is a short label such as `"settings"`.
+    pub fn from_rpc(ext: &Extensions, via: &str) -> Result<Self, String> {
+        let peer = rpc_core::owner(ext).map_err(|e| e.message().to_owned())?;
+        if peer.is_internal() {
+            return Err("owner human press required".into());
+        }
+        if peer.is_closed() {
+            return Err("connection closed".into());
+        }
+        let consent =
+            Consent::of_press(ext).ok_or_else(|| "owner human press required".to_owned())?;
+        let via = via.trim();
+        let via = if via.is_empty() {
+            "settings".to_owned()
+        } else {
+            via.to_owned()
+        };
+        Ok(Self { consent, via })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test(via: &str) -> Self {
+        Self {
+            consent: Consent::test(),
+            via: via.to_owned(),
+        }
+    }
+}
+
+/// Public status of the mesh's webhook receiver share.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ReceiverInfo {
+    /// Receiver host (`hooks.<name>.<domain>`), empty when `state == "none"`.
+    pub host: String,
+    /// Base URL without trailing slash (`https://hooks.<name>.<domain>/e`), empty when `state == "none"`.
+    pub url_base: String,
+    /// Hosting engine id, empty when `state == "none"`.
+    pub engine: String,
+    /// `"live" | "pending" | "offline" | "stopped" | "none"`.
+    pub state: String,
+    /// Underlying share id, if a receiver share exists.
+    pub share_id: Option<String>,
+}
+
+impl ReceiverInfo {
+    fn none() -> Self {
+        Self {
+            host: String::new(),
+            url_base: String::new(),
+            engine: String::new(),
+            state: "none".into(),
+            share_id: None,
+        }
+    }
+}
+
+fn info_from_share(s: &Share) -> ReceiverInfo {
+    let path = s.path.trim_end_matches('/');
+    ReceiverInfo {
+        host: s.host.clone(),
+        url_base: format!("https://{}{path}", s.host),
+        engine: s.engine.clone(),
+        state: s.state.as_str().to_owned(),
+        share_id: Some(s.id.clone()),
+    }
+}
+
+/// Create (or return) the permanent receiver share on this engine. Idempotent.
+///
+/// Uses `name` when given (must be a held name on the attached edge), otherwise the mesh's
+/// primary held name. Fails if sharing is switched off, no sharing edge is configured, or no
+/// name is held.
+pub async fn ensure(
+    _rt: &runtime::Runtime,
+    press: OwnerPress,
+    name: Option<String>,
+) -> Result<ReceiverInfo, String> {
+    let engine = crate::ENGINE
+        .get()
+        .cloned()
+        .ok_or_else(|| "sharing is not running".to_owned())?;
+    ensure_on(&engine, press, name).await
+}
+
+/// Current receiver status without changing anything.
+pub async fn status(_rt: &runtime::Runtime) -> ReceiverInfo {
+    let Some(engine) = crate::ENGINE.get().cloned() else {
+        return ReceiverInfo::none();
+    };
+    status_on(&engine).await
+}
+
+/// [`ensure`] against an explicit [`Engine`] (used by [`ensure`] and unit tests).
+pub(crate) async fn ensure_on(
+    engine: &Engine,
+    press: OwnerPress,
+    name: Option<String>,
+) -> Result<ReceiverInfo, String> {
+    let _guard = engine.receiver_lock.lock().await;
+    engine
+        .still_approved(&press.consent)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    if let Some(ref n) = name {
+        names::check_label(n).map_err(|e| format!("name: {}", e.reason()))?;
+    }
+    let mine = engine.mine().await.map_err(|e| format!("{e:#}"))?;
+    if let Some(existing) = mine.iter().find(|s| {
+        s.source == Source::Receiver
+            && match &name {
+                None => true,
+                Some(want) => s.host == names::host(want, Some("hooks"), &s.domain),
+            }
+    }) {
+        if existing.state == ShareState::Live
+            && !engine.table.routes(&existing.id)
+            && engine.may_mount(existing).await
+            && let Some(m) = engine.mount(existing).await
+        {
+            engine.table.insert(m);
+            engine.push_routes().await;
+            engine.refresh_need().await;
+        }
+        return Ok(info_from_share(existing));
+    }
+    let published = engine
+        .publish_receiver(name, press.via, press.consent)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(info_from_share(&published.share))
+}
+
+/// [`status`] against an explicit [`Engine`] (used by [`status`] and unit tests).
+pub(crate) async fn status_on(engine: &Engine) -> ReceiverInfo {
+    let Ok(all) = engine.store.list(platform::time::now_ms()).await else {
+        return ReceiverInfo::none();
+    };
+    let receivers: Vec<&Share> = all
+        .iter()
+        .filter(|s| s.source == Source::Receiver)
+        .collect();
+    let pick = receivers
+        .iter()
+        .find(|s| s.engine == engine.engine_id() && s.state != ShareState::Stopped)
+        .or_else(|| receivers.iter().find(|s| s.state != ShareState::Stopped))
+        .or_else(|| receivers.iter().find(|s| s.engine == engine.engine_id()))
+        .or_else(|| receivers.first());
+    match pick {
+        Some(s) => info_from_share(s),
+        None => ReceiverInfo::none(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+    use http::{Method, StatusCode};
+    use http_body_util::{BodyExt as _, Full};
+
+    struct TaggedHandler(&'static str);
+
+    #[async_trait::async_trait]
+    impl ReceiverHandler for TaggedHandler {
+        async fn handle(
+            &self,
+            _req: Request<ReqBody>,
+            rest: &str,
+            visitor: SocketAddr,
+        ) -> Response<RespBody> {
+            crate::proxy::text(
+                StatusCode::ACCEPTED,
+                &format!("{}|{rest}|{visitor}", self.0),
+            )
+        }
+    }
+
+    #[test]
+    fn owner_press_matches_owner_rpc_and_human_press_rules() {
+        let ext = |p: Option<rpc_core::RpcPeer>| {
+            let mut x = Extensions::new();
+            if let Some(p) = p {
+                x.insert(p);
+            }
+            x
+        };
+        let (ui, _g1) = rpc_core::RpcPeer::open();
+        let (device, _g2) = rpc_core::RpcPeer::open_remote();
+        let (guest, _g3) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
+        let (closed, g_closed) = rpc_core::RpcPeer::open();
+        drop(g_closed);
+
+        let p = OwnerPress::from_rpc(&ext(Some(ui)), "settings").expect("owner desktop socket");
+        assert_eq!(p.via, "settings");
+        assert_eq!(p.consent.approved_by().surface, crate::engine::PRESS);
+        assert!(!p.consent.approved_by().approval_id.is_empty());
+
+        let p2 = OwnerPress::from_rpc(&ext(Some(device)), "  ").expect("paired owner device");
+        assert_eq!(p2.via, "settings");
+
+        assert!(OwnerPress::from_rpc(&ext(None), "settings").is_err());
+        assert!(OwnerPress::from_rpc(&ext(Some(guest)), "settings").is_err());
+        assert!(OwnerPress::from_rpc(&ext(Some(rpc_core::RpcPeer::internal())), "settings").is_err());
+        assert!(OwnerPress::from_rpc(&ext(Some(closed)), "settings").is_err());
+    }
+
+    #[tokio::test]
+    async fn install_handler_first_wins_and_proxy_dispatches_through_global_slot() {
+        assert!(install_handler(Arc::new(TaggedHandler("first"))));
+        assert!(!install_handler(Arc::new(TaggedHandler("second"))));
+
+        let table = Arc::new(crate::routes::Table::default());
+        table.insert(crate::routes::Mount {
+            share: "rx-global".into(),
+            host: "hooks.sky.tun.zip".into(),
+            prefix: "/e".into(),
+            source: Source::Receiver,
+            access: crate::model::Access::Public,
+            interstitial: false,
+            domain: "tun.zip".into(),
+            dir: None,
+        });
+        let proxy = crate::proxy::Proxy {
+            table,
+            ports: crate::sources::PortGuard {
+                own: Arc::new(crate::sources::NoOwnPorts),
+                process: Arc::new(crate::sources::NotTheuth),
+            },
+            gate: Arc::new(crate::gate::Gate::new(cookie::Key::generate())),
+        };
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/e/ep123?k=v")
+            .header("host", "hooks.sky.tun.zip")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let visitor: SocketAddr = "203.0.113.9:12345".parse().unwrap();
+        let resp = proxy.handle(req, visitor, "hooks.sky.tun.zip").await;
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            resp.into_body().collect().await.unwrap().to_bytes(),
+            "first|/ep123?k=v|203.0.113.9:12345"
+        );
+    }
+}

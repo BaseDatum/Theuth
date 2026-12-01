@@ -234,28 +234,29 @@ impl Store {
         Ok(())
     }
 
-    /// Record the approved lifetime of a share that is not live yet (M8).
-    pub async fn put_request(&self, share: &str, expiry_ms: u64) -> anyhow::Result<()> {
+    /// Record the approved lifetime of a share that is not live yet (M8). `None` means permanent
+    /// (no expiry, e.g. a webhook receiver share).
+    pub async fn put_request(&self, share: &str, expiry_ms: Option<u64>) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO share_requests (share, expiry_ms) VALUES (?, ?) \
              ON CONFLICT(share) DO UPDATE SET expiry_ms = excluded.expiry_ms",
         )
         .bind(share)
-        .bind(expiry_ms as i64)
+        .bind(expiry_ms.map(|v| v as i64))
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// The approved lifetime of a pending share.
-    pub async fn request_expiry(&self, share: &str) -> anyhow::Result<Option<u64>> {
-        Ok(
-            sqlx::query_scalar::<_, i64>("SELECT expiry_ms FROM share_requests WHERE share = ?")
+    /// The approved lifetime of a pending share: `Ok(Some(Some(ms)))` for a finite lifetime,
+    /// `Ok(Some(None))` for a permanent share, or `Ok(None)` when no request row exists.
+    pub async fn request_expiry(&self, share: &str) -> anyhow::Result<Option<Option<u64>>> {
+        let row: Option<(Option<i64>,)> =
+            sqlx::query_as("SELECT expiry_ms FROM share_requests WHERE share = ?")
                 .bind(share)
                 .fetch_optional(&self.pool)
-                .await?
-                .map(|v| v as u64),
-        )
+                .await?;
+        Ok(row.map(|(v,)| v.map(|ms| ms as u64)))
     }
 
     /// Forget a share's request once it is live or stopped.
@@ -482,5 +483,50 @@ mod tests {
         st.put(&s).await.unwrap();
         assert_eq!(st.get("01").await.unwrap().unwrap(), s);
         assert_eq!(st.list(10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn receiver_source_and_nullable_request_expiry_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("share.sqlite")).await.unwrap();
+        assert_eq!(serde_json::to_string(&Source::Receiver).unwrap(), "\"receiver\"");
+        assert_eq!(
+            serde_json::from_str::<Source>("\"receiver\"").unwrap(),
+            Source::Receiver
+        );
+        let s = Share {
+            id: "rx1".into(),
+            engine: "e".into(),
+            edge: "x".into(),
+            domain: "tun.zip".into(),
+            host: "hooks.sky.tun.zip".into(),
+            path: "/e".into(),
+            url: "https://hooks.sky.tun.zip/e/".into(),
+            source: Source::Receiver,
+            access: Access::Public,
+            interstitial: false,
+            created_ms: 5,
+            live_ms: None,
+            expires_ms: None,
+            created_by: CreatedBy::Settings("settings".into()),
+            approved_by: ApprovedBy {
+                approval_id: "a".into(),
+                surface: "press".into(),
+            },
+            state: ShareState::Pending,
+            stopped_ms: None,
+            stopped_by: None,
+        };
+        st.put(&s).await.unwrap();
+        assert_eq!(st.get("rx1").await.unwrap().unwrap(), s);
+
+        assert_eq!(st.request_expiry("missing").await.unwrap(), None);
+        st.put_request("rx1", None).await.unwrap();
+        assert_eq!(st.request_expiry("rx1").await.unwrap(), Some(None));
+        st.put_request("timed", Some(3_600_000)).await.unwrap();
+        assert_eq!(
+            st.request_expiry("timed").await.unwrap(),
+            Some(Some(3_600_000))
+        );
     }
 }
