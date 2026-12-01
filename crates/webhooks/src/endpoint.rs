@@ -5,6 +5,7 @@ use std::io::Write as _;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -371,16 +372,19 @@ pub fn validate_file(name: &str, sha256: String, raw: EndpointFile) -> Result<En
         allow_ips.push(parse_cidr(entry)?);
     }
 
-    match (raw.scheme, &raw.hmac) {
+    let mut hmac = raw.hmac;
+    match (raw.scheme, &mut hmac) {
         (Scheme::Hmac, None) => {
             return Err("scheme \"hmac\" requires an `hmac:` block".to_owned());
         }
         (Scheme::Hmac, Some(cfg)) => {
-            if cfg.header.trim().is_empty() {
+            let trimmed = cfg.header.trim();
+            if trimmed.is_empty() {
                 return Err("hmac.header cannot be empty".to_owned());
             }
-            http::HeaderName::from_bytes(cfg.header.trim().as_bytes())
+            http::HeaderName::from_bytes(trimmed.as_bytes())
                 .map_err(|_| format!("invalid hmac.header {:?}", cfg.header))?;
+            cfg.header = trimmed.to_owned();
         }
         (other, Some(_)) => {
             return Err(format!(
@@ -415,7 +419,7 @@ pub fn validate_file(name: &str, sha256: String, raw: EndpointFile) -> Result<En
         allow_ips,
         enabled: raw.enabled,
         note: raw.note,
-        hmac: raw.hmac,
+        hmac,
         type_from,
         id_from,
     })
@@ -426,13 +430,20 @@ pub fn render_yaml(file: &EndpointFile) -> Result<String, String> {
     serde_yaml::to_string(file).map_err(|e| format!("serialize endpoint YAML: {e}"))
 }
 
-/// Atomically write `<dir>/<name>.yaml` (temp file + fsync + rename, mode `0600` on Unix).
+static WRITE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically write `<dir>/<name>.yaml` (unique temp file + fsync + rename, mode `0600` on Unix).
 pub fn write_atomic(dir: &Path, name: &str, content: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let target = dir.join(format!("{name}.yaml"));
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let seq = WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nonce: u32 = rand::random();
+    let tmp = dir.join(format!(
+        ".{name}.{}.{seq}.{nonce:08x}.tmp",
+        std::process::id()
+    ));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -462,6 +473,23 @@ pub fn read_file(path: &Path) -> std::io::Result<(Vec<u8>, Result<Endpoint, Stri
     Ok((bytes, parsed))
 }
 
+/// Flip only the `enabled` field in memory from already-verified YAML bytes and return
+/// `(new_bytes, validated_endpoint)`. Never touches the filesystem.
+pub fn rewrite_enabled_bytes(
+    name: &str,
+    prev_bytes: &[u8],
+    enabled: bool,
+) -> Result<(Vec<u8>, Endpoint), String> {
+    let text = std::str::from_utf8(prev_bytes)
+        .map_err(|e| format!("endpoint file is not UTF-8: {e}"))?;
+    let mut raw: EndpointFile =
+        serde_yaml::from_str(text).map_err(|e| format!("invalid YAML: {e}"))?;
+    raw.enabled = enabled;
+    let yaml = render_yaml(&raw)?;
+    let ep = parse_bytes(name, yaml.as_bytes())?;
+    Ok((yaml.into_bytes(), ep))
+}
+
 /// Update only the `enabled` field of an existing YAML file on disk and return the new bytes.
 pub fn rewrite_enabled(path: &Path, enabled: bool) -> Result<(Vec<u8>, Endpoint), String> {
     let name = path
@@ -469,15 +497,11 @@ pub fn rewrite_enabled(path: &Path, enabled: bool) -> Result<(Vec<u8>, Endpoint)
         .and_then(|s| s.to_str())
         .ok_or_else(|| format!("invalid endpoint path {}", path.display()))?;
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let text = std::str::from_utf8(&bytes).map_err(|e| format!("endpoint file is not UTF-8: {e}"))?;
-    let mut raw: EndpointFile =
-        serde_yaml::from_str(text).map_err(|e| format!("invalid YAML: {e}"))?;
-    raw.enabled = enabled;
-    let yaml = render_yaml(&raw)?;
-    let ep = parse_bytes(name, yaml.as_bytes())?;
+    let (new_bytes, ep) = rewrite_enabled_bytes(name, &bytes, enabled)?;
+    let yaml = std::str::from_utf8(&new_bytes).map_err(|e| format!("utf8: {e}"))?;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    write_atomic(dir, name, &yaml).map_err(|e| format!("write {}: {e}", path.display()))?;
-    Ok((yaml.into_bytes(), ep))
+    write_atomic(dir, name, yaml).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok((new_bytes, ep))
 }
 
 /// Convert a validated [`Endpoint`] back into an [`EndpointFile`] for serialization.

@@ -1,7 +1,7 @@
 //! Core webhook receiver state, endpoint catalog, grant checks, rate limiters, and operations
 //! shared by the HTTP handler, agent tools, owner RPC, and file watcher (design doc 231 §2, §4).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -199,6 +199,12 @@ impl WebhooksError {
 pub(crate) enum EndpointLookup {
     /// Known, validly approved, and enabled.
     Active(Arc<Endpoint>),
+    /// Known by id and has a stored grant, but the vault/grants key is unavailable so the grant
+    /// cannot be verified yet (maps to 503 so senders retry once unlocked).
+    VaultUnavailable {
+        /// Endpoint name for counter attribution.
+        name: String,
+    },
     /// Known by id, but inactive (unapproved, changed, or disabled).
     Inactive {
         /// Endpoint name for counter attribution.
@@ -219,6 +225,8 @@ struct LoadedEntry {
     approved_at: Option<String>,
     approved_via: Option<String>,
     error: Option<String>,
+    /// True when a stored grant row exists, but the vault/grants key was unavailable during reload.
+    grant_unverified: bool,
 }
 
 #[derive(Default)]
@@ -237,6 +245,12 @@ pub struct WebhookService {
     table: RwLock<EndpointTable>,
     rate_limit: RateLimitConfig,
     limiters: Mutex<HashMap<String, Arc<DefaultDirectRateLimiter>>>,
+    /// In-memory per-endpoint rejection counters merged on read (zero SQLite writes on rejection).
+    rejected_counts: Mutex<HashMap<String, HashMap<&'static str, u64>>>,
+    /// Last vault secret version persisted to `endpoint_meta` per endpoint (post-verification only).
+    observed_versions: Mutex<HashMap<String, u32>>,
+    /// Serializes endpoint YAML file + grant mutations (`create_endpoint`, `approve_endpoint`, `set_enabled`).
+    mutation_lock: tokio::sync::Mutex<()>,
     inbox: SharedInbox,
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
@@ -253,6 +267,9 @@ impl WebhookService {
             table: RwLock::new(EndpointTable::default()),
             rate_limit: RateLimitConfig::default(),
             limiters: Mutex::new(HashMap::new()),
+            rejected_counts: Mutex::new(HashMap::new()),
+            observed_versions: Mutex::new(HashMap::new()),
+            mutation_lock: tokio::sync::Mutex::new(()),
             inbox: SharedInbox::default(),
             clock: Arc::new(platform::time::now_ms),
         }
@@ -350,6 +367,9 @@ impl WebhookService {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 *self.table.write() = table;
+                self.limiters.lock().clear();
+                self.rejected_counts.lock().clear();
+                self.observed_versions.lock().clear();
                 if let Ok(mut inbox) = self.inbox.lock() {
                     inbox.replace_all(cards);
                 }
@@ -388,6 +408,8 @@ impl WebhookService {
             let sha256 = sha256_hex(&bytes);
             match parse_bytes(&name, &bytes) {
                 Ok(ep) => {
+                    let allow_ips: Vec<String> =
+                        ep.allow_ips.iter().map(ToString::to_string).collect();
                     if let Some(other) = seen_ids.get(&ep.id) {
                         let err = format!("duplicate endpoint id {:?} (already used by {other})", ep.id);
                         cards.insert(
@@ -396,6 +418,8 @@ impl WebhookService {
                                 name: name.clone(),
                                 endpoint_id: ep.id.clone(),
                                 scheme: ep.scheme.as_str().to_owned(),
+                                secret: ep.secret.clone(),
+                                allow_ips,
                                 sha256: sha256.clone(),
                                 changed: false,
                                 error: Some(err.clone()),
@@ -412,22 +436,25 @@ impl WebhookService {
                                 approved_at: None,
                                 approved_via: None,
                                 error: Some(err),
+                                grant_unverified: false,
                             },
                         );
                         continue;
                     }
                     seen_ids.insert(ep.id.clone(), name.clone());
 
-                    let (approval, approved_at, approved_via) =
+                    let (approval, approved_at, approved_via, grant_unverified) =
                         classify_grant(key.as_deref(), grants_map.get(&name), &name, &sha256);
 
-                    if approval != ApprovalStatus::Approved {
+                    if !grant_unverified && approval != ApprovalStatus::Approved {
                         cards.insert(
                             name.clone(),
                             ApprovalCard {
                                 name: name.clone(),
                                 endpoint_id: ep.id.clone(),
                                 scheme: ep.scheme.as_str().to_owned(),
+                                secret: ep.secret.clone(),
+                                allow_ips,
                                 sha256: sha256.clone(),
                                 changed: approval == ApprovalStatus::Changed,
                                 error: None,
@@ -447,6 +474,7 @@ impl WebhookService {
                             approved_at,
                             approved_via,
                             error: None,
+                            grant_unverified,
                         },
                     );
                 }
@@ -457,6 +485,8 @@ impl WebhookService {
                             name: name.clone(),
                             endpoint_id: String::new(),
                             scheme: String::new(),
+                            secret: String::new(),
+                            allow_ips: Vec::new(),
                             sha256: sha256.clone(),
                             changed: false,
                             error: Some(err.clone()),
@@ -473,13 +503,22 @@ impl WebhookService {
                             approved_at: None,
                             approved_via: None,
                             error: Some(err),
+                            grant_unverified: false,
                         },
                     );
                 }
             }
         }
 
+        let live_names: HashSet<String> = table.by_name.keys().cloned().collect();
         *self.table.write() = table;
+        self.limiters.lock().retain(|k, _| live_names.contains(k));
+        self.rejected_counts
+            .lock()
+            .retain(|k, _| live_names.contains(k));
+        self.observed_versions
+            .lock()
+            .retain(|k, _| live_names.contains(k));
         if let Ok(mut inbox) = self.inbox.lock() {
             inbox.replace_all(cards);
         }
@@ -489,6 +528,34 @@ impl WebhookService {
     /// Look up endpoint name by URL id (even if inactive), for rejection counter attribution.
     pub(crate) fn endpoint_name_by_id(&self, id: &str) -> Option<String> {
         self.table.read().by_id.get(id).cloned()
+    }
+
+    /// Increment an in-memory per-endpoint rejection counter (never touches SQLite on the hot path).
+    pub(crate) fn record_rejected(&self, endpoint: &str, reason: &'static str) {
+        let mut map = self.rejected_counts.lock();
+        *map.entry(endpoint.to_owned())
+            .or_default()
+            .entry(reason)
+            .or_insert(0) += 1;
+    }
+
+    fn merge_rejected_for(&self, endpoint: &str, counters: &mut EndpointCounters) {
+        let map = self.rejected_counts.lock();
+        if let Some(reasons) = map.get(endpoint) {
+            for (&reason, &count) in reasons {
+                *counters.rejected.entry(reason.to_owned()).or_insert(0) += count;
+            }
+        }
+    }
+
+    fn merge_all_rejected(&self, counters: &mut BTreeMap<String, EndpointCounters>) {
+        let map = self.rejected_counts.lock();
+        for (ep, reasons) in map.iter() {
+            let entry = counters.entry(ep.clone()).or_default();
+            for (&reason, &count) in reasons {
+                *entry.rejected.entry(reason.to_owned()).or_insert(0) += count;
+            }
+        }
     }
 
     /// Look up an active (approved + enabled) endpoint by URL id.
@@ -506,6 +573,11 @@ impl WebhookService {
                 reason: "invalid",
             };
         };
+        if entry.grant_unverified {
+            return EndpointLookup::VaultUnavailable {
+                name: entry.name.clone(),
+            };
+        }
         if entry.approval != ApprovalStatus::Approved {
             return EndpointLookup::Inactive {
                 name: entry.name.clone(),
@@ -545,37 +617,68 @@ impl WebhookService {
         }
     }
 
-    /// Resolve when `endpoint`'s secret was rotated to its current version.
+    #[cfg(test)]
+    pub(crate) fn limiter_names(&self) -> Vec<String> {
+        self.limiters.lock().keys().cloned().collect()
+    }
+
+    /// Read-only resolution of when `endpoint`'s secret was rotated to its current version.
     ///
-    /// Prefers the current version's `updated` RFC 3339 timestamp from `vault.list()`; falls back
-    /// to `store.observe_secret_version` / `store.get_rotated_ms`.
+    /// Never writes to SQLite (safe to call before signature verification). Prefers the current
+    /// version's `updated` RFC 3339 timestamp from `vault.list()`, falling back to a read-only
+    /// `store.get_rotated_ms` lookup.
     pub(crate) async fn resolve_rotated_ms(
         &self,
         vault: &secrets::Vault,
         endpoint: &Endpoint,
-        now_ms: u64,
     ) -> Option<u64> {
-        // Explicit override or previously recorded rotation in store?
         let vault_info = vault
             .list()
             .into_iter()
             .find(|s| s.name == endpoint.secret);
-        if let Some(info) = vault_info {
-            let _ = self
-                .store
-                .observe_secret_version(&endpoint.name, info.current, now_ms)
-                .await;
-            if let Ok(dt) = DateTime::parse_from_rfc3339(&info.updated)
-                && let Ok(ms) = u64::try_from(dt.timestamp_millis())
-            {
-                return Some(ms);
-            }
+        if let Some(info) = vault_info
+            && let Ok(dt) = DateTime::parse_from_rfc3339(&info.updated)
+            && let Ok(ms) = u64::try_from(dt.timestamp_millis())
+        {
+            return Some(ms);
         }
         self.store
             .get_rotated_ms(&endpoint.name)
             .await
             .ok()
             .flatten()
+    }
+
+    /// Persist the observed vault secret version ONLY after signature verification has succeeded,
+    /// and only when the version changed since our last in-memory observation.
+    pub(crate) async fn record_secret_version(
+        &self,
+        vault: &secrets::Vault,
+        endpoint: &Endpoint,
+        now_ms: u64,
+    ) {
+        let Some(info) = vault
+            .list()
+            .into_iter()
+            .find(|s| s.name == endpoint.secret)
+        else {
+            return;
+        };
+        let needs_update = {
+            let cache = self.observed_versions.lock();
+            cache.get(&endpoint.name).copied() != Some(info.current)
+        };
+        if needs_update
+            && self
+                .store
+                .observe_secret_version(&endpoint.name, info.current, now_ms)
+                .await
+                .is_ok()
+        {
+            self.observed_versions
+                .lock()
+                .insert(endpoint.name.clone(), info.current);
+        }
     }
 
     // ---- High-level operations (tools + RPC) ----
@@ -586,6 +689,7 @@ impl WebhookService {
         &self,
         req: CreateEndpointRequest,
     ) -> Result<CreateEndpointResult, WebhooksError> {
+        let _guard = self.mutation_lock.lock().await;
         if !valid_endpoint_name(&req.name) {
             return Err(WebhooksError::Invalid(format!(
                 "invalid endpoint name {:?}; expected [a-z0-9][a-z0-9-]{{0,31}}",
@@ -668,11 +772,12 @@ impl WebhookService {
 
     /// List all endpoints with approval status, URL, and counters.
     pub async fn list_endpoints(&self) -> Result<Vec<EndpointView>, WebhooksError> {
-        let counters = self
+        let mut counters = self
             .store
             .all_counters()
             .await
             .map_err(|e| WebhooksError::Internal(e.to_string()))?;
+        self.merge_all_rejected(&mut counters);
         let receiver = self.host().receiver_status().await;
         let entries: Vec<LoadedEntry> = self.table.read().by_name.values().cloned().collect();
         Ok(entries
@@ -690,6 +795,7 @@ impl WebhookService {
         expected_sha256: Option<&str>,
         press: &HumanPress,
     ) -> Result<EndpointView, WebhooksError> {
+        let _guard = self.mutation_lock.lock().await;
         if !valid_endpoint_name(name) {
             return Err(WebhooksError::Invalid(format!(
                 "invalid endpoint name {name:?}"
@@ -737,11 +843,12 @@ impl WebhookService {
 
     /// Enable or disable an endpoint.
     ///
-    /// Rewrites only `enabled` in `<name>.yaml`. If the file ALREADY held a valid MAC'd grant for
-    /// its previous bytes, re-signs the grant for the updated bytes (preserving `approved_at` and
-    /// `approved_via`) so toggling enabled in Settings does not require re-approval, while an
-    /// unapproved or modified file can NEVER become approved via this method.
+    /// Flips only `enabled` in memory from the already-read `prev_bytes`, writes those exact bytes,
+    /// and if `prev_bytes` held a valid MAC'd grant, re-signs the grant ONLY for that exact new
+    /// hash (preserving `approved_at` and `approved_via`). An unapproved or concurrently modified
+    /// file can NEVER receive a grant via this method.
     pub async fn set_enabled(&self, name: &str, enabled: bool) -> Result<EndpointView, WebhooksError> {
+        let _guard = self.mutation_lock.lock().await;
         if !valid_endpoint_name(name) {
             return Err(WebhooksError::Invalid(format!(
                 "invalid endpoint name {name:?}"
@@ -755,7 +862,20 @@ impl WebhookService {
                 WebhooksError::Internal(format!("read {}: {e}", path.display()))
             }
         })?;
-        let prev_sha = sha256_hex(&prev_bytes);
+        self.set_enabled_from_bytes(name, enabled, &prev_bytes).await
+    }
+
+    /// Inner helper for [`Self::set_enabled`]: operates strictly on the caller-supplied
+    /// `prev_bytes` and aborts with [`WebhooksError::Stale`] if the file on disk changed since
+    /// `prev_bytes` was read (preventing TOCTOU grant signing for unreviewed edits).
+    pub(crate) async fn set_enabled_from_bytes(
+        &self,
+        name: &str,
+        enabled: bool,
+        prev_bytes: &[u8],
+    ) -> Result<EndpointView, WebhooksError> {
+        let path = self.events_dir.join(format!("{name}.yaml"));
+        let prev_sha = sha256_hex(prev_bytes);
 
         let key = self.grants_key.read().await.clone();
         let existing_grant = self
@@ -763,13 +883,36 @@ impl WebhookService {
             .get_grant(name)
             .await
             .map_err(|e| WebhooksError::Internal(e.to_string()))?;
+        if existing_grant.is_some() && key.is_none() {
+            return Err(WebhooksError::Unavailable(
+                "secrets vault is unavailable; cannot update approved endpoint".to_owned(),
+            ));
+        }
         let was_approved = match (&key, &existing_grant) {
             (Some(k), Some(g)) => grants::verify_grant(k, g, name, &prev_sha),
             _ => false,
         };
 
-        let (_new_bytes, ep) =
-            endpoint::rewrite_enabled(&path, enabled).map_err(WebhooksError::Invalid)?;
+        // Flip `enabled` strictly in memory from the already-verified `prev_bytes`.
+        let (new_bytes, ep) = endpoint::rewrite_enabled_bytes(name, prev_bytes, enabled)
+            .map_err(WebhooksError::Invalid)?;
+
+        // Guard against an external edit landing between verification and write.
+        let disk_bytes = std::fs::read(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                WebhooksError::NotFound(format!("no endpoint named {name}"))
+            } else {
+                WebhooksError::Internal(format!("read {}: {e}", path.display()))
+            }
+        })?;
+        if disk_bytes != prev_bytes {
+            return Err(WebhooksError::Stale(name.to_owned()));
+        }
+
+        let new_yaml = std::str::from_utf8(&new_bytes)
+            .map_err(|e| WebhooksError::Internal(format!("utf8: {e}")))?;
+        write_atomic(&self.events_dir, name, new_yaml)
+            .map_err(|e| WebhooksError::Internal(format!("write {}: {e}", path.display())))?;
 
         if was_approved
             && let (Some(k), Some(prev_g)) = (key.as_deref(), existing_grant.as_ref())
@@ -795,7 +938,7 @@ impl WebhookService {
         self.get_endpoint_view(name).await
     }
 
-    /// Reveal the current signing secret for an endpoint (HumanPress-gated).
+    /// Reveal the current signing secret for an endpoint (HumanPress-gated, Approved endpoints only).
     pub async fn reveal_secret(
         &self,
         name: &str,
@@ -807,6 +950,16 @@ impl WebhookService {
                 .by_name
                 .get(name)
                 .ok_or_else(|| WebhooksError::NotFound(format!("no endpoint named {name}")))?;
+            if entry.grant_unverified {
+                return Err(WebhooksError::Unavailable(
+                    "secrets vault is unavailable; endpoint approval cannot be verified".to_owned(),
+                ));
+            }
+            if entry.approval != ApprovalStatus::Approved {
+                return Err(WebhooksError::Invalid(format!(
+                    "endpoint {name} must be approved before revealing its secret"
+                )));
+            }
             let ep = entry.endpoint.as_ref().ok_or_else(|| {
                 WebhooksError::Invalid(format!("endpoint {name} has invalid YAML"))
             })?;
@@ -918,11 +1071,12 @@ impl WebhookService {
             .get(name)
             .cloned()
             .ok_or_else(|| WebhooksError::NotFound(format!("no endpoint named {name}")))?;
-        let counters = self
+        let mut counters = self
             .store
             .get_counters(name)
             .await
             .map_err(|e| WebhooksError::Internal(e.to_string()))?;
+        self.merge_rejected_for(name, &mut counters);
         let receiver = self.host().receiver_status().await;
         Ok(entry_to_view(&entry, &receiver, Some(&counters)))
     }
@@ -933,16 +1087,18 @@ fn classify_grant(
     grant: Option<&Grant>,
     name: &str,
     sha256: &str,
-) -> (ApprovalStatus, Option<String>, Option<String>) {
+) -> (ApprovalStatus, Option<String>, Option<String>, bool) {
     match grant {
-        None => (ApprovalStatus::Pending, None, None),
+        None => (ApprovalStatus::Pending, None, None, false),
         Some(g) => match key {
+            None => (ApprovalStatus::Pending, None, None, true),
             Some(k) if grants::verify_grant(k, g, name, sha256) => (
                 ApprovalStatus::Approved,
                 Some(g.approved_at.clone()),
                 Some(g.approved_via.clone()),
+                false,
             ),
-            _ => (ApprovalStatus::Changed, None, None),
+            Some(_) => (ApprovalStatus::Changed, None, None, false),
         },
     }
 }

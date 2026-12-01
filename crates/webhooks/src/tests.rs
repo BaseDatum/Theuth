@@ -1551,3 +1551,472 @@ async fn engine_host_type_mappings_and_missing_schedule_actor() {
         .unwrap_err();
     assert!(err.contains("schedule"), "unexpected error: {err}");
 }
+
+// ============================================================================
+// 10. Security review regression tests (B1, B2, M4, Minors 6, 7, 9, 10)
+// ============================================================================
+
+#[tokio::test]
+async fn b1_unattached_vault_with_stored_grant_returns_503_no_card_then_normal_on_attach() {
+    let env = TestEnv::new(RateLimitConfig::default()).await;
+    let f_approved = base_file("SeAlEdGrAnT12345", Scheme::Github, "events.sealed-ok");
+    env.add_endpoint("sealed-ok", f_approved, true).await;
+    env.vault
+        .set("events.sealed-ok", "sealed-secret", None, "test")
+        .await
+        .unwrap();
+
+    // Also add a never-approved endpoint (no grant row in SQLite) to verify it stays 404 + card.
+    let f_pending = base_file("PeNdInGeP1234567", Scheme::Github, "events.pending-ep");
+    env.add_endpoint("pending-ep", f_pending, false).await;
+
+    // Simulate engine restart with vault still sealed/unattached.
+    let service2 = Arc::new(WebhookService::new(
+        env.service.events_dir().to_path_buf(),
+        env.service.store().clone(),
+        env.host.clone(),
+    ));
+    service2.reload_all().await.unwrap();
+    let handler2 = WebhookHandler::new(service2.clone());
+
+    // Endpoint with stored grant must NOT produce a bogus "changed" (or any) approval card.
+    let cards = service2.inbox().lock().unwrap().cards();
+    assert!(
+        cards.iter().all(|c| c.name != "sealed-ok"),
+        "stored-grant endpoint must not file a card while vault is unattached: {cards:?}"
+    );
+    assert!(
+        cards.iter().any(|c| c.name == "pending-ep" && !c.changed),
+        "never-approved endpoint should still file a pending card: {cards:?}"
+    );
+
+    let body = br#"{"action":"opened"}"#;
+    let sig = format!(
+        "sha256={}",
+        hex::encode(hmac_sha256_bytes(b"sealed-secret", body))
+    );
+    let make_req = |deliv: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .header("x-hub-signature-256", &sig)
+            .header("x-github-event", "pull_request")
+            .header("x-github-delivery", deliv)
+            .body(Full::new(Bytes::from_static(body)))
+            .unwrap()
+    };
+
+    // Stored grant + unattached vault -> 503 (never 404).
+    let (s_unattached, _) = read_json(
+        handler2
+            .handle_request(make_req("d-before-attach"), "/SeAlEdGrAnT12345", visitor_v4(1, 2, 3, 4))
+            .await,
+    )
+    .await;
+    assert_eq!(s_unattached, StatusCode::SERVICE_UNAVAILABLE);
+
+    // Unapproved endpoint without grant -> 404.
+    let (s_pending, _) = read_json(
+        handler2
+            .handle_request(make_req("d-pending"), "/PeNdInGeP1234567", visitor_v4(1, 2, 3, 4))
+            .await,
+    )
+    .await;
+    assert_eq!(s_pending, StatusCode::NOT_FOUND);
+
+    // Once vault attaches (unsealed), reload_all verifies the grant and traffic flows normally.
+    service2.attach_vault(env.vault.clone()).await.unwrap();
+    let list = service2.list_endpoints().await.unwrap();
+    let ok_view = list.iter().find(|e| e.name == "sealed-ok").unwrap();
+    assert_eq!(ok_view.approval, ApprovalStatus::Approved);
+    assert!(
+        service2
+            .inbox()
+            .lock()
+            .unwrap()
+            .cards()
+            .iter()
+            .all(|c| c.name != "sealed-ok")
+    );
+
+    let (s_after, _) = read_json(
+        handler2
+            .handle_request(make_req("d-after-attach"), "/SeAlEdGrAnT12345", visitor_v4(1, 2, 3, 4))
+            .await,
+    )
+    .await;
+    assert_eq!(s_after, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn b2_set_enabled_toctou_modified_file_must_not_receive_grant() {
+    let env = TestEnv::new(RateLimitConfig::default()).await;
+    let mut f = base_file("ToCtOuEp12345678", Scheme::Github, "events.toctou");
+    f.allow_ips = vec!["10.0.0.0/8".into()];
+    f.note = "original".into();
+    env.add_endpoint("toctou", f.clone(), true).await;
+
+    let path = env.service.events_dir().join("toctou.yaml");
+    let stale_prev_bytes = std::fs::read(&path).unwrap();
+    let orig_grant = env
+        .service
+        .store()
+        .get_grant("toctou")
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Simulate an external edit modifying the file between verification and write.
+    let mut tampered = f.clone();
+    tampered.allow_ips = vec![];
+    tampered.note = "tampered by attacker".into();
+    let tampered_yaml = render_yaml(&tampered).unwrap();
+    write_atomic(env.service.events_dir(), "toctou", &tampered_yaml).unwrap();
+
+    let err = env
+        .service
+        .set_enabled_from_bytes("toctou", false, &stale_prev_bytes)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, WebhooksError::Stale(_)),
+        "expected Stale error on TOCTOU edit, got {err:?}"
+    );
+
+    // The tampered file must NOT have received a grant.
+    let grant_after = env
+        .service
+        .store()
+        .get_grant("toctou")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(grant_after, orig_grant);
+
+    env.service.reload_all().await.unwrap();
+    let list = env.service.list_endpoints().await.unwrap();
+    let view = list.iter().find(|e| e.name == "toctou").unwrap();
+    assert_eq!(view.approval, ApprovalStatus::Changed);
+}
+
+#[tokio::test]
+async fn m4_429_rate_limit_happens_without_reading_body() {
+    use std::pin::Pin;
+    use std::sync::atomic::AtomicBool;
+    use std::task::{Context, Poll};
+
+    struct PollTrackingBody {
+        polled: Arc<AtomicBool>,
+    }
+
+    impl http_body::Body for PollTrackingBody {
+        type Data = Bytes;
+        type Error = std::io::Error;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+            self.polled.store(true, Ordering::SeqCst);
+            Poll::Ready(None)
+        }
+    }
+
+    let env = TestEnv::new(RateLimitConfig {
+        per_minute: NonZeroU32::new(60).unwrap(),
+        burst: NonZeroU32::new(1).unwrap(),
+    })
+    .await;
+    let f = base_file("NoBoDy4291234567", Scheme::Github, "events.nobody429");
+    env.add_endpoint("nobody429", f, true).await;
+    env.vault
+        .set("events.nobody429", "sec", None, "test")
+        .await
+        .unwrap();
+
+    // First request consumes the single burst token.
+    let req1 = Request::builder()
+        .method(Method::POST)
+        .header("x-hub-signature-256", "sha256=0000")
+        .body(Full::new(Bytes::from_static(b"{}")))
+        .unwrap();
+    let (s1, _) = read_json(
+        env.handler
+            .handle_request(req1, "/NoBoDy4291234567", visitor_v4(1, 2, 3, 4))
+            .await,
+    )
+    .await;
+    assert_eq!(s1, StatusCode::UNAUTHORIZED);
+
+    // Second request must return 429 WITHOUT ever polling the request body.
+    let polled = Arc::new(AtomicBool::new(false));
+    let req2 = Request::builder()
+        .method(Method::POST)
+        .body(PollTrackingBody {
+            polled: polled.clone(),
+        })
+        .unwrap();
+    let (s2, _) = read_json(
+        env.handler
+            .handle_request(req2, "/NoBoDy4291234567", visitor_v4(1, 2, 3, 4))
+            .await,
+    )
+    .await;
+    assert_eq!(s2, StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        !polled.load(Ordering::SeqCst),
+        "429 rate-limited response must not read or poll the request body"
+    );
+}
+
+#[tokio::test]
+async fn m4_401_flood_performs_zero_db_writes() {
+    use sqlx::Connection as _;
+
+    let env = TestEnv::new(RateLimitConfig {
+        per_minute: NonZeroU32::new(6000).unwrap(),
+        burst: NonZeroU32::new(1000).unwrap(),
+    })
+    .await;
+    let f = base_file("FlOoD40112345678", Scheme::Github, "events.flood401");
+    env.add_endpoint("flood401", f, true).await;
+    // Populate v1 and v2 so the previous-secret rotation lookup path is also exercised.
+    env.vault
+        .set("events.flood401", "sec-v1", None, "test")
+        .await
+        .unwrap();
+    env.vault
+        .set("events.flood401", "sec-v2", None, "test")
+        .await
+        .unwrap();
+
+    // Open an independent SQLite connection to observe `PRAGMA data_version`, which increments
+    // whenever any other connection commits a write transaction.
+    let db_path = env._dir.path().join("webhooks.sqlite");
+    let opts = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&db_path)
+        .read_only(true);
+    let mut observer = sqlx::sqlite::SqliteConnection::connect_with(&opts)
+        .await
+        .unwrap();
+    let v_before: i64 = sqlx::query_scalar("PRAGMA data_version")
+        .fetch_one(&mut observer)
+        .await
+        .unwrap();
+
+    // Flood 25 unauthorized requests.
+    for _ in 0..25 {
+        let req = Request::builder()
+            .method(Method::POST)
+            .header("x-hub-signature-256", "sha256=deadbeef")
+            .body(Full::new(Bytes::from_static(b"{\"not\":\"valid\"}")))
+            .unwrap();
+        let (s, _) = read_json(
+            env.handler
+                .handle_request(req, "/FlOoD40112345678", visitor_v4(1, 2, 3, 4))
+                .await,
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    let v_after: i64 = sqlx::query_scalar("PRAGMA data_version")
+        .fetch_one(&mut observer)
+        .await
+        .unwrap();
+    assert_eq!(
+        v_before, v_after,
+        "401 flood must perform zero SQLite write transactions"
+    );
+
+    let counter_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM counters")
+        .fetch_one(env.service.store().pool())
+        .await
+        .unwrap();
+    let meta_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM endpoint_meta")
+        .fetch_one(env.service.store().pool())
+        .await
+        .unwrap();
+    assert_eq!(counter_rows, 0, "no counters DB rows written on 401 flood");
+    assert_eq!(meta_rows, 0, "no endpoint_meta DB rows written on 401 flood");
+
+    // In-memory rejection counters are still visible through list_endpoints().
+    let list = env.service.list_endpoints().await.unwrap();
+    let view = list.iter().find(|e| e.name == "flood401").unwrap();
+    assert_eq!(view.counters.rejected.get("unauthorized").copied(), Some(25));
+}
+
+#[test]
+fn m4_and_minor10_stripe_and_standard_v1_capped_at_16_and_abs_diff_safe() {
+    let now_secs: i64 = 1_700_000_000;
+    let now_ms = (now_secs as u64) * 1000;
+
+    // --- Stripe: 100 v1 entries with valid sig at position 100 must fail; position 16 must pass ---
+    let stripe_secret = "whsec_stripe_cap";
+    let stripe_body = br#"{"id":"evt_cap","type":"invoice.paid"}"#;
+    let stripe_payload = [format!("{now_secs}.").as_bytes(), stripe_body].concat();
+    let valid_stripe_v1 = hex::encode(hmac_sha256_bytes(stripe_secret.as_bytes(), &stripe_payload));
+    let ep_stripe = parse_bytes(
+        "stripe-cap",
+        render_yaml(&base_file("StRiPeCaP1234567", Scheme::Stripe, "events.sc"))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+
+    let mut parts_100 = vec![format!("t={now_secs}")];
+    for _ in 0..99 {
+        parts_100.push("v1=0000000000000000000000000000000000000000000000000000000000000000".into());
+    }
+    parts_100.push(format!("v1={valid_stripe_v1}"));
+    let mut h_stripe_100 = http::HeaderMap::new();
+    h_stripe_100.insert("stripe-signature", parts_100.join(",").parse().unwrap());
+    assert_eq!(
+        verify_with_secrets(&ep_stripe, &h_stripe_100, stripe_body, stripe_secret, None, now_ms),
+        Err(VerifyError::InvalidSignature),
+        "100th v1 entry must be ignored due to 16-entry cap"
+    );
+
+    let mut parts_16 = vec![format!("t={now_secs}")];
+    for _ in 0..15 {
+        parts_16.push("v1=0000000000000000000000000000000000000000000000000000000000000000".into());
+    }
+    parts_16.push(format!("v1={valid_stripe_v1}"));
+    let mut h_stripe_16 = http::HeaderMap::new();
+    h_stripe_16.insert("stripe-signature", parts_16.join(",").parse().unwrap());
+    assert!(
+        verify_with_secrets(&ep_stripe, &h_stripe_16, stripe_body, stripe_secret, None, now_ms)
+            .is_ok(),
+        "16th v1 entry must still be accepted"
+    );
+
+    // Extreme i64::MIN timestamp must not overflow/panic (abs_diff).
+    let mut h_extreme = http::HeaderMap::new();
+    h_extreme.insert(
+        "stripe-signature",
+        format!("t={},v1={valid_stripe_v1}", i64::MIN).parse().unwrap(),
+    );
+    assert_eq!(
+        verify_with_secrets(&ep_stripe, &h_extreme, stripe_body, stripe_secret, None, now_ms),
+        Err(VerifyError::StaleTimestamp)
+    );
+
+    // --- Standard Webhooks: 100 v1 entries with valid sig at 100 must fail; 16 must pass ---
+    let key_bytes = [0x55u8; 32];
+    let std_secret = format!("whsec_{}", B64.encode(key_bytes));
+    let msg_id = "msg_cap_test";
+    let std_body = br#"{"type":"order.paid"}"#;
+    let std_payload = [format!("{msg_id}.{now_secs}.").as_bytes(), std_body].concat();
+    let valid_std_v1 = B64.encode(hmac_sha256_bytes(&key_bytes, &std_payload));
+    let ep_std = parse_bytes(
+        "std-cap",
+        render_yaml(&base_file("StAnDaRdCaP12345", Scheme::Standard, "events.stdc"))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+
+    let mut std_100: Vec<String> = (0..99).map(|_| "v1,AAAA".to_owned()).collect();
+    std_100.push(format!("v1,{valid_std_v1}"));
+    let mut h_std_100 = http::HeaderMap::new();
+    h_std_100.insert("webhook-id", msg_id.parse().unwrap());
+    h_std_100.insert("webhook-timestamp", now_secs.to_string().parse().unwrap());
+    h_std_100.insert("webhook-signature", std_100.join(" ").parse().unwrap());
+    assert_eq!(
+        verify_with_secrets(&ep_std, &h_std_100, std_body, &std_secret, None, now_ms),
+        Err(VerifyError::InvalidSignature),
+        "100th Standard v1 entry must be ignored due to 16-entry cap"
+    );
+
+    let mut std_16: Vec<String> = (0..15).map(|_| "v1,AAAA".to_owned()).collect();
+    std_16.push(format!("v1,{valid_std_v1}"));
+    let mut h_std_16 = http::HeaderMap::new();
+    h_std_16.insert("webhook-id", msg_id.parse().unwrap());
+    h_std_16.insert("webhook-timestamp", now_secs.to_string().parse().unwrap());
+    h_std_16.insert("webhook-signature", std_16.join(" ").parse().unwrap());
+    assert!(
+        verify_with_secrets(&ep_std, &h_std_16, std_body, &std_secret, None, now_ms).is_ok(),
+        "16th Standard v1 entry must still be accepted"
+    );
+}
+
+#[tokio::test]
+async fn minors_reveal_only_approved_card_details_trimmed_hmac_header_and_limiter_prune() {
+    let env = TestEnv::new(RateLimitConfig::default()).await;
+
+    // Minor 7: trimmed hmac.header is stored and used for verification.
+    let hmac_yaml = r#"
+id: TrImHmAc12345678
+scheme: hmac
+secret: events.trim-hmac
+allow_ips:
+  - 10.0.0.0/8
+hmac: { header: "  X-Trimmed-Sig  ", algo: sha256, encoding: hex, prefix: "" }
+"#;
+    let parsed = parse_bytes("trim-hmac", hmac_yaml.as_bytes()).unwrap();
+    assert_eq!(parsed.hmac.as_ref().unwrap().header, "X-Trimmed-Sig");
+    let body = b"hello";
+    let sig = hex::encode(hmac_sha256_bytes(b"trim-sec", body));
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-trimmed-sig", sig.parse().unwrap());
+    assert!(verify_with_secrets(&parsed, &headers, body, "trim-sec", None, 1_700_000_000_000).is_ok());
+
+    // Write file to disk (Pending) -> Minor 6: card detail shows secret name & allow_ips, and
+    // reveal_secret refuses unapproved endpoints.
+    write_atomic(env.service.events_dir(), "trim-hmac", hmac_yaml).unwrap();
+    env.vault
+        .set("events.trim-hmac", "trim-sec", None, "test")
+        .await
+        .unwrap();
+    env.service.reload_all().await.unwrap();
+
+    let cards = env.service.inbox().lock().unwrap().cards();
+    let card = cards.iter().find(|c| c.name == "trim-hmac").unwrap();
+    let item = crate::attention::card_item(card);
+    let detail = item.detail.as_deref().unwrap();
+    assert!(detail.contains("events.trim-hmac"), "missing secret name: {detail}");
+    assert!(detail.contains("10.0.0.0/8"), "missing allow_ips: {detail}");
+
+    let err_pending = env
+        .service
+        .reveal_secret("trim-hmac", &HumanPress::for_test())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err_pending, WebhooksError::Invalid(_)),
+        "reveal_secret must fail on Pending endpoint: {err_pending:?}"
+    );
+
+    // Approve -> reveal_secret succeeds.
+    env.service
+        .approve_endpoint("trim-hmac", None, &HumanPress::for_test())
+        .await
+        .unwrap();
+    let rev = env
+        .service
+        .reveal_secret("trim-hmac", &HumanPress::for_test())
+        .await
+        .unwrap();
+    assert_eq!(rev.value, "trim-sec");
+
+    // Trigger rate limiter entry for trim-hmac, then remove file & reload -> Minor 9: limiter pruned.
+    let req = Request::builder()
+        .method(Method::POST)
+        .header("x-trimmed-sig", &sig)
+        .body(Full::new(Bytes::from_static(body)))
+        .unwrap();
+    let (s, _) = read_json(
+        env.handler
+            .handle_request(req, "/TrImHmAc12345678", visitor_v4(10, 0, 0, 1))
+            .await,
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    assert!(env.service.limiter_names().contains(&"trim-hmac".to_owned()));
+
+    std::fs::remove_file(env.service.events_dir().join("trim-hmac.yaml")).unwrap();
+    env.service.reload_all().await.unwrap();
+    assert!(
+        !env.service.limiter_names().contains(&"trim-hmac".to_owned()),
+        "reload_all must prune limiters for removed endpoints"
+    );
+}

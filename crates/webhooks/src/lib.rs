@@ -140,15 +140,23 @@ impl runtime::Plugin for WebhooksPlugin {
 }
 
 async fn boot(rt: runtime::Runtime, events_dir: std::path::PathBuf, service: Arc<WebhookService>) {
-    if let Some(vault) = secrets::handle(&rt).await {
+    tokio::spawn(attention::register(rt.clone(), service.inbox()));
+    tokio::spawn(watch::run(rt.clone(), events_dir, service.clone()));
+    tokio::spawn(attach_vault_when_open(rt, service));
+}
+
+async fn attach_vault_when_open(rt: runtime::Runtime, service: Arc<WebhookService>) {
+    let vault = tokio::select! {
+        _ = rt.shutdown.cancelled() => return,
+        v = secrets::handle_when_open(&rt) => v,
+    };
+    if let Some(vault) = vault {
         if let Err(e) = service.attach_vault(vault).await {
             tracing::warn!(error = %e, "webhooks: vault attach failed; endpoints stay inactive");
         }
     } else {
         tracing::warn!("webhooks: no secrets vault; endpoints cannot verify or approve");
     }
-    tokio::spawn(attention::register(rt.clone(), service.inbox()));
-    tokio::spawn(watch::run(rt, events_dir, service));
 }
 
 #[cfg(test)]

@@ -17,6 +17,10 @@ pub struct ApprovalCard {
     pub endpoint_id: String,
     /// Verification scheme name (if parsed).
     pub scheme: String,
+    /// Vault secret name (if parsed; never the secret value).
+    pub secret: String,
+    /// Configured `allow_ips` CIDR allowlist strings (empty means any IP).
+    pub allow_ips: Vec<String>,
     /// Lowercase hex SHA-256 of the file bytes.
     pub sha256: String,
     /// `true` if a prior grant existed for a different hash (file was edited after approval).
@@ -57,17 +61,22 @@ pub fn card_item(card: &ApprovalCard) -> AttentionItem {
     let short_hash = &card.sha256[..card.sha256.len().min(8)];
     let id = format!("webhook:{}:{short_hash}", card.name);
     let title = format!("Approve webhook endpoint {}", card.name);
+    let allow_ips = if card.allow_ips.is_empty() {
+        "any".to_owned()
+    } else {
+        card.allow_ips.join(", ")
+    };
     let detail = if let Some(err) = &card.error {
         format!("Invalid endpoint file: {err}")
     } else if card.changed {
         format!(
-            "Endpoint file changed ({} · /e/{}) · open Settings › Sharing › Events to approve",
-            card.scheme, card.endpoint_id
+            "Endpoint file changed ({} · /e/{} · secret {} · allow_ips: {allow_ips}) · open Settings › Sharing › Events to approve",
+            card.scheme, card.endpoint_id, card.secret
         )
     } else {
         format!(
-            "New endpoint ({} · /e/{}) · open Settings › Sharing › Events to approve",
-            card.scheme, card.endpoint_id
+            "New endpoint ({} · /e/{} · secret {} · allow_ips: {allow_ips}) · open Settings › Sharing › Events to approve",
+            card.scheme, card.endpoint_id, card.secret
         )
     };
     AttentionItem {

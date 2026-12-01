@@ -21,6 +21,9 @@ type HmacSha1 = Hmac<Sha1>;
 /// Allowed clock skew for timestamped schemes (Stripe, Slack, Standard Webhooks): ±5 minutes.
 pub const FRESHNESS_WINDOW_SECS: i64 = 300;
 
+/// Maximum number of `v1` signature entries examined in Stripe / Standard Webhooks headers.
+pub const MAX_V1_SIGNATURES: usize = 16;
+
 /// Successful verification result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Verified {
@@ -92,6 +95,9 @@ pub fn verify_with_secrets(
 }
 
 /// Verify a request using a single secret value.
+///
+/// Always verifies headers, freshness, and signature BEFORE parsing the JSON body so
+/// unauthenticated requests cannot trigger JSON deserialization work.
 pub fn verify_single(
     endpoint: &Endpoint,
     headers: &HeaderMap,
@@ -100,23 +106,97 @@ pub fn verify_single(
     now_ms: u64,
 ) -> Result<Verified, VerifyError> {
     let now_secs = i64::try_from(now_ms / 1000).unwrap_or(i64::MAX);
-    let body_json: serde_json::Value =
-        serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
 
-    match endpoint.scheme {
-        Scheme::Github => verify_github(headers, body, &body_json, secret),
-        Scheme::Stripe => verify_stripe(headers, body, &body_json, secret, now_secs),
-        Scheme::Slack => verify_slack(headers, body, &body_json, secret, now_secs),
-        Scheme::Standard => verify_standard(headers, body, &body_json, secret, now_secs),
+    // Phase 1: verify signature / timestamp against raw bytes (no JSON parsing yet).
+    let std_msg_id = match endpoint.scheme {
+        Scheme::Github => {
+            verify_github_sig(headers, body, secret)?;
+            None
+        }
+        Scheme::Stripe => {
+            verify_stripe_sig(headers, body, secret, now_secs)?;
+            None
+        }
+        Scheme::Slack => {
+            verify_slack_sig(headers, body, secret, now_secs)?;
+            None
+        }
+        Scheme::Standard => Some(verify_standard_sig(headers, body, secret, now_secs)?),
         Scheme::Hmac => {
             let cfg = endpoint
                 .hmac
                 .as_ref()
                 .ok_or_else(|| VerifyError::MalformedHeader("missing hmac config".to_owned()))?;
-            verify_hmac(endpoint, cfg, headers, body, &body_json, secret)
+            verify_hmac_sig(cfg, headers, body, secret)?;
+            None
         }
-        Scheme::Bearer => verify_bearer(endpoint, headers, body, &body_json, secret),
-    }
+        Scheme::Bearer => {
+            verify_bearer_sig(headers, secret)?;
+            None
+        }
+    };
+
+    // Phase 2: signature passed — now parse JSON and extract event metadata.
+    let body_json: serde_json::Value =
+        serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+
+    let (event_type, delivery_id, slack_challenge) = match endpoint.scheme {
+        Scheme::Github => {
+            let event_type = header_str(headers, "x-github-event")
+                .unwrap_or_default()
+                .to_owned();
+            let delivery_id = header_str(headers, "x-github-delivery")
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| sha256_hex(body));
+            (event_type, delivery_id, None)
+        }
+        Scheme::Stripe => {
+            let event_type = json_path_string(&body_json, "type").unwrap_or_default();
+            let delivery_id = json_path_string(&body_json, "id")
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| sha256_hex(body));
+            (event_type, delivery_id, None)
+        }
+        Scheme::Slack => {
+            let top_type = json_path_string(&body_json, "type").unwrap_or_default();
+            let slack_challenge = if top_type == "url_verification" {
+                Some(json_path_string(&body_json, "challenge").unwrap_or_default())
+            } else {
+                None
+            };
+            let event_type = if top_type == "event_callback" {
+                json_path_string(&body_json, "event.type").unwrap_or(top_type)
+            } else {
+                top_type
+            };
+            let delivery_id = json_path_string(&body_json, "event_id")
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| sha256_hex(body));
+            (event_type, delivery_id, slack_challenge)
+        }
+        Scheme::Standard => {
+            let event_type = json_path_string(&body_json, "type").unwrap_or_default();
+            let delivery_id = std_msg_id.unwrap_or_else(|| sha256_hex(body));
+            (event_type, delivery_id, None)
+        }
+        Scheme::Hmac | Scheme::Bearer => {
+            let event_type =
+                extract_field(endpoint.type_from.as_ref(), headers, &body_json).unwrap_or_default();
+            let delivery_id = extract_field(endpoint.id_from.as_ref(), headers, &body_json)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| sha256_hex(body));
+            (event_type, delivery_id, None)
+        }
+    };
+
+    Ok(Verified {
+        event_type,
+        delivery_id,
+        body_json,
+        slack_challenge,
+        used_previous_secret: false,
+    })
 }
 
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -124,7 +204,7 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 fn check_freshness(ts: i64, now_secs: i64) -> Result<(), VerifyError> {
-    if (now_secs.saturating_sub(ts)).abs() > FRESHNESS_WINDOW_SECS {
+    if now_secs.abs_diff(ts) > u64::try_from(FRESHNESS_WINDOW_SECS).unwrap_or(300) {
         return Err(VerifyError::StaleTimestamp);
     }
     Ok(())
@@ -162,6 +242,14 @@ fn extract_field(
     }
 }
 
+fn compute_hmac_sha256(key: &[u8], chunks: &[&[u8]]) -> Option<[u8; 32]> {
+    let mut mac = HmacSha256::new_from_slice(key).ok()?;
+    for chunk in chunks {
+        mac.update(chunk);
+    }
+    Some(mac.finalize().into_bytes().into())
+}
+
 fn verify_hmac_sha256(key: &[u8], chunks: &[&[u8]], expected: &[u8]) -> bool {
     let Ok(mut mac) = HmacSha256::new_from_slice(key) else {
         return false;
@@ -182,12 +270,15 @@ fn verify_hmac_sha1(key: &[u8], chunks: &[&[u8]], expected: &[u8]) -> bool {
     mac.verify_slice(expected).is_ok()
 }
 
-fn verify_github(
-    headers: &HeaderMap,
-    body: &[u8],
-    body_json: &serde_json::Value,
-    secret: &str,
-) -> Result<Verified, VerifyError> {
+fn ct_match_any(expected: &[u8], candidates: &[Vec<u8>]) -> bool {
+    let mut matched = subtle::Choice::from(0u8);
+    for cand in candidates {
+        matched |= expected.ct_eq(cand.as_slice());
+    }
+    bool::from(matched)
+}
+
+fn verify_github_sig(headers: &HeaderMap, body: &[u8], secret: &str) -> Result<(), VerifyError> {
     let raw_sig = header_str(headers, "x-hub-signature-256")
         .ok_or(VerifyError::MissingHeader("X-Hub-Signature-256"))?;
     let hex_part = raw_sig
@@ -199,35 +290,20 @@ fn verify_github(
     if !verify_hmac_sha256(secret.as_bytes(), &[body], &sig_bytes) {
         return Err(VerifyError::InvalidSignature);
     }
-
-    let event_type = header_str(headers, "x-github-event")
-        .unwrap_or_default()
-        .to_owned();
-    let delivery_id = header_str(headers, "x-github-delivery")
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| sha256_hex(body));
-
-    Ok(Verified {
-        event_type,
-        delivery_id,
-        body_json: body_json.clone(),
-        slack_challenge: None,
-        used_previous_secret: false,
-    })
+    Ok(())
 }
 
-fn verify_stripe(
+fn verify_stripe_sig(
     headers: &HeaderMap,
     body: &[u8],
-    body_json: &serde_json::Value,
     secret: &str,
     now_secs: i64,
-) -> Result<Verified, VerifyError> {
+) -> Result<(), VerifyError> {
     let raw = header_str(headers, "stripe-signature")
         .ok_or(VerifyError::MissingHeader("Stripe-Signature"))?;
 
     let mut ts_raw: Option<&str> = None;
+    let mut v1_seen: usize = 0;
     let mut v1_sigs: Vec<Vec<u8>> = Vec::new();
     for part in raw.split(',') {
         let Some((k, v)) = part.trim().split_once('=') else {
@@ -235,7 +311,8 @@ fn verify_stripe(
         };
         match k.trim() {
             "t" => ts_raw = Some(v.trim()),
-            "v1" => {
+            "v1" if v1_seen < MAX_V1_SIGNATURES => {
+                v1_seen += 1;
                 if let Ok(decoded) = hex::decode(v.trim()) {
                     v1_sigs.push(decoded);
                 }
@@ -256,34 +333,20 @@ fn verify_stripe(
     check_freshness(ts, now_secs)?;
 
     let prefix = format!("{ts_str}.");
-    let matched = v1_sigs
-        .iter()
-        .any(|sig| verify_hmac_sha256(secret.as_bytes(), &[prefix.as_bytes(), body], sig));
-    if !matched {
+    let digest = compute_hmac_sha256(secret.as_bytes(), &[prefix.as_bytes(), body])
+        .ok_or(VerifyError::InvalidSignature)?;
+    if !ct_match_any(&digest, &v1_sigs) {
         return Err(VerifyError::InvalidSignature);
     }
-
-    let event_type = json_path_string(body_json, "type").unwrap_or_default();
-    let delivery_id = json_path_string(body_json, "id")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| sha256_hex(body));
-
-    Ok(Verified {
-        event_type,
-        delivery_id,
-        body_json: body_json.clone(),
-        slack_challenge: None,
-        used_previous_secret: false,
-    })
+    Ok(())
 }
 
-fn verify_slack(
+fn verify_slack_sig(
     headers: &HeaderMap,
     body: &[u8],
-    body_json: &serde_json::Value,
     secret: &str,
     now_secs: i64,
-) -> Result<Verified, VerifyError> {
+) -> Result<(), VerifyError> {
     let raw_sig = header_str(headers, "x-slack-signature")
         .ok_or(VerifyError::MissingHeader("X-Slack-Signature"))?;
     let ts_str = header_str(headers, "x-slack-request-timestamp")
@@ -303,39 +366,15 @@ fn verify_slack(
     if !verify_hmac_sha256(secret.as_bytes(), &[prefix.as_bytes(), body], &sig_bytes) {
         return Err(VerifyError::InvalidSignature);
     }
-
-    let top_type = json_path_string(body_json, "type").unwrap_or_default();
-    let slack_challenge = if top_type == "url_verification" {
-        Some(json_path_string(body_json, "challenge").unwrap_or_default())
-    } else {
-        None
-    };
-
-    let event_type = if top_type == "event_callback" {
-        json_path_string(body_json, "event.type").unwrap_or(top_type)
-    } else {
-        top_type
-    };
-    let delivery_id = json_path_string(body_json, "event_id")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| sha256_hex(body));
-
-    Ok(Verified {
-        event_type,
-        delivery_id,
-        body_json: body_json.clone(),
-        slack_challenge,
-        used_previous_secret: false,
-    })
+    Ok(())
 }
 
-fn verify_standard(
+fn verify_standard_sig(
     headers: &HeaderMap,
     body: &[u8],
-    body_json: &serde_json::Value,
     secret: &str,
     now_secs: i64,
-) -> Result<Verified, VerifyError> {
+) -> Result<String, VerifyError> {
     let msg_id = header_str(headers, "webhook-id")
         .filter(|s| !s.trim().is_empty())
         .ok_or(VerifyError::MissingHeader("webhook-id"))?
@@ -349,12 +388,17 @@ fn verify_standard(
     let raw_sig = header_str(headers, "webhook-signature")
         .ok_or(VerifyError::MissingHeader("webhook-signature"))?;
 
+    let mut v1_seen: usize = 0;
     let mut v1_sigs: Vec<Vec<u8>> = Vec::new();
     for token in raw_sig.split_whitespace() {
-        if let Some(b64) = token.strip_prefix("v1,")
-            && let Ok(decoded) = B64.decode(b64)
-        {
-            v1_sigs.push(decoded);
+        if let Some(b64) = token.strip_prefix("v1,") {
+            if v1_seen >= MAX_V1_SIGNATURES {
+                break;
+            }
+            v1_seen += 1;
+            if let Ok(decoded) = B64.decode(b64) {
+                v1_sigs.push(decoded);
+            }
         }
     }
     if v1_sigs.is_empty() {
@@ -371,31 +415,20 @@ fn verify_standard(
         .map_err(|_| VerifyError::InvalidSignature)?;
 
     let prefix = format!("{msg_id}.{ts_str}.");
-    let matched = v1_sigs
-        .iter()
-        .any(|sig| verify_hmac_sha256(&key, &[prefix.as_bytes(), body], sig));
-    if !matched {
+    let digest = compute_hmac_sha256(&key, &[prefix.as_bytes(), body])
+        .ok_or(VerifyError::InvalidSignature)?;
+    if !ct_match_any(&digest, &v1_sigs) {
         return Err(VerifyError::InvalidSignature);
     }
-
-    let event_type = json_path_string(body_json, "type").unwrap_or_default();
-    Ok(Verified {
-        event_type,
-        delivery_id: msg_id.to_owned(),
-        body_json: body_json.clone(),
-        slack_challenge: None,
-        used_previous_secret: false,
-    })
+    Ok(msg_id.to_owned())
 }
 
-fn verify_hmac(
-    endpoint: &Endpoint,
+fn verify_hmac_sig(
     cfg: &HmacConfig,
     headers: &HeaderMap,
     body: &[u8],
-    body_json: &serde_json::Value,
     secret: &str,
-) -> Result<Verified, VerifyError> {
+) -> Result<(), VerifyError> {
     let raw_sig = header_str(headers, &cfg.header)
         .ok_or_else(|| VerifyError::MalformedHeader(format!("missing header {}", cfg.header)))?;
     let encoded = if cfg.prefix.is_empty() {
@@ -420,28 +453,10 @@ fn verify_hmac(
     if !ok {
         return Err(VerifyError::InvalidSignature);
     }
-
-    let event_type = extract_field(endpoint.type_from.as_ref(), headers, body_json).unwrap_or_default();
-    let delivery_id = extract_field(endpoint.id_from.as_ref(), headers, body_json)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| sha256_hex(body));
-
-    Ok(Verified {
-        event_type,
-        delivery_id,
-        body_json: body_json.clone(),
-        slack_challenge: None,
-        used_previous_secret: false,
-    })
+    Ok(())
 }
 
-fn verify_bearer(
-    endpoint: &Endpoint,
-    headers: &HeaderMap,
-    body: &[u8],
-    body_json: &serde_json::Value,
-    secret: &str,
-) -> Result<Verified, VerifyError> {
+fn verify_bearer_sig(headers: &HeaderMap, secret: &str) -> Result<(), VerifyError> {
     let auth = header_str(headers, "authorization")
         .ok_or(VerifyError::MissingHeader("Authorization"))?;
     let token = auth
@@ -451,17 +466,5 @@ fn verify_bearer(
     if !bool::from(token.as_bytes().ct_eq(secret.as_bytes())) {
         return Err(VerifyError::InvalidSignature);
     }
-
-    let event_type = extract_field(endpoint.type_from.as_ref(), headers, body_json).unwrap_or_default();
-    let delivery_id = extract_field(endpoint.id_from.as_ref(), headers, body_json)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| sha256_hex(body));
-
-    Ok(Verified {
-        event_type,
-        delivery_id,
-        body_json: body_json.clone(),
-        slack_challenge: None,
-        used_previous_secret: false,
-    })
+    Ok(())
 }

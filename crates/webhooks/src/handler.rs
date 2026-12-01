@@ -1,16 +1,18 @@
 //! Inbound HTTP webhook request pipeline (design doc 231 §2).
 //!
-//! Order of checks (cheapest first):
+//! Order of checks (cheapest first; zero SQLite writes before signature verification):
 //! 1. Method `POST` else `405`
 //! 2. Endpoint id known, file approved (valid MAC'd grant for current file bytes) and enabled else `404`
+//!    (or `503` when a stored grant row exists but the vault/grants key is unavailable)
 //! 3. `allow_ips` CIDR check else `403`
-//! 4. `Content-Length` / streamed body over `max_body` (`http_body_util::Limited`) → `413`
-//! 5. Per-endpoint token bucket (`governor`, default 120/min, burst 60) → `429` (before verification)
-//! 6. Vault sealed or secret missing → `503` (sender retries)
-//! 7. Signature / timestamp verification (previous secret version accepted within `grace`) → `401`
-//! 8. Slack `url_verification` → `200 {"challenge": …}` without persist or dispatch
-//! 9. Duplicate delivery id within 24 h → `200 {"duplicate": true}`
-//! 10. Persist to SQLite + spawn async dispatch via [`crate::wire::Host`] → `202 {"id": "<event id>"}`
+//! 4. `Content-Length` pre-check over `max_body` → `413`
+//! 5. Per-endpoint token bucket (`governor`, default 120/min, burst 60) → `429` (before reading body)
+//! 6. Vault sealed or secret missing → `503` (before reading body; sender retries)
+//! 7. Stream body bounded by `http_body_util::Limited` → `413`
+//! 8. Signature / timestamp verification (previous secret version accepted within `grace`; JSON parsed only after sig passes) → `401`
+//! 9. Slack `url_verification` → `200 {"challenge": …}` without persist or dispatch
+//! 10. Duplicate delivery id within 24 h → `200 {"duplicate": true}`
+//! 11. Persist to SQLite + spawn async dispatch via [`crate::wire::Host`] → `202 {"id": "<event id>"}`
 
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
@@ -88,11 +90,7 @@ impl WebhookHandler {
             if let Some(id) = endpoint_id
                 && let Some(name) = self.service.endpoint_name_by_id(id)
             {
-                let _ = self
-                    .service
-                    .store()
-                    .record_rejected(&name, "method_not_allowed")
-                    .await;
+                self.service.record_rejected(&name, "method_not_allowed");
                 tracing::info!(endpoint = %name, method = %req.method(), "webhooks: rejected 405");
             }
             return json_response(
@@ -101,7 +99,7 @@ impl WebhookHandler {
             );
         }
 
-        // 2. Endpoint id known, file approved, and enabled else 404.
+        // 2. Endpoint id known, file approved, and enabled else 404 (or 503 if stored grant cannot be verified yet).
         let Some(id) = endpoint_id else {
             return json_response(
                 StatusCode::NOT_FOUND,
@@ -110,8 +108,16 @@ impl WebhookHandler {
         };
         let endpoint = match self.service.lookup_active_by_id(id) {
             EndpointLookup::Active(ep) => ep,
+            EndpointLookup::VaultUnavailable { name } => {
+                self.service.record_rejected(&name, "vault_unavailable");
+                tracing::warn!(endpoint = %name, "webhooks: rejected 503 (grants key unavailable)");
+                return json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    serde_json::json!({ "error": "vault unavailable" }),
+                );
+            }
             EndpointLookup::Inactive { name, reason } => {
-                let _ = self.service.store().record_rejected(&name, reason).await;
+                self.service.record_rejected(&name, reason);
                 tracing::info!(endpoint = %name, reason, "webhooks: rejected 404");
                 return json_response(
                     StatusCode::NOT_FOUND,
@@ -129,11 +135,7 @@ impl WebhookHandler {
         // 3. allow_ips else 403.
         let visitor_ip = visitor.ip().to_canonical();
         if !endpoint.allows_ip(visitor_ip) {
-            let _ = self
-                .service
-                .store()
-                .record_rejected(&endpoint.name, "ip_denied")
-                .await;
+            self.service.record_rejected(&endpoint.name, "ip_denied");
             tracing::info!(
                 endpoint = %endpoint.name,
                 visitor = %visitor_ip,
@@ -145,7 +147,7 @@ impl WebhookHandler {
             );
         }
 
-        // 4a. Content-Length pre-check → 413.
+        // 4. Content-Length pre-check → 413 (before rate limit or reading body).
         if let Some(cl) = req
             .headers()
             .get(header::CONTENT_LENGTH)
@@ -153,11 +155,8 @@ impl WebhookHandler {
             .and_then(|s| s.trim().parse::<u64>().ok())
             && cl > endpoint.max_body
         {
-            let _ = self
-                .service
-                .store()
-                .record_rejected(&endpoint.name, "payload_too_large")
-                .await;
+            self.service
+                .record_rejected(&endpoint.name, "payload_too_large");
             tracing::info!(
                 endpoint = %endpoint.name,
                 content_length = cl,
@@ -170,53 +169,9 @@ impl WebhookHandler {
             );
         }
 
-        // 4b. Streamed body bounded by http_body_util::Limited → 413.
-        let (parts, body) = req.into_parts();
-        let limit = usize::try_from(endpoint.max_body).unwrap_or(usize::MAX);
-        let limited = Limited::new(body, limit);
-        let body_bytes = match limited.collect().await {
-            Ok(collected) => collected.to_bytes(),
-            Err(err) => {
-                if err.downcast_ref::<LengthLimitError>().is_some() {
-                    let _ = self
-                        .service
-                        .store()
-                        .record_rejected(&endpoint.name, "payload_too_large")
-                        .await;
-                    tracing::info!(
-                        endpoint = %endpoint.name,
-                        max_body = endpoint.max_body,
-                        "webhooks: rejected 413 (streamed)"
-                    );
-                    return json_response(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        serde_json::json!({ "error": "payload too large" }),
-                    );
-                }
-                let _ = self
-                    .service
-                    .store()
-                    .record_rejected(&endpoint.name, "body_read_error")
-                    .await;
-                tracing::info!(
-                    endpoint = %endpoint.name,
-                    error = %err,
-                    "webhooks: rejected 400 (body read error)"
-                );
-                return json_response(
-                    StatusCode::BAD_REQUEST,
-                    serde_json::json!({ "error": "failed to read request body" }),
-                );
-            }
-        };
-
-        // 5. Per-endpoint token bucket → 429 (before verification).
+        // 5. Per-endpoint token bucket → 429 (before reading body or verifying).
         if let Err(retry_after_s) = self.service.check_rate_limit(&endpoint.name) {
-            let _ = self
-                .service
-                .store()
-                .record_rejected(&endpoint.name, "rate_limited")
-                .await;
+            self.service.record_rejected(&endpoint.name, "rate_limited");
             tracing::info!(
                 endpoint = %endpoint.name,
                 retry_after_s,
@@ -232,13 +187,10 @@ impl WebhookHandler {
             return resp;
         }
 
-        // 6. Vault sealed or secret missing → 503 (sender retries).
+        // 6. Vault sealed or secret missing → 503 (before reading body; sender retries).
         let Some(vault) = self.service.vault() else {
-            let _ = self
-                .service
-                .store()
-                .record_rejected(&endpoint.name, "vault_unavailable")
-                .await;
+            self.service
+                .record_rejected(&endpoint.name, "vault_unavailable");
             tracing::warn!(endpoint = %endpoint.name, "webhooks: rejected 503 (no vault)");
             return json_response(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -246,11 +198,7 @@ impl WebhookHandler {
             );
         };
         if vault.is_sealed() {
-            let _ = self
-                .service
-                .store()
-                .record_rejected(&endpoint.name, "vault_sealed")
-                .await;
+            self.service.record_rejected(&endpoint.name, "vault_sealed");
             tracing::warn!(endpoint = %endpoint.name, "webhooks: rejected 503 (vault sealed)");
             return json_response(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -258,11 +206,8 @@ impl WebhookHandler {
             );
         }
         let Some(current_secret) = vault.get(&endpoint.secret, 0) else {
-            let _ = self
-                .service
-                .store()
-                .record_rejected(&endpoint.name, "secret_missing")
-                .await;
+            self.service
+                .record_rejected(&endpoint.name, "secret_missing");
             tracing::warn!(
                 endpoint = %endpoint.name,
                 secret = %endpoint.secret,
@@ -274,13 +219,45 @@ impl WebhookHandler {
             );
         };
 
-        // 7. Signature and timestamp verification (with grace window for back=1).
+        // 7. Streamed body bounded by http_body_util::Limited → 413.
+        let (parts, body) = req.into_parts();
+        let limit = usize::try_from(endpoint.max_body).unwrap_or(usize::MAX);
+        let limited = Limited::new(body, limit);
+        let body_bytes = match limited.collect().await {
+            Ok(collected) => collected.to_bytes(),
+            Err(err) => {
+                if err.downcast_ref::<LengthLimitError>().is_some() {
+                    self.service
+                        .record_rejected(&endpoint.name, "payload_too_large");
+                    tracing::info!(
+                        endpoint = %endpoint.name,
+                        max_body = endpoint.max_body,
+                        "webhooks: rejected 413 (streamed)"
+                    );
+                    return json_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        serde_json::json!({ "error": "payload too large" }),
+                    );
+                }
+                self.service
+                    .record_rejected(&endpoint.name, "body_read_error");
+                tracing::info!(
+                    endpoint = %endpoint.name,
+                    error = %err,
+                    "webhooks: rejected 400 (body read error)"
+                );
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({ "error": "failed to read request body" }),
+                );
+            }
+        };
+
+        // 8. Signature and timestamp verification (read-only rotation lookup; JSON parsed only after sig passes).
         let now_ms = self.service.now_ms();
         let prev_secret = vault.get(&endpoint.secret, 1);
         let rotated_ms = if prev_secret.is_some() {
-            self.service
-                .resolve_rotated_ms(&vault, &endpoint, now_ms)
-                .await
+            self.service.resolve_rotated_ms(&vault, &endpoint).await
         } else {
             None
         };
@@ -295,11 +272,7 @@ impl WebhookHandler {
         ) {
             Ok(v) => v,
             Err(e) => {
-                let _ = self
-                    .service
-                    .store()
-                    .record_rejected(&endpoint.name, "unauthorized")
-                    .await;
+                self.service.record_rejected(&endpoint.name, "unauthorized");
                 tracing::info!(
                     endpoint = %endpoint.name,
                     error = %e,
@@ -311,6 +284,11 @@ impl WebhookHandler {
                 );
             }
         };
+
+        // Post-verification: observe secret version for rotation tracking.
+        self.service
+            .record_secret_version(&vault, &endpoint, now_ms)
+            .await;
 
         // 8. Slack url_verification → 200 {"challenge": …} without persist or dispatch.
         if let Some(challenge) = verified.slack_challenge {
