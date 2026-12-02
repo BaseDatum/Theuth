@@ -162,15 +162,18 @@ export function writeOutlinePref(open: boolean, storage: Pick<Storage, 'setItem'
 
 /** Live headings from `provider`'s Yjs fragment, re-computed only when headings actually change. */
 export function useNoteHeadings(provider: EngineProvider | null): readonly OutlineHeading[] {
-  const [headings, setHeadings] = useState<readonly OutlineHeading[]>(() =>
-    provider ? extractHeadings(provider.doc.getXmlFragment(FRAGMENT)) : EMPTY_HEADINGS,
-  )
+  const getFrag = (p: EngineProvider | null) =>
+    p?.doc && typeof p.doc.getXmlFragment === 'function' ? p.doc.getXmlFragment(FRAGMENT) : null
+  const [headings, setHeadings] = useState<readonly OutlineHeading[]>(() => {
+    const frag = getFrag(provider)
+    return frag ? extractHeadings(frag) : EMPTY_HEADINGS
+  })
   useEffect(() => {
-    if (!provider) {
+    const fragment = getFrag(provider)
+    if (!fragment) {
       setHeadings(EMPTY_HEADINGS)
       return
     }
-    const fragment = provider.doc.getXmlFragment(FRAGMENT)
     const sync = () => {
       const next = extractHeadings(fragment)
       setHeadings((prev) => (headingsEqual(prev, next) ? prev : next))
@@ -184,15 +187,18 @@ export function useNoteHeadings(provider: EngineProvider | null): readonly Outli
 
 /** Live word/character/reading-time stats from `provider`'s Yjs fragment (throttled during fast typing). */
 export function useNoteStats(provider: EngineProvider | null): NoteStats {
-  const [stats, setStats] = useState<NoteStats>(() =>
-    provider ? statsFromFragment(provider.doc.getXmlFragment(FRAGMENT)) : EMPTY_STATS,
-  )
+  const getFrag = (p: EngineProvider | null) =>
+    p?.doc && typeof p.doc.getXmlFragment === 'function' ? p.doc.getXmlFragment(FRAGMENT) : null
+  const [stats, setStats] = useState<NoteStats>(() => {
+    const frag = getFrag(provider)
+    return frag ? statsFromFragment(frag) : EMPTY_STATS
+  })
   useEffect(() => {
-    if (!provider) {
+    const fragment = getFrag(provider)
+    if (!fragment) {
       setStats(EMPTY_STATS)
       return
     }
-    const fragment = provider.doc.getXmlFragment(FRAGMENT)
     let timer: ReturnType<typeof setTimeout> | undefined
     const compute = () => {
       timer = undefined
@@ -445,7 +451,7 @@ export function NoteOutline({ docId, headings, stats, onClose, className }: Note
             aria-label="Hide outline"
             title="Hide outline"
             onClick={onClose}
-            className="flex size-6 items-center justify-center rounded-md text-fg-tertiary transition-colors duration-150 hover:bg-layer-2 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex size-6 items-center justify-center rounded-md text-fg-tertiary transition-colors duration-150 hover:bg-layer-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <X className="size-3.5" aria-hidden />
           </button>
@@ -475,10 +481,10 @@ export function NoteOutline({ docId, headings, stats, onClose, className }: Note
                         ? 'text-xs'
                         : 'text-[11.5px]',
                   active
-                    ? 'border-fg-accent bg-layer-2/70 font-medium text-fg-primary'
+                    ? 'border-fg-accent bg-layer-2/70 font-medium text-foreground'
                     : h.level >= 4
-                      ? 'border-transparent text-fg-tertiary hover:border-border-strong hover:bg-layer-2/40 hover:text-fg-primary'
-                      : 'border-transparent text-fg-secondary hover:border-border-strong hover:bg-layer-2/40 hover:text-fg-primary',
+                      ? 'border-transparent text-fg-tertiary hover:border-border-strong hover:bg-layer-2/40 hover:text-foreground'
+                      : 'border-transparent text-fg-secondary hover:border-border-strong hover:bg-layer-2/40 hover:text-foreground',
                 )}
               >
                 <span className="truncate">{h.text}</span>

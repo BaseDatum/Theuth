@@ -213,6 +213,7 @@ export function DocumentPage({
   columnRef,
   above,
   rail,
+  railClassName,
   below,
   children,
   actions,
@@ -226,6 +227,8 @@ export function DocumentPage({
   columnRef?: Ref<HTMLDivElement>
   above?: ReactNode
   rail?: ReactNode
+  /** Optional class override for the desktop rail `<aside>` (defaults to `w-[260px]`). */
+  railClassName?: string
   below?: ReactNode
   children?: ReactNode
   backTo: '/knowledge' | '/notes' | '/notebooks'
@@ -262,7 +265,7 @@ export function DocumentPage({
           )}
         </div>
         {!mobile && rail && (
-          <aside className="w-[260px] shrink-0 overflow-y-auto border-l border-border-subtle">{rail}</aside>
+          <aside className={cn('w-[260px] shrink-0 overflow-y-auto border-l border-border-subtle', railClassName)}>{rail}</aside>
         )}
       </div>
       {below}
