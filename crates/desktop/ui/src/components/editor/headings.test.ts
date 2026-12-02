@@ -35,4 +35,34 @@ test('every heading level renders at its own size, re-rendered on a level change
   editor.updateBlock(id, { props: { level: 1 } })
   expect(getComputedStyle(root.querySelector('[data-prev-level="6"]')!).getPropertyValue('--prev-level').trim()).toBe('14px')
   editor.unmount()
+  root.remove()
+})
+
+test('theuth:// citation badges keep font-size:0 only for citation/locator/empty links; titled note links remain readable', () => {
+  const editor = document.body.appendChild(document.createElement('div'))
+  editor.className = 'bn-editor'
+  const inline = editor.appendChild(document.createElement('div'))
+  inline.className = 'bn-inline-content'
+
+  const noteLink = inline.appendChild(document.createElement('a'))
+  noteLink.setAttribute('href', 'theuth://notes/note-123')
+  noteLink.textContent = 'Project Roadmap'
+
+  const citeLink = inline.appendChild(document.createElement('a'))
+  citeLink.setAttribute('href', 'theuth://sources/src-1#b12')
+  citeLink.textContent = '1'
+
+  const noteBlockCite = inline.appendChild(document.createElement('a'))
+  noteBlockCite.setAttribute('href', 'theuth://notes/note-123#b4')
+  noteBlockCite.textContent = '2'
+
+  const emptyLink = inline.appendChild(document.createElement('a'))
+  emptyLink.setAttribute('href', 'theuth://notes/note-123')
+
+  expect(getComputedStyle(noteLink).fontSize).not.toBe('0px')
+  expect(getComputedStyle(citeLink).fontSize).toBe('0px')
+  expect(getComputedStyle(noteBlockCite).fontSize).toBe('0px')
+  expect(getComputedStyle(emptyLink).fontSize).toBe('0px')
+
+  editor.remove()
 })

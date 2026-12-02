@@ -1451,82 +1451,84 @@ html .bn-root :is(button, [role="button"], .bn-toggle-button, .bn-toggle-add-blo
   box-shadow: 0 0 0 1px var(--share-amber);
 }
 
-/* Note outline / table-of-contents rail (used by the outline lane). */
-.note-outline {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 14px 12px;
-  font-size: 13px;
-  line-height: 1.4;
-  color: var(--fg-secondary);
-}
-.note-outline-title {
-  margin: 0 0 6px;
-  padding: 0 8px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--fg-tertiary);
-}
-.note-outline-empty {
-  padding: 6px 8px;
-  font-size: 12px;
-  color: var(--fg-tertiary);
-}
-.note-outline-list {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.note-outline-item {
-  display: block;
-  width: 100%;
-  padding: 5px 8px;
-  border: none;
-  border-left: 2px solid transparent;
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  background: transparent;
-  color: var(--fg-secondary);
-  text-align: left;
-  text-decoration: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-.note-outline-item:hover {
-  background-color: var(--bg-layer-2);
-  color: var(--fg-primary);
-}
-.note-outline-item:focus-visible {
-  outline: 2px solid var(--fg-accent);
-  outline-offset: -2px;
-}
-.note-outline-item[aria-current="true"],
-.note-outline-item[aria-current="location"],
-.note-outline-item[data-active="true"] {
-  border-left-color: var(--fg-accent);
-  background-color: color-mix(in oklab, var(--fg-accent) 10%, transparent);
-  color: var(--fg-accent);
-  font-weight: 500;
-}
-.note-outline-item[data-level="2"] {
-  padding-left: 16px;
-}
-.note-outline-item[data-level="3"] {
-  padding-left: 24px;
-}
-.note-outline-item[data-level="4"],
-.note-outline-item[data-level="5"],
-.note-outline-item[data-level="6"] {
-  padding-left: 32px;
-  font-size: 12px;
+/* Note outline / table-of-contents rail (used by the outline lane). Layered in `components` so Tailwind utilities win. */
+@layer components {
+  .note-outline {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 14px 12px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--fg-secondary);
+  }
+  .note-outline-title {
+    margin: 0 0 6px;
+    padding: 0 8px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--fg-tertiary);
+  }
+  .note-outline-empty {
+    padding: 6px 8px;
+    font-size: 12px;
+    color: var(--fg-tertiary);
+  }
+  .note-outline-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .note-outline-item {
+    display: block;
+    width: 100%;
+    padding: 5px 8px;
+    border: none;
+    border-left: 2px solid transparent;
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    background: transparent;
+    color: var(--fg-secondary);
+    text-align: left;
+    text-decoration: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .note-outline-item:hover {
+    background-color: var(--bg-layer-2);
+    color: var(--fg-primary);
+  }
+  .note-outline-item:focus-visible {
+    outline: 2px solid var(--fg-accent);
+    outline-offset: -2px;
+  }
+  .note-outline-item[aria-current="true"],
+  .note-outline-item[aria-current="location"],
+  .note-outline-item[data-active="true"] {
+    border-left-color: var(--fg-accent);
+    background-color: color-mix(in oklab, var(--fg-accent) 10%, transparent);
+    color: var(--fg-accent);
+    font-weight: 500;
+  }
+  .note-outline-item[data-level="2"] {
+    padding-left: 16px;
+  }
+  .note-outline-item[data-level="3"] {
+    padding-left: 24px;
+  }
+  .note-outline-item[data-level="4"],
+  .note-outline-item[data-level="5"],
+  .note-outline-item[data-level="6"] {
+    padding-left: 32px;
+    font-size: 12px;
+  }
 }
 
 /* Image lightbox subtle entrance animation. */
