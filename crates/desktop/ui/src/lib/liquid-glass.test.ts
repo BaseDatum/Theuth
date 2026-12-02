@@ -250,7 +250,16 @@ describe('liquid-glass.css guards', () => {
     const barRule = stripRules.find((r) => r.selector.trim() === 'html[data-glass="on"] [data-glass-header]')
     expect(barRule).toBeDefined()
     expect(barRule!.body).toMatch(/height\s*:\s*var\(--lg-titlebar-h\)/)
-    expect(barRule!.body).toMatch(/border-bottom\s*:\s*1px\s+solid\s+var\(--lg-hairline\)/)
+    // Seamless over sidebar: no full-width bottom hairline on the strip itself; hairline sits only on content (`sidebar-inset`).
+    expect(barRule!.body).toMatch(/border-bottom\s*:\s*none/)
+    const insetTopRule = stripRules.find(
+      (r) => r.selector.trim() === 'html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-slot="sidebar-inset"]',
+    )
+    expect(insetTopRule).toBeDefined()
+    expect(insetTopRule!.body).toMatch(/border-top\s*:\s*1px\s+solid\s+var\(--lg-hairline\)/)
+    const sidebarHeaderRule = rules.find((r) => r.selector.trim() === 'html[data-glass="on"] [data-slot="sidebar-header"]')
+    expect(sidebarHeaderRule).toBeDefined()
+    expect(sidebarHeaderRule!.body).toMatch(/border-bottom\s*:\s*none/)
     expect(
       stripRules.some((r) => r.selector.includes(':not([data-window-glass="on"])') && r.body.includes('--lg-alpha-sidebar')),
     ).toBe(true)

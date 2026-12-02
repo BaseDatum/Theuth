@@ -41,30 +41,30 @@ html[data-glass="on"] {
   /* Directional specular rim (198 native NSGlassEffectView: brighter top-left & bottom-right corners, quiet mid-edges). */
   --lg-composer-rim: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.78) 0%,
-    rgba(255, 255, 255, 0.22) 18%,
-    rgba(26, 22, 18, 0.03) 40%,
-    rgba(26, 22, 18, 0.03) 60%,
-    rgba(255, 255, 255, 0.18) 82%,
-    rgba(255, 255, 255, 0.62) 100%
+    rgba(255, 255, 255, 0.48) 0%,
+    rgba(255, 255, 255, 0.14) 18%,
+    rgba(26, 22, 18, 0.02) 40%,
+    rgba(26, 22, 18, 0.02) 60%,
+    rgba(255, 255, 255, 0.11) 82%,
+    rgba(255, 255, 255, 0.38) 100%
   );
   --lg-composer-rim-focus: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.9) 0%,
-    rgba(255, 255, 255, 0.28) 18%,
-    rgba(26, 22, 18, 0.05) 40%,
-    rgba(26, 22, 18, 0.05) 60%,
-    rgba(255, 255, 255, 0.24) 82%,
-    rgba(255, 255, 255, 0.74) 100%
+    rgba(255, 255, 255, 0.58) 0%,
+    rgba(255, 255, 255, 0.18) 18%,
+    rgba(26, 22, 18, 0.03) 40%,
+    rgba(26, 22, 18, 0.03) 60%,
+    rgba(255, 255, 255, 0.15) 82%,
+    rgba(255, 255, 255, 0.46) 100%
   );
   --lg-overlay-rim: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.56) 0%,
-    rgba(255, 255, 255, 0.16) 18%,
-    rgba(26, 22, 18, 0.02) 40%,
-    rgba(26, 22, 18, 0.02) 60%,
-    rgba(255, 255, 255, 0.14) 82%,
-    rgba(255, 255, 255, 0.44) 100%
+    rgba(255, 255, 255, 0.34) 0%,
+    rgba(255, 255, 255, 0.1) 18%,
+    rgba(26, 22, 18, 0.015) 40%,
+    rgba(26, 22, 18, 0.015) 60%,
+    rgba(255, 255, 255, 0.08) 82%,
+    rgba(255, 255, 255, 0.27) 100%
   );
   --lg-pill: color-mix(in oklab, #1a1612 7%, transparent);
 
@@ -101,30 +101,30 @@ html[data-glass="on"].dark {
   --lg-composer-border-focus: rgba(255, 255, 255, 0.09);
   --lg-composer-rim: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.38) 0%,
-    rgba(255, 255, 255, 0.1) 18%,
-    rgba(255, 255, 255, 0.03) 40%,
-    rgba(255, 255, 255, 0.03) 60%,
-    rgba(255, 255, 255, 0.1) 82%,
-    rgba(255, 255, 255, 0.3) 100%
-  );
-  --lg-composer-rim-focus: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.48) 0%,
-    rgba(255, 255, 255, 0.14) 18%,
-    rgba(255, 255, 255, 0.05) 40%,
-    rgba(255, 255, 255, 0.05) 60%,
-    rgba(255, 255, 255, 0.14) 82%,
-    rgba(255, 255, 255, 0.38) 100%
-  );
-  --lg-overlay-rim: linear-gradient(
-    135deg,
     rgba(255, 255, 255, 0.24) 0%,
     rgba(255, 255, 255, 0.06) 18%,
     rgba(255, 255, 255, 0.02) 40%,
     rgba(255, 255, 255, 0.02) 60%,
     rgba(255, 255, 255, 0.06) 82%,
-    rgba(255, 255, 255, 0.18) 100%
+    rgba(255, 255, 255, 0.19) 100%
+  );
+  --lg-composer-rim-focus: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.3) 0%,
+    rgba(255, 255, 255, 0.08) 18%,
+    rgba(255, 255, 255, 0.03) 40%,
+    rgba(255, 255, 255, 0.03) 60%,
+    rgba(255, 255, 255, 0.08) 82%,
+    rgba(255, 255, 255, 0.24) 100%
+  );
+  --lg-overlay-rim: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.15) 0%,
+    rgba(255, 255, 255, 0.04) 18%,
+    rgba(255, 255, 255, 0.01) 40%,
+    rgba(255, 255, 255, 0.01) 60%,
+    rgba(255, 255, 255, 0.04) 82%,
+    rgba(255, 255, 255, 0.11) 100%
   );
   --lg-pill: rgba(232, 220, 200, 0.09);
 
@@ -265,8 +265,9 @@ html[data-glass="on"] .theuth-paper {
 }
 
 /* 198 §9 (`79e814ed3`): thin 32 px full-width macOS top strip holding the traffic lights & drag region above both
- * sidebar and content, tinted like `footer[data-status-bar]` with a bottom hairline. Everything below shifts down by
- * `--titlebar-h` so the 52 px sidebar & content headers align below the traffic lights without `pl-20` / `pl-6` pads. */
+ * sidebar and content, tinted like `footer[data-status-bar]`. The hairline lives only on the top edge of
+ * `[data-slot="sidebar-inset"]` (content column) so the top strip and sidebar read as one seamless surface across
+ * expanded, resized, and collapsed-rail states. Everything below shifts down by `--titlebar-h`. */
 @media (min-width: 768px) {
   html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) {
     --titlebar-h: var(--lg-titlebar-h);
@@ -277,7 +278,7 @@ html[data-glass="on"] .theuth-paper {
     width: 100%;
     height: var(--lg-titlebar-h);
     flex-shrink: 0;
-    border-bottom: 1px solid var(--lg-hairline);
+    border-bottom: none;
   }
 
   html[data-glass="on"]:not([data-window-glass="on"]) [data-glass-header] {
@@ -286,6 +287,11 @@ html[data-glass="on"] .theuth-paper {
 
   html[data-glass="on"][data-window-glass="on"] [data-glass-header] {
     background-color: transparent;
+  }
+
+  /* Subtle top edge only over the content column (`sidebar-inset`), leaving the strip↔sidebar join seamless (198 parity). */
+  html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-slot="sidebar-inset"] {
+    border-top: 1px solid var(--lg-hairline);
   }
 
   html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-slot="sidebar-container"] {
@@ -323,8 +329,12 @@ html[data-glass="on"] .theuth-paper {
   }
 }
 
-/* Quiet 52px top row in normal flow: transparent over sidebar/content, whisper hairline where a header carries a border. */
-html[data-glass="on"] [data-slot="sidebar-header"],
+/* Quiet 52px top row in normal flow: sidebar header stays seamless with no bottom line; content headers keep a whisper hairline where bordered. */
+html[data-glass="on"] [data-slot="sidebar-header"] {
+  background: transparent;
+  border-bottom: none;
+}
+
 html[data-glass="on"] header[data-header-tier],
 html[data-glass="on"] header:has(> [data-slot="tabs"]),
 html[data-glass="on"] [data-slot="sidebar-inset"] header.h-\[52px\] {
