@@ -1,0 +1,138 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+:root{--fg:var(--foreground,#e9e6e1);--bd:var(--border,#2c2c30);--card:var(--card,#17171a);--pr:var(--primary,#d68a4c)}
+body{margin:0;font-family:var(--font-sans,-apple-system,system-ui,sans-serif);color:var(--fg);font-size:13px}
+h2{font-size:15px;margin:22px 0 4px}h2:first-child{margin-top:0}.sub{margin:0 0 12px;opacity:.7;line-height:1.45}
+.row{display:flex;flex-wrap:wrap;gap:14px}
+.cell{flex:1 1 150px}.cell.w{flex:1 1 330px}.cell.full{flex:1 1 100%}
+.cap-t{font-size:11.5px;opacity:.75;margin-top:6px;line-height:1.35}.cap-t b{opacity:1;color:var(--fg)}
+.desk{background:#050505;border-radius:8px;position:relative;overflow:hidden;font:10px/1.5 var(--font-mono,ui-monospace,monospace);color:#4d4d4d;padding:10px 10px 10px 70px;box-sizing:border-box;white-space:pre;border:1px solid #1d1d20}
+.pill{position:absolute;left:10px;top:12px;width:44px;background:rgba(38,38,42,.95);border:1px solid #3a3a3f;border-radius:22px;display:flex;flex-direction:column;align-items:center;padding:6px 0;gap:2px;box-shadow:0 4px 14px rgba(0,0,0,.5)}
+.pill.off{opacity:.55}
+.ic{position:relative;width:32px;height:32px;border-radius:9px;display:flex;align-items:center;justify-content:center;color:#b4b4ba}
+.ic svg,.s svg{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.ic svg{width:17px;height:17px}
+.ic.on{background:rgba(255,255,255,.11);color:#fff}
+.sep{width:22px;height:1px;background:#3a3a3f;margin:3px 0}
+.badge{position:absolute;top:1px;right:-1px;min-width:14px;height:14px;border-radius:7px;background:var(--pr);color:#111;font:600 9px/14px var(--font-sans,system-ui);text-align:center;padding:0 3px;box-sizing:border-box}
+.gd{position:absolute;bottom:5px;right:5px;width:6px;height:6px;border-radius:50%;background:#3fae5a;box-shadow:0 0 0 2px #26262a}
+.err{position:absolute;bottom:-3px;left:50%;transform:translateX(-50%);width:5px;height:5px;border-radius:50%;background:#d0453a}
+.tip{position:absolute;left:62px;background:#2b2b30;border:1px solid #3a3a3f;color:#eee;font:11px var(--font-sans,system-ui);padding:3px 8px;border-radius:6px;white-space:nowrap}
+.pop{position:absolute;left:62px;width:268px;background:rgba(30,30,34,.98);border:1px solid #3a3a3f;border-radius:12px;font:12px/1.3 var(--font-sans,system-ui);color:#e8e8ea;white-space:normal;box-shadow:0 10px 30px rgba(0,0,0,.6);padding:4px 0 6px}
+.ph{display:flex;align-items:center;gap:7px;padding:7px 10px 6px;border-bottom:1px solid #313136;margin-bottom:3px;font-weight:600}
+.s{display:inline-flex}.s svg{width:14px;height:14px}
+.ph .n{opacity:.5;font-weight:400}.ph .acts{margin-left:auto;display:flex;gap:6px;opacity:.6}
+.r{display:flex;align-items:center;gap:7px;padding:5px 8px;border-radius:6px;margin:0 4px}
+.r.hl{background:rgba(255,255,255,.09);outline:1px solid rgba(255,255,255,.12)}
+.r .ti{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.r .tm{opacity:.45;font-size:10.5px}.fork{color:#3fae5a;font-size:10.5px;display:inline-flex;align-items:center;gap:2px}
+.d{width:7px;height:7px;border-radius:50%;flex:none}
+.run{background:#3fae5a;animation:p 1s infinite alternate}.need{background:var(--pr)}.idle{border:1.5px solid #777;box-sizing:border-box}.ok{background:#4a4a50}
+@keyframes p{to{opacity:.35}}
+.all{padding:6px 12px 2px;font-size:11px;opacity:.55}
+.top{position:absolute;left:50%;top:0;transform:translateX(-50%);width:440px;max-width:calc(100% - 90px);background:rgba(30,30,34,.98);border:1px solid #3a3a3f;border-top:none;border-radius:0 0 16px 16px;font:12px/1.4 var(--font-sans,system-ui);color:#e8e8ea;white-space:normal;box-shadow:0 14px 40px rgba(0,0,0,.65)}
+.th{display:flex;align-items:center;gap:8px;padding:10px 12px 8px;border-bottom:1px solid #313136}
+.th .t{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.th .meta{opacity:.5;font-size:11px;white-space:nowrap}
+.btn{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:7px;font-size:11px;font-weight:600;white-space:nowrap}
+.btn.pri{background:var(--pr);color:#151515}.btn.gh{background:rgba(255,255,255,.08);color:#ddd}
+.btn .k{opacity:.6;font-weight:500}
+.body{padding:8px 12px;display:flex;flex-direction:column;gap:7px;max-height:200px;overflow:hidden}
+.msg{opacity:.9}.msg.me{align-self:flex-end;background:rgba(255,255,255,.07);padding:5px 9px;border-radius:10px;max-width:80%}
+.tool{font:10.5px var(--font-mono,ui-monospace,monospace);opacity:.55}
+.subs{display:flex;gap:6px;flex-wrap:wrap}.chip{font-size:10.5px;padding:2px 7px;border-radius:6px;background:rgba(63,174,90,.14);color:#6fcf86;display:inline-flex;align-items:center;gap:4px}
+.reply{display:flex;align-items:center;gap:6px;margin:4px 10px 10px;padding:6px 8px;border:1px solid #3a3a3f;border-radius:10px}
+.reply .ph2{flex:1;opacity:.4}.reply .s{opacity:.6}.reply .send{width:22px;height:22px;border-radius:6px;background:var(--pr);color:#151515;display:flex;align-items:center;justify-content:center}
+.foot{padding:0 12px 8px;font-size:10.5px;opacity:.45}
+.opt{display:flex;gap:6px;padding:2px 12px 8px}
+.sliver{position:absolute;left:0;top:70px;width:5px;height:150px;border-radius:0 4px 4px 0;background:#3a3a3f}
+</style></head><body>
+
+<h2>1 · The pill, every state</h2>
+<p class="sub">One capsule. Same icons and the same order as the app's collapsed rail: Broadcast · Inbox · New chat, then Active · Pinned · your projects, then Settings at the bottom. The app's Expand, Search, Workspace and the page links (Tasks, Agents, Notes…) are left out.</p>
+<div class="row" id="states"></div>
+
+<h2>2 · Popovers: hover a section</h2>
+<p class="sub">These match the app's rail popovers: a header with icon, name and count, then the chats with their status, subagents and time. Clicking a row opens that chat in the top-of-screen view, not in the main app.</p>
+<div class="row" id="pops"></div>
+
+<h2>3 · Click a chat → it opens at the top of the screen</h2>
+<p class="sub">The companion's top panel drops down with that chat: the latest messages, running subagents and a reply box (Point · Talk · Send). <b>Open in theuth ⌘O</b> moves it into the main app.</p>
+<div class="row"><div class="cell full"><div class="desk" style="height:400px" id="flow"></div></div></div>
+
+<h2>4 · The top three buttons</h2>
+<p class="sub">These open the same top panel: Inbox shows the card you answer now, New chat shows an empty composer, and Broadcast sends one message to several chats.</p>
+<div class="row" id="topbtns"></div>
+
+<script>
+const P={
+megaphone:'<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>',
+inbox:'<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+pen:'<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.4 2.6a1 1 0 0 1 3 3l-9 9a2 2 0 0 1-.85.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.85z"/>',
+zap:'<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+pin:'<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+rocket:'<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>',
+folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+settings:'<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
+more:'<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+up:'<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+ext:'<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3"/>',
+fork:'<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>',
+mic:'<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v4"/>',
+cross:'<circle cx="12" cy="12" r="10"/><path d="M22 12h-4M6 12H2M12 6V2M12 22v-4"/>'};
+const S=(k,sz,col)=>`<span class="s"${col?` style="color:${col}"`:''}><svg viewBox="0 0 24 24"${sz?` style="width:${sz}px;height:${sz}px"`:''}>${P[k]}</svg></span>`;
+const CARN='#c9573f';
+const ic=(k,o={})=>`<div class="ic${o.on?' on':''}"${o.col?` style="color:${o.col}"`:''}><svg viewBox="0 0 24 24">${P[k]}</svg>${o.badge?`<span class="badge">${o.badge}</span>`:''}${o.dot?'<span class="gd"></span>':''}${o.err?'<span class="err"></span>':''}</div>`;
+const sep='<div class="sep"></div>';
+// on: which item is highlighted
+function pill(o={}){const on=o.on||'';return `<div class="pill${o.off?' off':''}">${ic('megaphone',{on:on=='b'})}${ic('inbox',{badge:o.badge,on:on=='i'})}${ic('pen',{on:on=='n'})}${sep}${ic('zap',{dot:o.run,on:on=='a'})}${ic('pin',{on:on=='p'})}${ic('rocket',{col:CARN,on:on=='t'})}${ic('folder',{on:on=='h'})}${sep}${ic('settings',{err:o.err})}</div>`}
+const term=`$ cargo build -p theuth-desktop
+   Compiling theuth-companion v0.149.3
+    Finished dev in 41.2s
+$ s3 cp target/theuth.dmg s3://rel/
+upload: theuth.dmg
+{
+  "version": "0.212.0",
+  "platforms": {
+    "darwin-aarch64": {
+      "url": "https://rel/theuth.dmg"
+    }
+  }
+}`;
+const desk=(h,inner,extra='')=>`<div class="desk" style="height:${h}px">${term}${inner}</div>`;
+const cell=(cls,inner,t)=>`<div class="cell ${cls}">${inner}<div class="cap-t">${t}</div></div>`;
+
+document.getElementById('states').innerHTML=[
+cell('',desk(380,pill()),'<b>Idle</b> — nothing running, nothing waiting. No dots or badges.'),
+cell('',desk(380,pill({run:1})),'<b>Running</b> — green dot on Active, as in the app.'),
+cell('',desk(380,pill({run:1,badge:3})),'<b>Needs you</b> — Inbox count badge (questions, approvals, reviews).'),
+cell('',desk(380,pill({run:1,on:'t'})+'<div class="tip" style="top:214px">Theuth · 5 chats</div>'),'<b>Hover</b> — the name appears to the right, like the app\'s rail tips.'),
+cell('',desk(380,pill({off:1,err:1})),'<b>Engine unreachable</b> — dimmed, red dot under Settings; clicks open the reconnect message.'),
+cell('','<div class="desk" style="height:380px">'+term+'<div class="sliver"></div><div style="position:absolute;left:0;top:70px;width:5px;height:26px;border-radius:0 4px 0 0;background:#d68a4c"></div><div style="position:absolute;left:0;top:96px;width:5px;height:20px;background:#3fae5a"></div></div>','<b>Tucked away</b> — dragged to the edge it becomes a sliver; orange = needs you, green = running. Hover to bring it back.')
+].join('');
+
+const row=(d,t,tm,o={})=>`<div class="r${o.hl?' hl':''}">${o.pin?S('pin',11,'#888'):''}<span class="d ${d}"></span><span class="ti">${t}</span>${o.sub?`<span class="fork">${S('fork',11)} ${o.sub} ▸</span>`:''}<span class="tm">${tm}</span></div>`;
+const head=(k,l,n,o={})=>`<div class="ph">${S(k,14,o.col)} ${l} <span class="n">${n}</span><span class="acts">${o.add?S('plus',14):''}${o.menu?S('more',14):''}</span></div>`;
+const popA=(top,hl)=>`<div class="pop" style="top:${top}px">${head('zap','Active',4)}${row('need','Release 0.212 — needs approval','now')}${row('run','status-dashes rebuild','4m',{sub:2,hl})}${row('run','notes-agent: attachment tests','11m')}${row('idle','companion rail mock','23m')}<div class="all">Show all 4 in theuth →</div></div>`;
+document.getElementById('pops').innerHTML=[
+cell('w',desk(380,pill({run:1,on:'a'})+popA(150,false)),'<b>Active</b> — running and recently busy chats. Subagent count ⑂ expands in place.'),
+cell('w',desk(380,pill({run:1,on:'p'})+`<div class="pop" style="top:186px">${head('pin','Pinned',3)}${row('idle','theuth roadmap','2d',{pin:1})}${row('run','Daily ops desk','1m',{pin:1})}${row('ok','MikroTik VLAN plan','5d',{pin:1})}<div class="all">Show all 3 in theuth →</div></div>`),'<b>Pinned</b> — your pinned chats, with the pin glyph as in the app.'),
+cell('w',desk(380,pill({run:1,on:'t'})+`<div class="pop" style="top:150px">${head('rocket','Theuth',5,{col:CARN,add:1,menu:1})}${row('run','status-dashes rebuild','4m',{sub:2})}${row('run','notes-agent: attachment tests','11m')}${row('idle','companion rail mock','23m')}${row('ok','board outline pane','2h')}<div class="all">Show all 5 in theuth →</div></div>`),'<b>A project</b> — its own icon and colour; <b>+</b> starts a new chat in it (in the top panel).')
+].join('');
+
+const topChat=`<div class="top"><div class="th">${S('rocket',14,CARN)}<span class="d run"></span><span class="t">status-dashes rebuild</span><span class="meta">running · 4m · Theuth</span><span class="btn pri">${S('ext',12)} Open in theuth <span class="k">⌘O</span></span>${S('x',14,'#888')}</div>
+<div class="body"><div class="msg me">Rebuild the dashes on the grabber bar and run the chat tests.</div>
+<div class="tool">▸ shell  bunx vitest run src/components/chat   · 2m</div>
+<div class="msg">Dashes render on both sides of the bar; 2 workers are checking the hover target and the +N overflow.</div>
+<div class="subs"><span class="chip">${S('fork',11)} dash-hover · running</span><span class="chip">${S('fork',11)} overflow-tests · running</span></div></div>
+<div class="reply"><span class="ph2">Reply to status-dashes…</span>${S('cross',15)}${S('mic',15)}<span class="send">${S('up',13)}</span></div></div>`;
+document.getElementById('flow').innerHTML=term+pill({run:1,on:'a'})+popA(150,true)+topChat;
+
+const tp=(h,inner)=>`<div class="desk" style="height:${h}px;padding-left:70px">${term}${inner}</div>`;
+document.getElementById('topbtns').innerHTML=[
+cell('w',tp(250,pill({run:1,badge:3,on:'i'})+`<div class="top" style="width:330px"><div class="th">${S('inbox',14)}<span class="t">Inbox</span><span class="meta">1 of 3</span>${S('x',14,'#888')}</div><div class="body"><div><span class="d need" style="display:inline-block;margin-right:6px"></span><b>Run <code>just release</code>?</b></div><div class="tool">Release 0.212 · approval · now</div></div><div class="opt"><span class="btn" style="background:#2f7d45;color:#fff">Allow</span><span class="btn" style="background:#8a3a2c;color:#fff">Deny</span><span class="btn gh">Open in theuth ⌘O</span></div><div class="foot">J/K next · ⎋ close</div></div>`),'<b>Inbox</b> — today\'s answer card, unchanged.'),
+cell('w',tp(250,pill({run:1,on:'n'})+`<div class="top" style="width:330px"><div class="th">${S('pen',14)}<span class="t">New chat</span><span class="meta">Theuth ▾</span>${S('x',14,'#888')}</div><div class="reply" style="margin-top:10px"><span class="ph2">Ask anything…</span>${S('cross',15)}${S('mic',15)}<span class="send">${S('up',13)}</span></div><div class="foot">Once sent it becomes a chat view with Open in theuth ⌘O.</div></div>`),'<b>New chat</b> — an empty composer; project picker in the header.'),
+cell('w',tp(250,pill({run:1,on:'b'})+`<div class="top" style="width:330px"><div class="th">${S('megaphone',14)}<span class="t">Broadcast</span><span class="meta">to 3 active chats ▾</span>${S('x',14,'#888')}</div><div class="reply" style="margin-top:10px"><span class="ph2">Message every selected chat…</span>${S('mic',15)}<span class="send">${S('up',13)}</span></div><div class="foot">Same recipients picker as the app's Broadcast dialog.</div></div>`),'<b>Broadcast</b> — one message to several chats.')
+].join('');
+</script></body></html>
