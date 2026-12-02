@@ -991,35 +991,82 @@ html .bn-editor .bn-block-group > .bn-block-outer:first-child > .bn-block > [dat
   margin-top: 0;
 }
 html .bn-editor .bn-inline-content a {
-  color: var(--primary);
+  color: var(--fg-accent);
   font-weight: 500;
   text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--fg-accent) 42%, transparent);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  border-radius: 2px;
+  transition: color 140ms ease, text-decoration-color 140ms ease, background-color 140ms ease;
+}
+html .bn-editor .bn-inline-content a:hover {
+  color: var(--fg-accent-hover);
+  text-decoration-color: currentColor;
+}
+html .bn-editor .bn-inline-content a:focus-visible {
+  outline: 2px solid var(--fg-accent);
+  outline-offset: 2px;
 }
 html .bn-inline-content code {
   border-radius: 0.25rem;
-  background: var(--muted);
-  padding: 0.125rem 0.375rem;
+  background: color-mix(in oklab, var(--bg-layer-2) 65%, transparent);
+  border: 1px solid var(--border-subtle);
+  padding: 0.0625rem 0.35rem;
   font-size: 0.875em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--fg-primary);
 }
 html .bn-block-content[data-content-type="codeBlock"] {
   color: var(--fg-primary);
-  background: var(--muted);
-  border-radius: 0.375rem;
+  background: color-mix(in oklab, var(--bg-layer-2) 52%, var(--card));
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
 }
 html .bn-block-content[data-content-type="codeBlock"] > pre {
-  /* Top band for the language select (hover-revealed, BlockNote's `top: 8px`). */
-  padding: 1.75rem 0.75rem 0.75rem;
-  font-size: 14px;
+  /* Top band for the language select and copy button. */
+  padding: 1.85rem 0.875rem 0.875rem;
+  font-size: 13.5px;
   line-height: 20px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 /* CodeBlock.tsx: language select in our colours; diagram, source and parse note stack; a rendered diagram drops the code well. */
 html .bn-block-content[data-content-type="codeBlock"] {
   flex-direction: column;
 }
 html .bn-block-content[data-content-type="codeBlock"] > div > select {
-  color: inherit;
-  left: 0.75rem;
+  color: var(--fg-secondary);
+  background-color: transparent;
+  border-radius: 4px;
+  padding: 2px 6px;
+  top: 0.375rem;
+  left: 0.5rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
+  opacity: 0.65;
+  transition: opacity 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+html .bn-block-content[data-content-type="codeBlock"]:hover > div > select,
+html .bn-block-content[data-content-type="codeBlock"] > div > select:focus,
+html .bn-block-content[data-content-type="codeBlock"] > div > select:focus-visible {
+  opacity: 1;
+  color: var(--fg-primary);
+  background-color: var(--bg-layer-2);
+}
+html .bn-block-content[data-content-type="codeBlock"] > div > select:focus-visible {
+  outline: 2px solid var(--fg-accent) !important;
+  outline-offset: 1px;
+}
+html .bn-block-content[data-content-type="codeBlock"] > div > select > option {
+  color: var(--fg-primary);
+  background-color: var(--bg-elevated);
+}
+html .bn-code-block-source-popup-ok-button {
+  background-color: var(--fg-accent);
+  color: var(--fg-inverse);
+}
+html .bn-code-block-source-popup-ok-button:hover {
+  background-color: var(--fg-accent-hover);
 }
 html .bn-block-content[data-content-type="codeBlock"] > div > .bn-code-copy {
   position: absolute;
@@ -1064,6 +1111,7 @@ html .bn-block-content[data-content-type="codeBlock"] > div > .bn-code-copy[data
 html .bn-block-content[data-content-type="codeBlock"]:has(> [data-diagram]) {
   color: inherit;
   background: transparent;
+  border-color: transparent;
 }
 /* lib/shiki.ts: a token in a note code block (BlockNote) or a chat cell (CodeMirror) carries both themes' colours;
    this picks the page's, like the message fences' `dark:` variant (snapshot-light subtrees stay light). */
@@ -1074,10 +1122,440 @@ html.dark .shiki:not(:where([data-snapshot-light], [data-snapshot-light] *)) {
   color: var(--shiki-dark);
 }
 html .bn-editor [data-content-type="quote"] blockquote {
-  color: var(--muted-foreground);
-  border-left: 4px solid color-mix(in srgb, var(--muted-foreground) 30%, transparent);
-  padding-left: 1rem;
+  color: var(--fg-secondary);
+  border-left: 3px solid var(--border-strong);
+  margin: 0.25rem 0;
+  padding: 0.125rem 0 0.125rem 1rem;
   font-style: italic;
+}
+
+/* Override @blocknote/shadcn hard-coded hex leaks with app tokens (light + dark). */
+html .bn-editor [data-content-type="divider"] hr {
+  border: none;
+  border-top: 1px solid var(--border-default);
+  flex: 1;
+  margin: 1rem 0;
+}
+html .bn-editor .bn-block-content[data-content-type="pageBreak"] > div {
+  border-top: 2px dotted var(--border-strong);
+}
+
+/* Selection ring on selected block/node (`#64a0ff` override). */
+html .bn-editor .bn-block-content.ProseMirror-selectednode > *::after,
+html .bn-editor .ProseMirror-selectednode > .bn-block-content > *::after,
+html .bn-editor .bn-block-content .ProseMirror-selectednode::after,
+html .bn-editor .bn-inline-content .ProseMirror-selectednode::after {
+  background-color: color-mix(in oklab, var(--fg-accent) 10%, transparent);
+  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--fg-accent) 55%, transparent);
+  border-radius: var(--radius-md);
+}
+
+/* Tables: warm borders, subtle header tint, generous padding, accent resize/selection chrome. */
+html .bn-editor [data-content-type="table"] table {
+  border-collapse: collapse;
+  border-radius: var(--radius-sm);
+}
+html .bn-editor [data-content-type="table"] th,
+html .bn-editor [data-content-type="table"] td {
+  border: 1px solid var(--border-default);
+  padding: 8px 12px;
+  vertical-align: top;
+}
+html .bn-editor [data-content-type="table"] th {
+  background-color: color-mix(in oklab, var(--bg-layer-2) 48%, var(--card));
+  color: var(--fg-primary);
+  font-weight: 600;
+  text-align: left;
+}
+html .bn-editor .ProseMirror .column-resize-handle,
+html .bn-editor .bn-table-drop-cursor {
+  background-color: var(--fg-accent);
+}
+html .bn-editor .ProseMirror .selectedCell::after {
+  background: color-mix(in oklab, var(--fg-accent) 16%, transparent);
+}
+
+/* Checklists: accent-coloured checkbox aligned to line box; checked items subtly muted + struck. */
+html .bn-editor .bn-block-content[data-content-type="checkListItem"] > div:has(> input) {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  flex-shrink: 0;
+}
+html .bn-editor .bn-block-content[data-content-type="checkListItem"] > div > input {
+  accent-color: var(--fg-accent);
+  width: 15px;
+  height: 15px;
+  margin: 0 10px 0 4px;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: opacity 140ms ease, transform 120ms ease;
+}
+html .bn-editor .bn-block-content[data-content-type="checkListItem"] > div > input:focus-visible {
+  outline: 2px solid var(--fg-accent);
+  outline-offset: 2px;
+}
+html .bn-editor .bn-block-content[data-content-type="checkListItem"][data-checked="true"] .bn-inline-content {
+  color: var(--fg-tertiary);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklab, var(--fg-tertiary) 65%, transparent);
+  transition: color 150ms ease;
+}
+
+/* Toggle lists: crisp chevron rotation, hover wash and focus ring. */
+html .bn-editor .bn-toggle-wrapper {
+  align-items: flex-start;
+  gap: 2px;
+}
+html .bn-editor .bn-toggle-button {
+  color: var(--fg-tertiary);
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  flex-shrink: 0;
+  transition: transform 160ms ease, background-color 150ms ease, color 150ms ease;
+}
+html .bn-editor .bn-toggle-button > svg {
+  width: 16px;
+  height: 16px;
+}
+html .bn-editor .bn-toggle-button:hover {
+  background-color: var(--bg-layer-2);
+  color: var(--fg-primary);
+}
+html .bn-editor .bn-toggle-wrapper[data-show-children="true"] .bn-toggle-button {
+  transform: rotate(90deg);
+  color: var(--fg-secondary);
+}
+html .bn-editor .bn-toggle-add-block-button {
+  color: var(--fg-tertiary);
+  font-size: 0.875rem;
+  padding: 2px 6px;
+  border-radius: 5px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+html .bn-editor .bn-toggle-add-block-button:hover {
+  background-color: var(--bg-layer-2);
+  color: var(--fg-primary);
+}
+
+/* File / image add wells, preview placeholders, resize handles, and column borders. */
+html .bn-editor .bn-preview-placeholder,
+html .bn-editor [data-file-block] .bn-add-file-button {
+  color: var(--fg-secondary);
+  background-color: color-mix(in oklab, var(--bg-layer-2) 45%, var(--card));
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  gap: 10px;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+html .bn-editor[contenteditable="true"] .bn-preview-placeholder:not(.bn-preview-placeholder-error):hover,
+html .bn-editor[contenteditable="true"] [data-file-block] .bn-add-file-button:hover {
+  background-color: var(--bg-layer-2);
+  border-color: var(--border-strong);
+  color: var(--fg-primary);
+}
+html .bn-editor [data-file-block] .bn-file-caption {
+  color: var(--fg-tertiary);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  padding-top: 6px;
+}
+html .bn-editor [data-file-block] .bn-visual-media {
+  border-radius: var(--radius-md);
+  transition: opacity 150ms ease;
+}
+html .bn-editor [data-file-block] .bn-visual-media.bn-image-clickable {
+  cursor: zoom-in;
+}
+html .bn-editor [data-file-block] .bn-resize-handle {
+  background-color: var(--fg-primary);
+  border: 1.5px solid var(--bg-elevated);
+  border-radius: 999px;
+  width: 6px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+}
+html .bn-editor[contenteditable="true"] .bn-column-list-hovered > .bn-block-column:not(:last-child) {
+  box-shadow: 4px 0 var(--border-subtle);
+}
+html .bn-editor[contenteditable="true"] .bn-column-list-hovered > .bn-block-column.bn-column-resize-border {
+  box-shadow: 4px 0 var(--border-strong);
+}
+
+/* Image block expand trigger (top-right on hover / focus / touch). */
+html .bn-editor [data-file-block] .bn-visual-media-wrapper .bn-image-expand-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: color-mix(in oklab, var(--bg-elevated) 88%, transparent);
+  color: var(--fg-primary);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.18);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 150ms ease, background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+}
+@supports (backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px)) {
+  html .bn-editor [data-file-block] .bn-visual-media-wrapper .bn-image-expand-btn {
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+}
+html .bn-editor [data-file-block] .bn-visual-media-wrapper:hover .bn-image-expand-btn,
+html .bn-editor [data-file-block] .bn-visual-media-wrapper:focus-within .bn-image-expand-btn,
+html .bn-editor [data-file-block] .bn-visual-media-wrapper .bn-image-expand-btn:focus-visible {
+  opacity: 1;
+}
+html .bn-editor [data-file-block] .bn-visual-media-wrapper .bn-image-expand-btn:hover {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+
+/* Polished file attachment card (FileBlock.ts). */
+html .bn-editor [data-file-block] .bn-file-name-with-icon {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background-color: color-mix(in oklab, var(--bg-layer-2) 38%, var(--card));
+  color: var(--fg-primary);
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon[data-openable="true"]:hover {
+  background-color: var(--bg-layer-2);
+  border-color: var(--border-strong);
+}
+html .bn-editor .ProseMirror-selectednode .bn-file-name-with-icon {
+  background-color: color-mix(in oklab, var(--fg-accent) 10%, var(--card));
+  border-color: color-mix(in oklab, var(--fg-accent) 45%, var(--border-default));
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon .bn-file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--fg-accent);
+  flex-shrink: 0;
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon .bn-file-icon svg {
+  width: 18px;
+  height: 18px;
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon .bn-file-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon .bn-file-name {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon .bn-file-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  line-height: 1.25;
+  color: var(--fg-tertiary);
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon .bn-file-meta:empty {
+  display: none;
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon .bn-file-ext {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon .bn-file-size {
+  color: var(--fg-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon .bn-file-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  color: var(--fg-tertiary);
+  flex-shrink: 0;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon[data-openable="true"]:hover .bn-file-action {
+  background-color: var(--bg-elevated);
+  color: var(--fg-primary);
+}
+html .bn-editor [data-file-block] .bn-file-name-with-icon .bn-file-action svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* Remaining @blocknote/shadcn hex overrides (tooltips, collaboration labels, thread marks, focus rings). */
+html .bn-root .bn-suggestion-tooltip {
+  background-color: var(--bg-elevated);
+  color: var(--fg-primary);
+  border: 1px solid var(--border-default);
+}
+html .bn-root .bn-thread-mark:not([data-orphan="true"]) {
+  background-color: color-mix(in oklab, var(--share-amber) 22%, transparent);
+}
+html .bn-root .bn-thread-mark .bn-thread-mark-selected {
+  background-color: color-mix(in oklab, var(--share-amber) 36%, transparent);
+}
+html .bn-editor .bn-collaboration-cursor__base[data-active] .bn-collaboration-cursor__label {
+  color: var(--fg-inverse);
+}
+html .bn-root :is(button, [role="button"], .bn-toggle-button, .bn-toggle-add-block-button, .bn-file-name-with-icon, .bn-add-file-button, .bn-image-expand-btn):focus-visible {
+  outline: 2px solid var(--fg-accent);
+  outline-offset: 2px;
+}
+
+/* Note find-in-page match highlights (used by the FindBar lane). */
+.note-find-match {
+  background-color: color-mix(in oklab, var(--share-amber) 28%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+.note-find-match-active {
+  background-color: color-mix(in oklab, var(--share-amber) 62%, transparent);
+  color: var(--fg-primary);
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--share-amber);
+}
+
+/* Note outline / table-of-contents rail (used by the outline lane). */
+.note-outline {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--fg-secondary);
+}
+.note-outline-title {
+  margin: 0 0 6px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--fg-tertiary);
+}
+.note-outline-empty {
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--fg-tertiary);
+}
+.note-outline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.note-outline-item {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-left: 2px solid transparent;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: transparent;
+  color: var(--fg-secondary);
+  text-align: left;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.note-outline-item:hover {
+  background-color: var(--bg-layer-2);
+  color: var(--fg-primary);
+}
+.note-outline-item:focus-visible {
+  outline: 2px solid var(--fg-accent);
+  outline-offset: -2px;
+}
+.note-outline-item[aria-current="true"],
+.note-outline-item[aria-current="location"],
+.note-outline-item[data-active="true"] {
+  border-left-color: var(--fg-accent);
+  background-color: color-mix(in oklab, var(--fg-accent) 10%, transparent);
+  color: var(--fg-accent);
+  font-weight: 500;
+}
+.note-outline-item[data-level="2"] {
+  padding-left: 16px;
+}
+.note-outline-item[data-level="3"] {
+  padding-left: 24px;
+}
+.note-outline-item[data-level="4"],
+.note-outline-item[data-level="5"],
+.note-outline-item[data-level="6"] {
+  padding-left: 32px;
+  font-size: 12px;
+}
+
+/* Image lightbox subtle entrance animation. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-animations="off"]) .note-lightbox-backdrop {
+    animation: note-lightbox-fade 160ms ease-out both;
+  }
+  :root:not([data-animations="off"]) .note-lightbox-stage {
+    animation: note-lightbox-scale 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+@keyframes note-lightbox-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes note-lightbox-scale {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html .bn-editor .bn-inline-content a,
+  html .bn-editor .bn-toggle-button,
+  html .bn-editor .bn-toggle-add-block-button,
+  html .bn-editor [data-file-block] .bn-add-file-button,
+  html .bn-editor [data-file-block] .bn-file-name-with-icon,
+  html .bn-editor [data-file-block] .bn-visual-media-wrapper .bn-image-expand-btn,
+  .note-outline-item {
+    transition: none;
+  }
 }
 /* Fingers (59 §10): no side menu; the fixed MobileToolbar replaces BlockNote's floating menus. Inputs stay at
    16px so iOS does not zoom on focus; while the bar is shown the editor's scroll box keeps a bar's height clear
@@ -1096,7 +1574,8 @@ html .bn-editor [data-content-type="quote"] blockquote {
     scroll-padding-bottom: 60px;
   }
   html .bn-block-content[data-content-type="codeBlock"] > div > .bn-code-copy,
-  .board-code-wrap > .board-code-copy {
+  .board-code-wrap > .board-code-copy,
+  html .bn-editor [data-file-block] .bn-visual-media-wrapper .bn-image-expand-btn {
     opacity: 1;
   }
 }
@@ -1158,10 +1637,15 @@ html .bn-root .theuth-agent-caret {
   }
 }
 
-/* 144 §6.3: citation chips (Citations.tsx; the same look for `theuth://` links on the paper, numbered by CSS counter)
-   and the 1.5 s pulse on the block a `#<block>` locator opened. */
+/* 144 §6.3: citation chips (Citations.tsx; numbered by CSS counter on the paper only for citation links that carry a
+   locator `#`/`@`/`?s=`, are unlabelled/empty, or carry `[data-cite]`) and the 1.5 s pulse on the block a `#<block>`
+   locator opened. Titled locator-free `theuth://notes/<id>` (and other internal) links stay readable as note-link pills. */
 .theuth-cite,
-html .bn-editor .bn-inline-content a[href^="theuth://"] {
+html .bn-editor .bn-inline-content a[href^="theuth://"][href*="#"],
+html .bn-editor .bn-inline-content a[href^="theuth://"][href*="@"],
+html .bn-editor .bn-inline-content a[href^="theuth://"][href*="?s="],
+html .bn-editor .bn-inline-content a[href^="theuth://"]:empty,
+html .bn-editor .bn-inline-content a[href^="theuth://"][data-cite] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1180,9 +1664,13 @@ html .bn-editor .bn-inline-content a[href^="theuth://"] {
   cursor: pointer;
 }
 .theuth-cite[data-kind="sources"],
-html .bn-editor .bn-inline-content a[href^="theuth://sources/"] {
+html .bn-editor .bn-inline-content a[href^="theuth://sources/"][href*="#"],
+html .bn-editor .bn-inline-content a[href^="theuth://sources/"][href*="@"],
+html .bn-editor .bn-inline-content a[href^="theuth://sources/"][href*="?s="],
+html .bn-editor .bn-inline-content a[href^="theuth://sources/"]:empty,
+html .bn-editor .bn-inline-content a[href^="theuth://sources/"][data-cite] {
   background: var(--status-info-fg);
-  color: white;
+  color: var(--fg-inverse);
 }
 .theuth-cite[data-dead] {
   background: var(--fg-tertiary);
@@ -1191,13 +1679,55 @@ html .bn-editor .bn-inline-content a[href^="theuth://sources/"] {
 html .bn-editor {
   counter-reset: theuth-cite;
 }
-html .bn-editor .bn-inline-content a[href^="theuth://"] {
+html .bn-editor .bn-inline-content a[href^="theuth://"][href*="#"],
+html .bn-editor .bn-inline-content a[href^="theuth://"][href*="@"],
+html .bn-editor .bn-inline-content a[href^="theuth://"][href*="?s="],
+html .bn-editor .bn-inline-content a[href^="theuth://"]:empty,
+html .bn-editor .bn-inline-content a[href^="theuth://"][data-cite] {
   counter-increment: theuth-cite;
   font-size: 0;
 }
-html .bn-editor .bn-inline-content a[href^="theuth://"]::before {
+html .bn-editor .bn-inline-content a[href^="theuth://"][href*="#"]::before,
+html .bn-editor .bn-inline-content a[href^="theuth://"][href*="@"]::before,
+html .bn-editor .bn-inline-content a[href^="theuth://"][href*="?s="]::before,
+html .bn-editor .bn-inline-content a[href^="theuth://"]:empty::before,
+html .bn-editor .bn-inline-content a[href^="theuth://"][data-cite]::before {
   content: counter(theuth-cite);
   font-size: 10px;
+}
+
+/* Readable internal note-link pills for titled `theuth://notes/<id>` (and other locator-free `theuth://` links). */
+html .bn-editor .bn-inline-content a[href^="theuth://"]:not([href*="#"]):not([href*="@"]):not([href*="?s="]):not(:empty):not([data-cite]):not(.theuth-cite) {
+  display: inline;
+  padding: 0.0625em 0.42em 0.0625em 0.34em;
+  margin: 0 1px;
+  border-radius: 0.375rem;
+  border: 1px solid color-mix(in oklab, var(--fg-accent) 18%, transparent);
+  background: color-mix(in oklab, var(--fg-accent) 9%, transparent);
+  color: var(--fg-accent);
+  font-weight: 500;
+  text-decoration: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+html .bn-editor .bn-inline-content a[href^="theuth://"]:not([href*="#"]):not([href*="@"]):not([href*="?s="]):not(:empty):not([data-cite]):not(.theuth-cite):hover {
+  background: color-mix(in oklab, var(--fg-accent) 17%, transparent);
+  border-color: color-mix(in oklab, var(--fg-accent) 32%, transparent);
+  color: var(--fg-accent-hover);
+  text-decoration: none;
+}
+html .bn-editor .bn-inline-content a[href^="theuth://notes/"]:not([href*="#"]):not([href*="@"]):not([href*="?s="]):not(:empty):not([data-cite]):not(.theuth-cite)::before {
+  content: "";
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  margin-right: 0.28em;
+  vertical-align: -0.14em;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'/%3E%3Cpath d='M14 2v4a2 2 0 0 0 2 2h4'/%3E%3Cpath d='M10 9H8'/%3E%3Cpath d='M16 13H8'/%3E%3Cpath d='M16 17H8'/%3E%3C/svg%3E") no-repeat center / contain;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'/%3E%3Cpath d='M14 2v4a2 2 0 0 0 2 2h4'/%3E%3Cpath d='M10 9H8'/%3E%3Cpath d='M16 13H8'/%3E%3Cpath d='M16 17H8'/%3E%3C/svg%3E") no-repeat center / contain;
 }
 html .bn-root .theuth-cite-pulse {
   border-radius: 4px;
