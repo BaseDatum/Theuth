@@ -23,12 +23,16 @@ extension AppDelegate {
         rail.onItem = { [weak self] kind, _ in
             guard let self, !AskFlags.automated else { return }
             switch kind {
+            case .broadcast:
+                attention.openBroadcast()
             case .inbox:
                 if let oldest = self.store.rail.needsYou.first?.itemId { self.store.focus(id: oldest) }
-                attention.toggle(anchor: .mouse)
+                attention.openInbox(anchor: .mouse)
+            case .newChat:
+                attention.openNewChat(project: nil)
             case .settings:
                 self.store.onSettings?()
-            case .broadcast, .newChat, .active, .pinned, .project:
+            case .active, .pinned, .project:
                 break
             }
         }
@@ -37,6 +41,19 @@ extension AppDelegate {
             let menu = self.statusMenu()
             let at = NSPoint(x: Settings.railSide == "left" ? frame.maxX + 4 : frame.minX - 4, y: frame.maxY)
             menu.popUp(positioning: nil, at: at, in: nil)
+        }
+        rail.onSelectSession = { sessionId in
+            guard !AskFlags.automated else { return }
+            attention.openChat(sessionId: sessionId)
+        }
+        rail.onNewChatInProject = { project in
+            guard !AskFlags.automated else { return }
+            attention.openNewChat(project: project)
+        }
+        rail.onShowAll = { section in
+            guard !AskFlags.automated else { return }
+            let url = section.firstSessionId.map(DeepLink.session) ?? DeepLink.new
+            NSWorkspace.shared.open(url)
         }
 
         if let s = Flags.probeRail { RailProbe.run(seconds: s, store: store, rail: rail) }

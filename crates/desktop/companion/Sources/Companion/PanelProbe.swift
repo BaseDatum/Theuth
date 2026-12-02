@@ -45,9 +45,23 @@ extension PanelController {
     }
 
     /// P (§3.3): close, read the screen under the pointer once (`screen_context`, a one-point path), reopen with the
-    /// attachment on the card and the field focused. A failure shows "Failed · screen: …" and reopens without one.
+    /// attachment on the card/chat and the field focused. A failure shows "Failed · screen: …" and reopens without one.
     func pointAndAttach() {
-        guard !AskFlags.automated, !w1.attaching, let c = store.focusedCard, c.item.session != nil else { return }
+        let canAttach: Bool
+        let inboxCardId: String?
+        switch w1.mode {
+        case .inbox:
+            canAttach = store.focusedCard?.item.session != nil
+            inboxCardId = store.focusedCard?.item.id
+        case .chat, .newChat:
+            canAttach = true
+            inboxCardId = nil
+        case .broadcast:
+            canAttach = false
+            inboxCardId = nil
+        }
+        guard !AskFlags.automated, !w1.attaching, canAttach else { return }
+        let savedMode = w1.mode
         w1.attaching = true
         close(returnKey: false)
         // One run-loop turn so the panel is off screen before the engine shoots it.
@@ -64,9 +78,12 @@ extension PanelController {
                     self.store.setReceipt(.failed("screen: \(error)"))
                     self.store.expireReceipt(after: 6)
                 }
+                self.w1.mode = savedMode
                 self.w1.attaching = false
                 self.open(anchor: .mouse)
-                self.store.ask.replyFor = c.item.id
+                if let inboxCardId {
+                    self.store.ask.replyFor = inboxCardId
+                }
             }
         }
     }
@@ -95,8 +112,10 @@ enum PanelProbe {
     @MainActor static func run(kind: String, store: Store, attention: PanelController) {
         let f = fixture(kind)
         func seed() {
-            store.w1Seed(items: f.items, agents: [], activity: f.activity, sessions: f.sessions, mesh: nil, status: nil, packets: f.packets)
+            store.w1Seed(items: f.items, agents: [], activity: f.activity, sessions: f.sessions, mesh: nil, status: nil,
+                         packets: f.packets, projectStyles: f.styles)
             if let id = f.focus { store.focus(id: id) }
+            if let mode = f.mode { attention.w1.mode = mode }
         }
         seed()
         // A reachable engine's refetch or a reconnect must never overwrite the fixture.
@@ -127,7 +146,9 @@ enum PanelProbe {
         var activity: [AgentInfo] = []
         var sessions: [SessionSummary] = []
         var packets: [String: Packet] = [:]
+        var styles: [ProjectStyle] = []
         var focus: String?
+        var mode: PanelMode?
     }
 
     private static func fixture(_ kind: String) -> Fixture {
@@ -178,6 +199,27 @@ enum PanelProbe {
             f.focus = "rev-7"
         case "empty":
             break
+        case "chat":
+            let d = Date()
+            f.sessions = [
+                SessionSummary(id: "s-chat", title: "status-dashes rebuild", project: "Theuth", updatedAt: d.addingTimeInterval(-240), running: true),
+                SessionSummary(id: "s-sub1", title: "dash-hover", name: "dash-hover", parent: "s-chat", project: "Theuth", updatedAt: d.addingTimeInterval(-40), running: true),
+                SessionSummary(id: "s-sub2", title: "overflow-tests", name: "overflow-tests", parent: "s-chat", project: "Theuth", updatedAt: d.addingTimeInterval(-30), running: true),
+            ]
+            f.styles = [ProjectStyle(name: "Theuth", icon: "Rocket", color: "carnelian")]
+            f.mode = .chat(sessionId: "s-chat")
+        case "new-chat":
+            let d = Date()
+            f.sessions = [SessionSummary(id: "s-1", title: "Existing", project: "Theuth", updatedAt: d)]
+            f.styles = [ProjectStyle(name: "Theuth", icon: "Rocket", color: "carnelian")]
+            f.mode = .newChat(project: "Theuth")
+        case "broadcast":
+            let d = Date()
+            f.sessions = [
+                SessionSummary(id: "s-1", title: "One", project: "Theuth", updatedAt: d, running: true),
+                SessionSummary(id: "s-2", title: "Two", project: "Home", updatedAt: d, running: true),
+            ]
+            f.mode = .broadcast
         default:
             W1Log.write("probe-panel unknown kind \(kind) — showing the empty state")
         }

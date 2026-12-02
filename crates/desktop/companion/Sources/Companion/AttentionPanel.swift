@@ -13,6 +13,7 @@ final class KeyPanel: NSPanel {
 @MainActor
 final class PanelController {
     static let width: CGFloat = 372
+    static let wideWidth: CGFloat = 440
     static let maxHeight: CGFloat = 560
 
     enum Anchor {
@@ -102,29 +103,47 @@ final class PanelController {
             .store(in: &subs)
         w1.onPoint = { [weak self] in self?.pointAndAttach() }
         w1.onStop = { [weak self] in self?.stopAgent() }
+        w1.onContentSizeChanged = { [weak self] in self?.relayout() }
+        w1.$mode.removeDuplicates().receive(on: RunLoop.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncFocus(); self?.relayout() } }
+            .store(in: &subs)
         // 155 §13.5: the card's session is "in view" while the panel shows it (189 D1: a claim, not the whole set).
         store.$panel.receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncFocus() } }
             .store(in: &subs)
     }
 
-    /// 155 §13.5 (D6 "never for the session in view"): the card on screen is the panel's focus claim, none when the panel is
-    /// closed — the engine blanks that session's alerts for this connection and marks its finish seen. 189 D1: the Store
-    /// sends the union with the Ask's and the voice key's claims, so closing the panel never drops the desk.
+    /// 155 §13.5 (D6 "never for the session in view"): the card or chat on screen is the panel's focus claim, none when
+    /// closed — the engine blanks that session's alerts for this connection and marks its finish seen.
     private func syncFocus() {
-        store.claimFocus(.panel, isOpen ? (store.focusedCard?.item.session).map { [$0] } ?? [] : [])
+        guard isOpen else {
+            store.claimFocus(.panel, [])
+            return
+        }
+        switch w1.mode {
+        case .inbox:
+            store.claimFocus(.panel, (store.focusedCard?.item.session).map { [$0] } ?? [])
+        case .chat(let sessionId):
+            store.claimFocus(.panel, [sessionId])
+        case .newChat, .broadcast:
+            store.claimFocus(.panel, [])
+        }
     }
 
     /// Summon: remember the frontmost app, place, take key. Never activates this app.
     func open(anchor: Anchor) {
         self.anchor = anchor
-        previousApp = NSWorkspace.shared.frontmostApplication
+        if !isOpen {
+            previousApp = NSWorkspace.shared.frontmostApplication
+        }
         isOpen = true
         syncFocus()
         relayout(now: true)
         panel.ignoresMouseEvents = false
         panel.makeKeyAndOrderFront(nil)
-        panel.makeFirstResponder(nil) // 149 W1: the reply field is always there; R/space/a click focuses it, not the key window
+        if w1.mode == .inbox {
+            panel.makeFirstResponder(nil) // 149 W1: the reply field is always there; R/space/a click focuses it, not the key window
+        }
         if keyMonitor == nil {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] e in // 149 W1: key-up releases V
                 let consumed = MainActor.assumeIsolated {
@@ -134,6 +153,44 @@ final class PanelController {
                 return consumed ? nil : e
             }
         }
+    }
+
+    func openInbox(anchor: Anchor = .mouse) {
+        if isOpen, w1.mode == .inbox {
+            close(returnKey: true)
+        } else {
+            w1.mode = .inbox
+            open(anchor: anchor)
+        }
+    }
+
+    func openChat(sessionId: String) {
+        w1.replyText = ""
+        w1.attached = nil
+        w1.mode = .chat(sessionId: sessionId)
+        open(anchor: .mouse)
+    }
+
+    func openNewChat(project: String? = nil) {
+        if isOpen, case .newChat(let cur) = w1.mode, cur == project {
+            close(returnKey: true)
+            return
+        }
+        w1.replyText = ""
+        w1.attached = nil
+        w1.mode = .newChat(project: project)
+        open(anchor: .mouse)
+    }
+
+    func openBroadcast() {
+        if isOpen, w1.mode == .broadcast {
+            close(returnKey: true)
+            return
+        }
+        w1.replyText = ""
+        w1.attached = nil
+        w1.mode = .broadcast
+        open(anchor: .mouse)
     }
 
     /// Probe mode: on screen, not key, so nothing can lose focus.
@@ -158,14 +215,39 @@ final class PanelController {
         store.ask.replyFor = nil // W3
         w1.voice.cancel() // 149 W1: a hold dies with the panel; P's attachment too
         w1.attached = nil
+        if !w1.attaching {
+            w1.mode = .inbox
+        }
         panel.orderOut(nil)
         if returnKey, let app = previousApp, app != .current { app.activate() }
         previousApp = nil
     }
 
     /// The grammar (W6: the table, panel scope); while the send-back note field or the R field is up only ⎋ is ours.
-    /// 149 W1: V/P/X (`.talk/.point/.stopAgent`, no intent) resolve through the table first; key-ups only matter to V.
+    /// In chat / new-chat / broadcast modes only ⎋, ⌘O (chat), and V key-up (if dictating) are intercepted so typing
+    /// never triggers inbox single-letter shortcuts.
     private func handle(_ e: NSEvent) -> Bool {
+        if w1.mode != .inbox {
+            if e.type == .keyUp, w1.voice.isBusy,
+               let a = SettingsModel.shared.keys.action(for: LegendController.press(e).chord, in: .panel),
+               a == .talk {
+                w1.voice.release()
+                return true
+            }
+            guard e.type == .keyDown else { return false }
+            if e.keyCode == 53 { // Escape
+                close(returnKey: true)
+                return true
+            }
+            let flags = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags == .command,
+               e.charactersIgnoringModifiers?.lowercased() == "o",
+               case .chat(let sessionId) = w1.mode {
+                store.onOpenURL?(DeepLink.session(sessionId))
+                return true
+            }
+            return false
+        }
         if let a = SettingsModel.shared.keys.action(for: LegendController.press(e).chord, in: .panel), handleW1(a, e) { return true }
         guard e.type == .keyDown else { return false }
         let intent = KeyGrammar.intent(for: LegendController.press(e), scope: .panel, table: SettingsModel.shared.keys,
@@ -186,7 +268,8 @@ final class PanelController {
     private func place() {
         hosting.layoutSubtreeIfNeeded()
         let fit = hosting.fittingSize
-        let size = NSSize(width: Self.width, height: min(Self.maxHeight, max(80, fit.height)))
+        let targetWidth = w1.mode == .inbox ? Self.width : Self.wideWidth
+        let size = NSSize(width: targetWidth, height: min(Self.maxHeight, max(80, fit.height)))
         panel.setFrame(NSRect(origin: origin(for: size), size: size), display: true)
         hosting.frame = panel.contentView?.bounds ?? .zero
     }

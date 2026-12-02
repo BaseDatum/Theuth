@@ -12,9 +12,12 @@ final class CardState: ObservableObject {
     /// P's result: `files` are attached to the reply, `lines` appended as `[screen] …`.
     @Published var attached: ScreenContextReply?
     @Published var attaching = false
-    /// Injected by `PanelController`: the P button and the "Stop agent X" pill.
+    /// Rail mirror: active top-panel mode (inbox, chat view, new chat composer, broadcast composer).
+    @Published var mode: PanelMode = .inbox
+    /// Injected by `PanelController`: the P button, the "Stop agent X" pill, and async height relayouts.
     var onPoint: (() -> Void)?
     var onStop: (() -> Void)?
+    var onContentSizeChanged: (() -> Void)?
 
     init(store: Store) {
         voice = HoldToTalk(store: store)
@@ -49,6 +52,19 @@ struct PanelView: View {
     static let maxLines = 6
 
     var body: some View {
+        switch w1.mode {
+        case .inbox:
+            inboxBody
+        case .chat(let sessionId):
+            PanelChatView(sessionId: sessionId, store: store, w1: w1)
+        case .newChat(let project):
+            PanelNewChatView(initialProject: project, store: store, w1: w1)
+        case .broadcast:
+            PanelBroadcastView(store: store, w1: w1)
+        }
+    }
+
+    private var inboxBody: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let item = store.panel.focused {
                 let card = store.card(for: item)
