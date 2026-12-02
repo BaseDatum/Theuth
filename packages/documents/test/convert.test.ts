@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { blocks, editor, frontmatterOf, importMarkdown, isOurs, lcs, markdown, open, outline, type Open } from "../src/convert.ts";
+import { blocks, edit, editor, frontmatterOf, importMarkdown, isOurs, lcs, markdown, open, outline, type Open } from "../src/convert.ts";
 import { domWindow } from "../src/inproc/dom.ts";
-import { FRAGMENT, parseFileBlock, parseImageBlock } from "../src/schema.ts";
+import { type DocBlock, FRAGMENT, type PartialDocBlock, parseFileBlock, parseImageBlock } from "../src/schema.ts";
 
 /** A fresh mirror with `text` imported as a knowledge document (frontmatter on). */
 async function doc(text: string, frontmatter = true): Promise<Open> {
@@ -377,5 +377,366 @@ describe("lcs", () => {
     ]);
     expect(lcs([], ["a"])).toEqual([]);
     expect(lcs(["a", "a"], ["a"])).toHaveLength(1);
+  });
+});
+
+/** Strip block ids recursively so before/after block trees can be compared deep-equal. */
+function stripIds(bs: DocBlock[]): unknown[] {
+  return bs.map((b) => {
+    const { id: _id, children, ...rest } = b;
+    return { ...rest, children: stripIds(children as DocBlock[]) };
+  });
+}
+
+/** Build a doc directly from blocks, export via `markdown()`, re-import, and return both trees + md. */
+async function roundTripBlocks(initial: PartialDocBlock[]) {
+  const o1 = open(new Uint8Array());
+  o1.ydoc.transact(() => {
+    editor.blocksToYXmlFragment(initial as DocBlock[], o1.fragment);
+  }, "test");
+  const before = blocks(o1);
+  const md = await markdown(o1);
+  const o2 = open(new Uint8Array());
+  await importMarkdown(o2, md, "replace", false);
+  const after = blocks(o2);
+  return { before, after, md: md.trim(), o1, o2 };
+}
+
+describe("lossless blocks → markdown → blocks round trip", () => {
+  test("toggleListItem with children, blank lines, and nested toggles", async () => {
+    const { before, after, md } = await roundTripBlocks([
+      {
+        type: "toggleListItem",
+        content: [
+          { type: "text", text: "Section ", styles: {} },
+          { type: "text", text: "Alpha", styles: { bold: true } },
+        ],
+        children: [
+          { type: "paragraph", content: "First child paragraph" },
+          {
+            type: "codeBlock",
+            props: { language: "ts" },
+            content: "const x = 1;\n\nconst y = 2;",
+          },
+          {
+            type: "toggleListItem",
+            content: "Nested toggle",
+            children: [{ type: "bulletListItem", content: "Leaf bullet" }],
+          },
+        ],
+      },
+      { type: "toggleListItem", content: "Empty toggle", children: [] },
+    ]);
+    expect(md).toContain("<details><summary>Section **Alpha**</summary>");
+    expect(md).toContain("<details><summary>Nested toggle</summary>");
+    expect(md).toContain("<details><summary>Empty toggle</summary></details>");
+    expect(stripIds(after)).toEqual(stripIds(before));
+  });
+
+  test("toggleListItem with styling and toggleable heading", async () => {
+    const { before, after, md } = await roundTripBlocks([
+      {
+        type: "toggleListItem",
+        props: { textColor: "blue", backgroundColor: "yellow", textAlignment: "center" },
+        content: "Styled toggle",
+        children: [{ type: "paragraph", content: "Inside" }],
+      },
+      {
+        type: "heading",
+        props: { level: 2, isToggleable: true, textColor: "red", backgroundColor: "gray", textAlignment: "right" },
+        content: "Toggle heading",
+        children: [{ type: "paragraph", content: "Heading child" }],
+      },
+    ]);
+    expect(md).toContain('<details data-text-color="blue" data-background-color="yellow" data-text-alignment="center"><summary>Styled toggle</summary>');
+    expect(md).toContain('<details data-text-alignment="right"><summary><h2 data-text-color="red" data-background-color="gray">Toggle heading</h2></summary>');
+    expect(stripIds(after)).toEqual(stripIds(before));
+  });
+
+  test("toggleListItem works through edit() insert and replace, and <details> in code fence stays code", async () => {
+    const o = await doc("intro\n", false);
+    const introId = blocks(o)[0]!.id;
+    await edit(o, [
+      {
+        op: "insert",
+        after: introId,
+        markdown: "<details><summary>Checklist inside</summary>\n\n- [ ] one\n- [x] two\n\n</details>\n\n```html\n<details><summary>literal</summary></details>\n```",
+      },
+    ]);
+    const bs = blocks(o);
+    expect(bs.map((b) => b.type)).toEqual(["paragraph", "toggleListItem", "codeBlock"]);
+    expect((bs[1]!.children as DocBlock[]).map((c) => c.type)).toEqual(["checkListItem", "checkListItem"]);
+    expect((bs[2]!.content as { text: string }[])[0]!.text).toBe("<details><summary>literal</summary></details>");
+  });
+
+  test("captioned image, previewWidth, showPreview: false, and image alignment/background", async () => {
+    const { before, after, md } = await roundTripBlocks([
+      {
+        type: "image",
+        props: { url: "attachments/a1b2c3d4e5f60708.png", name: "arch", caption: "System diagram" },
+      },
+      {
+        type: "image",
+        props: { url: "attachments/1122334455667788.png", name: "sized", previewWidth: 420 },
+      },
+      {
+        type: "image",
+        props: { url: "attachments/99aabbccddeeff00.png", name: "collapsed", showPreview: false },
+      },
+      {
+        type: "image",
+        props: {
+          url: "attachments/deadbeefcafebabe.png",
+          name: "full",
+          caption: "Full props",
+          previewWidth: 320,
+          showPreview: false,
+          textAlignment: "center",
+          backgroundColor: "gray",
+        },
+      },
+    ]);
+    expect(md).toContain('<figure><img src="attachments/a1b2c3d4e5f60708.png" alt="arch"><figcaption>System diagram</figcaption></figure>');
+    expect(md).toContain('<img src="attachments/1122334455667788.png" alt="sized" width="420">');
+    expect(md).toContain('<img src="attachments/99aabbccddeeff00.png" alt="collapsed" data-show-preview="false">');
+    expect(md).toContain(
+      '<figure data-background-color="gray" data-text-alignment="center"><img src="attachments/deadbeefcafebabe.png" alt="full" width="320" data-show-preview="false"><figcaption>Full props</figcaption></figure>',
+    );
+    expect(stripIds(after)).toEqual(stripIds(before));
+  });
+
+  test("captioned file block, external-URL file block, and colored file block round-trip as single file blocks", async () => {
+    const { before, after, md } = await roundTripBlocks([
+      {
+        type: "file",
+        props: { url: "attachments/a1b2c3d4e5f60708.pdf", name: "Q3 Report.pdf", caption: "Final signed copy" },
+      },
+      {
+        type: "file",
+        props: { url: "https://example.com/spec.pdf", name: "External Spec" },
+      },
+      {
+        type: "file",
+        props: {
+          url: "https://example.com/deck.pdf",
+          name: "Board Deck",
+          caption: "Updated slides",
+          backgroundColor: "blue",
+        },
+      },
+    ]);
+    expect(md).toContain('<figure><a href="attachments/a1b2c3d4e5f60708.pdf">Q3 Report.pdf</a><figcaption>Final signed copy</figcaption></figure>');
+    expect(md).toContain('<figure><a href="https://example.com/spec.pdf">External Spec</a></figure>');
+    expect(md).toContain('<figure data-background-color="blue"><a href="https://example.com/deck.pdf">Board Deck</a><figcaption>Updated slides</figcaption></figure>');
+    expect(after).toHaveLength(3);
+    expect(after.every((b) => b.type === "file")).toBe(true);
+    expect(stripIds(after)).toEqual(stripIds(before));
+  });
+
+  test("inline underline, textColor, backgroundColor, and combined styles", async () => {
+    const { before, after, md } = await roundTripBlocks([
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "Plain ", styles: {} },
+          { type: "text", text: "underlined", styles: { underline: true } },
+          { type: "text", text: " ", styles: {} },
+          { type: "text", text: "red", styles: { textColor: "red" } },
+          { type: "text", text: " ", styles: {} },
+          { type: "text", text: "highlighted", styles: { backgroundColor: "yellow" } },
+          { type: "text", text: " ", styles: {} },
+          { type: "text", text: "combo", styles: { bold: true, underline: true, textColor: "blue", backgroundColor: "green" } },
+        ],
+      },
+    ]);
+    expect(md).toBe(
+      'Plain <u>underlined</u> <span data-text-color="red">red</span> <span data-background-color="yellow">highlighted</span> <span data-text-color="blue" data-background-color="green"><u>**combo**</u></span>',
+    );
+    expect(stripIds(after)).toEqual(stripIds(before));
+  });
+
+  test("block textColor, backgroundColor, and textAlignment across block types", async () => {
+    const { before, after, md } = await roundTripBlocks([
+      {
+        type: "paragraph",
+        props: { textColor: "red", backgroundColor: "yellow", textAlignment: "center" },
+        content: [
+          { type: "text", text: "Centered ", styles: {} },
+          { type: "text", text: "bold", styles: { bold: true } },
+        ],
+      },
+      {
+        type: "heading",
+        props: { level: 3, textColor: "purple", textAlignment: "right" },
+        content: "Right heading",
+      },
+      {
+        type: "quote",
+        props: { textColor: "gray", backgroundColor: "blue" },
+        content: "Colored quote",
+      },
+      {
+        type: "bulletListItem",
+        props: { textColor: "green", textAlignment: "justify" },
+        content: "Styled bullet",
+      },
+      {
+        type: "numberedListItem",
+        props: { start: 3, textColor: "orange" },
+        content: "Third item",
+      },
+      {
+        type: "checkListItem",
+        props: { checked: true, backgroundColor: "yellow", textAlignment: "center" },
+        content: "Done task",
+      },
+    ]);
+    expect(md).toContain('<p data-text-color="red" data-background-color="yellow" data-text-alignment="center">Centered <strong>bold</strong></p>');
+    expect(md).toContain('<h3 data-text-color="purple" data-text-alignment="right">Right heading</h3>');
+    expect(md).toContain('<blockquote data-text-color="gray" data-background-color="blue">Colored quote</blockquote>');
+    expect(md).toContain('<ul><li data-text-color="green" data-text-alignment="justify"><p>Styled bullet</p></li></ul>');
+    expect(md).toContain('<ol start="3"><li data-text-color="orange"><p>Third item</p></li></ol>');
+    expect(md).toContain('<ul><li data-background-color="yellow" data-text-alignment="center"><input type="checkbox" checked><p>Done task</p></li></ul>');
+    expect(stripIds(after)).toEqual(stripIds(before));
+  });
+
+  test("titled note links and checklists round-trip cleanly", async () => {
+    const { before, after, md } = await roundTripBlocks([
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "See ", styles: {} },
+          { type: "link", href: "theuth://notes/note-42", content: [{ type: "text", text: "Architecture Doc", styles: {} }] },
+          { type: "text", text: " and ", styles: {} },
+          { type: "link", href: "theuth://notes/note-42#blk-9", content: [{ type: "text", text: "Key Decision", styles: { bold: true } }] },
+          { type: "text", text: ".", styles: {} },
+        ],
+      },
+      {
+        type: "checkListItem",
+        props: { checked: false },
+        content: "Open task",
+        children: [{ type: "checkListItem", props: { checked: true }, content: "Nested done" }],
+      },
+    ]);
+    expect(md).toContain("See [Architecture Doc](theuth://notes/note-42) and **[Key Decision](theuth://notes/note-42#blk-9)**.");
+    expect(md).toContain("- [ ] Open task\n  - [x] Nested done");
+    expect(stripIds(after)).toEqual(stripIds(before));
+  });
+
+  test("rich tables: headerRows, headerCols, columnWidths, cell colors, alignment, colspan, rowspan", async () => {
+    const { before, after, md } = await roundTripBlocks([
+      {
+        type: "table",
+        props: { textColor: "blue" },
+        content: {
+          type: "tableContent",
+          columnWidths: [200, 150],
+          headerRows: 1,
+          headerCols: 1,
+          rows: [
+            {
+              cells: [
+                {
+                  type: "tableCell",
+                  content: [{ type: "text", text: "Metric", styles: { bold: true } }],
+                  props: { colspan: 1, rowspan: 1, backgroundColor: "yellow", textColor: "red", textAlignment: "center" },
+                },
+                {
+                  type: "tableCell",
+                  content: [{ type: "text", text: "Value", styles: {} }],
+                  props: { colspan: 1, rowspan: 1, backgroundColor: "default", textColor: "default", textAlignment: "right" },
+                },
+              ],
+            },
+            {
+              cells: [
+                {
+                  type: "tableCell",
+                  content: [{ type: "text", text: "Latency", styles: {} }],
+                  props: { colspan: 1, rowspan: 1, backgroundColor: "default", textColor: "default", textAlignment: "left" },
+                },
+                {
+                  type: "tableCell",
+                  content: [{ type: "text", text: "12ms", styles: { underline: true } }],
+                  props: { colspan: 1, rowspan: 1, backgroundColor: "default", textColor: "default", textAlignment: "right" },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        type: "table",
+        content: {
+          type: "tableContent",
+          columnWidths: [100, 120],
+          rows: [
+            {
+              cells: [
+                {
+                  type: "tableCell",
+                  content: [{ type: "text", text: "Merged", styles: {} }],
+                  props: { colspan: 2, rowspan: 1, backgroundColor: "default", textColor: "default", textAlignment: "center" },
+                },
+              ],
+            },
+            {
+              cells: [
+                {
+                  type: "tableCell",
+                  content: [{ type: "text", text: "Tall", styles: {} }],
+                  props: { colspan: 1, rowspan: 2, backgroundColor: "default", textColor: "default", textAlignment: "left" },
+                },
+                {
+                  type: "tableCell",
+                  content: [{ type: "text", text: "Top", styles: {} }],
+                  props: { colspan: 1, rowspan: 1, backgroundColor: "default", textColor: "default", textAlignment: "left" },
+                },
+              ],
+            },
+            {
+              cells: [
+                {
+                  type: "tableCell",
+                  content: [{ type: "text", text: "Bottom", styles: {} }],
+                  props: { colspan: 1, rowspan: 1, backgroundColor: "default", textColor: "default", textAlignment: "left" },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    expect(md).toContain('<table data-text-color="blue">');
+    expect(md).toContain('colwidth="200"');
+    expect(md).toContain('colspan="2" colwidth="100,120"');
+    expect(md).toContain('rowspan="2"');
+    expect(stripIds(after)).toEqual(stripIds(before));
+  });
+
+  test("outline tags: [toggle], [ ]/[x], [image], [file], and {styled} hint", async () => {
+    const { o1 } = await roundTripBlocks([
+      {
+        type: "toggleListItem",
+        content: "Expandable",
+        children: [{ type: "paragraph", content: "Plain child" }],
+      },
+      { type: "checkListItem", props: { checked: false }, content: "Todo" },
+      { type: "checkListItem", props: { checked: true }, content: "Done" },
+      { type: "paragraph", content: [{ type: "text", text: "Just ", styles: {} }, { type: "text", text: "bold", styles: { bold: true } }] },
+      { type: "paragraph", content: [{ type: "text", text: "Underlined", styles: { underline: true } }] },
+      { type: "paragraph", props: { textColor: "red" }, content: "Red block" },
+      { type: "paragraph", props: { textAlignment: "center" }, content: "Centered" },
+    ]);
+    const lines = outline(o1).outline.split("\n");
+    expect(lines[0]).toMatch(/^[0-9a-f-]{36} \[toggle\] Expandable$/);
+    expect(lines[1]).toMatch(/^ {2}[0-9a-f-]{36} Plain child$/);
+    expect(lines[2]).toMatch(/^[0-9a-f-]{36} \[ \] Todo$/);
+    expect(lines[3]).toMatch(/^[0-9a-f-]{36} \[x\] Done$/);
+    expect(lines[4]).toMatch(/^[0-9a-f-]{36} Just bold$/);
+    expect(lines[5]).toMatch(/^[0-9a-f-]{36} Underlined \{styled\}$/);
+    expect(lines[6]).toMatch(/^[0-9a-f-]{36} Red block \{styled\}$/);
+    expect(lines[7]).toMatch(/^[0-9a-f-]{36} Centered \{styled\}$/);
   });
 });

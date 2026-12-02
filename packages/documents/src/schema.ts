@@ -18,6 +18,7 @@ import {
   createBlockSpec,
   createFileBlockConfig,
   createImageBlockConfig,
+  createStyleSpec,
   defaultBlockSpecs,
   defaultInlineContentSpecs,
   defaultStyleSpecs,
@@ -69,7 +70,8 @@ const rawImageParse = imageParse();
 
 /**
  * Parse `<img>` / `<figure>` reading `getAttribute("src")` rather than `el.src` so relative
- * attachment paths (`attachments/<sha16>.<ext>`) are not resolved against `document.baseURI`.
+ * attachment paths (`attachments/<sha16>.<ext>`) are not resolved against `document.baseURI`,
+ * and preserving `width` (`previewWidth`) and `data-show-preview="false"` (`showPreview`).
  */
 export function parseImageBlock(element: HTMLElement) {
   const parsed = rawImageParse(element);
@@ -77,7 +79,16 @@ export function parseImageBlock(element: HTMLElement) {
   const img = element.tagName === "IMG" ? element : element.querySelector("img");
   if (!img) return parsed;
   const rawSrc = img.getAttribute("src")?.trim() || undefined;
-  return { ...parsed, url: rawSrc };
+  const rawWidth = img.getAttribute("width")?.trim();
+  const parsedWidth = rawWidth && /^\d+$/.test(rawWidth) ? Number(rawWidth) : undefined;
+  const previewWidth = parsedWidth && parsedWidth > 0 ? parsedWidth : parsed.previewWidth;
+  const showPreviewAttr = img.getAttribute("data-show-preview") ?? element.getAttribute("data-show-preview");
+  return {
+    ...parsed,
+    url: rawSrc,
+    ...(previewWidth !== undefined ? { previewWidth } : {}),
+    ...(showPreviewAttr === "false" ? { showPreview: false } : {}),
+  };
 }
 
 /** Default image spec with relative-src-preserving parser; the UI substitutes a pinning render. */
@@ -97,7 +108,7 @@ export const fileConfig = createFileBlockConfig();
 const rawFileParse = fileParse();
 const rawFileSpec = defaultBlockSpecs.file;
 
-function isRelativeAttachmentHref(href: string): boolean {
+export function isRelativeAttachmentHref(href: string): boolean {
   if (!href.startsWith("attachments/")) return false;
   const rest = href.slice("attachments/".length);
   if (!rest || rest.includes("\\")) return false;
@@ -112,19 +123,46 @@ function parseAttachmentAnchor(anchor: HTMLElement): { url: string; name: string
 }
 
 /**
- * Parse `<embed>`, `<figure><embed>`, standalone `<a href="attachments/...">`, or a paragraph whose
- * sole content is a single `<a href="attachments/...">` (the markdown `[name](attachments/<sha>.<ext>)`
- * export of a file block). Reads `getAttribute("src")` / `getAttribute("href")` so relative attachment
- * paths are never resolved against `document.baseURI`.
+ * Parse `<embed>`, `<figure><embed>`, `<figure><a href="…">name</a>[<figcaption>…</figcaption>]</figure>`,
+ * standalone `<a href="attachments/...">`, or a paragraph whose sole content is a single
+ * `<a href="attachments/...">` (the markdown `[name](attachments/<sha>.<ext>)` export of a file block).
+ * Reads `getAttribute("src")` / `getAttribute("href")` so relative attachment paths are never resolved
+ * against `document.baseURI`.
  */
 export function parseFileBlock(element: HTMLElement) {
-  if (element.tagName === "EMBED" || element.tagName === "FIGURE") {
+  if (element.tagName === "EMBED") {
     const parsed = rawFileParse(element);
     if (!parsed) return undefined;
-    const embed = element.tagName === "EMBED" ? element : element.querySelector("embed");
-    if (!embed) return parsed;
-    const rawSrc = embed.getAttribute("src")?.trim() || undefined;
-    return { ...parsed, url: rawSrc };
+    const rawSrc = element.getAttribute("src")?.trim() || undefined;
+    const rawName = element.getAttribute("data-name")?.trim() || element.getAttribute("title")?.trim() || undefined;
+    return { ...parsed, url: rawSrc, ...(rawName ? { name: rawName } : {}) };
+  }
+
+  if (element.tagName === "FIGURE") {
+    const embed = element.querySelector("embed");
+    if (embed) {
+      const parsed = rawFileParse(element);
+      if (!parsed) return undefined;
+      const rawSrc = embed.getAttribute("src")?.trim() || undefined;
+      const rawName = embed.getAttribute("data-name")?.trim() || embed.getAttribute("title")?.trim() || undefined;
+      return { ...parsed, url: rawSrc, ...(rawName ? { name: rawName } : {}) };
+    }
+    if (element.querySelector("img, video, audio")) return undefined;
+    const anchor = element.querySelector("a[href]");
+    if (!anchor) return undefined;
+    const rawHref = anchor.getAttribute("href")?.trim() || "";
+    if (!rawHref) return undefined;
+    const text = anchor.textContent?.trim() || "";
+    const name = text === rawHref ? "" : text;
+    const caption = element.querySelector("figcaption")?.textContent ?? undefined;
+    const bgAttr = element.getAttribute("data-background-color")?.trim();
+    const backgroundColor = bgAttr && bgAttr !== "default" ? bgAttr : element.style.backgroundColor || undefined;
+    return {
+      url: rawHref,
+      name,
+      ...(caption ? { caption } : {}),
+      ...(backgroundColor ? { backgroundColor } : {}),
+    };
   }
 
   if (element.tagName === "P") {
@@ -148,7 +186,7 @@ export function parseFileBlock(element: HTMLElement) {
 
   if (element.tagName === "A") {
     const parentTag = element.parentElement?.tagName;
-    if (parentTag && /^(?:P|LI|H[1-6]|BLOCKQUOTE|TD|TH|SPAN|STRONG|EM|DEL|CODE)$/.test(parentTag)) {
+    if (parentTag && /^(?:P|LI|H[1-6]|BLOCKQUOTE|TD|TH|SPAN|STRONG|EM|DEL|CODE|FIGURE)$/.test(parentTag)) {
       return undefined;
     }
     return parseAttachmentAnchor(element);
@@ -158,9 +196,10 @@ export function parseFileBlock(element: HTMLElement) {
 }
 
 /**
- * Export a file block as `<a href="url">name</a>` (or wrapped with `<p>caption</p>`), falling back to the
- * basename (`filenameFromURL(url)`) when `name` is empty so `text !== href` and markdown always emits `[label](url)`
- * instead of collapsing a matching relative path to plain text.
+ * Export a file block as `<a href="url">name</a>` for plain relative attachments, or as
+ * `<figure[ data-background-color="..."]><a href="url">name</a>[<figcaption>caption</figcaption>]</figure>`
+ * when captioned, colored, or pointing to an external URL so re-import reconstructs a single file block.
+ * Falls back to the basename (`filenameFromURL(url)`) when `name` is empty so `text !== href`.
  */
 export const fileToExternalHTML: NonNullable<typeof rawFileSpec.implementation.toExternalHTML> = (block) => {
   if (!block.props.url) {
@@ -170,13 +209,17 @@ export const fileToExternalHTML: NonNullable<typeof rawFileSpec.implementation.t
   const link = document.createElement("a");
   link.setAttribute("href", block.props.url);
   link.textContent = label;
-  if (block.props.caption) {
-    const wrapper = document.createElement("div");
-    const cap = document.createElement("p");
-    cap.textContent = block.props.caption;
-    wrapper.appendChild(link);
-    wrapper.appendChild(cap);
-    return { dom: wrapper };
+  const hasBg = Boolean(block.props.backgroundColor && block.props.backgroundColor !== "default");
+  if (block.props.caption || !isRelativeAttachmentHref(block.props.url) || hasBg) {
+    const fig = document.createElement("figure");
+    if (hasBg) fig.setAttribute("data-background-color", block.props.backgroundColor);
+    fig.appendChild(link);
+    if (block.props.caption) {
+      const cap = document.createElement("figcaption");
+      cap.textContent = block.props.caption;
+      fig.appendChild(cap);
+    }
+    return { dom: fig };
   }
   return { dom: link };
 };
@@ -202,6 +245,65 @@ const {
 } = defaultBlockSpecs;
 
 /**
+ * Inline `textColor` and `backgroundColor` style specs extended to read `data-text-color` /
+ * `data-background-color` attributes in addition to inline CSS `style`, so semantic BlockNote
+ * color names (`red`, `yellow`, …) round-trip losslessly through `<span data-text-color="…">`.
+ */
+const textColorSpec = createStyleSpec(
+  { type: "textColor", propSchema: "string" },
+  {
+    render: () => {
+      const dom = document.createElement("span");
+      return { dom, contentDOM: dom };
+    },
+    toExternalHTML: (value: string) => {
+      const dom = document.createElement("span");
+      if (value && value !== "default") {
+        dom.setAttribute("data-text-color", value);
+        dom.style.color = value;
+      }
+      return { dom, contentDOM: dom };
+    },
+    parse: (el) => {
+      if (el.tagName !== "SPAN") return undefined;
+      const attr = el.getAttribute("data-text-color")?.trim();
+      if (attr && attr !== "default") return attr;
+      return el.style.color || undefined;
+    },
+  },
+);
+
+const backgroundColorSpec = createStyleSpec(
+  { type: "backgroundColor", propSchema: "string" },
+  {
+    render: () => {
+      const dom = document.createElement("span");
+      return { dom, contentDOM: dom };
+    },
+    toExternalHTML: (value: string) => {
+      const dom = document.createElement("span");
+      if (value && value !== "default") {
+        dom.setAttribute("data-background-color", value);
+        dom.style.backgroundColor = value;
+      }
+      return { dom, contentDOM: dom };
+    },
+    parse: (el) => {
+      if (el.tagName !== "SPAN") return undefined;
+      const attr = el.getAttribute("data-background-color")?.trim();
+      if (attr && attr !== "default") return attr;
+      return el.style.backgroundColor || undefined;
+    },
+  },
+);
+
+export const documentStyleSpecs = {
+  ...defaultStyleSpecs,
+  textColor: textColorSpec,
+  backgroundColor: backgroundColorSpec,
+};
+
+/**
  * Build the schema around a frontmatter spec whose config is {@link frontmatterConfig}. `codeBlock`, `image`, and
  * `file` may be substituted the same way (UI: languages table + diagram render; pinned attachment renders), provided
  * their configs match the defaults.
@@ -215,7 +317,7 @@ export function createDocumentSchema(
   return BlockNoteSchema.create({
     blockSpecs: { ...keptBlockSpecs, codeBlock, image, file, frontmatter },
     inlineContentSpecs: defaultInlineContentSpecs,
-    styleSpecs: defaultStyleSpecs,
+    styleSpecs: documentStyleSpecs,
   });
 }
 
