@@ -1,6 +1,6 @@
 //! The `show` tool (35 §3.1), `artifact_read` (66 §6.2) and the prompt block (35 §5).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -477,5 +477,890 @@ impl Tool for DocExportTool {
             }
             Err(e) => ToolOutput::err(format!("doc_export: {e}")),
         })
+    }
+}
+
+/// Arguments of `doc_attach`.
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DocAttachArgs {
+    /// Absolute local file path to copy into the attachment store (subject to session seat/write roots).
+    pub path: PathBuf,
+    /// Optional display name / image alt text (default: source file name).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Optional document id (`doc_list` / `doc_create`) validated if provided.
+    #[serde(default)]
+    pub doc: Option<String>,
+}
+
+/// `doc_attach`: copy a local file into content-addressed attachments (`attachments/<sha16>[.<ext>]`)
+/// and return ready-to-paste markdown (`![name](attachments/…)` for images, `[name](attachments/…)`
+/// for other files). Lives in `artifact` beside `doc_export` so it shares `agent::context::save_blob`
+/// and `agent::rpc_attachments` size caps.
+pub struct DocAttachTool {
+    /// Durable data dir (`<data_dir>/attachments/`); private sessions always write under `cx.resources.root/attachments`.
+    pub data_dir: PathBuf,
+}
+
+#[async_trait::async_trait]
+impl Tool for DocAttachTool {
+    const NAME: &'static str = "doc_attach";
+    const RISK: Risk = Risk::Mutating;
+    const RETURNS: &'static str = "dict";
+    type Args = DocAttachArgs;
+
+    fn description(&self) -> String {
+        "Copy a local file (`path`, absolute) into the attachment store (`attachments/<sha16>[.<ext>]`) \
+         and return ready-to-paste markdown for `doc_insert()` / `doc_replace()`: `![name](attachments/…)` \
+         for images (png/jpg/jpeg/gif/webp/svg, ≤ 5 MiB) or `[name](attachments/…)` for other files \
+         (audio ≤ 16 MiB, PDFs and generic files ≤ 32 MiB; extensionless files supported). Optional `name` \
+         sets the alt/link text; optional `doc` validates the target document exists. \
+         Returns {path, markdown, kind, bytes}."
+            .into()
+    }
+
+    async fn call(&self, a: DocAttachArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let resolved = match tools::seat::writable(cx.session, &a.path) {
+            Ok(p) => p,
+            Err(e) => return Ok(ToolOutput::err(format!("doc_attach: {e}"))),
+        };
+        if !resolved.is_absolute() {
+            return Ok(ToolOutput::err(format!(
+                "doc_attach: path must be an absolute local file path, not {}",
+                a.path.display()
+            )));
+        }
+        if let Err(e) = tools::seat::refuse_cell_record(&cx.resources.root, &resolved) {
+            return Ok(ToolOutput::err(format!("doc_attach: {e}")));
+        }
+
+        if let Some(doc_ref) = a.doc.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Some(handle) = document::Handle::lookup()
+        {
+            let docs = document::tools::Docs::new(handle.actor().clone(), self.data_dir.clone());
+            if let Err(e) = docs.resolve(doc_ref).await {
+                return Ok(ToolOutput::err(format!("doc_attach: {e}")));
+            }
+        }
+
+        let meta = match tokio::fs::metadata(&resolved).await {
+            Ok(m) => m,
+            Err(e) => {
+                return Ok(ToolOutput::err(format!(
+                    "doc_attach: {}: {e}",
+                    resolved.display()
+                )));
+            }
+        };
+        if !meta.is_file() {
+            return Ok(ToolOutput::err(format!(
+                "doc_attach: {} is not a regular file",
+                resolved.display()
+            )));
+        }
+
+        let ext = resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let meta_len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+        if let Err(msg) = agent::rpc_attachments::validate_attachment(meta_len, &ext) {
+            return Ok(ToolOutput::err(format!("doc_attach: {msg}")));
+        }
+
+        let bytes = match tokio::fs::read(&resolved).await {
+            Ok(b) => b,
+            Err(e) => {
+                return Ok(ToolOutput::err(format!(
+                    "doc_attach: {}: {e}",
+                    resolved.display()
+                )));
+            }
+        };
+        if let Err(msg) = agent::rpc_attachments::validate_attachment(bytes.len(), &ext) {
+            return Ok(ToolOutput::err(format!("doc_attach: {msg}")));
+        }
+
+        // Private sessions write exclusively under their scratch root, never durable `data_dir`.
+        let root = if cx.resources.is_private() {
+            &cx.resources.root
+        } else {
+            &self.data_dir
+        };
+        let saved = match agent::context::save_blob(&bytes, &ext, root) {
+            Ok(p) => p,
+            Err(e) => return Ok(ToolOutput::err(format!("doc_attach: save failed: {e}"))),
+        };
+        let file_name = saved
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| anyhow::anyhow!("doc_attach: saved blob has no filename"))?;
+        let rel_path = format!("attachments/{file_name}");
+
+        let raw_label = a
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                resolved
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| file_name.clone());
+        let safe_label = raw_label
+            .replace(['\r', '\n'], " ")
+            .replace('[', "\\[")
+            .replace(']', "\\]");
+
+        let is_image = agent::rpc_attachments::is_image_ext(&ext);
+        let kind = if is_image { "image" } else { "file" };
+        let markdown = if is_image {
+            format!("![{safe_label}]({rel_path})")
+        } else {
+            format!("[{safe_label}]({rel_path})")
+        };
+
+        let text = format!(
+            "attached {rel_path} ({kind}, {})\nmarkdown: {markdown}\n",
+            platform::fmt::bytes(bytes.len() as u64)
+        );
+        Ok(ToolOutput {
+            structured: Some(serde_json::json!({
+                "path": rel_path,
+                "markdown": markdown,
+                "kind": kind,
+                "bytes": bytes.len(),
+            })),
+            ..ToolOutput::ok(text)
+        })
+    }
+}
+
+/// Strict relative path accepted by `doc_read_attachment`: `attachments/<hex>` (extensionless)
+/// or `attachments/<hex>.<ext>`, with no traversal, subdirectories, or extra dots.
+fn is_valid_attachment_rel_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("attachments/") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '\\', '\0']) {
+        return false;
+    }
+    match rest.split_once('.') {
+        Some((hex, ext)) => {
+            !hex.is_empty()
+                && hex.len() <= 64
+                && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                && !ext.is_empty()
+                && ext.len() <= 16
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        }
+        None => rest.len() <= 64 && rest.bytes().all(|b| b.is_ascii_hexdigit()),
+    }
+}
+
+/// Arguments of `doc_read_attachment`.
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DocReadAttachmentArgs {
+    /// Document id, `knowledge:<concept id>`, or `meeting:<meeting id>` that references the attachment.
+    pub doc: String,
+    /// Relative attachment path from the document (`attachments/<sha16>.<ext>` or extensionless `attachments/<sha16>`).
+    pub path: String,
+    /// 1-based first line to return (text and PDF/Office documents only).
+    #[serde(default)]
+    pub offset: Option<usize>,
+    /// Maximum number of lines to return (default 2000; text and documents only).
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// Return the last N lines instead; not combinable with `offset`/`limit`.
+    #[serde(default)]
+    pub tail: Option<usize>,
+    /// 1-based inclusive `[start, end]` line windows; not combinable with `offset`/`tail`.
+    #[serde(default)]
+    pub ranges: Option<Vec<[usize; 2]>>,
+}
+
+/// `doc_read_attachment`: inspect an attachment referenced by a document — images come back as a
+/// picture the model can see (same path as `read_file`), PDF/Office/text documents as paged Markdown,
+/// and other binaries as metadata. Resolves locally or from mesh peers.
+pub struct DocReadAttachmentTool {
+    /// Durable data dir (`<data_dir>/attachments/`).
+    pub data_dir: PathBuf,
+}
+
+impl DocReadAttachmentTool {
+    async fn call_with_actor(
+        &self,
+        a: DocReadAttachmentArgs,
+        cx: ToolCx,
+        actor: kameo::actor::ActorRef<document::DocumentActor>,
+    ) -> anyhow::Result<ToolOutput> {
+        if !is_valid_attachment_rel_path(&a.path) {
+            return Ok(ToolOutput::err(format!(
+                "doc_read_attachment: {}: invalid attachment path (expected attachments/<sha16>[.<ext>])",
+                a.path
+            )));
+        }
+
+        let docs = document::tools::Docs::new(actor.clone(), self.data_dir.clone());
+        let id = match docs.resolve(&a.doc).await {
+            Ok(id) => id,
+            Err(e) => return Ok(ToolOutput::err(format!("doc_read_attachment: {e}"))),
+        };
+        let markdown = match actor
+            .ask(document::Markdown {
+                doc: id,
+                blocks: None,
+                annotate: false,
+            })
+            .await
+        {
+            Ok(md) => md,
+            Err(e) => return Ok(ToolOutput::err(format!("doc_read_attachment: {e}"))),
+        };
+        if !crate::rpc_artifacts::markdown_references_attachment(&markdown, &a.path) {
+            return Ok(ToolOutput::err(format!(
+                "doc_read_attachment: {}: not referenced in document {}",
+                a.path, a.doc
+            )));
+        }
+
+        // Private sessions check their own scratch attachments first, then fall back to durable + mesh.
+        let mut real = None;
+        if cx.resources.is_private() {
+            let priv_cand = cx.resources.root.join(&a.path);
+            if let (Ok(canon), Ok(att_root)) = (
+                std::fs::canonicalize(&priv_cand),
+                std::fs::canonicalize(cx.resources.root.join("attachments")),
+            ) && canon.starts_with(&att_root)
+            {
+                real = Some(canon);
+            }
+        }
+        let real = match real {
+            Some(p) => p,
+            None => {
+                let p = match crate::mesh::resolve_attachment_file(
+                    &self.data_dir,
+                    &self.data_dir,
+                    Path::new(&a.path),
+                    None,
+                )
+                .await
+                {
+                    Ok(p) => p,
+                    Err(e) => return Ok(ToolOutput::err(format!("doc_read_attachment: {e}"))),
+                };
+                let att_root = match std::fs::canonicalize(self.data_dir.join("attachments")) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return Ok(ToolOutput::err(format!(
+                            "doc_read_attachment: {}: {e}",
+                            a.path
+                        )));
+                    }
+                };
+                if !p.starts_with(&att_root) {
+                    return Ok(ToolOutput::err(format!(
+                        "doc_read_attachment: {}: not an attachment",
+                        a.path
+                    )));
+                }
+                p
+            }
+        };
+
+        let meta = match tokio::fs::metadata(&real).await {
+            Ok(m) => m,
+            Err(e) => {
+                return Ok(ToolOutput::err(format!(
+                    "doc_read_attachment: {}: {e}",
+                    a.path
+                )));
+            }
+        };
+        let max_bytes = agent::rpc_attachments::MAX_GENERIC as u64;
+        if meta.len() > max_bytes {
+            return Ok(ToolOutput::err(format!(
+                "doc_read_attachment: {} is {} bytes (limit {} MB)",
+                a.path,
+                meta.len(),
+                max_bytes >> 20
+            )));
+        }
+        let bytes = match tokio::fs::read(&real).await {
+            Ok(b) => b,
+            Err(e) => {
+                return Ok(ToolOutput::err(format!(
+                    "doc_read_attachment: {}: {e}",
+                    a.path
+                )));
+            }
+        };
+
+        // 1. Raster images: return via the exact same fitted-image path `read_file` uses.
+        if tools::images::sniff(&bytes).is_some() {
+            let set: Vec<&str> = [
+                ("offset", a.offset.is_some()),
+                ("limit", a.limit.is_some()),
+                ("tail", a.tail.is_some()),
+                ("ranges", a.ranges.is_some()),
+            ]
+            .into_iter()
+            .filter_map(|(n, on)| on.then_some(n))
+            .collect();
+            if !set.is_empty() {
+                return Ok(ToolOutput::err(format!(
+                    "doc_read_attachment: {} is an image: `{}` applies to text; read it without line options to see the picture",
+                    a.path,
+                    set.join("`, `")
+                )));
+            }
+            let dir = cx.resources.dir("images").join(cx.session.to_string());
+            let shown = a.path.clone();
+            return tokio::task::spawn_blocking(move || {
+                tools::images::tool_output("doc_read_attachment", &shown, &bytes, &dir)
+            })
+            .await?;
+        }
+        if let Some(kind) = tools::images::unsupported_kind(&bytes) {
+            return Ok(ToolOutput::err(format!(
+                "doc_read_attachment: {}: {kind} images aren't supported (png, jpeg, gif, webp are)",
+                a.path
+            )));
+        }
+
+        // 2. Documents (PDF, Office, ODF, RTF, EPUB) via the same converter `read_file` uses.
+        let page_args = ReadFileArgs {
+            path: real.clone(),
+            offset: a.offset,
+            limit: a.limit,
+            tail: a.tail,
+            ranges: a.ranges,
+            numbers: true,
+            outline: false,
+        };
+        if tools::doc::format(&bytes).is_some() {
+            let (note, text) = match tools::fs::text_of(bytes, &a.path).await {
+                Ok(t) => t,
+                Err(e) => return Ok(ToolOutput::err(format!("doc_read_attachment: {e}"))),
+            };
+            return Ok(ToolOutput::ok(tools::fs::paginate(
+                "doc_read_attachment",
+                &a.path,
+                note.as_deref(),
+                &text,
+                &page_args,
+                Vec::new(),
+            )?));
+        }
+
+        // 3. Plain UTF-8 text (including SVG, CSV, code, markdown).
+        if !bytes.contains(&0)
+            && let Ok(text) = std::str::from_utf8(&bytes)
+        {
+            return Ok(ToolOutput::ok(tools::fs::paginate(
+                "doc_read_attachment",
+                &a.path,
+                None,
+                text,
+                &page_args,
+                Vec::new(),
+            )?));
+        }
+
+        // 4. Other binary: return metadata.
+        let mime = mime_guess::from_path(&real)
+            .first_or_octet_stream()
+            .to_string();
+        let text = format!(
+            "[doc_read_attachment {}: binary ({mime}), {}; not readable as image or text]",
+            a.path,
+            platform::fmt::bytes(bytes.len() as u64)
+        );
+        Ok(ToolOutput {
+            structured: Some(serde_json::json!({
+                "path": a.path,
+                "mime": mime,
+                "bytes": bytes.len(),
+                "kind": "binary",
+            })),
+            ..ToolOutput::ok(text)
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for DocReadAttachmentTool {
+    const NAME: &'static str = "doc_read_attachment";
+    const RISK: Risk = Risk::ReadOnly;
+    type Args = DocReadAttachmentArgs;
+
+    fn description(&self) -> String {
+        "Read an attachment referenced in a document (`doc` from doc_list/doc_read, `path` like \
+         `attachments/<sha16>.<ext>` or extensionless `attachments/<sha16>`). Images (PNG/JPEG/GIF/WebP) \
+         come back as a picture you can see; PDF/Office/text attachments render as paged Markdown \
+         (optional `offset`/`limit`/`tail`/`ranges`); other binaries return metadata. Resolves locally \
+         or from mesh peers; refuses paths not referenced by `doc`."
+            .into()
+    }
+
+    async fn call(&self, a: DocReadAttachmentArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let Some(docs) = document::Handle::lookup() else {
+            return Ok(ToolOutput::err(
+                "doc_read_attachment: documents are disabled",
+            ));
+        };
+        self.call_with_actor(a, cx, docs.actor().clone()).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kameo::actor::Spawn as _;
+    use tools::resources::{Retention, SessionResources};
+
+    /// Valid 1x1 red PNG bytes (decoded by `image` / `tools::images::sniff`).
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    fn durable_cx(data_dir: &Path) -> ToolCx {
+        ToolCx {
+            session: runtime::SessionId(uuid::Uuid::new_v4()),
+            call_id: String::new(),
+            quiet: false,
+            resources: SessionResources::durable_arc(data_dir),
+            cancel: tools::CancellationToken::new(),
+            promote_after: None,
+        }
+    }
+
+    fn private_cx(scratch: &Path) -> ToolCx {
+        ToolCx {
+            session: runtime::SessionId(uuid::Uuid::new_v4()),
+            call_id: String::new(),
+            quiet: false,
+            resources: Arc::new(SessionResources {
+                root: scratch.to_path_buf(),
+                retention: Retention::Private,
+                generation: 1,
+            }),
+            cancel: tools::CancellationToken::new(),
+            promote_after: None,
+        }
+    }
+
+    async fn start_doc_actor(data_dir: &Path) -> kameo::actor::ActorRef<document::DocumentActor> {
+        let rt = runtime::Runtime::new(figment::Figment::new(), data_dir.to_path_buf());
+        let store = document::store::Store::open(data_dir).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let helper = document::helper::Helper::new(tx, rt.shutdown.clone());
+        let actor = document::DocumentActor::spawn(document::DocumentActor::new(
+            store,
+            helper,
+            document::DocumentsConfig::default(),
+            rt,
+        ));
+        let a = actor.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                if a.tell(ev).await.is_err() {
+                    break;
+                }
+            }
+        });
+        actor
+    }
+
+    #[tokio::test]
+    async fn doc_attach_image_pdf_extensionless_oversize_and_private_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let src_dir = dir.path().join("src");
+        let priv_dir = dir.path().join("private");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&priv_dir).unwrap();
+
+        let tool = DocAttachTool {
+            data_dir: data_dir.clone(),
+        };
+
+        // 1. Image attachment -> ![name](attachments/<sha16>.png), kind="image"
+        let img_src = src_dir.join("chart.png");
+        std::fs::write(&img_src, TINY_PNG).unwrap();
+        let out = tool
+            .call(
+                DocAttachArgs {
+                    path: img_src.clone(),
+                    name: Some("Q3 Revenue".into()),
+                    doc: None,
+                },
+                durable_cx(&data_dir),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let v = out.structured.unwrap();
+        let rel = v["path"].as_str().unwrap();
+        assert!(rel.starts_with("attachments/") && rel.ends_with(".png"), "{v}");
+        assert_eq!(v["kind"], "image");
+        assert_eq!(v["bytes"], TINY_PNG.len());
+        assert_eq!(v["markdown"], format!("![Q3 Revenue]({rel})"));
+        assert!(data_dir.join(rel).is_file());
+
+        // 2. PDF attachment -> [report.pdf](attachments/<sha16>.pdf), kind="file"
+        let pdf_src = src_dir.join("report.pdf");
+        let pdf_bytes = b"%PDF-1.4\n%%EOF\n";
+        std::fs::write(&pdf_src, pdf_bytes).unwrap();
+        let out = tool
+            .call(
+                DocAttachArgs {
+                    path: pdf_src,
+                    name: None,
+                    doc: None,
+                },
+                durable_cx(&data_dir),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let v = out.structured.unwrap();
+        let pdf_rel = v["path"].as_str().unwrap();
+        assert!(pdf_rel.starts_with("attachments/") && pdf_rel.ends_with(".pdf"), "{v}");
+        assert_eq!(v["kind"], "file");
+        assert_eq!(v["bytes"], pdf_bytes.len());
+        assert_eq!(v["markdown"], format!("[report.pdf]({pdf_rel})"));
+        assert!(data_dir.join(pdf_rel).is_file());
+
+        // 3. Extensionless attachment -> attachments/<sha16>, kind="file"
+        let bare_src = src_dir.join("Makefile");
+        std::fs::write(&bare_src, b"all:\n\techo ok\n").unwrap();
+        let out = tool
+            .call(
+                DocAttachArgs {
+                    path: bare_src,
+                    name: None,
+                    doc: None,
+                },
+                durable_cx(&data_dir),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let v = out.structured.unwrap();
+        let bare_rel = v["path"].as_str().unwrap();
+        assert!(bare_rel.starts_with("attachments/") && !bare_rel.contains('.'), "{v}");
+        assert_eq!(v["kind"], "file");
+        assert_eq!(v["markdown"], format!("[Makefile]({bare_rel})"));
+        assert!(data_dir.join(bare_rel).is_file());
+
+        // 4. Oversize image (> 5 MiB) refused without writing
+        let big_img = src_dir.join("huge.png");
+        std::fs::write(&big_img, vec![0u8; agent::rpc_attachments::MAX_IMAGE + 1]).unwrap();
+        let out = tool
+            .call(
+                DocAttachArgs {
+                    path: big_img,
+                    name: None,
+                    doc: None,
+                },
+                durable_cx(&data_dir),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error, "expected oversize refusal: {}", out.content);
+        assert!(out.content.contains("cap"), "{}", out.content);
+
+        // 5. Private session writes ONLY under cx.resources.root/attachments, never durable data_dir
+        let secret_src = src_dir.join("secret.txt");
+        std::fs::write(&secret_src, b"private payload").unwrap();
+        let out = tool
+            .call(
+                DocAttachArgs {
+                    path: secret_src,
+                    name: None,
+                    doc: None,
+                },
+                private_cx(&priv_dir),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let priv_rel = out.structured.unwrap()["path"].as_str().unwrap().to_owned();
+        assert!(priv_dir.join(&priv_rel).is_file(), "missing under private root");
+        assert!(!data_dir.join(&priv_rel).exists(), "leaked into durable data_dir");
+
+        // 6. Confined write_root refuses reading outside write_root
+        let confined_cx = durable_cx(&data_dir);
+        let allowed_dir = dir.path().join("allowed");
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        tools::seat::set_write_root(confined_cx.session, Some(allowed_dir));
+        let out = tool
+            .call(
+                DocAttachArgs {
+                    path: img_src,
+                    name: None,
+                    doc: None,
+                },
+                confined_cx.clone(),
+            )
+            .await
+            .unwrap();
+        tools::seat::forget(confined_cx.session);
+        assert!(out.is_error, "expected write_root refusal: {}", out.content);
+    }
+
+    #[tokio::test]
+    async fn doc_read_attachment_image_extensionless_traversal_and_unreferenced() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let actor = start_doc_actor(&data_dir).await;
+        let attach = DocAttachTool {
+            data_dir: data_dir.clone(),
+        };
+        let reader = DocReadAttachmentTool {
+            data_dir: data_dir.clone(),
+        };
+        let cx = durable_cx(&data_dir);
+
+        // Attach an image, an extensionless text file, and an unreferenced file.
+        let img_src = src_dir.join("pic.png");
+        std::fs::write(&img_src, TINY_PNG).unwrap();
+        let img_out = attach
+            .call(
+                DocAttachArgs {
+                    path: img_src,
+                    name: Some("pic".into()),
+                    doc: None,
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap();
+        let img_v = img_out.structured.unwrap();
+        let img_rel = img_v["path"].as_str().unwrap().to_owned();
+        let img_md = img_v["markdown"].as_str().unwrap().to_owned();
+
+        let bare_src = src_dir.join("Makefile");
+        std::fs::write(&bare_src, b"build:\n\tcargo test\n").unwrap();
+        let bare_out = attach
+            .call(
+                DocAttachArgs {
+                    path: bare_src,
+                    name: None,
+                    doc: None,
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap();
+        let bare_v = bare_out.structured.unwrap();
+        let bare_rel = bare_v["path"].as_str().unwrap().to_owned();
+        let bare_md = bare_v["markdown"].as_str().unwrap().to_owned();
+
+        let other_src = src_dir.join("other.txt");
+        std::fs::write(&other_src, b"not in this note").unwrap();
+        let other_out = attach
+            .call(
+                DocAttachArgs {
+                    path: other_src,
+                    name: None,
+                    doc: None,
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap();
+        let other_rel = other_out.structured.unwrap()["path"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let rtf_src = src_dir.join("brief.rtf");
+        std::fs::write(&rtf_src, br"{\rtf1\ansi Quarterly report summary}").unwrap();
+        let rtf_out = attach
+            .call(
+                DocAttachArgs {
+                    path: rtf_src,
+                    name: None,
+                    doc: None,
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap();
+        let rtf_v = rtf_out.structured.unwrap();
+        let rtf_rel = rtf_v["path"].as_str().unwrap().to_owned();
+        let rtf_md = rtf_v["markdown"].as_str().unwrap().to_owned();
+
+        let bin_src = src_dir.join("blob.bin");
+        std::fs::write(&bin_src, &[0x00, 0xFF, 0xFE, 0x01, 0x02]).unwrap();
+        let bin_out = attach
+            .call(
+                DocAttachArgs {
+                    path: bin_src,
+                    name: None,
+                    doc: None,
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap();
+        let bin_v = bin_out.structured.unwrap();
+        let bin_rel = bin_v["path"].as_str().unwrap().to_owned();
+        let bin_md = bin_v["markdown"].as_str().unwrap().to_owned();
+
+        // Create a note referencing the image, extensionless file, RTF doc, and binary (NOT other_rel).
+        let created = actor
+            .ask(document::CreateNote {
+                title: "Media Note".into(),
+                markdown: format!("# Media Note\n\n{img_md}\n\n{bare_md}\n\n{rtf_md}\n\n{bin_md}\n"),
+                by: document::Principal::Agent {
+                    session: cx.session.0,
+                },
+                home: document::Homing::Here,
+            })
+            .await
+            .unwrap();
+        let doc_id = created.id.to_string();
+
+        // 1. Reading the image returns a picture in `files` and an image header.
+        let r = reader
+            .call_with_actor(
+                DocReadAttachmentArgs {
+                    doc: doc_id.clone(),
+                    path: img_rel,
+                    offset: None,
+                    limit: None,
+                    tail: None,
+                    ranges: None,
+                },
+                cx.clone(),
+                actor.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!r.is_error, "{}", r.content);
+        assert_eq!(r.files.len(), 1, "image must be returned in ToolOutput::files");
+        assert!(r.files[0].is_file());
+        assert!(r.content.contains("image/png"), "{}", r.content);
+
+        // 2. Reading the extensionless text attachment succeeds and returns its contents.
+        let r = reader
+            .call_with_actor(
+                DocReadAttachmentArgs {
+                    doc: doc_id.clone(),
+                    path: bare_rel,
+                    offset: None,
+                    limit: None,
+                    tail: None,
+                    ranges: None,
+                },
+                cx.clone(),
+                actor.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!r.is_error, "{}", r.content);
+        assert!(r.content.contains("cargo test"), "{}", r.content);
+
+        // 2b. Reading an RTF/Office document extracts its text via `tools::doc` / `tools::fs::text_of`.
+        let r = reader
+            .call_with_actor(
+                DocReadAttachmentArgs {
+                    doc: doc_id.clone(),
+                    path: rtf_rel,
+                    offset: None,
+                    limit: None,
+                    tail: None,
+                    ranges: None,
+                },
+                cx.clone(),
+                actor.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!r.is_error, "{}", r.content);
+        assert!(r.content.contains("Quarterly report summary"), "{}", r.content);
+
+        // 2c. Reading an opaque binary returns metadata (kind="binary").
+        let r = reader
+            .call_with_actor(
+                DocReadAttachmentArgs {
+                    doc: doc_id.clone(),
+                    path: bin_rel,
+                    offset: None,
+                    limit: None,
+                    tail: None,
+                    ranges: None,
+                },
+                cx.clone(),
+                actor.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!r.is_error, "{}", r.content);
+        assert!(r.content.contains("binary"), "{}", r.content);
+        let bv = r.structured.unwrap();
+        assert_eq!(bv["kind"], "binary");
+        assert_eq!(bv["bytes"], 5);
+
+        // 3. Traversal paths are refused.
+        for bad in [
+            "../secret.txt",
+            "attachments/../config.yaml",
+            "attachments/sub/abc.png",
+            "/etc/passwd",
+            "artifacts/deadbeef12345678.png",
+        ] {
+            let r = reader
+                .call_with_actor(
+                    DocReadAttachmentArgs {
+                        doc: doc_id.clone(),
+                        path: bad.into(),
+                        offset: None,
+                        limit: None,
+                        tail: None,
+                        ranges: None,
+                    },
+                    cx.clone(),
+                    actor.clone(),
+                )
+                .await
+                .unwrap();
+            assert!(r.is_error, "expected refusal for {bad}: {}", r.content);
+        }
+
+        // 4. Unreferenced attachment is refused for this doc.
+        let r = reader
+            .call_with_actor(
+                DocReadAttachmentArgs {
+                    doc: doc_id,
+                    path: other_rel,
+                    offset: None,
+                    limit: None,
+                    tail: None,
+                    ranges: None,
+                },
+                cx,
+                actor,
+            )
+            .await
+            .unwrap();
+        assert!(r.is_error, "expected unreferenced refusal: {}", r.content);
+        assert!(r.content.contains("not referenced"), "{}", r.content);
     }
 }
