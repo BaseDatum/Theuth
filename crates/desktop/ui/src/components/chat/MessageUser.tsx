@@ -1,4 +1,4 @@
-import { AudioLines, ExternalLink, Forward, GitFork, Link2, Mic, Paperclip, Pencil, X } from 'lucide-react'
+import { AudioLines, ExternalLink, Forward, GitFork, Link2, Mic, Paperclip, Pencil, RefreshCw, X } from 'lucide-react'
 import { memo, type ReactNode } from 'react'
 import { ChannelIcon } from '@/components/icons/channels'
 import { Button } from '@/components/ui/button'
@@ -308,6 +308,13 @@ export const MessageUser = memo(function MessageUser({
                     disabled={!caps.can('editTurn')}
                     tooltip={caps.why('editTurn') ?? undefined}
                     onClick={() => useDrafts.getState().beginEdit(session, { turn, text: body, refs })}
+                  />
+                  <ActionButton
+                    icon={RefreshCw}
+                    label="Regenerate"
+                    disabled={!caps.can('regenerate')}
+                    tooltip={caps.why('regenerate') ?? 'Resend with current model'}
+                    onClick={() => rewind(session, turn, () => api.regenerate(session, turn))}
                   />
                   <ActionButton
                     icon={GitFork}
