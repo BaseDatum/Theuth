@@ -83,6 +83,7 @@ export type TransferLike = {
   items?: ArrayLike<Pick<DataTransferItem, 'kind' | 'getAsFile'>>
   files?: ArrayLike<File>
   types?: ArrayLike<string>
+  getData?: (format: string) => string
 }
 
 /** Extract files from a clipboard or drag `DataTransfer` (preferring `items`, falling back to `files`). */
@@ -113,6 +114,16 @@ export type InsertableEditor = RemovableEditor & {
   getTextCursorPosition(): { block: BlockLike }
   insertBlocks(blocks: readonly Record<string, unknown>[], ref: string | BlockLike, placement?: 'before' | 'after'): BlockLike[]
   updateBlock(block: string | BlockLike, update: Record<string, unknown>): BlockLike
+  pasteText?: (text: string) => void
+  createLink?: (url: string, text?: string) => void
+  getSelectedText?: () => string
+  prosemirrorState?: {
+    selection: {
+      empty: boolean
+      $from: { parent: { type: { spec: { code?: boolean } } } }
+      $to: { parent: { type: { spec: { code?: boolean } } } }
+    }
+  }
   domElement?: HTMLElement | null
   prosemirrorView?: {
     posAtCoords(coords: { left: number; top: number }): { pos: number } | null
@@ -282,12 +293,132 @@ export async function insertNoteFiles(
 
 export const insertNoteImages = insertNoteFiles
 
+const NON_IMAGE_CONTENT_SELECTOR = 'table, pre, code, ul, ol, blockquote, hr, h1, h2, h3, h4, h5, h6, audio, video, iframe'
+const METADATA_SELECTOR = 'head, style, script, meta, link, title, noscript'
+
 /**
- * BlockNote `pasteHandler` for owner-mode notes:
- * - Text, HTML, markdown, and internal `blocknote/html` pastes go straight to `defaultPasteHandler`.
- * - Clipboard files are inserted as `image` (images) or `file` (all other files) and uploaded via `uploadFile`.
+ * Whether clipboard `text/html` carries real document content (text or non-image structure) rather than
+ * just an image wrapper (such as Chrome/Safari "Copy Image" producing `<meta><img src="...">` or
+ * `<html><body><!--StartFragment--><a><img ...></a><!--EndFragment--></body></html>`).
  */
-export function createNotePasteHandler() {
+export function hasMeaningfulHtml(html: string): boolean {
+  const trimmed = html.trim()
+  if (!trimmed) return false
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(trimmed, 'text/html')
+    const body = doc.body
+    if (!body) return false
+    for (const el of Array.from(body.querySelectorAll(METADATA_SELECTOR))) el.remove()
+    const text = (body.textContent ?? '').replace(/\u00a0/g, ' ').trim()
+    if (text.length > 0) return true
+    if (body.querySelector(NON_IMAGE_CONTENT_SELECTOR)) return true
+    // Only <img> / <picture> / empty wrappers left: counts as image-only, not meaningful HTML.
+    return false
+  }
+  const stripped = trimmed
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(head|style|script|title|noscript)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(meta|link)\b[^>]*>/gi, '')
+  if (new RegExp(`<(${NON_IMAGE_CONTENT_SELECTOR.replace(/,\s*/g, '|')})\\b`, 'i').test(stripped)) return true
+  const textOnly = stripped.replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim()
+  return textOnly.length > 0
+}
+
+/**
+ * If `raw` is a single bare URL (`http(s)://`, `theuth://`, or `mailto:`) with no surrounding words,
+ * returns the trimmed URL verbatim (preserving underscores/asterisks that markdown parsing would mangle);
+ * otherwise returns `null`.
+ */
+export function parseSingleBareUrl(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed || /\s/.test(trimmed)) return null
+  if (!/^(?:https?:\/\/|theuth:\/\/|mailto:)/i.test(trimmed)) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      if (!parsed.hostname) return null
+      return trimmed
+    }
+    if (parsed.protocol === 'theuth:') {
+      if (!parsed.hostname && !parsed.pathname.replace(/^\/+/, '')) return null
+      return trimmed
+    }
+    if (parsed.protocol === 'mailto:') {
+      const addr = trimmed.slice('mailto:'.length).split('?')[0] ?? ''
+      return addr.includes('@') ? trimmed : null
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function isInCodeBlock(editor: InsertableEditor): boolean {
+  const sel = editor.prosemirrorState?.selection
+  if (sel) return Boolean(sel.$from.parent.type.spec.code && sel.$to.parent.type.spec.code)
+  try {
+    return editor.getTextCursorPosition().block.type === 'codeBlock'
+  } catch {
+    return false
+  }
+}
+
+function insertPlainText(editor: InsertableEditor, raw: string): boolean {
+  const normalized = raw.replace(/\r\n?/g, '\n')
+  if (editor.transact) {
+    if (isInCodeBlock(editor) || !normalized.includes('\n')) {
+      editor.transact((tr) => {
+        ;(tr as unknown as { insertText(text: string): unknown }).insertText(normalized)
+      })
+      return true
+    }
+    const lines = normalized.split('\n')
+    const first = lines[0] ?? ''
+    const rest = lines.slice(1)
+    if (first) {
+      editor.transact((tr) => {
+        ;(tr as unknown as { insertText(text: string): unknown }).insertText(first)
+      })
+    }
+    const ref = currentRefBlock(editor)
+    if (ref && rest.length > 0) {
+      editor.insertBlocks(
+        rest.map((line) => ({
+          type: 'paragraph',
+          content: line ? [{ type: 'text', text: line, styles: {} }] : [],
+        })),
+        ref,
+        'after',
+      )
+    }
+    return true
+  }
+  if (editor.pasteText) {
+    editor.pasteText(normalized)
+    return true
+  }
+  return false
+}
+
+function hasNonEmptySelection(editor: InsertableEditor): boolean {
+  const sel = editor.prosemirrorState?.selection
+  if (sel) return !sel.empty
+  return (editor.getSelectedText?.() ?? '').length > 0
+}
+
+/**
+ * BlockNote `pasteHandler` for notes:
+ * - Plain paste (`Shift+Mod+V`): inserts `text/plain` verbatim without HTML or markdown parsing.
+ * - Internal `blocknote/html` pastes go straight to `defaultPasteHandler`.
+ * - Clipboard files are uploaded ONLY when there is no meaningful `text/html` (an `<img>`-only HTML wrapper
+ *   counts as image-only) and no `text/plain` (so Word/Pages rich paste with a preview PNG keeps its text,
+ *   while browser "Copy Image" uploads the image).
+ * - A single bare URL in `text/plain` (without meaningful `text/html`) links a non-empty selection or
+ *   inserts itself as a link without running through markdown (preserving underscores/asterisks).
+ */
+export function createNotePasteHandler(options?: {
+  consumePlainPaste?: () => boolean
+}) {
   return ({
     event,
     editor,
@@ -299,14 +430,42 @@ export function createNotePasteHandler() {
     defaultPasteHandler: (opts?: { prioritizeMarkdownOverHTML?: boolean; plainTextAsMarkdown?: boolean }) => boolean | undefined
   }): boolean | undefined => {
     const ed = editor as InsertableEditor
-    if (!ed.uploadFile) return defaultPasteHandler()
     const data = event.clipboardData
+    const plainPaste = options?.consumePlainPaste?.() ?? false
+    const rawPlain = data?.getData?.('text/plain') ?? ''
+    const rawHtml = data?.getData?.('text/html') ?? ''
+
+    if (plainPaste) {
+      if (rawPlain && insertPlainText(ed, rawPlain)) return true
+      return defaultPasteHandler({ prioritizeMarkdownOverHTML: false, plainTextAsMarkdown: false })
+    }
+
     const types = Array.from(data?.types ?? [])
     if (types.includes('blocknote/html')) return defaultPasteHandler()
+
+    const meaningfulHtml = hasMeaningfulHtml(rawHtml)
+    const hasPlain = rawPlain.trim().length > 0
     const files = extractTransferFiles(data)
-    if (files.length === 0) return defaultPasteHandler()
-    void insertNoteFiles(ed, files)
-    return true
+
+    if (files.length > 0 && !meaningfulHtml && !hasPlain) {
+      if (!ed.uploadFile) return defaultPasteHandler()
+      void insertNoteFiles(ed, files)
+      return true
+    }
+
+    if (!meaningfulHtml && hasPlain && !isInCodeBlock(ed) && ed.createLink) {
+      const bareUrl = parseSingleBareUrl(rawPlain)
+      if (bareUrl) {
+        if (hasNonEmptySelection(ed)) {
+          ed.createLink(bareUrl)
+        } else {
+          ed.createLink(bareUrl, bareUrl)
+        }
+        return true
+      }
+    }
+
+    return defaultPasteHandler()
   }
 }
 

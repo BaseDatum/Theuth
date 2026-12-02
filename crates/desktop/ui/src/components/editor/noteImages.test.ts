@@ -1,4 +1,7 @@
 import '../settings/test-dom'
+import { BlockNoteEditor } from '@blocknote/core'
+import { links, schema } from '@theuth/documents/schema'
+import { TextSelection } from 'prosemirror-state'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import type { Api } from '@/rpc/bindings/client'
 import { SLASH_KEYS, filterNoteSlashItems } from './Editor'
@@ -15,12 +18,14 @@ import {
   extractTransferFiles,
   fileExtFor,
   handleNoteFileDrop,
+  hasMeaningfulHtml,
   imageExtFor,
   insertNoteFiles,
   insertNoteImages,
   isAttachmentPath,
   isImageFile,
   maxBytesForFile,
+  parseSingleBareUrl,
   sanitizeExt,
 } from './noteImages'
 
@@ -534,6 +539,220 @@ describe('pasteHandler and drop handler', () => {
     expect(editor.blocks.map((b) => b.type)).toEqual(['paragraph', 'file', 'image'])
     expect(editor.blocks[1]?.props).toEqual({ name: 'a.pdf', url: 'attachments/doc456.pdf' })
     expect(editor.blocks[2]?.props).toEqual({ name: 'b.png', url: 'attachments/img123.png' })
+  })
+
+  test('hasMeaningfulHtml distinguishes image-only wrappers from rich document HTML', () => {
+    expect(hasMeaningfulHtml('')).toBe(false)
+    expect(hasMeaningfulHtml('   ')).toBe(false)
+    expect(hasMeaningfulHtml('<meta charset="utf-8"><img src="https://example.com/a.png" alt="photo"/>')).toBe(false)
+    expect(hasMeaningfulHtml('<html><body><!--StartFragment--><a href="https://example.com"><img src="a.png"></a><!--EndFragment--></body></html>')).toBe(false)
+    expect(hasMeaningfulHtml('<figure><picture><source srcset="a.webp"><img src="a.png"></picture></figure>')).toBe(false)
+    expect(hasMeaningfulHtml('<p>Hello <b>world</b></p>')).toBe(true)
+    expect(hasMeaningfulHtml('<div><img src="a.png"> Caption text</div>')).toBe(true)
+    expect(hasMeaningfulHtml('<table><tr><td></td></tr></table>')).toBe(true)
+    expect(hasMeaningfulHtml('<hr>')).toBe(true)
+  })
+
+  test('parseSingleBareUrl accepts single URLs with underscores/asterisks and rejects prose or multiple URLs', () => {
+    expect(parseSingleBareUrl('https://example.com/a_b_c?foo_bar=1&x=*y*')).toBe('https://example.com/a_b_c?foo_bar=1&x=*y*')
+    expect(parseSingleBareUrl('  http://localhost:3000/a_b_c  ')).toBe('http://localhost:3000/a_b_c')
+    expect(parseSingleBareUrl('theuth://notes/note_123')).toBe('theuth://notes/note_123')
+    expect(parseSingleBareUrl('mailto:sky@example.com')).toBe('mailto:sky@example.com')
+    expect(parseSingleBareUrl('https://a.com https://b.com')).toBeNull()
+    expect(parseSingleBareUrl('Check https://example.com')).toBeNull()
+    expect(parseSingleBareUrl('plain_text_not_url')).toBeNull()
+    expect(parseSingleBareUrl('https://')).toBeNull()
+  })
+
+  test('Word-like paste with HTML + preview PNG keeps text and does NOT upload the preview PNG', () => {
+    const paste = createNotePasteHandler()
+    const editor = makeFakeEditor()
+    editor.uploadFile = vi.fn(async () => 'attachments/preview.png')
+    const defaultPasteHandler = vi.fn(() => true)
+    const previewPng = new File(['png'], 'image.png', { type: 'image/png' })
+
+    const handled = paste({
+      event: {
+        clipboardData: {
+          types: ['text/plain', 'text/html', 'Files'],
+          files: [previewPng],
+          getData: (type: string) =>
+            type === 'text/html'
+              ? '<html><body><p>Quarterly <b>summary</b></p></body></html>'
+              : type === 'text/plain'
+                ? 'Quarterly summary'
+                : '',
+        },
+      },
+      editor,
+      defaultPasteHandler,
+    })
+
+    expect(handled).toBe(true)
+    expect(defaultPasteHandler).toHaveBeenCalledTimes(1)
+    expect(editor.uploadFile).not.toHaveBeenCalled()
+  })
+
+  test('browser Copy Image (<img>-only HTML wrapper + PNG file, no plain text) uploads the image', async () => {
+    const paste = createNotePasteHandler()
+    const editor = makeFakeEditor()
+    editor.uploadFile = vi.fn(async () => 'attachments/copied1234567890.png')
+    const defaultPasteHandler = vi.fn(() => true)
+    const copiedPng = new File(['png'], 'image.png', { type: 'image/png' })
+
+    const handled = paste({
+      event: {
+        clipboardData: {
+          types: ['text/html', 'Files'],
+          files: [copiedPng],
+          getData: (type: string) =>
+            type === 'text/html' ? '<meta charset="utf-8"><img src="https://example.com/pic.png" alt="pic"/>' : '',
+        },
+      },
+      editor,
+      defaultPasteHandler,
+    })
+
+    expect(handled).toBe(true)
+    expect(defaultPasteHandler).not.toHaveBeenCalled()
+    await vi.waitFor(() => {
+      expect(editor.uploadFile).toHaveBeenCalledTimes(1)
+    })
+    expect(editor.blocks[0]?.type).toBe('image')
+    expect(editor.blocks[0]?.props?.url).toBe('attachments/copied1234567890.png')
+  })
+
+  test('bare URL with underscores inserts intact as a link without markdown mangling (real BlockNoteEditor)', () => {
+    const url = 'https://example.com/a_b_c/foo_bar?x_y=*z*'
+    const paste = createNotePasteHandler()
+    const editor = BlockNoteEditor.create({
+      schema,
+      links,
+      initialContent: [{ type: 'paragraph', content: '' }],
+      pasteHandler: paste,
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    editor.mount(host)
+    try {
+      const defaultPasteHandler = vi.fn(() => true)
+      const handled = paste({
+        event: {
+          clipboardData: {
+            types: ['text/plain'],
+            files: [],
+            getData: (type: string) => (type === 'text/plain' ? url : ''),
+          },
+        },
+        editor,
+        defaultPasteHandler,
+      })
+
+      expect(handled).toBe(true)
+      expect(defaultPasteHandler).not.toHaveBeenCalled()
+      const block = editor.document[0]!
+      expect(block.content).toEqual([
+        {
+          type: 'link',
+          href: url,
+          content: [{ type: 'text', text: url, styles: {} }],
+        },
+      ])
+    } finally {
+      editor.unmount()
+      host.remove()
+    }
+  })
+
+  test('bare URL pasted over a non-empty selection links the selected text (real BlockNoteEditor)', () => {
+    const url = 'https://example.com/docs/my_guide_v2'
+    const paste = createNotePasteHandler()
+    const editor = BlockNoteEditor.create({
+      schema,
+      links,
+      initialContent: [{ type: 'paragraph', content: 'read the guide now' }],
+      pasteHandler: paste,
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    editor.mount(host)
+    try {
+      let textStart = -1
+      editor.prosemirrorState.doc.descendants((node, pos) => {
+        if (textStart === -1 && node.isText) textStart = pos
+      })
+      // Select "guide" (offset 9..14)
+      editor.prosemirrorView.dispatch(
+        editor.prosemirrorState.tr.setSelection(TextSelection.create(editor.prosemirrorState.doc, textStart + 9, textStart + 14)),
+      )
+
+      const defaultPasteHandler = vi.fn(() => true)
+      const handled = paste({
+        event: {
+          clipboardData: {
+            types: ['text/plain'],
+            files: [],
+            getData: (type: string) => (type === 'text/plain' ? url : ''),
+          },
+        },
+        editor,
+        defaultPasteHandler,
+      })
+
+      expect(handled).toBe(true)
+      expect(defaultPasteHandler).not.toHaveBeenCalled()
+      expect(editor.document[0]?.content).toEqual([
+        { type: 'text', text: 'read the ', styles: {} },
+        { type: 'link', href: url, content: [{ type: 'text', text: 'guide', styles: {} }] },
+        { type: 'text', text: ' now', styles: {} },
+      ])
+    } finally {
+      editor.unmount()
+      host.remove()
+    }
+  })
+
+  test('plain paste (Shift+Mod+V flag) inserts markdown/HTML text literally without parsing (real BlockNoteEditor)', () => {
+    let plainArmed = true
+    const paste = createNotePasteHandler({
+      consumePlainPaste: () => {
+        const was = plainArmed
+        plainArmed = false
+        return was
+      },
+    })
+    const editor = BlockNoteEditor.create({
+      schema,
+      links,
+      initialContent: [{ type: 'paragraph', content: '' }],
+      pasteHandler: paste,
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    editor.mount(host)
+    try {
+      const raw = '**not bold** and a_b_c'
+      const defaultPasteHandler = vi.fn(() => true)
+      const handled = paste({
+        event: {
+          clipboardData: {
+            types: ['text/plain', 'text/html'],
+            files: [],
+            getData: (type: string) =>
+              type === 'text/plain' ? raw : type === 'text/html' ? '<p><b>HTML bold</b></p>' : '',
+          },
+        },
+        editor,
+        defaultPasteHandler,
+      })
+
+      expect(handled).toBe(true)
+      expect(defaultPasteHandler).not.toHaveBeenCalled()
+      expect(editor.document[0]?.content).toEqual([{ type: 'text', text: raw, styles: {} }])
+    } finally {
+      editor.unmount()
+      host.remove()
+    }
   })
 })
 
