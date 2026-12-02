@@ -39,6 +39,8 @@ mod ios_zoom;
 mod island;
 #[cfg(desktop)]
 mod launch;
+#[cfg(target_os = "macos")]
+mod menu_edit;
 #[cfg(desktop)]
 mod models;
 mod pages;
@@ -635,8 +637,20 @@ mod desktop {
                     "Edit",
                     true,
                     &[
-                        &PredefinedMenuItem::undo(app, None)?,
-                        &PredefinedMenuItem::redo(app, None)?,
+                        &MenuItem::with_id(
+                            app,
+                            crate::menu_edit::ID_UNDO,
+                            "Undo",
+                            true,
+                            Some(crate::menu_edit::ACCEL_UNDO),
+                        )?,
+                        &MenuItem::with_id(
+                            app,
+                            crate::menu_edit::ID_REDO,
+                            "Redo",
+                            true,
+                            Some(crate::menu_edit::ACCEL_REDO),
+                        )?,
                         &PredefinedMenuItem::separator(app)?,
                         &PredefinedMenuItem::cut(app, None)?,
                         &PredefinedMenuItem::copy(app, None)?,
@@ -649,6 +663,28 @@ mod desktop {
                             Some(PASTE_PLAIN_ACCEL),
                         )?,
                         &PredefinedMenuItem::select_all(app, None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &MenuItem::with_id(
+                            app,
+                            crate::menu_edit::ID_FIND,
+                            "Find…",
+                            true,
+                            Some(crate::menu_edit::ACCEL_FIND),
+                        )?,
+                        &MenuItem::with_id(
+                            app,
+                            crate::menu_edit::ID_FIND_NEXT,
+                            "Find Next",
+                            true,
+                            Some(crate::menu_edit::ACCEL_FIND_NEXT),
+                        )?,
+                        &MenuItem::with_id(
+                            app,
+                            crate::menu_edit::ID_FIND_PREV,
+                            "Find Previous",
+                            true,
+                            Some(crate::menu_edit::ACCEL_FIND_PREV),
+                        )?,
                     ],
                 )?,
                 &Submenu::with_items(
@@ -762,7 +798,12 @@ mod desktop {
             ZOOM_OUT => crate::desktop_zoom::apply_action_on_focused(app, crate::desktop_zoom::Action::Out),
             #[cfg(target_os = "macos")]
             ZOOM_RESET => crate::desktop_zoom::apply_action_on_focused(app, crate::desktop_zoom::Action::Reset),
-            _ => {}
+            _ => {
+                #[cfg(target_os = "macos")]
+                if let Some(action) = crate::menu_edit::Action::from_menu_id(id) {
+                    crate::menu_edit::dispatch(app, action);
+                }
+            }
         }
     }
 
