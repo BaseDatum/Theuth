@@ -1630,10 +1630,6 @@ const DEFAULT_AGENTS: &str =
 /// operate its own harness, loaded on demand through the skills index.
 const HARNESS_SKILL: &str = include_str!("../harness.md");
 
-/// The bundled `notes` skill: reading and editing rich notes with `doc_*` tools,
-/// written to `<data_dir>/skills/notes.md` by `first_run`.
-const NOTES_SKILL: &str = include_str!("../../document/notes.md");
-
 /// Creates the data-dir skeleton on first run. Existing files are never
 /// overwritten, except `skills/harness.md`, `skills/visualize.md`,
 /// `skills/pdf.md`, `skills/loops.md`, `skills/routines.md`, `skills/apps.md`,
@@ -1655,7 +1651,7 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
         ("loops.md", schedule::tools::LOOPS_SKILL.to_owned()),
         ("routines.md", schedule::tools::ROUTINES_SKILL.to_owned()),
         ("apps.md", app::skill()),
-        ("notes.md", NOTES_SKILL.to_owned()),
+        ("notes.md", document::tools::NOTES_SKILL.to_owned()),
         ("board.md", document::tools::BOARD_SKILL.to_owned()),
         (
             "whiteboard.md",
@@ -3040,7 +3036,10 @@ mod tests {
         let skills_dir = agent::skills::dir(&dir);
         let notes_path = skills_dir.join("notes.md");
         assert!(notes_path.is_file(), "skills/notes.md must be installed");
-        assert_eq!(std::fs::read_to_string(&notes_path).unwrap(), NOTES_SKILL);
+        assert_eq!(
+            std::fs::read_to_string(&notes_path).unwrap(),
+            document::tools::NOTES_SKILL
+        );
 
         let indexed = agent::skills::index(&skills_dir);
         let meta = indexed
@@ -3060,7 +3059,7 @@ mod tests {
         let loaded = agent::skills::body(&skills_dir, meta).expect("load notes skill body");
         assert_eq!(loaded.name, "notes");
         assert_eq!(
-            NOTES_SKILL.matches("```").count() % 2,
+            document::tools::NOTES_SKILL.matches("```").count() % 2,
             0,
             "unbalanced code fences in notes.md"
         );
@@ -3088,7 +3087,10 @@ mod tests {
         // Binary-owned overwrite semantics: stale skills/notes.md is refreshed on startup.
         std::fs::write(&notes_path, "---\nname: notes\n---\nstale copy\n").unwrap();
         first_run(&dir, &cfg).expect("second first_run refreshes stale notes.md");
-        assert_eq!(std::fs::read_to_string(&notes_path).unwrap(), NOTES_SKILL);
+        assert_eq!(
+            std::fs::read_to_string(&notes_path).unwrap(),
+            document::tools::NOTES_SKILL
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
