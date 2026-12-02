@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import CompanionCore
-import KeyboardShortcuts
 import SwiftUI
 import TheuthKit
 
@@ -116,17 +115,9 @@ final class AgentsPanelController: NSObject {
             .store(in: &subs)
     }
 
-    // MARK: install
+    // MARK: menu
 
-    /// ⌃⇧A (§8) toggles the panel at the mouse's screen. Probes never open it.
-    func installHotkeys() {
-        KeyboardShortcuts.onKeyUp(for: .openAgents) { [weak self] in
-            guard let self, !AskFlags.automated else { return }
-            self.toggle(anchor: .mouse)
-        }
-    }
-
-    /// "Agents…" after "Ask theuth…" in the status item's menu.
+    /// "Agents…" in the status item's menu (no global hotkey).
     func addMenuItem(to menu: NSMenu) {
         let item = NSMenuItem(title: "Agents…", action: #selector(agentsFromMenu), keyEquivalent: "a")
         item.keyEquivalentModifierMask = [.control, .shift]

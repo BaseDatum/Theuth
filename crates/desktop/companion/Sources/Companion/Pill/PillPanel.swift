@@ -38,15 +38,8 @@ final class PillPanel: NSPanel {
         ignoresMouseEvents = true
 
         contentView = hosting
-        hosting.translatesAutoresizingMaskIntoConstraints = false
-        if let cv = contentView {
-            NSLayoutConstraint.activate([
-                hosting.leadingAnchor.constraint(equalTo: cv.leadingAnchor),
-                hosting.trailingAnchor.constraint(equalTo: cv.trailingAnchor),
-                hosting.topAnchor.constraint(equalTo: cv.topAnchor),
-                hosting.bottomAnchor.constraint(equalTo: cv.bottomAnchor),
-            ])
-        }
+        hosting.autoresizingMask = [.width, .height]
+        hosting.frame = NSRect(origin: .zero, size: Self.minSize)
     }
 
     static func screenUnderMouse() -> NSScreen? {
@@ -74,6 +67,7 @@ final class PillPanel: NSPanel {
         let screen = targetScreen ?? Self.screenUnderMouse()
         let rect = Self.centeredFrame(for: size, on: screen)
         super.setFrame(rect, display: true)
+        hosting.frame = NSRect(origin: .zero, size: rect.size)
     }
 
     /// Re-centre horizontally and pin `origin.y = visibleFrame.minY + 60` whenever SwiftUI adjusts frame size.

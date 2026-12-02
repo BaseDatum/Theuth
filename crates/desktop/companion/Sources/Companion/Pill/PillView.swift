@@ -122,9 +122,9 @@ struct PillView: View {
         }()
 
         return (
-            Text(finals).foregroundStyle(.primary)
+            Text(finals).foregroundColor(.primary)
             + Text(separator)
-            + Text(partial).foregroundStyle(.tertiary)
+            + Text(partial).foregroundColor(.tertiary)
         )
         .font(.system(size: 13, weight: .regular, design: .rounded))
         .multilineTextAlignment(.center)
@@ -153,16 +153,33 @@ struct PillView: View {
 
     private var typingField: some View {
         HStack(spacing: 6) {
-            TextField(state.typingPlaceholder, text: $state.typingText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13, weight: .regular, design: .rounded))
-                .focused($typingFocused)
-                .onSubmit {
-                    state.onTypingSubmit?(state.typingText)
+            if staticDisplacements != nil {
+                // Pure SwiftUI stand-in for `ImageRenderer` snapshots (AppKit `TextField` cannot render off-screen).
+                let isEmpty = state.typingText.isEmpty
+                HStack(spacing: 1) {
+                    Text(isEmpty ? state.typingPlaceholder : state.typingText)
+                        .font(.system(size: 13, weight: .regular, design: .rounded))
+                        .foregroundColor(isEmpty ? .tertiary : .primary)
+                        .lineLimit(1)
+                    if !isEmpty {
+                        Rectangle()
+                            .fill(Color.accentColor)
+                            .frame(width: 1.5, height: 14)
+                    }
+                    Spacer(minLength: 0)
                 }
-                .onExitCommand {
-                    state.onTypingCancel?()
-                }
+            } else {
+                TextField(state.typingPlaceholder, text: $state.typingText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13, weight: .regular, design: .rounded))
+                    .focused($typingFocused)
+                    .onSubmit {
+                        state.onTypingSubmit?(state.typingText)
+                    }
+                    .onExitCommand {
+                        state.onTypingCancel?()
+                    }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -170,7 +187,7 @@ struct PillView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(typingFocused ? Color.accentColor.opacity(0.85) : Color.separator, lineWidth: 1)
+                .strokeBorder((typingFocused || staticDisplacements != nil) ? Color.accentColor.opacity(0.85) : Color.separator, lineWidth: 1)
         )
         .onAppear {
             DispatchQueue.main.async { typingFocused = true }

@@ -139,11 +139,13 @@ final class PillController {
         visible = true
         fadingOut = false
         scheduleRelayout()
-        Log.write("pill shown mode=\(content.mode) frame=\(panel.frame)")
+        let modeName = (content.error?.isEmpty == false) ? "error" : "\(content.mode)"
+        Log.write("pill shown mode=\(modeName) frame=\(panel.frame)")
     }
 
     /// Replace the rendered content (no fade).
     func update(_ content: PillContent) {
+        guard state.content != content else { return }
         state.content = content
         if visible {
             scheduleRelayout()
@@ -287,6 +289,8 @@ final class PillController {
 
     private func commitTyping(_ text: String) {
         guard state.isTyping else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
         let onSubmit = pendingOnSubmit
         endTypingState(restoreFocus: false)
         var c = state.content
@@ -294,7 +298,7 @@ final class PillController {
         c.recording = false
         state.content = c
         scheduleRelayout()
-        onSubmit?(text)
+        onSubmit?(trimmed)
     }
 
     private func cancelTyping(notify: Bool) {

@@ -13,7 +13,7 @@ extension Flags {
 /// (`<state>-light.png` and `<state>-dark.png`), and exits 0.
 @MainActor
 enum PillProbe {
-    static let outputDir = URL(fileURLWithPath: "/tmp/theuth-pill-probe", isDirectory: true)
+    nonisolated static let outputDir = URL(fileURLWithPath: "/tmp/theuth-pill-probe", isDirectory: true)
 
     struct Sample {
         let name: String
@@ -136,10 +136,10 @@ enum PillProbe {
         return written
     }
 
-    /// Pre-run `WaveformEngine` deterministically so snapshots show a lively wave (or gentle idle swell).
+    /// Pre-run `WaveformEngine` deterministically so snapshots show a lively wave across the pill (or gentle idle swell).
     private static func syntheticDisplacements(for sample: Sample) -> [CGFloat] {
         let engine = WaveformEngine()
-        for step in 0...75 {
+        for step in 0...150 {
             engine.update(
                 features: sample.features,
                 isRecording: sample.content.recording,
@@ -164,7 +164,7 @@ enum PillProbe {
             let delay = Double(index) * stepDuration
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 if sample.typing {
-                    pill.show(sample.content)
+                    pill.update(sample.content)
                     pill.beginTyping(
                         placeholder: "Ask theuth…",
                         initial: sample.typingText,
@@ -177,7 +177,6 @@ enum PillProbe {
                         pill.feed(level: sample.features.level)
                     }
                 }
-                Log.write("pill shown mode=\(sample.name) frame=\(pill.anchorFrame)")
             }
         }
 
