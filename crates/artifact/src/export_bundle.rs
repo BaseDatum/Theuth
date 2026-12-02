@@ -13,9 +13,10 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::export::{
-    EXPORT_SESSION, ExportDoc, ExportResult, MarkdownLink, create_dir, escape_markdown_brackets,
-    extract_attachment_name, file_stem, find_markdown_images, find_markdown_links,
-    format_markdown_dest, is_external_http_url, strip_front_matter, write,
+    EXPORT_SESSION, ExportDoc, ExportResult, MarkdownLink, create_dir, escape_html_attr,
+    escape_markdown_brackets, extract_attachment_name, file_stem, find_html_images,
+    find_html_links, find_markdown_images, find_markdown_links, format_markdown_dest,
+    is_external_http_url, strip_front_matter, strip_html_tags, write,
 };
 use crate::snapshot::{self, SnapshotOutcome};
 use crate::store::State;
@@ -192,6 +193,58 @@ impl State {
             }
         }
 
+        // 2a. Also collect raw-HTML `<img src="…">` images (captioned/sized/aligned images).
+        for img in &find_html_images(&clean_md) {
+            if is_external_http_url(&img.src) {
+                if !external_urls.iter().any(|u| u == &img.src) {
+                    external_urls.push(img.src.clone());
+                }
+                continue;
+            }
+            if let Some(name) = extract_attachment_name(&self.rt.data_dir, &img.src) {
+                let rel_path = if let Some(existing) = image_map.get(name) {
+                    Some(existing.clone())
+                } else {
+                    match self.read_attachment_bytes(name).await {
+                        Ok(bytes) => {
+                            let idx = (image_entries.len() + 1) as u32;
+                            let rel = format!("images/{idx:02}-{name}");
+                            let caption = non_empty(&img.caption)
+                                .or_else(|| non_empty(&img.alt))
+                                .map(str::to_owned);
+                            image_entries.push((
+                                ZipEntry {
+                                    rel_path: rel.clone(),
+                                    bytes,
+                                },
+                                ManifestFile {
+                                    path: rel.clone(),
+                                    kind: ManifestKind::Image,
+                                    role: ManifestRole::Source,
+                                    index: idx,
+                                    caption,
+                                },
+                            ));
+                            image_map.insert(name.to_owned(), rel.clone());
+                            Some(rel)
+                        }
+                        Err(reason) => {
+                            warnings.push(format!("image `{name}`: {reason}"));
+                            None
+                        }
+                    }
+                };
+                if let Some(rel) = rel_path {
+                    md_edits.push((img.src_value_range.clone(), escape_html_attr(&rel)));
+                }
+            } else {
+                warnings.push(format!(
+                    "image `{}` skipped (not a valid attachment or http(s) URL)",
+                    img.src
+                ));
+            }
+        }
+
         // 2b. Collect attached files referenced by markdown links (`attachments/<name>`).
         let found_links = find_markdown_links(&clean_md);
         let mut file_map: HashMap<String, Option<String>> = HashMap::new();
@@ -237,6 +290,48 @@ impl State {
                 && let Some(edit) = link_rewrite_edit(&clean_md, link, &rel)
             {
                 md_edits.push(edit);
+            }
+        }
+
+        // 2c. Also collect raw-HTML `<a href="attachments/…">` file blocks (captioned/colored files).
+        for link in &find_html_links(&clean_md) {
+            let Some(name) = extract_attachment_name(&self.rt.data_dir, &link.href) else {
+                continue;
+            };
+            let rel_path = if let Some(existing) = file_map.get(name) {
+                existing.clone()
+            } else {
+                match self.read_attachment_bytes(name).await {
+                    Ok(bytes) => {
+                        let idx = (file_entries.len() + 1) as u32;
+                        let sanitized = sanitize_bundle_filename(&link.text, name);
+                        let rel = format!("files/{idx:02}-{sanitized}");
+                        let caption = file_caption(&link.text, &link.caption, name);
+                        file_entries.push((
+                            ZipEntry {
+                                rel_path: rel.clone(),
+                                bytes,
+                            },
+                            ManifestFile {
+                                path: rel.clone(),
+                                kind: ManifestKind::File,
+                                role: ManifestRole::Original,
+                                index: idx,
+                                caption: Some(caption),
+                            },
+                        ));
+                        file_map.insert(name.to_owned(), Some(rel.clone()));
+                        Some(rel)
+                    }
+                    Err(reason) => {
+                        warnings.push(format!("file `{name}`: {reason}"));
+                        file_map.insert(name.to_owned(), None);
+                        None
+                    }
+                }
+            };
+            if let Some(rel) = rel_path {
+                md_edits.push((link.href_value_range.clone(), escape_html_attr(&rel)));
             }
         }
 
@@ -881,6 +976,7 @@ pub(crate) fn parse_gfm_tables(md: &str) -> Vec<ParsedTable> {
         | Options::ENABLE_FOOTNOTES;
     let mut tables = Vec::new();
     let mut table_start: Option<usize> = None;
+    let mut html_block_start: Option<usize> = None;
     let mut headers: Vec<String> = Vec::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut current_row: Vec<String> = Vec::new();
@@ -939,10 +1035,107 @@ pub(crate) fn parse_gfm_tables(md: &str) -> Vec<ParsedTable> {
                     });
                 }
             }
+            Event::Start(Tag::HtmlBlock) => {
+                html_block_start = Some(range.start);
+            }
+            Event::End(TagEnd::HtmlBlock) => {
+                if let Some(start) = html_block_start.take()
+                    && let Some(chunk) = md.get(start..range.end)
+                {
+                    tables.extend(parse_html_tables(chunk));
+                }
+            }
             _ => {}
         }
     }
     tables
+}
+
+/// Extract `<table ...>...</table>` blocks from a raw-HTML markdown block into [`ParsedTable`].
+fn parse_html_tables(html: &str) -> Vec<ParsedTable> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel_start) = lower[pos..].find("<table") {
+        let start = pos + rel_start;
+        let after_name = start + 6;
+        if !lower[after_name..]
+            .chars()
+            .next()
+            .is_some_and(|c| c == '>' || c.is_whitespace())
+        {
+            pos = after_name;
+            continue;
+        }
+        let Some(rel_end) = lower[after_name..].find("</table>") else {
+            break;
+        };
+        let end = after_name + rel_end + "</table>".len();
+        let raw_table = &html[start..end];
+        let raw_lower = &lower[start..end];
+        let mut all_rows: Vec<Vec<String>> = Vec::new();
+        let mut rpos = 0usize;
+        while let Some(r_rel) = raw_lower[rpos..].find("<tr") {
+            let r_start = rpos + r_rel;
+            let Some(r_gt) = raw_lower[r_start..].find('>') else {
+                break;
+            };
+            let r_body = r_start + r_gt + 1;
+            let Some(r_close) = raw_lower[r_body..].find("</tr>") else {
+                break;
+            };
+            let row_slice = &raw_table[r_body..r_body + r_close];
+            let row_lower = &raw_lower[r_body..r_body + r_close];
+            let mut cells = Vec::new();
+            let mut cpos = 0usize;
+            while cpos < row_lower.len() {
+                let next_th = row_lower[cpos..].find("<th");
+                let next_td = row_lower[cpos..].find("<td");
+                let next = match (next_th, next_td) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+                let Some(rel_c) = next else { break };
+                let c_start = cpos + rel_c;
+                let tag = &row_lower[c_start..c_start + 3];
+                let Some(c_gt) = row_lower[c_start..].find('>') else {
+                    break;
+                };
+                let c_body = c_start + c_gt + 1;
+                let close_tag = if tag == "<th" { "</th>" } else { "</td>" };
+                let Some(c_close) = row_lower[c_body..].find(close_tag) else {
+                    break;
+                };
+                cells.push(strip_html_tags(&row_slice[c_body..c_body + c_close]));
+                cpos = c_body + c_close + close_tag.len();
+            }
+            if !cells.is_empty() {
+                all_rows.push(cells);
+            }
+            rpos = r_body + r_close + 5;
+        }
+        if !all_rows.is_empty() {
+            let cols = all_rows.iter().map(Vec::len).max().unwrap_or(0);
+            let mut headers = all_rows.remove(0);
+            headers.resize(cols, String::new());
+            let rows = all_rows
+                .into_iter()
+                .map(|mut r| {
+                    r.resize(cols, String::new());
+                    r
+                })
+                .collect();
+            out.push(ParsedTable {
+                headers,
+                rows,
+                raw_md: raw_table.to_owned(),
+            });
+        }
+        pos = end;
+    }
+    out
 }
 
 /// Build a valid `json-render` spec containing a single `Table` component for `table`.
@@ -2068,5 +2261,64 @@ mod tests {
             rewritten.contains("[![Cover](images/01-cover.png)](files/01-Cover.pdf)"),
             "{rewritten}"
         );
+    }
+
+    #[tokio::test]
+    async fn bundle_export_packages_html_figures_files_and_tables() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("diag111122223333.png"), sample_png()).unwrap();
+        std::fs::write(att_dir.join("spec444455556666.pdf"), b"%PDF-1.4\nspec\n").unwrap();
+
+        let md = concat!(
+            "# Rich Bundle\n\n",
+            "<details><summary>Summary</summary>\n\n",
+            "Body with <u>underline</u> and <span data-text-color=\"red\">red</span>.\n\n",
+            "</details>\n\n",
+            "<figure><img src=\"attachments/diag111122223333.png\" alt=\"Arch\" width=\"300\"><figcaption>Architecture</figcaption></figure>\n\n",
+            "<figure><a href=\"attachments/spec444455556666.pdf\">Q3 Spec.pdf</a><figcaption>Approved</figcaption></figure>\n\n",
+            "<table>\n<thead>\n<tr><th colwidth=\"200\">Item</th><th>Count</th></tr>\n</thead>\n",
+            "<tbody>\n<tr><th>Widgets</th><td>42</td></tr>\n</tbody>\n</table>\n",
+        );
+
+        let dest = dir.path().join("rich-bundle.zip");
+        let r = state
+            .export_doc_gated(
+                ExportDoc {
+                    title: "Rich Bundle".into(),
+                    format: ExportFormat::Bundle,
+                    markdown: md.into(),
+                    dest: Some(dest.clone()),
+                    assets: Vec::new(),
+                    record: None,
+                    doc: None,
+                    clean_markdown: None,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+
+        let files = read_zip_entries(&std::fs::read(&dest).unwrap());
+        assert!(files.contains_key("Rich Bundle/Rich Bundle.pdf"));
+        assert!(files.contains_key("Rich Bundle/images/01-diag111122223333.png"));
+        assert!(files.contains_key("Rich Bundle/files/01-Q3 Spec.pdf"));
+        assert!(files.contains_key("Rich Bundle/tables/01.csv"));
+        assert!(files.contains_key("Rich Bundle/tables/01.png"));
+
+        let rewritten =
+            String::from_utf8(files["Rich Bundle/Rich Bundle.md"].0.clone()).unwrap();
+        assert!(
+            rewritten.contains("src=\"images/01-diag111122223333.png\""),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("href=\"files/01-Q3 Spec.pdf\""),
+            "{rewritten}"
+        );
+        let csv = String::from_utf8(files["Rich Bundle/tables/01.csv"].0.clone()).unwrap();
+        assert!(csv.contains("Item,Count") && csv.contains("Widgets,42"), "{csv}");
     }
 }

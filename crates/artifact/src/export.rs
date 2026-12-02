@@ -143,54 +143,140 @@ impl State {
         ))
     }
 
-    /// Resolve markdown image references in a note's body for Typst PDF compilation:
+    /// Resolve markdown (`![alt](url)`) and raw-HTML (`<img src="url" ...>`) image references in a
+    /// note's body for Typst PDF compilation:
     /// - `attachments/<name>` (and absolute paths already inside `<data_dir>/attachments/`)
     ///   are validated, resolved locally or fetched from the mesh, copied into `scratch`,
     ///   and rewritten to the scratch path so the Typst world can embed them.
-    /// - `http(s)://` URLs cannot be fetched by Typst and become markdown links.
+    /// - `http(s)://` URLs cannot be fetched by Typst and become links.
     /// - Missing, traversal, outside-store, or unsupported-format images degrade to
     ///   `[image: <caption or name>]` so the export never fails.
     async fn rewrite_note_images<'a>(&self, body: &'a str, scratch: &Path) -> Cow<'a, str> {
-        let found = find_markdown_images(body);
-        if found.is_empty() {
+        enum ImgRef {
+            Md(MarkdownImage),
+            Html(HtmlImage),
+        }
+        impl ImgRef {
+            fn start(&self) -> usize {
+                match self {
+                    Self::Md(m) => m.range.start,
+                    Self::Html(h) => h.range.start,
+                }
+            }
+        }
+        let mut refs: Vec<ImgRef> = find_markdown_images(body)
+            .into_iter()
+            .map(ImgRef::Md)
+            .chain(find_html_images(body).into_iter().map(ImgRef::Html))
+            .collect();
+        if refs.is_empty() {
             return Cow::Borrowed(body);
         }
+        refs.sort_by_key(ImgRef::start);
+
         let mut cache: HashMap<String, Option<PathBuf>> = HashMap::new();
         let mut next_idx = 0usize;
         let mut out = String::with_capacity(body.len());
         let mut cursor = 0usize;
-        for img in found {
-            if img.range.start < cursor || img.range.end > body.len() {
-                continue;
-            }
-            out.push_str(&body[cursor..img.range.start]);
-            let replacement = if is_external_http_url(&img.dest_url) {
-                format_external_image(&img.alt, &img.title, &img.dest_url, img.in_link)
-            } else if let Some(name) = extract_attachment_name(&self.rt.data_dir, &img.dest_url) {
-                let resolved = if let Some(cached) = cache.get(name) {
-                    cached.clone()
-                } else {
-                    let path = self
-                        .resolve_attachment_to_scratch(name, scratch, next_idx)
-                        .await;
-                    if path.is_some() {
-                        next_idx += 1;
+        for item in refs {
+            match item {
+                ImgRef::Md(img) => {
+                    if img.range.start < cursor || img.range.end > body.len() {
+                        continue;
                     }
-                    cache.insert(name.to_owned(), path.clone());
-                    path
-                };
-                match resolved {
-                    Some(path) => format_image_markdown(&img.alt, &path),
-                    None => image_placeholder(&img.alt, &img.title, name),
+                    out.push_str(&body[cursor..img.range.start]);
+                    let replacement = if is_external_http_url(&img.dest_url) {
+                        format_external_image(&img.alt, &img.title, &img.dest_url, img.in_link)
+                    } else if let Some(name) =
+                        extract_attachment_name(&self.rt.data_dir, &img.dest_url)
+                    {
+                        let resolved = self
+                            .resolve_attachment_cached(name, scratch, &mut cache, &mut next_idx)
+                            .await;
+                        match resolved {
+                            Some(path) => format_image_markdown(&img.alt, &path),
+                            None => image_placeholder(&img.alt, &img.title, name),
+                        }
+                    } else {
+                        image_placeholder(&img.alt, &img.title, &img.dest_url)
+                    };
+                    out.push_str(&replacement);
+                    cursor = img.range.end;
                 }
-            } else {
-                image_placeholder(&img.alt, &img.title, &img.dest_url)
-            };
-            out.push_str(&replacement);
-            cursor = img.range.end;
+                ImgRef::Html(img) => {
+                    if img.range.start < cursor || img.range.end > body.len() {
+                        continue;
+                    }
+                    if is_external_http_url(&img.src) {
+                        out.push_str(&body[cursor..img.range.start]);
+                        let label = if !img.alt.trim().is_empty() {
+                            img.alt.trim()
+                        } else {
+                            img.src.trim()
+                        };
+                        if img.in_link {
+                            out.push_str(&escape_html_text(label));
+                        } else {
+                            out.push_str(&format!(
+                                "<a href=\"{}\">{}</a>",
+                                escape_html_attr(img.src.trim()),
+                                escape_html_text(label)
+                            ));
+                        }
+                        cursor = img.range.end;
+                    } else if let Some(name) = extract_attachment_name(&self.rt.data_dir, &img.src)
+                    {
+                        let resolved = self
+                            .resolve_attachment_cached(name, scratch, &mut cache, &mut next_idx)
+                            .await;
+                        match resolved {
+                            Some(path) => {
+                                // Rewrite only the `src` attribute value so `alt`, `width`, and
+                                // enclosing `<figure>`/`<figcaption>` stay intact for Typst.
+                                out.push_str(&body[cursor..img.src_value_range.start]);
+                                out.push_str(&escape_html_attr(&path.display().to_string()));
+                                cursor = img.src_value_range.end;
+                            }
+                            None => {
+                                out.push_str(&body[cursor..img.range.start]);
+                                out.push_str(&escape_html_text(&image_placeholder(
+                                    &img.alt, "", name,
+                                )));
+                                cursor = img.range.end;
+                            }
+                        }
+                    } else {
+                        out.push_str(&body[cursor..img.range.start]);
+                        out.push_str(&escape_html_text(&image_placeholder(
+                            &img.alt, "", &img.src,
+                        )));
+                        cursor = img.range.end;
+                    }
+                }
+            }
         }
         out.push_str(&body[cursor..]);
         Cow::Owned(out)
+    }
+
+    async fn resolve_attachment_cached(
+        &self,
+        name: &str,
+        scratch: &Path,
+        cache: &mut HashMap<String, Option<PathBuf>>,
+        next_idx: &mut usize,
+    ) -> Option<PathBuf> {
+        if let Some(cached) = cache.get(name) {
+            return cached.clone();
+        }
+        let path = self
+            .resolve_attachment_to_scratch(name, scratch, *next_idx)
+            .await;
+        if path.is_some() {
+            *next_idx += 1;
+        }
+        cache.insert(name.to_owned(), path.clone());
+        path
     }
 
     /// Resolve a validated attachment filename under `<data_dir>/attachments/` (fetching from mesh
@@ -364,6 +450,299 @@ pub(crate) fn find_markdown_links(md: &str) -> Vec<MarkdownLink> {
         }
     }
     out
+}
+
+/// One raw-HTML `<img ...>` tag found outside code blocks/spans.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct HtmlImage {
+    pub(crate) range: Range<usize>,
+    pub(crate) src_value_range: Range<usize>,
+    pub(crate) src: String,
+    pub(crate) alt: String,
+    pub(crate) caption: String,
+    pub(crate) in_link: bool,
+}
+
+/// One raw-HTML `<a href="...">text</a>` element found outside code blocks/spans.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct HtmlLink {
+    pub(crate) range: Range<usize>,
+    pub(crate) href_value_range: Range<usize>,
+    pub(crate) href: String,
+    pub(crate) text: String,
+    pub(crate) caption: String,
+}
+
+pub(crate) fn unescape_html(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_owned();
+    }
+    s.replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+pub(crate) fn escape_html_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+pub(crate) fn escape_html_attr(s: &str) -> String {
+    escape_html_text(s).replace('"', "&quot;")
+}
+
+/// Parse one attribute's unquoted value and byte range (inside quotes) from a tag's attribute slice.
+fn html_attr<'a>(attrs: &'a str, base_offset: usize, name: &str) -> Option<(String, Range<usize>)> {
+    let bytes = attrs.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'/' || bytes[i] == b'>' {
+            break;
+        }
+        let k_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let key = &attrs[k_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let val_range = if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let v_start = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                let v_end = i;
+                if i < bytes.len() {
+                    i += 1;
+                }
+                Some(v_start..v_end)
+            } else {
+                let v_start = i;
+                while i < bytes.len()
+                    && !bytes[i].is_ascii_whitespace()
+                    && bytes[i] != b'>'
+                    && bytes[i] != b'/'
+                {
+                    i += 1;
+                }
+                Some(v_start..i)
+            }
+        } else {
+            None
+        };
+        if key.eq_ignore_ascii_case(name)
+            && let Some(r) = val_range
+        {
+            return Some((
+                unescape_html(&attrs[r.clone()]),
+                (base_offset + r.start)..(base_offset + r.end),
+            ));
+        }
+    }
+    None
+}
+
+/// Extract the text of an immediately following `<figcaption>…</figcaption>` inside the same `<figure>`.
+fn figcaption_in_tail(tail: &str) -> String {
+    let lower = tail.to_ascii_lowercase();
+    let fig_end = lower.find("</figure>").unwrap_or(lower.len());
+    let slice = &tail[..fig_end];
+    let slice_lower = &lower[..fig_end];
+    let Some(open) = slice_lower.find("<figcaption") else {
+        return String::new();
+    };
+    let Some(gt) = slice_lower[open..].find('>') else {
+        return String::new();
+    };
+    let content_start = open + gt + 1;
+    let Some(close) = slice_lower[content_start..].find("</figcaption>") else {
+        return String::new();
+    };
+    unescape_html(slice[content_start..content_start + close].trim())
+}
+
+/// Find every raw-HTML `<img src="…">` outside fenced/indented code blocks and inline code spans.
+pub(crate) fn find_html_images(md: &str) -> Vec<HtmlImage> {
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let mut out = Vec::new();
+    let mut md_link_depth = 0usize;
+    let mut html_block_start: Option<usize> = None;
+    let mut scan_chunk = |range: Range<usize>, in_md_link: bool| {
+        let Some(chunk) = md.get(range.clone()) else {
+            return;
+        };
+        let mut html_link_depth = 0usize;
+        let mut pos = 0usize;
+        while let Some(rel_lt) = chunk[pos..].find('<') {
+            let lt = pos + rel_lt;
+            let Some(rel_gt) = chunk[lt..].find('>') else {
+                break;
+            };
+            let gt = lt + rel_gt;
+            let tag_inner = &chunk[lt + 1..gt];
+            let trimmed = tag_inner.trim_start();
+            if trimmed.starts_with("/a")
+                && trimmed[2..].chars().next().is_none_or(|c| c.is_whitespace())
+            {
+                html_link_depth = html_link_depth.saturating_sub(1);
+            } else if trimmed
+                .get(..1)
+                .is_some_and(|s| s.eq_ignore_ascii_case("a"))
+                && trimmed[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_whitespace())
+            {
+                html_link_depth += 1;
+            } else if trimmed
+                .get(..3)
+                .is_some_and(|s| s.eq_ignore_ascii_case("img"))
+                && trimmed[3..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| c.is_whitespace() || c == '/')
+            {
+                let attr_offset = range.start + lt + 1 + (tag_inner.len() - trimmed.len()) + 3;
+                let attrs = &trimmed[3..];
+                if let Some((src, src_value_range)) = html_attr(attrs, attr_offset, "src") {
+                    let alt = html_attr(attrs, attr_offset, "alt")
+                        .map(|(v, _)| v)
+                        .unwrap_or_default();
+                    let caption = figcaption_in_tail(&chunk[gt + 1..]);
+                    out.push(HtmlImage {
+                        range: (range.start + lt)..(range.start + gt + 1),
+                        src_value_range,
+                        src,
+                        alt,
+                        caption,
+                        in_link: in_md_link || html_link_depth > 0,
+                    });
+                }
+            }
+            pos = gt + 1;
+        }
+    };
+    for (ev, range) in Parser::new_ext(md, opts).into_offset_iter() {
+        match ev {
+            Event::Start(Tag::Link { .. }) => md_link_depth += 1,
+            Event::End(TagEnd::Link) => md_link_depth = md_link_depth.saturating_sub(1),
+            Event::Start(Tag::HtmlBlock) => html_block_start = Some(range.start),
+            Event::End(TagEnd::HtmlBlock) => {
+                if let Some(start) = html_block_start.take() {
+                    scan_chunk(start..range.end, md_link_depth > 0);
+                }
+            }
+            Event::InlineHtml(_) => scan_chunk(range, md_link_depth > 0),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Find every raw-HTML `<a href="…">text</a>` outside fenced/indented code blocks and inline code spans.
+pub(crate) fn find_html_links(md: &str) -> Vec<HtmlLink> {
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let mut out = Vec::new();
+    let mut html_block_start: Option<usize> = None;
+    let mut scan_chunk = |range: Range<usize>| {
+        let Some(chunk) = md.get(range.clone()) else {
+            return;
+        };
+        let lower = chunk.to_ascii_lowercase();
+        let mut pos = 0usize;
+        while let Some(rel_lt) = chunk[pos..].find('<') {
+            let lt = pos + rel_lt;
+            let Some(rel_gt) = chunk[lt..].find('>') else {
+                break;
+            };
+            let gt = lt + rel_gt;
+            let tag_inner = &chunk[lt + 1..gt];
+            let trimmed = tag_inner.trim_start();
+            if trimmed
+                .get(..1)
+                .is_some_and(|s| s.eq_ignore_ascii_case("a"))
+                && trimmed[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_whitespace())
+            {
+                let attr_offset = range.start + lt + 1 + (tag_inner.len() - trimmed.len()) + 1;
+                let attrs = &trimmed[1..];
+                if let Some((href, href_value_range)) = html_attr(attrs, attr_offset, "href")
+                    && let Some(rel_close) = lower[gt + 1..].find("</a>")
+                {
+                    let close_start = gt + 1 + rel_close;
+                    let close_end = close_start + 4;
+                    let text = strip_html_tags(&chunk[gt + 1..close_start]);
+                    let caption = figcaption_in_tail(&chunk[close_end..]);
+                    out.push(HtmlLink {
+                        range: (range.start + lt)..(range.start + close_end),
+                        href_value_range,
+                        href,
+                        text,
+                        caption,
+                    });
+                    pos = close_end;
+                    continue;
+                }
+            }
+            pos = gt + 1;
+        }
+    };
+    for (ev, range) in Parser::new_ext(md, opts).into_offset_iter() {
+        match ev {
+            Event::Start(Tag::HtmlBlock) => html_block_start = Some(range.start),
+            Event::End(TagEnd::HtmlBlock) => {
+                if let Some(start) = html_block_start.take() {
+                    scan_chunk(start..range.end);
+                }
+            }
+            Event::InlineHtml(_) => scan_chunk(range),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Strip simple inline HTML tags and decode common entities to plain text.
+pub(crate) fn strip_html_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    unescape_html(out.trim())
 }
 
 pub(crate) fn is_external_http_url(url: &str) -> bool {
@@ -1425,5 +1804,58 @@ mod pipeline_tests {
             .unwrap();
         assert_eq!(r.path.as_deref(), Some(dest.as_path()));
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), md);
+    }
+
+    #[tokio::test]
+    async fn rich_html_forms_render_cleanly_to_pdf_without_literal_tags() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("fig1234567890abc.png"), sample_png()).unwrap();
+
+        let md = concat!(
+            "# Flow\n\n",
+            "Inline <u>underlined</u>, <span data-text-color=\"red\">red</span>, and ",
+            "<span data-background-color=\"yellow\">highlighted</span> plus ",
+            "[Spec](theuth://notes/note-1).\n\n",
+            "<p data-text-alignment=\"center\" data-text-color=\"blue\">Centered note</p>\n\n",
+            "<h2 data-text-color=\"purple\" data-text-alignment=\"right\">Styled heading</h2>\n\n",
+            "<blockquote data-text-color=\"gray\" data-background-color=\"blue\">Quoted</blockquote>\n\n",
+            "<details><summary>Expandable details</summary>\n\n",
+            "- [ ] Open task\n",
+            "- [x] Done task\n\n",
+            "</details>\n\n",
+            "<figure data-text-alignment=\"center\"><img src=\"attachments/fig1234567890abc.png\" alt=\"Diagram\" width=\"240\"><figcaption>System overview</figcaption></figure>\n\n",
+            "<figure><a href=\"attachments/report.pdf\">report.pdf</a><figcaption>Final PDF</figcaption></figure>\n\n",
+            "<ul><li data-text-color=\"green\"><input type=\"checkbox\" checked><p>Styled check</p></li></ul>\n\n",
+            "<table data-text-color=\"blue\">\n",
+            "<thead>\n<tr><th colwidth=\"200\">Metric</th><th colwidth=\"150\">Value</th></tr>\n</thead>\n",
+            "<tbody>\n<tr><th>Latency</th><td data-text-alignment=\"right\">12ms</td></tr>\n</tbody>\n",
+            "</table>\n",
+        );
+
+        let scratch = dir.path().join("scratch");
+        let source = state
+            .print_source(&note(md.into(), None, Vec::new()), &scratch, false)
+            .await
+            .unwrap();
+        assert!(
+            source.contains(&format!(
+                "<img src=\"{}/__att_0.png\" alt=\"Diagram\" width=\"240\">",
+                scratch.display()
+            )),
+            "{source}"
+        );
+
+        let dest = dir.path().join("rich.pdf");
+        let r = state
+            .export_doc(note(md.into(), Some(dest.clone()), Vec::new()))
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert!(r.pages.unwrap() >= 1, "{r:?}");
+        let pdf = std::fs::read(&dest).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        assert_eq!(images_in(&pdf), 1, "captioned HTML <img> must embed in PDF");
     }
 }
