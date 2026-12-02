@@ -539,20 +539,26 @@ impl ArtifactArtifactsApiServer for Server {
 }
 
 /// Strict relative path format accepted by `doc_get_attachment`:
-/// `attachments/<hex>.<ext>` with no traversal, subdirectories, or extra dots.
+/// `attachments/<hex>` (extensionless) or `attachments/<hex>.<ext>` with no traversal,
+/// subdirectories, or extra dots.
 pub(crate) fn is_valid_doc_attachment_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("attachments/") else {
         return false;
     };
-    let Some((hex, ext)) = rest.split_once('.') else {
+    if rest.is_empty() || rest.contains(['/', '\\', '\0']) {
         return false;
-    };
-    !hex.is_empty()
-        && hex.len() <= 64
-        && hex.bytes().all(|b| b.is_ascii_hexdigit())
-        && !ext.is_empty()
-        && ext.len() <= 16
-        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+    }
+    match rest.split_once('.') {
+        Some((hex, ext)) => {
+            !hex.is_empty()
+                && hex.len() <= 64
+                && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                && !ext.is_empty()
+                && ext.len() <= 16
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        }
+        None => rest.len() <= 64 && rest.bytes().all(|b| b.is_ascii_hexdigit()),
+    }
 }
 
 /// Whether `markdown` references `path` as a standalone path token (not a prefix/suffix of a
@@ -704,10 +710,18 @@ mod tests {
         assert!(is_valid_doc_attachment_path(
             "attachments/0123456789ABCDEF.pdf"
         ));
+        assert!(is_valid_doc_attachment_path(
+            "attachments/deadbeef12345678"
+        ));
+        assert!(is_valid_doc_attachment_path(
+            "attachments/0123456789ABCDEF"
+        ));
+        let too_long_hex = format!("attachments/{}", "a".repeat(65));
         for bad in [
             "",
             "attachments/",
-            "attachments/deadbeef12345678",
+            "attachments/nothex1234567890",
+            &too_long_hex,
             "attachments/deadbeef12345678.",
             "attachments/.png",
             "attachments/nothex1234567890.png",
@@ -765,11 +779,14 @@ mod tests {
 
         let img_path = "attachments/deadbeef12345678.png";
         let pdf_path = "attachments/abcdef0123456789.pdf";
+        let bare_path = "attachments/1122334455667788";
         let unref_path = "attachments/9999999999999999.png";
         let img_bytes = b"\x89PNG\r\n\x1a\nfake-png-bytes";
         let pdf_bytes = b"%PDF-1.4 fake-pdf";
+        let bare_bytes = b"bare Makefile bytes";
         std::fs::write(data_dir.join(img_path), img_bytes).unwrap();
         std::fs::write(data_dir.join(pdf_path), pdf_bytes).unwrap();
+        std::fs::write(data_dir.join(bare_path), bare_bytes).unwrap();
         std::fs::write(data_dir.join(unref_path), b"secret-unreferenced").unwrap();
 
         let rt = runtime::Runtime::new(figment::Figment::new(), data_dir.clone());
@@ -796,7 +813,7 @@ mod tests {
             .ask(document::CreateNote {
                 title: "Shared note".into(),
                 markdown: format!(
-                    "Look at this:\n\n![shot]({img_path})\n\n[spec.pdf]({pdf_path})\n"
+                    "Look at this:\n\n![shot]({img_path})\n\n[spec.pdf]({pdf_path})\n\n[Makefile]({bare_path})\n"
                 ),
                 by: document::Principal::Owner { device: None },
                 home: document::Homing::Here,
@@ -872,6 +889,20 @@ mod tests {
         assert_eq!(
             got_pdf,
             base64::engine::general_purpose::STANDARD.encode(pdf_bytes)
+        );
+
+        let got_bare = doc_get_attachment_with(
+            &actor,
+            &data_dir,
+            &member_ext,
+            doc_id.clone(),
+            bare_path.into(),
+        )
+        .await
+        .expect("member should read referenced extensionless file");
+        assert_eq!(
+            got_bare,
+            base64::engine::general_purpose::STANDARD.encode(bare_bytes)
         );
 
         // 2. Owner allowed for referenced attachment.

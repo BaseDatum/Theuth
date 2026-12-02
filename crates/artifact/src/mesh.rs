@@ -109,9 +109,13 @@ fn plain_name(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\']) && !s.contains('\0')
 }
 
-/// The 16 hex digits an attachment or blob name starts with (`<sha16>.<ext>`).
+/// The 16 hex digits an attachment or blob name starts with (`<sha16>.<ext>` or extensionless `<sha16>`).
 fn hash_prefix(name: &str) -> Option<&str> {
-    let (hex, _) = name.split_once('.')?;
+    let hex = match name.split_once('.') {
+        Some((hex, ext)) if !ext.is_empty() => hex,
+        Some(_) => return None,
+        None => name,
+    };
     (hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
 }
 
@@ -1071,6 +1075,34 @@ mod tests {
             "escape refused"
         );
         assert!(hash_prefix("not-a-hash.png").is_none());
+        assert!(hash_prefix("0123456789abcdef.").is_none());
+        assert!(hash_prefix("0123456789abcde").is_none());
+        assert!(hash_prefix("0123456789abcdef0").is_none());
+        assert_eq!(hash_prefix("0123456789abcdef"), Some("0123456789abcdef"));
+        assert_eq!(
+            hash_prefix("0123456789abcdef.png"),
+            Some("0123456789abcdef")
+        );
+        assert_eq!(
+            attachment_name(Path::new("/tmp/attachments/0123456789abcdef")),
+            Some("0123456789abcdef")
+        );
+        // Extensionless attachment round-trip via fetch_attachment_via.
+        let bare_bytes = b"extensionless Makefile content".to_vec();
+        let bare_name = platform::sha256::hex(&bare_bytes)[..16].to_owned();
+        tokio::fs::write(attachments_dir(owner_dir.path()).join(&bare_name), &bare_bytes)
+            .await
+            .unwrap();
+        let fetched_bare = fetch_attachment_via(
+            rt_.as_ref(),
+            &attachments_dir(replica_dir.path()),
+            &bare_name,
+            None,
+        )
+        .await
+        .expect("extensionless attachment fetched over mesh");
+        assert_eq!(tokio::fs::read(&fetched_bare).await.unwrap(), bare_bytes);
+
         assert_eq!(
             fetch_attachment(&dir, "0123456789abcdef.png", None)
                 .await

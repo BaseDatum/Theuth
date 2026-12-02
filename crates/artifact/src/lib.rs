@@ -908,6 +908,18 @@ impl runtime::Plugin for ArtifactPlugin {
                     })))
                     .await;
                 let _ = reg
+                    .ask(::tools::RegisterTool(Arc::new(tools::DocAttachTool {
+                        data_dir: rt.data_dir.clone(),
+                    })))
+                    .await;
+                let _ = reg
+                    .ask(::tools::RegisterTool(Arc::new(
+                        tools::DocReadAttachmentTool {
+                            data_dir: rt.data_dir.clone(),
+                        },
+                    )))
+                    .await;
+                let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(tools::ShowTool {
                         stores: stores.clone(),
                     })))
@@ -983,5 +995,46 @@ impl runtime::Plugin for ArtifactPlugin {
             }
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::Plugin as _;
+
+    #[tokio::test]
+    async fn artifact_plugin_registers_doc_attachment_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        Box::new(::tools::ToolsPlugin).start(&rt).await.unwrap();
+        Box::new(ArtifactPlugin).start(&rt).await.unwrap();
+
+        let reg = rt
+            .lookup_when::<::tools::ToolRegistry>(::tools::REGISTRY_ACTOR)
+            .await
+            .expect("tool registry registered");
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let names = loop {
+            let specs = reg.ask(::tools::ListTools(None)).await.unwrap();
+            let names: Vec<String> = specs.into_iter().map(|s| s.name).collect();
+            if names.iter().any(|n| n == "doc_attach")
+                && names.iter().any(|n| n == "doc_read_attachment")
+            {
+                break names;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for doc_attach and doc_read_attachment in registry; saw: {names:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+
+        assert!(names.iter().any(|n| n == "doc_export"));
+        assert!(names.iter().any(|n| n == "doc_attach"));
+        assert!(names.iter().any(|n| n == "doc_read_attachment"));
+
+        rt.shutdown.cancel();
     }
 }
