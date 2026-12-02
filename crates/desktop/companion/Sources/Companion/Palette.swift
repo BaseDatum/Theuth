@@ -14,6 +14,20 @@ extension Color {
     static let paused = Color(nsColor: .systemOrange)
 }
 
+/// Waveform pill colour tokens (theuth bone / soot / Egyptian blue).
+enum PillPalette {
+    static let fillLight = Color(red: 0xf3 / 255.0, green: 0xea / 255.0, blue: 0xdf / 255.0) // #f3eadf bone
+    static let fillDark = Color(red: 0x1c / 255.0, green: 0x19 / 255.0, blue: 0x15 / 255.0)  // #1c1915 soot
+    static let lineLight = Color(red: 0x1a / 255.0, green: 0x16 / 255.0, blue: 0x12 / 255.0) // #1a1612 soot
+    static let lineDark = Color(red: 0xe8 / 255.0, green: 0xdc / 255.0, blue: 0xc8 / 255.0)  // #e8dcc8 bone
+    static let glowLight = Color(red: 0x1d / 255.0, green: 0x5f / 255.0, blue: 0x82 / 255.0).opacity(0.35) // #1d5f82 @0.35
+    static let glowDark = Color(red: 0x52 / 255.0, green: 0xa2 / 255.0, blue: 0xcc / 255.0).opacity(0.45)  // #52a2cc @0.45
+
+    static func fill(isDark: Bool) -> Color { isDark ? fillDark : fillLight }
+    static func line(isDark: Bool) -> Color { isDark ? lineDark : lineLight }
+    static func glow(isDark: Bool) -> Color { isDark ? glowDark : glowLight }
+}
+
 /// stderr, always `~/.theuth/logs/companion.log` (append; rotated to `.1` past `rotateBytes` — 149f: the voice-key report had
 /// no companion log to read), plus `/tmp/130-w1-probe.log` during `--probe` and `/tmp/130-w6-probe.log` during a W6 probe
 /// (`open` gives the app no stdout).

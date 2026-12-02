@@ -38,6 +38,8 @@ final class HoldToTalk: ObservableObject {
     private var micOpen = false
     /// 149g: as `AskBarController.hold` — the start's reply and refusal belong to the hold that sent them.
     private var hold = 0
+    /// Label displayed in the bottom waveform pill while this hold-to-talk is active.
+    private var pillLabel = "theuth"
 
     init(store: Store) {
         self.store = store
@@ -50,9 +52,10 @@ final class HoldToTalk: ObservableObject {
 
     /// Key-down / pointer-down on the mic. A press under `AskVoiceMachine.holdThreshold` is a tap and does nothing — with
     /// "Open the mic on key-down" (153 §8.5) the recorder opens now and a tap discards it.
-    func press(target: String? = nil) {
+    func press(target: String? = nil, label: String? = nil) {
         guard !AskFlags.automated, !machine.isBusy else { return }
         self.target = target
+        self.pillLabel = (label?.isEmpty == false ? label! : "theuth")
         machine.micOnKeyDown = ModeKeySettings.micOnKeyDown(Settings.defaults)
         event(.keyDown(Date()))
     }
@@ -97,12 +100,14 @@ final class HoldToTalk: ObservableObject {
             case .startRecording:
                 recording = true
                 status = "listening…"
+                PillController.shared.show(pillContent(recording: true))
                 begin()
                 if !micOpen { startMic() }
             case .stopDictation:
                 recording = false
                 finishing = true
                 status = "finishing…"
+                PillController.shared.update(pillContent(recording: false))
                 micOpen = false
                 recorder.stop()
                 end()
@@ -122,6 +127,12 @@ final class HoldToTalk: ObservableObject {
                 pending = []; stopWanted = false
                 liveText = ""; partial = ""; levels = []
                 status = why == "cancelled" ? nil : why
+                if why == "cancelled" {
+                    PillController.shared.dismiss()
+                } else {
+                    PillController.shared.show(pillContent(recording: false, error: why))
+                    PillController.shared.dismiss(after: 2.5)
+                }
                 Log.write("hold-to-talk: \(why)")
             }
         }
@@ -134,6 +145,19 @@ final class HoldToTalk: ObservableObject {
         micOpen = false
         recorder.cancel()
         liveText = ""; partial = ""; levels = []
+        PillController.shared.dismiss()
+    }
+
+    private func pillContent(recording: Bool, error: String? = nil) -> PillContent {
+        PillContent(
+            mode: .agent,
+            label: pillLabel,
+            finals: liveText,
+            partial: partial,
+            status: error == nil ? status : nil,
+            error: error,
+            recording: recording
+        )
     }
 
     private func startMic() {
@@ -210,6 +234,9 @@ final class HoldToTalk: ObservableObject {
         partial = d.partialText
         levels = d.levels
         if d.isActive, let h = d.deviceHint { status = h } else if d.isActive, d.send { status = "sending…" }
+        if d.isActive {
+            PillController.shared.update(pillContent(recording: recording))
+        }
         // 153 §7.3: the engine may end the dictation itself ("send it" settled); a finish while recording lands like a release.
         if !d.isActive { event(d.error.map { .failed($0) } ?? .dictated(d.liveText, send: d.send)) }
     }

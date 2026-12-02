@@ -80,11 +80,9 @@ struct RailPillsView: View {
         case .actions:
             VStack(spacing: 8) {
                 Image(systemName: "text.cursor").font(.body).foregroundColor(.secondary).accessibilityLabel("Ask")
-                if pill.levels.isEmpty {
-                    Image(systemName: "mic").font(.body).foregroundColor(.secondary).accessibilityLabel("Talk")
-                } else {
-                    LevelBars(levels: pill.levels, height: 14)
-                }
+                Image(systemName: pill.levels.isEmpty ? "mic" : "mic.fill").font(.body)
+                    .foregroundColor(pill.levels.isEmpty ? .secondary : .accentColor)
+                    .accessibilityLabel(pill.levels.isEmpty ? "Talk" : "Listening")
                 Image(systemName: "scope").font(.body).foregroundColor(.secondary).accessibilityLabel("Point")
             }
         case .more:

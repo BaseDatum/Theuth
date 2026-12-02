@@ -58,24 +58,24 @@ struct DictionarySuggestionView: View {
     }
 }
 
-/// The card's glass panel under the Ask bar (`AskBarController.anchorFrame`), not key, mouse-enabled. Shows whatever
-/// `store.ask.suggestion` holds; hides on an answer or after `dismissAfter` (the engine counts an unanswered card itself —
-/// no `not_now`, no cooldown, §6.4). ▶ fetches `dictation_audio_get(id, nil)` (A3: the whole dictation) and plays the PCM.
+/// The card's glass panel above the bottom waveform pill (`PillController.shared.anchorFrame`), not key, mouse-enabled.
+/// Shows whatever `store.ask.suggestion` holds; hides on an answer or after `dismissAfter` (the engine counts an unanswered
+/// card itself — no `not_now`, no cooldown, §6.4). ▶ fetches `dictation_audio_get(id, nil)` (A3: the whole dictation) and plays the PCM.
 @MainActor
 final class DictionarySuggestionCard {
     static let dismissAfter: TimeInterval = 20
 
     private let store: Store
-    private unowned let askBar: AskBarController
+    private let anchor: () -> NSRect
     private var panel: KeyPanel?
     private var hosting: NSHostingView<DictionarySuggestionView>?
     private var dismiss: Timer?
     private var subs = Set<AnyCancellable>()
     private let player = PCMPlayer()
 
-    init(store: Store, askBar: AskBarController) {
+    init(store: Store, anchor: @escaping () -> NSRect = { PillController.shared.anchorFrame }) {
         self.store = store
-        self.askBar = askBar
+        self.anchor = anchor
         store.$ask.map(\.suggestion).removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] s in MainActor.assumeIsolated { self?.show(s) } }.store(in: &subs)
     }
@@ -90,7 +90,7 @@ final class DictionarySuggestionCard {
                                             play: { [weak self] in self?.play(s.id) })
         if panel == nil {
             let (p, container) = GlassPanel.make(width: DictionarySuggestionView.width, height: 120, radius: Type.cardRadius)
-            p.becomesKeyOnlyIfNeeded = true // a click on a button never takes key from the Ask bar (which closes on resign)
+            p.becomesKeyOnlyIfNeeded = true // a click on a button never takes key from the typing pill
             let h = NSHostingView(rootView: view)
             h.frame = container.bounds
             h.autoresizingMask = [.width, .height]
@@ -102,12 +102,19 @@ final class DictionarySuggestionCard {
         guard let panel, let hosting else { return }
         hosting.layoutSubtreeIfNeeded()
         let size = NSSize(width: DictionarySuggestionView.width, height: max(96, hosting.fittingSize.height))
-        let a = askBar.anchorFrame
-        panel.setFrame(NSRect(x: a.midX - size.width / 2, y: a.minY - 8 - size.height, width: size.width, height: size.height), display: true)
+        let a = anchor()
+        let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: a.midX, y: a.midY)) } ?? NSScreen.main
+        var x = a.midX - size.width / 2
+        var y = a.maxY + 8
+        if let v = screen?.visibleFrame {
+            x = min(max(v.minX + 8, x), v.maxX - size.width - 8)
+            y = min(max(v.minY + 8, y), v.maxY - size.height - 8)
+        }
+        panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
         hosting.frame = panel.contentView?.bounds ?? .zero
         panel.ignoresMouseEvents = false
         panel.orderFrontRegardless()
-        AskLog.write("suggestion card shown \(s.id) frame=\(panel.frame) number=\(panel.windowNumber)")
+        Log.write("suggestion card shown \(s.id) frame=\(panel.frame) number=\(panel.windowNumber)")
         dismiss = Timer.scheduledTimer(withTimeInterval: Self.dismissAfter, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.store.answerSuggestion(nil) }
         }
