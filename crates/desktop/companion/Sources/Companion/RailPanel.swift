@@ -14,6 +14,7 @@ final class RailController {
     static let capsuleWidth = CGFloat(RailPills.width)
 
     let panel: NSPanel
+    private(set) var popover: RailPopoverController!
     private let store: Store
     private let hosting: NSHostingView<AnyView>
     private var subs = Set<AnyCancellable>()
@@ -36,12 +37,18 @@ final class RailController {
     var onItem: ((RailPills.ItemKind, NSRect) -> Void)?
     /// Right-click on Settings icon shows the status menu.
     var onSettingsMenu: ((NSRect) -> Void)?
-    /// Hover changed on an item (wired to `RailPopoverController`).
-    var onHoverItem: ((RailPills.ItemKind?, NSRect) -> Void)?
-    /// Popover open/hover test hook so rail stays expanded while pointer crosses to popover.
-    var isPopoverHoldingRail: ((NSPoint) -> Bool)?
-    /// Called when pointer leaves both rail and popover.
-    var onPointerLeftRailAndPopover: (() -> Void)?
+    /// Clicking a chat row inside a rail popover.
+    var onSelectSession: ((String) -> Void)? {
+        didSet { popover?.onSelectSession = onSelectSession }
+    }
+    /// Clicking `+` in a project popover header.
+    var onNewChatInProject: ((String) -> Void)? {
+        didSet { popover?.onNewChatInProject = onNewChatInProject }
+    }
+    /// Clicking "Show all N in theuth →" in a popover footer.
+    var onShowAll: ((RailPills.PopoverSection) -> Void)? {
+        didSet { popover?.onShowAll = onShowAll }
+    }
     /// `--probe-rail`: used instead of `Settings.railSide` when set.
     var sideOverride: String?
 
@@ -61,6 +68,7 @@ final class RailController {
         hosting = NSHostingView(rootView: AnyView(EmptyView()))
         panel.contentView = hosting
         panel.setAccessibilityLabel("Theuth rail")
+        popover = RailPopoverController(store: store, rail: self)
         rebuildModel()
         render()
 
@@ -114,14 +122,22 @@ final class RailController {
                 activeItem: activeItem,
                 onTapItem: { [weak self] kind, r in
                     guard let self else { return }
-                    self.onItem?(kind, self.screenRect(r))
+                    let rect = self.screenRect(r)
+                    switch kind {
+                    case .active, .pinned, .project:
+                        self.popover.toggleOrShowPopover(kind: kind, anchor: rect)
+                    default:
+                        self.popover.closeNow()
+                        self.onItem?(kind, rect)
+                    }
                 },
                 onHoverItem: { [weak self] kind, r in
                     guard let self else { return }
-                    self.onHoverItem?(kind, self.screenRect(r))
+                    self.popover.hoverItem(kind, anchor: self.screenRect(r))
                 },
                 onSettingsContextMenu: { [weak self] r in
                     guard let self else { return }
+                    self.popover.closeNow()
                     self.onSettingsMenu?(self.screenRect(r))
                 },
                 onAnchors: { [weak self] in self?.anchors = $0 }
@@ -134,6 +150,7 @@ final class RailController {
     private func stateChanged(railActivity: Bool) {
         rebuildModel()
         render()
+        popover.refreshFromModel()
         guard !pinned else { return layout() }
         if railActivity {
             if !store.rail.quiet, collapsed, RailCollapse.expandsOnActivity(presence) { setCollapsed(false) }
@@ -146,7 +163,7 @@ final class RailController {
     /// quiet spell, not restarted by every refetch) unless the pointer just left.
     func scheduleCollapse(afterHover: Bool) {
         guard !collapsed else { return }
-        if isPopoverHoldingRail?(NSEvent.mouseLocation) == true { return }
+        if popover.isInteractiveOpen || popover.isHoldingRail(mouse: NSEvent.mouseLocation) { return }
         if quietTimer != nil, !afterHover { return }
         quietTimer?.invalidate(); quietTimer = nil
         guard let delay = RailCollapse.collapseDelay(presence, quiet: store.rail.quiet, hovering: hovering, afterHover: afterHover) else { return }
@@ -169,7 +186,7 @@ final class RailController {
         quietTimer?.invalidate()
         quietTimer = nil
         collapsed = c
-        if c { onPointerLeftRailAndPopover?() }
+        if c { popover.closeNow() }
         render()
         layout()
     }
@@ -184,16 +201,19 @@ final class RailController {
         guard !pinned else { return }
         let mouse = NSEvent.mouseLocation
         let inRail = panel.frame.insetBy(dx: -4, dy: -4).contains(mouse)
-        let inPopover = isPopoverHoldingRail?(mouse) ?? false
+        let inPopover = popover.isHoldingRail(mouse: mouse)
         let inside = inRail || inPopover
         panel.ignoresMouseEvents = !inRail
+        if inside {
+            popover.cancelClose()
+        }
         if inside != hovering {
             hovering = inside
             if inside {
                 quietTimer?.invalidate(); quietTimer = nil
                 if collapsed { setCollapsed(false) }
             } else {
-                onPointerLeftRailAndPopover?()
+                popover.scheduleClose()
                 scheduleCollapse(afterHover: true)
             }
         }
