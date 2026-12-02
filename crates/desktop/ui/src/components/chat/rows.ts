@@ -1,6 +1,7 @@
 import { withGaps } from '@/lib/time'
 import type { AgentInfo } from '@/store/ui-events'
 import type { Prompt } from '@/store/approvals'
+import { BATCH_MIN_APPROVALS, type SecretApprovalBatch } from '@/store/secret-batch'
 import type { Entry } from '@/store/sessions'
 import type { ElementFormRequested } from '@/lib/element-form-wire'
 import { foldRuns, type Run } from './ToolRunCard'
@@ -10,6 +11,8 @@ export type Row =
   | { key: string; run: Run; prompts: Prompt[] | null }
   /** A prompt with no row of its own, appended after the last entry: `from` names the child session it belongs to. */
   | { key: string; prompt: Prompt; from?: AgentInfo }
+  /** Batched secret-read approvals (>= 2 pending calls coalesced into one card). */
+  | { key: string; batch: SecretApprovalBatch }
   /** 209 §4.10: a child session's form card (its tool row is in the child's transcript), labelled with the child. */
   | { key: string; form: ElementFormRequested; from: AgentInfo }
   /** `1 h 12 min later · 15:15` between two rows at least an hour apart (74 §5). */
@@ -41,14 +44,19 @@ export function buildRows(
   collapse: boolean,
   pinned?: ReadonlySet<string>,
   forms: readonly ElementFormRequested[] = [],
+  batches: readonly SecretApprovalBatch[] = [],
 ): Row[] {
   const items = foldRuns(entries, pinned, collapse)
   const rows: Row[] = items.map((item) =>
     Array.isArray(item) ? { key: (item[0] as Entry).id, run: item, prompts: null } : { key: item.id, entry: item, prompts: null },
   )
+  const activeBatches = batches.filter((b) => b.approvals.length >= BATCH_MIN_APPROVALS)
+  const batchedIds = new Set<string>()
+  for (const b of activeBatches) for (const id of b.ids) batchedIds.add(id)
   const loose: Row[] = []
   for (const prompt of pending) {
     if (isDecision(prompt)) continue
+    if (prompt.type === 'ApprovalRequested' && batchedIds.has(prompt.id)) continue
     if (prompt.session !== session) {
       const from = children?.[prompt.session]
       if (from) loose.push({ key: prompt.id, prompt, from })
@@ -66,6 +74,9 @@ export function buildRows(
     const row = rows[i]
     if (row && 'prompts' in row) row.prompts = [...(row.prompts ?? []), prompt]
     else loose.push({ key: prompt.id, prompt })
+  }
+  for (const batch of activeBatches) {
+    loose.push({ key: batch.id, batch })
   }
   for (const form of forms) {
     const from = form.session !== session ? children?.[form.session] : undefined

@@ -95,6 +95,9 @@ fn the_allowlist_is_sorted_and_carries_no_secret_values() {
     for m in [
         "set_secret",
         "secret_get",
+        "secret_show_reveal",
+        "resolve_approval_batch",
+        "set_secret_ux_setting",
         "login",
         "acp_login",
         "add_provider",

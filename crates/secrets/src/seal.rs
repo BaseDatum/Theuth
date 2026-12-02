@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::envelope::{self, Kind, KeyFile, LockedKey, Wrapped};
+use crate::envelope::{self, KeyFile, Kind, LockedKey, Wrapped};
 use crate::vault::{KeyStore, Vault};
 
 /// JSON-RPC error code of [`SealError::Sealed`].
@@ -329,7 +329,10 @@ impl Gate {
         std::fs::create_dir_all(dir)?;
         let gate = Arc::new(Gate::new(dir));
         match envelope::boot(dir, ks, kc)? {
-            envelope::Boot::Unsealed { dek, by } => gate.open(dek, by).await.map_err(|e| anyhow::anyhow!("{e}"))?,
+            envelope::Boot::Unsealed { dek, by } => gate
+                .open(dek, by)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?,
             envelope::Boot::Sealed { reason } => {
                 tracing::warn!("secrets: {reason}");
                 wr(&gate.boot_error, Some(reason));
@@ -362,7 +365,8 @@ impl Gate {
 
     /// The open vault, or the sealed error.
     pub fn require(&self) -> Result<Arc<Vault>, SealError> {
-        self.vault().ok_or_else(|| SealError::Sealed(self.sealed_text()))
+        self.vault()
+            .ok_or_else(|| SealError::Sealed(self.sealed_text()))
     }
 
     /// Whether reads are refused.
@@ -378,7 +382,9 @@ impl Gate {
         let device = f.methods.iter().any(|m| m.kind == Kind::Device);
         let password = f.find("password").is_some();
         let how = match (device, password) {
-            (true, true) => "unlock it from your phone or another of your devices, or with the master password",
+            (true, true) => {
+                "unlock it from your phone or another of your devices, or with the master password"
+            }
             (true, false) => "unlock it from your phone or another of your devices",
             (false, true) => "unlock it with the master password",
             (false, false) => "it has no unlock method left",
@@ -406,7 +412,11 @@ impl Gate {
             }
         } else {
             envelope::harden_process();
-            let v = Arc::new(Vault::open_with_dek(&self.dir, dek, by).await.map_err(|e| failed(format!("{e:#}")))?);
+            let v = Arc::new(
+                Vault::open_with_dek(&self.dir, dek, by)
+                    .await
+                    .map_err(|e| failed(format!("{e:#}")))?,
+            );
             wr(&self.vault, Some(v.clone()));
             self.opened.send_replace(Some(v));
         }
@@ -418,7 +428,12 @@ impl Gate {
     }
 
     fn keyfile(&self) -> Result<KeyFile, SealError> {
-        Ok(envelope::load(&self.dir).map_err(failed)?.unwrap_or(KeyFile { version: 1, methods: Vec::new() }))
+        Ok(envelope::load(&self.dir)
+            .map_err(failed)?
+            .unwrap_or(KeyFile {
+                version: 1,
+                methods: Vec::new(),
+            }))
     }
 
     /// Status for `vault_status`.
@@ -463,8 +478,14 @@ impl Gate {
     /// unlock it but a restart).
     pub fn seal(&self) -> Result<(), SealError> {
         let f = self.keyfile()?;
-        if !f.methods.iter().any(|m| matches!(m.kind, Kind::Password | Kind::Device)) {
-            return Err(SealError::Refused("add a master password or a device unlock before sealing".into()));
+        if !f
+            .methods
+            .iter()
+            .any(|m| matches!(m.kind, Kind::Password | Kind::Device))
+        {
+            return Err(SealError::Refused(
+                "add a master password or a device unlock before sealing".into(),
+            ));
         }
         if let Some(v) = rd(&self.vault) {
             v.seal(self.sealed_text());
@@ -491,7 +512,9 @@ impl Gate {
         let _g = self.keys.lock().await;
         let f = self.keyfile()?;
         if f.find("password").is_none() {
-            return Err(SealError::Refused("no master password is set for this vault".into()));
+            return Err(SealError::Refused(
+                "no master password is set for this vault".into(),
+            ));
         }
         let opened = tokio::task::spawn_blocking(move || envelope::open_password(&f, &password))
             .await
@@ -511,15 +534,23 @@ impl Gate {
         }
     }
 
-    async fn rewrite(&self, edit: impl FnOnce(&mut KeyFile, &[u8; 32]) -> Result<(), SealError>) -> Result<(), SealError> {
+    async fn rewrite(
+        &self,
+        edit: impl FnOnce(&mut KeyFile, &[u8; 32]) -> Result<(), SealError>,
+    ) -> Result<(), SealError> {
         let v = self.require()?;
         let _g = self.keys.lock().await;
         let mut f = self.keyfile()?;
         edit(&mut f, v.dek())?;
         if f.methods.is_empty() {
-            return Err(SealError::Refused("that would leave no way to unlock the vault".into()));
+            return Err(SealError::Refused(
+                "that would leave no way to unlock the vault".into(),
+            ));
         }
-        let drop_file = f.methods.iter().any(|m| matches!(m.kind, Kind::Password | Kind::Device))
+        let drop_file = f
+            .methods
+            .iter()
+            .any(|m| matches!(m.kind, Kind::Password | Kind::Device))
             && f.methods.iter().any(|m| m.kind == Kind::File);
         if drop_file {
             f.methods.retain(|m| m.kind != Kind::File);
@@ -534,7 +565,9 @@ impl Gate {
     /// `vault_add_password`.
     pub async fn add_password(&self, password: Zeroizing<String>) -> Result<(), SealError> {
         if self.keyfile()?.find("password").is_some() {
-            return Err(SealError::Refused("a master password is already set; change it instead".into()));
+            return Err(SealError::Refused(
+                "a master password is already set; change it instead".into(),
+            ));
         }
         let dek = Zeroizing::new(*self.require()?.dek());
         let w = tokio::task::spawn_blocking(move || envelope::password_method(&dek, &password))
@@ -549,11 +582,16 @@ impl Gate {
     }
 
     /// `vault_change_password`: the current one must open the vault.
-    pub async fn change_password(&self, old: Zeroizing<String>, new: Zeroizing<String>) -> Result<(), SealError> {
+    pub async fn change_password(
+        &self,
+        old: Zeroizing<String>,
+        new: Zeroizing<String>,
+    ) -> Result<(), SealError> {
         let f = self.keyfile()?;
         let dek = Zeroizing::new(*self.require()?.dek());
         let w = tokio::task::spawn_blocking(move || -> Result<Wrapped, SealError> {
-            let opened = envelope::open_password(&f, &old).map_err(|e| SealError::Refused(e.to_string()))?;
+            let opened =
+                envelope::open_password(&f, &old).map_err(|e| SealError::Refused(e.to_string()))?;
             if !opened.is_some_and(|k| envelope::ct_eq(&k, &dek)) {
                 return Err(SealError::WrongPassword);
             }
@@ -575,7 +613,9 @@ impl Gate {
                 return Err(SealError::Refused(format!("no unlock method {id}")));
             }
             if f.methods.len() == 1 {
-                return Err(SealError::Refused("that is the last way to unlock the vault".into()));
+                return Err(SealError::Refused(
+                    "that is the last way to unlock the vault".into(),
+                ));
             }
             f.methods.retain(|m| m.id != id);
             Ok(())
@@ -586,7 +626,13 @@ impl Gate {
     /// Owner endpoint ids of this engine's device methods.
     pub fn device_owners(&self) -> Vec<String> {
         self.keyfile()
-            .map(|f| f.methods.iter().filter(|m| m.kind == Kind::Device).map(|m| m.id.clone()).collect())
+            .map(|f| {
+                f.methods
+                    .iter()
+                    .filter(|m| m.kind == Kind::Device)
+                    .map(|m| m.id.clone())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -594,20 +640,34 @@ impl Gate {
         let nonce = data_encoding::BASE32_NOPAD.encode(&rand::random::<[u8; 16]>());
         let now = now_ms();
         let mut asks = lock(&self.asks);
-        asks.retain(|_, a| now < a.at_ms + ASK_TTL_MS && !(a.owner == owner && a.purpose == purpose));
-        asks.insert(nonce.clone(), Ask { owner: owner.to_owned(), purpose: purpose.to_owned(), at_ms: now });
+        asks.retain(|_, a| {
+            now < a.at_ms + ASK_TTL_MS && !(a.owner == owner && a.purpose == purpose)
+        });
+        asks.insert(
+            nonce.clone(),
+            Ask {
+                owner: owner.to_owned(),
+                purpose: purpose.to_owned(),
+                at_ms: now,
+            },
+        );
         nonce
     }
 
     /// Node side: ask `owner` once. `Ok(true)` = done (the key came back at once), `Ok(false)` =
     /// a prompt is showing there; `Err` = not reachable or refused.
     pub async fn ask(&self, owner: &str, purpose: &str) -> Result<bool, SealError> {
-        let peers = self.peers().ok_or_else(|| SealError::Failed("the mesh is not running".into()))?;
+        let peers = self
+            .peers()
+            .ok_or_else(|| SealError::Failed("the mesh is not running".into()))?;
         let nonce = self.mint_ask(owner, purpose);
         let params = serde_json::json!([nonce, purpose, rd(&self.name)]);
         let reply = match peers.call(owner, "vault_peer_ask", params).await {
             Ok(Some(v)) => serde_json::from_value::<AskReply>(v).map_err(failed),
-            Ok(None) => Err(SealError::Failed(format!("{} is not reachable", short(owner)))),
+            Ok(None) => Err(SealError::Failed(format!(
+                "{} is not reachable",
+                short(owner)
+            ))),
             Err(e) => Err(SealError::Refused(e)),
         };
         let reply = match reply {
@@ -619,7 +679,13 @@ impl Gate {
         };
         match reply.key {
             Some(key) => self
-                .on_grant(owner, &nonce, purpose, &key, reply.name.as_deref().unwrap_or(""))
+                .on_grant(
+                    owner,
+                    &nonce,
+                    purpose,
+                    &key,
+                    reply.name.as_deref().unwrap_or(""),
+                )
                 .await
                 .map(|()| true),
             None => Ok(false),
@@ -629,21 +695,46 @@ impl Gate {
     /// Node side, `vault_peer_grant` (and an immediate `vault_peer_ask` answer): `caller` is the
     /// authenticated sender. Single use: the nonce must be outstanding, minted for `caller` and
     /// `purpose`, and is consumed here whatever happens next.
-    pub async fn on_grant(&self, caller: &str, nonce: &str, purpose: &str, key: &str, owner_name: &str) -> Result<(), SealError> {
+    pub async fn on_grant(
+        &self,
+        caller: &str,
+        nonce: &str,
+        purpose: &str,
+        key: &str,
+        owner_name: &str,
+    ) -> Result<(), SealError> {
         let ask = {
             let mut asks = lock(&self.asks);
             match asks.get(nonce) {
-                Some(a) if a.owner == caller && a.purpose == purpose && now_ms() < a.at_ms + ASK_TTL_MS => asks.remove(nonce),
+                Some(a)
+                    if a.owner == caller
+                        && a.purpose == purpose
+                        && now_ms() < a.at_ms + ASK_TTL_MS =>
+                {
+                    asks.remove(nonce)
+                }
                 Some(_) => None,
                 None => None,
             }
         };
         if ask.is_none() {
-            tracing::warn!("secrets: unseal grant from {} refused: unknown, used or foreign nonce", short(caller));
-            return Err(SealError::Refused("unknown or already used unlock request".into()));
+            tracing::warn!(
+                "secrets: unseal grant from {} refused: unknown, used or foreign nonce",
+                short(caller)
+            );
+            return Err(SealError::Refused(
+                "unknown or already used unlock request".into(),
+            ));
         }
-        let mut raw = Zeroizing::new(B64.decode(key).map_err(|_| SealError::Refused("bad key".into()))?);
-        let kdev: Zeroizing<[u8; 32]> = Zeroizing::new(raw.as_slice().try_into().map_err(|_| SealError::Refused("bad key".into()))?);
+        let mut raw = Zeroizing::new(
+            B64.decode(key)
+                .map_err(|_| SealError::Refused("bad key".into()))?,
+        );
+        let kdev: Zeroizing<[u8; 32]> = Zeroizing::new(
+            raw.as_slice()
+                .try_into()
+                .map_err(|_| SealError::Refused("bad key".into()))?,
+        );
         raw.zeroize();
         match purpose {
             "unlock" => {
@@ -656,12 +747,20 @@ impl Gate {
                     .methods
                     .iter()
                     .find(|m| m.kind == Kind::Device && m.id == caller)
-                    .ok_or_else(|| SealError::Refused("not an unlock device of this vault".into()))?;
-                let dek = envelope::unwrap(&kdev, w).ok_or_else(|| SealError::Refused("that key does not open this vault".into()))?;
+                    .ok_or_else(|| {
+                        SealError::Refused("not an unlock device of this vault".into())
+                    })?;
+                let dek = envelope::unwrap(&kdev, w).ok_or_else(|| {
+                    SealError::Refused("that key does not open this vault".into())
+                })?;
                 self.open(dek, "device").await
             }
             "enroll" => {
-                let label = if owner_name.is_empty() { short(caller).to_owned() } else { owner_name.to_owned() };
+                let label = if owner_name.is_empty() {
+                    short(caller).to_owned()
+                } else {
+                    owner_name.to_owned()
+                };
                 let id = caller.to_owned();
                 self.rewrite(move |f, dek| {
                     f.put(Wrapped {
@@ -708,7 +807,11 @@ impl Gate {
                     Err(e) => tracing::debug!("secrets: unlock ask to {}: {e}", short(&owner)),
                 }
             }
-            wait = if any { Duration::from_secs(15) } else { (wait * 2).min(Duration::from_secs(60)) };
+            wait = if any {
+                Duration::from_secs(15)
+            } else {
+                (wait * 2).min(Duration::from_secs(60))
+            };
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
                 _ = self.wait_open() => return,
@@ -728,7 +831,10 @@ impl Gate {
     pub fn after_pairing(self: &Arc<Self>, peer: &str) {
         lock(&self.paired).insert(peer.to_owned(), now_ms());
         let f = self.keyfile().unwrap_or_default();
-        if f.methods.iter().any(|m| m.kind == Kind::Keychain || (m.kind == Kind::Device && m.id == peer)) {
+        if f.methods
+            .iter()
+            .any(|m| m.kind == Kind::Keychain || (m.kind == Kind::Device && m.id == peer))
+        {
             return;
         }
         let (g, peer) = (self.clone(), peer.to_owned());
@@ -737,7 +843,10 @@ impl Gate {
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 match g.add_device(&peer).await {
                     Ok(_) => return,
-                    Err(e) => tracing::info!("secrets: device unlock enrolment with {}: {e}", short(&peer)),
+                    Err(e) => tracing::info!(
+                        "secrets: device unlock enrolment with {}: {e}",
+                        short(&peer)
+                    ),
                 }
             }
         });
@@ -753,7 +862,9 @@ impl Gate {
     }
 
     async fn save_nodes(&self, v: &Vault, n: &BTreeMap<String, Node>) -> Result<(), SealError> {
-        v.set_local_secret(NODES, &serde_json::to_vec(n).map_err(failed)?).await.map_err(failed)
+        v.set_local_secret(NODES, &serde_json::to_vec(n).map_err(failed)?)
+            .await
+            .map_err(failed)
     }
 
     async fn kdev(&self, v: &Vault, node: &str) -> Result<Zeroizing<[u8; 32]>, SealError> {
@@ -761,7 +872,9 @@ impl Gate {
             Some(s) => s,
             None => {
                 let fresh = Zeroizing::new(rand::random::<[u8; 32]>().to_vec());
-                v.set_local_secret(DEVICE_SECRET, &fresh).await.map_err(failed)?;
+                v.set_local_secret(DEVICE_SECRET, &fresh)
+                    .await
+                    .map_err(failed)?;
                 fresh
             }
         };
@@ -773,48 +886,82 @@ impl Gate {
     }
 
     /// Owner side, `vault_peer_ask` from authenticated `node`.
-    pub async fn on_ask(&self, node: &str, nonce: &str, purpose: &str, node_name: &str) -> Result<AskReply, SealError> {
+    pub async fn on_ask(
+        &self,
+        node: &str,
+        nonce: &str,
+        purpose: &str,
+        node_name: &str,
+    ) -> Result<AskReply, SealError> {
         let v = self.require()?;
         let nodes = self.nodes(&v).await?;
         let now = now_ms();
         let auto = match purpose {
             "unlock" => match nodes.get(node) {
                 Some(n) => n.auto,
-                None => return Err(SealError::Refused("this engine is not an unlock device for you".into())),
+                None => {
+                    return Err(SealError::Refused(
+                        "this engine is not an unlock device for you".into(),
+                    ));
+                }
             },
-            "enroll" => lock(&self.paired).get(node).is_some_and(|&t| now < t + PAIRING_GRACE_MS),
+            "enroll" => lock(&self.paired)
+                .get(node)
+                .is_some_and(|&t| now < t + PAIRING_GRACE_MS),
             other => return Err(SealError::Refused(format!("unknown purpose {other}"))),
         };
         if auto {
             if purpose == "enroll" {
                 self.enrol(&v, node, node_name, false).await?;
             }
-            tracing::info!("secrets: {purpose} for {} approved automatically", short(node));
+            tracing::info!(
+                "secrets: {purpose} for {} approved automatically",
+                short(node)
+            );
             let key = self.kdev(&v, node).await?;
-            return Ok(AskReply { key: Some(B64.encode(*key)), pending: false, name: Some(rd(&self.name)) });
+            return Ok(AskReply {
+                key: Some(B64.encode(*key)),
+                pending: false,
+                name: Some(rd(&self.name)),
+            });
         }
         let id = uuid::Uuid::new_v4().to_string();
         let mut p = lock(&self.prompts);
-        p.retain(|_, x| !(x.view.node == node && x.view.purpose == purpose) && now < x.view.created_ms + ASK_TTL_MS);
+        p.retain(|_, x| {
+            !(x.view.node == node && x.view.purpose == purpose)
+                && now < x.view.created_ms + ASK_TTL_MS
+        });
         p.insert(
             id.clone(),
             Prompt {
                 view: UnsealRequestView {
                     id,
                     node: node.to_owned(),
-                    node_name: if node_name.is_empty() { short(node).to_owned() } else { node_name.to_owned() },
+                    node_name: if node_name.is_empty() {
+                        short(node).to_owned()
+                    } else {
+                        node_name.to_owned()
+                    },
                     purpose: purpose.to_owned(),
                     created_ms: now,
                 },
                 nonce: nonce.to_owned(),
             },
         );
-        Ok(AskReply { key: None, pending: true, name: Some(rd(&self.name)) })
+        Ok(AskReply {
+            key: None,
+            pending: true,
+            name: Some(rd(&self.name)),
+        })
     }
 
     async fn enrol(&self, v: &Vault, node: &str, name: &str, auto: bool) -> Result<(), SealError> {
         let mut nodes = self.nodes(v).await?;
-        let e = nodes.entry(node.to_owned()).or_insert_with(|| Node { name: name.to_owned(), auto, enrolled_ms: now_ms() });
+        let e = nodes.entry(node.to_owned()).or_insert_with(|| Node {
+            name: name.to_owned(),
+            auto,
+            enrolled_ms: now_ms(),
+        });
         e.auto |= auto;
         if !name.is_empty() {
             e.name = name.to_owned();
@@ -842,7 +989,11 @@ impl Gate {
             return Ok(false);
         }
         if !approve {
-            tracing::info!("secrets: {} for {} declined", p.view.purpose, short(&p.view.node));
+            tracing::info!(
+                "secrets: {} for {} declined",
+                p.view.purpose,
+                short(&p.view.node)
+            );
             return Ok(true);
         }
         let v = self.require()?;
@@ -853,11 +1004,16 @@ impl Gate {
             _ => {}
         }
         let key = self.kdev(&v, node).await?;
-        let peers = self.peers().ok_or_else(|| SealError::Failed("the mesh is not running".into()))?;
+        let peers = self
+            .peers()
+            .ok_or_else(|| SealError::Failed("the mesh is not running".into()))?;
         let params = serde_json::json!([p.nonce, p.view.purpose, B64.encode(*key), rd(&self.name)]);
         match peers.call(node, "vault_peer_grant", params).await {
             Ok(Some(_)) => Ok(true),
-            Ok(None) => Err(SealError::Failed(format!("{} is not reachable right now", p.view.node_name))),
+            Ok(None) => Err(SealError::Failed(format!(
+                "{} is not reachable right now",
+                p.view.node_name
+            ))),
             Err(e) => Err(SealError::Failed(e)),
         }
     }
@@ -869,7 +1025,12 @@ impl Gate {
             .nodes(&v)
             .await?
             .into_iter()
-            .map(|(node, n)| UnlockDevice { node, name: n.name, auto: n.auto, enrolled_ms: n.enrolled_ms })
+            .map(|(node, n)| UnlockDevice {
+                node,
+                name: n.name,
+                auto: n.auto,
+                enrolled_ms: n.enrolled_ms,
+            })
             .collect())
     }
 
@@ -877,7 +1038,9 @@ impl Gate {
     pub async fn set_auto(&self, node: &str, auto: bool) -> Result<(), SealError> {
         let v = self.require()?;
         let mut nodes = self.nodes(&v).await?;
-        let n = nodes.get_mut(node).ok_or_else(|| SealError::Refused("not a machine this device unlocks".into()))?;
+        let n = nodes
+            .get_mut(node)
+            .ok_or_else(|| SealError::Refused("not a machine this device unlocks".into()))?;
         n.auto = auto;
         self.save_nodes(&v, &nodes).await
     }
@@ -901,7 +1064,10 @@ pub struct GatedHook {
 impl GatedHook {
     /// A hook with nothing behind it yet.
     pub fn new(gate: Arc<Gate>) -> Self {
-        GatedHook { gate, inner: OnceLock::new() }
+        GatedHook {
+            gate,
+            inner: OnceLock::new(),
+        }
     }
 
     /// The vault opened: serve through `hook` from now on.
@@ -941,7 +1107,20 @@ impl ::tools::secrets::Secrets for GatedHook {
         tool: &str,
         args: &serde_json::Value,
     ) -> Vec<::tools::secrets::ExternalAccess> {
-        self.inner.get().map_or_else(Vec::new, |h| h.external_access(tool, args))
+        self.inner
+            .get()
+            .map_or_else(Vec::new, |h| h.external_access(tool, args))
+    }
+
+    fn secret_reads(
+        &self,
+        tool: &str,
+        args: &serde_json::Value,
+        consumes_secrets: bool,
+    ) -> Vec<::tools::secrets::SecretReadRef> {
+        self.inner
+            .get()
+            .map_or_else(Vec::new, |h| h.secret_reads(tool, args, consumes_secrets))
     }
 
     fn resolve_external<'a>(
@@ -969,7 +1148,9 @@ impl ::tools::secrets::Secrets for GatedHook {
     }
 
     fn redact_spans(&self, text: &str) -> Vec<std::ops::Range<usize>> {
-        self.inner.get().map_or_else(Vec::new, |h| h.redact_spans(text))
+        self.inner
+            .get()
+            .map_or_else(Vec::new, |h| h.redact_spans(text))
     }
 
     fn max_literal_len(&self) -> usize {

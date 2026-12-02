@@ -75,8 +75,9 @@ pub use activity::{
 };
 pub use approval::{
     AlwaysAskWhy, Approval, ApprovalId, ApprovalRequested, ApprovalResolved, Approved, Decision,
-    Dismiss, ForgetSession, PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve,
-    ResolveBy, approved, approved_scope, ask_human_only, ask_human_only_on, pending_human_only,
+    Dismiss, ForgetSession, IsHumanOnly, PendingApprovals, PendingHumanOnly, RequestHumanOnly,
+    Resolve, ResolveBy, ResolveWithReason, approved, approved_scope, ask_human_only,
+    ask_human_only_on, pending_human_only,
 };
 pub use ask::{
     Answer, AnswerAsk, AnswerAskBy, AskId, AskRequested, AskResolved, AskUser, Choice, LeaveAsk,
@@ -128,17 +129,17 @@ pub use registry::{
     UnregisterPrompt, UnregisterTool, UserActivation,
 };
 pub use registry::{
+    AllowSecretsForSession, AlwaysAskError, AlwaysAskState, BuiltinsSwitchError, CloseTreeAll,
+    DefaultHiddenCategories, DeleteToolCategory, ExpectParticipants, GetAlwaysAsk, HarnessInvoke,
+    HiddenEpoch, InvokeHumanOnly, LOOP_LOCAL_TOOLS, ListBuiltins, ListToolCategories,
+    MCP_SERVER_HIDE_PREFIX, OpenTree, ParticipantsReady, RegisterLifecycle, RestoreAlwaysAsk,
+    SetAlwaysAsk, SetBuiltinsDisabled, SetDefaultToolCategories, SetMcpCategory, SetToolCategory,
+    UpsertToolCategory, mcp_server_key,
+};
+pub use registry::{
     Allowlisted, CancelCalls, ContactScoped, EffectiveCap, InstallResources, RemoveResources,
     RestoreApprovals, RestoreHidden, SetAllowOnly, SetNoLan, SetNonOwnerThread, SetPromoteAfter,
     SetTurnCap, mark_non_owner_thread,
-};
-pub use registry::{
-    AlwaysAskError, AlwaysAskState, BuiltinsSwitchError, CloseTreeAll, DefaultHiddenCategories,
-    DeleteToolCategory, ExpectParticipants, GetAlwaysAsk, HarnessInvoke, HiddenEpoch,
-    InvokeHumanOnly, LOOP_LOCAL_TOOLS, ListBuiltins, ListToolCategories, MCP_SERVER_HIDE_PREFIX,
-    OpenTree, ParticipantsReady, RegisterLifecycle, RestoreAlwaysAsk, SetAlwaysAsk,
-    SetBuiltinsDisabled, SetDefaultToolCategories, SetMcpCategory, SetToolCategory,
-    UpsertToolCategory, mcp_server_key,
 };
 pub use reminder::{
     CancelReminder, CancelReminders, RearmReminder, ReminderEvent, ReminderView, SetReminder,

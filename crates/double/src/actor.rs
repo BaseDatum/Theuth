@@ -957,8 +957,10 @@ impl Message<ApprovalRequested> for Double {
 
     async fn handle(&mut self, m: ApprovalRequested, ctx: &mut Context<Self, ()>) {
         // 210 §7.2: a human-only card (share consent) is never trained on or predicted;
-        // 219 §2.3: nor is an always-ask card (a human must answer it).
-        if m.human_only || m.always_ask || !self.cfg.capture.approvals {
+        // 219 §2.3: nor is an always-ask card (a human must answer it);
+        // nor is a secret-read approval (values and secret reads require explicit owner action).
+        if m.human_only || m.always_ask || !m.secret_reads.is_empty() || !self.cfg.capture.approvals
+        {
             return;
         }
         let mcp = self.is_mcp(m.session, &m.tool).await;
@@ -1608,6 +1610,8 @@ mod tests {
                     risk,
                     call_id: None,
                     always_ask: None,
+                    secret_reads: Vec::new(),
+                    root_session: None,
                 })
                 .await
                 .unwrap();
@@ -1943,6 +1947,7 @@ mod tests {
             decision: Decision::Deny,
             timed_out: true,
             dismissed: false,
+            reason: None,
         })
         .await;
         let ex = h
@@ -2070,6 +2075,7 @@ mod tests {
             decision: Decision::Deny,
             timed_out: false,
             dismissed: true,
+            reason: None,
         })
         .await;
         h.rt.publish(ApprovalResolved {
@@ -2077,6 +2083,7 @@ mod tests {
             decision: Decision::Deny,
             timed_out: false,
             dismissed: false,
+            reason: None,
         })
         .await;
         let ex = example_when(&h.store, &id.0.to_string()).await;
@@ -2362,6 +2369,8 @@ mod tests {
                 risk: Risk::Mutating,
                 call_id: None,
                 always_ask: None,
+                secret_reads: Vec::new(),
+                root_session: None,
             }))
             .await
             .unwrap();
@@ -2395,10 +2404,49 @@ mod tests {
                 always_ask: Some(tools::AlwaysAskWhy::Entries {
                     entries: vec!["shell".into()],
                 }),
+                secret_reads: Vec::new(),
+                root_session: None,
             })
             .await
             .unwrap();
         // The bus delivers in order: the always-ask card was handled before this one.
+        let id = h
+            .raise(s, "shell", serde_json::json!({"command": "git push"}))
+            .await;
+        let predicted: Vec<String> = h
+            .probe
+            .predicted
+            .lock()
+            .iter()
+            .map(|p| p.question_id.clone())
+            .collect();
+        assert_eq!(predicted, vec![id.0.to_string()]);
+        h.stop().await;
+    }
+
+    /// Secret-read approvals are never predicted or trained on by the double.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn secret_read_cards_are_never_seen() {
+        let h = Harness::new(oracle(0.8), 30).await;
+        let s = SessionId::new();
+        h.approval
+            .tell(RequestApproval {
+                session: s,
+                tool: "secret_show".into(),
+                args: serde_json::json!({"ref": "prod.db.pass", "reason": "login"}),
+                risk: Risk::ReadOnly,
+                call_id: None,
+                always_ask: None,
+                secret_reads: vec![tools::secrets::SecretReadRef {
+                    id: "vault:prod.db.pass".into(),
+                    label: "prod.db.pass".into(),
+                    source: tools::secrets::SecretSourceKind::Vault,
+                    conn: None,
+                }],
+                root_session: Some(s),
+            })
+            .await
+            .unwrap();
         let id = h
             .raise(s, "shell", serde_json::json!({"command": "git push"}))
             .await;

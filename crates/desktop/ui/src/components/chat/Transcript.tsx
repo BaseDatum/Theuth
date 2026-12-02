@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils'
 import { type Prompt, useApprovals, useAsks, useSecretRequests } from '@/store/approvals'
 import { useElementForms } from '@/store/element-forms'
 import { useScope } from '@/store/engine-scope'
+import { useSecretApprovalBatches } from '@/store/secret-batch'
 import {
   type Activity,
   freshness,
@@ -21,6 +22,7 @@ import {
   useEntries,
   useSessionField,
 } from '@/store/sessions'
+import { BatchApprovalCard } from './BatchApprovalCard'
 import { FormPromptCard, Message, PromptCard } from './Message'
 import { ActivityIndicator } from './Indicators'
 import { window as reach } from './lookahead'
@@ -317,9 +319,10 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   const pinnedThinking = useToolRuns((s) => s.pinned)
   const formsById = useElementForms((s) => s.pending)
   const forms = useMemo(() => Object.values(formsById), [formsById])
+  const { batches, now: batchNow, sealBatch, settings: secretUx } = useSecretApprovalBatches(session, children)
   const rows = useMemo(
-    () => buildRows(entries, pending, session, children, collapse, pinnedThinking, forms),
-    [entries, pending, session, children, collapse, pinnedThinking, forms],
+    () => buildRows(entries, pending, session, children, collapse, pinnedThinking, forms, batches),
+    [entries, pending, session, children, collapse, pinnedThinking, forms, batches],
   )
   const rowsRef = useRef(rows)
   rowsRef.current = rows
@@ -803,6 +806,14 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
       </div>
     ) : 'form' in row ? (
       <FormPromptCard form={row.form} from={row.from} />
+    ) : 'batch' in row ? (
+      <BatchApprovalCard
+        batch={row.batch}
+        now={batchNow}
+        agents={children}
+        allowSessionRemember={secretUx.allow_session_remember}
+        onSeal={sealBatch}
+      />
     ) : (
       <PromptCard prompt={row.prompt} from={row.from} />
     )

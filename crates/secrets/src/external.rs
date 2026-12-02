@@ -44,6 +44,11 @@ pub trait ExternalBackend: Send + Sync + 'static {
     /// The value at `r` (+ key/field), with the version it came from. Only `resolve_external`
     /// and `secret_external_import` call this.
     async fn get(&self, r: &ExtRef) -> Result<(Zeroizing<String>, ExtVersion), ExtError>;
+    /// Current TOTP code and step period in seconds for `r` (defaults to [`Self::get`] with 30 s).
+    async fn totp(&self, r: &ExtRef) -> Result<(Zeroizing<String>, u32), ExtError> {
+        let (code, _) = self.get(r).await?;
+        Ok((code, 30))
+    }
     /// A new entry at `loc`; `Err(Exists)` if it exists. Returns the reference to use.
     async fn create(
         &self,
@@ -844,6 +849,7 @@ impl Hook {
 
     /// The access of `conn` in `dir`, when `conn` is a registered connection.
     fn conn_access(&self, conn: &str, dir: Direction) -> Option<ExternalAccess> {
+        let conn = conn.trim();
         let b = self.externals.by_conn(conn)?;
         Some(ExternalAccess {
             backend: b.backend(),
@@ -854,7 +860,9 @@ impl Hook {
 
     /// The access of a bare reference (`aws/prod/x`) in `dir`, when its connection is registered.
     fn ref_access(&self, text: &str, dir: Direction) -> Option<ExternalAccess> {
-        let (backend, r) = parse_bare(text)?;
+        let text = text.trim();
+        let (backend, r) =
+            crate::tools_show::parse_bare_with_back(text).or_else(|| parse_bare(text))?;
         let b = self.externals.get(backend, &r.conn)?;
         Some(ExternalAccess {
             backend: b.backend(),
@@ -938,7 +946,7 @@ impl ::tools::secrets::Secrets for Hook {
             "secret_external_list" | "secret_send_list" => {
                 vec![by_conn("connection", Direction::Read)]
             }
-            "secret_external_describe" | "secret_external_import" => {
+            "secret_external_describe" | "secret_external_import" | "secret_show" => {
                 vec![by_ref("ref", Direction::Read)]
             }
             "secret_external_create" => vec![by_conn("connection", Direction::Write)],
@@ -970,6 +978,102 @@ impl ::tools::secrets::Secrets for Hook {
         };
         let mut out: Vec<ExternalAccess> = out.into_iter().flatten().collect();
         out.dedup();
+        out
+    }
+
+    fn secret_reads(
+        &self,
+        tool: &str,
+        args: &serde_json::Value,
+        consumes_secrets: bool,
+    ) -> Vec<::tools::secrets::SecretReadRef> {
+        use ::tools::secrets::{SecretReadRef, SecretSourceKind};
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out: Vec<SecretReadRef> = Vec::new();
+        let mut push = |r: SecretReadRef| {
+            if seen.insert(r.id.clone()) {
+                out.push(r);
+            }
+        };
+
+        // Bare reference arguments on secret-reading tools.
+        let arg = |k: &str| args.get(k).and_then(serde_json::Value::as_str);
+        match tool {
+            "secret_show" | "secret_external_import" | "secret_external_describe" => {
+                if let Some(raw) = arg("ref")
+                    && let Some(r) = crate::tools_show::bare_secret_read_ref(raw, &self.externals)
+                {
+                    push(r);
+                }
+            }
+            "secret_send_create" => {
+                for key in ["source", "file"] {
+                    if let Some(raw) = arg(key)
+                        && let Some(r) =
+                            crate::tools_show::bare_secret_read_ref(raw, &self.externals)
+                    {
+                        push(r);
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // Only tools with `CONSUMES_SECRETS = true` expand `{{secret:...}}` placeholders;
+        // walking args of non-consuming tools (e.g. `secret_external_list`, `secret_show.reason`)
+        // would let literal placeholder text inject phantom secret reads.
+        if !consumes_secrets {
+            return out;
+        }
+
+        // Local and external `{{secret:...}}` placeholders in any string leaf.
+        fn walk_placeholders(
+            v: &serde_json::Value,
+            seen: &mut HashSet<String>,
+            out: &mut Vec<SecretReadRef>,
+        ) {
+            match v {
+                serde_json::Value::String(s) if s.contains("{{secret:") => {
+                    for c in placeholder_re().captures_iter(s) {
+                        if let (Some(backend), Some(rest)) = (c.get(1), c.get(2)) {
+                            let back = c.get(5).map_or(0, |m| m.as_str().parse().unwrap_or(0));
+                            if let Ok(r) = parse_ref(
+                                backend.as_str(),
+                                rest.as_str(),
+                                c.get(3).map(|m| m.as_str()),
+                                back,
+                            ) {
+                                let sr = crate::tools_show::external_secret_read_ref(
+                                    backend.as_str(),
+                                    &r,
+                                );
+                                if seen.insert(sr.id.clone()) {
+                                    out.push(sr);
+                                }
+                            }
+                        } else if let Some(name) = c.get(4) {
+                            let id = format!("vault:{}", name.as_str());
+                            if seen.insert(id.clone()) {
+                                out.push(SecretReadRef {
+                                    id,
+                                    label: name.as_str().to_owned(),
+                                    source: SecretSourceKind::Vault,
+                                    conn: None,
+                                });
+                            }
+                        }
+                    }
+                }
+                serde_json::Value::Array(a) => {
+                    a.iter().for_each(|v| walk_placeholders(v, seen, out))
+                }
+                serde_json::Value::Object(o) => {
+                    o.values().for_each(|v| walk_placeholders(v, seen, out))
+                }
+                _ => {}
+            }
+        }
+        walk_placeholders(args, &mut seen, &mut out);
         out
     }
 
@@ -1250,5 +1354,136 @@ pub(crate) mod tests {
             ["secret:fake/c:write"]
         );
         assert!(acc("secret_external_list", json!({})).is_empty());
+        assert_eq!(
+            acc("secret_show", json!({"ref": "fake/c/x", "reason": "view"})),
+            ["secret:fake/c:read"]
+        );
+        // Leading/trailing whitespace in ref or connection must still yield always-ask access.
+        assert_eq!(
+            acc(
+                "secret_show",
+                json!({"ref": " fake/c/x ", "reason": "view"})
+            ),
+            ["secret:fake/c:read"]
+        );
+        assert_eq!(
+            acc("secret_external_list", json!({"connection": " c "})),
+            ["secret:fake/c:read"]
+        );
+
+        // Specifically verify " aws/prod/db" against a registered aws/prod connection.
+        struct FakeAws;
+        #[async_trait::async_trait]
+        impl ExternalBackend for FakeAws {
+            fn backend(&self) -> &'static str {
+                "aws"
+            }
+            fn conn(&self) -> &str {
+                "prod"
+            }
+            fn status(&self) -> ConnStatus {
+                ConnStatus::Ready
+            }
+            async fn probe(&self) -> Result<ConnStatus, ExtError> {
+                Ok(ConnStatus::Ready)
+            }
+            async fn list(&self, _: ListQuery) -> Result<ListPage, ExtError> {
+                Ok(ListPage::default())
+            }
+            async fn describe(&self, _: &ExtRef) -> Result<ExtEntry, ExtError> {
+                Err(ExtError::Unsupported("describe".into()))
+            }
+            async fn get(&self, _: &ExtRef) -> Result<(Zeroizing<String>, ExtVersion), ExtError> {
+                Err(ExtError::Unsupported("get".into()))
+            }
+            async fn create(
+                &self,
+                _: &Location,
+                _: Value<'_>,
+            ) -> Result<(ExtRef, ExtVersion), ExtError> {
+                Err(ExtError::Unsupported("create".into()))
+            }
+            async fn update(
+                &self,
+                _: &ExtRef,
+                _: Value<'_>,
+                _: Option<&ExtVersion>,
+            ) -> Result<ExtVersion, ExtError> {
+                Err(ExtError::Unsupported("update".into()))
+            }
+            async fn delete(
+                &self,
+                _: &ExtRef,
+                _: DeleteMode,
+                _: Option<&ExtVersion>,
+            ) -> Result<DeleteOutcome, ExtError> {
+                Err(ExtError::Unsupported("delete".into()))
+            }
+            async fn restore(&self, _: &ExtRef) -> Result<ExtVersion, ExtError> {
+                Err(ExtError::Unsupported("restore".into()))
+            }
+            async fn lock(&self) {}
+        }
+        hook.externals.insert(Arc::new(FakeAws)).unwrap();
+        assert_eq!(
+            acc(
+                "secret_show",
+                json!({"ref": " aws/prod/db", "reason": "view"})
+            ),
+            ["secret:aws/prod:read"]
+        );
+    }
+
+    #[tokio::test]
+    async fn secret_reads_extracts_local_external_and_bare_refs_deduped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hook, _vault) = hook(dir.path()).await;
+
+        let reads = hook.secret_reads(
+            "shell",
+            &json!({
+                "command": "echo {{secret:db.pass}} {{secret:db.pass:-1}} {{secret:bw/vw/3f1c0000-0000-0000-0000-000000000a92#password}} {{secret:bw/vw/3f1c0000-0000-0000-0000-000000000a92#username}} {{secret:aws/prod/app/db#pw}}"
+            }),
+            true,
+        );
+        let ids: Vec<&str> = reads.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "vault:db.pass",
+                "bw/vw/3f1c0000-0000-0000-0000-000000000a92",
+                "aws/prod/app/db"
+            ]
+        );
+        assert_eq!(reads[0].source, ::tools::secrets::SecretSourceKind::Vault);
+        assert_eq!(reads[0].conn, None);
+        assert_eq!(reads[1].source, ::tools::secrets::SecretSourceKind::Bw);
+        assert_eq!(reads[1].conn.as_deref(), Some("vw"));
+        assert_eq!(reads[2].source, ::tools::secrets::SecretSourceKind::Aws);
+        assert_eq!(reads[2].conn.as_deref(), Some("prod"));
+
+        let show_reads = hook.secret_reads(
+            "secret_show",
+            &json!({"ref": "db.pass:-1", "reason": "paste {{secret:phantom}}"}),
+            false,
+        );
+        assert_eq!(show_reads.len(), 1);
+        assert_eq!(show_reads[0].id, "vault:db.pass");
+
+        let show_ext = hook.secret_reads(
+            "secret_show",
+            &json!({"ref": "aws/prod/app/db#password", "reason": "paste {{secret:db.pass}}"}),
+            false,
+        );
+        assert_eq!(show_ext.len(), 1);
+        assert_eq!(show_ext[0].id, "aws/prod/app/db");
+
+        // Non-consuming tools like secret_external_list must never pick up literal placeholders.
+        let list_reads = hook.secret_reads(
+            "secret_external_list",
+            &json!({"connection": "vw", "query": "{{secret:db.pass}}"}),
+            false,
+        );
+        assert!(list_reads.is_empty());
     }
 }

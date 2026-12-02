@@ -115,6 +115,8 @@ impl Consent {
             risk: ::tools::Risk::Destructive,
             call_id: None,
             always_ask: None,
+            secret_reads: Vec::new(),
+            root_session: None,
         })
         .await?;
         Self::from_approved(a, Some(asked_ms))

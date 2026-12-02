@@ -734,6 +734,8 @@ mod tests {
                         risk: Risk::Destructive,
                         call_id: None,
                         always_ask: None,
+                        secret_reads: Vec::new(),
+                        root_session: None,
                     }))
                     .await
             })

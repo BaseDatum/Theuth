@@ -104,6 +104,46 @@ impl Default for ExternalSettings {
     }
 }
 
+/// Secret display cards (`secret_show`) and batched secret-read approval settings (`secrets.ux.…`).
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct SecretUxSettings {
+    /// Allow `secret_show` to display local vault secrets.
+    pub allow_vault_show: bool,
+    /// Seconds a revealed secret stays visible before auto-hiding (5..=120).
+    pub reveal_timeout_secs: u64,
+    /// Seconds before a copied secret is cleared from the clipboard (5..=300).
+    pub clipboard_clear_secs: u64,
+    /// Time-to-live of an in-memory `secret_show` card grant in seconds (30..=3600).
+    pub card_ttl_secs: u64,
+    /// Coalesce rapid secret-read approvals into a single desktop card.
+    pub batch_approvals_enabled: bool,
+    /// Idle window after last arrival before sealing a batch (0..=30).
+    pub batch_idle_secs: u64,
+    /// Maximum window from first arrival before sealing a batch (5..=120, >= `batch_idle_secs`).
+    pub batch_max_secs: u64,
+    /// Allow the "Don't ask again for these secrets this session" toggle in batch approvals.
+    pub allow_session_remember: bool,
+}
+
+impl Default for SecretUxSettings {
+    fn default() -> Self {
+        Self {
+            allow_vault_show: true,
+            reveal_timeout_secs: 15,
+            clipboard_clear_secs: 30,
+            card_ttl_secs: 600,
+            batch_approvals_enabled: true,
+            batch_idle_secs: 5,
+            batch_max_secs: 30,
+            allow_session_remember: true,
+        }
+    }
+}
+
 /// One `secrets.connections.<conn>` entry: its backend, the D20 settings, and the backend's own
 /// keys (profile, region, server URLs, …), which the backend crate reads.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,7 +176,9 @@ pub fn loosens(
         | "mcp_config_refs"
         | "manage_all_sends"
         | "send_link_to_agent"
-        | "allow_reveal" => !flag(old) && flag(new),
+        | "allow_reveal"
+        | "allow_vault_show"
+        | "allow_session_remember" => !flag(old) && flag(new),
         // Off is looser.
         "send_owner_only" | "lock_on_sleep" | "copy_link_needs_press" => flag(old) && !flag(new),
         // Longer is looser; 0 = never.
@@ -147,13 +189,15 @@ pub fn loosens(
             };
             idle(new) > idle(old)
         }
+        // Increasing exposure duration is looser.
+        "reveal_timeout_secs" | "clipboard_clear_secs" | "card_ttl_secs" => num(new) > num(old),
         // A shorter recovery window is looser.
         "delete_recovery_days" => num(new) < num(old),
         "write_scope" => {
             old.as_str() == Some("personal") && new.as_str() == Some("personal_and_org")
         }
-        // A bound, not a gate.
-        "timeout_secs" => false,
+        // Bounds / UI grouping preferences, not security gates.
+        "timeout_secs" | "batch_approvals_enabled" | "batch_idle_secs" | "batch_max_secs" => false,
         _ => return Err(format!("{key} is not a secrets setting")),
     })
 }
@@ -207,6 +251,30 @@ impl Validate for ExternalSettings {
     }
 }
 
+impl Validate for SecretUxSettings {
+    fn validate(&self) -> Result<(), String> {
+        if !(5..=120).contains(&self.reveal_timeout_secs) {
+            return Err("reveal_timeout_secs: 5 to 120".to_owned());
+        }
+        if !(5..=300).contains(&self.clipboard_clear_secs) {
+            return Err("clipboard_clear_secs: 5 to 300".to_owned());
+        }
+        if !(30..=3600).contains(&self.card_ttl_secs) {
+            return Err("card_ttl_secs: 30 to 3600".to_owned());
+        }
+        if self.batch_idle_secs > 30 {
+            return Err("batch_idle_secs: 0 to 30".to_owned());
+        }
+        if !(5..=120).contains(&self.batch_max_secs) {
+            return Err("batch_max_secs: 5 to 120".to_owned());
+        }
+        if self.batch_max_secs < self.batch_idle_secs {
+            return Err("batch_max_secs: must be at least batch_idle_secs".to_owned());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +297,16 @@ mod tests {
         ("allow_reveal", "false"),
     ];
     const HARNESS: &[(&str, &str)] = &[("timeout_secs", "45"), ("copy_link_needs_press", "false")];
+    const UX: &[(&str, &str)] = &[
+        ("allow_vault_show", "false"),
+        ("reveal_timeout_secs", "30"),
+        ("clipboard_clear_secs", "60"),
+        ("card_ttl_secs", "900"),
+        ("batch_approvals_enabled", "false"),
+        ("batch_idle_secs", "10"),
+        ("batch_max_secs", "60"),
+        ("allow_session_remember", "false"),
+    ];
 
     fn check_keys<T>(table: &[(&str, &str)])
     where
@@ -258,10 +336,15 @@ mod tests {
             assert_eq!(next, parsed, "{key} set");
             let (undo, tightened_loosens) = set(&next, key, defaults[*key].clone()).unwrap();
             assert_eq!(undo, T::default());
-            // `allow_reveal` defaults on: turning it off tightens; `timeout_secs` gates nothing.
+            // Keys that default on tighten when turned off; non-gate bounds never loosen.
             match *key {
-                "allow_reveal" => assert!(!loosened && tightened_loosens, "{key}"),
-                "timeout_secs" => assert!(!loosened && !tightened_loosens, "{key}"),
+                "allow_reveal" | "allow_vault_show" | "allow_session_remember" => {
+                    assert!(!loosened && tightened_loosens, "{key}")
+                }
+                "timeout_secs"
+                | "batch_approvals_enabled"
+                | "batch_idle_secs"
+                | "batch_max_secs" => assert!(!loosened && !tightened_loosens, "{key}"),
                 _ => assert!(
                     loosened && !tightened_loosens,
                     "{key}: default → {raw} loosens"
@@ -276,6 +359,7 @@ mod tests {
     fn every_setting_round_trips_and_classifies_loosening() {
         check_keys::<ConnSettings>(CONN);
         check_keys::<ExternalSettings>(HARNESS);
+        check_keys::<SecretUxSettings>(UX);
     }
 
     #[test]

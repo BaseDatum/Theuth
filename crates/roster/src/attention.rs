@@ -3598,7 +3598,9 @@ impl Message<secrets::SecretsEvent> for Attention {
             | secrets::SecretsEvent::UnlockResolved { .. } => {
                 self.schedule_gather(ctx.actor_ref().clone(), None);
             }
-            secrets::SecretsEvent::Changed | secrets::SecretsEvent::Rotation(_) => {}
+            secrets::SecretsEvent::Changed
+            | secrets::SecretsEvent::Rotation(_)
+            | secrets::SecretsEvent::Shown { .. } => {}
         }
     }
 }
@@ -5024,6 +5026,9 @@ mod tests {
             human_only: false,
             always_ask: false,
             always_ask_why: None,
+            secret_reads: Vec::new(),
+            root_session: None,
+            deadline_ms: None,
         };
         let q = ask(s, &[("Ship?", &["Yes"])]);
         let inputs = Inputs {
@@ -5061,6 +5066,9 @@ mod tests {
             human_only: false,
             always_ask: false,
             always_ask_why: None,
+            secret_reads: Vec::new(),
+            root_session: None,
+            deadline_ms: None,
         };
         let mut inputs = Inputs {
             approvals: vec![(a, 40)],
@@ -5723,6 +5731,9 @@ mod tests {
             human_only: false,
             always_ask: false,
             always_ask_why: None,
+            secret_reads: Vec::new(),
+            root_session: None,
+            deadline_ms: None,
         };
         let approval_id = format!("approval:{}", a.id.0);
         let ops = tasks::Owner::Agent("ops".into());

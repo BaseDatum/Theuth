@@ -22,6 +22,8 @@ import type { Decision } from "@/rpc/bindings/event.tools_2eapproval_2dresolved.
 import type { Risk } from "@/rpc/bindings/method.agent.output"
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import { useApprovals } from '@/store/approvals'
+import { useSecretApprovalBatches } from '@/store/secret-batch'
+import { BatchApprovalCard } from './BatchApprovalCard'
 import { DoubleCard, DoubleChip, preselect, useDoubleCard } from './DoubleChip'
 import { SharePublishApproval } from '@/components/public-share/SharePublishApproval'
 
@@ -160,7 +162,7 @@ export const ApprovalCard = memo(function ApprovalCard({
   )
 })
 
-/** Every pending approval across sessions, each with a link to its session. */
+/** Every pending approval across sessions, each with a link to its session. Batched secret-read approvals (>= 2) render as one BatchApprovalCard. */
 export function ApprovalsSheet({
   open,
   onOpenChange,
@@ -169,6 +171,10 @@ export function ApprovalsSheet({
   onOpenChange(open: boolean): void
 }) {
   const pending = useApprovals((s) => s.pending)
+  const { allBatches, now, sealBatch, settings } = useSecretApprovalBatches()
+  const batchedIds = new Set<string>()
+  for (const b of allBatches) for (const id of b.ids) batchedIds.add(id)
+  const unbatched = pending.filter((p) => !batchedIds.has(p.id))
   // The sidebar keeps `list_sessions` warm; a chat the cache lacks is just "chat", never an id.
   const sessions = useQueryClient().getQueryData<SessionSummary[]>(queryKeys.sessions)
   const name = (id: string) => {
@@ -185,7 +191,26 @@ export function ApprovalsSheet({
           </SheetDescription>
         </SheetHeader>
         <div className="flex flex-col gap-4 px-4 pb-4">
-          {pending.map((p) => (
+          {allBatches.map((batch) => (
+            <div key={batch.id}>
+              <Link
+                to="/c/$session"
+                params={{ session: batch.rootSession }}
+                onClick={() => onOpenChange(false)}
+                className="text-xs text-fg-accent hover:underline"
+              >
+                open {name(batch.rootSession)}
+              </Link>
+              <BatchApprovalCard
+                batch={batch}
+                now={now}
+                sessionTitle={name(batch.rootSession)}
+                allowSessionRemember={settings.allow_session_remember}
+                onSeal={sealBatch}
+              />
+            </div>
+          ))}
+          {unbatched.map((p) => (
             <div key={p.id}>
               <Link
                 to="/c/$session"

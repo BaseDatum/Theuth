@@ -693,6 +693,8 @@ async fn confirm_removal(
         risk: tools::Risk::Destructive,
         call_id: None,
         always_ask: None,
+        secret_reads: Vec::new(),
+        root_session: None,
     };
     match tools::ask_human_only(req).await {
         Ok(_) => Ok(()),

@@ -10,15 +10,18 @@ use kameo::actor::ActorRef;
 use rpc_core::{ASK_FAILED, Server, send};
 use secrets::connections::{
     AddConnection, Audit, BuildProbe, ConnConfig, ConnInfo, ConnInfoOf, ConnSettingsOf,
-    Destination, GetExternalSettings, GetExternals, ListConnections, LockOnSleep, RemoveConnection,
-    SetSetting,
+    Destination, GetExternalSettings, GetExternals, GetSecretUxSettings, ListConnections,
+    LockOnSleep, RemoveConnection, SetSecretUxSetting, SetSetting,
 };
 use secrets::external::{
     ConnStatus, DeleteMode, DeleteOutcome, ExtRef, ExtVersion, ExternalBackend, ListPage,
     ListQuery, LoginForm, LoginStep, SsoBegin, parse_bare,
 };
 use secrets::rpc_support::secrets;
-use secrets::settings::ExternalSettings;
+use secrets::settings::{ExternalSettings, SecretUxSettings};
+use secrets::tools_show::{
+    GetShowCard, SecretShowCardView, SecretShowPurpose, SecretShowReveal, reveal_show_card,
+};
 use zeroize::Zeroizing;
 
 #[rpc_core_macros::rpc_descriptors(owner = "secrets", descriptors = rpc_descriptors, audience = "owner")]
@@ -140,6 +143,26 @@ pub trait CredentialsApi {
     /// Set one harness-wide D20 key; loosening asks like `set_connection_setting`.
     #[method(name = "set_external_setting", with_extensions)]
     async fn set_external_setting(&self, key: String, value: serde_json::Value) -> RpcResult<()>;
+    /// Secret display cards and batched approval UX settings (`secrets.ux`).
+    #[method(name = "get_secret_ux_settings")]
+    async fn get_secret_ux_settings(&self) -> RpcResult<SecretUxSettings>;
+    /// Set one `secrets.ux` key; loosening from a non-press caller raises the human-only card
+    /// `secrets.setting`.
+    #[method(name = "set_secret_ux_setting", with_extensions)]
+    async fn set_secret_ux_setting(&self, key: String, value: serde_json::Value) -> RpcResult<()>;
+    /// Metadata for a `secret_show` card grant (never carries secret values or lengths);
+    /// `null` when unknown or evicted (e.g. after engine restart).
+    #[method(name = "secret_show_card")]
+    async fn secret_show_card(&self, card_id: String) -> RpcResult<Option<SecretShowCardView>>;
+    /// Fetch plaintext (or live TOTP code + window) for a `secret_show` card. Owner press only;
+    /// internal peers and guests are refused. Every reveal is audited without values or lengths.
+    #[method(name = "secret_show_reveal", with_extensions)]
+    async fn secret_show_reveal(
+        &self,
+        card_id: String,
+        field: Option<String>,
+        purpose: SecretShowPurpose,
+    ) -> RpcResult<SecretShowReveal>;
     /// The Secrets page's Delete. `id` is the entry's ref (`aws/prod/app/x`) or its id inside the
     /// connection. `Permanent` needs `allow_permanent_delete`. The owner's press is the consent;
     /// any other caller with the connection's `…:delete` always ask in force gets the human-only
@@ -257,7 +280,8 @@ pub trait CredentialsApi {
     async fn vault_unseal_requests(&self) -> RpcResult<Vec<secrets::seal::UnsealRequestView>>;
     /// 225: answer a prompt; the owner's own press only. `false` = already answered or expired.
     #[method(name = "vault_answer_unseal", with_extensions)]
-    async fn vault_answer_unseal(&self, id: String, approve: bool, always: bool) -> RpcResult<bool>;
+    async fn vault_answer_unseal(&self, id: String, approve: bool, always: bool)
+    -> RpcResult<bool>;
     /// 225: the machines this engine unlocks.
     #[method(name = "vault_unlock_devices")]
     async fn vault_unlock_devices(&self) -> RpcResult<Vec<secrets::seal::UnlockDevice>>;
@@ -293,7 +317,11 @@ pub trait CredentialsApi {
 /// 225: the seal gate; absent when the plugin is not loaded.
 fn gate() -> RpcResult<Arc<secrets::seal::Gate>> {
     secrets::seal::installed().ok_or_else(|| {
-        ErrorObjectOwned::owned(rpc_core::NOT_RUNNING, "secrets vault unavailable", None::<()>)
+        ErrorObjectOwned::owned(
+            rpc_core::NOT_RUNNING,
+            "secrets vault unavailable",
+            None::<()>,
+        )
     })
 }
 
@@ -412,6 +440,8 @@ pub async fn confirm_loosening(
         risk: ::tools::Risk::Destructive,
         call_id: None,
         always_ask: None,
+        secret_reads: Vec::new(),
+        root_session: None,
     };
     ::tools::approval::ask_human_only_on(approval, req)
         .await
@@ -708,7 +738,9 @@ impl CredentialsApiServer for Server {
         ext: &Extensions,
         engine: Option<String>,
     ) -> RpcResult<secrets::seal::VaultStatus> {
-        if let Some(v) = forward_vault(ext, &engine, "vault_status", serde_json::json!([null])).await? {
+        if let Some(v) =
+            forward_vault(ext, &engine, "vault_status", serde_json::json!([null])).await?
+        {
             return Ok(v);
         }
         Ok(gate()?.status())
@@ -721,8 +753,13 @@ impl CredentialsApiServer for Server {
         password: String,
     ) -> RpcResult<secrets::seal::VaultStatus> {
         let password = Zeroizing::new(password);
-        if let Some(v) =
-            forward_vault(ext, &engine, "vault_unseal", serde_json::json!([null, *password])).await?
+        if let Some(v) = forward_vault(
+            ext,
+            &engine,
+            "vault_unseal",
+            serde_json::json!([null, *password]),
+        )
+        .await?
         {
             return Ok(v);
         }
@@ -736,7 +773,9 @@ impl CredentialsApiServer for Server {
         ext: &Extensions,
         engine: Option<String>,
     ) -> RpcResult<secrets::seal::VaultStatus> {
-        if let Some(v) = forward_vault(ext, &engine, "vault_seal", serde_json::json!([null])).await? {
+        if let Some(v) =
+            forward_vault(ext, &engine, "vault_seal", serde_json::json!([null])).await?
+        {
             return Ok(v);
         }
         let g = gate()?;
@@ -751,9 +790,13 @@ impl CredentialsApiServer for Server {
         password: String,
     ) -> RpcResult<secrets::seal::VaultStatus> {
         let password = Zeroizing::new(password);
-        if let Some(v) =
-            forward_vault(ext, &engine, "vault_add_password", serde_json::json!([null, *password]))
-                .await?
+        if let Some(v) = forward_vault(
+            ext,
+            &engine,
+            "vault_add_password",
+            serde_json::json!([null, *password]),
+        )
+        .await?
         {
             return Ok(v);
         }
@@ -791,8 +834,13 @@ impl CredentialsApiServer for Server {
         engine: Option<String>,
         id: String,
     ) -> RpcResult<secrets::seal::VaultStatus> {
-        if let Some(v) =
-            forward_vault(ext, &engine, "vault_remove_method", serde_json::json!([null, id])).await?
+        if let Some(v) = forward_vault(
+            ext,
+            &engine,
+            "vault_remove_method",
+            serde_json::json!([null, id]),
+        )
+        .await?
         {
             return Ok(v);
         }
@@ -807,8 +855,13 @@ impl CredentialsApiServer for Server {
         engine: Option<String>,
         owner: String,
     ) -> RpcResult<secrets::seal::VaultStatus> {
-        if let Some(v) =
-            forward_vault(ext, &engine, "vault_add_device", serde_json::json!([null, owner])).await?
+        if let Some(v) = forward_vault(
+            ext,
+            &engine,
+            "vault_add_device",
+            serde_json::json!([null, owner]),
+        )
+        .await?
         {
             return Ok(v);
         }
@@ -836,7 +889,12 @@ impl CredentialsApiServer for Server {
         gate()?.unlock_devices().await.map_err(seal_err)
     }
 
-    async fn vault_set_auto_unlock(&self, ext: &Extensions, node: String, auto: bool) -> RpcResult<()> {
+    async fn vault_set_auto_unlock(
+        &self,
+        ext: &Extensions,
+        node: String,
+        auto: bool,
+    ) -> RpcResult<()> {
         press_only(ext)?;
         gate()?.set_auto(&node, auto).await.map_err(seal_err)
     }
@@ -901,6 +959,58 @@ impl CredentialsApiServer for Server {
         set_setting(&secrets()?, human_press(ext), None, key, value)
             .await
             .map_err(failed)
+    }
+
+    async fn get_secret_ux_settings(&self) -> RpcResult<SecretUxSettings> {
+        send(&secrets()?, GetSecretUxSettings).await
+    }
+
+    async fn set_secret_ux_setting(
+        &self,
+        ext: &Extensions,
+        key: String,
+        value: serde_json::Value,
+    ) -> RpcResult<()> {
+        set_ux_setting(&secrets()?, human_press(ext), key, value)
+            .await
+            .map_err(failed)
+    }
+
+    async fn secret_show_card(&self, card_id: String) -> RpcResult<Option<SecretShowCardView>> {
+        let Ok(id) = uuid::Uuid::parse_str(card_id.trim()) else {
+            return Ok(None);
+        };
+        send(&secrets()?, GetShowCard(id)).await
+    }
+
+    async fn secret_show_reveal(
+        &self,
+        ext: &Extensions,
+        card_id: String,
+        field: Option<String>,
+        purpose: SecretShowPurpose,
+    ) -> RpcResult<SecretShowReveal> {
+        if !human_press(ext) {
+            return Err(ErrorObjectOwned::owned(
+                rpc_core::UNAUTHORIZED,
+                "reveal is an owner action in the desktop app",
+                None::<()>,
+            ));
+        }
+        if !matches!(
+            ActorRef::<::tools::ToolRegistry>::lookup(::tools::REGISTRY_ACTOR),
+            Ok(Some(_))
+        ) {
+            return Err(ErrorObjectOwned::owned(
+                rpc_core::NOT_RUNNING,
+                "tool registry unavailable",
+                None::<()>,
+            ));
+        }
+        let id = uuid::Uuid::parse_str(card_id.trim()).map_err(|_| failed("invalid card_id"))?;
+        reveal_show_card(&secrets()?, true, id, field, purpose)
+            .await
+            .map_err(|(code, msg)| ErrorObjectOwned::owned(code, msg, None::<()>))
     }
 
     async fn delete_external_secret(
@@ -1198,6 +1308,35 @@ pub async fn set_setting(
     Ok(())
 }
 
+/// `set_secret_ux_setting`: classify, ask the human for a loosening that is not a press, then commit.
+pub async fn set_ux_setting(
+    actor: &ActorRef<secrets::SecretsActor>,
+    press: bool,
+    key: String,
+    value: serde_json::Value,
+) -> Result<(), String> {
+    let ask = |dry_run| SetSecretUxSetting {
+        key: key.clone(),
+        value: value.clone(),
+        dry_run,
+    };
+    let loosens = actor.ask(ask(true)).await.map_err(|e| e.to_string())?;
+    let args = serde_json::json!({ "scope": "ux", "key": key, "value": value });
+    confirm_loosening(
+        approval_actor().as_ref(),
+        press,
+        loosens,
+        "secrets.setting",
+        args,
+    )
+    .await?;
+    actor.ask(ask(false)).await.map_err(|e| e.to_string())?;
+    let _ = actor
+        .tell(Audit(format!("setting ux.{key} = {value}")))
+        .await;
+    Ok(())
+}
+
 /// D25 `reveal_external_secret`: the owner's press only; `allow_reveal` on; audited.
 pub async fn reveal(
     actor: &ActorRef<secrets::SecretsActor>,
@@ -1245,4 +1384,125 @@ pub async fn reveal(
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::DescribedModule::new(CredentialsApiServer::into_rpc(server), rpc_descriptors())
         .expect("secrets RPC descriptors")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kameo::actor::Spawn;
+    use std::time::Duration;
+
+    #[test]
+    fn human_press_rejects_internal_guest_missing_and_closed_peers() {
+        let empty = Extensions::new();
+        assert!(!human_press(&empty), "missing peer is not a press");
+
+        let mut internal = Extensions::new();
+        internal.insert(rpc_core::RpcPeer::internal());
+        assert!(!human_press(&internal), "internal peer is not a press");
+
+        let (guest, _gg) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
+        let mut guest_ext = Extensions::new();
+        guest_ext.insert(guest);
+        assert!(!human_press(&guest_ext), "share guest is not a press");
+
+        let (closed, guard) = rpc_core::RpcPeer::open();
+        drop(guard);
+        let mut closed_ext = Extensions::new();
+        closed_ext.insert(closed);
+        assert!(!human_press(&closed_ext), "closed peer is not a press");
+
+        let (owner, _og) = rpc_core::RpcPeer::open();
+        let mut owner_ext = Extensions::new();
+        owner_ext.insert(owner);
+        assert!(human_press(&owner_ext), "open owner peer is a press");
+    }
+
+    #[tokio::test]
+    async fn secret_show_reveal_rpc_refuses_internal_peer_and_missing_press() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = Server::new(rt);
+
+        let mut internal = Extensions::new();
+        internal.insert(rpc_core::RpcPeer::internal());
+        let err = CredentialsApiServer::secret_show_reveal(
+            &server,
+            &internal,
+            uuid::Uuid::now_v7().to_string(),
+            None,
+            SecretShowPurpose::Reveal,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), rpc_core::UNAUTHORIZED);
+
+        let empty = Extensions::new();
+        let err2 = CredentialsApiServer::secret_show_reveal(
+            &server,
+            &empty,
+            uuid::Uuid::now_v7().to_string(),
+            None,
+            SecretShowPurpose::Copy,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err2.code(), rpc_core::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn set_ux_setting_gates_loosening_without_press_and_allows_tightening() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(
+            secrets::Vault::open(dir.path(), secrets::KeyStore::File)
+                .await
+                .unwrap(),
+        );
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let actor = secrets::SecretsActor::spawn(secrets::SecretsActor::new(
+            vault,
+            rt,
+            Duration::from_secs(30),
+        ));
+
+        // Tightening without press succeeds.
+        set_ux_setting(&actor, false, "allow_vault_show".into(), false.into())
+            .await
+            .unwrap();
+        assert!(
+            !actor
+                .ask(GetSecretUxSettings)
+                .await
+                .unwrap()
+                .allow_vault_show
+        );
+
+        // Loosening without press fails closed (no approval actor running).
+        let err = set_ux_setting(&actor, false, "allow_vault_show".into(), true.into())
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("approval"),
+            "expected approval gate error: {err}"
+        );
+        assert!(
+            !actor
+                .ask(GetSecretUxSettings)
+                .await
+                .unwrap()
+                .allow_vault_show
+        );
+
+        // Loosening with owner press succeeds.
+        set_ux_setting(&actor, true, "allow_vault_show".into(), true.into())
+            .await
+            .unwrap();
+        assert!(
+            actor
+                .ask(GetSecretUxSettings)
+                .await
+                .unwrap()
+                .allow_vault_show
+        );
+    }
 }

@@ -29,8 +29,19 @@ const ask = (id: string, session = 'desk', questionId = 'q'): AskRequested => ({
 })
 const child: Record<string, AgentInfo> = { kid: { id: 'kid', name: 'kid' } as AgentInfo }
 
-/** `u1`, `tool`, `p:<id>`, `gap` per row. */
-const shape = (rows: Row[]) => rows.map((r) => ('entry' in r ? r.entry.id : 'run' in r ? `run:${r.run[0]!.id}` : 'prompt' in r ? `p:${r.prompt.id}` : 'gap'))
+/** `u1`, `tool`, `p:<id>`, `batch:<id>`, `gap` per row. */
+const shape = (rows: Row[]) =>
+  rows.map((r) =>
+    'entry' in r
+      ? r.entry.id
+      : 'run' in r
+        ? `run:${r.run[0]!.id}`
+        : 'prompt' in r
+          ? `p:${r.prompt.id}`
+          : 'batch' in r
+            ? r.batch.id
+            : 'gap',
+  )
 
 const T = 1_000_000
 const entries = [user('u1', T), tool('t1', 'escalate', T + 10), user('u2', T + 20), tool('t2', 'shell', T + 30, false)]
@@ -72,4 +83,29 @@ test('buildRows passes the pinned thinking ids to foldRuns; with collapse off no
   expect(shape(buildRows(es, [], 'desk', undefined, true))).toEqual(['run:t1'])
   expect(shape(buildRows(es, [], 'desk', undefined, true, new Set(['r'])))).toEqual(['run:t1', 'r', 'run:t3'])
   expect(shape(buildRows(es, [], 'desk', undefined, false, new Set(['r'])))).toEqual(['t1', 't2', 'r', 't3', 't4'])
+})
+
+test('batched secret-read approvals (>= 2) collapse into one batch row; single-approval batch keeps ApprovalCard', () => {
+  const a1 = approval('a1', 'shell', 'desk')
+  const a2 = approval('a2', 'shell', 'kid')
+  const batch2 = {
+    id: 'batch:desk:1',
+    rootSession: 'desk',
+    approvals: [a1, a2],
+    ids: ['a1', 'a2'],
+    openedAt: T,
+    lastArrivedAt: T + 1000,
+    closesAt: T + 6000,
+    sealed: false,
+    snapshot: false,
+  }
+  const rows = buildRows(entries, [a1, a2], 'desk', child, false, undefined, [], [batch2])
+  expect(shape(rows)).toEqual(['u1', 't1', 'u2', 't2', 'batch:desk:1'])
+  expect((rows[3] as Extract<Row, { entry: Entry }>).prompts).toBeNull()
+
+  // A 1-item bucket does NOT collapse into a batch row.
+  const batch1 = { ...batch2, id: 'batch:desk:2', approvals: [a1], ids: ['a1'] }
+  const single = buildRows(entries, [a1], 'desk', child, false, undefined, [], [batch1])
+  expect(shape(single)).toEqual(['u1', 't1', 'u2', 't2'])
+  expect((single[3] as Extract<Row, { entry: Entry }>).prompts?.map((p) => p.id)).toEqual(['a1'])
 })

@@ -5,11 +5,13 @@
 import './glass.css'
 import { type ReactNode, type Ref, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { ApprovalCard } from '@/components/chat/ApprovalCard'
+import { BatchApprovalCard } from '@/components/chat/BatchApprovalCard'
 import { Composer } from '@/components/chat/Composer'
 import { useTileHost } from '@/components/tiles/host'
 import { activePaneOf } from '@/lib/composer-focus'
 import { usePanes } from '@/lib/panes'
 import { useApprovals } from '@/store/approvals'
+import { useSecretApprovalBatches } from '@/store/secret-batch'
 import { statusLine, useSessionField } from '@/store/sessions'
 import { ReplyBubble, type ReplyBubbleProps } from './ReplyBubble'
 import { SessionChip, type SessionChipProps } from './SessionChip'
@@ -101,12 +103,21 @@ export function FloatingComposerDock({
   const running = (useSessionField(session ?? '', 'running') ?? false) as boolean
   const activity = useSessionField(session ?? '', 'activity')
   const statusText = useSessionField(session ?? '', 'statusText')
+  const children = useSessionField(session ?? '', 'children')
+  const { batches, now: batchNow, sealBatch, settings: secretUx } = useSecretApprovalBatches(session ?? undefined, children)
+  const waitingBatch = session ? batches[0] : undefined
   const waiting = useApprovals((s) => (session ? s.pending.find((p) => p.session === session) : undefined))
   const working = running
     ? (statusLine(activity ?? 'thinking', statusText) ??
       (activity === 'tool' ? 'working…' : activity === 'idle' || !activity ? 'thinking…' : `${activity}…`))
     : null
-  const status = statusOverride ?? (waiting ? `waiting for you: ${waiting.tool}` : working)
+  const status =
+    statusOverride ??
+    (waitingBatch
+      ? `waiting for you: ${waitingBatch.approvals.length} secret reads`
+      : waiting
+        ? `waiting for you: ${waiting.tool}`
+        : working)
 
   // Measure the dock's top edge from its host container's bottom so floating overlays (ReplyBubble,
   // ApprovalCard, and Whiteboard Cluster) always sit cleanly above the dock as it grows.
@@ -169,12 +180,22 @@ export function FloatingComposerDock({
   return (
     <>
       {reply && !hideOverlays && <ReplyBubble {...reply} floating beside={beside} />}
-      {waiting && !hideOverlays && (
+      {(waitingBatch || waiting) && !hideOverlays && (
         <div
-          className={`wb-rise absolute z-20 bottom-[var(--wb-dock,calc(80px+var(--safe-bottom,0px)))] w-[min(360px,calc(100vw-48px))] rounded-xl shadow-lg [&>*]:my-0 ${beside ? 'right-[calc(94px+var(--safe-right,0px))]' : 'right-[calc(24px+var(--safe-right,0px))]'}`}
+          className={`wb-rise absolute z-20 bottom-[var(--wb-dock,calc(80px+var(--safe-bottom,0px)))] ${waitingBatch ? 'max-h-[65vh] w-[min(560px,calc(100vw-48px))] overflow-y-auto' : 'w-[min(360px,calc(100vw-48px))]'} rounded-xl shadow-lg [&>*]:my-0 ${beside ? 'right-[calc(94px+var(--safe-right,0px))]' : 'right-[calc(24px+var(--safe-right,0px))]'}`}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <ApprovalCard approval={waiting} />
+          {waitingBatch ? (
+            <BatchApprovalCard
+              batch={waitingBatch}
+              now={batchNow}
+              agents={children}
+              allowSessionRemember={secretUx.allow_session_remember}
+              onSeal={sealBatch}
+            />
+          ) : (
+            waiting && <ApprovalCard approval={waiting} />
+          )}
         </div>
       )}
       <div

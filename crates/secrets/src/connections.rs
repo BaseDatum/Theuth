@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::external::{BwKind, ConnStatus, ExternalBackend, Externals, valid_conn};
-use crate::settings::{self, ConnSettings, ConnectionConfig, ExternalSettings};
+use crate::settings::{self, ConnSettings, ConnectionConfig, ExternalSettings, SecretUxSettings};
 use crate::vault::Vault;
 use crate::{SecretsActor, SecretsConfig};
 
@@ -399,6 +399,8 @@ pub(crate) struct Connections {
     pub(crate) conns: BTreeMap<String, ConnectionConfig>,
     /// `secrets.external`.
     pub(crate) external: ExternalSettings,
+    /// `secrets.ux`.
+    pub(crate) ux: SecretUxSettings,
     /// Where `config.yaml` is; `None` = nothing persists (tests).
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) factories: HashMap<&'static str, Arc<dyn BackendFactory>>,
@@ -418,6 +420,7 @@ impl Connections {
         Self {
             conns: cfg.connections.clone(),
             external: cfg.external.clone(),
+            ux: cfg.ux.clone(),
             config_path,
             factories: HashMap::new(),
             ready: false,
@@ -983,6 +986,58 @@ impl Message<GetExternalSettings> for SecretsActor {
     }
 }
 
+/// `ask` → [`SecretUxSettings`]: `secrets.ux`.
+#[derive(Clone, Copy, Debug)]
+pub struct GetSecretUxSettings;
+
+impl Message<GetSecretUxSettings> for SecretsActor {
+    type Reply = SecretUxSettings;
+
+    async fn handle(
+        &mut self,
+        _: GetSecretUxSettings,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.connections.ux.clone()
+    }
+}
+
+/// `ask` → `Result<bool, String>` (whether the change loosens a gate): set one `secrets.ux` key.
+#[derive(Clone, Debug)]
+pub struct SetSecretUxSetting {
+    /// The `SecretUxSettings` key.
+    pub key: String,
+    /// Its new value.
+    pub value: serde_json::Value,
+    /// Only validate and classify loosening without persisting or mutating memory.
+    pub dry_run: bool,
+}
+
+impl Message<SetSecretUxSetting> for SecretsActor {
+    type Reply = Result<bool, String>;
+
+    async fn handle(
+        &mut self,
+        m: SetSecretUxSetting,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (next, loosens) = settings::set(&self.connections.ux, &m.key, m.value)?;
+        if m.dry_run {
+            return Ok(loosens);
+        }
+        if let Some(path) = &self.connections.config_path {
+            let value = serde_json::to_string(
+                &serde_json::to_value(&next).map_err(|e| e.to_string())?[&m.key],
+            )
+            .map_err(|e| e.to_string())?;
+            runtime::write_nested_config_value(path, "secrets", "ux", &m.key, &value)
+                .map_err(|e| format!("{} could not be written: {e}", path.display()))?;
+        }
+        self.connections.ux = next;
+        Ok(loosens)
+    }
+}
+
 /// `ask` → `Vec<Arc<dyn ExternalBackend>>`: the registered connections whose `lock_on_sleep` is on
 /// (the desktop reported sleep or screen lock); the RPC locks them.
 #[derive(Clone, Copy, Debug)]
@@ -1006,16 +1061,14 @@ impl Message<LockOnSleep> for SecretsActor {
 #[derive(Clone, Debug)]
 pub struct Audit(pub String);
 
-impl Message<Audit> for SecretsActor {
-    type Reply = ();
-
-    async fn handle(&mut self, m: Audit, _: &mut Context<Self, Self::Reply>) {
-        tracing::info!(target: "secrets::audit", "{}", m.0);
+impl SecretsActor {
+    /// Append one audit line to `<data_dir>/logs/secrets-external.log` and tracing. Never a value.
+    pub(crate) fn append_audit(&self, msg: &str) {
+        tracing::info!(target: "secrets::audit", "{msg}");
         let dir = self.rt.data_dir.join("logs");
         let line = format!(
-            "{} {}\n",
+            "{} {msg}\n",
             crate::expiry::rfc3339(platform::time::now_ms()),
-            m.0
         );
         let write = || -> std::io::Result<()> {
             use std::io::Write as _;
@@ -1029,6 +1082,14 @@ impl Message<Audit> for SecretsActor {
         if let Err(e) = write() {
             tracing::warn!("secrets: audit line not written: {e}");
         }
+    }
+}
+
+impl Message<Audit> for SecretsActor {
+    type Reply = ();
+
+    async fn handle(&mut self, m: Audit, _: &mut Context<Self, Self::Reply>) {
+        self.append_audit(&m.0);
     }
 }
 

@@ -276,6 +276,9 @@ mod tests {
             human_only: false,
             always_ask: false,
             always_ask_why: None,
+            secret_reads: Vec::new(),
+            root_session: None,
+            deadline_ms: None,
         }
     }
 
@@ -332,6 +335,7 @@ mod tests {
             decision: Decision::Deny,
             timed_out: true,
             dismissed: false,
+            reason: None,
         };
         assert_eq!(p.resolve(&res).map(|e| e.code), Some(code.clone()));
         assert_eq!(p.resolve(&res), None);
@@ -370,12 +374,13 @@ mod tests {
             decision: Decision::Allow,
             timed_out: false,
             dismissed: false,
+            reason: None,
         };
         assert_eq!(reaction_for(&allow), Some("✅"));
         assert_eq!(
             reaction_for(&ApprovalResolved {
                 decision: Decision::Deny,
-                ..allow
+                ..allow.clone()
             }),
             Some("❌")
         );
@@ -400,6 +405,7 @@ mod tests {
             decision: Decision::Deny,
             timed_out: false,
             dismissed: true,
+            reason: None,
         };
         assert_eq!(reaction_for(&res), None);
         assert_eq!(
@@ -451,6 +457,7 @@ mod tests {
             decision: Decision::Allow,
             timed_out: false,
             dismissed: false,
+            reason: None,
         });
         assert_eq!(
             resolve_by_code(&mut p, &code.to_uppercase(), Decision::Deny).await,

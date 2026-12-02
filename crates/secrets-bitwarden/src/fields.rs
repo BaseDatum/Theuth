@@ -173,6 +173,20 @@ pub fn read_field(
     }
 }
 
+/// Generate the current TOTP code and its step period in seconds (defaults to 30 s).
+pub fn read_totp(
+    v: &CipherView,
+    now: Option<DateTime<Utc>>,
+) -> Result<(Zeroizing<String>, u32), ExtError> {
+    supported(v)?;
+    let login = v.login.as_ref().ok_or(ExtError::NotFound)?;
+    let seed = login.totp.clone().ok_or(ExtError::NotFound)?;
+    let resp = bitwarden_vault::generate_totp(seed, now)
+        .map_err(|e| ExtError::Sdk(format!("TOTP: {e}")))?;
+    let period = if resp.period == 0 { 30 } else { resp.period };
+    Ok((Zeroizing::new(resp.code), period))
+}
+
 /// Write `value` into the field `key` names on an edit request (221 §5.6). A custom field must
 /// already exist; `#totp` and `#totp-seed` both set the seed.
 pub fn write_field(

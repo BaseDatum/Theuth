@@ -48,6 +48,21 @@ pub fn unlock_notice(target: &str, account: &str) -> String {
     )
 }
 
+/// Notice for a `secret_show` card: where to view or copy it (never in chat).
+/// Sent to the owner only; never carries a value or its length.
+#[must_use]
+pub fn secret_shown_notice(title: &str, source: &str) -> String {
+    if source.trim().is_empty() {
+        format!(
+            "theuth is showing secret `{title}`. Open the desktop or mobile app to view or copy it — secret values are never sent to this chat."
+        )
+    } else {
+        format!(
+            "theuth is showing secret `{title}` ({source}). Open the desktop or mobile app to view or copy it — secret values are never sent to this chat."
+        )
+    }
+}
+
 /// `s` cut to its first `max` chars with `…` appended when it was longer.
 #[must_use]
 pub fn truncate(s: &str, max: usize) -> String {
@@ -64,5 +79,23 @@ mod tests {
         assert_eq!(backoff_delay(3), Duration::from_secs(8));
         assert_eq!(backoff_delay(6), Duration::from_secs(60));
         assert_eq!(backoff_delay(40), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn secret_shown_notice_mentions_only_title_source_and_app() {
+        let msg = secret_shown_notice("prod-db.admin.password", "Vault · v3");
+        assert_eq!(
+            msg,
+            "theuth is showing secret `prod-db.admin.password` (Vault · v3). Open the desktop or mobile app to view or copy it — secret values are never sent to this chat."
+        );
+        assert!(!msg.contains('•'));
+        assert!(!msg.contains("length"));
+        assert!(!msg.contains("chars"));
+
+        let no_source = secret_shown_notice("prod-db.admin.password", "  ");
+        assert_eq!(
+            no_source,
+            "theuth is showing secret `prod-db.admin.password`. Open the desktop or mobile app to view or copy it — secret values are never sent to this chat."
+        );
     }
 }

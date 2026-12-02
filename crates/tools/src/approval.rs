@@ -100,6 +100,16 @@ pub struct ApprovalRequested {
     /// `secret:bw/<conn>:read`, not because `shell` is marked).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always_ask_why: Option<AlwaysAskWhy>,
+    /// Secret references read by this call (metadata only; never carries values or lengths).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_reads: Vec<crate::secrets::SecretReadRef>,
+    /// Root session of the session tree this call belongs to (for grouping main + subagent batches).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_session: Option<SessionId>,
+    /// Absolute Unix ms deadline when this approval times out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub deadline_ms: Option<u64>,
 }
 
 /// Why a call is always ask (219 §2.2, 221 D10): it raises a card even with approvals off,
@@ -152,6 +162,9 @@ impl ApprovalRequested {
 impl wire::WireEvent for ApprovalRequested {
     const TOPIC: &'static str = "tools.approval-requested";
     const VERSION: u32 = 1;
+    /// Reviewed metadata only: `secret_reads` holds canonical secret IDs/labels/source kinds,
+    /// never values or lengths.
+    const REVIEWED_PUBLIC: &'static [&'static str] = &["ApprovalRequested.secret_reads"];
 }
 
 /// Event: a request was answered (by a human or by timeout). UIs dismiss
@@ -170,6 +183,9 @@ pub struct ApprovalResolved {
     /// 207: the user left the call to the agent (Attention dismiss): not run; `decision` is `deny`, `timed_out` false.
     #[serde(default)]
     pub dismissed: bool,
+    /// Optional human-supplied reason (e.g. `"excluded by owner"` from batch approval).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl wire::WireEvent for ApprovalResolved {
@@ -186,6 +202,21 @@ pub struct Resolve {
     /// The answer.
     pub decision: Decision,
 }
+
+/// [`Resolve`] with an optional reason (e.g. `"excluded by owner"` from batch resolution).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResolveWithReason {
+    /// The request.
+    pub id: ApprovalId,
+    /// The answer.
+    pub decision: Decision,
+    /// Optional reason included in `ApprovalResolved` and denial error text.
+    pub reason: Option<String>,
+}
+
+/// `ask` → `Option<bool>`: whether pending approval `0` is `human_only`; `None` if not pending.
+#[derive(Clone, Copy, Debug)]
+pub struct IsHumanOnly(pub ApprovalId);
 
 /// [`Resolve`] naming who answers (126 §4.3): the double's L2/L3 answer
 /// settles the row with `answered_by = double`; everything else is as for
@@ -225,6 +256,10 @@ pub struct RequestApproval {
     /// 219 §2.3: the call is always ask, and why; the card carries `always_ask: true` and
     /// `always_ask_why`.
     pub always_ask: Option<AlwaysAskWhy>,
+    /// Secret reads metadata for batch grouping and secret chips (never values/lengths).
+    pub secret_reads: Vec<crate::secrets::SecretReadRef>,
+    /// Root session of the session tree (for grouping main + subagent approvals).
+    pub root_session: Option<SessionId>,
 }
 
 /// 210 §7.2: [`RequestApproval`] for a [`crate::Tool::HUMAN_ONLY`] tool. Same reply; the
@@ -261,10 +296,10 @@ struct Expire(ApprovalId);
 /// card is withdrawn instead of accepting an `Allow` that does nothing (210 E2E1 finding 7).
 struct Gone(ApprovalId);
 
-/// 207: what the parked call is told: a decision, or that the user left it
+/// 207: what the parked call is told: a decision (with optional reason), or that the user left it
 /// to the agent.
 enum Verdict {
-    Decided(Decision),
+    Decided(Decision, Option<String>),
     Dismissed,
 }
 
@@ -327,9 +362,15 @@ impl Approval {
         self.journal.question(row).await;
     }
 
-    /// Deliver `decision` to the parked call and settle the row; `false` when
-    /// `id` was not pending.
-    async fn resolve(&mut self, id: ApprovalId, decision: Decision, by: Answerer) -> bool {
+    /// Deliver `decision` (and optional `reason`) to the parked call and settle the row; `false`
+    /// when `id` was not pending.
+    async fn resolve(
+        &mut self,
+        id: ApprovalId,
+        decision: Decision,
+        by: Answerer,
+        reason: Option<String>,
+    ) -> bool {
         let Some(p) = self.pending.remove(&id) else {
             return false;
         };
@@ -343,7 +384,7 @@ impl Approval {
             }
             return false;
         }
-        let delivered = p.tx.send(Verdict::Decided(decision)).is_ok();
+        let delivered = p.tx.send(Verdict::Decided(decision, reason)).is_ok();
         self.settle(
             p.row,
             QuestionState::Answered,
@@ -384,13 +425,16 @@ impl Approval {
     ) -> DelegatedReply<ApprovalResolved> {
         let (reply, tx) = ctx.reply_sender();
         let id = ApprovalId(uuid::Uuid::now_v7());
-        // 219 §2.3: the stored answer of a call that is always ask now counts only if a
-        // human gave it; otherwise it is dropped and the card is raised.
+        // 219 §2.3: the stored answer of a call that is always ask or reads secrets counts only
+        // if a human gave it; otherwise it is dropped and the card is raised.
         if let Some((decision, dismissed, _)) = m
             .call_id
             .as_ref()
             .and_then(|c| self.honoured.remove(&(m.session, c.clone())))
-            .filter(|(_, _, by)| m.always_ask.is_none() || *by == Some(Answerer::Human))
+            .filter(|(_, _, by)| {
+                (m.always_ask.is_none() && m.secret_reads.is_empty())
+                    || *by == Some(Answerer::Human)
+            })
         {
             // 109 §6.2: the user already answered this call; no second card.
             if let Some(tx) = tx {
@@ -399,11 +443,15 @@ impl Approval {
                     decision,
                     timed_out: false,
                     dismissed,
+                    reason: None,
                 });
             }
             return reply;
         }
         let (dtx, drx) = oneshot::channel();
+        let asked_at = Utc::now();
+        let deadline = asked_at + self.timeout;
+        let deadline_ms = u64::try_from(deadline.timestamp_millis()).ok();
         let requested = ApprovalRequested {
             id,
             session: m.session,
@@ -413,9 +461,10 @@ impl Approval {
             human_only,
             always_ask: m.always_ask.is_some(),
             always_ask_why: m.always_ask,
+            secret_reads: m.secret_reads,
+            root_session: m.root_session,
+            deadline_ms,
         };
-        let asked_at = Utc::now();
-        let deadline = asked_at + self.timeout;
         let row = QuestionRow {
             id: id.0.to_string(),
             session: m.session,
@@ -468,22 +517,22 @@ impl Approval {
                 Some(tx) => tx.poll_closed(cx),
                 None => std::task::Poll::Pending,
             });
-            let (decision, timed_out, dismissed) = tokio::select! {
+            let (decision, timed_out, dismissed, reason) = tokio::select! {
                 r = tokio::time::timeout(timeout, drx) => match r {
-                    Ok(Ok(Verdict::Decided(d))) => (d, false, false),
+                    Ok(Ok(Verdict::Decided(d, reason))) => (d, false, false, reason),
                     // 207: left to the agent: not run.
-                    Ok(Ok(Verdict::Dismissed)) => (Decision::Deny, false, true),
+                    Ok(Ok(Verdict::Dismissed)) => (Decision::Deny, false, true, None),
                     // Sender dropped: actor died; treat as deny.
-                    Ok(Err(_)) => (Decision::Deny, false, false),
+                    Ok(Err(_)) => (Decision::Deny, false, false, None),
                     Err(_) => {
                         let _ = me.ask(Expire(id)).await;
-                        (Decision::Deny, true, false)
+                        (Decision::Deny, true, false, None)
                     }
                 },
                 // Withdrawn: `dismissed` (not run, nobody to tell), so every surface drops it.
                 () = asker_gone => {
                     let _ = me.ask(Gone(id)).await;
-                    (Decision::Deny, false, true)
+                    (Decision::Deny, false, true, None)
                 }
             };
             let resolved = ApprovalResolved {
@@ -491,6 +540,7 @@ impl Approval {
                 decision,
                 timed_out,
                 dismissed,
+                reason,
             };
             rt.publish(resolved.clone()).await;
             if let Some(tx) = asker.lock().take() {
@@ -537,7 +587,24 @@ impl Message<Resolve> for Approval {
     /// TODO(210-M4): presence-bound resolution (P2): a signature by an owner device key
     /// unlocked by Touch ID or a console prompt.
     async fn handle(&mut self, m: Resolve, _: &mut Context<Self, Self::Reply>) -> bool {
-        self.resolve(m.id, m.decision, Answerer::Human).await
+        self.resolve(m.id, m.decision, Answerer::Human, None).await
+    }
+}
+
+impl Message<ResolveWithReason> for Approval {
+    type Reply = bool;
+
+    async fn handle(&mut self, m: ResolveWithReason, _: &mut Context<Self, Self::Reply>) -> bool {
+        self.resolve(m.id, m.decision, Answerer::Human, m.reason)
+            .await
+    }
+}
+
+impl Message<IsHumanOnly> for Approval {
+    type Reply = Option<bool>;
+
+    async fn handle(&mut self, m: IsHumanOnly, _: &mut Context<Self, Self::Reply>) -> Option<bool> {
+        self.pending.get(&m.0).map(|p| p.requested.human_only)
     }
 }
 
@@ -546,18 +613,20 @@ impl Message<ResolveBy> for Approval {
 
     /// 210 §7.2: a human-only row answers only to [`Answerer::Human`]; any other answerer
     /// (the double) is refused with `false` and the row stays pending for the owner. 219
-    /// §2.3: so does an always-ask row (any human may answer it).
+    /// §2.3: so does an always-ask row (any human may answer it). Secret-read approvals also
+    /// require a human answer.
     async fn handle(&mut self, m: ResolveBy, _: &mut Context<Self, Self::Reply>) -> bool {
         if m.by != Answerer::Human
-            && self
-                .pending
-                .get(&m.id)
-                .is_some_and(|p| p.requested.human_only || p.requested.always_ask)
+            && self.pending.get(&m.id).is_some_and(|p| {
+                p.requested.human_only
+                    || p.requested.always_ask
+                    || !p.requested.secret_reads.is_empty()
+            })
         {
-            tracing::warn!(id = ?m.id, by = ?m.by, "refused: a human-only or always-ask approval answers only to a human");
+            tracing::warn!(id = ?m.id, by = ?m.by, "refused: a human-only, always-ask, or secret-read approval answers only to a human");
             return false;
         }
-        self.resolve(m.id, m.decision, m.by).await
+        self.resolve(m.id, m.decision, m.by, None).await
     }
 }
 
@@ -820,6 +889,8 @@ pub(crate) mod tests {
             risk: Risk::Destructive,
             call_id: call_id.map(Into::into),
             always_ask: None,
+            secret_reads: Vec::new(),
+            root_session: None,
         }
     }
 
@@ -1325,5 +1396,68 @@ pub(crate) mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].tool, "share_terms_accept");
         other.abort();
+    }
+
+    #[tokio::test]
+    async fn honoured_non_human_answer_is_not_replayed_for_secret_reads() {
+        let (_rt, actor, _journal) = actor(Duration::from_secs(30)).await;
+        let session = SessionId::new();
+        let make_secret_req = move |call_id: &str| RequestApproval {
+            session,
+            tool: "secret_show".into(),
+            args: serde_json::json!({"ref": "db.pass"}),
+            risk: Risk::Mutating,
+            call_id: Some(call_id.into()),
+            always_ask: None,
+            secret_reads: vec![crate::secrets::SecretReadRef {
+                id: "vault:db.pass".into(),
+                label: "db.pass".into(),
+                source: crate::secrets::SecretSourceKind::Vault,
+                conn: None,
+            }],
+            root_session: Some(session),
+        };
+
+        // Non-human (Double) honoured answer MUST NOT short-circuit a secret-read approval.
+        actor
+            .ask(HonourAnswer {
+                session,
+                call_id: "c-double".into(),
+                decision: Decision::Allow,
+                dismissed: false,
+                answered_by: Some(Answerer::Double),
+            })
+            .await
+            .unwrap();
+        let parked = tokio::spawn({
+            let actor = actor.clone();
+            async move { actor.ask(make_secret_req("c-double")).await.unwrap() }
+        });
+        let id = first_pending(&actor).await;
+        assert!(
+            actor
+                .ask(Resolve {
+                    id,
+                    decision: Decision::Deny,
+                })
+                .await
+                .unwrap()
+        );
+        assert_eq!(parked.await.unwrap().decision, Decision::Deny);
+
+        // Human honoured answer IS replayed without raising a card.
+        actor
+            .ask(HonourAnswer {
+                session,
+                call_id: "c-human".into(),
+                decision: Decision::Allow,
+                dismissed: false,
+                answered_by: Some(Answerer::Human),
+            })
+            .await
+            .unwrap();
+        let replayed = actor.ask(make_secret_req("c-human")).await.unwrap();
+        assert_eq!(replayed.decision, Decision::Allow);
+        assert!(actor.ask(PendingApprovals).await.unwrap().is_empty());
     }
 }

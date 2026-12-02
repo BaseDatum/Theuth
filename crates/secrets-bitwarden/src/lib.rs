@@ -1354,6 +1354,16 @@ impl ExternalBackend for BwBackend {
         Ok((value, version(v.revision_date)))
     }
 
+    async fn totp(&self, r: &ExtRef) -> Result<(Zeroizing<String>, u32), ExtError> {
+        let id = cipher_id(r)?;
+        let mut guard = self.ready().await?;
+        self.touch();
+        let s = guard.as_mut().expect("ready() checked");
+        self.fresh(s, false).await?;
+        let v = self.live(s, id).await?;
+        fields::read_totp(&v, None)
+    }
+
     async fn create(
         &self,
         loc: &Location,
