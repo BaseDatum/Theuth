@@ -1,18 +1,32 @@
-// Shared floating bottom-right glass composer dock for canvas views (Whiteboard and Task Graph).
+// Shared floating bottom-right glass composer dock for canvas views (Whiteboard, Task Graph, Terminals, Notes).
 // Owns the `--wb-dock` ResizeObserver measurement, floating ApprovalCard, floating ReplyBubble,
-// SessionChip + live status pill strip, and wraps the single `Composer` component without duplicating it.
+// SessionChip + live status pill strip, optional controlled collapse pill, and wraps the single `Composer` component.
 
 import './glass.css'
+import { ChevronDown, ChevronUp, MessageSquare } from 'lucide-react'
 import { type ReactNode, type Ref, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { ApprovalCard } from '@/components/chat/ApprovalCard'
 import { Composer } from '@/components/chat/Composer'
 import { useTileHost } from '@/components/tiles/host'
+import type { AttachRef } from '@/lib/attach'
 import { activePaneOf } from '@/lib/composer-focus'
 import { usePanes } from '@/lib/panes'
+import { cn } from '@/lib/utils'
 import { useApprovals } from '@/store/approvals'
 import { statusLine, useSessionField } from '@/store/sessions'
 import { ReplyBubble, type ReplyBubbleProps } from './ReplyBubble'
-import { SessionChip, type SessionChipProps } from './SessionChip'
+import { SessionChip, type SessionChipProps, shortName, useSessionTitle } from './SessionChip'
+
+export type FloatingComposerCollapsible = {
+  collapsed: boolean
+  onCollapsedChange(collapsed: boolean): void
+  /** Text on the collapsed pill (defaults to the bound session title or `'New session'`). */
+  collapsedLabel?: string
+  /** Optional `data-*` attribute name placed on the collapsed pill wrapper (e.g. `'data-terminal-composer-collapsed'`). */
+  collapsedMarker?: string
+  /** Optional class for a clearance spacer rendered while collapsed (e.g. below a terminal's xterm viewport). */
+  clearanceClassName?: string
+}
 
 export type FloatingComposerDockProps = {
   /** Target session (`null` = New session). */
@@ -46,7 +60,7 @@ export type FloatingComposerDockProps = {
   /** Ref forwarded to the dock wrapper element. */
   dockRef?: Ref<HTMLDivElement>
   /** Optional DOM marker attribute for callers/tests. */
-  marker?: 'whiteboard' | 'task-graph' | 'terminal'
+  marker?: 'whiteboard' | 'task-graph' | 'terminal' | 'note'
   /** Bind `⌘↵` / `Ctrl+↵` (when no input or dialog is focused) to focus the composer textarea. */
   focusShortcut?: boolean
   /** Optional extra controls rendered beside `SessionChip` on the top strip row (e.g. harness picker). */
@@ -57,6 +71,12 @@ export type FloatingComposerDockProps = {
   autoFocus?: boolean
   /** Forwarded to `Composer`: explicit target engine for draft model listing (`session === null`). */
   targetEngine?: string | null
+  /** Forwarded to `Composer`: document pinned onto every sent message (e.g. a note or charter). */
+  pinned?: AttachRef
+  /** Optional class merged onto the dock / collapsed pill positioning wrapper (e.g. a bottom offset above a footer). */
+  dockClassName?: string
+  /** Controlled collapse/expand toggle: renders a compact glass pill when collapsed and appends a collapse chevron when expanded. */
+  collapsible?: FloatingComposerCollapsible
 }
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
@@ -87,6 +107,9 @@ export function FloatingComposerDock({
   stripEnd,
   autoFocus = true,
   targetEngine,
+  pinned,
+  dockClassName,
+  collapsible,
 }: FloatingComposerDockProps) {
   const tileHost = useTileHost()
   const internalDock = useRef<HTMLDivElement | null>(null)
@@ -98,6 +121,8 @@ export function FloatingComposerDock({
     [dockRef],
   )
 
+  const isCollapsed = Boolean(collapsible?.collapsed)
+  const fallbackTitle = useSessionTitle(session, sessionChip.bound)
   const running = (useSessionField(session ?? '', 'running') ?? false) as boolean
   const activity = useSessionField(session ?? '', 'activity')
   const statusText = useSessionField(session ?? '', 'statusText')
@@ -111,6 +136,7 @@ export function FloatingComposerDock({
   // Measure the dock's top edge from its host container's bottom so floating overlays (ReplyBubble,
   // ApprovalCard, and Whiteboard Cluster) always sit cleanly above the dock as it grows.
   useLayoutEffect(() => {
+    if (isCollapsed) return
     const d = internalDock.current
     const host = containerRef?.current ?? (d?.offsetParent as HTMLElement | null) ?? d?.parentElement ?? null
     if (!host || !d || typeof ResizeObserver === 'undefined') return
@@ -120,18 +146,18 @@ export function FloatingComposerDock({
     ro.observe(d)
     measure()
     return () => ro.disconnect()
-  }, [containerRef])
+  }, [containerRef, isCollapsed])
 
   // Apply an optional idle placeholder to Composer's textarea without duplicating Composer.tsx.
   useLayoutEffect(() => {
-    if (!placeholder) return
+    if (isCollapsed || !placeholder) return
     const ta = internalDock.current?.querySelector('textarea')
     if (!ta) return
     if (!running && (ta.placeholder === '…' || ta.dataset.floatingPlaceholder === 'true')) {
       ta.placeholder = placeholder
       ta.dataset.floatingPlaceholder = 'true'
     }
-  }, [placeholder, running, session])
+  }, [placeholder, running, session, isCollapsed])
 
   // Optional ⌘↵ / Ctrl+↵ shortcut to focus the composer textarea when no input or dialog is active.
   useEffect(() => {
@@ -150,6 +176,58 @@ export function FloatingComposerDock({
     return () => window.removeEventListener('keydown', onKey)
   }, [focusShortcut, tileHost])
 
+  if (isCollapsed && collapsible) {
+    const collapsedAttr = collapsible.collapsedMarker
+      ? { [collapsible.collapsedMarker.startsWith('data-') ? collapsible.collapsedMarker : `data-${collapsible.collapsedMarker}-composer-collapsed`]: '' }
+      : marker
+        ? { [`data-${marker}-composer-collapsed`]: '' }
+        : {}
+    const clearanceAttr = marker ? { [`data-${marker}-composer-clearance`]: '' } : {}
+    const resolvedTitle = sessionChip.title !== undefined ? sessionChip.title : fallbackTitle
+    const pillLabel = collapsible.collapsedLabel ?? (session ? shortName(resolvedTitle, 20) : 'New session')
+    return (
+      <>
+        {collapsible.clearanceClassName && (
+          <div {...clearanceAttr} aria-hidden className={collapsible.clearanceClassName} />
+        )}
+        <div
+          {...collapsedAttr}
+          className={cn(
+            'absolute right-[calc(12px+var(--safe-right,0px))] bottom-[calc(12px+var(--safe-bottom,0px))] z-30',
+            dockClassName,
+          )}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            aria-label="Expand composer"
+            onClick={() => collapsible.onCollapsedChange(false)}
+            className="wb-glass wb-press flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold"
+          >
+            <MessageSquare className="size-3.5 shrink-0" aria-hidden />
+            <span className="max-w-[10rem] truncate">{pillLabel}</span>
+            <ChevronUp className="size-3.5 shrink-0 opacity-60" aria-hidden />
+          </button>
+        </div>
+      </>
+    )
+  }
+
+  const collapseButton = collapsible ? (
+    <button
+      type="button"
+      aria-label="Collapse composer"
+      title="Collapse composer"
+      onClick={() => collapsible.onCollapsedChange(true)}
+      className={cn(
+        'wb-glass wb-press flex size-8 shrink-0 items-center justify-center rounded-full',
+        !stripEnd && 'ml-auto',
+      )}
+    >
+      <ChevronDown className="size-4" aria-hidden />
+    </button>
+  ) : null
+
   const strip = (
     <div className="mb-1.5 flex flex-col gap-1.5">
       <div className="flex min-w-0 items-center gap-1.5">
@@ -161,6 +239,7 @@ export function FloatingComposerDock({
           </p>
         )}
         {stripEnd}
+        {collapseButton}
       </div>
       {tray}
     </div>
@@ -184,13 +263,15 @@ export function FloatingComposerDock({
         data-whiteboard-composer={marker === 'whiteboard' ? '' : undefined}
         data-task-graph-composer={marker === 'task-graph' ? '' : undefined}
         data-terminal-composer={marker === 'terminal' ? '' : undefined}
-        className="wb-dock absolute z-30 [&_[data-composer]]:shadow-lg"
+        data-note-composer={marker === 'note' ? '' : undefined}
+        className={cn('wb-dock absolute z-30 [&_[data-composer]]:shadow-lg', dockClassName)}
         onPointerDown={(e) => e.stopPropagation()}
       >
         <Composer
           key={session ?? 'new'}
           session={session}
           draftScope={draftScope}
+          pinned={pinned}
           compact
           ownModel
           autoFocus={autoFocus}

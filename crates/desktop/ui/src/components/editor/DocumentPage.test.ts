@@ -153,3 +153,29 @@ test('desktop rail renders inside aside with optional railClassName and omits as
   )
   expect(withoutRail).not.toContain('<aside')
 })
+
+test('overlay renders inside the relative editor column, separate from the desktop rail aside', () => {
+  const html = renderToStaticMarkup(
+    createElement(QueryClientProvider, {
+      client: new QueryClient(),
+      children: createElement(DocumentPage, {
+        backTo: '/notes',
+        backLabel: 'Back',
+        band: false,
+        title: 'A note',
+        docId: 'n1',
+        rail: createElement('nav', { className: 'note-outline' }, 'Outline'),
+        overlay: createElement('div', { 'data-test-overlay': '' }, 'Floating chat'),
+        live: { provider: null, status: { kind: 'connecting' } } as never,
+      }),
+    }),
+  )
+  const colStart = html.indexOf('data-doc="n1"')
+  const asideStart = html.indexOf('<aside')
+  const overlayStart = html.indexOf('data-test-overlay')
+  expect(colStart).toBeGreaterThan(-1)
+  expect(asideStart).toBeGreaterThan(colStart)
+  expect(overlayStart).toBeGreaterThan(colStart)
+  expect(overlayStart).toBeLessThan(asideStart)
+  expect(html.slice(colStart, colStart + 120)).toContain('relative')
+})

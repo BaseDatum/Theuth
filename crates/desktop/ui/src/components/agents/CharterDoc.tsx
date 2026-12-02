@@ -50,13 +50,13 @@ function Bound({ id, who, hint, className }: { id: string; who: Who; hint: strin
   const panel = useNoteChat((s) => s.notes[id])
   const setPanel = useNoteChat((s) => s.set)
   const open = panel?.open ?? true
-  // 59 §9.3: the slash item "Ask theuth…" opens the panel with the block named in its composer.
+  // 59 §9.3: the slash item "Ask theuth…" opens the floating composer with the block named in its draft.
   const ask = (block?: string) => {
     if (block) {
       prefillDraft(panel?.session ?? null, `about block ${block}: `, [], true)
-      if (open) window.dispatchEvent(new CustomEvent('theuth:note-ask', { detail: { note: id } }))
     }
     setPanel(id, { open: true })
+    window.dispatchEvent(new CustomEvent('theuth:note-ask', { detail: { note: id } }))
   }
   return (
     <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', className)}>
@@ -66,10 +66,12 @@ function Bound({ id, who, hint, className }: { id: string; who: Who; hint: strin
           <MessageSquare /> Chat
         </Button>
       </div>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-        <Live {...live} dense onAsk={ask} />
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+          <Live {...live} dense onAsk={ask} />
+        </div>
+        <NoteChat note={id} doc={charterRef(id, who)} about="this charter" />
       </div>
-      {open && <NoteChat note={id} doc={charterRef(id, who)} about="this charter" />}
     </div>
   )
 }

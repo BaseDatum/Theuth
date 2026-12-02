@@ -57,6 +57,8 @@ export type SessionChipProps = {
   onOpen?: (session: string) => void
   /** Canvas selector used by `useCloseOnCanvas` (default: `'.wb-canvas'`). */
   canvasSelector?: string
+  /** When true, the session is pinned by the host (e.g. a popped meeting note): hide New/switch options. */
+  locked?: boolean
 }
 
 /** Ink green matching `whiteboard/ink/colour.ts` `INK_COLOURS.green` (≥ 3:1 contrast on light & dark). */
@@ -75,6 +77,7 @@ export function SessionChip({
   onDetach,
   onOpen,
   canvasSelector = '.wb-canvas',
+  locked = false,
 }: SessionChipProps) {
   const dark = useDark()
   const [open, setOpen] = useState(false)
@@ -82,13 +85,17 @@ export function SessionChip({
   const api = useApi()
   const can = useQuerySupport(['list_sessions'])
   const recentQuery = useQuery({
-    enabled: recent === undefined && can && open,
+    enabled: !locked && recent === undefined && can && open,
     queryKey: ['whiteboard', 'recent-sessions'],
     queryFn: () => api.list_sessions(),
     staleTime: 15_000,
   })
   const boundIds = new Set(bound.map((b) => b.session))
-  const others = recent !== undefined ? recent.filter((s) => !boundIds.has(s.session)) : filterOtherSessions(recentQuery.data ?? [], boundIds)
+  const others = locked
+    ? []
+    : recent !== undefined
+      ? recent.filter((s) => !boundIds.has(s.session))
+      : filterOtherSessions(recentQuery.data ?? [], boundIds)
   const fallbackTitle = useSessionTitle(session, [...bound, ...others])
   const title = explicitTitle !== undefined ? explicitTitle : fallbackTitle
   const row = (key: string, label: ReactNode, on: boolean, onClick: () => void, icon?: ReactNode) => (
@@ -104,7 +111,13 @@ export function SessionChip({
       <PopoverTrigger asChild>
         <button
           type="button"
-          aria-label={session ? `Session: ${title ?? 'untitled'}. Change session` : 'New session. Choose a session'}
+          aria-label={
+            session
+              ? locked
+                ? `Session: ${title ?? 'untitled'}`
+                : `Session: ${title ?? 'untitled'}. Change session`
+              : 'New session. Choose a session'
+          }
           className="wb-glass flex h-8 min-w-0 max-w-[14rem] shrink items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold"
         >
           <span className="wb-dot" data-busy={busy} style={session ? { background: dark ? ACTIVE_DOT.dark : ACTIVE_DOT.light } : undefined} aria-hidden />
@@ -114,16 +127,20 @@ export function SessionChip({
       </PopoverTrigger>
       <PopoverContent side="top" align="start" collisionPadding={12} className="wb-glass w-72 rounded-2xl border-0 p-1.5">
         <ul className="flex flex-col" aria-label="Sessions">
-          {row('new', 'New session', session === null, onNew, <Plus className="size-4" />)}
-          {bound.length > 0 && <li className="wb-muted px-3 pt-1 pb-0.5 text-[11px] font-semibold uppercase tracking-wide">{boundLabel}</li>}
-          {bound.map((b) => row(b.session, shortName(b.title, 34), b.session === session, () => onPick(b.session)))}
-          {others.length > 0 && <li className="wb-muted px-3 pt-2 pb-0.5 text-[11px] font-semibold uppercase tracking-wide">Other sessions</li>}
-          {others.map((s) => row(s.session, shortName(s.title, 34), s.session === session, () => onPick(s.session)))}
-          {session && (onOpen || onDetach) && (
+          {!locked && (
             <>
-              <li className="my-1 h-px bg-current opacity-10" aria-hidden />
+              {row('new', 'New session', session === null, onNew, <Plus className="size-4" />)}
+              {bound.length > 0 && <li className="wb-muted px-3 pt-1 pb-0.5 text-[11px] font-semibold uppercase tracking-wide">{boundLabel}</li>}
+              {bound.map((b) => row(b.session, shortName(b.title, 34), b.session === session, () => onPick(b.session)))}
+              {others.length > 0 && <li className="wb-muted px-3 pt-2 pb-0.5 text-[11px] font-semibold uppercase tracking-wide">Other sessions</li>}
+              {others.map((s) => row(s.session, shortName(s.title, 34), s.session === session, () => onPick(s.session)))}
+            </>
+          )}
+          {session && (onOpen || (!locked && onDetach)) && (
+            <>
+              {!locked && <li className="my-1 h-px bg-current opacity-10" aria-hidden />}
               {onOpen && row('open', 'Open in chat', false, () => onOpen(session), <ExternalLink className="size-4" />)}
-              {onDetach && row('detach', 'Detach this session', false, () => onDetach(session), <Unlink className="size-4" />)}
+              {!locked && onDetach && row('detach', 'Detach this session', false, () => onDetach(session), <Unlink className="size-4" />)}
             </>
           )}
         </ul>

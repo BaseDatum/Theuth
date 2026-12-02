@@ -1,167 +1,221 @@
-import { Capability, useQuerySupport } from '@/rpc/capabilities'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { ExternalLink, SquarePen, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { notify as toast } from '@/lib/notify'
-import { Composer } from '@/components/chat/Composer'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { ToolsSheet } from '@/components/chat/ToolsSheet'
+import { FloatingComposerDock } from '@/components/chat/floating/FloatingComposerDock'
+import { shortName } from '@/components/chat/floating/SessionChip'
+import { openFloatingSession } from '@/components/chat/floating/openSession'
+import { useLoadedSession, useTurnReply } from '@/components/chat/floating/useTurnReply'
 import { toolsRequirements } from '@/components/chat/requirements'
-import { Transcript } from '@/components/chat/Transcript'
-import { Button } from '@/components/ui/button'
-import { ResizeHandle } from '@/components/ui/resize-handle'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { useIsMobile } from '@/hooks/use-mobile'
-import { EMPTY, panelHeight, useNoteChat } from '@/lib/note-chat'
+import { useTileHost } from '@/components/tiles/host'
+import { useInsideTile } from '@/components/tiles/tile-context'
 import type { AttachRef } from '@/lib/attach'
-import { isSoloPopout, openPopout } from '@/lib/popout'
-import { PX_STEP } from '@/lib/resize-drag'
+import { PLAIN_OPTIONS, useDrafts } from '@/lib/drafts'
+import { EMPTY, useNoteChat } from '@/lib/note-chat'
+import { isSoloPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { Capability, useQuerySupport } from '@/rpc/capabilities'
 import { useSessionField, useSessions } from '@/store/sessions'
 
-const PAGE = 60
+const NOTE_DOCK_OFFSET = 'bottom-[calc(40px+var(--safe-bottom,0px))]'
 
 /**
- * 59 §7.3: the chat under a note. Two shapes, chosen by the remembered session (143 D10): with none yet, an input
- * bar — a header line and a composer whose first message creates a session titled like the note, which the panel then
- * keeps (`lib/note-chat`); with one, a resizable bottom panel with that session's transcript (`compact`) over the same
- * composer. Every message leads with the note's `[attached note …]` marker (66 §3.3). "New chat" forgets the session
- * (back to the bar); the session itself stays in the normal chat list. `about` names the document in the copy (an
- * agent's charter is one too). 215 C3: the composer carries the main chat's model picker (`ComposerModel`): the session's
- * model and effort, or — before the first message — the draft's pick, which that message's `create_session` applies. The
- * note page has no chat header, so the panel mounts the chat's Tools… sheet the composer's MCP button opens.
+ * Floating bottom-right glass composer docked over a note (or agent charter), matching the terminal composer:
+ * collapsible to a compact pill, pinned to `doc` so every message leads with `[attached note …]`, with session
+ * switching (locked when `pinnedSession` is set, e.g. a popped meeting note) and a floating reply bubble.
+ * Mounts `ToolsSheet` so `/tools` and the composer's MCP button work without a chat header.
  */
-export function NoteChat({ note, doc, about = 'this note' }: { note: string; doc: AttachRef; about?: string }) {
-  const canQuery1 = useQuerySupport(["list_sessions"])
+export function NoteChat({
+  note,
+  doc,
+  about = 'this note',
+  pinnedSession = null,
+  dockClassName = NOTE_DOCK_OFFSET,
+}: {
+  note: string
+  doc: AttachRef
+  about?: string
+  /** When set (e.g. a popped meeting note), binds the composer to that session and hides New/switch. */
+  pinnedSession?: string | null
+  /** Optional class override for positioning the floating dock / collapsed pill (defaults above the 28 px editor footer). */
+  dockClassName?: string
+}) {
+  const api = useApi()
+  const qc = useQueryClient()
+  const navigate = useNavigate()
+  const tileHost = useTileHost()
+  const inTile = useInsideTile()
+  const popped = isSoloPopout()
+  const canList = useQuerySupport(['list_sessions'])
+
   const state = useNoteChat((s) => s.notes[note] ?? EMPTY)
   const set = useNoteChat((s) => s.set)
-  const navigate = useNavigate()
-  const api = useApi()
-  const session = state.session
-  useLoadSession(session)
-  // The store slice learns the title from `TitleChanged`; after a reload the session list has it.
-  const live = useSessionField(session ?? '', 'title')
-  const sessions = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canQuery1 && (!!session && !live) })
-  const title = live || sessions.data?.find((s) => s.id === session)?.title
-  // 59 §9.3: the page seeded the panel draft for "Ask theuth…" while this panel was open; remount the composer on it.
-  const [seed, setSeed] = useState(0)
+  const session = pinnedSession ?? state.session
+  const collapsed = !state.open
+
+  const sessionsQuery = useQuery({
+    enabled: canList,
+    queryKey: queryKeys.sessions,
+    queryFn: () => api.list_sessions(),
+    staleTime: 15_000,
+  })
+
+  const dockRef = useRef<HTMLDivElement | null>(null)
+  const focusPendingRef = useRef(false)
+  const createdSessionRef = useRef<string | null>(null)
+  const justCreatedRef = useRef<string | null>(null)
+
+  // Clear persisted attachment when the loaded session list shows the session is deleted or archived.
+  useEffect(() => {
+    if (pinnedSession || !session || !sessionsQuery.isSuccess || sessionsQuery.isFetching || !sessionsQuery.data) return
+    const match = sessionsQuery.data.find((s) => s.id === session)
+    if (match) {
+      if (justCreatedRef.current === session) justCreatedRef.current = null
+      if (match.archived) set(note, { session: null })
+      return
+    }
+    if (justCreatedRef.current !== session) {
+      set(note, { session: null })
+    }
+  }, [note, pinnedSession, session, sessionsQuery.data, sessionsQuery.isFetching, sessionsQuery.isSuccess, set])
+
+  // 59 §9.3: "Ask theuth…" expands the floating dock and focuses its textarea.
   useEffect(() => {
     const onAsk = (ev: Event) => {
-      if ((ev as CustomEvent<{ note: string }>).detail.note === note) setSeed((n) => n + 1)
+      if ((ev as CustomEvent<{ note?: string }>).detail?.note !== note) return
+      focusPendingRef.current = true
+      set(note, { open: true })
+      const ta = dockRef.current?.querySelector('textarea')
+      if (ta) {
+        focusPendingRef.current = false
+        ta.focus()
+      }
     }
     window.addEventListener('theuth:note-ask', onAsk)
     return () => window.removeEventListener('theuth:note-ask', onAsk)
-  }, [note])
+  }, [note, set])
 
-  // Drag the top edge: the panel grows upward, clamped to the pane (the hit zone extends up over the editor, never down over the header buttons).
-  const mobile = useIsMobile()
-  const section = useRef<HTMLElement>(null)
-  const start = useRef({ y: 0, height: 0 })
-  const measure = () => section.current?.parentElement?.clientHeight ?? 800
-  // The pane for the rendered height: read once the panel is in the DOM (the drag reads it live).
-  const [pane, setPane] = useState(800)
-  useLayoutEffect(() => {
-    if (session) setPane(measure())
-  }, [session])
-  const height = panelHeight(state.height, pane, mobile)
-  const clampHeight = (h: number) => panelHeight(h, measure(), mobile)
-  // 143 D11: a popped note has no shell to navigate inside — its chat opens in its own window.
-  const popped = isSoloPopout()
+  // Complete a deferred focus once expanding mounts the dock textarea.
+  useEffect(() => {
+    if (collapsed || !focusPendingRef.current) return
+    const ta = dockRef.current?.querySelector('textarea')
+    if (ta) {
+      focusPendingRef.current = false
+      ta.focus()
+    }
+  }, [collapsed, session])
 
-  const close = (
-    <Button variant="ghost" size="icon-sm" aria-label="Close chat" onClick={() => set(note, { open: false })}>
-      <X />
-    </Button>
-  )
-  const sheet = (
-    <Capability required={toolsRequirements} hide>
-      <ToolsSheet session={session ?? ''} />
-    </Capability>
-  )
-  const composer = (
-    <Composer
-      key={`${session ?? 'new'}:${seed}`}
-      session={session}
-      pinned={doc}
-      sessionTitle={doc.title}
-      onCreated={(id) => set(note, { session: id })}
-      compact
-    />
+  useLoadedSession(session)
+  const running = (useSessionField(session ?? '', 'running') ?? false) as boolean
+  const liveTitle = useSessionField(session ?? '', 'title')
+  const listedSession = session ? sessionsQuery.data?.find((s) => s.id === session) : undefined
+  const sessionTitle = session ? liveTitle || listedSession?.title || listedSession?.name || null : null
+  const bound = useMemo(() => (session ? [{ session, title: sessionTitle }] : []), [session, sessionTitle])
+
+  const { reply, dismiss } = useTurnReply({
+    session,
+    running,
+    onTurnEnd: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.sessions })
+    },
+  })
+
+  const openSession = useCallback(
+    (targetSession: string) =>
+      void openFloatingSession(targetSession, {
+        popped,
+        inTile,
+        tileHost,
+        navigate: (s) => void navigate({ to: '/c/$session', params: { session: s } }),
+      }),
+    [popped, inTile, tileHost, navigate],
   )
 
-  if (!session)
-    return (
-      <section ref={section} className="flex shrink-0 flex-col border-t border-border-subtle bg-background" aria-label={`Chat about ${about}`}>
-        <header className="flex h-8 shrink-0 items-center gap-1 px-2 text-xs text-fg-secondary">
-          <span className="min-w-0 flex-1 truncate">
-            Ask theuth about {about} {'\u2014'} the first message starts a chat with it attached
-          </span>
-          {close}
-        </header>
-        {composer}
-        {sheet}
-      </section>
-    )
+  const deliver = async (m: { text: string; files: string[]; clientId: string }): Promise<string> => {
+    dismiss()
+    if (!session) {
+      const pick = useDrafts.getState().pick
+      const { session: id } = await api.create_session({
+        ...PLAIN_OPTIONS,
+        model: pick.model,
+        effort: pick.effort,
+      })
+      if (doc.title) await api.rename_session(id, doc.title)
+      await api.send_input(id, m.text, m.files, null, m.clientId)
+      createdSessionRef.current = id
+      return id
+    }
+    if (running) {
+      await api.steer(session, m.text, m.clientId, m.files)
+    } else {
+      await api.send_input(session, m.text, m.files, null, m.clientId)
+    }
+    createdSessionRef.current = null
+    return session
+  }
+
+  const onSent = (targetSession: string) => {
+    const created = createdSessionRef.current === targetSession
+    createdSessionRef.current = null
+    if (created) {
+      justCreatedRef.current = targetSession
+      if (!pinnedSession) set(note, { session: targetSession })
+      useSessions.getState().ensure(targetSession)
+      useDrafts.getState().resetPick()
+    } else if (targetSession) {
+      useSessions.getState().ensure(targetSession)
+    }
+    void qc.invalidateQueries({ queryKey: queryKeys.sessions })
+  }
 
   return (
-    <section
-      ref={section}
-      className="flex shrink-0 flex-col border-t border-border-subtle bg-background"
-      style={{ height }}
-      aria-label={`Chat about ${about}`}
-    >
-      <ResizeHandle
-        orientation="horizontal"
-        placement="start"
-        aria-label="Resize chat panel"
-        className="h-1.5 bg-transparent hover:bg-layer-2"
-        onStart={(e) => (start.current = { y: e.clientY, height })}
-        onMove={(_, y) => set(note, { height: clampHeight(start.current.height + start.current.y - y) })}
-        onNudge={(d) => set(note, { height: clampHeight(height - d * PX_STEP) })}
+    <>
+      <FloatingComposerDock
+        dockRef={dockRef}
+        session={session}
+        draftScope="panel:"
+        pinned={doc}
+        sessionChip={{
+          title: sessionTitle,
+          bound,
+          boundLabel: `On ${about}`,
+          locked: Boolean(pinnedSession),
+          onPick: (s) => {
+            justCreatedRef.current = null
+            set(note, { session: s })
+          },
+          onNew: () => {
+            justCreatedRef.current = null
+            set(note, { session: null })
+          },
+          onOpen: openSession,
+          canvasSelector: '.bn-container',
+        }}
+        collapsible={{
+          collapsed,
+          onCollapsedChange: (c) => set(note, { open: !c }),
+          collapsedLabel: session ? shortName(sessionTitle, 20) : 'New session',
+          collapsedMarker: 'data-note-composer-collapsed',
+        }}
+        placeholder={session ? 'Message session…' : `Ask about ${about}…`}
+        deliver={deliver}
+        onSent={onSent}
+        reply={
+          reply
+            ? {
+                text: reply.text,
+                onDismiss: dismiss,
+                onOpenSession: () => openSession(reply.session),
+              }
+            : null
+        }
+        marker="note"
+        autoFocus={false}
+        dockClassName={dockClassName}
       />
-      <header className="flex h-8 shrink-0 items-center gap-1 px-2 text-xs text-fg-secondary">
-        <span className="min-w-0 flex-1 truncate">{title || 'Chat'}</span>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Open chat"
-              onClick={() => (popped ? void openPopout({ kind: 'chat', session }) : void navigate({ to: '/c/$session', params: { session } }))}
-            >
-              <ExternalLink />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{popped ? 'Open in its own window' : 'Open in the chat list'}</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="New chat" onClick={() => set(note, { session: null })}>
-              <SquarePen />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>New chat</TooltipContent>
-        </Tooltip>
-        {close}
-      </header>
-      <Transcript key={session} session={session} compact />
-      {composer}
-      {sheet}
-    </section>
+      <Capability required={toolsRequirements} hide>
+        <ToolsSheet session={session ?? ''} />
+      </Capability>
+    </>
   )
-}
-
-/** The panel's session page, once: the same first load `c.$session.tsx` does, without its todo/agents extras. */
-function useLoadSession(session: string | null) {
-  const api = useApi()
-  useEffect(() => {
-    if (!session) return
-    const st = useSessions.getState()
-    st.ensure(session)
-    if (st.sessions[session]?.loaded) return
-    api.load_session(session, null, PAGE).then(
-      (page) => useSessions.getState().loadHistory(session, page, 'replace'),
-      (e: unknown) => toast.error(e instanceof Error ? e.message : String(e)),
-    )
-  }, [api, session])
 }
