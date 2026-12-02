@@ -1211,6 +1211,7 @@ mod tests {
         std::fs::create_dir_all(src.join("skills/pdf")).unwrap();
         let sh = |args: &[&str], cwd: &Path| {
             let out = std::process::Command::new("git")
+                .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
                 .args(args)
                 .current_dir(cwd)
                 .env("GIT_AUTHOR_NAME", "t")
@@ -1307,6 +1308,7 @@ mod tests {
         std::fs::write(dir.join("two.md"), "Two line\nmore\n").unwrap();
         let git = |args: &[&str], cwd: &Path| -> String {
             let out = std::process::Command::new("git")
+                .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
                 .args(args)
                 .current_dir(cwd)
                 .env("GIT_AUTHOR_NAME", "t")
