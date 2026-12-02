@@ -1528,9 +1528,10 @@ impl Store {
     }
 }
 
-/// Labels the store may prune (§4.6): only the automatic daily one. `import-file` (the state before a
-/// large foreign edit), `artifact-v*`, `meeting-*` and manual labels are the history a person may need.
-const AUTO_LABELS: &[&str] = &["daily"];
+/// Labels the store may prune (§4.6): automatic daily snapshots and `before-agent-edit` safety
+/// snapshots. `import-file` (the state before a large foreign edit), `before-restore`, `artifact-v*`,
+/// `meeting-*` and manual labels are the history a person may need.
+const AUTO_LABELS: &[&str] = &["daily", "before-agent-edit"];
 
 fn sanitize(label: &str) -> String {
     label

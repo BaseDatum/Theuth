@@ -8,7 +8,7 @@
 //! waits on the helper — export, import, restore — runs in a spawned task
 //! and returns as a message.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,7 +25,7 @@ use yrs::types::xml::XmlOut;
 use yrs::types::{Change, DeepObservable, Event};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{ReadTxn, StateVector, Transact, TransactionMut, Update, Xml};
+use yrs::{ReadTxn, StateVector, Transact, TransactionMut, Update, Xml, XmlFragment};
 
 use crate::helper::{self, Edit as BlockEdit, EditError, Helper, HelperEvent, ImportMode};
 use crate::hub::{DocError, Route};
@@ -78,6 +78,12 @@ pub(crate) struct Open {
     notify_due: Option<Instant>,
     /// The last agent edit's inverse (§5.5 "Undo last agent edit"); one level, in memory.
     last_agent_edit: Option<LastAgentEdit>,
+    /// Per-session last agent edit for `doc_undo` (in memory, keyed by session UUID).
+    session_agent_edits: HashMap<uuid::Uuid, SessionAgentEdit>,
+    /// Monotonic counter bumped on every accepted update (any principal).
+    edit_seq: u64,
+    /// Principal of the latest accepted update (for clear `doc_undo` refusals).
+    last_editor: Option<Principal>,
     /// Bumped per agent presence; a delayed clear only fires for its own generation.
     agent_gen: u64,
     /// Per connection: start of the current one-second window and the states relayed in it (§6.2 cap).
@@ -173,6 +179,16 @@ struct LastAgentEdit {
     undo: Vec<BlockEdit>,
 }
 
+/// Per-session last agent edit tracked for `doc_undo`.
+struct SessionAgentEdit {
+    /// `Open::edit_seq` at which this session's edit landed.
+    seq: u64,
+    undo: Vec<BlockEdit>,
+    /// Set when `EditDone` arrived before `HelperEvent::Update`, so `HelperEvent::Update`
+    /// can stamp the final `edit_seq` once the update lands.
+    pending_req: Option<u64>,
+}
+
 /// An edit the helper is running; keyed by the helper request id. The update
 /// and the reply arrive on two tasks, so the entry lives until both did.
 struct PendingEdit {
@@ -180,6 +196,77 @@ struct PendingEdit {
     by: Principal,
     reply: Option<ReplySender<Result<EditOutcome, EditError>>>,
     applied: bool,
+    /// Label for a safety snapshot taken right before applying the helper update (e.g. `before-agent-edit`).
+    snapshot_before_label: Option<&'static str>,
+    /// `Open::edit_seq` stamped when `HelperEvent::Update` applied this edit's update.
+    applied_seq: Option<u64>,
+}
+
+/// Minimum removed body blocks (regardless of document size) that triggers a `before-agent-edit`
+/// safety snapshot.
+const AGENT_SNAPSHOT_MIN_REMOVED: usize = 20;
+
+/// Count `(total_body_blocks, removed_body_blocks)` in `doc`'s XML fragment for `edits`.
+/// Frontmatter blocks are excluded; deleting or replacing a block also removes its nested children.
+fn agent_edit_removal_counts(doc: &yrs::Doc, fragment: &str, edits: &[BlockEdit]) -> (usize, usize) {
+    let mut targets: HashSet<&str> = HashSet::new();
+    for e in edits {
+        match e {
+            BlockEdit::Replace { blocks, .. } | BlockEdit::Delete { blocks } => {
+                for id in blocks {
+                    targets.insert(id.as_str());
+                }
+            }
+            _ => {}
+        }
+    }
+    if targets.is_empty() {
+        return (0, 0);
+    }
+    let frag = doc.get_or_insert_xml_fragment(fragment);
+    let txn = doc.transact();
+    let mut total = 0usize;
+    let mut removed = 0usize;
+    for node in frag.children(&txn) {
+        walk_body_blocks(&txn, node, &targets, false, &mut total, &mut removed);
+    }
+    (total, removed)
+}
+
+fn walk_body_blocks<T: ReadTxn>(
+    txn: &T,
+    node: XmlOut,
+    targets: &HashSet<&str>,
+    in_removed_ancestor: bool,
+    total: &mut usize,
+    removed: &mut usize,
+) {
+    let XmlOut::Element(el) = node else {
+        return;
+    };
+    if el.try_tag().is_some_and(|t| &**t == "blockContainer") {
+        let is_frontmatter = el.children(txn).any(|c| {
+            matches!(c, XmlOut::Element(child) if child.try_tag().is_some_and(|t| &**t == "frontmatter"))
+        });
+        if is_frontmatter {
+            return;
+        }
+        *total += 1;
+        let this_removed = in_removed_ancestor
+            || el
+                .get_attribute(txn, "id")
+                .is_some_and(|v| targets.contains(v.to_string(txn).as_str()));
+        if this_removed {
+            *removed += 1;
+        }
+        for c in el.children(txn) {
+            walk_body_blocks(txn, c, targets, this_removed, total, removed);
+        }
+        return;
+    }
+    for c in el.children(txn) {
+        walk_body_blocks(txn, c, targets, in_removed_ancestor, total, removed);
+    }
 }
 
 pub(crate) struct Subscriber {
@@ -357,6 +444,9 @@ impl DocumentActor {
                     exporting: false,
                     notify_due: None,
                     last_agent_edit: None,
+                    session_agent_edits: HashMap::new(),
+                    edit_seq: 0,
+                    last_editor: None,
                     agent_gen: 0,
                     awareness_rate: HashMap::new(),
                     touched,
@@ -518,6 +608,8 @@ impl DocumentActor {
         o.bytes += update.len();
         o.idle_since = Instant::now();
         o.meta.updated_ms = now;
+        o.edit_seq = o.edit_seq.wrapping_add(1);
+        o.last_editor = Some(by.clone());
         let whiteboard = o.meta.kind == DocKind::Whiteboard;
         let pure_yjs = o.meta.kind.is_pure_yjs();
         if !from_helper && !pure_yjs {
@@ -737,6 +829,17 @@ impl DocumentActor {
             reply.send(Err(EditError::Other(e.to_string())));
             return;
         }
+        // Auto-safety: an agent Replace/Delete removing > 50% of body blocks or > 20 body blocks
+        // takes a prunable `before-agent-edit` snapshot right before the helper update lands.
+        let snapshot_before_label = if matches!(by, Principal::Agent { .. })
+            && let Some(o) = self.open.get(doc)
+        {
+            let (total, removed) = agent_edit_removal_counts(&o.doc, &o.meta.fragment, &edits);
+            (total > 0 && (removed > AGENT_SNAPSHOT_MIN_REMOVED || removed * 2 > total))
+                .then_some("before-agent-edit")
+        } else {
+            None
+        };
         // §6.4: the agent is present before its update lands; the touched ids follow with the update.
         if matches!(by, Principal::Agent { .. }) {
             self.set_agent_presence(doc, &[]);
@@ -750,6 +853,8 @@ impl DocumentActor {
                 by,
                 reply: Some(reply),
                 applied: false,
+                snapshot_before_label,
+                applied_seq: None,
             },
         );
         let me = self.actor_ref();
@@ -1646,19 +1751,30 @@ impl Message<EditDone> for DocumentActor {
         let Some(tx) = e.reply.take() else { return };
         let doc = e.doc.clone();
         let by = e.by.clone();
+        let applied = e.applied;
+        let applied_seq = e.applied_seq;
         match m.result {
             Ok(r) => {
                 // The update may still be on its way; the entry then goes with it.
-                if e.applied {
+                if applied {
                     self.edits.remove(&m.req);
                 }
                 if let Principal::Agent { session } = by
+                    && !r.undo.is_empty()
                     && let Some(o) = self.open.get_mut(&doc)
                 {
                     o.last_agent_edit = Some(LastAgentEdit {
                         session,
-                        undo: r.undo,
+                        undo: r.undo.clone(),
                     });
+                    o.session_agent_edits.insert(
+                        session,
+                        SessionAgentEdit {
+                            seq: applied_seq.unwrap_or(o.edit_seq),
+                            undo: r.undo,
+                            pending_req: (!applied).then_some(m.req),
+                        },
+                    );
                 }
                 tx.send(Ok(EditOutcome {
                     inserted: r.inserted,
@@ -1697,10 +1813,11 @@ impl Message<UndoLastAgentEdit> for DocumentActor {
         let Some((m, tx)) = self.gate_here(&doc, m, tx) else {
             return reply;
         };
-        let last = self
-            .open
-            .get_mut(&m.doc)
-            .and_then(|o| o.last_agent_edit.take());
+        let last = self.open.get_mut(&m.doc).and_then(|o| {
+            let l = o.last_agent_edit.take()?;
+            o.session_agent_edits.remove(&l.session);
+            Some(l)
+        });
         let Some(last) = last else {
             tx.send(Err("no agent edit to undo".into()));
             return reply;
@@ -1712,6 +1829,106 @@ impl Message<UndoLastAgentEdit> for DocumentActor {
                 .ask(Edit {
                     doc: m.doc,
                     edits: last.undo,
+                    by: Principal::Owner { device: None },
+                })
+                .await
+                .map_err(|e| e.to_string());
+            tx.send(r);
+        });
+        reply
+    }
+}
+
+/// `ask` → `Result<EditOutcome, String>`: revert `session`'s own last agent edit on `doc`
+/// (`doc_undo` tool). Refuses if `session` has no recorded edit on `doc` or if anyone else edited
+/// `doc` after `session`'s last edit.
+#[derive(Clone, Debug)]
+pub struct UndoSessionEdit {
+    /// Document.
+    pub doc: DocId,
+    /// Calling agent session.
+    pub session: uuid::Uuid,
+}
+
+impl Message<UndoSessionEdit> for DocumentActor {
+    type Reply = DelegatedReply<Result<EditOutcome, String>>;
+
+    async fn handle(
+        &mut self,
+        m: UndoSessionEdit,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let doc = m.doc.clone();
+        let Some((m, tx)) = self.gate_here(&doc, m, tx) else {
+            return reply;
+        };
+        let undo = {
+            let Some(o) = self.open.get_mut(&m.doc) else {
+                tx.send(Err(
+                    "nothing to undo: this session has no recorded edit on this document".into(),
+                ));
+                return reply;
+            };
+            match o.session_agent_edits.get(&m.session) {
+                None => {
+                    let msg = match &o.last_editor {
+                        Some(Principal::Agent { session }) if *session != m.session => {
+                            "cannot undo: the last edit on this document was made by another agent session"
+                        }
+                        Some(Principal::Owner { .. }) => {
+                            "cannot undo: this session has no edit to undo (the last edit was by the owner)"
+                        }
+                        Some(Principal::Member { .. }) => {
+                            "cannot undo: this session has no edit to undo (the last edit was by a collaborator)"
+                        }
+                        _ => "nothing to undo: this session has no recorded edit on this document",
+                    };
+                    tx.send(Err(msg.into()));
+                    return reply;
+                }
+                Some(entry) if entry.seq != o.edit_seq => {
+                    let msg = match &o.last_editor {
+                        Some(Principal::Agent { session }) if *session != m.session => {
+                            "cannot undo: another agent session edited this document after your last edit"
+                        }
+                        Some(Principal::Owner { .. }) => {
+                            "cannot undo: the owner edited this document after your last edit"
+                        }
+                        Some(Principal::Member { .. }) => {
+                            "cannot undo: a collaborator edited this document after your last edit"
+                        }
+                        Some(Principal::File) => {
+                            "cannot undo: the document file changed after your last edit"
+                        }
+                        _ => "cannot undo: this document was edited after your last edit",
+                    };
+                    tx.send(Err(msg.into()));
+                    return reply;
+                }
+                Some(_) => {
+                    let entry = o
+                        .session_agent_edits
+                        .remove(&m.session)
+                        .expect("checked present");
+                    if o.last_agent_edit
+                        .as_ref()
+                        .is_some_and(|l| l.session == m.session)
+                    {
+                        o.last_agent_edit = None;
+                    }
+                    entry.undo
+                }
+            }
+        };
+        tracing::debug!(doc = %m.doc, session = %m.session, "undoing session's last agent edit");
+        let me = ctx.actor_ref().clone();
+        tokio::spawn(async move {
+            let r = me
+                .ask(Edit {
+                    doc: m.doc,
+                    edits: undo,
                     by: Principal::Owner { device: None },
                 })
                 .await
@@ -2997,7 +3214,8 @@ impl Message<HelperEvent> for DocumentActor {
             } => {
                 let mut done = false;
                 let mut first = false;
-                let (by, snapshot_first) = match (
+                let mut is_edit = false;
+                let (by, snapshot_label) = match (
                     self.imports.get_mut(&req),
                     self.edits.get_mut(&req),
                 ) {
@@ -3005,37 +3223,54 @@ impl Message<HelperEvent> for DocumentActor {
                         imp.applied = true;
                         done = imp.done_at.is_some();
                         first = done && imp.first;
-                        (
-                            imp.by.clone(),
-                            imp.mode == ImportMode::Diff
-                                && ratio.is_some_and(|(c, t)| t > 0 && c * 2 > t),
-                        )
+                        let snap = (imp.mode == ImportMode::Diff
+                            && ratio.is_some_and(|(c, t)| t > 0 && c * 2 > t))
+                        .then_some("import-file");
+                        (imp.by.clone(), snap)
                     }
                     (None, Some(e)) => {
                         e.applied = true;
+                        is_edit = true;
                         done = e.reply.is_none();
-                        (e.by.clone(), false)
+                        (e.by.clone(), e.snapshot_before_label)
                     }
                     (None, None) => {
                         tracing::warn!(doc = %doc, req, "helper update matches no import or edit; stamped Helper");
-                        (Principal::Helper, false)
+                        (Principal::Helper, None)
                     }
                 };
                 if done {
                     self.imports.remove(&req);
                     self.edits.remove(&req);
                 }
-                if snapshot_first && let Err(e) = self.snapshot(&doc, Some("import-file")) {
-                    tracing::warn!(doc = %doc, error = %e, "import-file snapshot failed");
+                if let Some(label) = snapshot_label
+                    && let Err(e) = self.snapshot(&doc, Some(label))
+                {
+                    tracing::warn!(doc = %doc, label, error = %e, "pre-edit snapshot failed");
                 }
                 if matches!(by, Principal::Agent { .. }) && !touched.is_empty() {
                     self.set_agent_presence(&doc, &touched);
                 }
-                if let Err(e) = self.apply(&doc, update, by, true, touched).await {
+                if let Err(e) = self.apply(&doc, update, by.clone(), true, touched).await {
                     tracing::warn!(doc = %doc, error = %e, "helper update refused");
-                } else if first && let Err(e) = self.snapshot(&doc, None) {
-                    // 184 §5.3: the create's reply came first; its update now snapshots.
-                    tracing::warn!(doc = %doc, error = %e, "documents: first snapshot failed");
+                } else {
+                    if is_edit {
+                        let seq = self.open.get(&doc).map(|o| o.edit_seq);
+                        if let Some(e) = self.edits.get_mut(&req) {
+                            e.applied_seq = seq;
+                        } else if let (Principal::Agent { session }, Some(seq), Some(o)) =
+                            (&by, seq, self.open.get_mut(&doc))
+                            && let Some(entry) = o.session_agent_edits.get_mut(session)
+                            && entry.pending_req == Some(req)
+                        {
+                            entry.seq = seq;
+                            entry.pending_req = None;
+                        }
+                    }
+                    if first && let Err(e) = self.snapshot(&doc, None) {
+                        // 184 §5.3: the create's reply came first; its update now snapshots.
+                        tracing::warn!(doc = %doc, error = %e, "documents: first snapshot failed");
+                    }
                 }
             }
         }

@@ -65,7 +65,7 @@ pub use actor::{
     DocHeadings, DocumentActor, Edit, EditOutcome, Ensure, Flush, Headings, Homing, ImportMarkdown,
     ImportOutcome, ListDocs, Lookup, Markdown, MetaOf, OpenDoc, Outline, Rename, Restore,
     SetDerived, SetProject, Snapshot, SnapshotMarkdown, Snapshots, Stats, Subscribe, Tick,
-    UndoLastAgentEdit, board_frontmatter, with_heading,
+    UndoLastAgentEdit, UndoSessionEdit, board_frontmatter, with_heading,
 };
 pub use cells::{
     CellAnnotation, CellLatest, CodeBlockText, CodeBlockTextReply, NoteKey, RunAnnotations,
