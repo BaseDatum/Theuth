@@ -188,7 +188,7 @@ public struct KeyTable: Equatable, Sendable {
     /// The table (owner ruling 2026-12-02: exactly 3 global hotkeys), scope order anywhere · panel · agents · island · pointAndSay.
     public static let defaults: [KeyBinding] = [
         // Anywhere — exactly three global hotkeys
-        row(.dictateAnywhere, .anywhere, "Dictation", key("d", 2, [.control, .option])),
+        row(.dictateAnywhere, .anywhere, "Dictation", key("d", 2, .command)),
         row(.agent, .anywhere, "Agent — hold to speak, tap to type", Chord(chars: " ", keyCode: 49, modifiers: [.control, .shift])),
         row(.voiceKey, .anywhere, "Point & ask", key("s", 1, .control)),
         // Attention panel

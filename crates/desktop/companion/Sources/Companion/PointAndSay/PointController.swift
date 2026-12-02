@@ -5,7 +5,7 @@ import KeyboardShortcuts
 import TheuthKit
 
 extension KeyboardShortcuts.Name {
-    /// Dictation (`KeyAction.dictateAnywhere`, ⌃⌥D on macOS): pure dictation into the active app.
+    /// Dictation (`KeyAction.dictateAnywhere`, ⌘D on macOS): pure dictation into the active app.
     static let dictateKey = Self("dictateKey")
     static let dictateEscapeHeld = Self("dictateEscapeHeld")
     /// Agent (`KeyAction.agent`, ⌃⇧Space on macOS): hold to speak, tap (<250 ms) to type in the pill.
@@ -21,7 +21,7 @@ extension KeyboardShortcuts.Name {
 @MainActor private var pointAndSay: PointController?
 
 extension AppDelegate {
-    /// Installs the unified three-hotkey controller (Dictation ⌃⌥D, Agent ⌃⇧Space, Point & ask ⌃S) and probes.
+    /// Installs the unified three-hotkey controller (Dictation ⌘D, Agent ⌃⇧Space, Point & ask ⌃S) and probes.
     func installPointAndSay() {
         let c = PointController(store: store)
         pointAndSay = c
@@ -72,7 +72,7 @@ struct CapturedContext {
 }
 
 /// Unified driver for the three global hotkeys (owner ruling 2026-12-02):
-/// 1. DICTATION `⌃⌥D` (`.dictate`): hold/lock, pure dictation inserted at cursor via Direct AX / ClipboardLease.
+/// 1. DICTATION `⌘D` (`.dictate`): hold/lock, pure dictation inserted at cursor via Direct AX / ClipboardLease.
 /// 2. AGENT `⌃⇧Space` (`.agent`): hold (≥ 250 ms) to speak or tap (< 250 ms) to type in the pill; always sends
 ///    `AXTarget` context + optional screen context as `[command, N s]` / `[command]` to `theuth`'s desk.
 /// 3. POINT `⌃S` (`.point`): existing draw/point-on-screen gesture (`OverlayWindows`, `PointerSampler`, `screen_context`),
@@ -195,7 +195,7 @@ final class PointController {
 
     // MARK: hotkeys
 
-    /// Register the three global hotkeys (Dictation ⌃⌥D, Agent ⌃⇧Space, Point & ask ⌃S) plus held-⎋ twins.
+    /// Register the three global hotkeys (Dictation ⌘D, Agent ⌃⇧Space, Point & ask ⌃S) plus held-⎋ twins.
     /// Kept out of `Hotkeys.names` so Tauri's `⌃S` before `companion-alive` never wipes the user's binding.
     private func applyHotkey(_ v: CompanionSettings) {
         guard !AskFlags.automated else { return }
@@ -238,9 +238,9 @@ final class PointController {
             forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
             let deactivated = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
-            guard deactivated == MainApp.bundleID else { return }
+            guard MainApp.isTheuthApp(bundleId: deactivated) else { return }
             let current = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-            guard current != MainApp.bundleID else { return }
+            guard !MainApp.isTheuthApp(bundleId: current) else { return }
             MainActor.assumeIsolated { self?.frontmostAppChanged(current) }
         })
     }
@@ -251,8 +251,8 @@ final class PointController {
         syncDictateHotkey()
     }
 
-    /// Temporarily disable `.dictateKey` in Carbon while `theuth.app` is frontmost so a shared dictation chord
-    /// (e.g. `⌃D`) reaches the main app's chat composer untouched; re-enable as soon as another app activates.
+    /// Temporarily disable `.dictateKey` in Carbon while any theuth main-app build is frontmost so a shared dictation chord
+    /// (e.g. `⌘D`) reaches the main app's chat composer untouched; re-enable as soon as another app activates.
     /// Never disables mid-gesture (so Carbon still delivers `keyUp` / unlock tap); `after(_:_:)` re-syncs on idle.
     private func syncDictateHotkey(force: Bool = false) {
         guard !AskFlags.automated else { return }
@@ -287,7 +287,7 @@ final class PointController {
     private func chordSymbol(_ m: PointMachine.Mode) -> String {
         let keys = SettingsModel.shared.value.keys
         switch m {
-        case .dictate: return keys.chord(for: .dictateAnywhere)?.symbol ?? "⌃⌥D"
+        case .dictate: return keys.chord(for: .dictateAnywhere)?.symbol ?? "⌘D"
         case .agent: return keys.chord(for: .agent)?.symbol ?? "⌃⇧Space"
         case .point: return keys.chord(for: .voiceKey)?.symbol ?? "⌃S"
         }
@@ -550,7 +550,7 @@ final class PointController {
         }
     }
 
-    // MARK: PointMachine driver (Dictation ⌃⌥D and Point & ask ⌃S)
+    // MARK: PointMachine driver (Dictation ⌘D and Point & ask ⌃S)
 
     func keyDown(_ m: PointMachine.Mode = .point) {
         if m == .agent { agentKeyDown(); return }
@@ -772,7 +772,7 @@ final class PointController {
         if case .sending = state { send(.panelDone) }
     }
 
-    // MARK: Dictate anywhere (⌃⌥D) — pure dictation, no agent, no rewrite
+    // MARK: Dictate anywhere (⌘D) — pure dictation, no agent, no rewrite
 
     private func anyAppPress() -> Bool {
         switch anyApp.press() {

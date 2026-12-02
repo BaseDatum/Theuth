@@ -4,7 +4,7 @@ import Foundation
 /// keys are kept verbatim so the Store and the rail keep reading them.
 public struct CompanionSettings: Equatable, Sendable {
     public static let schemaVersionKey = "settingsSchemaVersion"
-    public static let currentSchemaVersion = 2
+    public static let currentSchemaVersion = 3
 
     public var railSide = "right"
     /// `NSScreen.localizedName`; empty = the first screen.
@@ -27,51 +27,71 @@ public struct CompanionSettings: Equatable, Sendable {
         case railPills // 149 W1
     }
 
-    /// One-time idempotent settings migration to `currentSchemaVersion = 2`:
-    /// - `keyOverrides`: `openAskBar` → `agent`, else `command` → `agent`, else `openPanel` → `agent`; drops removed keys.
-    /// - `agentSpeak = voiceKeySpeak || askSpeak` if unset.
-    /// - `gesture.agent` from `gesture.command` else `holdLock`; `gesture.point` from `gesture.ask` if unset.
+    /// One-time idempotent settings migration up to `currentSchemaVersion = 3`:
+    /// - v2: `keyOverrides`: `openAskBar` → `agent`, else `command` → `agent`, else `openPanel` → `agent`; drops removed keys.
+    ///   `agentSpeak = voiceKeySpeak || askSpeak` if unset.
+    ///   `gesture.agent` from `gesture.command` else `holdLock`; `gesture.point` from `gesture.ask` if unset.
+    /// - v3: `keyOverrides`: drops legacy `dictateAnywhere` defaults (`⌃D` or `⌃⌥D`) so the effective chord becomes `⌘D`.
+    ///   Any other custom chord (or explicit unassigned `nil`) is kept.
     /// Returns `true` when migration ran (callers can also clear orphaned `KeyboardShortcuts_*` defaults).
     @discardableResult
     public static func migrate(in d: UserDefaults) -> Bool {
-        if d.integer(forKey: schemaVersionKey) >= currentSchemaVersion { return false }
+        let version = d.integer(forKey: schemaVersionKey)
+        if version >= currentSchemaVersion { return false }
 
-        // 1. keyOverrides migration
-        if let json = d.string(forKey: Key.keyOverrides.rawValue),
-           let raw = try? JSONDecoder().decode([String: Chord?].self, from: Data(json.utf8)) {
-            var table = KeyTable(json: json) // keeps only surviving KeyAction rawValues
-            if raw[KeyAction.agent.rawValue] == nil {
-                // Priority: openAskBar → command → openPanel. Prefer a non-nil chord first; if none set, preserve explicit nil.
-                let legacyKeys = ["openAskBar", "command", "openPanel"]
-                if let chord = legacyKeys.compactMap({ raw[$0] ?? nil }).first {
-                    table.set(chord, for: .agent)
-                } else if legacyKeys.contains(where: { raw.keys.contains($0) }) {
-                    table.set(nil, for: .agent)
+        if version < 2 {
+            // 1. keyOverrides migration
+            if let json = d.string(forKey: Key.keyOverrides.rawValue),
+               let raw = try? JSONDecoder().decode([String: Chord?].self, from: Data(json.utf8)) {
+                var table = KeyTable(json: json) // keeps only surviving KeyAction rawValues
+                if raw[KeyAction.agent.rawValue] == nil {
+                    // Priority: openAskBar → command → openPanel. Prefer a non-nil chord first; if none set, preserve explicit nil.
+                    let legacyKeys = ["openAskBar", "command", "openPanel"]
+                    if let chord = legacyKeys.compactMap({ raw[$0] ?? nil }).first {
+                        table.set(chord, for: .agent)
+                    } else if legacyKeys.contains(where: { raw.keys.contains($0) }) {
+                        table.set(nil, for: .agent)
+                    }
+                }
+                d.set(table.json, forKey: Key.keyOverrides.rawValue)
+            }
+
+            // 2. Spoken replies: agentSpeak = voiceKeySpeak || askSpeak if unset
+            if d.object(forKey: SpokenReplies.agentSpeakKey) == nil {
+                if d.object(forKey: SpokenReplies.legacyVoiceKeyKey) != nil || d.object(forKey: SpokenReplies.legacyAskKey) != nil {
+                    let speak = d.bool(forKey: SpokenReplies.legacyVoiceKeyKey) || d.bool(forKey: SpokenReplies.legacyAskKey)
+                    d.set(speak, forKey: SpokenReplies.agentSpeakKey)
                 }
             }
-            d.set(table.json, forKey: Key.keyOverrides.rawValue)
-        }
 
-        // 2. Spoken replies: agentSpeak = voiceKeySpeak || askSpeak if unset
-        if d.object(forKey: SpokenReplies.agentSpeakKey) == nil {
-            if d.object(forKey: SpokenReplies.legacyVoiceKeyKey) != nil || d.object(forKey: SpokenReplies.legacyAskKey) != nil {
-                let speak = d.bool(forKey: SpokenReplies.legacyVoiceKeyKey) || d.bool(forKey: SpokenReplies.legacyAskKey)
-                d.set(speak, forKey: SpokenReplies.agentSpeakKey)
+            // 3. Gestures: gesture.agent from gesture.command else holdLock; gesture.point from gesture.ask if present
+            if d.object(forKey: ModeKeySettings.gestureKey(.agent)) == nil {
+                let g = d.string(forKey: "gesture.command").flatMap(ModeKeySettings.Gesture.init(rawValue:)) ?? .holdLock
+                d.set(g.rawValue, forKey: ModeKeySettings.gestureKey(.agent))
+            }
+            if d.object(forKey: ModeKeySettings.gestureKey(.point)) == nil,
+               let oldPoint = d.string(forKey: "gesture.ask").flatMap(ModeKeySettings.Gesture.init(rawValue:)) {
+                d.set(oldPoint.rawValue, forKey: ModeKeySettings.gestureKey(.point))
             }
         }
 
-        // 3. Gestures: gesture.agent from gesture.command else holdLock; gesture.point from gesture.ask if present
-        if d.object(forKey: ModeKeySettings.gestureKey(.agent)) == nil {
-            let g = d.string(forKey: "gesture.command").flatMap(ModeKeySettings.Gesture.init(rawValue:)) ?? .holdLock
-            d.set(g.rawValue, forKey: ModeKeySettings.gestureKey(.agent))
-        }
-        if d.object(forKey: ModeKeySettings.gestureKey(.point)) == nil,
-           let oldPoint = d.string(forKey: "gesture.ask").flatMap(ModeKeySettings.Gesture.init(rawValue:)) {
-            d.set(oldPoint.rawValue, forKey: ModeKeySettings.gestureKey(.point))
+        if version < 3 {
+            if let json = d.string(forKey: Key.keyOverrides.rawValue) {
+                var table = KeyTable(json: json)
+                if let entry = table.overrides[.dictateAnywhere], let chord = entry, isLegacyDictateDefault(chord) {
+                    table.reset(.dictateAnywhere)
+                    d.set(table.json, forKey: Key.keyOverrides.rawValue)
+                }
+            }
         }
 
         d.set(currentSchemaVersion, forKey: schemaVersionKey)
         return true
+    }
+
+    private static func isLegacyDictateDefault(_ chord: Chord) -> Bool {
+        let isD = chord.chars.lowercased() == "d" || (chord.chars.isEmpty && chord.keyCode == 2)
+        return isD && (chord.modifiers == .control || chord.modifiers == [.control, .option])
     }
 
     public static func load(from d: UserDefaults) -> CompanionSettings {

@@ -1847,7 +1847,7 @@ export function Composer({
                         </span>
                       </button>
                     </TooltipTrigger>
-                    <TooltipContent>Stop dictation (Ctrl+D)</TooltipContent>
+                    <TooltipContent>Stop dictation ({chordLabel(keys.dictate)})</TooltipContent>
                   </Tooltip>
                   {dict.active.device && (
                     <p role="status" className="mt-1 px-2 text-xs text-fg-tertiary">

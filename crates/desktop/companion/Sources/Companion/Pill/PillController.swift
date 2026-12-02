@@ -14,7 +14,7 @@ import QuartzCore
 
 /// Which hotkey owns the pill right now. Exactly three exist (owner ruling).
 enum PillMode: Equatable {
-    case dictation   // ⌃⌥D — text inserted at the cursor, no agent
+    case dictation   // ⌘D — text inserted at the cursor, no agent
     case agent       // ⌃⇧Space — the theuth agent; it decides command vs answer
     case point       // ⌃S — point/draw on the screen, then the agent
 }

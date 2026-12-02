@@ -273,7 +273,7 @@ struct SettingsPersistenceTests {
             d.set("automatic", forKey: "gesture.ask")
 
             let s = CompanionSettings.load(from: d)
-            #expect(d.integer(forKey: CompanionSettings.schemaVersionKey) == 2)
+            #expect(d.integer(forKey: CompanionSettings.schemaVersionKey) == CompanionSettings.currentSchemaVersion)
             #expect(s.keys.chord(for: .agent) == c1, "openAskBar wins")
             #expect(s.keys.chord(for: .dictateAnywhere) == dictChord, "dictateAnywhere preserved")
             let rawAfter = try JSONDecoder().decode([String: Chord?].self, from: Data((d.string(forKey: "keyOverrides") ?? "{}").utf8))
@@ -309,6 +309,91 @@ struct SettingsPersistenceTests {
             d.set(try encode(["openPanel": c3]), forKey: "keyOverrides")
             let s = CompanionSettings.load(from: d)
             #expect(s.keys.chord(for: .agent) == c3, "openPanel migrates to agent")
+        }
+    }
+
+    @Test func schemaV3DictateAnywhereMigrationAndIdempotency() throws {
+        let cmdD = Chord(chars: "d", keyCode: 2, modifiers: .command)
+        let ctrlD = Chord(chars: "d", keyCode: 2, modifiers: .control)
+        let ctrlOptD = Chord(chars: "d", keyCode: 2, modifiers: [.control, .option])
+        let customChord = Chord(chars: "d", keyCode: 2, modifiers: .option)
+        func encode(_ map: [String: Chord?]) throws -> String {
+            String(decoding: try JSONEncoder().encode(map), as: UTF8.self)
+        }
+
+        // Case 1: v2 stored ⌃D → dropped so effective chord is ⌘D; idempotent after
+        do {
+            let suite = "io.theuth.mac.companion.migrate3.ctrld.\(UUID().uuidString)"
+            let d = try #require(UserDefaults(suiteName: suite))
+            defer { d.removePersistentDomain(forName: suite) }
+            d.set(2, forKey: CompanionSettings.schemaVersionKey)
+            d.set(try encode(["dictateAnywhere": ctrlD]), forKey: CompanionSettings.Key.keyOverrides.rawValue)
+
+            let s = CompanionSettings.load(from: d)
+            #expect(d.integer(forKey: CompanionSettings.schemaVersionKey) == 3)
+            #expect(s.keys.chord(for: .dictateAnywhere) == cmdD)
+            #expect(s.keys.overrides[.dictateAnywhere] == nil, "override dropped so default ⌘D applies")
+
+            // Idempotent: rebinding back to ⌃D after v3 is preserved
+            var rebound = s
+            rebound.keys.set(ctrlD, for: .dictateAnywhere)
+            rebound.save(to: d)
+            #expect(CompanionSettings.migrate(in: d) == false)
+            #expect(CompanionSettings.load(from: d).keys.chord(for: .dictateAnywhere) == ctrlD)
+        }
+
+        // Case 2: v2 stored ⌃⌥D → dropped so effective chord is ⌘D
+        do {
+            let suite = "io.theuth.mac.companion.migrate3.ctrloptd.\(UUID().uuidString)"
+            let d = try #require(UserDefaults(suiteName: suite))
+            defer { d.removePersistentDomain(forName: suite) }
+            d.set(2, forKey: CompanionSettings.schemaVersionKey)
+            d.set(try encode(["dictateAnywhere": ctrlOptD]), forKey: CompanionSettings.Key.keyOverrides.rawValue)
+
+            let s = CompanionSettings.load(from: d)
+            #expect(d.integer(forKey: CompanionSettings.schemaVersionKey) == 3)
+            #expect(s.keys.chord(for: .dictateAnywhere) == cmdD)
+            #expect(s.keys.overrides[.dictateAnywhere] == nil)
+        }
+
+        // Case 3: v2 stored custom chord (⌥D) → kept
+        do {
+            let suite = "io.theuth.mac.companion.migrate3.custom.\(UUID().uuidString)"
+            let d = try #require(UserDefaults(suiteName: suite))
+            defer { d.removePersistentDomain(forName: suite) }
+            d.set(2, forKey: CompanionSettings.schemaVersionKey)
+            d.set(try encode(["dictateAnywhere": customChord]), forKey: CompanionSettings.Key.keyOverrides.rawValue)
+
+            let s = CompanionSettings.load(from: d)
+            #expect(d.integer(forKey: CompanionSettings.schemaVersionKey) == 3)
+            #expect(s.keys.chord(for: .dictateAnywhere) == customChord)
+        }
+
+        // Case 4: v2 stored explicit nil (unassigned) → kept unassigned
+        do {
+            let suite = "io.theuth.mac.companion.migrate3.nil.\(UUID().uuidString)"
+            let d = try #require(UserDefaults(suiteName: suite))
+            defer { d.removePersistentDomain(forName: suite) }
+            d.set(2, forKey: CompanionSettings.schemaVersionKey)
+            d.set(try encode(["dictateAnywhere": nil]), forKey: CompanionSettings.Key.keyOverrides.rawValue)
+
+            let s = CompanionSettings.load(from: d)
+            #expect(d.integer(forKey: CompanionSettings.schemaVersionKey) == 3)
+            #expect(s.keys.chord(for: .dictateAnywhere) == nil)
+        }
+
+        // Case 5: v0/v1 with legacy openAskBar + ⌃⌥D runs both v2 and v3 migrations
+        do {
+            let suite = "io.theuth.mac.companion.migrate3.fromv1.\(UUID().uuidString)"
+            let d = try #require(UserDefaults(suiteName: suite))
+            defer { d.removePersistentDomain(forName: suite) }
+            let agentChord = Chord(chars: "1", keyCode: 18, modifiers: [.control, .option])
+            d.set(try encode(["openAskBar": agentChord, "dictateAnywhere": ctrlOptD]), forKey: CompanionSettings.Key.keyOverrides.rawValue)
+
+            let s = CompanionSettings.load(from: d)
+            #expect(d.integer(forKey: CompanionSettings.schemaVersionKey) == 3)
+            #expect(s.keys.chord(for: .agent) == agentChord)
+            #expect(s.keys.chord(for: .dictateAnywhere) == cmdD)
         }
     }
 }

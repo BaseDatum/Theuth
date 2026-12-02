@@ -22,7 +22,7 @@ final class ShortcutRecorderView: NSView {
         didSet { needsDisplay = true }
     }
     /// True while this recorder paused the companion's global Carbon hotkeys so typing an already-bound chord
-    /// (such as `⌃D` on Dictation) reaches `keyDown` instead of being swallowed by Carbon.
+    /// (such as `⌘D` on Dictation) reaches `keyDown` instead of being swallowed by Carbon.
     private var suspendedHotkeys = false
 
     init(action: KeyAction, model: SettingsModel) {
