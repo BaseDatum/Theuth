@@ -2,9 +2,11 @@
 // chrome (`html[data-glass="on"]`) plus optional native behind-window blur on the macOS desktop app
 // (`html[data-window-glass="on"]`). Syncs across open windows via the `storage` event.
 
+import { invoke } from '@tauri-apps/api/core'
 import { create } from 'zustand'
 import { container } from './platform'
-import { isIsland, isOverlay, setWindowGlass as invokeSetWindowGlass } from './tauri'
+import { isIsland, isOverlay, isTauri, setWindowGlass as invokeSetWindowGlass } from './tauri'
+import { subscribeDark } from './theme'
 
 export const LIQUID_GLASS_KEY = 'ui.liquidGlass'
 export const WINDOW_GLASS_KEY = 'ui.windowGlass'
@@ -58,6 +60,15 @@ export function supportsWindowGlass(): boolean {
 
 let syncSeq = 0
 let storageListening = false
+let darkSubscribed = false
+
+function syncNativeBackdropTheme(): void {
+  if (!supportsWindowGlass() || !isTauri()) return
+  const state = useLiquidGlass.getState()
+  if (!state.enabled || !state.windowGlass) return
+  const dark = globalThis.document?.documentElement.classList.contains('dark') ?? false
+  void invoke<void>('set_window_glass', { enabled: true, dark }).catch(() => {})
+}
 
 function enableNativeWindowGlass(): void {
   const seq = ++syncSeq
@@ -70,6 +81,7 @@ function enableNativeWindowGlass(): void {
       const state = useLiquidGlass.getState()
       if (seq === syncSeq && state.enabled && state.windowGlass) {
         applyWindowGlassAttribute(true)
+        syncNativeBackdropTheme()
       }
     },
     () => {
@@ -142,5 +154,9 @@ export function initLiquidGlass(): void {
   if (!storageListening && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('storage', onStorage)
     storageListening = true
+  }
+  if (!darkSubscribed && typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+    subscribeDark(syncNativeBackdropTheme)
+    darkSubscribed = true
   }
 }

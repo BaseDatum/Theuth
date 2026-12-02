@@ -1,449 +1,267 @@
 /*
- * Liquid Glass opt-in chrome (`html[data-glass="on"]`).
+ * Liquid Glass opt-in chrome (`html[data-glass="on"]`), matching Design 198's look in plain CSS.
  *
  * Unlayered on purpose: `src/styles.css` declares `@layer theme, base, openui, components, utilities`, so Tailwind
  * utilities (`bg-sidebar`, `bg-popover`, `bg-background`, `bg-elevated`, `rounded-2xl`, …) live in `@layer utilities`.
  * Unlayered rules here beat utilities and `public/theme.css` cleanly without `!important` hacks.
  *
- * Every rule — especially every `backdrop-filter` — is strictly scoped under `html[data-glass="on"]` so glass-off
- * renders identically pixel-for-pixel. Never put `backdrop-filter` on virtualized rows (transcript entries, session
- * items), cell runbook toolbars, or per-pane Trellis layers (`styles-layers.test.ts`, `CellFence.test.ts`).
+ * Design principles (from 198 + owner direction):
+ * - Single warm colour family (`--lg-base`: soot `#12100e` dark / bone `#e8dcc8` light); transparency separates the
+ *   flush sidebar from the near-opaque content column rather than main's two-tone colours.
+ * - With the macOS native behind-window backdrop (`html[data-window-glass="on"]`), native already tints the blurred
+ *   desktop with `--bg-page` at 65% dark / 62% light (`crates/desktop/src/window_glass.rs`), so sidebar and status bar
+ *   stay transparent and content paints once at 90%. Without it (web / iOS / `windowGlass` off), the same tints render
+ *   opaque over `--lg-opaque-backdrop`.
+ * - No sheens, bevels, double rims, glows, noise/mesh backdrops, floating inset sidebar capsules, user-bubble
+ *   restyling, or `backdrop-filter` on sidebar, header, status bar, or content. Thin `backdrop-filter` (~20px) is
+ *   reserved for floating surfaces (composer, popovers, menus, dialogs, tooltips, mobile drawer).
  */
 
 /* --------------------------------------------------------------------------
- * 1. Palette tokens (bone light / soot dark mineral family, translucent)
+ * 1. Tunables per theme
  * -------------------------------------------------------------------------- */
 
 html[data-glass="on"] {
-  --lg-topbar-h: 52px;
-  --lg-blur: 28px;
-  --lg-blur-bar: 24px;
-  --lg-blur-heavy: 36px;
-  --lg-blur-tooltip: 18px;
-  --lg-sat: 1.7;
-  --lg-sat-heavy: 1.8;
+  /* Core tunables — warm bone family (#e8dcc8, 198 `--bg-page`) */
+  --lg-base: #e8dcc8;
+  --lg-opaque-backdrop: #f3eadf;
+  --lg-alpha-sidebar: 62%;
+  --lg-alpha-content: 90%;
+  --lg-alpha-composer: 82%;
+  --lg-alpha-overlay: 84%;
+  --lg-alpha-dialog: 90%;
+  --lg-blur-overlay: 20px;
 
-  /* Light (warm bone #e8dcc8 / #f3eadf family) */
-  --lg-surface: color-mix(in oklab, #f7f0e4 56%, transparent);
-  --lg-surface-strong: color-mix(in oklab, #f7f0e4 76%, transparent);
-  --lg-surface-bar: color-mix(in oklab, #f3eadf 52%, transparent);
-  --lg-surface-composer: color-mix(in oklab, #faf4ea 64%, transparent);
-  --lg-surface-popover: color-mix(in oklab, #f7f0e4 74%, transparent);
-  --lg-surface-inset: color-mix(in oklab, #efe5d5 46%, transparent);
-  --lg-surface-bubble: color-mix(in oklab, #c9b48a 42%, transparent);
+  --lg-composer-base: #f3eadf;
+  --lg-overlay-base: #f3eadf;
+  --lg-hairline: color-mix(in oklab, #1a1612 10%, transparent);
+  --lg-composer-border: color-mix(in oklab, #1a1612 12%, transparent);
+  --lg-composer-border-focus: color-mix(in oklab, #1a1612 20%, transparent);
+  --lg-pill: color-mix(in oklab, #1a1612 7%, transparent);
 
-  /* Specular top bevel, inner rim and outer hairline */
-  --lg-specular-top: rgba(255, 255, 255, 0.5);
-  --lg-rim: rgba(255, 255, 255, 0.24);
-  --lg-rim-subtle: rgba(255, 255, 255, 0.16);
-  --lg-border: color-mix(in oklab, #1a1612 11%, transparent);
-  --lg-sheen: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.3) 0%,
-    rgba(255, 255, 255, 0.05) 42%,
-    rgba(255, 255, 255, 0) 100%
-  );
+  --lg-shadow-composer: 0 2px 10px rgba(26, 22, 18, 0.06);
+  --lg-shadow-overlay: 0 10px 26px -8px rgba(26, 22, 18, 0.14), 0 2px 6px rgba(26, 22, 18, 0.06);
+  --lg-shadow-dialog: 0 18px 44px -12px rgba(26, 22, 18, 0.2), 0 4px 12px rgba(26, 22, 18, 0.08);
+  --lg-scrim: rgba(26, 22, 18, 0.2);
 
-  /* Soft ambient elevation shadows */
-  --lg-shadow-sidebar: 0 10px 30px -10px rgba(26, 22, 18, 0.15), 0 1px 4px rgba(26, 22, 18, 0.06);
-  --lg-shadow-float: 0 12px 34px -8px rgba(26, 22, 18, 0.18), 0 2px 8px -2px rgba(26, 22, 18, 0.08);
-  --lg-shadow-popover: 0 18px 46px -10px rgba(26, 22, 18, 0.22), 0 4px 14px -4px rgba(26, 22, 18, 0.1);
-  --lg-shadow-dialog: 0 28px 72px -16px rgba(26, 22, 18, 0.28), 0 6px 20px -6px rgba(26, 22, 18, 0.12);
+  --lg-tooltip-bg: color-mix(in oklab, #1c1915 88%, transparent);
+  --lg-tooltip-fg: #e8dcc8;
 
-  /* Small dark glass tooltip (even in light mode for crisp legibility, matching macOS HUD tips) */
-  --lg-tooltip-bg: color-mix(in oklab, #1c1915 80%, transparent);
-  --lg-tooltip-fg: #f1e9dc;
-  --lg-tooltip-rim: rgba(255, 255, 255, 0.16);
-
-  /* Dialog / sheet scrim */
-  --lg-scrim: rgba(26, 22, 18, 0.24);
-
-  /* Translucent hover & active pills inside glass chrome */
-  --lg-hover: color-mix(in oklab, #1a1612 7%, transparent);
-  --lg-active: color-mix(in oklab, #1a1612 11%, transparent);
-
-  /* Keep sidebar/popover accent fills translucent instead of opaque papyrus */
-  --sidebar-accent: color-mix(in oklab, #1a1612 8%, transparent);
-  --sidebar-border: var(--lg-border);
-  --accent: color-mix(in oklab, #1a1612 7%, transparent);
-
-  /* Opaque-window ambient backdrop (subtle mineral warmth so blur refracts living tones) */
-  --lg-backdrop-base: #e8dcc8;
-  --lg-backdrop-mesh:
-    radial-gradient(62% 58% at 14% 12%, rgba(255, 249, 238, 0.78) 0%, rgba(255, 249, 238, 0) 68%),
-    radial-gradient(54% 52% at 88% 18%, rgba(29, 95, 130, 0.12) 0%, rgba(29, 95, 130, 0) 70%),
-    radial-gradient(58% 54% at 78% 88%, rgba(61, 107, 102, 0.11) 0%, rgba(61, 107, 102, 0) 72%),
-    radial-gradient(50% 48% at 22% 84%, rgba(201, 180, 138, 0.34) 0%, rgba(201, 180, 138, 0) 70%),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.032'/%3E%3C/svg%3E");
+  /* Quiet translucent active/hover pills and light desk tiles */
+  --sidebar-accent: var(--lg-pill);
+  --sidebar-border: var(--lg-hairline);
+  --accent: var(--lg-pill);
 }
 
 html[data-glass="on"].dark {
-  /* Dark (warm soot #12100e / #1c1915 family) */
-  --lg-surface: color-mix(in oklab, #1e1a16 54%, transparent);
-  --lg-surface-strong: color-mix(in oklab, #1e1a16 74%, transparent);
-  --lg-surface-bar: color-mix(in oklab, #181512 52%, transparent);
-  --lg-surface-composer: color-mix(in oklab, #24201b 60%, transparent);
-  --lg-surface-popover: color-mix(in oklab, #211d18 74%, transparent);
-  --lg-surface-inset: color-mix(in oklab, #14110f 46%, transparent);
-  --lg-surface-bubble: color-mix(in oklab, #4a4033 52%, transparent);
+  /* Core tunables — warm soot family (#12100e, 198 `--bg-page`) */
+  --lg-base: #12100e;
+  --lg-opaque-backdrop: #1c1915;
+  --lg-alpha-sidebar: 65%;
+  --lg-alpha-content: 90%;
+  --lg-alpha-composer: 78%;
+  --lg-alpha-overlay: 82%;
+  --lg-alpha-dialog: 88%;
+  --lg-blur-overlay: 20px;
 
-  /* Lower alpha specular highlight & inner rim for dark glass */
-  --lg-specular-top: rgba(255, 255, 255, 0.18);
-  --lg-rim: rgba(255, 255, 255, 0.11);
-  --lg-rim-subtle: rgba(255, 255, 255, 0.08);
-  --lg-border: rgba(255, 255, 255, 0.1);
-  --lg-sheen: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.075) 0%,
-    rgba(255, 255, 255, 0.015) 38%,
-    rgba(255, 255, 255, 0) 100%
-  );
+  --lg-composer-base: #1c1915;
+  --lg-overlay-base: #1c1915;
+  --lg-hairline: rgba(255, 255, 255, 0.08);
+  --lg-composer-border: rgba(255, 255, 255, 0.1);
+  --lg-composer-border-focus: rgba(255, 255, 255, 0.17);
+  --lg-pill: rgba(232, 220, 200, 0.09);
 
-  --lg-shadow-sidebar: 0 12px 34px -8px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.28);
-  --lg-shadow-float: 0 16px 40px -8px rgba(0, 0, 0, 0.52), 0 2px 10px -2px rgba(0, 0, 0, 0.34);
-  --lg-shadow-popover: 0 22px 54px -10px rgba(0, 0, 0, 0.62), 0 4px 16px -4px rgba(0, 0, 0, 0.4);
-  --lg-shadow-dialog: 0 32px 80px -14px rgba(0, 0, 0, 0.72), 0 8px 24px -6px rgba(0, 0, 0, 0.48);
+  --lg-shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.18);
+  --lg-shadow-overlay: 0 10px 28px -8px rgba(0, 0, 0, 0.38), 0 2px 6px rgba(0, 0, 0, 0.18);
+  --lg-shadow-dialog: 0 20px 48px -12px rgba(0, 0, 0, 0.5), 0 4px 14px rgba(0, 0, 0, 0.24);
+  --lg-scrim: rgba(6, 5, 4, 0.32);
 
-  --lg-tooltip-bg: color-mix(in oklab, #27221c 84%, transparent);
-  --lg-tooltip-fg: #f1e9dc;
-  --lg-tooltip-rim: rgba(255, 255, 255, 0.14);
+  --lg-tooltip-bg: color-mix(in oklab, #211d18 90%, transparent);
+  --lg-tooltip-fg: #e8dcc8;
 
-  --lg-scrim: rgba(6, 5, 4, 0.36);
-
-  --lg-hover: rgba(255, 255, 255, 0.08);
-  --lg-active: rgba(255, 255, 255, 0.12);
-
-  --sidebar-accent: rgba(255, 255, 255, 0.1);
-  --sidebar-border: var(--lg-border);
-  --accent: rgba(255, 255, 255, 0.09);
-
-  --lg-backdrop-base: #12100e;
-  --lg-backdrop-mesh:
-    radial-gradient(60% 56% at 14% 10%, rgba(111, 143, 192, 0.14) 0%, rgba(111, 143, 192, 0) 68%),
-    radial-gradient(54% 50% at 86% 18%, rgba(91, 143, 138, 0.12) 0%, rgba(91, 143, 138, 0) 70%),
-    radial-gradient(58% 54% at 76% 88%, rgba(184, 154, 99, 0.11) 0%, rgba(184, 154, 99, 0) 72%),
-    radial-gradient(52% 48% at 20% 86%, rgba(82, 162, 204, 0.09) 0%, rgba(82, 162, 204, 0) 70%),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E");
+  --sidebar-accent: var(--lg-pill);
+  --sidebar-border: var(--lg-hairline);
+  --accent: var(--lg-pill);
 }
 
 /* --------------------------------------------------------------------------
- * 2. Shell / window canvas (opaque-window ambient vs. native macOS transparency)
+ * 2. Window canvas & shell (opaque fallback vs. native macOS backdrop)
  * -------------------------------------------------------------------------- */
 
-/* Opaque window (web / iOS / non-macOS / windowGlass off): paint subtle ambient mesh so glass refracts tone. */
+/* Without native window glass (web / iOS / `windowGlass` off): solid warm backing so the same tints render opaque. */
 html[data-glass="on"]:not([data-window-glass="on"]):not([data-island]):not([data-overlay]) {
-  background-color: var(--lg-backdrop-base);
-  background-image: var(--lg-backdrop-mesh);
-  background-attachment: fixed;
+  background-color: var(--lg-opaque-backdrop);
 }
 
 html[data-glass="on"]:not([data-window-glass="on"]):not([data-island]):not([data-overlay]) body {
   background-color: transparent;
 }
 
-/* Native macOS behind-window blur active (`set_window_glass(true)` resolved): keep root canvas clear. */
+/* With native macOS behind-window glass active: keep root canvas clear so the native tinted blur shows through. */
 html[data-glass="on"][data-window-glass="on"],
 html[data-glass="on"][data-window-glass="on"] body,
 html[data-glass="on"][data-window-glass="on"] #root {
   background: transparent;
 }
 
-/* App shell, sidebar wrapper and main column stay transparent (or softly tinted over native desktop blur). */
 html[data-glass="on"] [data-shell-root],
 html[data-glass="on"] [data-slot="sidebar-wrapper"] {
   background: transparent;
 }
 
-html[data-glass="on"] [data-slot="sidebar-inset"] {
-  background: transparent;
-}
-
-/* Keep the top 52px of `sidebar-inset` clear under native behind-window glass so the right half of the
- * full-width glass top bar composites identically to the sidebar half with zero seam at the column join. */
-html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inset"] {
-  background-color: transparent;
-  background-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    transparent var(--lg-topbar-h),
-    var(--lg-surface-inset) var(--lg-topbar-h)
-  );
-}
-
 /* --------------------------------------------------------------------------
- * 3. Inset floating sidebar (macOS 26 signature ~18px capsule below the 52px top bar)
+ * 3. Flush full-height sidebar (198 §9: no inset, outer radius, blur, or rim)
  * -------------------------------------------------------------------------- */
 
-/* Keep the container flush at the top edge so SidebarHeader / rail-header sit cleanly in the 52px
- * full-width top glass bar; float the sidebar body capsule below it with an 8px gutter (no double-blur). */
 html[data-glass="on"] [data-slot="sidebar-container"] {
   border-right: none;
   border-left: none;
   padding: 0;
 }
 
-html[data-glass="on"] [data-slot="sidebar"][data-state="expanded"]:not([data-mobile="true"]) [data-slot="sidebar-inner"] {
+/* Without native transparency, a quiet 1px hairline marks the sidebar edge without two-tone contrast. */
+html[data-glass="on"]:not([data-window-glass="on"]) [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"] {
+  border-right: 1px solid var(--lg-hairline);
+}
+
+html[data-glass="on"]:not([data-window-glass="on"]) [data-slot="sidebar"][data-side="right"] [data-slot="sidebar-container"] {
+  border-left: 1px solid var(--lg-hairline);
+}
+
+/* Opaque-window sidebar: paint the same 65%/62% tint over the solid warm canvas. */
+html[data-glass="on"]:not([data-window-glass="on"]) [data-slot="sidebar-inner"],
+html[data-glass="on"]:not([data-window-glass="on"]) [data-sidebar="rail-surface"],
+html[data-glass="on"]:not([data-window-glass="on"]) [data-sidebar="select-bar"],
+html[data-glass="on"]:not([data-window-glass="on"]) [data-slot="sidebar"]:not([data-state]):not([data-mobile="true"]) {
+  background-color: color-mix(in oklab, var(--lg-base) var(--lg-alpha-sidebar), transparent);
+}
+
+/* Native behind-window glass active: sidebar stays transparent over the native 65%/62% tinted blur (198 parity). */
+html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inner"],
+html[data-glass="on"][data-window-glass="on"] [data-sidebar="rail-surface"],
+html[data-glass="on"][data-window-glass="on"] [data-sidebar="select-bar"],
+html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar"]:not([data-state]):not([data-mobile="true"]) {
   background: transparent;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 
-html[data-glass="on"] [data-slot="sidebar"][data-state="expanded"]:not([data-mobile="true"]) [data-sidebar="body"] {
-  margin: 8px;
-  border-radius: 18px;
-  overflow: hidden;
-  background-color: var(--lg-surface);
-  background-image: var(--lg-sheen);
-  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  border: 1px solid var(--lg-border);
-  box-shadow:
-    var(--lg-shadow-sidebar),
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 0 0 1px var(--lg-rim);
-}
-
-/* Collapsed desktop rail: `rail-header` caps the top 52px flush with the content header; `rail-body` floats
- * below it as a rounded glass pill (no double-blur on `sidebar-inner` or `rail-surface`). */
-html[data-glass="on"] [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-container"] {
-  padding: 0;
-}
-
-html[data-glass="on"] [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-inner"] {
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-html[data-glass="on"] [data-sidebar="rail-surface"] {
-  right: 0;
-  width: var(--sidebar-width-icon);
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-html[data-glass="on"] [data-sidebar="rail-header"] {
-  display: block;
-  height: var(--lg-topbar-h);
-}
-
-html[data-glass="on"] [data-sidebar="rail-body"] {
-  margin: 8px 4px;
-  width: calc(var(--sidebar-width-icon) - 8px);
-  border-radius: 18px;
-  overflow: hidden;
-  background-color: var(--lg-surface);
-  background-image: var(--lg-sheen);
-  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  border: 1px solid var(--lg-border);
-  box-shadow:
-    var(--lg-shadow-sidebar),
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 0 0 1px var(--lg-rim);
-}
-
-html[data-glass="on"] [data-sidebar="rail-body"] > :first-child {
-  padding-top: 8px;
-}
-
-/* Non-collapsible sidebar variant (if rendered standalone) */
-html[data-glass="on"] [data-slot="sidebar"]:not([data-state]):not([data-mobile="true"]) {
-  background-color: var(--lg-surface);
-  background-image: var(--lg-sheen);
-  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  border-right: 1px solid var(--lg-border);
-  box-shadow:
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 0 0 1px var(--lg-rim-subtle);
-}
-
-/* Mobile sidebar sheet */
-html[data-glass="on"] [data-slot="sidebar"][data-mobile="true"] {
-  background-color: var(--lg-surface-strong);
-  background-image: var(--lg-sheen);
-  -webkit-backdrop-filter: blur(var(--lg-blur-heavy)) saturate(var(--lg-sat-heavy));
-  backdrop-filter: blur(var(--lg-blur-heavy)) saturate(var(--lg-sat-heavy));
-  border-right: 1px solid var(--lg-border);
-  box-shadow:
-    var(--lg-shadow-dialog),
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 0 0 1px var(--lg-rim);
-}
-
-/* Multi-select bar inside sidebar: sits inside `sidebar-inner`'s blur, so translucent fill only (no double blur). */
 html[data-glass="on"] [data-sidebar="select-bar"] {
-  background-color: var(--lg-surface-strong);
-  border-top-color: var(--lg-border);
-  box-shadow: inset 0 1px 0 var(--lg-specular-top);
+  border-top-color: var(--lg-hairline);
+}
+
+/* Selected / hovered sidebar row: one quiet ~8px rounded pill; unselected rows stay flat/transparent. */
+html[data-glass="on"] [data-slot="sidebar-menu-button"] {
+  border-radius: 8px;
+}
+
+/* Mobile sidebar drawer floats over the live chat, matching 198's iPhone glass drawer (`styles.css:781-785`). */
+html[data-glass="on"] [data-slot="sidebar"][data-mobile="true"] {
+  background-color: color-mix(in oklab, var(--lg-base) var(--lg-alpha-sidebar), transparent);
+  -webkit-backdrop-filter: blur(40px) saturate(180%);
+  backdrop-filter: blur(40px) saturate(180%);
+  border-right: 1px solid var(--lg-hairline);
 }
 
 /* --------------------------------------------------------------------------
- * 4. Full-width top-of-window glass toolbar, scroll-under transcript & status bar
+ * 4. Content plane, inner surfaces, top bar & status bar (198 verbatim, no blur)
  * -------------------------------------------------------------------------- */
 
-/* Continuous 52px macOS 26-style glass toolbar across BOTH the sidebar column (including traffic lights)
- * and the main content area. Uses strictly horizontal highlights (no horizontal-bleeding drop shadow) so
- * the sidebar/content join is seamless with zero double-blur. */
-html[data-glass="on"] [data-glass-bar="window"],
-html[data-glass="on"] [data-sidebar="rail-header"],
-html[data-glass="on"] [data-slot="sidebar"][data-state="expanded"]:not([data-mobile="true"]) [data-slot="sidebar-header"],
+/* Single content tint plane (~90%, matching 198 `--glass-content-alpha: 90%`) so inner layers never double-stack. */
+html[data-glass="on"] [data-slot="sidebar-inset"],
+html[data-glass="on"] [data-glass-overlay],
+html[data-glass="on"] [data-whiteboard-frame="fullscreen"],
+html[data-glass="on"] .board-tour {
+  background-color: color-mix(in oklab, var(--lg-base) var(--lg-alpha-content), transparent);
+}
+
+/* Narrow / mobile (< 768px) under native glass: paint the single content plane on `html` edge to edge (198 parity). */
+@media (max-width: 767px) {
+  html[data-glass="on"][data-window-glass="on"] {
+    background-color: color-mix(in oklab, var(--lg-base) var(--lg-alpha-content), transparent);
+  }
+
+  html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inset"] {
+    background-color: transparent;
+  }
+}
+
+/* Inner pane, tile, editor, board, and graph surfaces go transparent so only the single content plane paints. */
+html[data-glass="on"] [data-tile-body],
+html[data-glass="on"] [data-pane],
+html[data-glass="on"] [data-glass-surface=""],
+html[data-glass="on"] [data-glass-surface="row"]:not(:hover),
+html[data-glass="on"] [data-whiteboard-frame="embedded"],
+html[data-glass="on"] .bn-container,
+html[data-glass="on"] .wb-canvas,
+html[data-glass="on"] .board-pane {
+  background-color: transparent;
+}
+
+html[data-glass="on"] .wb-canvas .react-flow,
+html[data-glass="on"] .react-flow {
+  --xy-background-color: transparent;
+}
+
+/* Notes & knowledge paper sheet: slightly higher alpha than the canvas tint (198 `1e1a1ff06`). */
+html[data-glass="on"] .bn-editor,
+html[data-glass="on"] .theuth-paper {
+  background: color-mix(in oklab, var(--card) min(100%, calc(var(--lg-alpha-content) + 5%)), transparent);
+}
+
+/* Quiet 52px top row in normal flow: transparent over sidebar/content, whisper hairline where a header carries a border. */
+html[data-glass="on"] [data-slot="sidebar-header"],
 html[data-glass="on"] header[data-header-tier],
 html[data-glass="on"] header:has(> [data-slot="tabs"]),
-html[data-glass="on"] [data-slot="sidebar-inset"] header.h-\[52px\],
-html[data-glass="on"] [data-slot="sidebar-inset"] nav[aria-label="Settings categories"] > div.h-\[52px\] {
-  background-color: var(--lg-surface-bar);
-  background-image: var(--lg-sheen);
-  -webkit-backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
-  backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
-  border-bottom: 1px solid var(--lg-border);
-  box-shadow:
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 -1px 0 var(--lg-rim-subtle);
-}
-
-/* Drop blur on the fading expanded SidebarHeader while collapsed so `rail-header` never double-blurs over it. */
-html[data-glass="on"] [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-header"] {
+html[data-glass="on"] [data-slot="sidebar-inset"] header.h-\[52px\] {
   background: transparent;
-  background-image: none;
-  border-bottom-color: transparent;
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  border-bottom-color: var(--lg-hairline);
 }
 
-/* Fallback top bar over headerless main views (e.g. EmptyWorkspace) so the 52px strip stays full-width
- * without ever double-stacking over routes that render their own 52px header. */
-html[data-glass="on"] [data-slot="sidebar-inset"]:not(
-  :has(
-    [data-glass-bar="window"],
-    header[data-header-tier],
-    header.h-\[52px\],
-    header:has(> [data-slot="tabs"])
-  )
-)::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: var(--lg-topbar-h);
-  z-index: 0;
-  pointer-events: none;
-  background-color: var(--lg-surface-bar);
-  background-image: var(--lg-sheen);
-  -webkit-backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
-  backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
-  border-bottom: 1px solid var(--lg-border);
-  box-shadow:
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 -1px 0 var(--lg-rim-subtle);
+/* Status bar: thin strip with a top hairline, keeping `background-image` (`DOWN_TINT`) and lifted ink (198 `79e814ed3`). */
+html[data-glass="on"]:not([data-window-glass="on"]) footer[data-status-bar] {
+  background-color: color-mix(in oklab, var(--lg-base) var(--lg-alpha-sidebar), transparent);
+  border-top-color: var(--lg-hairline);
+  color: var(--fg-secondary);
 }
 
-/* Overlay chat and read-only transcript headers over their scrollers so transcript messages visibly blur
- * as they pass behind the 52px glass toolbar, while top padding keeps the first message clear at rest. */
-html[data-glass="on"] header[data-header-tier],
-html[data-glass="on"] [data-slot="sidebar-inset"] header.h-\[52px\]:not(:has(> [data-slot="tabs"])):has(+ .overflow-y-auto.wrap-anywhere) {
-  position: relative;
-  z-index: 15;
-  margin-bottom: calc(var(--lg-topbar-h) * -1);
-}
-
-/* LiveSession `<Transcript>`: outer wrapper starts at y = 0 behind the header; inner scroller keeps
- * scroll-padding-top and pads its content container by 52px so nothing is obscured at rest. */
-html[data-glass="on"] header[data-header-tier] + :has(> .overflow-y-auto) > .overflow-y-auto {
-  scroll-padding-top: var(--lg-topbar-h);
-}
-
-html[data-glass="on"] header[data-header-tier] + :has(> .overflow-y-auto) > .overflow-y-auto > div {
-  padding-top: var(--lg-topbar-h);
-}
-
-/* Keep the transcript turn ruler clear of the overlaid 52px top bar. */
-html[data-glass="on"] header[data-header-tier] + :has(> .overflow-y-auto) > .inset-y-3 {
-  top: calc(var(--lg-topbar-h) + 0.75rem);
-}
-
-/* Direct-scroller sibling (SearchSession read-only transcript or fixture scroller): pad its content clear at rest. */
-html[data-glass="on"] header[data-header-tier] + .overflow-y-auto,
-html[data-glass="on"] [data-slot="sidebar-inset"] header.h-\[52px\]:not(:has(> [data-slot="tabs"])) + .overflow-y-auto.wrap-anywhere {
-  scroll-padding-top: var(--lg-topbar-h);
-}
-
-html[data-glass="on"] header[data-header-tier] + .overflow-y-auto > :first-child,
-html[data-glass="on"] [data-slot="sidebar-inset"] header.h-\[52px\]:not(:has(> [data-slot="tabs"])) + .overflow-y-auto.wrap-anywhere > :first-child {
-  padding-top: var(--lg-topbar-h);
-}
-
-/* Non-scrolling sibling directly after an overlaid chat header (LinkBanner, PrivateStrip, OrphansBanner,
- * ResumeBanner, NewChatPane hero): push it cleanly below the 52px glass bar. */
-html[data-glass="on"] header[data-header-tier] + :not(.overflow-y-auto):not(:has(> .overflow-y-auto)) {
-  margin-top: var(--lg-topbar-h);
-}
-
-/* Status bar footer: sits below sidebar + inset as a non-overlapping sibling (zero double-blur).
- * Keep `background-image` untouched so `data-down` inline DOWN_TINT still renders when offline. */
-html[data-glass="on"] footer[data-status-bar] {
-  background-color: var(--lg-surface-bar);
-  -webkit-backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
-  backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
-  border-top-color: var(--lg-border);
-  box-shadow: inset 0 1px 0 var(--lg-specular-top);
+html[data-glass="on"][data-window-glass="on"] footer[data-status-bar] {
+  background-color: transparent;
+  border-top-color: var(--lg-hairline);
+  color: var(--fg-secondary);
 }
 
 /* --------------------------------------------------------------------------
- * 5. Trellis split panes (tokens only; NEVER backdrop-filter per-pane layers)
+ * 5. Trellis split panes (198 `9399f0c5b` + `1e1a1ff06`: no blur on panes/tabbar)
  * -------------------------------------------------------------------------- */
 
 html[data-glass="on"] .trellis {
-  --trellis-bg: var(--lg-border);
+  --trellis-bg: transparent;
   --trellis-panel: transparent;
   --trellis-stage: transparent;
-  --trellis-tabbar: var(--lg-surface-bar);
-  --trellis-tab-hover: var(--lg-hover);
-  --trellis-tab-active: var(--lg-active);
-  --trellis-border: var(--lg-border);
-  --trellis-menu: var(--lg-surface-popover);
-  --trellis-menu-hover: var(--lg-hover);
-}
-
-html[data-glass="on"] .trellis [data-trellis-part="tabbar"] {
-  -webkit-backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
-  backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
-  box-shadow: inset 0 1px 0 var(--lg-specular-top);
+  --trellis-tabbar: color-mix(in oklab, var(--bg-layer-1) 65%, transparent);
+  --trellis-tab-hover: color-mix(in oklab, var(--bg-layer-2) 70%, transparent);
+  --trellis-tab-active: color-mix(in oklab, var(--lg-base) 75%, transparent);
+  --trellis-border: var(--lg-hairline);
+  --trellis-menu: color-mix(in oklab, var(--lg-overlay-base) var(--lg-alpha-overlay), transparent);
 }
 
 html[data-glass="on"] .trellis [data-trellis-part="menu"] {
-  border-radius: 14px;
-  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat-heavy));
-  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat-heavy));
-  border: 1px solid var(--lg-border);
-  box-shadow:
-    var(--lg-shadow-popover),
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 0 0 1px var(--lg-rim);
+  border-radius: 12px;
+  -webkit-backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
+  backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
+  border: 1px solid var(--lg-hairline);
+  box-shadow: var(--lg-shadow-overlay);
 }
 
 /* --------------------------------------------------------------------------
- * 6. Floating glass composer capsule & activity tray
+ * 6. Quiet floating composer (~16px radius, thin 1px border, no specular highlight)
  * -------------------------------------------------------------------------- */
 
-/* Paint the composer's glass backdrop on `::before` rather than on `[data-composer]` itself so `[data-composer]` does
- * not establish a CSS Backdrop Root that would trap child `SlashList` / `PathList` popups from blurring the transcript. */
+/* Paint the composer's backdrop on `::before` so `[data-composer]` does not establish a CSS Backdrop Root that would
+ * trap child `SlashList` / `PathList` popups from blurring behind them. */
 html[data-glass="on"] [data-composer] {
   position: relative;
   z-index: 1;
-  border-radius: 24px;
+  border-radius: 16px;
   background: transparent;
   border-color: transparent;
   box-shadow: none;
@@ -456,42 +274,28 @@ html[data-glass="on"] [data-composer]::before {
   z-index: -1;
   border-radius: inherit;
   pointer-events: none;
-  background-color: var(--lg-surface-composer);
-  background-image: var(--lg-sheen);
-  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  border: 1px solid var(--lg-border);
-  box-shadow:
-    var(--lg-shadow-float),
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 0 0 1px var(--lg-rim);
+  background-color: color-mix(in oklab, var(--lg-composer-base) var(--lg-alpha-composer), transparent);
+  -webkit-backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.2);
+  backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.2);
+  border: 1px solid var(--lg-composer-border);
+  box-shadow: var(--lg-shadow-composer);
   transition:
-    box-shadow 180ms ease,
-    border-color 180ms ease,
-    background-color 180ms ease;
+    border-color 150ms ease,
+    background-color 150ms ease;
 }
 
 html[data-glass="on"] [data-composer]:focus-within::before {
-  border-color: color-mix(in oklab, var(--fg-accent) 36%, var(--lg-border));
-  box-shadow:
-    var(--lg-shadow-float),
-    0 0 0 1px color-mix(in oklab, var(--fg-accent) 18%, transparent),
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 0 0 1px var(--lg-rim);
+  border-color: var(--lg-composer-border-focus);
 }
 
 /* Floating session-details cards above the composer */
 html[data-glass="on"] .tray-float {
-  border-radius: 16px;
-  background-color: var(--lg-surface-popover);
-  background-image: var(--lg-sheen);
-  border-color: var(--lg-border);
-  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
-  box-shadow:
-    var(--lg-shadow-float),
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 0 0 1px var(--lg-rim);
+  border-radius: 14px;
+  background-color: color-mix(in oklab, var(--lg-overlay-base) var(--lg-alpha-overlay), transparent);
+  border-color: var(--lg-hairline);
+  -webkit-backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
+  backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
+  box-shadow: var(--lg-shadow-overlay);
 }
 
 /* Avoid double blur if `.tray-float` or `.wb-glass` ever nests with `[data-composer]`. */
@@ -502,7 +306,7 @@ html[data-glass="on"] .wb-glass [data-composer]::before {
 }
 
 /* --------------------------------------------------------------------------
- * 7. Popovers, menus, selects, slash/path pickers & tooltips
+ * 7. Floating popovers, menus, selects, slash/path pickers & tooltips
  * -------------------------------------------------------------------------- */
 
 html[data-glass="on"] [data-composer] > .bg-popover,
@@ -514,19 +318,15 @@ html[data-glass="on"] [data-slot="context-menu-content"],
 html[data-glass="on"] [data-slot="context-menu-sub-content"],
 html[data-glass="on"] [data-slot="hover-card-content"],
 html[data-glass="on"] [data-slot="command"] {
-  border-radius: 16px;
-  background-color: var(--lg-surface-popover);
-  background-image: var(--lg-sheen);
-  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat-heavy));
-  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat-heavy));
-  border-color: var(--lg-border);
-  box-shadow:
-    var(--lg-shadow-popover),
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 0 0 1px var(--lg-rim);
+  border-radius: 12px;
+  background-color: color-mix(in oklab, var(--lg-overlay-base) var(--lg-alpha-overlay), transparent);
+  -webkit-backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
+  backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
+  border-color: var(--lg-hairline);
+  box-shadow: var(--lg-shadow-overlay);
 }
 
-/* Command palette mounted inside a dialog or popover inherits the parent glass — never double-blur. */
+/* Command palette mounted inside a dialog or popover inherits the parent backdrop — never double-blur. */
 html[data-glass="on"] :is([data-slot="dialog-content"], [data-slot="popover-content"]) [data-slot="command"] {
   background: transparent;
   border-color: transparent;
@@ -535,17 +335,14 @@ html[data-glass="on"] :is([data-slot="dialog-content"], [data-slot="popover-cont
   backdrop-filter: none;
 }
 
-/* Small dark glass tooltip */
 html[data-glass="on"] [data-slot="tooltip-content"] {
-  border-radius: 10px;
+  border-radius: 8px;
   background-color: var(--lg-tooltip-bg);
   color: var(--lg-tooltip-fg);
-  -webkit-backdrop-filter: blur(var(--lg-blur-tooltip)) saturate(1.6);
-  backdrop-filter: blur(var(--lg-blur-tooltip)) saturate(1.6);
-  border: 1px solid var(--lg-tooltip-rim);
-  box-shadow:
-    0 8px 24px -6px rgba(0, 0, 0, 0.36),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--lg-hairline);
+  box-shadow: var(--lg-shadow-composer);
 }
 
 html[data-glass="on"] [data-slot="tooltip-content"] svg.bg-foreground {
@@ -554,87 +351,61 @@ html[data-glass="on"] [data-slot="tooltip-content"] svg.bg-foreground {
 }
 
 /* --------------------------------------------------------------------------
- * 8. Dialogs, alert dialogs, sheets & scrims (thick glass)
+ * 8. Dialogs, alert dialogs, sheets & scrims
  * -------------------------------------------------------------------------- */
 
 html[data-glass="on"] [data-slot="dialog-content"],
 html[data-glass="on"] [data-slot="alert-dialog-content"],
 html[data-glass="on"] [data-slot="sheet-content"] {
-  background-color: var(--lg-surface-strong);
-  background-image: var(--lg-sheen);
-  -webkit-backdrop-filter: blur(var(--lg-blur-heavy)) saturate(var(--lg-sat-heavy));
-  backdrop-filter: blur(var(--lg-blur-heavy)) saturate(var(--lg-sat-heavy));
-  border-color: var(--lg-border);
-  box-shadow:
-    var(--lg-shadow-dialog),
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 0 0 1px var(--lg-rim);
+  background-color: color-mix(in oklab, var(--lg-overlay-base) var(--lg-alpha-dialog), transparent);
+  -webkit-backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
+  backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
+  border-color: var(--lg-hairline);
+  box-shadow: var(--lg-shadow-dialog);
 }
 
 html[data-glass="on"] [data-slot="dialog-content"],
 html[data-glass="on"] [data-slot="alert-dialog-content"] {
-  border-radius: 20px;
+  border-radius: 16px;
 }
 
 html[data-glass="on"] [data-slot="dialog-overlay"],
 html[data-glass="on"] [data-slot="alert-dialog-overlay"],
 html[data-glass="on"] [data-slot="sheet-overlay"] {
   background-color: var(--lg-scrim);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
 }
 
 /* --------------------------------------------------------------------------
- * 9. User message bubble (subtle translucent fill, NO backdrop-filter)
- * -------------------------------------------------------------------------- */
-
-html[data-glass="on"] .bg-layer-3.rounded-\[22px\] {
-  background-color: var(--lg-surface-bubble);
-  box-shadow:
-    inset 0 1px 0 var(--lg-specular-top),
-    inset 0 0 0 1px var(--lg-rim-subtle);
-}
-
-/* --------------------------------------------------------------------------
- * 10. Accessibility: reduced transparency, increased contrast, reduced motion
+ * 9. Accessibility: reduced transparency, increased contrast, reduced motion
  * -------------------------------------------------------------------------- */
 
 @media (prefers-reduced-transparency: reduce) {
   html[data-glass="on"] {
-    --lg-surface: color-mix(in oklab, var(--sidebar) 96%, transparent);
-    --lg-surface-strong: color-mix(in oklab, var(--bg-elevated) 98%, transparent);
-    --lg-surface-bar: color-mix(in oklab, var(--bg-layer-1) 96%, transparent);
-    --lg-surface-composer: color-mix(in oklab, var(--bg-elevated) 98%, transparent);
-    --lg-surface-popover: color-mix(in oklab, var(--bg-elevated) 98%, transparent);
-    --lg-surface-inset: var(--bg-page);
-    --lg-surface-bubble: var(--bg-layer-3);
+    --lg-alpha-sidebar: 100%;
+    --lg-alpha-content: 100%;
+    --lg-alpha-composer: 100%;
+    --lg-alpha-overlay: 100%;
+    --lg-alpha-dialog: 100%;
     --lg-tooltip-bg: #1c1915;
-    --lg-sheen: none;
     --lg-scrim: rgba(0, 0, 0, 0.5);
   }
 
   html[data-glass="on"][data-window-glass="on"],
   html[data-glass="on"][data-window-glass="on"] body,
+  html[data-glass="on"][data-window-glass="on"] #root,
   html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inset"] {
     background-color: var(--bg-page);
-    background-image: none;
+  }
+
+  html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inner"],
+  html[data-glass="on"][data-window-glass="on"] [data-sidebar="rail-surface"],
+  html[data-glass="on"][data-window-glass="on"] [data-sidebar="select-bar"],
+  html[data-glass="on"][data-window-glass="on"] footer[data-status-bar] {
+    background-color: var(--sidebar);
   }
 
   html[data-glass="on"] :is(
-    [data-slot="sidebar-inner"],
-    [data-sidebar="body"],
-    [data-sidebar="rail-surface"],
-    [data-sidebar="rail-header"],
-    [data-sidebar="rail-body"],
-    [data-slot="sidebar-header"],
-    [data-slot="sidebar"],
-    [data-glass-bar="window"],
-    header[data-header-tier],
-    header:has(> [data-slot="tabs"]),
-    [data-slot="sidebar-inset"] header.h-\[52px\],
-    [data-slot="sidebar-inset"] nav[aria-label="Settings categories"] > div.h-\[52px\],
-    footer[data-status-bar],
-    .trellis [data-trellis-part="tabbar"],
+    [data-slot="sidebar"][data-mobile="true"],
     .trellis [data-trellis-part="menu"],
     [data-composer]::before,
     .tray-float,
@@ -650,19 +421,8 @@ html[data-glass="on"] .bg-layer-3.rounded-\[22px\] {
     [data-slot="tooltip-content"],
     [data-slot="dialog-content"],
     [data-slot="alert-dialog-content"],
-    [data-slot="sheet-content"],
-    [data-slot="dialog-overlay"],
-    [data-slot="alert-dialog-overlay"],
-    [data-slot="sheet-overlay"]
-  ),
-  html[data-glass="on"] [data-slot="sidebar-inset"]:not(
-    :has(
-      [data-glass-bar="window"],
-      header[data-header-tier],
-      header.h-\[52px\],
-      header:has(> [data-slot="tabs"])
-    )
-  )::before {
+    [data-slot="sheet-content"]
+  ) {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -670,45 +430,35 @@ html[data-glass="on"] .bg-layer-3.rounded-\[22px\] {
 
 @media (prefers-contrast: more) {
   html[data-glass="on"] {
-    --lg-surface: var(--sidebar);
-    --lg-surface-strong: var(--bg-elevated);
-    --lg-surface-bar: var(--bg-layer-1);
-    --lg-surface-composer: var(--bg-elevated);
-    --lg-surface-popover: var(--bg-elevated);
-    --lg-surface-inset: var(--bg-page);
-    --lg-surface-bubble: var(--bg-layer-3);
+    --lg-alpha-sidebar: 100%;
+    --lg-alpha-content: 100%;
+    --lg-alpha-composer: 100%;
+    --lg-alpha-overlay: 100%;
+    --lg-alpha-dialog: 100%;
+    --lg-hairline: var(--border-strong);
+    --lg-composer-border: var(--border-strong);
+    --lg-composer-border-focus: var(--fg-accent);
     --lg-tooltip-bg: var(--fg-primary);
     --lg-tooltip-fg: var(--fg-inverse);
-    --lg-border: var(--border-strong);
-    --lg-rim: transparent;
-    --lg-rim-subtle: transparent;
-    --lg-specular-top: transparent;
-    --lg-sheen: none;
     --lg-scrim: rgba(0, 0, 0, 0.6);
   }
 
   html[data-glass="on"][data-window-glass="on"],
   html[data-glass="on"][data-window-glass="on"] body,
+  html[data-glass="on"][data-window-glass="on"] #root,
   html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inset"] {
     background-color: var(--bg-page);
-    background-image: none;
+  }
+
+  html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inner"],
+  html[data-glass="on"][data-window-glass="on"] [data-sidebar="rail-surface"],
+  html[data-glass="on"][data-window-glass="on"] [data-sidebar="select-bar"],
+  html[data-glass="on"][data-window-glass="on"] footer[data-status-bar] {
+    background-color: var(--sidebar);
   }
 
   html[data-glass="on"] :is(
-    [data-slot="sidebar-inner"],
-    [data-sidebar="body"],
-    [data-sidebar="rail-surface"],
-    [data-sidebar="rail-header"],
-    [data-sidebar="rail-body"],
-    [data-slot="sidebar-header"],
-    [data-slot="sidebar"],
-    [data-glass-bar="window"],
-    header[data-header-tier],
-    header:has(> [data-slot="tabs"]),
-    [data-slot="sidebar-inset"] header.h-\[52px\],
-    [data-slot="sidebar-inset"] nav[aria-label="Settings categories"] > div.h-\[52px\],
-    footer[data-status-bar],
-    .trellis [data-trellis-part="tabbar"],
+    [data-slot="sidebar"][data-mobile="true"],
     .trellis [data-trellis-part="menu"],
     [data-composer]::before,
     .tray-float,
@@ -724,19 +474,8 @@ html[data-glass="on"] .bg-layer-3.rounded-\[22px\] {
     [data-slot="tooltip-content"],
     [data-slot="dialog-content"],
     [data-slot="alert-dialog-content"],
-    [data-slot="sheet-content"],
-    [data-slot="dialog-overlay"],
-    [data-slot="alert-dialog-overlay"],
-    [data-slot="sheet-overlay"]
-  ),
-  html[data-glass="on"] [data-slot="sidebar-inset"]:not(
-    :has(
-      [data-glass-bar="window"],
-      header[data-header-tier],
-      header.h-\[52px\],
-      header:has(> [data-slot="tabs"])
-    )
-  )::before {
+    [data-slot="sheet-content"]
+  ) {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }

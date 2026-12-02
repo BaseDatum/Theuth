@@ -127,7 +127,7 @@ export function TileFrame({
           </Button>
         )}
       </header>
-      <div className={cn('relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-t', className)}>
+      <div data-tile-body="" className={cn('relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-t', className)}>
         <InsideTileProvider onClose={onClose} onTitle={onTitle}>
           {children}
         </InsideTileProvider>

@@ -4,8 +4,14 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 
 const mockState = {
   container: 'web' as 'macos' | 'linux' | 'windows' | 'ios' | 'android' | 'web',
+  isTauri: false,
+  invokeImpl: vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<void>>(() => Promise.resolve()),
   setWindowGlassImpl: vi.fn<(enabled: boolean) => Promise<void>>(() => Promise.resolve()),
 }
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (cmd: string, args?: Record<string, unknown>) => mockState.invokeImpl(cmd, args),
+}))
 
 vi.mock('./platform', async (orig) => {
   const actual = await orig<typeof import('./platform')>()
@@ -19,6 +25,7 @@ vi.mock('./tauri', async (orig) => {
   const actual = await orig<typeof import('./tauri')>()
   return {
     ...actual,
+    isTauri: () => mockState.isTauri,
     isIsland: () => false,
     isOverlay: () => false,
     setWindowGlass: (enabled: boolean) => mockState.setWindowGlassImpl(enabled),
@@ -33,8 +40,12 @@ afterEach(() => {
   vi.unstubAllEnvs()
   localStorage.clear()
   mockState.container = 'web'
+  mockState.isTauri = false
+  mockState.invokeImpl.mockReset()
+  mockState.invokeImpl.mockImplementation(() => Promise.resolve())
   mockState.setWindowGlassImpl.mockReset()
   mockState.setWindowGlassImpl.mockImplementation(() => Promise.resolve())
+  document.documentElement.classList.remove('dark')
   document.documentElement.removeAttribute('data-glass')
   document.documentElement.removeAttribute('data-window-glass')
   useLiquidGlass.setState({ enabled: false, windowGlass: true })
@@ -83,8 +94,10 @@ describe('liquid-glass store and DOM attributes', () => {
     expect(document.documentElement.getAttribute('data-glass')).toBeNull()
   })
 
-  test('on macOS desktop, sets html[data-window-glass="on"] only after setWindowGlass(true) resolves', async () => {
+  test('on macOS desktop, sets html[data-window-glass="on"] only after setWindowGlass(true) resolves and syncs theme', async () => {
     mockState.container = 'macos'
+    mockState.isTauri = true
+    document.documentElement.classList.add('dark')
     let resolveInvoke!: () => void
     mockState.setWindowGlassImpl.mockImplementationOnce(
       () =>
@@ -104,6 +117,12 @@ describe('liquid-glass store and DOM attributes', () => {
     resolveInvoke()
     await flushMicrotasks()
     expect(document.documentElement.getAttribute('data-window-glass')).toBe('on')
+    expect(mockState.invokeImpl).toHaveBeenLastCalledWith('set_window_glass', { enabled: true, dark: true })
+
+    // Switching app theme updates native backdrop tint + appearance live.
+    document.documentElement.classList.remove('dark')
+    await flushMicrotasks()
+    expect(mockState.invokeImpl).toHaveBeenLastCalledWith('set_window_glass', { enabled: true, dark: false })
 
     // Disabling windowGlass removes the attribute and calls setWindowGlass(false) while keeping CSS glass on.
     useLiquidGlass.getState().setWindowGlass(false)
@@ -199,6 +218,15 @@ describe('liquid-glass.css guards', () => {
     return parts.filter(Boolean)
   }
 
+  test('exposes top-level tunables matching 198 alphas for light and dark', () => {
+    for (const token of ['--lg-base', '--lg-alpha-sidebar', '--lg-alpha-content', '--lg-alpha-overlay', '--lg-hairline']) {
+      expect(stripped).toContain(token)
+    }
+    expect(stripped).toMatch(/--lg-alpha-sidebar:\s*62%/)
+    expect(stripped).toMatch(/--lg-alpha-sidebar:\s*65%/)
+    expect(stripped).toMatch(/--lg-alpha-content:\s*90%/)
+  })
+
   test('includes prefers-reduced-transparency and prefers-contrast fallbacks that drop backdrop-filter', () => {
     expect(stripped).toMatch(/@media\s*\(\s*prefers-reduced-transparency\s*:\s*reduce\s*\)/)
     expect(stripped).toMatch(/@media\s*\(\s*prefers-contrast\s*:\s*more\s*\)/)
@@ -221,24 +249,25 @@ describe('liquid-glass.css guards', () => {
     }
   })
 
-  test('never applies backdrop-filter to cell toolbars or Trellis pane/group/surface layers', () => {
+  test('never applies backdrop-filter to desktop sidebar, header, status bar, content, cell toolbars, or Trellis panes/tabbar', () => {
     const rules = extractRules(stripped).filter((r) => /backdrop-filter\s*:\s*(?!none)/.test(r.body))
     for (const rule of rules) {
-      expect(rule.selector).not.toMatch(/role=["']toolbar["']/)
-      expect(rule.selector).not.toMatch(/data-trellis-part=["'](panel|group|surface|content)["']/)
+      for (const sel of splitSelectors(rule.selector)) {
+        expect(sel).not.toMatch(/role=["']toolbar["']/)
+        expect(sel).not.toMatch(/data-trellis-part=["'](panel|group|surface|content|tabbar)["']/)
+        expect(sel).not.toContain('sidebar-inner')
+        expect(sel).not.toContain('rail-surface')
+        expect(sel).not.toContain('sidebar-inset')
+        expect(sel).not.toContain('sidebar-header')
+        expect(sel).not.toContain('data-header-tier')
+        expect(sel).not.toContain('data-status-bar')
+      }
     }
   })
 
-  test('top bar spans sidebar + content without double-blurring sidebar-inner or rail-surface', () => {
-    const blurRules = extractRules(stripped).filter((r) => /backdrop-filter\s*:\s*blur/.test(r.body))
-    const blurredSelectors = blurRules.flatMap((r) => splitSelectors(r.selector))
-    // Neither `sidebar-inner` nor `rail-surface` carries a blur (blur lives on the separate header and body siblings).
-    expect(blurredSelectors.some((s) => s.includes('sidebar-inner'))).toBe(false)
-    expect(blurredSelectors.some((s) => s.includes('rail-surface'))).toBe(false)
-    // Top bar covers sidebar header, rail header, chat header, and 52px route headers.
-    expect(blurredSelectors.some((s) => s.includes('[data-glass-bar="window"]'))).toBe(true)
-    expect(blurredSelectors.some((s) => s.includes('[data-sidebar="rail-header"]'))).toBe(true)
-    expect(blurredSelectors.some((s) => s.includes('[data-slot="sidebar-header"]'))).toBe(true)
-    expect(blurredSelectors.some((s) => s.includes('header[data-header-tier]'))).toBe(true)
+  test('omits sheens, mesh/noise backdrops, specular bevels, and user-bubble restyling', () => {
+    expect(stripped).not.toMatch(/linear-gradient|radial-gradient|feTurbulence/)
+    expect(stripped).not.toMatch(/inset\s+0\s+1px/)
+    expect(stripped).not.toContain('.bg-layer-3')
   })
 })

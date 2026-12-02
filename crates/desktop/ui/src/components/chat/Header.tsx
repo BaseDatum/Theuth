@@ -344,7 +344,7 @@ export function Header({
     if (openBrowserTile(host) !== null) useSessions.getState().setBrowserLive(session, false)
   }, [live, session, host])
   return (
-    <header ref={ref} {...drag.props} data-header-tier={tier} data-glass-bar="window" className="relative flex h-[52px] shrink-0 overflow-hidden">
+    <header ref={ref} {...drag.props} data-header-tier={tier} className="relative flex h-[52px] shrink-0 overflow-hidden">
       <div
         ref={rowRef}
         data-tauri-drag-region={region}

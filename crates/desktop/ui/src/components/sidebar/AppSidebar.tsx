@@ -227,10 +227,8 @@ export function AppSidebar({ session }: { session: string | undefined }) {
       {rail && (
         <div data-sidebar="rail-surface" className="absolute inset-y-0 right-0 z-10 flex w-(--sidebar-width-icon) flex-col items-center bg-sidebar">
           {/* The macOS traffic lights sit over the rail's top: this strip is theirs (and drags the window); the 3.5rem
-           * rail is narrower than they reach, so the header right of it adds the rest (`cornerPad`). Under Liquid Glass
-           * (`html[data-glass="on"]`), this 52 px cap also shows on web so the top glass bar runs full width. */}
-          <div data-sidebar="rail-header" data-tauri-drag-region={mac || undefined} className={cn('w-full shrink-0', mac ? 'h-[52px]' : 'hidden')} />
-          <div data-sidebar="rail-body" className="flex min-h-0 w-full flex-1 flex-col items-center">
+           * rail is narrower than they reach, so the header right of it adds the rest (`cornerPad`). */}
+          {mac && <div data-tauri-drag-region className="h-[52px] w-full shrink-0" />}
           <div className={cn('flex shrink-0 flex-col items-center gap-1 pb-1', !mac && 'pt-2')}>
             <RailTip label="Expand sidebar">
               <button type="button" className={RAIL_ITEM} aria-label="Expand sidebar" onClick={toggleSidebar}>
@@ -365,7 +363,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               </button>
             </RailTip>
           </div>
-          </div>
         </div>
       )}
       {(kept || !rail) && (
@@ -376,7 +373,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
         aria-hidden={rail || undefined}
       >
       <SidebarHeader
-        data-glass-bar={isMobile ? undefined : 'window'}
         data-tauri-drag-region={isMacDesktop() || undefined}
         className={cn('h-[52px] flex-row items-center', isMacDesktop() && 'pl-20')}
       >
@@ -404,7 +400,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           </Button>
         </div>
       </SidebarHeader>
-      <div data-sidebar="body" className="flex min-h-0 flex-1 flex-col">
       <SidebarContent ref={setScrollEl} className="gap-0 overflow-y-auto">
         <SidebarMenu className="px-1.5">
           <Capability required={attentionRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-inbox">
@@ -546,7 +541,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
-      </div>
       </div>
       )}
     </Sidebar>
