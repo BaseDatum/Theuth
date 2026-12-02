@@ -9,6 +9,7 @@ import {
 } from '@xyflow/react'
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useStore as useZustand } from 'zustand'
+import { MENU_EDIT_EVENT } from '@/lib/menuEditRouter'
 import { useDark } from '@/lib/theme'
 import { inkCss } from '../ink/colour'
 import { freshStrokes } from '../ink/marks'
@@ -1151,8 +1152,30 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         deleteSelection()
       }
     }
+    const onMenuEdit = (event: Event) => {
+      if (event.defaultPrevented) return
+      const action = (event as CustomEvent<string>).detail
+      if (action !== 'undo' && action !== 'redo') return
+      const active = document.activeElement
+      if (embedded && !wrap.current?.contains(active)) return
+      if (
+        active instanceof HTMLElement &&
+        (active.isContentEditable ||
+          active.closest('input, textarea, select, [role="dialog"], [contenteditable="true"], .bn-editor, .ProseMirror, .cm-editor, .xterm'))
+      ) {
+        return
+      }
+      event.preventDefault()
+      if (readOnly) return
+      if (action === 'redo') undo.redo()
+      else undo.undo()
+    }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener(MENU_EDIT_EVENT, onMenuEdit)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener(MENU_EDIT_EVENT, onMenuEdit)
+    }
   }, [deleteSelection, embedded, enter, readOnly, store, undo])
 
   // ---- the handle (§8.2) ----

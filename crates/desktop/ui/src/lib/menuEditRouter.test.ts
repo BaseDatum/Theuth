@@ -193,4 +193,44 @@ describe('routeMenuEdit', () => {
     })
     expect(execCommand).toHaveBeenCalledWith('undo')
   })
+
+  test('routes undo/redo in a CodeMirror search-panel input to native execCommand while keeping find on CodeMirror', () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const view = new EditorView({
+      state: EditorState.create({ doc: 'hello world' }),
+      parent: host,
+    })
+
+    const panels = document.createElement('div')
+    panels.className = 'cm-panels'
+    const searchInput = document.createElement('input')
+    searchInput.className = 'cm-textfield'
+    panels.appendChild(searchInput)
+    view.dom.appendChild(panels)
+
+    const execCommand = vi.fn(() => true)
+    const runCodeMirrorAction = vi.fn(() => true)
+
+    try {
+      expect(
+        routeMenuEdit('undo', {
+          doc: { activeElement: searchInput, execCommand },
+          runCodeMirrorAction,
+        }),
+      ).toEqual({ handled: true, target: 'native' })
+      expect(execCommand).toHaveBeenCalledWith('undo')
+      expect(runCodeMirrorAction).not.toHaveBeenCalled()
+
+      expect(
+        routeMenuEdit('find-next', {
+          doc: { activeElement: searchInput, execCommand },
+          runCodeMirrorAction,
+        }),
+      ).toEqual({ handled: true, target: 'codemirror' })
+      expect(runCodeMirrorAction).toHaveBeenCalledWith(view, 'find-next')
+    } finally {
+      view.destroy()
+    }
+  })
 })

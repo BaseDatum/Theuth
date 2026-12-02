@@ -88,8 +88,13 @@ export function routeMenuEdit(action: MenuEditAction, deps: MenuEditRouterDeps =
   }
 
   // CodeMirror 6 (knowledge editor, agent charter editor, chat cell editor).
+  // Native text inputs inside CodeMirror panels (e.g. `.cm-search` find/replace inputs) keep
+  // native undo/redo so ⌘Z edits the search input rather than the underlying document.
   const cmRoot = active.closest<HTMLElement>('.cm-editor')
-  if (cmRoot) {
+  const inCmPanelInput = Boolean(
+    cmRoot && (action === 'undo' || action === 'redo') && isNativeTextControl(active) && active.closest('.cm-panels'),
+  )
+  if (cmRoot && !inCmPanelInput) {
     const findView = deps.findCodeMirrorView ?? ((el: HTMLElement) => EditorView.findFromDOM(el))
     const view = findView(active as HTMLElement) ?? findView(cmRoot)
     if (!view) return { handled: false, target: 'codemirror' }

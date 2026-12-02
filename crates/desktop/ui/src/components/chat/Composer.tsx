@@ -54,6 +54,7 @@ import {
 import { attach, attachRef, drop, expand, type Pastes, reconcileShelved, type Shelf, tokenize, untoken } from '@/lib/pastes'
 import { pasteText } from '@/lib/paste-markdown'
 import { applyText } from '@/lib/text-edit'
+import { MENU_EDIT_EVENT } from '@/lib/menuEditRouter'
 import { isDesktop, touch } from '@/lib/platform'
 import { engineLabel, ownerUnreachable, parkIfOffline, retryNotOwner, routed, sessionDraining, useOwnerOffline } from '@/lib/owner'
 import { VIEW, isPrivate, usePrivate } from '@/lib/private'
@@ -809,6 +810,20 @@ export function Composer({
     ta.addEventListener('beforeinput', onBefore)
     return () => ta.removeEventListener('beforeinput', onBefore)
   }, [dictating])
+  // macOS Edit menu intercepts ⌘Z / ⇧⌘Z before onKeyDown: route dictation-buffer undo/redo here.
+  useEffect(() => {
+    const onMenuEdit = (event: Event) => {
+      if (event.defaultPrevented) return
+      const action = (event as CustomEvent<string>).detail
+      if (action !== 'undo' && action !== 'redo') return
+      const b = bufRef.current
+      if (!b || document.activeElement !== ref.current) return
+      event.preventDefault()
+      putBufRef.current(action === 'redo' ? dictationBuffer.redo(b) : dictationBuffer.undo(b))
+    }
+    window.addEventListener(MENU_EDIT_EVENT, onMenuEdit)
+    return () => window.removeEventListener(MENU_EDIT_EVENT, onMenuEdit)
+  }, [])
   // The landed text goes out once it is the box's text: Send/Steer pressed while dictating, or the spoken "send it" —
   // the same path as ⏎ / ⌘↩ (`gesture`; an empty box sends nothing), exactly once.
   useEffect(() => {
