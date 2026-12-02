@@ -86,19 +86,20 @@ pub(crate) fn init<R: Runtime>(app: &AppHandle<R>) {
         }));
     }
 
-    // Install delegates early on the main thread so cold-start push taps are observed even before
-    // the webview mounts and invokes `plugin:push|ready`. When `setup` already runs on the main
-    // thread (during `didFinishLaunchingWithOptions:`), install synchronously so UIKit/UNCenter
-    // delivers cold-launch notification responses to our delegate.
+    // Plugin `setup` runs inside `Builder::build()`, BEFORE `app.run()` enters `UIApplicationMain`:
+    // there is no `UIApplication` yet, so nothing here may touch `sharedApplication` (2.35.0 aborted
+    // on every launch doing exactly that). The notification-center delegate is safe to install now
+    // and must be, so cold-launch push taps reach it. The APNs `UIApplicationDelegate` methods are
+    // installed later: best-effort on the main thread below (a no-op while UIKit is not up yet), and
+    // always by `register()` right before `registerForRemoteNotifications`, which is the only path
+    // that makes UIKit call them.
     if let Some(mtm) = MainThreadMarker::new() {
         install_center_delegate(mtm);
-        if !install_app_delegate_methods(mtm) {
-            let _ = app.run_on_main_thread(|| {
-                if let Some(mtm) = MainThreadMarker::new() {
-                    let _ = install_app_delegate_methods(mtm);
-                }
-            });
-        }
+        let _ = app.run_on_main_thread(|| {
+            if let Some(mtm) = MainThreadMarker::new() {
+                let _ = install_app_delegate_methods(mtm);
+            }
+        });
     } else {
         let _ = app.run_on_main_thread(|| {
             if let Some(mtm) = MainThreadMarker::new() {
@@ -145,7 +146,11 @@ pub(crate) async fn register<R: Runtime>(
             resolve_pending(None);
             return;
         }
-        UIApplication::sharedApplication(mtm).registerForRemoteNotifications();
+        let Some(ui_app) = shared_application(mtm) else {
+            resolve_pending(None);
+            return;
+        };
+        ui_app.registerForRemoteNotifications();
     });
 
     if let Err(err) = dispatch {
@@ -176,7 +181,9 @@ pub(crate) async fn unregister<R: Runtime>(app: AppHandle<R>) -> Result<(), Stri
     let (tx, rx) = oneshot::channel::<()>();
     let dispatch = app.run_on_main_thread(move || {
         if let Some(mtm) = MainThreadMarker::new() {
-            UIApplication::sharedApplication(mtm).unregisterForRemoteNotifications();
+            if let Some(ui_app) = shared_application(mtm) {
+                ui_app.unregisterForRemoteNotifications();
+            }
         }
         let _ = tx.send(());
     });
@@ -257,13 +264,24 @@ async fn request_authorization() -> bool {
     rx.await.unwrap_or(false)
 }
 
+/// `UIApplication.sharedApplication`, or `None` before `UIApplicationMain` has created it.
+/// objc2-ui-kit's binding returns a non-null `Retained` and panics on nil, which aborts the app
+/// when called from plugin `setup` (it runs before the event loop starts).
+fn shared_application(_mtm: MainThreadMarker) -> Option<Retained<UIApplication>> {
+    // SAFETY: `+[UIApplication sharedApplication]` takes no arguments and returns the singleton or nil.
+    unsafe { msg_send![UIApplication::class(), sharedApplication] }
+}
+
 /// Idempotently add APNs delegate IMPs to `UIApplication.sharedApplication.delegate`'s class.
 fn install_app_delegate_methods(mtm: MainThreadMarker) -> bool {
     if APP_DELEGATE_INSTALLED.load(Ordering::Acquire) {
         return true;
     }
 
-    let app = UIApplication::sharedApplication(mtm);
+    let Some(app) = shared_application(mtm) else {
+        tracing::debug!("push: UIApplication not created yet; APNs delegate methods deferred");
+        return false;
+    };
     // SAFETY: called on the main thread; `delegate()` returns tao's live `AppDelegate`.
     let Some(delegate) = (unsafe { app.delegate() }) else {
         tracing::warn!("push: UIApplication.delegate is nil; cannot install APNs delegate methods");
