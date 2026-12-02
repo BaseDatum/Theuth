@@ -1,5 +1,5 @@
 // Multi-composer focus routing: with a session composer and a terminal composer (or two composers) mounted at once,
-// Ctrl+D dictation, streamed transcripts, focus-composer, and attach events must route ONLY to the focused composer —
+// Mod+D (⌘D / Ctrl+D) dictation, streamed transcripts, focus-composer, and attach events must route ONLY to the focused composer —
 // never mirroring into another mounted composer.
 import '../settings/test-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -10,6 +10,7 @@ import { TerminalComposer } from '@/components/cloud/TerminalComposer'
 import { TileHost } from '@/components/tiles/host'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { attachTo } from '@/lib/attach'
+import { isApple } from '@/lib/chord'
 import * as dictation from '@/lib/dictation'
 import { EMPTY, useDrafts } from '@/lib/drafts'
 import { useHotkeys } from '@/lib/hotkeys'
@@ -67,9 +68,12 @@ const textEvent = (id: string, utterance: number, shaped: string, final: boolean
   emit({ type: 'DictationText', id, utterance, text: shaped, shaped, final, command: null, actions: [] })
 const finished = (id = 'd1') => emit({ type: 'DictationFinished', id, reason: { reason: 'stopped' } })
 
-async function pressCtrlD(target: EventTarget) {
+async function pressDictate(target: EventTarget) {
+  const apple = isApple()
   await act(async () => {
-    target.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'd', code: 'KeyD', ctrlKey: true, bubbles: true, cancelable: true }))
+    target.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'd', code: 'KeyD', metaKey: apple, ctrlKey: !apple, bubbles: true, cancelable: true }),
+    )
   })
 }
 
@@ -147,16 +151,16 @@ afterEach(async () => {
   })
 })
 
-test('session pane + terminal composer: Ctrl+D while focused in session composer streams dictation ONLY into session composer', async () => {
+test('session pane + terminal composer: Mod+D while focused in session composer streams dictation ONLY into session composer', async () => {
   await mount(sessionAndTerminalLayout())
   const sessionBox = host.querySelector<HTMLTextAreaElement>('[data-testid="session-pane"] textarea')!
   const termBox = host.querySelector<HTMLTextAreaElement>('[data-testid="terminal-pane"] textarea')!
   expect(sessionBox).not.toBeNull()
   expect(termBox).not.toBeNull()
 
-  // Focus the session composer and press Ctrl+D.
+  // Focus the session composer and press Mod+D (⌘D on macOS).
   await act(async () => sessionBox.focus())
-  await pressCtrlD(sessionBox)
+  await pressDictate(sessionBox)
   await emit({ type: 'DictationStarted', id: 'd1' })
 
   expect(api.dictation_start).toHaveBeenCalledTimes(1)
@@ -175,7 +179,7 @@ test('session pane + terminal composer: Ctrl+D while focused in session composer
   expect(termBox.value).toBe('')
 })
 
-test('session pane + terminal composer: Ctrl+D while focused in terminal composer streams dictation ONLY into terminal composer', async () => {
+test('session pane + terminal composer: Mod+D while focused in terminal composer streams dictation ONLY into terminal composer', async () => {
   await mount(sessionAndTerminalLayout())
   const sessionBox = host.querySelector<HTMLTextAreaElement>('[data-testid="session-pane"] textarea')!
   const termBox = host.querySelector<HTMLTextAreaElement>('[data-testid="terminal-pane"] textarea')!
@@ -183,7 +187,7 @@ test('session pane + terminal composer: Ctrl+D while focused in terminal compose
   // Selecting the terminal tile keeps `usePanes.focused` on `SESSION` (tiles are frames), while DOM focus is in terminal composer.
   usePanes.setState({ selected: TERM_TILE })
   await act(async () => termBox.focus())
-  await pressCtrlD(termBox)
+  await pressDictate(termBox)
   await emit({ type: 'DictationStarted', id: 'd1' })
 
   expect(api.dictation_start).toHaveBeenCalledTimes(1)
@@ -201,13 +205,13 @@ test('session pane + terminal composer: Ctrl+D while focused in terminal compose
   expect(sessionBox.value).toBe('')
 })
 
-test('moving focus to terminal composer mid-dictation keeps stream bound to session composer and Ctrl+D stops it cleanly', async () => {
+test('moving focus to terminal composer mid-dictation keeps stream bound to session composer and Mod+D stops it cleanly', async () => {
   await mount(sessionAndTerminalLayout())
   const sessionBox = host.querySelector<HTMLTextAreaElement>('[data-testid="session-pane"] textarea')!
   const termBox = host.querySelector<HTMLTextAreaElement>('[data-testid="terminal-pane"] textarea')!
 
   await act(async () => sessionBox.focus())
-  await pressCtrlD(sessionBox)
+  await pressDictate(sessionBox)
   await emit({ type: 'DictationStarted', id: 'd1' })
   await textEvent('d1', 0, 'first part', false)
   expect(sessionBox.value).toBe('First part')
@@ -222,8 +226,8 @@ test('moving focus to terminal composer mid-dictation keeps stream bound to sess
   expect(sessionBox.value).toBe('First part second part')
   expect(termBox.value).toBe('')
 
-  // Pressing Ctrl+D stops the active dictation rather than starting a second one in the terminal composer.
-  await pressCtrlD(termBox)
+  // Pressing Mod+D stops the active dictation rather than starting a second one in the terminal composer.
+  await pressDictate(termBox)
   expect(api.dictation_stop).toHaveBeenCalledTimes(1)
   expect(api.dictation_stop).toHaveBeenCalledWith('d1')
   expect(api.dictation_start).toHaveBeenCalledTimes(1)
@@ -233,7 +237,7 @@ test('moving focus to terminal composer mid-dictation keeps stream bound to sess
   expect(termBox.value).toBe('')
 })
 
-test('two unpaned composers (pane=null): Ctrl+D and dictation text go only to whichever composer is focused', async () => {
+test('two unpaned composers (pane=null): Mod+D and dictation text go only to whichever composer is focused', async () => {
   usePanes.setState({ ws: null, leaves: [], focused: null, selected: null })
   useDrafts.setState({ by: { 'a:': EMPTY, 'b:': EMPTY } })
   await mount(
@@ -248,7 +252,7 @@ test('two unpaned composers (pane=null): Ctrl+D and dictation text go only to wh
   const boxB = host.querySelector<HTMLTextAreaElement>('[data-testid="comp-b"] textarea')!
 
   await act(async () => boxA.focus())
-  await pressCtrlD(boxA)
+  await pressDictate(boxA)
   await emit({ type: 'DictationStarted', id: 'd1' })
   await textEvent('d1', 0, 'only in a', true)
   await finished('d1')
@@ -257,7 +261,7 @@ test('two unpaned composers (pane=null): Ctrl+D and dictation text go only to wh
 
   api.dictation_start.mockResolvedValue('d2')
   await act(async () => boxB.focus())
-  await pressCtrlD(boxB)
+  await pressDictate(boxB)
   await emit({ type: 'DictationStarted', id: 'd2' })
   await textEvent('d2', 0, 'only in b', true)
   await finished('d2')

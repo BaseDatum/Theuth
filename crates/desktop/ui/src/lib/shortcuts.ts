@@ -7,6 +7,8 @@ import { isApple } from '@/lib/chord'
 import { container } from '@/lib/platform'
 
 const KEY = 'shortcuts'
+export const SHORTCUTS_VERSION_KEY = 'shortcuts-version'
+export const SHORTCUTS_SCHEMA_VERSION = 1
 
 export type ShortcutId =
   | 'new-chat'
@@ -51,7 +53,7 @@ export const DEFS: Record<ShortcutId, Def> = {
   'copy-last-response': { label: 'Copy last response', chord: 'Mod+Shift+C', scope: 'window' },
   'copy-last-code': { label: 'Copy last code block', chord: 'Mod+Shift+Semicolon', scope: 'window' },
   shortcuts: { label: 'Show shortcuts', chord: 'Mod+Slash', scope: 'window' },
-  dictate: { label: 'Dictate', chord: 'Control+D', scope: 'window', inEditable: true },
+  dictate: { label: 'Dictate', chord: 'Mod+D', scope: 'window', inEditable: true },
   // 96 §0.1: registered by the Rust shell (`voice_key_bind`), not by `App.tsx`; adjacent to `dictate` on purpose.
   // 149 D16: ⌃S on macOS; Ctrl+Alt+Space elsewhere (the companions' §8 table mirrors it); a persisted override wins.
   // `container() === 'macos'` is `hotkeys.ts`'s `isMacDesktop()`, inlined: hotkeys.ts imports this module (cycle at init).
@@ -81,17 +83,54 @@ type Store = {
   set(id: ShortcutId, chord: string): void
 }
 
-function load(): Record<ShortcutId, string> {
+type ShortcutsStorage = Pick<Storage, 'getItem' | 'setItem'>
+
+/**
+ * One-time idempotent migration of persisted `localStorage['shortcuts']`.
+ * - v1: moves a stored legacy `dictate: 'Control+D'` to the new ⌘D default (`fallback('dictate')`)
+ *   by dropping the override so `loadShortcuts()` resolves it to the platform default (`Super+D` on
+ *   Apple, `Control+D` elsewhere). Any other custom chord is kept.
+ */
+export function migrateShortcuts(storage: ShortcutsStorage | undefined = globalThis.localStorage): boolean {
+  if (!storage) return false
+  try {
+    const version = Number(storage.getItem(SHORTCUTS_VERSION_KEY) ?? '0')
+    if (Number.isFinite(version) && version >= SHORTCUTS_SCHEMA_VERSION) return false
+    const raw = storage.getItem(KEY)
+    if (raw !== null) {
+      try {
+        const parsed: unknown = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const saved = parsed as Record<string, unknown>
+          if (saved.dictate === 'Control+D') {
+            delete saved.dictate
+            storage.setItem(KEY, JSON.stringify(saved))
+          }
+        }
+      } catch {}
+    }
+    storage.setItem(SHORTCUTS_VERSION_KEY, String(SHORTCUTS_SCHEMA_VERSION))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function loadShortcuts(storage: ShortcutsStorage | undefined = globalThis.localStorage): Record<ShortcutId, string> {
+  migrateShortcuts(storage)
   const base = Object.fromEntries(IDS.map((id) => [id, fallback(id)])) as Record<ShortcutId, string>
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Record<ShortcutId, string>>
-    for (const id of IDS) if (typeof saved[id] === 'string') base[id] = saved[id]
+    const raw = storage?.getItem(KEY)
+    if (raw) {
+      const saved = JSON.parse(raw) as Partial<Record<ShortcutId, string>>
+      for (const id of IDS) if (typeof saved[id] === 'string') base[id] = saved[id]
+    }
   } catch {}
   return base
 }
 
 export const useShortcuts = create<Store>()((set, get) => ({
-  chords: load(),
+  chords: loadShortcuts(),
   set: (id, chord) => {
     const chords = { ...get().chords, [id]: chord }
     // Only overrides are persisted, so a default that changes in a release reaches everyone who kept it.

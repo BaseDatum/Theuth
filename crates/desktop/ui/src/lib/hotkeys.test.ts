@@ -52,6 +52,7 @@ beforeEach(() => {
   useShortcuts.setState({
     chords: {
       ...useShortcuts.getState().chords,
+      dictate: fallback('dictate'),
       'workspace-switcher': fallback('workspace-switcher'),
       'new-workspace': fallback('new-workspace'),
     },
@@ -184,4 +185,27 @@ test('useHotkeys invokes desktop_zoom on desktop Tauri (even inside inputs) and 
   input.dispatchEvent(iosEvent)
   expect(iosEvent.defaultPrevented).toBe(false)
   expect(mockInvoke).not.toHaveBeenCalled()
+})
+
+test('useHotkeys dispatches theuth:dictate on ⌘D (not ⌃D) on macOS even in an input and calls preventDefault', async () => {
+  setPlatform(true)
+  const host = await mountHost()
+  const input = host.querySelector('input')!
+  const dictated = vi.fn()
+  window.addEventListener('theuth:dictate', dictated)
+  try {
+    // ⌃D must NOT trigger dictation on macOS (leaves native deleteForward: alone)
+    const ctrlD = new KeyboardEvent('keydown', { code: 'KeyD', key: 'd', ctrlKey: true, bubbles: true, cancelable: true })
+    input.dispatchEvent(ctrlD)
+    expect(dictated).not.toHaveBeenCalled()
+    expect(ctrlD.defaultPrevented).toBe(false)
+
+    // ⌘D triggers dictation and prevents WebView/browser default
+    const cmdD = new KeyboardEvent('keydown', { code: 'KeyD', key: 'd', metaKey: true, bubbles: true, cancelable: true })
+    input.dispatchEvent(cmdD)
+    expect(dictated).toHaveBeenCalledTimes(1)
+    expect(cmdD.defaultPrevented).toBe(true)
+  } finally {
+    window.removeEventListener('theuth:dictate', dictated)
+  }
 })

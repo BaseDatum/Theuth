@@ -9,8 +9,10 @@ import { type PointerEvent as ReactPointerEvent, type RefObject, useEffect, useR
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { FrameSource, VisualFrame } from '@/lib/audio/types'
+import { label } from '@/lib/chord'
 import { haptics } from '@/lib/haptics'
 import { type Act, CANCEL_PX, HOLD_MS, type Hold, IDLE, step, type Verb } from '@/lib/hold'
+import { useShortcuts } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import { type Anchor, type Exit, type LayerHandle, SendNote, type Stage, VoiceLayer, ms } from './VoiceHold'
 
@@ -40,6 +42,7 @@ export function MicButton({
   onStage: (stage: Stage) => void
 }) {
   const [hold, setHold] = useState<Hold>(IDLE)
+  const dictateChord = useShortcuts((s) => s.chords.dictate)
   const [layer, setLayer] = useState<{ anchor: Anchor; exit: Exit } | null>(null)
   /** The 420 ms bin wiggle after a slide-left; the reducer is already idle. */
   const [cancelled, setCancelled] = useState(false)
@@ -211,7 +214,7 @@ export function MicButton({
               <MicGlyph className="size-5" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>{reason ?? 'Dictation (Ctrl+D) · hold to record a voice note · slide up to lock, left to cancel'}</TooltipContent>
+          <TooltipContent>{reason ?? `Dictation (${label(dictateChord)}) · hold to record a voice note · slide up to lock, left to cancel`}</TooltipContent>
         </Tooltip>
       )}
     </>
