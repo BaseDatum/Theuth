@@ -23,8 +23,46 @@ const MAX_EXT_LEN: usize = 16;
 
 /// Whether `ext` is safe to append to a blob filename: empty (extensionless),
 /// or a short ASCII alphanumeric token (no `.`, `..`, `/`, `\`, or whitespace).
-fn valid_ext(ext: &str) -> bool {
+pub fn valid_ext(ext: &str) -> bool {
     ext.len() <= MAX_EXT_LEN && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Whether `ext` is an image extension (rendered inline as `![name](attachments/…)`).
+pub fn is_image_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg"
+    )
+}
+
+/// Decoded byte cap for an attachment with extension `ext` (UI parity: images/svg 5 MiB,
+/// audio 16 MiB, PDFs and generic files 32 MiB).
+pub fn cap_for_ext(ext: &str) -> usize {
+    if is_image_ext(ext) {
+        MAX_IMAGE
+    } else {
+        match ext.to_ascii_lowercase().as_str() {
+            "pdf" => MAX_PDF,
+            "m4a" | "mp4" | "webm" | "ogg" | "opus" | "mp3" | "wav" => MAX_AUDIO,
+            _ => MAX_GENERIC,
+        }
+    }
+}
+
+/// Validate `ext` and check that `len` bytes fit within its UI size cap.
+pub fn validate_attachment(len: usize, ext: &str) -> Result<(), String> {
+    if !valid_ext(ext) {
+        return Err(format!("invalid attachment extension {ext:?}"));
+    }
+    let cap = cap_for_ext(ext);
+    if len > cap {
+        return Err(if ext.is_empty() {
+            format!("attachment is {len} bytes; the cap is {cap}")
+        } else {
+            format!("attachment is {len} bytes; the cap for .{ext} is {cap}")
+        });
+    }
+    Ok(())
 }
 
 /// Validate `ext` and the size cap for its kind, then decode base64 `bytes`
@@ -33,24 +71,9 @@ pub fn decode_attachment(bytes: String, ext: &str) -> RpcResult<Vec<u8>> {
     if !valid_ext(ext) {
         return Err(failed(format!("invalid attachment extension {ext:?}")));
     }
-    let cap = match ext.to_ascii_lowercase().as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => MAX_IMAGE,
-        "pdf" => MAX_PDF,
-        "m4a" | "mp4" | "webm" | "ogg" | "opus" | "mp3" | "wav" => MAX_AUDIO,
-        _ => MAX_GENERIC,
-    };
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(bytes)
         .map_err(|e| failed(format!("bad base64: {e}")))?;
-    if bytes.len() > cap {
-        return Err(failed(if ext.is_empty() {
-            format!("attachment is {} bytes; the cap is {cap}", bytes.len())
-        } else {
-            format!(
-                "attachment is {} bytes; the cap for .{ext} is {cap}",
-                bytes.len()
-            )
-        }));
-    }
+    validate_attachment(bytes.len(), ext).map_err(failed)?;
     Ok(bytes)
 }
