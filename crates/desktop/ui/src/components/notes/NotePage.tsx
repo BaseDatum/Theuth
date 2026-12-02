@@ -19,15 +19,17 @@ import {
   TableOfContents,
   Trash2,
 } from 'lucide-react'
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Streamdown } from 'streamdown'
+import { type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type Components, Streamdown } from 'streamdown'
 import { notify as toast } from '@/lib/notify'
 import { BoardReader } from '@/components/board/BoardReader'
 import { NoteKernelPill } from '@/components/cells/NoteKernelPill'
+import { CitationLink, CitationsProvider, useOpenCite } from '@/components/chat/Citations'
 import { prefillDraft } from '@/components/chat/Composer'
 import { markdownComponents, plugins, rehypePlugins, shikiTheme } from '@/components/chat/MessageAssistant'
 import { FenceContext } from '@/components/chat/surface/FenceContext'
 import { Action, DocumentPage, ownedByMeeting, useNotebookBack } from '@/components/editor/DocumentPage'
+import { isAttachmentPath } from '@/components/editor/noteImages'
 import { type LiveDocument, useDocument } from '@/components/editor/useDocument'
 import { UndoAgentAction } from '@/components/knowledge/Document'
 import { ChatPicker } from '@/components/notes/ChatPicker'
@@ -67,14 +69,16 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Skeleton } from '@/components/ui/skeleton'
 import { type AttachRef, subtitle } from '@/lib/attach'
 import { isApple, label as chordLabel, matches as matchesChord } from '@/lib/chord'
+import { parseTheuthHref } from '@/lib/citations'
 import type { DocStatus, EngineProvider, SaveState } from '@/lib/doc/provider'
-import { fmtBytes } from '@/lib/files'
+import { fmtBytes, pin, resolveFile, unpin } from '@/lib/files'
 import { usePointerCoarse } from '@/lib/mobile'
 import { EMPTY, useNoteChat } from '@/lib/note-chat'
 import { openExternal } from '@/lib/platform'
 import { canPopout, closePopout, isSoloPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { fullAt } from '@/lib/time'
+import { useEngines } from '@/link/engines'
 import type { SnapshotInfo } from '@/rpc/bindings/method.document.output'
 import { on } from '@/store/sessions'
 import { cn } from '@/lib/utils'
@@ -647,6 +651,87 @@ const PREVIEW_SETTLED: FenceContext = { running: false, hasLaterAssistant: false
 const SNAPSHOT_MD_CLASS =
   '[&_h1]:mb-2 [&_h1]:text-xl [&_h1]:leading-7 [&_h1]:font-semibold [&_h2]:mb-1.5 [&_h2]:mt-5 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mt-3.5 [&_h3]:text-base [&_h3]:font-semibold [&_p]:my-1.5 [&_p]:leading-relaxed [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_li]:leading-relaxed [&_blockquote]:border-l-2 [&_blockquote]:border-border-strong [&_blockquote]:pl-3 [&_blockquote]:text-fg-secondary [&_a]:underline [&_a]:underline-offset-2 [&_pre]:rounded-xl [&_table]:w-max [&_table]:min-w-full [&_table_th]:font-semibold [&_table_th]:wrap-normal'
 
+/** Render locator-free `theuth://notes/<id>` links as readable note-link pills; delegate other links to `CitationLink`. */
+function SnapshotLink({ node: _node, href, children, ...rest }: ComponentProps<'a'> & { node?: unknown }) {
+  const openCite = useOpenCite()
+  const cite = href ? parseTheuthHref(href) : null
+  if (cite && cite.kind === 'notes' && cite.locator === null) {
+    return (
+      <a
+        href={href}
+        {...rest}
+        className="inline-flex items-center gap-1 rounded bg-layer-2/80 px-1.5 py-0.5 align-baseline text-xs font-medium text-foreground no-underline hover:bg-layer-2"
+        onClick={(e) => {
+          e.preventDefault()
+          openCite(cite)
+        }}
+      >
+        <FileText className="size-3 shrink-0 text-fg-secondary" />
+        <span>{children}</span>
+      </a>
+    )
+  }
+  return (
+    <CitationLink href={href} {...rest}>
+      {children}
+    </CitationLink>
+  )
+}
+
+/** Resolve relative `attachments/…` image paths through `resolveFile` (pinned while mounted). */
+function SnapshotImage({ node: _node, src, alt, ...rest }: ComponentProps<'img'> & { node?: unknown }) {
+  const api = useApi()
+  const active = useEngines((s) => s.active)
+  const attachment = typeof src === 'string' && isAttachmentPath(src) ? src : null
+  const [resolved, setResolved] = useState<string | null>(() => {
+    if (!attachment) return src ?? null
+    const immediate = resolveFile(api, attachment, active)
+    return typeof immediate === 'string' ? immediate : null
+  })
+
+  useEffect(() => {
+    if (!attachment) {
+      setResolved(src ?? null)
+      return
+    }
+    let cancelled = false
+    pin(attachment)
+    const r = resolveFile(api, attachment, active)
+    if (typeof r === 'string') {
+      setResolved(r)
+    } else {
+      setResolved(null)
+      void r.then(
+        (url) => {
+          if (!cancelled) setResolved(url)
+        },
+        () => {
+          if (!cancelled) setResolved('')
+        },
+      )
+    }
+    return () => {
+      cancelled = true
+      unpin(attachment)
+    }
+  }, [api, active, attachment, src])
+
+  if (attachment && !resolved) {
+    return (
+      <span className="my-2 inline-block rounded-lg border border-border-subtle bg-layer-2/60 px-2.5 py-1 text-xs text-fg-tertiary">
+        {alt || attachment}
+      </span>
+    )
+  }
+  return <img src={resolved ?? undefined} alt={alt} className="my-4 max-w-full rounded-lg" {...rest} />
+}
+
+const snapshotMarkdownComponents: Components = {
+  ...markdownComponents,
+  a: SnapshotLink,
+  img: SnapshotImage,
+}
+
 /** Read-only markdown renderer for version-history snapshot previews (matches chat/artifact markdown). */
 function SnapshotMarkdownPreview({ text }: { text: string }) {
   const onClick = (e: MouseEvent<HTMLDivElement>) => {
@@ -657,19 +742,21 @@ function SnapshotMarkdownPreview({ text }: { text: string }) {
   }
   return (
     <div onClickCapture={onClick} className="text-sm text-foreground">
-      <FenceContext value={PREVIEW_SETTLED}>
-        <Streamdown
-          mode="static"
-          plugins={plugins}
-          rehypePlugins={rehypePlugins}
-          components={markdownComponents}
-          shikiTheme={shikiTheme}
-          linkSafety={{ enabled: false }}
-          className={SNAPSHOT_MD_CLASS}
-        >
-          {text}
-        </Streamdown>
-      </FenceContext>
+      <CitationsProvider text={text}>
+        <FenceContext value={PREVIEW_SETTLED}>
+          <Streamdown
+            mode="static"
+            plugins={plugins}
+            rehypePlugins={rehypePlugins}
+            components={snapshotMarkdownComponents}
+            shikiTheme={shikiTheme}
+            linkSafety={{ enabled: false }}
+            className={SNAPSHOT_MD_CLASS}
+          >
+            {text}
+          </Streamdown>
+        </FenceContext>
+      </CitationsProvider>
     </div>
   )
 }
