@@ -118,3 +118,38 @@ test('184: in a mesh a note served away from its home gets the chip and the bann
   expect(html).toContain('On xeus · offline')
   expect(html).toContain('xeus is offline')
 })
+
+test('desktop rail renders inside aside with optional railClassName and omits aside when rail is null', () => {
+  const withRail = renderToStaticMarkup(
+    createElement(QueryClientProvider, {
+      client: new QueryClient(),
+      children: createElement(DocumentPage, {
+        backTo: '/notes',
+        backLabel: 'Back',
+        band: false,
+        title: 'A note',
+        rail: createElement('nav', { className: 'note-outline' }, 'Outline'),
+        railClassName: 'w-[236px]',
+        live: { provider: null, status: { kind: 'connecting' }, error: null } as never,
+      }),
+    }),
+  )
+  expect(withRail).toContain('<aside')
+  expect(withRail).toContain('w-[236px]')
+  expect(withRail).toContain('class="note-outline"')
+
+  const withoutRail = renderToStaticMarkup(
+    createElement(QueryClientProvider, {
+      client: new QueryClient(),
+      children: createElement(DocumentPage, {
+        backTo: '/notes',
+        backLabel: 'Back',
+        band: false,
+        title: 'A note',
+        rail: null,
+        live: { provider: null, status: { kind: 'connecting' }, error: null } as never,
+      }),
+    }),
+  )
+  expect(withoutRail).not.toContain('<aside')
+})

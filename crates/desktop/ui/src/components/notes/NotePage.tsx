@@ -396,10 +396,11 @@ export function SaveStatus({
   fallbackUpdatedMs?: number
 }) {
   const canSub = typeof provider.onSaveState === 'function'
+  const getSaveSnapshot = () => (canSub ? provider.saveState : IDLE_SAVE)
   const save = useSyncExternalStore(
     canSub ? (cb) => provider.onSaveState(cb) : noopUnsub,
-    () => (canSub ? provider.saveState : IDLE_SAVE),
-    () => IDLE_SAVE,
+    getSaveSnapshot,
+    getSaveSnapshot,
   )
   const [justSaved, setJustSaved] = useState(false)
   const lastSeenSave = useRef<number | null>(save.lastSavedAt)

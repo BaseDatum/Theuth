@@ -39,7 +39,7 @@ export function extractFragmentText(fragment: Y.XmlFragment): string {
       }
     }
     for (let i = 0; i < container.length; i++) {
-      const child = container.get(i)
+      const child: unknown = container.get(i)
       if (child instanceof Y.XmlText) {
         inline += xmlTextPlain(child)
       } else if (child instanceof Y.XmlElement) {
