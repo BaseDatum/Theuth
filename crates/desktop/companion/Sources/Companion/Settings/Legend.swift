@@ -140,14 +140,11 @@ struct LegendView: View {
                 ForEach(model.keys.bindings(in: scope)) { b in
                     row(b.label, chord(b), lost: b.chord == nil && b.defaultChord != nil)
                 }
-                if scope == .askBar, let hold = model.keys.chord(for: .openPanel) {
-                    row("Hold to talk · release to send in 3 s", "hold \(hold.symbol)")
-                }
             }
             Divider().padding(.horizontal, 14).padding(.top, 8)
             VStack(alignment: .leading, spacing: 4) {
                 if let n = model.hotkeyNotice { Text(n).font(.caption).foregroundColor(.failed) }
-                Text("Panel and Ask bar keys fire only while that surface is key, so they never collide with other apps — which is why the global set stays tiny.")
+                Text("Local panel keys fire only while that surface is key, so they never collide with other apps — which is why the global set stays tiny.")
                     .font(.caption).foregroundColor(.tertiary)
                 HStack {
                     Button(action: onSettings) { Text("Change in Settings…  ⌘,").font(.subheadline) }.buttonStyle(.plain).foregroundColor(.primary)

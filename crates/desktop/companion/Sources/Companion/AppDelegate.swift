@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var rail: RailController!
     private var panel: PanelController!
     private var statusItem: NSStatusItem!
-    var askBar: AskBarController! // W3 (AskBar/AskBarInstall.swift)
+    private var suggestionCard: DictionarySuggestionCard! // 153 §6.4, anchored on PillController.shared
     let legend = LegendController() // W6: the keyboard-shortcuts legend
     private var subs = Set<AnyCancellable>()
     private var probeLoggedPending = false
@@ -21,26 +21,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rail = RailController(store: store)
         panel = PanelController(store: store)
         rail.onMark = { [weak self] mark in self?.markClicked(mark) }
+        suggestionCard = DictionarySuggestionCard(store: store)
 
-        // W6: the saved global chords are probed against other apps' registrations before KeyboardShortcuts
-        // registers them (fallback to the default with a notice, never a dialog).
-        // 149 W1: never in a probe — a second instance beside the login item shares its UserDefaults suite, and the
-        // exclusive-registration probe would read the real companion's own chords as "held by another app" and persist nil.
+        // One-time orphaned KeyboardShortcuts cleanup and global hotkey startup.
         if !Flags.anyProbe { Hotkeys.start(SettingsModel.shared) }
-        // 149s K1: the panel key's tap toggles the Attention panel (empty state included), its hold talks; the Ask bar key
-        // toggles the Ask bar only. Both halves of the panel key go through `AskBarController`'s hold machine (key-down in
-        // `installAskBar`); 130-W3's "Attention panel when something needs you, else the Ask bar" is gone.
-        KeyboardShortcuts.onKeyUp(for: .openPanel) { [weak self] in
-            guard let self, Flags.probe == nil else { return }
-            self.askBar.hotkeyUp()
-        }
-        KeyboardShortcuts.onKeyUp(for: .openAskBar) { [weak self] in
-            guard let self, !AskFlags.automated else { return }
-            self.askBar.toggle()
-        }
-        installW1(rail: rail, attention: panel) // 149 W1: agents panel + hotkey, rail pills' clicks, the W1 probes (W1Install.swift)
-        installPointAndSay() // 149 W2: the voice key (PointAndSay/PointController.swift)
+        installW1(rail: rail, attention: panel) // agents panel (mouse/menu), rail pills' clicks, W1 probes
+        installPointAndSay() // the 3 global hotkeys (Dictation ⌃⌥D, Agent ⌃⇧Space, Point & ask ⌃S) + probes
         island.install() // 149 W3
+        store.onAskBar = { [weak self] in
+            self?.panel.close(returnKey: false)
+            self?.openTypedAgent()
+        }
         store.onLegend = { [weak self] in self?.showLegend() }
         store.onSettings = { NotificationsInstaller.shared?.settings.show(activate: true) }
         legend.onSettings = { NotificationsInstaller.shared?.settings.show(activate: true) }
@@ -65,7 +56,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         EventKitSource.install(store: store) // 158 W2: the macOS calendar source (Calendar/EventKitSource.swift); needs the client
 
         if let seconds = Flags.probe { runProbe(seconds) }
-        installAskBar(attention: panel) // W3: panel, key-down half of the hotkey, --ask / --ask-probe
         NotificationsInstaller.install(into: self) // W2: notifications · breakpoints · Settings · menu items
     }
 
@@ -144,17 +134,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func statusMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(withTitle: "Open theuth", action: #selector(openTheuth), keyEquivalent: "")
+        menu.addItem(withTitle: "Ask theuth…", action: #selector(askFromMenu), keyEquivalent: "")
         let shortcuts = menu.addItem(withTitle: "Keyboard shortcuts…", action: #selector(showLegend), keyEquivalent: "/") // W6
         shortcuts.keyEquivalentModifierMask = .command
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit theuth", action: #selector(quitTheuth), keyEquivalent: "q") // W7: the whole app, one quit
         menu.addItem(withTitle: "Quit theuth Companion", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
-        menu.items.forEach { $0.target = $0.action == #selector(openTheuth) || $0.action == #selector(showLegend) || $0.action == #selector(quitTheuth) ? self : nil }
-        askBar.addMenuItem(to: menu) // W3
+        menu.items.forEach { $0.target = $0.action == #selector(openTheuth) || $0.action == #selector(askFromMenu) || $0.action == #selector(showLegend) || $0.action == #selector(quitTheuth) ? self : nil }
         NotificationsInstaller.shared?.appendMenu(menu) // W2: Pause notifications ▸ · Launch at login · Settings…
         AgentsPanelController.shared?.addMenuItem(to: menu) // 149 W1
         return menu
     }
+
+    @objc private func askFromMenu() { openTypedAgent() }
 
     /// W7 (Sky, 2026-10-07 21:00): "Open theuth" shows the view the user had open last — activate the running
     /// main app without a route; launch it plainly when it is not running; the `theuth://new` link only as the
@@ -212,11 +204,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !app.terminate() { Log.write("terminate refused; forcing"); _ = app.forceTerminate() }
     }
 
-    /// W6: the legend under the status item; from the panel/Ask bar (⌘/) it replaces that surface.
+    /// W6: the legend under the status item; from the panel (⌘/) it replaces that surface.
     @objc func showLegend() {
         guard Flags.probe == nil else { return }
         panel.close(returnKey: false)
-        askBar.close(returnKey: false)
+        PillController.shared.dismiss()
         legend.toggle(anchor: statusItem.button?.window?.frame ?? .zero)
     }
 

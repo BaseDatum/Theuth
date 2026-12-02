@@ -78,7 +78,8 @@ enum PicturesProbe {
 
         let card = MarkdownStreamProbe.card()
         var s = AnswerCardState()
-        s.begin(question: "show me the week", kind: .ask)
+        s.begin(question: "show me the week")
+        s.expanded = true
         s.text = head; s.phase = .answer
         card.state = s
         card.show(near: .zero, key: false)
@@ -104,19 +105,20 @@ enum PicturesProbe {
     }
 
     static func runThinking() -> Never {
-        for kind in [AnswerCardState.Kind.ask, .voiceNote] { thinking(kind) }
+        for expanded in [true, false] { thinking(expanded: expanded) }
         log("done", prefix: "probe-thinking")
         exit(0)
     }
 
     /// Reasoning streams for 2.4 s (16 fragments, more than the six-line tail), then the answer's first text, then the finish.
-    private static func thinking(_ kind: AnswerCardState.Kind) {
-        let name = kind == .ask ? "ask" : "voice"
+    private static func thinking(expanded: Bool) {
+        let name = expanded ? "expanded" : "collapsed"
         let card = MarkdownStreamProbe.card()
         var router = AskRouter()
         router.sent(on: "desk", question: "what changed?")
         var s = AnswerCardState()
-        s.begin(question: "what changed?", kind: kind)
+        s.begin(question: "what changed?")
+        s.expanded = expanded
         s.status = "thinking"
         card.state = s
         card.show(near: .zero, key: false)

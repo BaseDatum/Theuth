@@ -39,7 +39,7 @@ enum MarkdownStreamProbe {
         let card = Self.card()
 
         var s = AnswerCardState()
-        s.begin(question: "this is a test", kind: .ask)
+        s.begin(question: "this is a test")
         s.status = "thinking"
         s.expanded = expanded
         card.state = s

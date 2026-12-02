@@ -3,30 +3,37 @@ import Carbon.HIToolbox
 import CompanionCore
 import KeyboardShortcuts
 
-extension KeyboardShortcuts.Name {
-    /// `⌃⇧Space` (D6), rebindable through the table (`KeyAction.openPanel`).
-    static let openPanel = Self("openPanel", default: .init(.space, modifiers: [.control, .shift]))
-    /// Unbound by default (`KeyAction.openAskBar`).
-    static let openAskBar = Self("openAskBar")
-    /// 149 W1: `⌃⇧A` toggles the agents panel (`KeyAction.openAgents`).
-    static let openAgents = Self("openAgents", default: .init(.a, modifiers: [.control, .shift]))
-}
-
-/// The `anywhere` scope: the table's global rows pushed into KeyboardShortcuts (Carbon registration), the
-/// macOS reserved list and the "another app holds it" probe (W6 item 4d). The table is the source of truth;
-/// KeyboardShortcuts' own UserDefaults entry is rewritten from it at launch and on every change.
+/// The `anywhere` scope: macOS reserved list, the "another app holds it" probe, and startup cleanup of orphaned
+/// `KeyboardShortcuts_*` defaults for removed global hotkeys. The three active global hotkeys (Dictation `⌃⌥D`,
+/// Agent `⌃⇧Space`, Point & ask `⌃S`) are registered by `PointController.applyHotkey`.
 @MainActor
 enum Hotkeys {
-    /// 149: a global row is probed and registered only once it is listed here — W1 adds `.openAgents`, W2 `.voiceKey`,
-    /// W3 `.meetingPtt`/`.meetingEye`; an unlisted row's chord is data for Settings › Keys and the Windows twin.
-    static let names: [KeyAction: KeyboardShortcuts.Name] = [.openPanel: .openPanel, .openAskBar: .openAskBar,
-                                                             .meetingPtt: .meetingPtt, .meetingEye: .meetingEye, // 149 W3
-                                                             .openAgents: .openAgents, // 149 W1
+    /// Legacy removed global shortcut names cleared on startup so Carbon never keeps orphaned chords.
+    static let legacyNames: [KeyboardShortcuts.Name] = [
+        KeyboardShortcuts.Name("openPanel"),
+        KeyboardShortcuts.Name("openAskBar"),
+        KeyboardShortcuts.Name("openAgents"),
+        KeyboardShortcuts.Name("commandKey"),
+        KeyboardShortcuts.Name("commandEscapeHeld"),
+        KeyboardShortcuts.Name("meetingPtt"),
+        KeyboardShortcuts.Name("meetingEye"),
     ]
 
-    /// Launch: resolve the saved global chords against the registrar (fallback to the default with a notice),
-    /// persist the outcome, then hand every global row to KeyboardShortcuts.
+    static let names: [KeyAction: KeyboardShortcuts.Name] = [:]
+
+    /// Clear orphaned `KeyboardShortcuts_*` defaults for removed global hotkeys (idempotent).
+    static func clearLegacyShortcuts() {
+        for name in legacyNames {
+            if KeyboardShortcuts.getShortcut(for: name) != nil {
+                KeyboardShortcuts.setShortcut(nil, for: name)
+                Log.write("hotkey: cleared orphaned \(name.rawValue)")
+            }
+        }
+    }
+
+    /// Launch: clear orphaned legacy shortcuts, then resolve any `Hotkeys.names` entries against the registrar.
     static func start(_ model: SettingsModel) {
+        clearLegacyShortcuts()
         var table = model.value.keys
         var notices: [String] = []
         for b in table.bindings(in: .anywhere) where names[b.action] != nil {

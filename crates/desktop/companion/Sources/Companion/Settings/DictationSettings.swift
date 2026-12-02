@@ -12,10 +12,10 @@ struct DictationSettingsTab: View {
     var body: some View {
         Form {
             Toggle("Open the mic on key-down", isOn: $micOnKeyDown)
-            caption("The microphone opens the moment the panel key goes down, so the first words are not lost. A tap (under \(Int(AskVoiceMachine.holdThreshold * 1000)) ms) throws the audio away and never starts a dictation — the OS mic light blinks for it. Off: the mic opens at the hold, as before.")
+            caption("The microphone opens the moment the Agent key goes down, so the first words are not lost. A tap (under \(Int(AskVoiceMachine.holdThreshold * 1000)) ms) throws the audio away and opens typed input instead — the OS mic light blinks for it. Off: the mic opens at the hold.")
             Divider()
             LabeledContent("Learn from my corrections") { Text("theuth › Settings › Voice").foregroundStyle(.secondary) }
-            caption("An engine setting (`voice.history.learn`, on by default): the companion reports what you actually sent after a dictation; the engine proposes a dictionary entry when the same change repeats, as a card under the Ask bar. Change it in theuth's Settings › Voice.")
+            caption("An engine setting (`voice.history.learn`, on by default): the companion reports what you actually sent after a dictation; the engine proposes a dictionary entry when the same change repeats, as a card above the waveform pill. Change it in theuth's Settings › Voice.")
             Divider()
             AppProfilesSection() // 153 D2: Dictate anywhere + Apps (`AppProfilesSettings.swift`)
             Divider()

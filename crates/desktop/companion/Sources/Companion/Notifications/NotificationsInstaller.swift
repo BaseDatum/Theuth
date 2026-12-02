@@ -10,7 +10,6 @@ final class NotificationsInstaller: NSObject {
 
     let notifier: Notifier
     let settings: SettingsWindowController
-    let doubleTap = DoubleTapSource()
     private weak var app: AppDelegate?
 
     static func install(into app: AppDelegate) {
@@ -22,20 +21,12 @@ final class NotificationsInstaller: NSObject {
     private init(app: AppDelegate) {
         self.app = app
         notifier = Notifier(store: app.store, dryRun: Flags.probeNotify != nil) { [weak app] id in app?.openPanel(on: id) }
-        settings = SettingsWindowController(store: app.store, notifier: notifier, doubleTap: doubleTap)
+        settings = SettingsWindowController(store: app.store, notifier: notifier)
         super.init()
     }
 
     private func start() {
         notifier.start()
-        doubleTap.onDoubleTap = { [weak self] in
-            guard Flags.anyProbe == false else { return }
-            self?.app?.togglePanel()
-        }
-        if SettingsModel.shared.value.doubleTapOption {
-            // Already opted in: install silently if trusted; never prompt at launch.
-            if !doubleTap.enable(prompt: false) { Log.write("double-tap ⌥: on in settings but not trusted — not installed") }
-        }
         if !FileManager.default.fileExists(atPath: Settings.loginItemFile.path) { SettingsModel.shared.writeLoginItem() }
         if Flags.requestNotifications { notifier.requestAuthorization() }
         if let s = Flags.probeNotify { runProbe(s) }
@@ -123,28 +114,27 @@ final class NotificationsInstaller: NSObject {
         }
     }
 
-    /// Keys tab: drive our recorder without key events — record ⌃⌥K for Open the panel (persisted to the suite and
-    /// to KeyboardShortcuts), then the same chord for Open the Ask bar (refused: already used), then ⌘Space
-    /// (refused: reserved by macOS when Spotlight holds it); read everything back; restore the user's binding.
+    /// Keys tab: drive our recorder without key events — record ⌃⌥K for Agent, then the same chord for Dictation
+    /// (refused: already used), then ⌘Space (refused: reserved by macOS when Spotlight holds it); restore afterwards.
     private func recordProbe() {
         let model = SettingsModel.shared
         let d = Settings.defaults
-        let before = model.keys.overrides[.openPanel]
+        let before = model.keys.overrides[.agent]
         let k = Chord(chars: "k", keyCode: 40, modifiers: [.control, .option])
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            ShortcutRecorderView(action: .openPanel, model: model).record(k)
-            Log.write("probe-settings recorded \(k.symbol) for openPanel → table=\(model.keys.chord(for: .openPanel)?.symbol ?? "nil") notice=\(model.rowNotice[.openPanel]?.text ?? "none") | defaults keyOverrides=\(d.string(forKey: "keyOverrides") ?? "nil") KeyboardShortcuts_openPanel=\(d.string(forKey: "KeyboardShortcuts_openPanel") ?? "nil")")
-            ShortcutRecorderView(action: .openAskBar, model: model).record(k)
-            Log.write("probe-settings recorded \(k.symbol) for openAskBar → table=\(model.keys.chord(for: .openAskBar)?.symbol ?? "nil") notice=\(model.rowNotice[.openAskBar]?.text ?? "none") moveOffered=\(model.rowNotice[.openAskBar]?.moveChord != nil)")
+            ShortcutRecorderView(action: .agent, model: model).record(k)
+            Log.write("probe-settings recorded \(k.symbol) for agent → table=\(model.keys.chord(for: .agent)?.symbol ?? "nil") notice=\(model.rowNotice[.agent]?.text ?? "none") | defaults keyOverrides=\(d.string(forKey: "keyOverrides") ?? "nil")")
+            ShortcutRecorderView(action: .dictateAnywhere, model: model).record(k)
+            Log.write("probe-settings recorded \(k.symbol) for dictateAnywhere → table=\(model.keys.chord(for: .dictateAnywhere)?.symbol ?? "nil") notice=\(model.rowNotice[.dictateAnywhere]?.text ?? "none") moveOffered=\(model.rowNotice[.dictateAnywhere]?.moveChord != nil)")
             let spot = Chord(chars: " ", keyCode: 49, modifiers: .command)
-            ShortcutRecorderView(action: .openAskBar, model: model).record(spot)
-            Log.write("probe-settings recorded \(spot.symbol) for openAskBar → table=\(model.keys.chord(for: .openAskBar)?.symbol ?? "nil") notice=\(model.rowNotice[.openAskBar]?.text ?? "none") reserved-list=\(Hotkeys.reserved.count) chords")
+            ShortcutRecorderView(action: .dictateAnywhere, model: model).record(spot)
+            Log.write("probe-settings recorded \(spot.symbol) for dictateAnywhere → table=\(model.keys.chord(for: .dictateAnywhere)?.symbol ?? "nil") notice=\(model.rowNotice[.dictateAnywhere]?.text ?? "none") reserved-list=\(Hotkeys.reserved.count) chords")
             Log.write("probe-settings table unique-per-scope=\(model.keys.isUniquePerScope) overrides=\(model.keys.json)")
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
-            if let b = before { model.keys.overrides[.openPanel] = b } else { model.keys.reset(.openPanel) }
+            if let b = before { model.keys.overrides[.agent] = b } else { model.keys.reset(.agent) }
             model.rowNotice = [:]
-            Log.write("probe-settings restored openPanel → \(model.keys.chord(for: .openPanel)?.symbol ?? "nil") KeyboardShortcuts_openPanel=\(d.string(forKey: "KeyboardShortcuts_openPanel") ?? "nil") keyOverrides=\(d.string(forKey: "keyOverrides") ?? "nil")")
+            Log.write("probe-settings restored agent → \(model.keys.chord(for: .agent)?.symbol ?? "nil") keyOverrides=\(d.string(forKey: "keyOverrides") ?? "nil")")
         }
     }
 

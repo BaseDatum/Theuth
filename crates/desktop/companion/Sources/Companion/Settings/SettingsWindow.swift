@@ -10,17 +10,16 @@ import UserNotifications
 final class SettingsWindowController {
     private var window: NSWindow?
     private let notifier: Notifier
-    private let doubleTap: DoubleTapSource
     private let store: Store
 
-    init(store: Store, notifier: Notifier, doubleTap: DoubleTapSource) {
-        self.store = store; self.notifier = notifier; self.doubleTap = doubleTap
+    init(store: Store, notifier: Notifier) {
+        self.store = store; self.notifier = notifier
     }
 
     /// `activate`: a user asked (menu) — the window takes key. The probe shows it without activating anything.
     func show(activate: Bool) {
         if window == nil {
-            let view = SettingsView(model: SettingsModel.shared, notifier: notifier, store: store, doubleTap: doubleTap)
+            let view = SettingsView(model: SettingsModel.shared, notifier: notifier, store: store)
             // The window owns its size: the user resizes it and the frame is remembered; SwiftUI's ideal size
             // never grows or shrinks it (a tall tab scrolls instead of pushing the tab bar out of the window).
             let host = NSHostingController(rootView: view)
@@ -58,13 +57,9 @@ struct SettingsView: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject var notifier: Notifier
     @ObservedObject var store: Store
-    let doubleTap: DoubleTapSource
-    @State private var axDenied = false
     /// The probe opens on the tab it is about.
     @State private var tab = Flags.probeSettings ?? (Flags.probeNotify != nil ? "notifications" : "rail")
-    // 149s S1/S2: both opt-in, the same keys the Voice key tab and the Ask bar read (`SpokenReplies`).
-    @AppStorage(SpokenReplies.voiceKeyKey, store: Settings.defaults) private var voiceKeySpeak = false
-    @AppStorage(SpokenReplies.askKey, store: Settings.defaults) private var askSpeak = false
+    @AppStorage(SpokenReplies.agentSpeakKey, store: Settings.defaults) private var agentSpeak = false
 
     var body: some View {
         TabView(selection: $tab) {
@@ -72,10 +67,9 @@ struct SettingsView: View {
             keys.tabItem { Label("Keys", systemImage: "keyboard") }.tag("keys")
             notifications.tabItem { Label("Notifications", systemImage: "bell") }.tag("notifications")
             engine.tabItem { Label("Engine", systemImage: "network") }.tag("engine")
-            IslandSettingsTab().tabItem { Label("Island", systemImage: "rectangle.topthird.inset.filled") }.tag("island") // 149 W3
-            VoiceKeyTab(model: model).tabItem { Label("Voice key", systemImage: "waveform") }.tag("voiceKey") // 149 W2
-            DictationSettingsTab().tabItem { Label("Dictation", systemImage: "text.cursor") }.tag("dictation") // 153 (B3 fills)
-            CommandSettingsTab().tabItem { Label("Command", systemImage: "terminal") }.tag("command") // 153 (C1 fills)
+            IslandSettingsTab().tabItem { Label("Island", systemImage: "rectangle.topthird.inset.filled") }.tag("island")
+            VoiceKeyTab(model: model).tabItem { Label("Agent & Point", systemImage: "waveform") }.tag("voiceKey")
+            DictationSettingsTab().tabItem { Label("Dictation", systemImage: "text.cursor") }.tag("dictation")
         }
         .formStyle(.grouped) // every tab scrolls when taller than the window; the tab bar always stays in view
         .padding(16)
@@ -104,15 +98,13 @@ struct SettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
             Toggle("Separate pills", isOn: $model.value.railPills) // 149 W1: off = 130's one strip (D1 escape hatch)
             Section("Spoken replies") {
-                Toggle("Voice key — speak the answer aloud", isOn: $voiceKeySpeak)
-                Text("Read the desk's answer aloud after a voice-key gesture.").font(.caption).foregroundStyle(.secondary)
-                Toggle("Ask theuth — speak the reply aloud", isOn: $askSpeak)
-                Text("Read the desk's reply aloud after an Ask.").font(.caption).foregroundStyle(.secondary)
+                Toggle("Speak agent replies aloud", isOn: $agentSpeak)
+                Text("Read the desk's reply aloud after an Agent or Point & ask turn.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
 
-    /// W6: every row from the table, grouped by scope; the recorder is ours (item 1); the notices never dialog.
+    /// W6: every row from the table, grouped by scope (Anywhere has exactly 3 rows: Dictation, Agent, Point & ask).
     private var keys: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
@@ -123,31 +115,13 @@ struct SettingsView: View {
                     Text(scope.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4)
                     ForEach(model.keys.bindings(in: scope)) { b in KeyRow(binding: b, model: model) }
                 }
-                Text("Global keys need a modifier and are refused when macOS or another app holds them; panel and Ask bar keys fire only while that surface is key, so they cannot collide with other apps.")
+                Text("Global keys need a modifier and are refused when macOS or another app holds them; local panel keys fire only while that surface is key, so they cannot collide with other apps.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("Reset all to defaults") { model.keys.resetAll(); model.rowNotice = [:] }.disabled(model.keys.overrides.isEmpty)
                     Spacer()
                 }
                 Divider()
-                Toggle("Double-tap ⌥ as well", isOn: Binding(
-                    get: { model.value.doubleTapOption },
-                    set: { on in
-                        if on {
-                            // R1-3: the one Accessibility prompt, user-initiated. Not trusted yet → the toggle stays off.
-                            let ok = doubleTap.enable(prompt: true)
-                            axDenied = !ok
-                            model.value.doubleTapOption = ok
-                        } else {
-                            doubleTap.uninstall()
-                            axDenied = false
-                            model.value.doubleTapOption = false
-                        }
-                    }))
-                Text(axDenied
-                     ? "macOS asked for Accessibility. Allow theuth Companion in System Settings › Privacy & Security › Accessibility, then turn this on again."
-                     : "Needs Accessibility: a global modifier monitor is how macOS lets an app see ⌥ pressed in other apps. Nothing else is read.")
-                    .font(.caption).foregroundStyle(axDenied ? .orange : .secondary)
                 HStack {
                     Text("Undo delay")
                     Slider(value: $model.value.undoDelay, in: 0...5, step: 0.5)
