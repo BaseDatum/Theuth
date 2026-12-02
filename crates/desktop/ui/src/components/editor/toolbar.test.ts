@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { keyboardInset } from '@/lib/mobile'
-import { BLOCK_TYPES, blockTypeKey, nextVisibility, toolbarVisible } from './toolbar'
+import { BLOCK_TYPES, blockTypeKey, nextVisibility, normalizeLinkUrl, toolbarVisible } from './toolbar'
 
 test('keyboard inset is the band below the visual viewport, never negative, absent without the API', () => {
   // iPhone 14: 844 layout, 336 keyboard; WebKit shrinks only the visual viewport.
@@ -33,14 +33,48 @@ test('toolbar visibility: focus shows, blur waits out the grace, readonly hides,
   expect(toolbarVisible('hidden', false, true)).toBe(true)
 })
 
-test('block-type mapping: the §10 rows in order; headings by level; mermaid code is Diagram; other blocks map to nothing', () => {
-  expect(BLOCK_TYPES.map((t) => t.key)).toEqual(['paragraph', 'h1', 'h2', 'h3', 'bullet', 'numbered', 'check', 'quote', 'code', 'diagram'])
+test('block-type mapping: includes toggle, table, divider; headings by level; mermaid code is Diagram; unsupported blocks map to nothing', () => {
+  expect(BLOCK_TYPES.map((t) => t.key)).toEqual([
+    'paragraph',
+    'h1',
+    'h2',
+    'h3',
+    'bullet',
+    'numbered',
+    'check',
+    'toggle',
+    'quote',
+    'code',
+    'diagram',
+    'table',
+    'divider',
+  ])
   expect(blockTypeKey({ type: 'paragraph' })).toBe('paragraph')
   expect(blockTypeKey({ type: 'heading', props: { level: 2 } })).toBe('h2')
   expect(blockTypeKey({ type: 'heading', props: { level: 4 } })).toBeNull()
   expect(blockTypeKey({ type: 'bulletListItem' })).toBe('bullet')
   expect(blockTypeKey({ type: 'checkListItem', props: { checked: true } })).toBe('check')
+  expect(blockTypeKey({ type: 'toggleListItem' })).toBe('toggle')
   expect(blockTypeKey({ type: 'codeBlock', props: { language: 'ts' } })).toBe('code')
   expect(blockTypeKey({ type: 'codeBlock', props: { language: 'mermaid' } })).toBe('diagram')
-  for (const type of ['table', 'divider', 'frontmatter', 'toggleListItem']) expect(blockTypeKey({ type })).toBeNull()
+  expect(blockTypeKey({ type: 'table' })).toBe('table')
+  expect(blockTypeKey({ type: 'divider' })).toBe('divider')
+  for (const type of ['frontmatter', 'image', 'file']) expect(blockTypeKey({ type })).toBeNull()
+})
+
+test('normalizeLinkUrl preserves schemes and relative paths, and upgrades bare domains to https://', () => {
+  expect(normalizeLinkUrl('')).toBe('')
+  expect(normalizeLinkUrl('   ')).toBe('')
+  expect(normalizeLinkUrl('https://example.com/a?b=1')).toBe('https://example.com/a?b=1')
+  expect(normalizeLinkUrl('http://localhost:3000/test')).toBe('http://localhost:3000/test')
+  expect(normalizeLinkUrl('theuth://notes/n123')).toBe('theuth://notes/n123')
+  expect(normalizeLinkUrl('theuth://sources/s1#b12?s=deadbeef')).toBe('theuth://sources/s1#b12?s=deadbeef')
+  expect(normalizeLinkUrl('mailto:hi@example.com')).toBe('mailto:hi@example.com')
+  expect(normalizeLinkUrl('code:src/main.rs#L10')).toBe('code:src/main.rs#L10')
+  expect(normalizeLinkUrl('/notes/abc')).toBe('/notes/abc')
+  expect(normalizeLinkUrl('#section-1')).toBe('#section-1')
+  expect(normalizeLinkUrl('//cdn.example.com/img.png')).toBe('https://cdn.example.com/img.png')
+  expect(normalizeLinkUrl('example.com')).toBe('https://example.com')
+  expect(normalizeLinkUrl('  docs.example.co.uk/guide?tab=1#top  ')).toBe('https://docs.example.co.uk/guide?tab=1#top')
+  expect(normalizeLinkUrl('localhost:8080/api')).toBe('https://localhost:8080/api')
 })

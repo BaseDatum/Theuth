@@ -1,10 +1,11 @@
 import type { BlockNoteEditor } from '@blocknote/core'
+import { insertOrUpdateBlockForSlashMenu } from '@blocknote/core/extensions'
 import { useEditorState } from '@blocknote/react'
 import type { DocumentSchema, PartialDocBlock } from '@theuth/documents/schema'
-import { Bold, Code, IndentDecrease, IndentIncrease, Italic, KeyboardOff, Link2, Redo2, Strikethrough, Undo2 } from 'lucide-react'
+import { Bold, Code, IndentDecrease, IndentIncrease, Italic, KeyboardOff, Link2, Redo2, Strikethrough, Underline, Undo2 } from 'lucide-react'
 import { type CSSProperties, type ComponentType, type ReactNode, type SyntheticEvent, useEffect, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { BLOCK_TYPES, type BlockTypeKey, GRACE_MS, type Visibility, blockTypeKey, nextVisibility, toolbarVisible } from '@/components/editor/toolbar'
+import { BLOCK_TYPES, type BlockTypeKey, GRACE_MS, type Visibility, blockTypeKey, nextVisibility, normalizeLinkUrl, toolbarVisible } from '@/components/editor/toolbar'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
@@ -38,6 +39,7 @@ function toolbarState(editor: DocEditor) {
     text,
     bold: styles.bold === true,
     italic: styles.italic === true,
+    underline: styles.underline === true,
     strike: styles.strike === true,
     code: styles.code === true,
     link: text ? (editor.getSelectedLinkUrl() ?? null) : null,
@@ -119,6 +121,22 @@ export function MobileToolbar({ editor, readonly, onVisible }: { editor: DocEdit
     editor.focus()
   }
   const setType = (t: (typeof BLOCK_TYPES)[number]) => {
+    if (t.key === 'divider') {
+      insertOrUpdateBlockForSlashMenu(editor, { type: 'divider' })
+      setPicker(false)
+      return
+    }
+    if (t.key === 'table') {
+      insertOrUpdateBlockForSlashMenu(editor, {
+        type: 'table',
+        content: {
+          type: 'tableContent',
+          rows: [{ cells: ['', '', ''] }, { cells: ['', '', ''] }],
+        },
+      })
+      setPicker(false)
+      return
+    }
     const selection = editor.getSelection()
     const blocks = selection?.blocks ?? [editor.getTextCursorPosition().block]
     let last: string | undefined
@@ -170,6 +188,7 @@ export function MobileToolbar({ editor, readonly, onVisible }: { editor: DocEdit
             <Sep />
             <Tool label="Bold" icon={Bold} pressed={s.bold} disabled={!s.text} onTap={act(() => editor.toggleStyles({ bold: true }))} />
             <Tool label="Italic" icon={Italic} pressed={s.italic} disabled={!s.text} onTap={act(() => editor.toggleStyles({ italic: true }))} />
+            <Tool label="Underline" icon={Underline} pressed={s.underline} disabled={!s.text} onTap={act(() => editor.toggleStyles({ underline: true }))} />
             <Tool label="Strikethrough" icon={Strikethrough} pressed={s.strike} disabled={!s.text} onTap={act(() => editor.toggleStyles({ strike: true }))} />
             <Tool label="Code" icon={Code} pressed={s.code} disabled={!s.text} onTap={act(() => editor.toggleStyles({ code: true }))} />
             <Sep />
@@ -234,26 +253,30 @@ export function MobileToolbar({ editor, readonly, onVisible }: { editor: DocEdit
 
 function LinkForm({ initial, onApply, onRemove }: { initial: string; onApply: (url: string) => void; onRemove?: () => void }) {
   const [url, setUrl] = useState(initial)
+  const normalized = normalizeLinkUrl(url)
   return (
     <form
       className="flex flex-col gap-2"
       onSubmit={(e) => {
         e.preventDefault()
-        if (url.trim()) onApply(url.trim())
+        if (normalized) onApply(normalized)
       }}
     >
       <Input
-        type="url"
+        type="text"
         inputMode="url"
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         autoFocus
-        placeholder="https://…"
+        placeholder="https://example.com or theuth://…"
         aria-label="URL"
         className="h-11 text-base md:text-base"
         value={url}
         onChange={(e) => setUrl(e.target.value)}
       />
       <div className="flex gap-2">
-        <Button type="submit" className="h-11 flex-1" disabled={!url.trim()}>
+        <Button type="submit" className="h-11 flex-1" disabled={!normalized}>
           Apply
         </Button>
         {onRemove && (
