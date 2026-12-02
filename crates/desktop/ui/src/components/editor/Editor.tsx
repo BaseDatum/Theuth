@@ -409,11 +409,7 @@ export function Editor({
       >
         <FindBar editor={editor} />
         {isOwner && api && (
-          <NoteLinkSuggestions
-            editor={editor}
-            currentNoteId={provider.id}
-            project={provider.meta?.project ?? null}
-          />
+          <NoteLinkSuggestions editor={editor} currentNoteId={provider.id} />
         )}
         {coarse ? (
           <MobileToolbar editor={editor} readonly={!editable} onVisible={setToolbar} />
