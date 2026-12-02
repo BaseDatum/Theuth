@@ -44,6 +44,8 @@ Every `doc_*` tool is a python runtime function (`r = await doc_read(...)`; resu
 
 `doc_attach(path, name=None, doc=None)` copies a local file into attachments (caps: image 5 MiB, audio 16 MiB, other 32 MiB) and returns `{path, markdown, kind, bytes}`.
 
+**Still lossy on round-trip**: empty paragraphs collapse; children nested under paragraphs, headings, or quotes flatten to siblings; partial `columnWidths` on colspan cells encode `0`.
+
 ## Reading attachments
 
 Fetch a block's `attachments/<sha16>.<ext>` path via `doc_read(doc=doc, format="markdown", blocks=[id])`, then call:
@@ -52,7 +54,7 @@ Fetch a block's `attachments/<sha16>.<ext>` path via `doc_read(doc=doc, format="
 await doc_read_attachment(doc=doc, path="attachments/<sha16>.png")
 ```
 
-Images return as pictures you can see; PDF and Office documents return extracted text; other binaries return metadata. Resolves locally or from mesh peers.
+Images return as pictures you can see; PDF, Office, and text documents return extracted text (page large ones with `offset`, `limit`, `tail`, or `ranges`, like `read_file`); other binaries return metadata. Resolves locally or from mesh peers.
 
 ## Safety and version history
 
