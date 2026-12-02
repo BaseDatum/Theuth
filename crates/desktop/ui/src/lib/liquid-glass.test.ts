@@ -30,6 +30,7 @@ import { initLiquidGlass, LIQUID_GLASS_KEY, useLiquidGlass, WINDOW_GLASS_KEY } f
 const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   localStorage.clear()
   mockState.container = 'web'
   mockState.setWindowGlassImpl.mockReset()
@@ -134,6 +135,20 @@ describe('liquid-glass store and DOM attributes', () => {
     expect(document.documentElement.getAttribute('data-glass')).toBe('on')
     expect(document.documentElement.getAttribute('data-window-glass')).toBeNull()
   })
+
+  test('VITE_GLASS_DEFAULT=on defaults glass on in dev when localStorage has no value, while explicit localStorage overrides it', () => {
+    vi.stubEnv('VITE_GLASS_DEFAULT', 'on')
+    initLiquidGlass()
+    expect(useLiquidGlass.getState().enabled).toBe(true)
+    expect(document.documentElement.getAttribute('data-glass')).toBe('on')
+
+    // User explicitly turns glass off: persisted false overrides the dev default.
+    useLiquidGlass.getState().setEnabled(false)
+    expect(localStorage.getItem(LIQUID_GLASS_KEY)).toBe('false')
+    initLiquidGlass()
+    expect(useLiquidGlass.getState().enabled).toBe(false)
+    expect(document.documentElement.getAttribute('data-glass')).toBeNull()
+  })
 })
 
 describe('liquid-glass.css guards', () => {
@@ -212,5 +227,18 @@ describe('liquid-glass.css guards', () => {
       expect(rule.selector).not.toMatch(/role=["']toolbar["']/)
       expect(rule.selector).not.toMatch(/data-trellis-part=["'](panel|group|surface|content)["']/)
     }
+  })
+
+  test('top bar spans sidebar + content without double-blurring sidebar-inner or rail-surface', () => {
+    const blurRules = extractRules(stripped).filter((r) => /backdrop-filter\s*:\s*blur/.test(r.body))
+    const blurredSelectors = blurRules.flatMap((r) => splitSelectors(r.selector))
+    // Neither `sidebar-inner` nor `rail-surface` carries a blur (blur lives on the separate header and body siblings).
+    expect(blurredSelectors.some((s) => s.includes('sidebar-inner'))).toBe(false)
+    expect(blurredSelectors.some((s) => s.includes('rail-surface'))).toBe(false)
+    // Top bar covers sidebar header, rail header, chat header, and 52px route headers.
+    expect(blurredSelectors.some((s) => s.includes('[data-glass-bar="window"]'))).toBe(true)
+    expect(blurredSelectors.some((s) => s.includes('[data-sidebar="rail-header"]'))).toBe(true)
+    expect(blurredSelectors.some((s) => s.includes('[data-slot="sidebar-header"]'))).toBe(true)
+    expect(blurredSelectors.some((s) => s.includes('header[data-header-tier]'))).toBe(true)
   })
 })

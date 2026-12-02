@@ -16,8 +16,15 @@ type LiquidGlassStore = {
   setWindowGlass(on: boolean): void
 }
 
+function defaultGlass(): boolean {
+  return import.meta.env.DEV && import.meta.env.VITE_GLASS_DEFAULT === 'on'
+}
+
 function readGlass(): boolean {
-  return globalThis.localStorage?.getItem(LIQUID_GLASS_KEY) === 'true'
+  const stored = globalThis.localStorage?.getItem(LIQUID_GLASS_KEY)
+  if (stored === 'true') return true
+  if (stored === 'false') return false
+  return defaultGlass()
 }
 
 function readWindowGlass(): boolean {

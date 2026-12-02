@@ -92,6 +92,7 @@ export function TabBand({
   if (!insideTile && isPopout() && POPOUT?.kind !== 'page') return null
   return (
     <header
+      data-glass-bar={insideTile ? undefined : 'window'}
       data-tauri-drag-region={(!insideTile && mac) || undefined}
       data-tour={tour}
       className={cn(

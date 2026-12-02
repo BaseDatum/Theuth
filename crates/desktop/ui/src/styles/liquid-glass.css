@@ -15,6 +15,7 @@
  * -------------------------------------------------------------------------- */
 
 html[data-glass="on"] {
+  --lg-topbar-h: 52px;
   --lg-blur: 28px;
   --lg-blur-bar: 24px;
   --lg-blur-heavy: 36px;
@@ -157,21 +158,41 @@ html[data-glass="on"] [data-slot="sidebar-inset"] {
   background: transparent;
 }
 
+/* Keep the top 52px of `sidebar-inset` clear under native behind-window glass so the right half of the
+ * full-width glass top bar composites identically to the sidebar half with zero seam at the column join. */
 html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inset"] {
-  background-color: var(--lg-surface-inset);
+  background-color: transparent;
+  background-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent var(--lg-topbar-h),
+    var(--lg-surface-inset) var(--lg-topbar-h)
+  );
 }
 
 /* --------------------------------------------------------------------------
- * 3. Inset floating sidebar (macOS 26 signature ~18px capsule with ~8px gutter)
+ * 3. Inset floating sidebar (macOS 26 signature ~18px capsule below the 52px top bar)
  * -------------------------------------------------------------------------- */
 
+/* Keep the container flush at the top edge so SidebarHeader / rail-header sit cleanly in the 52px
+ * full-width top glass bar; float the sidebar body capsule below it with an 8px gutter (no double-blur). */
 html[data-glass="on"] [data-slot="sidebar-container"] {
   border-right: none;
   border-left: none;
-  padding: 8px;
+  padding: 0;
 }
 
-html[data-glass="on"] [data-slot="sidebar"][data-state="expanded"] [data-slot="sidebar-inner"] {
+html[data-glass="on"] [data-slot="sidebar"][data-state="expanded"]:not([data-mobile="true"]) [data-slot="sidebar-inner"] {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-glass="on"] [data-slot="sidebar"][data-state="expanded"]:not([data-mobile="true"]) [data-sidebar="body"] {
+  margin: 8px;
   border-radius: 18px;
   overflow: hidden;
   background-color: var(--lg-surface);
@@ -185,9 +206,10 @@ html[data-glass="on"] [data-slot="sidebar"][data-state="expanded"] [data-slot="s
     inset 0 0 0 1px var(--lg-rim);
 }
 
-/* Collapsed desktop rail: avoid double blur between `sidebar-inner` and `rail-surface`; float the rail as a pill. */
+/* Collapsed desktop rail: `rail-header` caps the top 52px flush with the content header; `rail-body` floats
+ * below it as a rounded glass pill (no double-blur on `sidebar-inner` or `rail-surface`). */
 html[data-glass="on"] [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-container"] {
-  padding: 8px 0;
+  padding: 0;
 }
 
 html[data-glass="on"] [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-inner"] {
@@ -199,7 +221,23 @@ html[data-glass="on"] [data-slot="sidebar"][data-state="collapsed"] [data-slot="
 }
 
 html[data-glass="on"] [data-sidebar="rail-surface"] {
-  right: 4px;
+  right: 0;
+  width: var(--sidebar-width-icon);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-glass="on"] [data-sidebar="rail-header"] {
+  display: block;
+  height: var(--lg-topbar-h);
+}
+
+html[data-glass="on"] [data-sidebar="rail-body"] {
+  margin: 8px 4px;
   width: calc(var(--sidebar-width-icon) - 8px);
   border-radius: 18px;
   overflow: hidden;
@@ -212,6 +250,10 @@ html[data-glass="on"] [data-sidebar="rail-surface"] {
     var(--lg-shadow-sidebar),
     inset 0 1px 0 var(--lg-specular-top),
     inset 0 0 0 1px var(--lg-rim);
+}
+
+html[data-glass="on"] [data-sidebar="rail-body"] > :first-child {
+  padding-top: 8px;
 }
 
 /* Non-collapsible sidebar variant (if rendered standalone) */
@@ -247,11 +289,19 @@ html[data-glass="on"] [data-sidebar="select-bar"] {
 }
 
 /* --------------------------------------------------------------------------
- * 4. Headers, tab bands & status bar
+ * 4. Full-width top-of-window glass toolbar, scroll-under transcript & status bar
  * -------------------------------------------------------------------------- */
 
+/* Continuous 52px macOS 26-style glass toolbar across BOTH the sidebar column (including traffic lights)
+ * and the main content area. Uses strictly horizontal highlights (no horizontal-bleeding drop shadow) so
+ * the sidebar/content join is seamless with zero double-blur. */
+html[data-glass="on"] [data-glass-bar="window"],
+html[data-glass="on"] [data-sidebar="rail-header"],
+html[data-glass="on"] [data-slot="sidebar"][data-state="expanded"]:not([data-mobile="true"]) [data-slot="sidebar-header"],
 html[data-glass="on"] header[data-header-tier],
-html[data-glass="on"] header:has(> [data-slot="tabs"]) {
+html[data-glass="on"] header:has(> [data-slot="tabs"]),
+html[data-glass="on"] [data-slot="sidebar-inset"] header.h-\[52px\],
+html[data-glass="on"] [data-slot="sidebar-inset"] nav[aria-label="Settings categories"] > div.h-\[52px\] {
   background-color: var(--lg-surface-bar);
   background-image: var(--lg-sheen);
   -webkit-backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
@@ -262,7 +312,87 @@ html[data-glass="on"] header:has(> [data-slot="tabs"]) {
     inset 0 -1px 0 var(--lg-rim-subtle);
 }
 
-/* Status bar footer: keep `background-image` untouched so `data-down` inline DOWN_TINT still renders when offline. */
+/* Drop blur on the fading expanded SidebarHeader while collapsed so `rail-header` never double-blurs over it. */
+html[data-glass="on"] [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-header"] {
+  background: transparent;
+  background-image: none;
+  border-bottom-color: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Fallback top bar over headerless main views (e.g. EmptyWorkspace) so the 52px strip stays full-width
+ * without ever double-stacking over routes that render their own 52px header. */
+html[data-glass="on"] [data-slot="sidebar-inset"]:not(
+  :has(
+    [data-glass-bar="window"],
+    header[data-header-tier],
+    header.h-\[52px\],
+    header:has(> [data-slot="tabs"])
+  )
+)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--lg-topbar-h);
+  z-index: 0;
+  pointer-events: none;
+  background-color: var(--lg-surface-bar);
+  background-image: var(--lg-sheen);
+  -webkit-backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
+  backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
+  border-bottom: 1px solid var(--lg-border);
+  box-shadow:
+    inset 0 1px 0 var(--lg-specular-top),
+    inset 0 -1px 0 var(--lg-rim-subtle);
+}
+
+/* Overlay chat and read-only transcript headers over their scrollers so transcript messages visibly blur
+ * as they pass behind the 52px glass toolbar, while top padding keeps the first message clear at rest. */
+html[data-glass="on"] header[data-header-tier],
+html[data-glass="on"] [data-slot="sidebar-inset"] header.h-\[52px\]:not(:has(> [data-slot="tabs"])):has(+ .overflow-y-auto.wrap-anywhere) {
+  position: relative;
+  z-index: 15;
+  margin-bottom: calc(var(--lg-topbar-h) * -1);
+}
+
+/* LiveSession `<Transcript>`: outer wrapper starts at y = 0 behind the header; inner scroller keeps
+ * scroll-padding-top and pads its content container by 52px so nothing is obscured at rest. */
+html[data-glass="on"] header[data-header-tier] + :has(> .overflow-y-auto) > .overflow-y-auto {
+  scroll-padding-top: var(--lg-topbar-h);
+}
+
+html[data-glass="on"] header[data-header-tier] + :has(> .overflow-y-auto) > .overflow-y-auto > div {
+  padding-top: var(--lg-topbar-h);
+}
+
+/* Keep the transcript turn ruler clear of the overlaid 52px top bar. */
+html[data-glass="on"] header[data-header-tier] + :has(> .overflow-y-auto) > .inset-y-3 {
+  top: calc(var(--lg-topbar-h) + 0.75rem);
+}
+
+/* Direct-scroller sibling (SearchSession read-only transcript or fixture scroller): pad its content clear at rest. */
+html[data-glass="on"] header[data-header-tier] + .overflow-y-auto,
+html[data-glass="on"] [data-slot="sidebar-inset"] header.h-\[52px\]:not(:has(> [data-slot="tabs"])) + .overflow-y-auto.wrap-anywhere {
+  scroll-padding-top: var(--lg-topbar-h);
+}
+
+html[data-glass="on"] header[data-header-tier] + .overflow-y-auto > :first-child,
+html[data-glass="on"] [data-slot="sidebar-inset"] header.h-\[52px\]:not(:has(> [data-slot="tabs"])) + .overflow-y-auto.wrap-anywhere > :first-child {
+  padding-top: var(--lg-topbar-h);
+}
+
+/* Non-scrolling sibling directly after an overlaid chat header (LinkBanner, PrivateStrip, OrphansBanner,
+ * ResumeBanner, NewChatPane hero): push it cleanly below the 52px glass bar. */
+html[data-glass="on"] header[data-header-tier] + :not(.overflow-y-auto):not(:has(> .overflow-y-auto)) {
+  margin-top: var(--lg-topbar-h);
+}
+
+/* Status bar footer: sits below sidebar + inset as a non-overlapping sibling (zero double-blur).
+ * Keep `background-image` untouched so `data-down` inline DOWN_TINT still renders when offline. */
 html[data-glass="on"] footer[data-status-bar] {
   background-color: var(--lg-surface-bar);
   -webkit-backdrop-filter: blur(var(--lg-blur-bar)) saturate(var(--lg-sat));
@@ -484,16 +614,25 @@ html[data-glass="on"] .bg-layer-3.rounded-\[22px\] {
   }
 
   html[data-glass="on"][data-window-glass="on"],
-  html[data-glass="on"][data-window-glass="on"] body {
+  html[data-glass="on"][data-window-glass="on"] body,
+  html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inset"] {
     background-color: var(--bg-page);
+    background-image: none;
   }
 
   html[data-glass="on"] :is(
     [data-slot="sidebar-inner"],
+    [data-sidebar="body"],
     [data-sidebar="rail-surface"],
+    [data-sidebar="rail-header"],
+    [data-sidebar="rail-body"],
+    [data-slot="sidebar-header"],
     [data-slot="sidebar"],
+    [data-glass-bar="window"],
     header[data-header-tier],
     header:has(> [data-slot="tabs"]),
+    [data-slot="sidebar-inset"] header.h-\[52px\],
+    [data-slot="sidebar-inset"] nav[aria-label="Settings categories"] > div.h-\[52px\],
     footer[data-status-bar],
     .trellis [data-trellis-part="tabbar"],
     .trellis [data-trellis-part="menu"],
@@ -515,7 +654,15 @@ html[data-glass="on"] .bg-layer-3.rounded-\[22px\] {
     [data-slot="dialog-overlay"],
     [data-slot="alert-dialog-overlay"],
     [data-slot="sheet-overlay"]
-  ) {
+  ),
+  html[data-glass="on"] [data-slot="sidebar-inset"]:not(
+    :has(
+      [data-glass-bar="window"],
+      header[data-header-tier],
+      header.h-\[52px\],
+      header:has(> [data-slot="tabs"])
+    )
+  )::before {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -541,16 +688,25 @@ html[data-glass="on"] .bg-layer-3.rounded-\[22px\] {
   }
 
   html[data-glass="on"][data-window-glass="on"],
-  html[data-glass="on"][data-window-glass="on"] body {
+  html[data-glass="on"][data-window-glass="on"] body,
+  html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inset"] {
     background-color: var(--bg-page);
+    background-image: none;
   }
 
   html[data-glass="on"] :is(
     [data-slot="sidebar-inner"],
+    [data-sidebar="body"],
     [data-sidebar="rail-surface"],
+    [data-sidebar="rail-header"],
+    [data-sidebar="rail-body"],
+    [data-slot="sidebar-header"],
     [data-slot="sidebar"],
+    [data-glass-bar="window"],
     header[data-header-tier],
     header:has(> [data-slot="tabs"]),
+    [data-slot="sidebar-inset"] header.h-\[52px\],
+    [data-slot="sidebar-inset"] nav[aria-label="Settings categories"] > div.h-\[52px\],
     footer[data-status-bar],
     .trellis [data-trellis-part="tabbar"],
     .trellis [data-trellis-part="menu"],
@@ -572,7 +728,15 @@ html[data-glass="on"] .bg-layer-3.rounded-\[22px\] {
     [data-slot="dialog-overlay"],
     [data-slot="alert-dialog-overlay"],
     [data-slot="sheet-overlay"]
-  ) {
+  ),
+  html[data-glass="on"] [data-slot="sidebar-inset"]:not(
+    :has(
+      [data-glass-bar="window"],
+      header[data-header-tier],
+      header.h-\[52px\],
+      header:has(> [data-slot="tabs"])
+    )
+  )::before {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
