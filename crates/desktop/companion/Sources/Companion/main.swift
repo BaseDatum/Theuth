@@ -15,6 +15,11 @@ if Flags.probePictures || Flags.probeThinking {
     NSApplication.shared.setActivationPolicy(.accessory)
     MainActor.assumeIsolated { Flags.probePictures ? PicturesProbe.runPictures() : PicturesProbe.runThinking() }
 }
+// Waveform pill probe (`Pill/PillProbe.swift`): renders snapshots + cycles pill states, then exits 0.
+if Flags.probePill {
+    NSApplication.shared.setActivationPolicy(.accessory)
+    MainActor.assumeIsolated { PillProbe.run() }
+}
 
 // Revision 1: a second instance (an `open` while the login item runs) exits 0 at once. 149 W1: a probe (`--probe-*`) is a
 // deliberate second instance for N seconds — it quits itself, takes no key, acts on nothing, and skips `Hotkeys.start`.

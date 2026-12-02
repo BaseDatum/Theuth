@@ -80,8 +80,7 @@ extension IslandController {
             await click("topic:t2")
             check("topic click", store.meeting?.tapped.contains("t2") == true && ui.focusedTopic == 1 && store.meetingActs.contains("meeting_tap(t2)"),
                   "tapped=\(store.meeting?.tapped ?? []) focusedTopic=\(ui.focusedTopic) acts=\(store.meetingActs)")
-            // The eye: the click must land on the same path the ⌥⇧E hotkey takes (`ui.eyeHidden.toggle()` → `setEye` → its
-            // "eye hidden=… → sharingType=…" log line); the owner saw the hotkey work and the click not.
+            // The eye: clicking the island eye toggles `ui.eyeHidden` → `setEye` → its "eye hidden=… → sharingType=…" log line.
             let eye = ui.eyeHidden
             await shot(eye ? "eye-hidden" : "eye-visible") // addendum E: the tinted glyph in this state
             let mark = (try? Data(contentsOf: IslandLog.file))?.count ?? 0

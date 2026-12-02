@@ -92,8 +92,6 @@ public enum KeyScope: String, CaseIterable, Codable, Sendable {
     case anywhere
     /// While the Attention panel is key.
     case panel
-    /// While the Ask bar is key.
-    case askBar
     /// 149: while the agents panel is key.
     case agents
     /// 149: while the island is key (a click on it; the request box focuses only when clicked).
@@ -105,38 +103,34 @@ public enum KeyScope: String, CaseIterable, Codable, Sendable {
         switch self {
         case .anywhere: return "Anywhere"
         case .panel: return "Attention panel"
-        case .askBar: return "Ask bar"
         case .agents: return "Agents panel"
         case .island: return "Island"
-        case .pointAndSay: return "Point and say"
+        case .pointAndSay: return "Point & ask"
         }
     }
 }
 
 /// Every action a key can trigger; the raw value is the persisted id.
 public enum KeyAction: String, CaseIterable, Codable, Sendable {
-    case openPanel, openAskBar
+    // Global (anywhere) — exactly three (owner ruling 2026-12-02): Dictation, Agent, Point & ask.
+    case dictateAnywhere, agent, voiceKey
+    // Local: Attention panel
     case answer1, answer2, answer3, answerRecommended, escape, next, previous, snooze, clear
     case openDiff, openBoard, openSession, reply, askBar, legend, settings
-    case askSend, askEscape, askOpenSession, askLegend
-    // 149 (§8 ★ rows; intents are wired by the owning wave):
-    case openAgents, voiceKey, meetingPtt, meetingEye
     case replyFocus, talk, point, stopAgent
-    case askPoint
+    // Local: Agents panel
     case agentsNext, agentsPrevious, agentsOpenSession, agentsOpenSessionCmd, agentsTalk, agentsStop, agentsEscape
+    // Local: Island
     case islandMute, islandStop, islandDismiss, islandDeeper, islandSend, islandEscape, islandNext, islandPrevious
+    // Local: Point & ask (registered only between press and send)
     case pointEscape
-    // 153 §15 ★ (anywhere): the dictate-anywhere and command mode keys; intents are wired by C1.
-    case dictateAnywhere, command
 
-    /// What the Attention panel / Ask bar does; `nil` for the global rows (the app's hotkey handlers).
+    /// What the Attention panel / Agents panel / Island does; `nil` for the global rows (the app's hotkey handlers).
     public var intent: Intent? {
         switch self {
-        case .openPanel, .openAskBar: return nil
-        // 149: global rows are the app's handlers; `replyFocus` is R's alias (Revision 1 row 18); the rest are wired by W1/W2/W3.
-        case .openAgents, .voiceKey, .meetingPtt, .meetingEye, .dictateAnywhere, .command: return nil
+        case .dictateAnywhere, .agent, .voiceKey: return nil
         case .replyFocus: return .reply
-        case .talk, .point, .stopAgent, .askPoint: return nil
+        case .talk, .point, .stopAgent: return nil
         case .agentsNext: return .next
         case .agentsPrevious: return .previous
         case .agentsOpenSession, .agentsOpenSessionCmd: return .openSession
@@ -147,19 +141,18 @@ public enum KeyAction: String, CaseIterable, Codable, Sendable {
         case .answer2: return .answer(2)
         case .answer3: return .answer(3)
         case .answerRecommended: return .answerRecommended
-        case .escape, .askEscape: return .escape
+        case .escape: return .escape
         case .next: return .next
         case .previous: return .previous
         case .snooze: return .snooze
         case .clear: return .clear
         case .openDiff: return .openDiff
         case .openBoard: return .openBoard
-        case .openSession, .askOpenSession: return .openSession
+        case .openSession: return .openSession
         case .reply: return .reply
         case .askBar: return .askBar
-        case .legend, .askLegend: return .legend
+        case .legend: return .legend
         case .settings: return .settings
-        case .askSend: return .send
         }
     }
 }
@@ -192,10 +185,13 @@ public struct KeyTable: Equatable, Sendable {
     }
     private static func key(_ c: String, _ code: UInt16, _ m: Chord.Modifiers = []) -> Chord { Chord(chars: c, keyCode: code, modifiers: m) }
 
-    /// The table (130 §4.2 · §4.3 · D6; 149 §8 ★ rows), scope order anywhere · panel · askBar · agents · island · pointAndSay.
+    /// The table (owner ruling 2026-12-02: exactly 3 global hotkeys), scope order anywhere · panel · agents · island · pointAndSay.
     public static let defaults: [KeyBinding] = [
-        row(.openPanel, .anywhere, "Open the panel · hold to talk", Chord(chars: " ", keyCode: 49, modifiers: [.control, .shift])),
-        row(.openAskBar, .anywhere, "Open the Ask bar", nil),
+        // Anywhere — exactly three global hotkeys
+        row(.dictateAnywhere, .anywhere, "Dictation", key("d", 2, [.control, .option])),
+        row(.agent, .anywhere, "Agent — hold to speak, tap to type", Chord(chars: " ", keyCode: 49, modifiers: [.control, .shift])),
+        row(.voiceKey, .anywhere, "Point & ask", key("s", 1, .control)),
+        // Attention panel
         row(.answer1, .panel, "Answer with option 1", key("1", 18)),
         row(.answer2, .panel, "Answer with option 2", key("2", 19)),
         row(.answer3, .panel, "Answer with option 3", key("3", 20)),
@@ -208,30 +204,15 @@ public struct KeyTable: Equatable, Sendable {
         row(.openBoard, .panel, "Open the board", key("o", 31)),
         row(.openSession, .panel, "Open the session", key("o", 31, .command)),
         row(.reply, .panel, "Reply in words", key("r", 15)),
-        row(.askBar, .panel, "Jump to the Ask bar", key("l", 37, .command)),
+        row(.askBar, .panel, "Ask theuth", key("l", 37, .command)),
         row(.legend, .panel, "Keyboard shortcuts", key("/", 44, .command)),
         row(.settings, .panel, "Settings", key(",", 43, .command)),
         row(.escape, .panel, "Undo the hold, else close", .escape, fixed: true),
-        row(.askSend, .askBar, "Send to theuth", .returnKey),
-        row(.askOpenSession, .askBar, "Open the desk's session", key("o", 31, .command)),
-        row(.askLegend, .askBar, "Keyboard shortcuts", key("/", 44, .command)),
-        row(.askEscape, .askBar, "Undo the hold, else close", .escape, fixed: true),
-        // 149 §8 ★ — anywhere
-        row(.openAgents, .anywhere, "Open the agents panel", key("a", 0, [.control, .shift])),
-        row(.voiceKey, .anywhere, "Voice key — point and say", key("s", 1, .control)),
-        row(.meetingPtt, .anywhere, "Meeting push-to-talk", key("`", 50, .option)),
-        row(.meetingEye, .anywhere, "Meeting eye (hide from capture)", key("e", 14, [.option, .shift])),
-        // 153 §15 ★ — anywhere (W-d): hold/lock as the voice key; the recorder's `check` refuses one mode key's chord for another
-        row(.dictateAnywhere, .anywhere, "Dictate anywhere", key("d", 2, [.control, .option])),
-        row(.command, .anywhere, "Command", key("c", 8, [.control, .option])),
-        // 149 §8 ★ — panel
         row(.replyFocus, .panel, "Focus the reply field", .space),
         row(.talk, .panel, "Hold to talk into the reply", key("v", 9)),
         row(.point, .panel, "Point — attach the screen", key("p", 35)),
         row(.stopAgent, .panel, "Stop the agent (hold)", key("x", 7)),
-        // 149 §8 ★ — askBar
-        row(.askPoint, .askBar, "Point — attach the screen", key("p", 35)),
-        // 149 §8 ★ — agents
+        // Agents panel
         row(.agentsNext, .agents, "Next row", key("j", 38)),
         row(.agentsPrevious, .agents, "Previous row", key("k", 40)),
         row(.agentsOpenSession, .agents, "Open the session", .returnKey),
@@ -239,7 +220,7 @@ public struct KeyTable: Equatable, Sendable {
         row(.agentsTalk, .agents, "Hold to talk into the row", key("v", 9)),
         row(.agentsStop, .agents, "Stop the agent (hold)", key("x", 7)),
         row(.agentsEscape, .agents, "Close", .escape, fixed: true),
-        // 149 §8 ★ — island (while the island is key; in the request box only ⏎/⎋ act, ↑/↓ cycle when it is empty — 149i §N)
+        // Island (while the island is key; in the request box only ⏎/⎋ act, ↑/↓ cycle when it is empty — 149i §N)
         row(.islandMute, .island, "Mute (pause)", key("m", 46)),
         row(.islandStop, .island, "Stop the meeting (hold)", key("m", 46, .control)), // §8 ⌃⇧M: local chords drop ⇧ (`normalizedLocal`)
         row(.islandDismiss, .island, "Dismiss the topic", key("e", 14)),
@@ -248,7 +229,7 @@ public struct KeyTable: Equatable, Sendable {
         row(.islandPrevious, .island, "Previous brief", key("k", 40)),
         row(.islandSend, .island, "Send the request", .returnKey),
         row(.islandEscape, .island, "Leave the box", .escape, fixed: true),
-        // 149 §8 ★ — pointAndSay (registered only between press and send)
+        // Point & ask (registered only between press and send)
         row(.pointEscape, .pointAndSay, "Cancel", .escape, fixed: true),
     ]
 
@@ -287,7 +268,7 @@ public struct KeyTable: Equatable, Sendable {
 
     /// Fixed synonyms, never rebound: ↓/↑ walk, keypad ⏎ answers, `?` opens the legend. Shown in the legend.
     public static let aliases: [(chord: Chord, action: KeyAction)] = [
-        (.down, .next), (.up, .previous), (.keypadEnter, .answerRecommended), (key("?", 44), .legend), (key("?", 44), .askLegend),
+        (.down, .next), (.up, .previous), (.keypadEnter, .answerRecommended), (key("?", 44), .legend),
         // 149: the agents panel and the island walk like the Attention panel; keypad ⏎ sends in the island's box.
         (.down, .agentsNext), (.up, .agentsPrevious), (.keypadEnter, .agentsOpenSession), (.keypadEnter, .islandSend),
         (.down, .islandNext), (.up, .islandPrevious),
@@ -393,30 +374,28 @@ public struct KeyTable: Equatable, Sendable {
     }
 }
 
-/// 153 §14.3 companion-local settings (`UserDefaults`, the `VoiceKeySettings` pattern): the mode keys' switches, the gesture per
-/// mode (§12.6), the any-app delivery switches (§13) and the per-app rows. Settings › Dictation / › Command bind the same keys.
+/// Companion-local settings (`UserDefaults`): the three mode keys' switches, the gesture per mode,
+/// the any-app delivery switches and the per-app rows.
 public enum ModeKeySettings {
-    /// §12.6: hold · double-tap locks (default, W-i) or tap-toggles / long-press-talks.
+    /// Hold · double-tap locks (default) or tap-toggles / long-press-talks.
     public enum Gesture: String, CaseIterable, Codable, Sendable { case holdLock, automatic }
-    /// The three voice-key modes (§10.1); one `PointController` per mode.
-    public enum Mode: String, CaseIterable, Codable, Sendable { case ask, dictate, command }
+    /// The three modes (owner ruling 2026-12-02): Dictation, Agent, Point & ask.
+    public enum Mode: String, CaseIterable, Codable, Sendable { case dictate, agent, point }
 
-    public static let dictateAnywhereEnabledKey = "dictateAnywhereEnabled", commandKeyEnabledKey = "commandKeyEnabled",
-                      micOnKeyDownKey = "micOnKeyDown", modifierOnlyKeysKey = "modifierOnlyKeys",
+    public static let dictateAnywhereEnabledKey = "dictateAnywhereEnabled", agentKeyEnabledKey = "agentKeyEnabled",
+                      micOnKeyDownKey = "micOnKeyDown",
                       leaveTextOnClipboardKey = "leaveTextOnClipboard", checkPasteLandedKey = "checkPasteLanded",
                       appProfilesKey = "appProfiles"
     /// `gesture.<mode>`.
     public static func gestureKey(_ mode: Mode) -> String { "gesture.\(mode.rawValue)" }
 
     public static func dictateAnywhereEnabled(_ d: UserDefaults) -> Bool { flag(d, dictateAnywhereEnabledKey, true) }
-    public static func commandKeyEnabled(_ d: UserDefaults) -> Bool { flag(d, commandKeyEnabledKey, true) }
-    /// §8.5: the OS mic opens on key-down (default on); off = at the 250 ms hold threshold, as before 153.
+    public static func agentKeyEnabled(_ d: UserDefaults) -> Bool { flag(d, agentKeyEnabledKey, true) }
+    /// The OS mic opens on key-down (default on); off = at the 250 ms hold threshold.
     public static func micOnKeyDown(_ d: UserDefaults) -> Bool { flag(d, micOnKeyDownKey, true) }
-    /// §12.6 / Q1: opt-in; needs Input Monitoring.
-    public static func modifierOnlyKeys(_ d: UserDefaults) -> Bool { flag(d, modifierOnlyKeysKey, false) }
-    /// §13.3: off = the lease restores the clipboard after the paste settles.
+    /// Off = the lease restores the clipboard after the paste settles.
     public static func leaveTextOnClipboard(_ d: UserDefaults) -> Bool { flag(d, leaveTextOnClipboardKey, false) }
-    /// §13.4: verify the paste (three reads) and show the failure card when it did not land.
+    /// Verify the paste (three reads) and show the failure card when it did not land.
     public static func checkPasteLanded(_ d: UserDefaults) -> Bool { flag(d, checkPasteLandedKey, true) }
 
     public static func gesture(_ mode: Mode, _ d: UserDefaults) -> Gesture {

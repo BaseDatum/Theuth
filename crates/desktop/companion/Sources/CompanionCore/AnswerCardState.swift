@@ -1,14 +1,14 @@
 import Foundation
 import TheuthKit
 
-/// The one answer card's state (153 §12, D12/D13): what it shows, which generation it belongs to, when it may hide.
-/// Pure, no AppKit; the Companion's `AnswerCard` panel renders it and `PointController` / the Ask bar (through
-/// `Store.showAnswerCard`) drive it.
+/// The one answer card's state (153 §12, D12/D13; unified agent ruling 2026-12-02): what it shows, which generation
+/// it belongs to, when it may hide. Every agent turn attaches a `CommandCard` so tool `purpose` step rows show; reply
+/// shape (`CommandCard.parseVerdict`) picks compact confirmation (`✓`/`✗` one-liner, auto-dismiss) vs expanded markdown.
 public struct AnswerCardState: Equatable, Sendable {
     /// §12.4 rows, in order of a gesture's life. "speaking" is the parallel `speaking` flag (a glyph, not a phase).
     public enum Phase: String, Equatable, Sendable { case listening, finishing, thinking, answer, failed }
-    /// Which surface opened the card — the header label and the follow-up's marker family (§12.2).
-    public enum Kind: String, Equatable, Sendable { case ask, voiceNote, command }
+    /// Unified agent kind (owner ruling 2026-12-02); `point` marks turns opened via ⌃S Point & ask.
+    public enum Kind: String, Equatable, Sendable { case agent }
 
     /// One request in the thread (§12.2 session dots): the question, the streamed answer, the tool chips, the command rows.
     public struct Turn: Equatable, Sendable {
@@ -17,7 +17,7 @@ public struct AnswerCardState: Equatable, Sendable {
         public var tools: [String] = []
         /// 192 P3: the turn's streamed reasoning.
         public var thinking = Thinking()
-        /// Set for `.command` turns: the step rows and the verdict (§10.3).
+        /// Attached to every agent turn: the step rows (`purpose`) and the ✓/✗ vs prose verdict.
         public var command: CommandCard?
         public init(question: String, command: CommandCard? = nil) { self.question = question; self.command = command }
     }
@@ -42,9 +42,13 @@ public struct AnswerCardState: Equatable, Sendable {
 
     /// §12.4: the answer hides this long after `TurnFinished` — only when collapsed and not speaking.
     public static let doneMs = 6_000
+    /// Selection excerpt cap inside `[context …]` so huge selections never bloat the prompt.
+    public static let maxSelectionContextChars = 2_000
 
     public var phase: Phase = .listening
-    public var kind: Kind = .voiceNote
+    public var kind: Kind = .agent
+    /// True when the turn was initiated by ⌃S Point & ask (for UI chrome).
+    public var point = false
     /// The desk session the thread lives in (O opens it; follow-ups go to it).
     public var session: String?
     public var turns: [Turn] = []
@@ -82,25 +86,91 @@ public struct AnswerCardState: Equatable, Sendable {
         set { if !turns.isEmpty { turns[turns.count - 1].thinking = newValue } }
     }
     public var failed: Bool { phase == .failed }
-    /// The marker the follow-up field prepends (§12.2): none for Ask, `[voice note, N s]` / `[command, N s]` otherwise.
-    public static func marker(_ kind: Kind, durationMs: UInt64) -> String {
+
+    /// Unified agent prefix: `[command, N s] ` when spoken (`durationMs != nil`), `[command] ` when typed (`durationMs == nil`).
+    public static func marker(durationMs: UInt64?) -> String {
+        guard let durationMs else { return "[command] " }
         let secs = max(1, (durationMs + 999) / 1000)
-        switch kind {
-        case .ask: return ""
-        case .voiceNote: return "[voice note, \(secs) s] "
-        case .command: return "[command, \(secs) s] "
+        return "[command, \(secs) s] "
+    }
+
+    /// Compact `[context …]` line built from `AXSnapshot` + optional front-app display name + selection (redacted on secure fields).
+    public static func contextLine(snapshot: AXSnapshot, appName: String? = nil, selection: String? = nil) -> String? {
+        var parts: [String] = []
+        let app = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let app, !app.isEmpty {
+            parts.append("app=\"\(sanitizeContext(app, cap: 120))\"")
+        } else if let bundle = snapshot.appBundleId, !bundle.isEmpty {
+            parts.append("app=\"\(sanitizeContext(bundle, cap: 120))\"")
+        }
+        if let title = snapshot.windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            parts.append("window=\"\(sanitizeContext(title, cap: 160))\"")
+        }
+        if let role = snapshot.role, !role.isEmpty {
+            parts.append("role=\(role)")
+        }
+        if !snapshot.secure, let sel = selection?.trimmingCharacters(in: .whitespacesAndNewlines), !sel.isEmpty {
+            let clipped = sel.count > maxSelectionContextChars ? String(sel.prefix(maxSelectionContextChars)) + "…" : sel
+            parts.append("selection=\"\(sanitizeContext(clipped, cap: maxSelectionContextChars + 1))\"")
+        }
+        guard !parts.isEmpty else { return nil }
+        return "[context \(parts.joined(separator: " · "))]"
+    }
+
+    /// Build the unified desk message: `[command, N s] <text>` or `[command] <text>` plus optional context & `[screen …]` lines.
+    public static func composeMessage(text: String, durationMs: UInt64?, contextLine: String? = nil, screenLines: [String] = []) -> String {
+        var lines = [marker(durationMs: durationMs) + text]
+        if let contextLine, !contextLine.isEmpty { lines.append(contextLine) }
+        lines.append(contentsOf: screenLines)
+        return lines.joined(separator: "\n")
+    }
+
+    private static func sanitizeContext(_ s: String, cap: Int) -> String {
+        let single = s.replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\"", with: "'")
+        return single.count > cap ? String(single.prefix(cap - 1)) + "…" : single
+    }
+
+    /// `✓`/`✗` one-liner → compact command confirmation (auto-dismiss); prose or multi-line → expanded markdown card.
+    public static func isCompactVerdict(_ verdict: CommandCard.Verdict) -> Bool {
+        switch verdict {
+        case .ok(let t), .failed(let t): return !t.contains("\n")
+        case .replied: return false
         }
     }
 
-    /// A new gesture: everything resets, the generation moves on. 189 F5: an Ask opens expanded, so its answer streams as
-    /// markdown from the first delta (an expanded card never auto-hides: `armsDone`); voice and command cards collapsed.
-    public mutating func begin(question: String, kind: Kind = .voiceNote) {
+    /// True when the active turn resolved to a single-line ✓/✗ command verdict.
+    public var isCompactConfirmation: Bool {
+        guard let v = command?.verdict else { return false }
+        return Self.isCompactVerdict(v)
+    }
+
+    /// Update `expanded` from the reply's shape: prose streams and finishes expanded; a ✓/✗ one-liner stays compact.
+    public mutating func applyReplyShape(text: String, finished: Bool) {
+        if finished, let v = command?.verdict {
+            expanded = !Self.isCompactVerdict(v)
+            return
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !trimmed.hasPrefix("✓"), !trimmed.hasPrefix("✗") {
+            expanded = true
+        } else if trimmed.contains("\n") {
+            expanded = true
+        }
+    }
+
+    /// A new agent gesture: resets state, bumps generation, attaches a `CommandCard` so tool `purpose` rows always render.
+    public mutating func begin(question: String, kind: Kind = .agent, point: Bool = false) {
         var fresh = Self()
         fresh.generation = generation + 1
         fresh.kind = kind
-        fresh.turns = [Turn(question: question, command: kind == .command ? CommandCard(request: question) : nil)]
+        fresh.point = point
+        fresh.turns = [Turn(question: question, command: CommandCard(request: question))]
         fresh.visible = true
-        fresh.expanded = kind == .ask
+        fresh.expanded = false
         fresh.phase = .thinking
         fresh.thinkingSince = Date()
         self = fresh
@@ -116,7 +186,7 @@ public struct AnswerCardState: Equatable, Sendable {
     /// §10.5 / §12.2: a follow-up in the same thread — a new block under the previous answer, the dots advance.
     public mutating func followUp(question: String) {
         generation += 1
-        turns.append(Turn(question: question, command: kind == .command ? CommandCard(request: question) : nil))
+        turns.append(Turn(question: question, command: CommandCard(request: question)))
         current = turns.count - 1
         phase = .thinking
         thinkingSince = Date()

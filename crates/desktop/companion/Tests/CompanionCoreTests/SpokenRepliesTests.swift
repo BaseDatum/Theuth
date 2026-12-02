@@ -46,17 +46,17 @@ private func reply(_ text: String, finished: Bool, failure: String? = nil) -> As
 }
 
 struct SpokenRepliesSettingsTests {
-    @Test func bothOffUntilSet() throws {
+    @Test func offUntilSetAndFallsBackToLegacyKeys() throws {
         let suite = "io.theuth.mac.companion.tests.\(UUID().uuidString)"
         let d = try #require(UserDefaults(suiteName: suite))
         defer { d.removePersistentDomain(forName: suite) }
-        #expect(SpokenReplies.voiceKey(d) == false, "S1: the old always-on default is gone")
-        #expect(SpokenReplies.ask(d) == false)
+        #expect(SpokenReplies.agent(d) == false)
         d.set(true, forKey: "voiceKeySpeak")
-        #expect(SpokenReplies.voiceKey(d) == true && SpokenReplies.ask(d) == false, "independent")
-        d.set(true, forKey: "askSpeak")
-        d.set(false, forKey: "voiceKeySpeak")
-        #expect(SpokenReplies.voiceKey(d) == false && SpokenReplies.ask(d) == true, "an explicit value is kept")
+        #expect(SpokenReplies.agent(d) == true, "legacy voiceKeySpeak ORs in until agentSpeak is explicitly set")
+        d.set(false, forKey: SpokenReplies.agentSpeakKey)
+        #expect(SpokenReplies.agent(d) == false, "explicit agentSpeak wins over legacy keys")
+        d.set(true, forKey: SpokenReplies.agentSpeakKey)
+        #expect(SpokenReplies.agent(d) == true)
     }
 
     @Test func askSpeakDecision() {
@@ -74,8 +74,8 @@ struct SpeakerTests {
     @Test func speaksThenStopsTheEngineUtteranceById() async {
         let client = FakeSpeechClient(), sink = FakeSink()
         let s = Speaker(sink: sink); s.client = client
-        await s.speak("All green.", on: "desk", from: .askBar).value
-        #expect(s.surface == .askBar && s.id == "sp-1")
+        await s.speak("All green.", on: "desk", from: .agent).value
+        #expect(s.surface == .agent && s.id == "sp-1")
         #expect(sink.expected == ["desk"])
         let spoke = await client.speaks
         #expect(spoke.count == 1 && spoke[0].text == "All green." && spoke[0].session == "desk")
@@ -86,23 +86,23 @@ struct SpeakerTests {
         #expect(await client.awaitStops(2) == ["sp-1"], "nothing speaking: no second stop")
     }
 
-    @Test func aNewSpeakSilencesTheOtherSurfaceFirst() async {
+    @Test func aNewSpeakSilencesThePreviousOneFirst() async {
         let client = FakeSpeechClient(), sink = FakeSink()
         let s = Speaker(sink: sink); s.client = client
-        await s.speak("ask reply", on: "desk", from: .askBar).value
-        await s.speak("voice reply", on: "desk", from: .voiceKey).value
-        #expect(await client.awaitStops(1) == ["sp-1"], "the Ask bar's utterance is stopped before the voice key's starts")
-        #expect(s.surface == .voiceKey && s.id == "sp-2")
+        await s.speak("first reply", on: "desk", from: .agent).value
+        await s.speak("second reply", on: "desk", from: .agent).value
+        #expect(await client.awaitStops(1) == ["sp-1"])
+        #expect(s.surface == .agent && s.id == "sp-2")
     }
 
     @Test func anIdLandingAfterStopIsStoppedAtOnce() async {
         let client = FakeSpeechClient(), sink = FakeSink()
         let s = Speaker(sink: sink); s.client = client
         await client.hold()
-        let t = s.speak("late", on: "desk", from: .askBar)
+        let t = s.speak("late", on: "desk", from: .agent)
         var spins = 0
-        while await client.speaks.isEmpty, spins < 2000 { spins += 1; await Task.yield() } // the speak call is in flight, gated
-        s.stop() // Esc before the engine answered: no id yet
+        while await client.speaks.isEmpty, spins < 2000 { spins += 1; await Task.yield() }
+        s.stop()
         #expect(s.surface == nil)
         #expect(await client.stops.isEmpty)
         await client.release()
@@ -114,9 +114,9 @@ struct SpeakerTests {
     @Test func playbackEndingClearsTheSurface() async {
         let client = FakeSpeechClient(), sink = FakeSink()
         let s = Speaker(sink: sink); s.client = client
-        await s.speak("done soon", on: "desk", from: .voiceKey).value
+        await s.speak("done soon", on: "desk", from: .agent).value
         s.ended("other-id")
-        #expect(s.surface == .voiceKey, "a foreign id is not ours")
+        #expect(s.surface == .agent, "a foreign id is not ours")
         s.ended("sp-1")
         #expect(s.surface == nil && s.id == nil)
         #expect(await client.awaitStops(1).isEmpty, "a natural end sends no stop_speaking")
@@ -129,32 +129,7 @@ struct SpeakerTests {
         }
         let sink = FakeSink()
         let s = Speaker(sink: sink); s.client = Refusing()
-        await s.speak("x", on: "desk", from: .askBar).value
+        await s.speak("x", on: "desk", from: .agent).value
         #expect(s.surface == nil && s.id == nil && sink.expecting == nil, "no utterance will come: the sink stops waiting for one")
-    }
-}
-
-/// 149s K1: the two surface keys open different things, whatever the inbox holds.
-struct SurfaceKeyTests {
-    private let t0 = Date(timeIntervalSince1970: 1_791_448_800)
-
-    @Test func tapOnThePanelKeyTogglesThePanelEvenWhenNothingNeedsYou() {
-        var m = AskVoiceMachine()
-        #expect(m.handle(.keyDown(t0)).isEmpty)
-        let fx = m.handle(.keyUp(t0.addingTimeInterval(0.1)))
-        #expect(fx == [.tap])
-        #expect(SurfaceKey.panel.action(held: false) == .togglePanel, "never the Ask bar")
-    }
-
-    @Test func holdOnThePanelKeyStillTalks() {
-        var m = AskVoiceMachine()
-        _ = m.handle(.keyDown(t0))
-        #expect(m.handle(.tick(t0.addingTimeInterval(AskVoiceMachine.holdThreshold))) == [.startRecording])
-        #expect(SurfaceKey.panel.action(held: true) == .talk)
-    }
-
-    @Test func theAskBarKeyOpensTheAskBarOnly() {
-        #expect(SurfaceKey.askBar.action(held: false) == .toggleAskBar)
-        #expect(SurfaceKey.askBar.action(held: true) == .toggleAskBar)
     }
 }

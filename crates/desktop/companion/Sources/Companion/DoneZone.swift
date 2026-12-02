@@ -62,22 +62,3 @@ struct DoneZone: View {
         }
     }
 }
-
-/// R: one line, ⏎ sends through the kind's path after the hold, ⎋ cancels, empty is refused.
-struct ReplyField: View {
-    let card: Card
-    @ObservedObject var store: Store
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            TextField(card.replyLabel, text: $text)
-                .textFieldStyle(.roundedBorder).font(.callout)
-                .focused($focused)
-                .onSubmit { store.submitReply(text); text = "" }
-                .onAppear { focused = true }
-            Text("⏎ send · ⎋ cancel · dictation stays the Ask bar's (hold ⌃⇧Space there)").font(.caption).foregroundColor(.tertiary)
-        }
-    }
-}

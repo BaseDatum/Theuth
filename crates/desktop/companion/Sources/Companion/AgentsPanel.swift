@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import CompanionCore
-import KeyboardShortcuts
 import SwiftUI
 import TheuthKit
 
@@ -116,20 +115,11 @@ final class AgentsPanelController: NSObject {
             .store(in: &subs)
     }
 
-    // MARK: install
+    // MARK: menu
 
-    /// ⌃⇧A (§8) toggles the panel at the mouse's screen. Probes never open it.
-    func installHotkeys() {
-        KeyboardShortcuts.onKeyUp(for: .openAgents) { [weak self] in
-            guard let self, !AskFlags.automated else { return }
-            self.toggle(anchor: .mouse)
-        }
-    }
-
-    /// "Agents…" after "Ask theuth…" in the status item's menu.
+    /// "Agents…" in the status item's menu (no global hotkey).
     func addMenuItem(to menu: NSMenu) {
-        let item = NSMenuItem(title: "Agents…", action: #selector(agentsFromMenu), keyEquivalent: "a")
-        item.keyEquivalentModifierMask = [.control, .shift]
+        let item = NSMenuItem(title: "Agents…", action: #selector(agentsFromMenu), keyEquivalent: "")
         item.target = self
         menu.insertItem(item, at: min(2, menu.items.count))
     }
@@ -222,7 +212,7 @@ final class AgentsPanelController: NSObject {
         switch e {
         case .focus(let row): if let i = state.rows.firstIndex(where: { $0.id == row.id }) { state.focus = i }
         case .open(let row): openSession(row)
-        case .micDown(let row): if row.canTalk { voice.press(target: row.session) }
+        case .micDown(let row): if row.canTalk { voice.press(target: row.session, label: "Reply to \(row.name)") }
         case .micUp: voice.release()
         case .stop(let row): stop(row)
         case .submitReply: submitReply()
@@ -365,7 +355,7 @@ final class AgentsPanelController: NSObject {
         case .agentsOpenSession, .agentsOpenSessionCmd: if let row = state.focusedRow { openSession(row) }
         case .agentsTalk:
             guard !e.isARepeat, let row = state.focusedRow, row.canTalk else { return true }
-            voice.press(target: row.session)
+            voice.press(target: row.session, label: "Reply to \(row.name)")
         case .agentsStop: if let row = state.focusedRow { stop(row) }
         default: return false
         }
@@ -465,11 +455,10 @@ struct AgentsPanelView: View {
                         ForEach(g.rows) { row in
                             let recording = voice.target == row.session && (voice.recording || voice.finishing)
                             AgentRowView(row: row, peer: g.node ?? g.title, focused: state.focusedRow?.id == row.id, recording: recording,
-                                         levels: voice.levels, hover: hover) { state.onEvent?($0) }
+                                         hover: hover) { state.onEvent?($0) }
                                 .id(row.id)
-                            if state.replyFor == row.id || recording {
-                                AgentReplyField(name: row.name, text: $state.replyText,
-                                                live: recording ? voice.liveText + voice.partial : nil) { state.onEvent?(.submitReply) }
+                            if state.replyFor == row.id {
+                                AgentReplyField(name: row.name, text: $state.replyText) { state.onEvent?(.submitReply) }
                             }
                         }
                     }
@@ -503,7 +492,6 @@ struct AgentRowView: View {
     let peer: String
     let focused: Bool
     let recording: Bool
-    let levels: [Float]
     @ObservedObject var hover: HoverSync
     let onEvent: (AgentsPanelState.RowEvent) -> Void
     @State private var xHover = false
@@ -556,11 +544,10 @@ struct AgentRowView: View {
     private var disabledHelp: String { row.live ? "nothing is running" : "open it on \(peer)" }
 
     private var mic: some View {
-        Group {
-            if recording { LevelBars(levels: levels, height: 12) }
-            else { Image(systemName: "mic").font(.callout).foregroundColor(.secondary) }
-        }
-        .frame(width: 28, height: 24)
+        Image(systemName: recording ? "mic.fill" : "mic")
+            .font(.callout)
+            .foregroundColor(recording ? .accentColor : .secondary)
+            .frame(width: 28, height: 24)
         .contentShape(Rectangle())
         .opacity(row.canTalk ? 1 : 0.35)
         .help(row.canTalk ? "Hold to talk to \(row.name)" : disabledHelp)
@@ -585,26 +572,20 @@ struct AgentRowView: View {
     }
 }
 
-/// Under a row: the dictation's live text while recording, else the reply field for the 3 s hold ("⎋ keeps editing").
+/// Under a row: the reply field for the 3 s hold ("⎋ keeps editing"). Live dictation renders in the bottom pill.
 struct AgentReplyField: View {
     let name: String
     @Binding var text: String
-    /// Non-nil while recording: `liveText + partial`, muted.
-    let live: String?
     let onSubmit: () -> Void
     @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let live {
-                Text(live.isEmpty ? "listening…" : live).font(Type.meta).foregroundColor(.secondary).lineLimit(2)
-            } else {
-                TextField("Reply to \(name)", text: $text)
-                    .textFieldStyle(.roundedBorder).font(Type.meta)
-                    .focused($focused)
-                    .onSubmit(onSubmit)
-                    .onAppear { if !AskFlags.automated { focused = true } } // a probe's panel is never key
-            }
+            TextField("Reply to \(name)", text: $text)
+                .textFieldStyle(.roundedBorder).font(Type.meta)
+                .focused($focused)
+                .onSubmit(onSubmit)
+                .onAppear { if !AskFlags.automated { focused = true } } // a probe's panel is never key
             Text("⏎ send · ⎋ keeps editing").font(Type.caps).foregroundColor(.tertiary)
         }
         .padding(.leading, 40).padding(.trailing, 14).padding(.vertical, 6)

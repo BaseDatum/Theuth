@@ -66,10 +66,11 @@ struct CommandCardTests {
         #expect(CommandCard.parsePurpose("checking:", tool: "shell") == (.checking, "shell"))
     }
 
-    @Test func capAtTwelveFreezes() {
+    @Test func capAtFortyFreezes() {
         var c = CommandCard()
         var hit: [Int] = []
-        for i in 1...14 where c.observe(.toolCallStarted(id: "\(i)", tool: "shell", purpose: nil)) { hit.append(i) }
+        for i in 1...(CommandCard.maxSteps + 2) where c.observe(.toolCallStarted(id: "\(i)", tool: "shell", purpose: nil)) { hit.append(i) }
+        #expect(CommandCard.maxSteps == 40)
         #expect(hit == [CommandCard.maxSteps])
         #expect(c.rows.count == CommandCard.maxSteps && c.steps == CommandCard.maxSteps)
         #expect(c.frozen == CommandCard.stoppedCopy && c.finished)
@@ -78,7 +79,7 @@ struct CommandCardTests {
         c.observe(.turnFinished(stopReason: "cancelled"))
         #expect(c.frozen == CommandCard.stoppedCopy && c.verdict == nil && c.text.isEmpty)
         // Late finishes still colour their rows.
-        c.observe(.toolCallFinished(id: "12", ok: true))
+        c.observe(.toolCallFinished(id: "\(CommandCard.maxSteps)", ok: true))
         #expect(c.rows.last?.ok == true)
     }
 
@@ -132,9 +133,10 @@ struct AnswerCardStateTests {
         #expect(AnswerCardState.doneMs == 6_000)
     }
 
-    @Test func commandTurnsCarryTheReducerAndMarkers() {
+    @Test func agentTurnsAlwaysCarryCommandCardAndUnifiedMarkers() {
         var s = AnswerCardState()
-        s.begin(question: "move them", kind: .command)
+        s.begin(question: "move them")
+        #expect(s.kind == .agent && !s.point)
         #expect(s.command?.request == "move them")
         s.command?.observe(.toolCallStarted(id: "1", tool: "shell", purpose: "checking: ls"))
         #expect(s.turns[0].command?.rows.count == 1)
@@ -143,8 +145,42 @@ struct AnswerCardStateTests {
         s.move(-1); #expect(s.current == 0)
         s.move(-1); #expect(s.current == 0)
         s.move(5); #expect(s.current == 1)
-        #expect(AnswerCardState.marker(.command, durationMs: 3_200) == "[command, 4 s] ")
-        #expect(AnswerCardState.marker(.voiceNote, durationMs: 0) == "[voice note, 1 s] ")
-        #expect(AnswerCardState.marker(.ask, durationMs: 0) == "")
+        #expect(AnswerCardState.marker(durationMs: 3_200) == "[command, 4 s] ")
+        #expect(AnswerCardState.marker(durationMs: 0) == "[command, 1 s] ")
+        #expect(AnswerCardState.marker(durationMs: nil) == "[command] ")
+        let msg = AnswerCardState.composeMessage(text: "explain this", durationMs: nil,
+                                                 contextLine: "[context app=\"Notes\"]",
+                                                 screenLines: ["[screen 1/1 \"Notes\"]"])
+        #expect(msg == "[command] explain this\n[context app=\"Notes\"]\n[screen 1/1 \"Notes\"]")
+    }
+
+    @Test func replyShapePicksCompactVerdictOrExpandedMarkdown() {
+        // ✓ one-liner stays compact and arms auto-dismiss
+        var ok = AnswerCardState()
+        ok.begin(question: "pause music")
+        ok.command?.finish(text: "✓ Paused Music.", failure: nil)
+        ok.applyReplyShape(text: "✓ Paused Music.", finished: true)
+        ok.phase = .answer; ok.turnFinished = true
+        #expect(ok.isCompactConfirmation && !ok.expanded && ok.armsDone)
+
+        // Prose expands into markdown card and does not auto-dismiss
+        var prose = AnswerCardState()
+        prose.begin(question: "why did the test fail")
+        prose.command?.finish(text: "The fixture feeds 7 frames instead of 8.", failure: nil)
+        prose.applyReplyShape(text: "The fixture feeds 7 frames instead of 8.", finished: true)
+        prose.phase = .answer; prose.turnFinished = true
+        #expect(!prose.isCompactConfirmation && prose.expanded && !prose.armsDone)
+
+        // Multi-line ✓ text expands instead of clipping in compact confirmation
+        #expect(!AnswerCardState.isCompactVerdict(.ok("line 1\nline 2")))
+    }
+
+    @Test func contextLineCapturesMetadataAndRedactsSecureSelection() {
+        let snap = AXSnapshot(role: "AXTextArea", appBundleId: "com.apple.Notes", windowTitle: "Roadmap")
+        let line = AnswerCardState.contextLine(snapshot: snap, appName: "Notes", selection: "Q4 priorities")
+        #expect(line == "[context app=\"Notes\" · window=\"Roadmap\" · role=AXTextArea · selection=\"Q4 priorities\"]")
+        let secure = AXSnapshot(role: "AXSecureTextField", isSecure: true, appBundleId: "com.apple.Safari")
+        let secLine = AnswerCardState.contextLine(snapshot: secure, appName: "Safari", selection: "super-secret")
+        #expect(secLine?.contains("super-secret") == false && secLine?.contains("app=\"Safari\"") == true)
     }
 }

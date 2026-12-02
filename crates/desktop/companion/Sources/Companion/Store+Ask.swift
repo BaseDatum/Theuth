@@ -64,14 +64,12 @@ extension Store {
         Task { await commitAsk(t) }
     }
 
-    /// S3: the Ask bar's toggle, or `--probe-speak`'s override (a probe never writes the owner's defaults).
-    var askSpeakEnabled: Bool { AskFlags.probeSpeak || SpokenReplies.ask(Settings.defaults) }
+    /// Unified spoken-reply toggle, or `--probe-speak`'s override (a probe never writes the owner's defaults).
+    var askSpeakEnabled: Bool { AskFlags.probeSpeak || SpokenReplies.agent(Settings.defaults) }
 
     /// After the hold: resolve theuth's desk once per session, `send_input(desk, text, [], null, null)`, then
-    /// collect the desk's reply from the event stream into the receipt row and the Done zone. 153 §6.1: when the text came
-    /// from a dictation (`correctionId`), `dictation_correction(id, sent_text)` goes out beside it — the engine diffs what was
-    /// dictated against what was sent; §3.3: the reply also drives the answer card (`showAnswerCard`, C1's view).
-    /// 189 D1: every commit claims the desk's focus (the Store sends the union), held until the answer card goes.
+    /// collect the desk's reply from the event stream into the receipt row and the Done zone.
+    /// Every turn attaches a `CommandCard` and uses the unified `[command]` prefix.
     func commitAsk(_ text: String) async {
         guard !AskFlags.automated else { return AskLog.write("probe: send suppressed (commit)") }
         if let dictated = ask.dictation.correctionId {
@@ -81,13 +79,14 @@ extension Store {
                 catch { Log.write("dictation_correction failed: \(error)") }
             }
         }
-        askCard.begin(question: text, kind: .ask) // `begin` enters `.thinking` itself
+        askCard.begin(question: text)
         askCard.status = "thinking"
         showAnswerCard(askCard)
         do {
             let session = try await resolveDesk()
             claimFocus(.ask, [session])
-            _ = try await client.sendInput(session: session, text: text)
+            let body = AnswerCardState.composeMessage(text: text, durationMs: nil)
+            _ = try await client.sendInput(session: session, text: body)
             askCard.session = session // O / a typed follow-up on the card go to the desk that answered
             let id = "ask:\(UUID().uuidString)"
             ask.router.sent(on: session, question: text)
@@ -182,18 +181,19 @@ extension Store {
         let text = reply.receiptText
         if let id = ask.current { ask.receipts.update(id: id, text: text) }
         setReceipt(.reply(who: "theuth", text: text.isEmpty ? "…" : text, session: reply.session))
-        // 153 §3.3: the same stream drives the answer card (`AnswerCardState` is C1's model; the view is theirs too).
-        askCard.phase = reply.failure == nil ? (reply.finished || !reply.text.isEmpty ? .answer : .thinking) : .failed
+        if reply.finished { askCard.command?.finish(text: reply.text, failure: reply.failure) }
         askCard.text = reply.text
         askCard.thinking = reply.thinking // 192 P3
+        askCard.applyReplyShape(text: reply.text, finished: reply.finished)
+        let failed = reply.failure != nil || askCard.command?.verdict.map { if case .failed = $0 { return true } else { return false } } == true
+        askCard.phase = failed ? .failed : (reply.finished || !reply.text.isEmpty ? .answer : .thinking)
         askCard.status = reply.failureLine ?? (reply.text.isEmpty && !reply.finished ? "thinking" : "")
         askCard.turnFinished = reply.finished
         showAnswerCard(askCard)
         guard reply.finished else { return }
         AskLog.write("ask finished: stop \(reply.stopReason ?? "none"), \(reply.failure.map { "failed — \($0)" } ?? "ok"), \(reply.text.count) chars")
         expireReceipt(after: 12)
-        // S3: the same reply the receipt row shows, spoken through the voice key's path once it is final; partials never.
-        if SpokenReplies.shouldSpeak(enabled: askSpeakEnabled, reply: reply) { speaker.speak(reply.text, on: reply.session, from: .askBar) }
+        if SpokenReplies.shouldSpeak(enabled: askSpeakEnabled, reply: reply) { speaker.speak(reply.text, on: reply.session, from: .agent) }
     }
 
     /// 189 D2: 15 s without a desk event while collecting → read the transcript; re-armed after every event and catch-up.
@@ -301,18 +301,20 @@ enum AskLog {
     }
 }
 
-/// `--ask`: open the Ask bar at launch (key). `--ask-probe N`: open it without key, text pre-filled, resolve the
-/// desk, log, quit after N s — never sends, never records.
+/// `--ask`: open the typed agent pill at launch. `--ask-probe N` / `--probe-agent N`: exercise desk resolution and the
+/// agent pill path without sending or opening the mic, quit after N s.
 enum AskFlags {
     static let ask = CommandLine.arguments.contains("--ask")
     static let probe: TimeInterval? = {
         let a = CommandLine.arguments
-        guard let i = a.firstIndex(of: "--ask-probe"), i + 1 < a.count else { return nil }
-        return TimeInterval(a[i + 1])
+        for flag in ["--ask-probe", "--probe-agent"] {
+            if let i = a.firstIndex(of: flag), i + 1 < a.count { return TimeInterval(a[i + 1]) }
+        }
+        return nil
     }()
-    /// W6: with `--ask-probe`, stream a synthetic tone through the live dictation path.
+    /// W6: with `--ask-probe` / `--probe-agent`, stream a synthetic tone through the live dictation path.
     static let syntheticDictation = CommandLine.arguments.contains("--synthetic-dictation")
-    /// 149s: with `--ask-probe`, the spoken-reply scenario (`AskProbe.speakScenario`); also turns Ask speech on for the run.
+    /// 149s: with `--ask-probe` / `--probe-agent`, the spoken-reply scenario; also turns speech on for the run.
     static let probeSpeak = CommandLine.arguments.contains("--probe-speak")
     /// Any automated run: no hotkey, no microphone, no sends.
     static var automated: Bool { Flags.anyProbe || probe != nil }

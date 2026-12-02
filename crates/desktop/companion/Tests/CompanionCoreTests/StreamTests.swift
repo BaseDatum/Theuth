@@ -265,7 +265,7 @@ struct MarkdownHoldBackTests {
 
     @Test func theCardHoldsBackOnlyTheUnfinishedLastTurn() {
         var s = AnswerCardState()
-        s.begin(question: "q", kind: .ask)
+        s.begin(question: "q")
         s.text = "done\n#"
         s.followUp(question: "q2")
         s.text = "next\n- "
@@ -297,14 +297,21 @@ struct CollapsedPreviewTests {
         #expect(preview("## only a heading") == "")
     }
 
-    @Test func anAskOpensExpandedTheVoiceKeyCollapsed() {
-        var s = AnswerCardState()
-        for (kind, expanded) in [(AnswerCardState.Kind.ask, true), (.voiceNote, false), (.command, false)] {
-            s.begin(question: "q", kind: kind)
-            s.phase = .answer
-            s.turnFinished = true
-            #expect(s.expanded == expanded, "\(kind)")
-            #expect(s.armsDone == !expanded, "\(kind): a finished expanded card never auto-hides")
-        }
+    @Test func replyShapeDecidesExpansionAndAutoHide() {
+        var compact = AnswerCardState()
+        compact.begin(question: "pause music")
+        compact.command?.finish(text: "✓ Paused.", failure: nil)
+        compact.applyReplyShape(text: "✓ Paused.", finished: true)
+        compact.phase = .answer
+        compact.turnFinished = true
+        #expect(!compact.expanded && compact.armsDone, "compact ✓ one-liner auto-dismisses")
+
+        var prose = AnswerCardState()
+        prose.begin(question: "explain it")
+        prose.command?.finish(text: "Here is a brief explanation.", failure: nil)
+        prose.applyReplyShape(text: "Here is a brief explanation.", finished: true)
+        prose.phase = .answer
+        prose.turnFinished = true
+        #expect(prose.expanded && !prose.armsDone, "prose answer opens expanded and never auto-hides")
     }
 }

@@ -3,13 +3,14 @@ import Foundation
 /// Every Settings-window value (130 §4.6), one `UserDefaults` key each. W1's `undoDelay` and `railSide`
 /// keys are kept verbatim so the Store and the rail keep reading them.
 public struct CompanionSettings: Equatable, Sendable {
+    public static let schemaVersionKey = "settingsSchemaVersion"
+    public static let currentSchemaVersion = 2
+
     public var railSide = "right"
     /// `NSScreen.localizedName`; empty = the first screen.
     public var railDisplay = ""
     /// W6 (R2-3): expanded · sliver when quiet (W1's default) · always a sliver.
     public var railPresence = RailPresence.sliverWhenQuiet
-    /// OFF by default: turning it on asks for Accessibility (R1-3).
-    public var doubleTapOption = false
     public var undoDelay: TimeInterval = 3
     public var notify = NotificationPrefs()
     public var launchAtLogin = false
@@ -21,19 +22,66 @@ public struct CompanionSettings: Equatable, Sendable {
     public init() {}
 
     public enum Key: String, CaseIterable {
-        case railSide, railDisplay, railCollapse, railPresence, doubleTapOption, undoDelay
+        case railSide, railDisplay, railCollapse, railPresence, undoDelay
         case notifyBlocking, notifyDeferrable, launchAtLogin, keyOverrides
         case railPills // 149 W1
     }
 
+    /// One-time idempotent settings migration to `currentSchemaVersion = 2`:
+    /// - `keyOverrides`: `openAskBar` → `agent`, else `command` → `agent`, else `openPanel` → `agent`; drops removed keys.
+    /// - `agentSpeak = voiceKeySpeak || askSpeak` if unset.
+    /// - `gesture.agent` from `gesture.command` else `holdLock`; `gesture.point` from `gesture.ask` if unset.
+    /// Returns `true` when migration ran (callers can also clear orphaned `KeyboardShortcuts_*` defaults).
+    @discardableResult
+    public static func migrate(in d: UserDefaults) -> Bool {
+        if d.integer(forKey: schemaVersionKey) >= currentSchemaVersion { return false }
+
+        // 1. keyOverrides migration
+        if let json = d.string(forKey: Key.keyOverrides.rawValue),
+           let raw = try? JSONDecoder().decode([String: Chord?].self, from: Data(json.utf8)) {
+            var table = KeyTable(json: json) // keeps only surviving KeyAction rawValues
+            if raw[KeyAction.agent.rawValue] == nil {
+                // Priority: openAskBar → command → openPanel. Prefer a non-nil chord first; if none set, preserve explicit nil.
+                let legacyKeys = ["openAskBar", "command", "openPanel"]
+                if let chord = legacyKeys.compactMap({ raw[$0] ?? nil }).first {
+                    table.set(chord, for: .agent)
+                } else if legacyKeys.contains(where: { raw.keys.contains($0) }) {
+                    table.set(nil, for: .agent)
+                }
+            }
+            d.set(table.json, forKey: Key.keyOverrides.rawValue)
+        }
+
+        // 2. Spoken replies: agentSpeak = voiceKeySpeak || askSpeak if unset
+        if d.object(forKey: SpokenReplies.agentSpeakKey) == nil {
+            if d.object(forKey: SpokenReplies.legacyVoiceKeyKey) != nil || d.object(forKey: SpokenReplies.legacyAskKey) != nil {
+                let speak = d.bool(forKey: SpokenReplies.legacyVoiceKeyKey) || d.bool(forKey: SpokenReplies.legacyAskKey)
+                d.set(speak, forKey: SpokenReplies.agentSpeakKey)
+            }
+        }
+
+        // 3. Gestures: gesture.agent from gesture.command else holdLock; gesture.point from gesture.ask if present
+        if d.object(forKey: ModeKeySettings.gestureKey(.agent)) == nil {
+            let g = d.string(forKey: "gesture.command").flatMap(ModeKeySettings.Gesture.init(rawValue:)) ?? .holdLock
+            d.set(g.rawValue, forKey: ModeKeySettings.gestureKey(.agent))
+        }
+        if d.object(forKey: ModeKeySettings.gestureKey(.point)) == nil,
+           let oldPoint = d.string(forKey: "gesture.ask").flatMap(ModeKeySettings.Gesture.init(rawValue:)) {
+            d.set(oldPoint.rawValue, forKey: ModeKeySettings.gestureKey(.point))
+        }
+
+        d.set(currentSchemaVersion, forKey: schemaVersionKey)
+        return true
+    }
+
     public static func load(from d: UserDefaults) -> CompanionSettings {
+        migrate(in: d)
         var s = CompanionSettings()
         s.railSide = d.string(forKey: Key.railSide.rawValue) ?? s.railSide
         s.railDisplay = d.string(forKey: Key.railDisplay.rawValue) ?? ""
         // W2's "collapse when quiet" toggle (`railCollapse`) migrates: off → expanded.
         if let p = d.string(forKey: Key.railPresence.rawValue).flatMap(RailPresence.init(rawValue:)) { s.railPresence = p }
         else if d.object(forKey: Key.railCollapse.rawValue) != nil, !d.bool(forKey: Key.railCollapse.rawValue) { s.railPresence = .expanded }
-        s.doubleTapOption = d.bool(forKey: Key.doubleTapOption.rawValue)
         if let v = d.object(forKey: Key.undoDelay.rawValue) as? Double { s.undoDelay = min(5, max(0, v)) }
         s.notify.blocking = mode(d, .notifyBlocking) ?? s.notify.blocking
         s.notify.deferrable = mode(d, .notifyDeferrable) ?? s.notify.deferrable
@@ -47,7 +95,6 @@ public struct CompanionSettings: Equatable, Sendable {
         d.set(railSide, forKey: Key.railSide.rawValue)
         d.set(railDisplay, forKey: Key.railDisplay.rawValue)
         d.set(railPresence.rawValue, forKey: Key.railPresence.rawValue)
-        d.set(doubleTapOption, forKey: Key.doubleTapOption.rawValue)
         d.set(min(5, max(0, undoDelay)), forKey: Key.undoDelay.rawValue)
         d.set(notify.blocking.rawValue, forKey: Key.notifyBlocking.rawValue)
         d.set(notify.deferrable.rawValue, forKey: Key.notifyDeferrable.rawValue)

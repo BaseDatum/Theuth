@@ -1,15 +1,8 @@
 import AppKit
 import Combine
 import CompanionCore
-import KeyboardShortcuts
 import SwiftUI
 import TheuthKit
-
-extension KeyboardShortcuts.Name {
-    /// ⌥` / ⌥⇧E (`KeyAction.meetingPtt` / `.meetingEye`), enabled only while a meeting is live (§8).
-    static let meetingPtt = Self("meetingPtt", default: .init(.backtick, modifiers: [.option]))
-    static let meetingEye = Self("meetingEye", default: .init(.e, modifiers: [.option, .shift]))
-}
 
 extension AppDelegate {
     /// The one island; `install()` is the line AppDelegate calls at the reserved point.
@@ -100,7 +93,6 @@ final class IslandController {
         // The focused topic follows the shown brief — one path for the chevrons, J/K/↑/↓ and the stack's own moves (§N).
         if moved, let t = slice.current?.topic, let i = slice.topics.firstIndex(where: { $0.id == t }), ui.focusedTopic != i { ui.focusedTopic = i }
         model.meetingChanged(to: slice.meeting)
-        if !Flags.islandProbe { setLiveHotkeys(slice.isLive || slice.state == .starting) }
         refreshVisibility()
         applyLayout()
         mirrorCursor()
@@ -305,22 +297,9 @@ final class IslandController {
         IslandLog.write("eye hidden=\(hidden) → sharingType=\(type.rawValue) on \(NSApp.windows.filter { $0 is NSPanel }.count) panels")
     }
 
-    // MARK: keys — island scope (§8) + the global PTT/eye rows
+    // MARK: keys — island scope (§8)
 
     private func installHotkeys() {
-        KeyboardShortcuts.onKeyDown(for: .meetingPtt) { [weak self] in
-            guard let self, !AskFlags.automated else { return }
-            self.store.meetingPtt(true)
-        }
-        KeyboardShortcuts.onKeyUp(for: .meetingPtt) { [weak self] in
-            guard let self, !AskFlags.automated else { return }
-            self.store.meetingPtt(false)
-        }
-        KeyboardShortcuts.onKeyUp(for: .meetingEye) { [weak self] in
-            guard let self, !AskFlags.automated else { return }
-            self.ui.eyeHidden.toggle()
-        }
-        setLiveHotkeys(false)
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             let consumed = MainActor.assumeIsolated {
                 guard let self, self.window.isKeyWindow else { return false }
@@ -328,11 +307,6 @@ final class IslandController {
             }
             return consumed ? nil : e
         }
-    }
-
-    /// PTT/eye are registered only while a meeting is live (§8 anywhere rows).
-    private func setLiveHotkeys(_ live: Bool) {
-        for n in [KeyboardShortcuts.Name.meetingPtt, .meetingEye] { live ? KeyboardShortcuts.enable(n) : KeyboardShortcuts.disable(n) }
     }
 
     private func handle(_ e: NSEvent) -> Bool {
@@ -540,7 +514,7 @@ struct IslandSettingsTab: View {
             }
             .help(EyeGlyph.label(eyeHidden)).accessibilityLabel(EyeGlyph.label(eyeHidden))
             .onChange(of: eyeHidden) { _, v in if let c = controller { c.ui.eyeHidden = v } else { IslandSettings.eyeHidden = v } }
-            Text("Sets the legacy “no sharing” flag on every companion panel. Apple documents it as no longer honoured by modern capture; the ⌥⇧E eye toggles it while a meeting is live. Orange filled eye: viewers can see the island. Green slashed eye: hidden.")
+            Text("Sets the legacy “no sharing” flag on every companion panel. Apple documents it as no longer honoured by modern capture; click the eye on the island to toggle it while a meeting is live. Orange filled eye: viewers can see the island. Green slashed eye: hidden.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Reset position on this display") { controller?.snapBack(); frames = IslandSettings.frames.count }

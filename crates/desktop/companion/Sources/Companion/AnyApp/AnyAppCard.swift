@@ -3,22 +3,16 @@ import Combine
 import CompanionCore
 import SwiftUI
 
-/// 153 §13.5 / §13.6 (mock frame A, right): the any-app failure card and the rewrite panel — one glass `KeyPanel` in the
-/// island area of the display chosen at press (Q9), `AnswerCard`'s width and key rules (⎋ dismiss; ⏎ the primary action),
-/// its own anatomy: title line, the words, action buttons, the footnote. Stays until acted on (D13).
+/// 153 §13.5: the any-app paste-failure recovery card — one glass `KeyPanel` in the island area of the display
+/// chosen at press, `AnswerCard`'s width and key rules (⎋ dismiss; ⏎ try again; C copy; O open in theuth).
 @MainActor
 final class AnyAppCardModel: ObservableObject {
-    enum Kind: Equatable { case failure, rewrite }
-    enum Action { case copy, tryAgain, openInTheuth, replace }
+    enum Action { case copy, tryAgain, openInTheuth }
 
-    @Published var kind = Kind.failure
-    /// "Couldn't type into Terminal · paste not landed" / "Rewrite · Mail · 312 chars selected".
+    /// "Couldn't type into Terminal · paste not landed".
     @Published var title = ""
-    /// The transcript (failure) or the proposal (rewrite).
+    /// The dictated transcript that did not land.
     @Published var text = ""
-    /// Rewrite: the spoken instruction and the selection excerpt.
-    @Published var instruction = ""
-    @Published var excerpt = ""
     /// "checked at 150 · 350 · 1000 ms — field unchanged · clipboard restored"; after an action: "copied", "pasted again…".
     @Published var note = ""
     @Published var busy = false
@@ -31,34 +25,19 @@ struct AnyAppCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(model.title).font(.body.weight(.semibold)).foregroundColor(model.kind == .failure ? .failed : .primary).lineLimit(1)
+                Text(model.title).font(.body.weight(.semibold)).foregroundColor(.failed).lineLimit(1)
                 Spacer()
                 Cap("esc")
             }
-            if model.kind == .rewrite {
-                if !model.instruction.isEmpty { Text("“\(model.instruction)”").font(.body).foregroundColor(.tertiary).lineLimit(2) }
-                if !model.excerpt.isEmpty {
-                    Text(model.excerpt).font(.body).foregroundColor(.tertiary).lineLimit(2).truncationMode(.tail)
-                        .padding(.leading, 8).overlay(alignment: .leading) { Rectangle().fill(Color.separator).frame(width: 2) }
-                }
-            }
-            if model.busy { HStack(spacing: 8) { ProgressView().controlSize(.small); Text(model.kind == .rewrite ? "rewriting…" : "pasting again…").font(.body).foregroundColor(.tertiary) } }
+            if model.busy { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("pasting again…").font(.body).foregroundColor(.tertiary) } }
             else if !model.text.isEmpty {
-                Text(model.text).font(.body).foregroundColor(.primary).lineLimit(model.kind == .rewrite ? 8 : 4).textSelection(.enabled)
+                Text(model.text).font(.body).foregroundColor(.primary).lineLimit(4).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 8) {
-                switch model.kind {
-                case .failure:
-                    Button("Copy") { model.onAction?(.copy) }
-                    Button("Try again") { model.onAction?(.tryAgain) }
-                    Button("Open in theuth") { model.onAction?(.openInTheuth) }
-                case .rewrite:
-                    Button("Replace") { model.onAction?(.replace) }.disabled(model.busy || model.text.isEmpty)
-                    Cap("⏎")
-                    Spacer(minLength: 4)
-                    Text("Refine: hold \(AnyAppController.chordSymbol) · ⎋ discard").font(.caption).foregroundColor(.tertiary).lineLimit(1)
-                }
+                Button("Copy") { model.onAction?(.copy) }
+                Button("Try again") { model.onAction?(.tryAgain) }
+                Button("Open in theuth") { model.onAction?(.openInTheuth) }
             }
             .controlSize(.small)
             if !model.note.isEmpty { Text(model.note).font(.caption).foregroundColor(.tertiary).lineLimit(2) }
@@ -135,13 +114,13 @@ final class AnyAppCard {
         panel.orderOut(nil)
     }
 
-    /// ⎋ dismiss · ⏎ Replace (rewrite) / Try again (failure) · C copy · O open in theuth.
+    /// ⎋ dismiss · ⏎ Try again · C copy · O open in theuth.
     private func handle(_ e: NSEvent) -> Bool {
         if e.keyCode == 53 { onEscape?(); return true }
         let mods = e.modifierFlags.intersection([.command, .control, .option])
         guard mods.isEmpty else { return false }
-        if e.keyCode == 36 || e.keyCode == 76 { model.onAction?(model.kind == .rewrite ? .replace : .tryAgain); return true }
-        guard model.kind == .failure, let ch = e.charactersIgnoringModifiers?.lowercased() else { return false }
+        if e.keyCode == 36 || e.keyCode == 76 { model.onAction?(.tryAgain); return true }
+        guard let ch = e.charactersIgnoringModifiers?.lowercased() else { return false }
         switch ch {
         case "c": model.onAction?(.copy); return true
         case "o": model.onAction?(.openInTheuth); return true

@@ -1,28 +1,31 @@
 import CompanionCore
 import SwiftUI
 
-/// 149 §3.8: Settings › Voice key — the chord (the table's `voiceKey` row in the Keys recorder), enabled, include the screen,
-/// read what the pointer touched (the engine's Accessibility grant), annotate always / while the mouse button is held,
-/// "speak the answer" (Revision 1 row 10), the 52 §8 privacy line. Values in `Settings.defaults` (`VoiceKeySettings`).
+/// Settings › Agent & Point: the Agent key (⌃⇧Space) and Point & ask key (⌃S), screen capture options, and spoken replies.
 struct VoiceKeyTab: View {
     @ObservedObject var model: SettingsModel
-    @AppStorage(VoiceKeySettings.enabledKey, store: Settings.defaults) private var enabled = true
+    @AppStorage(ModeKeySettings.agentKeyEnabledKey, store: Settings.defaults) private var agentEnabled = true
+    @AppStorage(VoiceKeySettings.enabledKey, store: Settings.defaults) private var pointEnabled = true
     @AppStorage(VoiceKeySettings.includeScreenKey, store: Settings.defaults) private var includeScreen = true
     @AppStorage(VoiceKeySettings.accessibilityKey, store: Settings.defaults) private var accessibility = true
     @AppStorage(VoiceKeySettings.annotateMouseKey, store: Settings.defaults) private var annotateMouse = false
-    @AppStorage(SpokenReplies.voiceKeyKey, store: Settings.defaults) private var speak = false // 149s S1: opt-in
-    @AppStorage(ModeKeySettings.gestureKey(.ask), store: Settings.defaults) private var gesture = ModeKeySettings.Gesture.holdLock.rawValue // 153 §12.6
+    @AppStorage(SpokenReplies.agentSpeakKey, store: Settings.defaults) private var speak = false
+    @AppStorage(ModeKeySettings.gestureKey(.point), store: Settings.defaults) private var pointGesture = ModeKeySettings.Gesture.holdLock.rawValue
 
     var body: some View {
         Form {
-            Toggle("Voice key", isOn: $enabled).onChange(of: enabled) { _, _ in PointController.hotkeyChanged() }
-            KeyRow(binding: model.keys.binding(.voiceKey), model: model).disabled(!enabled)
-            caption("Hold to talk, release to send; ⎋ cancels. The companion owns the key while it runs — the main app's own binding stands down. Pressing the command key while this one is held switches the gesture to command mode.")
-            GesturePicker(gesture: $gesture)
+            Toggle("Agent key", isOn: $agentEnabled).onChange(of: agentEnabled) { _, _ in PointController.hotkeyChanged() }
+            KeyRow(binding: model.keys.binding(.agent), model: model).disabled(!agentEnabled)
+            caption("Hold to speak or tap (< 250 ms) to type in the pill. Sends your current app, window, selection, and optional screen context to theuth — actions return a compact ✓/✗ confirmation; questions open an answer card.")
+            Divider()
+            Toggle("Point & ask key", isOn: $pointEnabled).onChange(of: pointEnabled) { _, _ in PointController.hotkeyChanged() }
+            KeyRow(binding: model.keys.binding(.voiceKey), model: model).disabled(!pointEnabled)
+            caption("Hold to draw or point on screen while speaking; ⎋ cancels. Routes through the same unified agent pipeline.")
+            GesturePicker(gesture: $pointGesture)
             Divider()
             Toggle("Include the screen", isOn: $includeScreen)
             Toggle("Read what the pointer touched", isOn: $accessibility).disabled(!includeScreen)
-            caption("Screenshots and the accessibility read happen in the engine (its Screen Recording and Accessibility grants); the trail is drawn on the capture and the PNGs go to the desk with your words.")
+            caption("Screenshots and the accessibility read happen in the engine (its Screen Recording and Accessibility grants); the trail is drawn on Point & ask captures and the PNGs go to the desk with your words.")
             Text("Draw the trail")
             Picker("Draw the trail", selection: $annotateMouse) {
                 Text("Always").tag(false)
@@ -30,8 +33,8 @@ struct VoiceKeyTab: View {
             }
             .pickerStyle(.segmented).labelsHidden()
             Divider()
-            Toggle("Speak the answer", isOn: $speak)
-            caption("Off unless you turn it on. The desk's reply is read aloud by the engine's voice and played here; ⎋ on the answer card or a click on the speaker stops it. The same switch is in Rail › Spoken replies.")
+            Toggle("Speak replies aloud", isOn: $speak)
+            caption("Off unless you turn it on. The desk's reply is read aloud by the engine's voice and played here; ⎋ on the answer card or a click on the speaker stops it.")
         }
         .padding(.trailing, 8)
     }

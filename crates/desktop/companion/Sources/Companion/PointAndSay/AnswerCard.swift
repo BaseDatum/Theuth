@@ -26,8 +26,8 @@ final class AnswerCardModel: ObservableObject {
     /// 192 P2: a picture was clicked — the card's Open action.
     var onOpen: (() -> Void)?
 
-    /// Header label (§10.3 / §12.2).
-    var who: String { s.kind == .command ? "Command · theuth desk" : "theuth desk" }
+    /// Header label: "Point & ask · theuth" for ⌃S turns, "theuth" for Agent turns.
+    var who: String { s.point ? "Point & ask · theuth" : "theuth" }
     var viewed: AnswerCardState.Turn? { s.turns.indices.contains(s.current) ? s.turns[s.current] : nil }
     var approvalPending: Bool { s.approval.map { $0.outcome == nil } ?? false }
 
@@ -50,7 +50,7 @@ struct AnswerCardView: View {
     @FocusState private var fieldFocused: Bool
 
     private var s: AnswerCardState { model.s }
-    private var isCommand: Bool { s.kind == .command }
+    private var agentChord: String { SettingsModel.shared.keys.chord(for: s.point ? .voiceKey : .agent)?.symbol ?? (s.point ? "⌃S" : "⌃⇧Space") }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -73,7 +73,6 @@ struct AnswerCardView: View {
             statusText
             if s.speaking { SpeakingGlyph { model.onStop?() } }
             Spacer()
-            if isCommand, !s.expanded { Cap("⌃⌥C") }
             Cap("esc")
         }
     }
@@ -102,13 +101,17 @@ struct AnswerCardView: View {
         .fixedSize()
     }
 
-    // MARK: collapsed (§12.2: the receipt's two lines; §10.3 the step rows)
+    // MARK: collapsed (compact ✓/✗ confirmation, live tool purpose rows, or 2-line preview)
 
     @ViewBuilder private var collapsed: some View {
-        if isCommand, let c = s.command { commandBody(c, compact: true) }
-        else {
+        if let c = s.command, (s.isCompactConfirmation || c.frozen != nil || !c.rows.isEmpty || s.text.isEmpty) {
+            if s.thinking.startedAt != nil, c.rows.isEmpty, c.verdict == nil, c.frozen == nil {
+                ThinkingView(thinking: s.thinking, onResize: model.onResize)
+            }
+            commandBody(c, compact: true)
+        } else {
             if !s.question.isEmpty, s.text.isEmpty, !s.thinking.live { Text("“\(s.question)”").font(.body).foregroundColor(.tertiary).lineLimit(2) }
-            if s.thinking.startedAt != nil { ThinkingView(thinking: s.thinking, onResize: model.onResize) } // 192 P3
+            if s.thinking.startedAt != nil { ThinkingView(thinking: s.thinking, onResize: model.onResize) }
             if !s.text.isEmpty {
                 Text(twoLines(s.text)).font(.body).foregroundColor(.primary).lineLimit(2).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -120,29 +123,39 @@ struct AnswerCardView: View {
     }
 
     private var collapsedCaps: [(String, String)] {
-        if isCommand, s.command?.finished == true {
-            return [("⏎", "expand"), ("O", "open session"), ("⎋", "dismiss"), ("⌃⌥C", s.command?.frozen == CommandCard.stoppedCopy ? "hold to continue" : "hold to follow up")]
+        if s.command?.finished == true {
+            return [("⏎", "expand"), ("O", "open session"), ("⎋", "dismiss"), (agentChord, s.command?.frozen == CommandCard.stoppedCopy ? "hold to continue" : "follow up")]
         }
-        if isCommand { return [("⎋", "stop"), ("⌃⌥C", "hold to add"), ("⏎", "expand")] }
+        if s.phase == .thinking { return [("⎋", "stop"), ("⏎", "expand")] }
         return [("⏎", "expand"), ("O", "open"), ("⎋", "dismiss")]
     }
 
-    // MARK: expanded (§12.2)
+    // MARK: expanded (markdown answer + thinking + tool purpose rows + follow-up)
 
     @ViewBuilder private var expanded: some View {
         let turn = model.viewed
+        let isVerdict: Bool = {
+            guard let v = turn?.command?.verdict else { return false }
+            return AnswerCardState.isCompactVerdict(v)
+        }()
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 8) {
                 if let q = turn?.question, !q.isEmpty { Text("“\(q)”").font(.body).foregroundColor(.tertiary) }
-                if let t = turn?.thinking, t.startedAt != nil, turn?.command == nil { ThinkingView(thinking: t, onResize: model.onResize) } // 192 P3
-                if let c = turn?.command { commandBody(c, compact: false) }
-                else if let text = turn?.text, !text.isEmpty {
-                    // 189 F7: hold-back while streaming; 192 P1: pictures between the markdown runs.
-                    AnswerBody(text: s.markdownText(turn: s.current), finished: s.current < s.turns.count - 1 || s.turnFinished,
-                               onOpen: model.onOpen)
+                if let t = turn?.thinking, t.startedAt != nil { ThinkingView(thinking: t, onResize: model.onResize) }
+                if let c = turn?.command, isVerdict || c.frozen != nil {
+                    commandBody(c, compact: false)
+                } else {
+                    if let c = turn?.command, !c.rows.isEmpty, !(turn?.text.isEmpty == false && (s.current < s.turns.count - 1 || s.turnFinished)) {
+                        commandBody(c, compact: false)
+                    }
+                    if let text = turn?.text, !text.isEmpty {
+                        AnswerBody(text: s.markdownText(turn: s.current), finished: s.current < s.turns.count - 1 || s.turnFinished,
+                                   onOpen: model.onOpen)
+                    } else if s.phase == .thinking, !(turn?.thinking.live ?? false), (turn?.command?.rows.isEmpty ?? true) {
+                        ProgressView().controlSize(.small).padding(.vertical, 2)
+                    }
+                    if let tools = turn?.tools, !tools.isEmpty { chips(tools, running: s.phase == .thinking) }
                 }
-                else if s.phase == .thinking, !(turn?.thinking.live ?? false) { ProgressView().controlSize(.small).padding(.vertical, 2) }
-                if let tools = turn?.tools, !tools.isEmpty, turn?.command == nil { chips(tools, running: s.phase == .thinking) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { h in model.onContentHeight?(h) })
@@ -157,7 +170,7 @@ struct AnswerCardView: View {
         .padding(.horizontal, 8).padding(.vertical, 5)
         .background(RoundedRectangle(cornerRadius: Type.buttonRadius, style: .continuous).strokeBorder(Color.separator))
         if !model.approvalPending {
-            caps([(isCommand ? "⌃⌥C" : "⌃S", "follow up"), ("J K", "thread"), ("⌘L", "list"), ("O", "open"), ("⎋", "collapse")])
+            caps([(agentChord, "follow up"), ("J K", "thread"), ("⌘L", "list"), ("O", "open"), ("⎋", "collapse")])
         }
     }
 
@@ -166,9 +179,11 @@ struct AnswerCardView: View {
     @ViewBuilder private func commandBody(_ c: CommandCard, compact: Bool) -> some View {
         if let v = c.verdict {
             verdictLine(v)
-            Text("\(c.steps) step\(c.steps == 1 ? "" : "s")  \(c.tools.joined(separator: " · "))").font(.caption).foregroundColor(.tertiary).lineLimit(1)
+            if c.steps > 0 {
+                Text("\(c.steps) step\(c.steps == 1 ? "" : "s")  \(c.tools.joined(separator: " · "))").font(.caption).foregroundColor(.tertiary).lineLimit(1)
+            }
         } else {
-            if compact, !c.request.isEmpty { Text("“\(c.request)”").font(.body).foregroundColor(.tertiary).lineLimit(2) }
+            if compact, !c.request.isEmpty, c.rows.isEmpty { Text("“\(c.request)”").font(.body).foregroundColor(.tertiary).lineLimit(2) }
             let running = c.rows.firstIndex { $0.ok == nil }
             ForEach(Array(c.rows.enumerated()), id: \.element.id) { i, row in
                 let queued = running.map { i > $0 } ?? false
@@ -180,7 +195,7 @@ struct AnswerCardView: View {
                 }
             }
             if let f = c.frozen { Text(f).font(.body).foregroundColor(f.hasPrefix("✗") ? .failed : .paused).fixedSize(horizontal: false, vertical: true) }
-            else if c.rows.isEmpty, s.phase == .thinking { ProgressView().controlSize(.small).padding(.vertical, 2) }
+            else if c.rows.isEmpty, s.phase == .thinking, !s.thinking.live { ProgressView().controlSize(.small).padding(.vertical, 2) }
         }
     }
 

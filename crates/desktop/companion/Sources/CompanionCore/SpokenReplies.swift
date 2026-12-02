@@ -2,18 +2,20 @@ import Combine
 import Foundation
 import TheuthKit
 
-/// 149s: spoken replies are two opt-in toggles (S1) — "Voice key — speak the answer aloud" (`voiceKeySpeak`, was on)
-/// and "Ask theuth — speak the reply aloud" (`askSpeak`, new). Both read `false` when the key was never set:
-/// `bool(forKey:)` is `false` for a missing key, and a user who set the old toggle explicitly keeps that value.
+/// Spoken replies: one opt-in toggle (`agentSpeak`) covering both Agent and Point & ask turns.
+/// Legacy keys (`voiceKeySpeak`, `askSpeak`) are migrated into `agentSpeak` on load.
 public enum SpokenReplies {
-    public static let voiceKeyKey = "voiceKeySpeak"
-    public static let askKey = "askSpeak"
+    public static let agentSpeakKey = "agentSpeak"
+    public static let legacyVoiceKeyKey = "voiceKeySpeak"
+    public static let legacyAskKey = "askSpeak"
 
-    public static func voiceKey(_ d: UserDefaults) -> Bool { d.bool(forKey: voiceKeyKey) }
-    public static func ask(_ d: UserDefaults) -> Bool { d.bool(forKey: askKey) }
+    public static func agent(_ d: UserDefaults) -> Bool {
+        if d.object(forKey: agentSpeakKey) != nil { return d.bool(forKey: agentSpeakKey) }
+        return d.bool(forKey: legacyVoiceKeyKey) || d.bool(forKey: legacyAskKey)
+    }
 
-    /// S3: speak once the reply is final — never a partial, never an empty or failed turn — and only when the
-    /// surface's toggle is on. Both surfaces collect their reply in an `AskReply`.
+    /// Speak once the reply is final — never a partial, never an empty or failed turn — and only when the
+    /// toggle is on.
     public static func shouldSpeak(enabled: Bool, reply: AskReply) -> Bool {
         enabled && reply.finished && reply.failure == nil && !reply.text.isEmpty
     }
@@ -39,7 +41,7 @@ public protocol SpeechSink: AnyObject {
 /// at once. `surface` is who is being spoken for (requested or playing) — the surface's glyph binds to it.
 @MainActor
 public final class Speaker: ObservableObject {
-    public enum Surface: Equatable, Sendable { case voiceKey, askBar }
+    public enum Surface: Equatable, Sendable { case agent }
 
     public let sink: SpeechSink
     /// Set when the connection opens.
