@@ -19,6 +19,7 @@ import { UnlockHost } from '@/components/library/secrets/UnlockHost'
 import { EngineSwitch } from '@/lib/engine-switch'
 import { FocusTracker, Throttle, deriveFocus } from '@/lib/event-focus'
 import { useMeetingHotkeys } from '@/lib/meeting-hotkeys'
+import { routeMenuEdit } from '@/lib/menuEditRouter'
 import { useMeetingSettings } from '@/lib/meeting-settings'
 import { notify } from '@/lib/notify'
 import { notifyIfHidden } from '@/lib/os-notify'
@@ -53,6 +54,7 @@ import {
   isOverlay,
   isTauri,
   onCaptureHidden,
+  onMenuEdit,
   onModelsProgress,
   onNavigate,
   onPointRefused,
@@ -845,6 +847,16 @@ function Main() {
     if (!isDesktop()) return
     const off = onCaptureHidden((h) => useMeetingSettings.getState().setHidden(h))
     return () => void off.then((f) => f())
+  }, [])
+  // macOS Edit menu (`crates/desktop/src/menu_edit.rs`): active on main, popout-* and island (never overlays).
+  useEffect(() => {
+    if (!isDesktop() || OVERLAY) return
+    const off = onMenuEdit((action) => {
+      routeMenuEdit(action)
+    })
+    return () => {
+      void off.then((fn) => fn())
+    }
   }, [])
 
   // The desktop's own daemon (25's launch path) or iOS's embedded engine, relaunched on demand from the startup screen.
