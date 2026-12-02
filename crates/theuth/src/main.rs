@@ -1630,10 +1630,14 @@ const DEFAULT_AGENTS: &str =
 /// operate its own harness, loaded on demand through the skills index.
 const HARNESS_SKILL: &str = include_str!("../harness.md");
 
+/// The bundled `notes` skill: reading and editing rich notes with `doc_*` tools,
+/// written to `<data_dir>/skills/notes.md` by `first_run`.
+const NOTES_SKILL: &str = include_str!("../../document/notes.md");
+
 /// Creates the data-dir skeleton on first run. Existing files are never
 /// overwritten, except `skills/harness.md`, `skills/visualize.md`,
 /// `skills/pdf.md`, `skills/loops.md`, `skills/routines.md`, `skills/apps.md`,
-/// `skills/board.md`, `skills/whiteboard.md`, `skills/decks.md`, `skills/decide.md`,
+/// `skills/notes.md`, `skills/board.md`, `skills/whiteboard.md`, `skills/decks.md`, `skills/decide.md`,
 /// `skills/double.md`, `skills/native-apps.md` and `skills/cells.md`, which the binary owns and rewrites so
 /// they always describe the running version. 136: `skills/dreaming.md`,
 /// `sensors/dreaming.py` (binary-owned) and `schedules/dreaming.md` (once)
@@ -1651,6 +1655,7 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
         ("loops.md", schedule::tools::LOOPS_SKILL.to_owned()),
         ("routines.md", schedule::tools::ROUTINES_SKILL.to_owned()),
         ("apps.md", app::skill()),
+        ("notes.md", NOTES_SKILL.to_owned()),
         ("board.md", document::tools::BOARD_SKILL.to_owned()),
         (
             "whiteboard.md",
@@ -3015,6 +3020,75 @@ mod tests {
             std::fs::read_to_string(&decks_path).unwrap(),
             decks::DECKS_SKILL
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_run_installs_and_registers_notes_builtin_skill() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "theuth-notes-skill-smoke-{}-{unique}",
+            std::process::id(),
+        ));
+        let cfg = dir.join("config.yaml");
+        first_run(&dir, &cfg).expect("first_run installs built-in skills");
+
+        let skills_dir = agent::skills::dir(&dir);
+        let notes_path = skills_dir.join("notes.md");
+        assert!(notes_path.is_file(), "skills/notes.md must be installed");
+        assert_eq!(std::fs::read_to_string(&notes_path).unwrap(), NOTES_SKILL);
+
+        let indexed = agent::skills::index(&skills_dir);
+        let meta = indexed
+            .iter()
+            .find(|s| s.name == "notes")
+            .expect("notes skill must be discoverable in agent::skills::index");
+        assert!(
+            meta.path.ends_with("skills/notes.md") || meta.path.ends_with("skills\\notes.md"),
+            "unexpected notes skill path: {}",
+            meta.path
+        );
+        assert_eq!(
+            meta.description,
+            "How to write and edit rich theuth notes with the doc_* tools — blocks, images/files, note links, tables, checklists, toggles, styled text, version history, and edits that never lose what a person wrote."
+        );
+
+        let loaded = agent::skills::body(&skills_dir, meta).expect("load notes skill body");
+        assert_eq!(loaded.name, "notes");
+        assert_eq!(
+            NOTES_SKILL.matches("```").count() % 2,
+            0,
+            "unbalanced code fences in notes.md"
+        );
+        for must in [
+            "doc_list",
+            "doc_attach",
+            "doc_read_attachment",
+            "doc_snapshots",
+            "doc_snapshot_read",
+            "doc_snapshot_create",
+            "doc_restore",
+            "doc_undo",
+            "before-restore",
+            "before-agent-edit",
+            "theuth://notes/",
+            "<details><summary>",
+            "{styled}",
+            "<figure><img ",
+            "<figure><a href=",
+            "doc-member:",
+        ] {
+            assert!(loaded.body.contains(must), "missing {must:?} in notes.md");
+        }
+
+        // Binary-owned overwrite semantics: stale skills/notes.md is refreshed on startup.
+        std::fs::write(&notes_path, "---\nname: notes\n---\nstale copy\n").unwrap();
+        first_run(&dir, &cfg).expect("second first_run refreshes stale notes.md");
+        assert_eq!(std::fs::read_to_string(&notes_path).unwrap(), NOTES_SKILL);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
