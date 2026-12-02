@@ -1438,17 +1438,17 @@ html .bn-root :is(button, [role="button"], .bn-toggle-button, .bn-toggle-add-blo
   outline-offset: 2px;
 }
 
-/* Note find-in-page match highlights (used by the FindBar lane). */
+/* Note find-in-page match highlights (used by FindBar / findPlugin). */
 .note-find-match {
   background-color: color-mix(in oklab, var(--share-amber) 28%, transparent);
   color: inherit;
   border-radius: 2px;
 }
 .note-find-match-active {
-  background-color: color-mix(in oklab, var(--share-amber) 62%, transparent);
+  background-color: color-mix(in oklab, var(--fg-accent) 32%, transparent);
   color: var(--fg-primary);
   border-radius: 2px;
-  box-shadow: 0 0 0 1px var(--share-amber);
+  box-shadow: 0 0 0 1.5px var(--fg-accent);
 }
 
 /* Note outline / table-of-contents rail (used by the outline lane). Layered in `components` so Tailwind utilities win. */
@@ -1746,6 +1746,9 @@ html .bn-root .theuth-cite-pulse {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  html .bn-editor .bn-inline-content a[href^="theuth://"]:not([href*="#"]):not([href*="@"]):not([href*="?s="]):not(:empty):not([data-cite]):not(.theuth-cite) {
+    transition: none;
+  }
   html .bn-root .theuth-cite-pulse {
     animation: none;
     outline: 2px solid var(--primary);
@@ -2255,7 +2258,8 @@ html .tg-canvas .tg-edge {
   .tool-hint-tick,
   .tool-fold-in > *,
   .tool-fold-out,
-  .tool-code-reveal
+  .tool-code-reveal,
+  .note-find-bar
 ) {
   animation: none !important;
   stroke-dashoffset: 0 !important;

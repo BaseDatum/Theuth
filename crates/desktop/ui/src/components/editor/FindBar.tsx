@@ -575,7 +575,7 @@ export function FindBar({ editor }: { editor: BlockNoteEditor<any, any, any> }):
         aria-label="Find and replace"
         data-testid="note-find-bar"
         className={cn(
-          'absolute top-3 right-4 z-30 flex w-[356px] max-w-[calc(100%-1.5rem)] flex-col gap-1.5',
+          'note-find-bar absolute top-3 right-4 z-30 flex w-[356px] max-w-[calc(100%-1.5rem)] flex-col gap-1.5',
           'rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)]/95 p-1.5',
           'text-[var(--fg-primary)] shadow-lg backdrop-blur-sm',
           'animate-in fade-in-0 slide-in-from-top-1 duration-150 motion-reduce:animate-none',
