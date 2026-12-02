@@ -22,7 +22,8 @@ is a python runtime function: `r = await doc_read(...)`), and read big things in
 | kind | first look | then |\n\
 |---|---|---|\n\
 | note, knowledge | `doc_read(<id>)` outline | `doc_read(<id>, format=\"markdown\", blocks=[…])`; edit with \
-`doc_insert()`/`doc_replace()`. `knowledge <id>@<commit>` is a past revision: `knowledge_get(\"<id>@<commit>\")`, read-only. |\n\
+`doc_insert()`/`doc_replace()`; images: `doc_read_attachment()`; history: `doc_snapshots()`. \
+`knowledge <id>@<commit>` is a past revision: `knowledge_get(\"<id>@<commit>\")`, read-only. |\n\
 | artifact | `artifact_read(<id>)` (header: name, kind, version, size; first 2000 lines or the rendered PDF/document) | \
 `offset`/`limit`/`ranges`/`tail` like `read_file()`; images come back as pictures; archives as a listing; a markdown \
 artifact names its document id for `doc_read()`. |\n\
@@ -731,6 +732,9 @@ mod tests {
             marker(&got.refs[0]),
             "[attached terminal eng123:main \"Build shell\" · xeus]"
         );
+        assert!(PROMPT.contains("| note, knowledge |"));
+        assert!(PROMPT.contains("images: `doc_read_attachment()`"));
+        assert!(PROMPT.contains("history: `doc_snapshots()`"));
         assert!(PROMPT.contains("| terminal |"));
         assert!(PROMPT.contains("like any job"));
         assert!(PROMPT.contains("`screen()`"));
