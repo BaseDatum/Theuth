@@ -6,7 +6,7 @@ import * as Y from 'yjs'
 import type { Api } from '@/rpc/bindings/client'
 import type { ConnState, RpcClient } from '@/rpc/client'
 import { disconnected, type Discovery } from '@/rpc/discovery'
-import { EngineProvider, MAX_UPDATE_B64 } from './provider'
+import { EngineProvider, MAX_UPDATE_B64, type SaveState } from './provider'
 import { DocStore, MAX_BYTES, resetDb } from './queue'
 
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
@@ -571,6 +571,105 @@ describe('EngineProvider state-vector push (184 §4.7, §12.5)', () => {
     warming = false
     await vi.waitFor(() => expect(p.status.kind).toBe('live'), { timeout: 3000 })
     expect(h.text()).toBe('ab')
+    p.destroy()
+  })
+})
+
+describe('EngineProvider saveState', () => {
+  test('tracks in-flight doc_update pending count, lastSavedAt, and notifies subscribers with stable snapshots', async () => {
+    const h = new Engine()
+    const client = new Client()
+    const p = new EngineProvider(client.as(), h.api, 'd', 'h')
+    await settle()
+
+    expect(p.saveState).toEqual({ pending: 0, lastSavedAt: null, error: null })
+    const initialSnap = p.saveState
+    expect(p.saveState).toBe(initialSnap)
+
+    const seen: SaveState[] = []
+    const off = p.onSaveState((s) => seen.push(s))
+
+    h.hold = []
+    type(p, 'a')
+    type(p, 'b')
+    expect(p.saveState.pending).toBe(2)
+    expect(p.saveState.lastSavedAt).toBeNull()
+    expect(p.saveState.error).toBeNull()
+    expect(seen.map((s) => s.pending)).toEqual([1, 2])
+
+    h.hold[0]?.()
+    await settle()
+    expect(p.saveState.pending).toBe(1)
+    expect(typeof p.saveState.lastSavedAt).toBe('number')
+
+    h.hold[1]?.()
+    h.hold = null
+    await settle()
+    expect(p.saveState.pending).toBe(0)
+    expect(p.saveState.error).toBeNull()
+    expect(typeof p.saveState.lastSavedAt).toBe('number')
+
+    // Unsubscribing stops further notifications.
+    const countBefore = seen.length
+    off()
+    type(p, 'c')
+    await settle()
+    expect(seen).toHaveLength(countBefore)
+    expect(h.text()).toBe('abc')
+    p.destroy()
+  })
+
+  test('records error on failed doc_update and retry() flushes and clears error', async () => {
+    const h = new Engine()
+    const client = new Client()
+    const p = new EngineProvider(client.as(), h.api, 'd', 'h')
+    await settle()
+
+    vi.spyOn(h.api, 'doc_update').mockRejectedValueOnce(new Error('network timeout'))
+    type(p, 'hello')
+    await settle()
+
+    expect(p.saveState.pending).toBe(0)
+    expect(p.saveState.error).toBe('network timeout')
+    expect(p.status).toEqual({ kind: 'offline', queued: 1 })
+    expect(h.text()).toBe('')
+
+    p.retry()
+    await settle()
+
+    expect(p.status).toEqual({ kind: 'live' })
+    expect(p.saveState.pending).toBe(0)
+    expect(p.saveState.error).toBeNull()
+    expect(typeof p.saveState.lastSavedAt).toBe('number')
+    expect(h.text()).toBe('hello')
+    p.destroy()
+  })
+
+  test('tracks in-flight flush during reconnect', async () => {
+    const h = new Engine()
+    const client = new Client()
+    const p = new EngineProvider(client.as(), h.api, 'd', 'h')
+    await settle()
+
+    client.set('reconnecting')
+    type(p, 'offline-edit')
+    await settle()
+    expect(p.saveState.pending).toBe(0)
+    expect(p.saveState.error).toBeNull()
+
+    h.hold = []
+    client.set('open')
+    await settle()
+    expect(h.hold).toHaveLength(1)
+    expect(p.saveState.pending).toBe(1)
+
+    h.hold[0]?.()
+    h.hold = null
+    await settle()
+    expect(p.saveState.pending).toBe(0)
+    expect(typeof p.saveState.lastSavedAt).toBe('number')
+    expect(p.status).toEqual({ kind: 'live' })
+    expect(h.text()).toBe('offline-edit')
     p.destroy()
   })
 })

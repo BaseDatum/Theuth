@@ -37,6 +37,18 @@ export type DocStatus =
   | { kind: 'readonly' }
   | { kind: 'closed'; reason: string }
 
+/** In-flight `doc_update` persistence state for quiet chrome indicators (referentially stable snapshots). */
+export type SaveState = {
+  /** Number of `doc_update` calls currently in flight. */
+  readonly pending: number
+  /** Unix ms timestamp when the last local `doc_update` succeeded; `null` before any local save in this session. */
+  readonly lastSavedAt: number | null
+  /** Last failed `doc_update` / sync error message, cleared on next successful save or retry; `null` when healthy. */
+  readonly error: string | null
+}
+
+const errMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
 /** Who wrote a set of blocks, from a `DocEvent::Authored` (59 §5.5). */
 export type Authored = { blocks: string[]; by: Who; at: number }
 
@@ -152,6 +164,11 @@ export class EngineProvider {
   #status = new Set<(s: DocStatus) => void>()
   #events = new Set<(e: DocEvent) => void>()
   #authored = new Set<(a: Authored) => void>()
+  #saveListeners = new Set<(s: SaveState) => void>()
+  #inFlight = 0
+  #lastSavedAt: number | null = null
+  #saveError: string | null = null
+  #saveSnapshot: SaveState = Object.freeze({ pending: 0, lastSavedAt: null, error: null })
   #destroyed = false
   /** Agent edits announced since this provider opened (59 §5.5: the page menu's undo is enabled by them). */
   agentEdits = 0
@@ -181,6 +198,27 @@ export class EngineProvider {
   /** Unacknowledged local updates (in memory; mirrored in IndexedDB on link devices). */
   get queued(): number {
     return this.#queue.length
+  }
+
+  /** Referentially stable snapshot of in-flight `doc_update` state (safe for `useSyncExternalStore`). */
+  get saveState(): SaveState {
+    return this.#saveSnapshot
+  }
+
+  /** Subscribe to changes in {@link saveState}. */
+  onSaveState(cb: (s: SaveState) => void): () => void {
+    this.#saveListeners.add(cb)
+    return () => this.#saveListeners.delete(cb)
+  }
+
+  /** Retry syncing and flushing any queued updates after a failed save or transient error. */
+  retry(): void {
+    if (this.#destroyed) return
+    this.#saveError = null
+    this.#emitSave()
+    this.#cancelRetry()
+    this.#retries = 0
+    if (this.#connected) void this.#sync()
   }
 
   onStatus(cb: (s: DocStatus) => void): () => void {
@@ -254,6 +292,36 @@ export class EngineProvider {
     for (const cb of this.#status) cb(s)
   }
 
+  #emitSave(): void {
+    if (this.#destroyed) return
+    const prev = this.#saveSnapshot
+    if (prev.pending === this.#inFlight && prev.lastSavedAt === this.#lastSavedAt && prev.error === this.#saveError) return
+    const next: SaveState = Object.freeze({
+      pending: this.#inFlight,
+      lastSavedAt: this.#lastSavedAt,
+      error: this.#saveError,
+    })
+    this.#saveSnapshot = next
+    for (const cb of this.#saveListeners) cb(next)
+  }
+
+  #beginSave(): void {
+    this.#inFlight++
+    this.#saveError = null
+    this.#emitSave()
+  }
+
+  #endSave(ok: boolean, error?: unknown): void {
+    this.#inFlight = Math.max(0, this.#inFlight - 1)
+    if (ok) {
+      this.#lastSavedAt = Date.now()
+      this.#saveError = null
+    } else if (error !== undefined) {
+      this.#saveError = errMessage(error)
+    }
+    this.#emitSave()
+  }
+
   #local = (update: Uint8Array, origin: unknown): void => {
     if (origin === RESTORE) return
     this.#scheduleSave()
@@ -269,10 +337,15 @@ export class EngineProvider {
       if (this.status.kind === 'offline') this.#set({ kind: 'offline', queued: this.#queue.length })
       return
     }
+    this.#beginSave()
     this.#api
       .doc_update(this.id, b64(update))
-      .then(() => this.#acked([p]))
+      .then(() => {
+        this.#endSave(true)
+        return this.#acked([p])
+      })
       .catch((e: unknown) => {
+        this.#endSave(false, e)
         if (this.#refused(e, [p])) return
         this.#queue.push(p)
         this.#set({ kind: 'offline', queued: this.#queue.length })
@@ -423,9 +496,12 @@ export class EngineProvider {
           const { batch, merged } = this.#batch()
           this.#queue.splice(0, batch.length)
           if (this.status.kind === 'offline') this.#set({ kind: 'offline', queued: this.#queue.length })
+          this.#beginSave()
           try {
             await this.#api.doc_update(this.id, b64(merged))
+            this.#endSave(true)
           } catch (e) {
+            this.#endSave(false, e)
             if (this.#refused(e, batch)) return
             this.#queue.unshift(...batch)
             throw e
@@ -442,9 +518,12 @@ export class EngineProvider {
           const rest = Y.encodeStateAsUpdate(this.doc, svBytes(have))
           const news = rest.length > 2 && (this.#owed || Y.decodeUpdate(rest).structs.length > 0)
           if (news && Math.ceil(rest.length / 3) * 4 <= MAX_UPDATE_B64) {
+            this.#beginSave()
             try {
               await this.#api.doc_update(this.id, b64(rest))
+              this.#endSave(true)
             } catch (e) {
+              this.#endSave(false, e)
               if (this.#refused(e, [])) return
               throw e
             }
@@ -455,6 +534,10 @@ export class EngineProvider {
       }
       if (generation !== this.#client.generation) return
       this.#retries = 0
+      if (this.#saveError !== null) {
+        this.#saveError = null
+        this.#emitSave()
+      }
       this.#set(this.viewer ? { kind: 'readonly' } : { kind: 'live' })
     } catch (e) {
       if (this.#destroyed || generation !== this.#client.generation) return
@@ -462,6 +545,10 @@ export class EngineProvider {
         this.#cancelRetry()
         this.#set({ kind: 'closed', reason: 'Unavailable on this engine' })
         return
+      }
+      if (this.#saveError === null) {
+        this.#saveError = errMessage(e)
+        this.#emitSave()
       }
       this.#set({ kind: 'offline', queued: this.#queue.length })
       console.warn('doc sync failed', this.id, e)
