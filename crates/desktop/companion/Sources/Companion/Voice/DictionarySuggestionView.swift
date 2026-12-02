@@ -66,16 +66,16 @@ final class DictionarySuggestionCard {
     static let dismissAfter: TimeInterval = 20
 
     private let store: Store
-    private let anchor: () -> NSRect
+    private let anchor: @MainActor () -> NSRect
     private var panel: KeyPanel?
     private var hosting: NSHostingView<DictionarySuggestionView>?
     private var dismiss: Timer?
     private var subs = Set<AnyCancellable>()
     private let player = PCMPlayer()
 
-    init(store: Store, anchor: @escaping () -> NSRect = { PillController.shared.anchorFrame }) {
+    init(store: Store, anchor: (@MainActor () -> NSRect)? = nil) {
         self.store = store
-        self.anchor = anchor
+        self.anchor = anchor ?? { PillController.shared.anchorFrame }
         store.$ask.map(\.suggestion).removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] s in MainActor.assumeIsolated { self?.show(s) } }.store(in: &subs)
     }

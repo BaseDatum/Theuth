@@ -66,7 +66,7 @@ public struct CommandCard: Equatable, Sendable {
     public var steps = 0
     public var text = ""
     public var verdict: Verdict?
-    /// "stopped after 12 steps — hold ⌃⌥C to continue" / "✗ couldn't finish — ‹message›".
+    /// "stopped after 40 steps — hold ⌃⇧Space to continue" / "✗ couldn't finish — ‹message›".
     public var frozen: String?
     /// The tool names in start order (the §12.2 chips and the done line's "ls · mkdir/mv · ls").
     public var tools: [String] = []

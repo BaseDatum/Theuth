@@ -67,7 +67,8 @@ struct KeyTableTests {
         let j = Chord(chars: "j", keyCode: 38)
         #expect(t.check(j, for: .next) == .unchanged)
         #expect(t.check(j, for: .previous) == .usedBy(.next), "same scope: refused with the owner")
-        #expect(t.check(j, for: .agentsOpenSessionCmd) == .ok, "across scopes: allowed")
+        let s = Chord(chars: "s", keyCode: 1) // bound to `.snooze` in `.panel`, unused in `.agents`
+        #expect(t.check(s, for: .agentsOpenSessionCmd) == .ok, "across scopes: allowed")
         t.move(j, to: .previous)
         #expect(t.chord(for: .previous) == j)
         #expect(t.chord(for: .next) == nil, "\"Use here instead\": the other row goes unassigned")

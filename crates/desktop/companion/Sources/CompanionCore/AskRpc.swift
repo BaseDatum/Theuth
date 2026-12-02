@@ -118,11 +118,6 @@ public extension RpcClient {
         try await call("polish", [.init(text), .init(destination), .init(session)])
     }
 
-    /// `rewrite(instruction, selection, app, thread)` (§13.6); `thread` = earlier (instruction, result) pairs as 2-arrays.
-    func rewrite(instruction: String, selection: String, app: AppProfile, thread: [[String]]?) async throws -> PolishReply {
-        try await call("rewrite", [.init(instruction), .init(selection), .init(app), .init(thread)])
-    }
-
     /// `voice_status` → the model state, voices and 153's `input_devices`.
     func voiceStatus() async throws -> VoiceStatus { try await call("voice_status") }
 }

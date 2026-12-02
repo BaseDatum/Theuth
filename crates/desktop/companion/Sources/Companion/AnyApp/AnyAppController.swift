@@ -5,7 +5,7 @@ import TheuthKit
 /// 153 §3.2 / §13: dictate ANYWHERE. `PointController` owns the gesture (⌃⌥D is its third mode key); this controller owns
 /// the target: the AX capture at the press, D1's verdict → `AnyAppSession`, the delivery of every closed utterance (direct
 /// `kAXSelectedText` or the clipboard lease + ⌘V posted to the app's pid), the verification reads, "send it"'s Return,
-/// "scratch that", polish per app profile, the §13.5 failure card, the §13.6 rewrite panel and the §8.6 media toggle.
+/// "scratch that", polish per app profile, the §13.5 failure card and the §8.6 media toggle.
 @MainActor
 final class AnyAppController {
     /// §9.5: polish waits this long, then the shaped text goes.

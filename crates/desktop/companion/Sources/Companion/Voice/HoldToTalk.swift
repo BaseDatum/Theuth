@@ -4,7 +4,7 @@ import CompanionCore
 import TheuthKit
 
 /// 149 W1: hold-to-talk into a field (§3.2 per-row mic, §3.3 V on the card; §5.4 A). `AskVoiceMachine` + `VoiceRecorder`
-/// + the engine's dictation stream, exactly the Ask bar's path (`AskBarPanel.swift`), with the text handed to `onText`
+/// + the engine's dictation stream, driving `PillController.shared`, with the text handed to `onText`
 /// instead of theuth's desk. One instance per surface; the engine allows one dictation at a time ("dictating elsewhere").
 /// Probes never reach `press` (`AskFlags.automated`): no microphone, no permission dialog.
 @MainActor
@@ -14,11 +14,9 @@ final class HoldToTalk: ObservableObject {
     @Published private(set) var finishing = false
     /// "listening…" · "finishing…" · a refusal ("dictating elsewhere", "Meeting running — use the island to ask").
     @Published private(set) var status: String?
-    /// Finals + the open partial while recording.
+    /// Finals + the open partial while recording (rendered in the bottom waveform pill).
     @Published private(set) var liveText = ""
     @Published private(set) var partial = ""
-    /// `DictationLevel.levels`, newest right.
-    @Published private(set) var levels: [Float] = []
     /// Set while a hold runs: what the text is for (a session id, a card id) — the caller's bookkeeping.
     var target: String?
     /// The dictated text, trimmed, non-empty.
@@ -36,7 +34,7 @@ final class HoldToTalk: ObservableObject {
     private var stopWanted = false
     /// §8.5: the recorder is open; chunks before the id wait in `pending`.
     private var micOpen = false
-    /// 149g: as `AskBarController.hold` — the start's reply and refusal belong to the hold that sent them.
+    /// 149g: the start's reply and refusal belong to the hold generation that sent them.
     private var hold = 0
     /// Label displayed in the bottom waveform pill while this hold-to-talk is active.
     private var pillLabel = "theuth"
@@ -125,7 +123,7 @@ final class HoldToTalk: ObservableObject {
                 if let id = store.ask.dictation.id { enqueue { [store] in try await store.client.dictationStop(id: id) } }
                 store.ask.dictation = AskDictation() // 149g: a start still in flight lands into a reset session and stops itself
                 pending = []; stopWanted = false
-                liveText = ""; partial = ""; levels = []
+                liveText = ""; partial = ""
                 status = why == "cancelled" ? nil : why
                 if why == "cancelled" {
                     PillController.shared.dismiss()
@@ -144,7 +142,7 @@ final class HoldToTalk: ObservableObject {
         status = nil
         micOpen = false
         recorder.cancel()
-        liveText = ""; partial = ""; levels = []
+        liveText = ""; partial = ""
         PillController.shared.dismiss()
     }
 
@@ -169,7 +167,7 @@ final class HoldToTalk: ObservableObject {
         }
     }
 
-    // MARK: the engine's dictation (54 §8) — mirrors `AskBarController.beginDictation/feed/endDictation`
+    // MARK: the engine's dictation (54 §8)
 
     private func enqueue(_ op: @escaping () async throws -> Void) {
         let prev = sendTask
@@ -221,7 +219,7 @@ final class HoldToTalk: ObservableObject {
         guard let id = store.ask.dictation.id else { stopWanted = store.ask.dictation.phase == .starting; return }
         _ = store.ask.dictation.handle(.stop)
         enqueue { [store] in try await store.client.dictationStop(id: id) }
-        // ponytail: the Ask bar's 5 s cap on "finishing…" — the text so far lands if DictationFinished never comes.
+        // ponytail: 5 s cap on "finishing…" — the text so far lands if DictationFinished never comes.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self, case .stopping = self.machine.state else { return }
             self.event(.dictated(self.store.ask.dictation.liveText))
@@ -232,7 +230,6 @@ final class HoldToTalk: ObservableObject {
         guard machine.isBusy, !machine.isPressed else { return }
         liveText = d.finalText
         partial = d.partialText
-        levels = d.levels
         if d.isActive, let h = d.deviceHint { status = h } else if d.isActive, d.send { status = "sending…" }
         if d.isActive {
             PillController.shared.update(pillContent(recording: recording))

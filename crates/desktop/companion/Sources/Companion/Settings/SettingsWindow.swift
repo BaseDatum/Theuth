@@ -182,7 +182,7 @@ struct SettingsView: View {
             LabeledContent("Connection", value: "\(store.connection)")
             LabeledContent("Data dir", value: EngineLocation.dataDir().path)
             LabeledContent("Client", value: "companion")
-            LabeledContent("Hub", value: "— (Ask bar wave)")
+            LabeledContent("Hub", value: store.meshStatus?.hubName ?? "—")
             LabeledContent("Items · desks · sessions", value: "\(store.items.count) · \(store.agents.count) · \(store.activity.count)")
         }
     }

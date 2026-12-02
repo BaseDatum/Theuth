@@ -119,8 +119,7 @@ final class AgentsPanelController: NSObject {
 
     /// "Agents…" in the status item's menu (no global hotkey).
     func addMenuItem(to menu: NSMenu) {
-        let item = NSMenuItem(title: "Agents…", action: #selector(agentsFromMenu), keyEquivalent: "a")
-        item.keyEquivalentModifierMask = [.control, .shift]
+        let item = NSMenuItem(title: "Agents…", action: #selector(agentsFromMenu), keyEquivalent: "")
         item.target = self
         menu.insertItem(item, at: min(2, menu.items.count))
     }

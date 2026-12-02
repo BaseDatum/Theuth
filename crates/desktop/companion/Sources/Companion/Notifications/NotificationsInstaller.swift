@@ -2,7 +2,7 @@ import AppKit
 import CompanionCore
 import TheuthKit
 
-/// W2's one hook into `AppDelegate`: builds the notifier, the breakpoint sources, the double-tap monitor and
+/// W2's one hook into `AppDelegate`: builds the notifier, the breakpoint sources and
 /// the Settings window; appends the D9 menu items; runs `--probe-notify` / `--request-notifications`.
 @MainActor
 final class NotificationsInstaller: NSObject {

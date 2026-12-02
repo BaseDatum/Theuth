@@ -252,7 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: W2 hooks (notification body tap · double-tap ⌥)
+    // MARK: W2 hooks (notification body tap)
 
     /// Open the panel on an item (a notification body tap); `nil` = just the panel.
     func openPanel(on id: String?) {
@@ -260,6 +260,4 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let id { store.focus(id: id) }
         panel.open(anchor: .statusItem(statusItem.button?.window?.frame ?? .zero))
     }
-
-    func togglePanel() { panel.toggle(anchor: .mouse) }
 }

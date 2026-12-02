@@ -17,7 +17,7 @@ final class VoiceRecorder {
     private var session = 0
     var onChunk: (([Int16]) -> Void)?
 
-    /// `nil` on success, else why it did not start (shown in the Ask bar's status). A second `start` while one runs replaces
+    /// `nil` on success, else why it did not start (shown in the waveform pill's error row). A second `start` while one runs replaces
     /// it (the old tap and engine are torn down first — never two input engines, never a leaked one).
     func start() async -> String? {
         tearDown()

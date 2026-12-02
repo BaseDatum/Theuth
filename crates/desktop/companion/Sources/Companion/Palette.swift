@@ -105,32 +105,11 @@ enum Type {
     static let caps = Font.caption.weight(.medium)
     /// Key caps, counts, ids.
     static let mono = Font.caption.monospaced()
-    /// Standard macOS radii: panels/cards 12, option rows 10, buttons 6, key caps 4. Rail pills and the Ask bar are capsules.
+    /// Standard macOS radii: panels/cards 12, option rows 10, buttons 6, key caps 4. Rail pills are capsules.
     static let cardRadius: CGFloat = 12
     static let optionRadius: CGFloat = 10
     static let buttonRadius: CGFloat = 6
     static let capRadius: CGFloat = 4
-}
-
-/// Accent level bars from `DictationLevel.levels` (D8): one bar per band, newest right, 20 ms per frame as 54 §8's
-/// meter. Replaces the mic glyph in the Ask bar and the rail's actions pill while a dictation records.
-struct LevelBars: View {
-    var levels: [Float]
-    var height: CGFloat = 14
-    var barWidth: CGFloat = 2
-    var spacing: CGFloat = 1.5
-
-    var body: some View {
-        HStack(alignment: .center, spacing: spacing) {
-            ForEach(levels.indices, id: \.self) { i in
-                RoundedRectangle(cornerRadius: 1).fill(Color.accentColor)
-                    .frame(width: barWidth, height: max(2, CGFloat(min(1, max(0, levels[i]))) * height))
-            }
-        }
-        .frame(height: height)
-        .animation(.linear(duration: 0.02), value: levels)
-        .accessibilityLabel("Listening")
-    }
 }
 
 /// 149 W1 probes (§10): `--probe-rail N` · `--probe-agents N` · `--probe-panel <finished|ask|approval|review|empty>`;
