@@ -14,11 +14,13 @@ import { installMacStrayKeyGuard } from '@/lib/mac-stray-key-text'
 import { initHardwareKeyboard } from '@/lib/mobile'
 import { container, markContainer } from '@/lib/platform'
 import { initAnimations } from '@/lib/animations'
+import { initLiquidGlass } from '@/lib/liquid-glass'
 import { initTheme } from '@/lib/theme'
 import { trackViewport } from '@/lib/viewport'
 
 initTheme()
 initAnimations()
+initLiquidGlass()
 trackViewport()
 markContainer()
 initHardwareKeyboard()

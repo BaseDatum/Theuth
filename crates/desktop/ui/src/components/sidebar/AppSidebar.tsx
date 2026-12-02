@@ -225,7 +225,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
       {/* The rail first, so a lookup in document order (a search trigger, a tour target) finds it over the hidden sidebar
        * behind it. It sits at the container's trailing edge: the only part a collapsed sidebar shows (`Sidebar`). */}
       {rail && (
-        <div className="absolute inset-y-0 right-0 z-10 flex w-(--sidebar-width-icon) flex-col items-center bg-sidebar">
+        <div data-sidebar="rail-surface" className="absolute inset-y-0 right-0 z-10 flex w-(--sidebar-width-icon) flex-col items-center bg-sidebar">
           {/* The macOS traffic lights sit over the rail's top: this strip is theirs (and drags the window); the 3.5rem
            * rail is narrower than they reach, so the header right of it adds the rest (`cornerPad`). */}
           {mac && <div data-tauri-drag-region className="h-[52px] w-full shrink-0" />}

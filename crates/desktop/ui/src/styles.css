@@ -4,6 +4,7 @@
    preflight never resets an OpenUI part. */
 @layer theme, base, openui, components, utilities;
 @import "tailwindcss";
+@import "./styles/liquid-glass.css";
 @source "../node_modules/streamdown/dist/*.js";
 @source "../node_modules/@streamdown/code/dist/*.js";
 /* Project palette classes are built from keys at runtime (project-style.ts), so the scanner never sees them. */

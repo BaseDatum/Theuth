@@ -5,6 +5,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { useAnimations } from '@/lib/animations'
 import { useBoards } from '@/lib/boards'
+import { isMacDesktop } from '@/lib/hotkeys'
+import { useLiquidGlass } from '@/lib/liquid-glass'
 import { useNudges } from '@/lib/nudges'
 import { LINGER_MAX_HOURS, useLinger } from '@/lib/sidebar-linger'
 import { type Theme, currentTheme, setTheme } from '@/lib/theme'
@@ -20,6 +22,9 @@ const THEMES: [Theme, string][] = [
 export function Appearance() {
   const [theme, setThemeState] = useState(currentTheme)
   const animations = useAnimations((s) => s.enabled)
+  const glass = useLiquidGlass((s) => s.enabled)
+  const windowGlass = useLiquidGlass((s) => s.windowGlass)
+  const macDesktop = isMacDesktop()
   const serif = useBoards((s) => s.serif)
   const collapse = useToolRuns((s) => s.collapse)
   const showNudges = useNudges((s) => s.show)
@@ -49,6 +54,14 @@ export function Appearance() {
         <Row label="Animations" description="Motion for arriving tool cards, diagrams, folding tool runs, and the session bar warp. Always respects system Reduce Motion.">
           <Switch checked={animations} onCheckedChange={useAnimations.getState().setEnabled} />
         </Row>
+        <Row label="Liquid Glass" description="Translucent glass chrome — sidebar, composer, popovers">
+          <Switch checked={glass} onCheckedChange={useLiquidGlass.getState().setEnabled} />
+        </Row>
+        {macDesktop && (
+          <Row label="Glass window background" description="Let the desktop show through the window">
+            <Switch checked={windowGlass} onCheckedChange={useLiquidGlass.getState().setWindowGlass} />
+          </Row>
+        )}
         <Row label="Serif prose on boards" description="Board prose in Newsreader; off uses the interface face. Paths, captions and gutters stay mono.">
           <Switch checked={serif} onCheckedChange={useBoards.getState().setSerif} />
         </Row>
