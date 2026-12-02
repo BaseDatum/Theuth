@@ -19,11 +19,14 @@ import {
   TableOfContents,
   Trash2,
 } from 'lucide-react'
-import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Streamdown } from 'streamdown'
 import { notify as toast } from '@/lib/notify'
 import { BoardReader } from '@/components/board/BoardReader'
 import { NoteKernelPill } from '@/components/cells/NoteKernelPill'
 import { prefillDraft } from '@/components/chat/Composer'
+import { markdownComponents, plugins, rehypePlugins, shikiTheme } from '@/components/chat/MessageAssistant'
+import { FenceContext } from '@/components/chat/surface/FenceContext'
 import { Action, DocumentPage, ownedByMeeting, useNotebookBack } from '@/components/editor/DocumentPage'
 import { type LiveDocument, useDocument } from '@/components/editor/useDocument'
 import { UndoAgentAction } from '@/components/knowledge/Document'
@@ -68,6 +71,7 @@ import type { DocStatus, EngineProvider, SaveState } from '@/lib/doc/provider'
 import { fmtBytes } from '@/lib/files'
 import { usePointerCoarse } from '@/lib/mobile'
 import { EMPTY, useNoteChat } from '@/lib/note-chat'
+import { openExternal } from '@/lib/platform'
 import { canPopout, closePopout, isSoloPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { fullAt } from '@/lib/time'
@@ -627,22 +631,61 @@ const hhmmLocal = (ms: number): string => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+/** True for safety snapshots captured automatically right before a restore (`before-restore`). */
+export function isBeforeRestoreSnapshot(label: string): boolean {
+  return label.trim().toLowerCase() === 'before-restore'
+}
+
 /** Optional markdown content on a snapshot if provided by a newer engine or test fixture. */
 function snapshotMarkdownOf(s: SnapshotInfo): string | null {
   const raw = (s as SnapshotInfo & { markdown?: unknown }).markdown
   return typeof raw === 'string' ? raw : null
 }
 
+const PREVIEW_SETTLED: FenceContext = { running: false, hasLaterAssistant: false }
+
+const SNAPSHOT_MD_CLASS =
+  '[&_h1]:mb-2 [&_h1]:text-xl [&_h1]:leading-7 [&_h1]:font-semibold [&_h2]:mb-1.5 [&_h2]:mt-5 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mt-3.5 [&_h3]:text-base [&_h3]:font-semibold [&_p]:my-1.5 [&_p]:leading-relaxed [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_li]:leading-relaxed [&_blockquote]:border-l-2 [&_blockquote]:border-border-strong [&_blockquote]:pl-3 [&_blockquote]:text-fg-secondary [&_a]:underline [&_a]:underline-offset-2 [&_pre]:rounded-xl [&_table]:w-max [&_table]:min-w-full [&_table_th]:font-semibold [&_table_th]:wrap-normal'
+
+/** Read-only markdown renderer for version-history snapshot previews (matches chat/artifact markdown). */
+function SnapshotMarkdownPreview({ text }: { text: string }) {
+  const onClick = (e: MouseEvent<HTMLDivElement>) => {
+    const href = e.target instanceof Element ? e.target.closest('a')?.getAttribute('href') : null
+    if (!href || href.startsWith('#') || href.startsWith('theuth://')) return
+    e.preventDefault()
+    if (/^https?:/.test(href)) openExternal(href)
+  }
+  return (
+    <div onClickCapture={onClick} className="text-sm text-foreground">
+      <FenceContext value={PREVIEW_SETTLED}>
+        <Streamdown
+          mode="static"
+          plugins={plugins}
+          rehypePlugins={rehypePlugins}
+          components={markdownComponents}
+          shikiTheme={shikiTheme}
+          linkSafety={{ enabled: false }}
+          className={SNAPSHOT_MD_CLASS}
+        >
+          {text}
+        </Streamdown>
+      </FenceContext>
+    </div>
+  )
+}
+
 /**
- * Version history panel over `doc_snapshots` and `doc_restore`:
+ * Version history panel over `doc_snapshots`, `doc_snapshot_markdown`, and `doc_restore`:
  * - Left pane: snapshots grouped by day with local + relative times, keyboard navigable (↑/↓/Home/End/Enter).
- * - Right pane: read-only preview (markdown when available, else snapshot details + honest engine-RPC note) and Restore trigger.
- * - Restore confirmation (`AlertDialog`): accurately notes that restoring applies one undoable edit over the current note
- *   and does not automatically snapshot the current state first (`crates/document/src/actor.rs`).
+ * - Right pane: cached read-only markdown preview (loading skeleton, error retry, fallback on older engines) and Restore trigger.
+ * - Restore confirmation (`AlertDialog`): notes that the current version is saved to history as `Before restore` first,
+ *   then the snapshot is applied as one undoable edit.
  */
 export function Snapshots({ id, open, onOpenChange }: { id: string; open: boolean; onOpenChange: (o: boolean) => void }) {
   const canQuery2 = useQuerySupport(['doc_snapshots'])
+  const canPreview = useQuerySupport(['doc_snapshot_markdown'])
   const api = useApi()
+  const qc = useQueryClient()
   const list = useQuery({
     queryKey: ['doc', 'snapshots', id],
     queryFn: () => api.doc_snapshots(id),
@@ -673,11 +716,20 @@ export function Snapshots({ id, open, onOpenChange }: { id: string; open: boolea
     [ordered, selectedName],
   )
   const selectedIndex = selected ? ordered.findIndex((s) => s.name === selected.name) : -1
+  const inlineMarkdown = selected ? snapshotMarkdownOf(selected) : null
+  const preview = useQuery({
+    queryKey: ['doc', 'snapshot-markdown', id, selected?.name ?? ''],
+    queryFn: () => api.doc_snapshot_markdown(id, selected!.name),
+    enabled: open && selected !== null && inlineMarkdown === null && canPreview,
+    staleTime: Infinity,
+    gcTime: 10 * 60_000,
+  })
 
   const restore = useMutation({
     mutationFn: (name: string) => api.doc_restore(id, name),
     onSuccess: () => {
-      toast('Restored snapshot')
+      void qc.invalidateQueries({ queryKey: ['doc', 'snapshots', id] })
+      toast('Restored snapshot (previous version saved to history)')
       setConfirming(null)
       onOpenChange(false)
     },
@@ -718,7 +770,9 @@ export function Snapshots({ id, open, onOpenChange }: { id: string; open: boolea
   }
 
   const undoShortcut = chordLabel(isApple() ? 'Super+Z' : 'Control+Z')
-  const previewMarkdown = selected ? snapshotMarkdownOf(selected) : null
+  const previewMarkdown = inlineMarkdown ?? (canPreview && preview.isSuccess ? preview.data : null)
+  const previewLoading = inlineMarkdown === null && canPreview && preview.isPending
+  const previewError = inlineMarkdown === null && canPreview && preview.isError ? preview.error : null
 
   return (
     <>
@@ -792,6 +846,7 @@ export function Snapshots({ id, open, onOpenChange }: { id: string; open: boolea
                       {g.items.map((s) => {
                         const isSelected = selected?.name === s.name
                         const isLatest = ordered[0]?.name === s.name
+                        const isBeforeRestore = isBeforeRestoreSnapshot(s.label)
                         const atMs = Number(s.at_ms)
                         const rel = ago(new Date(atMs).toISOString())
                         return (
@@ -811,9 +866,24 @@ export function Snapshots({ id, open, onOpenChange }: { id: string; open: boolea
                               )}
                             >
                               <span className="flex items-center gap-1.5 text-xs font-medium">
-                                <span className="min-w-0 flex-1 truncate">{formatSnapshotLabel(s.label)}</span>
+                                {isBeforeRestore ? (
+                                  <span
+                                    data-before-restore-badge
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-info-border/30 bg-info-bg px-1.5 py-0.5 text-[10px] font-medium text-info"
+                                  >
+                                    <RotateCcw className="size-2.5 shrink-0" aria-hidden />
+                                    Before restore
+                                  </span>
+                                ) : (
+                                  <span className="min-w-0 flex-1 truncate">{formatSnapshotLabel(s.label)}</span>
+                                )}
                                 {isLatest && (
-                                  <span className="shrink-0 rounded bg-layer-3/60 px-1 py-0.5 text-[10px] font-normal text-fg-secondary">
+                                  <span
+                                    className={cn(
+                                      'shrink-0 rounded bg-layer-3/60 px-1 py-0.5 text-[10px] font-normal text-fg-secondary',
+                                      isBeforeRestore && 'ml-auto',
+                                    )}
+                                  >
                                     Latest
                                   </span>
                                 )}
@@ -837,10 +907,18 @@ export function Snapshots({ id, open, onOpenChange }: { id: string; open: boolea
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-5 py-3">
                     <div className="min-w-0">
-                      <h3 className="truncate text-sm font-medium text-foreground">
-                        {formatSnapshotLabel(selected.label)}
-                      </h3>
-                      <p className="flex flex-wrap items-center gap-1.5 text-xs text-fg-tertiary tabular-nums">
+                      <div className="flex items-center gap-2">
+                        <h3 className="truncate text-sm font-medium text-foreground">
+                          {formatSnapshotLabel(selected.label)}
+                        </h3>
+                        {isBeforeRestoreSnapshot(selected.label) && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-info-border/30 bg-info-bg px-1.5 py-0.5 text-[10px] font-medium text-info">
+                            <RotateCcw className="size-2.5 shrink-0" aria-hidden />
+                            Saved before restore
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-fg-tertiary tabular-nums">
                         <Clock className="size-3 shrink-0" aria-hidden />
                         <span>{fullAt(Number(selected.at_ms))}</span>
                         <span aria-hidden>·</span>
@@ -859,15 +937,47 @@ export function Snapshots({ id, open, onOpenChange }: { id: string; open: boolea
                   </div>
 
                   <div className="min-h-0 flex-1 overflow-y-auto p-5">
-                    {previewMarkdown !== null ? (
-                      <div className="rounded-lg border border-border-subtle bg-card p-4">
-                        <div className="mb-2 flex items-center justify-between text-[11px] text-fg-tertiary">
+                    {previewLoading ? (
+                      <div
+                        role="status"
+                        aria-label="Loading snapshot preview"
+                        className="rounded-lg border border-border-subtle bg-card p-4"
+                      >
+                        <div className="mb-3 flex items-center justify-between text-[11px] text-fg-tertiary">
                           <span className="font-medium uppercase tracking-[0.04em]">Read-only preview</span>
                           <span className="font-mono">{selected.name}</span>
                         </div>
-                        <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-foreground">
-                          {previewMarkdown || '(Empty document)'}
-                        </pre>
+                        <div className="space-y-2.5">
+                          <Skeleton className="h-5 w-2/5" />
+                          <Skeleton className="h-3.5 w-full" />
+                          <Skeleton className="h-3.5 w-11/12" />
+                          <Skeleton className="h-3.5 w-4/5" />
+                          <Skeleton className="mt-4 h-16 w-full rounded-md" />
+                        </div>
+                      </div>
+                    ) : previewError ? (
+                      <div className="flex h-full flex-col items-center justify-center gap-3 rounded-lg border border-border-subtle bg-layer-1/40 p-6 text-center">
+                        <AlertCircle className="size-5 text-danger" aria-hidden />
+                        <div className="space-y-1">
+                          <p className="text-xs font-medium text-foreground">Couldn&apos;t load snapshot preview</p>
+                          <p className="max-w-sm text-xs leading-relaxed text-danger">{previewError.message}</p>
+                        </div>
+                        <Button variant="outline" size="sm" onClick={() => void preview.refetch()}>
+                          <RotateCcw className="size-3.5" aria-hidden />
+                          Retry preview
+                        </Button>
+                      </div>
+                    ) : previewMarkdown !== null ? (
+                      <div className="rounded-lg border border-border-subtle bg-card p-4">
+                        <div className="mb-3 flex items-center justify-between border-b border-border-subtle/70 pb-2 text-[11px] text-fg-tertiary">
+                          <span className="font-medium uppercase tracking-[0.04em]">Read-only preview</span>
+                          <span className="truncate font-mono" title={selected.name}>{selected.name}</span>
+                        </div>
+                        {previewMarkdown.trim().length > 0 ? (
+                          <SnapshotMarkdownPreview text={previewMarkdown} />
+                        ) : (
+                          <p className="py-6 text-center text-xs text-fg-tertiary">(Empty document)</p>
+                        )}
                       </div>
                     ) : (
                       <div className="flex h-full flex-col justify-between gap-4">
@@ -927,10 +1037,12 @@ export function Snapshots({ id, open, onOpenChange }: { id: string; open: boolea
             <AlertDialogDescription>
               {confirming && (
                 <>
-                  This will replace the current note&apos;s content with{' '}
+                  The current version will be saved to version history as{' '}
+                  <strong className="font-medium text-foreground">Before restore</strong> first, then the note will be
+                  updated to{' '}
                   <strong className="font-medium text-foreground">{formatSnapshotLabel(confirming.label)}</strong> from{' '}
-                  <span className="tabular-nums">{fullAt(Number(confirming.at_ms))}</span> as one edit. You can undo it
-                  with {undoShortcut}, but the current version is not automatically snapshotted before restoring.
+                  <span className="tabular-nums">{fullAt(Number(confirming.at_ms))}</span> as one edit. You can also
+                  undo it immediately with {undoShortcut}.
                 </>
               )}
             </AlertDialogDescription>
