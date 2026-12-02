@@ -18,6 +18,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { type Key, isApple } from '@/lib/chord'
+import { MENU_EDIT_EVENT } from '@/lib/menuEditRouter'
+import type { MenuEditAction } from '@/lib/tauri'
 import {
   FIND_EXTENSION_KEY,
   type FindPluginMeta,
@@ -69,6 +71,71 @@ export function classifyFindShortcut(
   }
 
   return null
+}
+
+/**
+ * Decide how a native macOS `theuth:menu-edit` event maps to a FindBar action for one editor instance.
+ *
+ * - `'find'` / `'find-replace'`: opens if this bar is open, focus is in this bar/editor, OR this
+ *   editor is the sole visible `.bn-editor` and focus isn't inside another editor or dialog.
+ * - `'find-next'` / `'find-prev'`: steps matches only when this bar is open and focus isn't inside
+ *   a different editor or modal dialog.
+ */
+export function classifyMenuEditForFind(
+  action: MenuEditAction | string,
+  ctx: {
+    open: boolean
+    inBar: boolean
+    editorFocused: boolean
+    visible: boolean
+    soleVisibleEditor: boolean
+    inOtherEditorOrDialog: boolean
+  },
+): 'open-find' | 'open-replace' | 'next' | 'prev' | null {
+  if (!ctx.visible) return null
+  if (action === 'find' || action === 'find-replace') {
+    const claimed =
+      ctx.inBar ||
+      ctx.editorFocused ||
+      ctx.open ||
+      (ctx.soleVisibleEditor && !ctx.inOtherEditorOrDialog)
+    if (!claimed) return null
+    return action === 'find-replace' ? 'open-replace' : 'open-find'
+  }
+  if (action === 'find-next' || action === 'find-prev') {
+    if (!ctx.open) return null
+    if (!ctx.inBar && !ctx.editorFocused && ctx.inOtherEditorOrDialog) return null
+    return action === 'find-next' ? 'next' : 'prev'
+  }
+  return null
+}
+
+function isElementVisible(el: HTMLElement | null | undefined): boolean {
+  if (!el || !el.isConnected) return false
+  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+    if (cur.hidden || cur.getAttribute('aria-hidden') === 'true') return false
+    if (typeof window !== 'undefined') {
+      const style = window.getComputedStyle(cur)
+      if (style.display === 'none' || style.visibility === 'hidden') return false
+    }
+  }
+  return true
+}
+
+function countVisibleNoteEditors(): number {
+  if (typeof document === 'undefined') return 0
+  let count = 0
+  for (const el of document.querySelectorAll<HTMLElement>('.bn-editor')) {
+    if (isElementVisible(el)) count++
+  }
+  return count
+}
+
+function hasBlockingEditorOverlay(): boolean {
+  if (typeof document === 'undefined') return false
+  return Boolean(
+    document.querySelector('[data-image-lightbox], #bn-suggestion-menu, .bn-suggestion-menu, .bn-popover-content'),
+  )
 }
 
 /** Format the status label inside the find bar (`""`, `"No results"`, or `"3 of 12"`). */
@@ -174,10 +241,11 @@ export function FindBar({ editor }: { editor: BlockNoteEditor<any, any, any> }):
     if (!dom) return
     requestAnimationFrame(() => {
       const activeEl = dom.querySelector<HTMLElement>('.note-find-match-active')
-      if (!activeEl) return
+      if (!activeEl || !activeEl.isConnected) return
       const reduced =
         typeof window !== 'undefined' &&
-        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
+          document.documentElement.dataset.animations === 'off')
       activeEl.scrollIntoView({
         block: 'center',
         inline: 'nearest',
@@ -366,17 +434,21 @@ export function FindBar({ editor }: { editor: BlockNoteEditor<any, any, any> }):
     const isEditorContext = (target: EventTarget | null) => {
       const el = target instanceof Node ? target : document.activeElement
       const inBar = Boolean(barRef.current && el && barRef.current.contains(el))
-      const inEditorDom = Boolean(
-        editor.domElement &&
-          el &&
-          (editor.domElement.contains(el) || editor.domElement.parentElement?.contains(el)),
-      )
+      const inEditorDom = Boolean(editor.domElement && el && editor.domElement.contains(el))
       const editorFocused = editor.isFocused() || inEditorDom
-      return { inBar, editorFocused }
+      const activeEl = el instanceof Element ? el : null
+      const inOtherEditorOrDialog = Boolean(
+        !inBar &&
+          !inEditorDom &&
+          activeEl &&
+          activeEl.closest('.bn-editor, .ProseMirror, .cm-editor, [role="dialog"], [data-image-lightbox]'),
+      )
+      return { inBar, editorFocused, inOtherEditorOrDialog }
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      const { inBar, editorFocused } = isEditorContext(e.target)
+      const { inBar, editorFocused, inOtherEditorOrDialog } = isEditorContext(e.target)
+      if (inOtherEditorOrDialog) return
       const action = classifyFindShortcut(e, {
         open: openRef.current,
         inBar,
@@ -384,6 +456,9 @@ export function FindBar({ editor }: { editor: BlockNoteEditor<any, any, any> }):
         editable: editor.isEditable,
       })
       if (!action) return
+      // Let active overlays (image lightbox, slash/[[ suggestion menus, link popover) handle Esc first
+      // when focus is in the editor rather than inside the find bar itself.
+      if (action === 'close' && !inBar && hasBlockingEditorOverlay()) return
       e.preventDefault()
       e.stopPropagation()
       switch (action) {
@@ -405,6 +480,37 @@ export function FindBar({ editor }: { editor: BlockNoteEditor<any, any, any> }):
       }
     }
 
+    // Native macOS Edit menu bridge (`menu:edit` -> `theuth:menu-edit`).
+    const onMenuEdit = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail
+      const { inBar, editorFocused, inOtherEditorOrDialog } = isEditorContext(document.activeElement)
+      const visible = isElementVisible(editor.domElement)
+      const mapped = classifyMenuEditForFind(detail, {
+        open: openRef.current,
+        inBar,
+        editorFocused,
+        visible,
+        soleVisibleEditor: visible && countVisibleNoteEditors() === 1,
+        inOtherEditorOrDialog,
+      })
+      if (!mapped) return
+      event.preventDefault()
+      switch (mapped) {
+        case 'open-find':
+          openFind(false)
+          break
+        case 'open-replace':
+          openFind(true)
+          break
+        case 'next':
+          stepMatch('next')
+          break
+        case 'prev':
+          stepMatch('prev')
+          break
+      }
+    }
+
     // Optional menu/command bridge events (`theuth:note-find`, `theuth:note-find-replace`).
     const onMenuFind = () => {
       const { inBar, editorFocused } = isEditorContext(document.activeElement)
@@ -416,10 +522,12 @@ export function FindBar({ editor }: { editor: BlockNoteEditor<any, any, any> }):
     }
 
     window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener(MENU_EDIT_EVENT, onMenuEdit)
     window.addEventListener('theuth:note-find', onMenuFind)
     window.addEventListener('theuth:note-find-replace', onMenuReplace)
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener(MENU_EDIT_EVENT, onMenuEdit)
       window.removeEventListener('theuth:note-find', onMenuFind)
       window.removeEventListener('theuth:note-find-replace', onMenuReplace)
     }
@@ -431,6 +539,7 @@ export function FindBar({ editor }: { editor: BlockNoteEditor<any, any, any> }):
       stepMatch(e.shiftKey ? 'prev' : 'next')
     } else if (e.key === 'Escape') {
       e.preventDefault()
+      e.stopPropagation()
       closeFind()
     }
   }
@@ -446,6 +555,7 @@ export function FindBar({ editor }: { editor: BlockNoteEditor<any, any, any> }):
       }
     } else if (e.key === 'Escape') {
       e.preventDefault()
+      e.stopPropagation()
       closeFind()
     }
   }

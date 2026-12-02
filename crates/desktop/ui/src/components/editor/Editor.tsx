@@ -39,6 +39,7 @@ import {
   isPlainPasteKey,
 } from '@/components/editor/editorShortcuts'
 import { fileBlock } from '@/components/editor/FileBlock'
+import { FindBar } from '@/components/editor/FindBar'
 import { frontmatterBlock } from '@/components/editor/FrontmatterBlock'
 import { imageBlock } from '@/components/editor/ImageBlock'
 import { MobileToolbar } from '@/components/editor/MobileToolbar'
@@ -50,10 +51,12 @@ import {
   createNotePasteHandler,
   handleNoteFileDrop,
 } from '@/components/editor/noteImages'
+import { NoteLinkSuggestions } from '@/components/editor/noteLinks'
 import { revealExtension } from '@/components/editor/reveal'
 import { DictationButton } from '@/components/ui/dictation'
 import { parseTheuthHref } from '@/lib/citations'
 import type { AgentPresence, DocStatus, EngineProvider } from '@/lib/doc/provider'
+import { MENU_EDIT_EVENT } from '@/lib/menuEditRouter'
 import type { Api } from '@/rpc/bindings/client'
 import { usePointerCoarse } from '@/lib/mobile'
 import { deviceName } from '@/lib/platform'
@@ -294,6 +297,29 @@ export function Editor({
     () => <NoteFormattingToolbar linkTrigger={linkTriggerRef.current} />,
     [],
   )
+  // Native macOS Edit-menu actions (`menu:edit` -> `theuth:menu-edit`): undo/redo through BlockNote's
+  // Y.UndoManager and arm plain-text paste before WebKit fires `pasteAsPlainText:`.
+  useEffect(() => {
+    const onMenuEdit = (event: Event) => {
+      const action = (event as CustomEvent<string>).detail
+      if (action !== 'undo' && action !== 'redo' && action !== 'paste-plain') return
+      const active = document.activeElement
+      const inEditor =
+        editor.isFocused() ||
+        Boolean(editor.domElement && active instanceof Node && editor.domElement.contains(active))
+      if (!inEditor) return
+      if (action === 'paste-plain') {
+        if (editor.isEditable) plainPasteRef.current.mark()
+        return
+      }
+      event.preventDefault()
+      if (!editor.isEditable) return
+      if (action === 'undo') editor.undo()
+      else editor.redo()
+    }
+    window.addEventListener(MENU_EDIT_EVENT, onMenuEdit)
+    return () => window.removeEventListener(MENU_EDIT_EVENT, onMenuEdit)
+  }, [editor])
   const [exported, setExported] = useState<Date | null>(null)
   const [fromFile, setFromFile] = useState<Date | null>(null)
   useEffect(
@@ -350,7 +376,7 @@ export function Editor({
   return (
     <NoteHost value={host}>
     <div
-      className={cn('flex min-h-0 flex-1 flex-col', className)}
+      className={cn('relative flex min-h-0 flex-1 flex-col', className)}
       style={{ '--theuth-agent-color': agentColor } as CSSProperties}
       data-toolbar={toolbar || undefined}
       data-paper={dense ? 'dense' : 'page'}
@@ -381,6 +407,14 @@ export function Editor({
         tableHandles={!coarse}
         className={cn(CANVAS, dense ? 'p-3 md:p-4' : 'md:p-6')}
       >
+        <FindBar editor={editor} />
+        {isOwner && api && (
+          <NoteLinkSuggestions
+            editor={editor}
+            currentNoteId={provider.id}
+            project={provider.meta?.project ?? null}
+          />
+        )}
         {coarse ? (
           <MobileToolbar editor={editor} readonly={!editable} onVisible={setToolbar} />
         ) : (
