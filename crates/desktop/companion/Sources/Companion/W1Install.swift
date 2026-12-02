@@ -19,24 +19,24 @@ extension AppDelegate {
                 agents.open(anchor: .rail(rail.frame(of: mark)), scrollTo: mark.session)
             }
         }
-        // §3.1 Behaviour: inbox → the Attention panel (oldest needs-you focused, or the empty state); agents → the agents
-        // panel; actions → the Ask bar; more → the status item's menu as a popup at the pill.
-        rail.onPill = { [weak self, weak rail, weak agents] kind, frame in
-            guard let self, let rail, let agents, !AskFlags.automated else { return }
+        // Single-capsule rail mirror: Broadcast · Inbox · New chat | Active · Pinned · Projects | Settings.
+        rail.onItem = { [weak self] kind, _ in
+            guard let self, !AskFlags.automated else { return }
             switch kind {
             case .inbox:
                 if let oldest = self.store.rail.needsYou.first?.itemId { self.store.focus(id: oldest) }
-                attention.toggle(anchor: .rail(frame))
-            case .agents:
-                agents.toggle(anchor: .rail(frame))
-            case .actions:
-                self.askBar.toggle()
-            case .more:
-                let menu = self.statusMenu()
-                let at = NSPoint(x: Settings.railSide == "left" ? frame.maxX + 4 : frame.minX - 4, y: frame.maxY)
-                menu.popUp(positioning: nil, at: at, in: nil)
-                _ = rail
+                attention.toggle(anchor: .mouse)
+            case .settings:
+                self.store.onSettings?()
+            case .broadcast, .newChat, .active, .pinned, .project:
+                break
             }
+        }
+        rail.onSettingsMenu = { [weak self] frame in
+            guard let self, !AskFlags.automated else { return }
+            let menu = self.statusMenu()
+            let at = NSPoint(x: Settings.railSide == "left" ? frame.maxX + 4 : frame.minX - 4, y: frame.maxY)
+            menu.popUp(positioning: nil, at: at, in: nil)
         }
 
         if let s = Flags.probeRail { RailProbe.run(seconds: s, store: store, rail: rail) }

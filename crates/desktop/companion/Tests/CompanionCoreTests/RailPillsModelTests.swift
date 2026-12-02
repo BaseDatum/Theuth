@@ -3,61 +3,146 @@ import Testing
 @testable import CompanionCore
 @testable import TheuthKit
 
-// 149 W1: the four pills from a `Rail` fixture (design 149 §3.1, §10).
 struct RailPillsModelTests {
-    private func mark(_ id: String, _ state: MarkState) -> Mark {
-        Mark(id: id, state: state, label: id, detail: id, since: nil, itemId: nil, session: "s-\(id)")
+    private let now = Date(timeIntervalSince1970: 1_791_500_000)
+
+    private func rail(needs: Int = 0, working: Int = 0) -> Rail {
+        Rail(needsYou: [], agents: [], overflow: 0, needsYouCount: needs, workingCount: working)
     }
 
-    private func rail(needs: Int, agents: Int, overflow: Int = 0) -> Rail {
-        Rail(needsYou: (0..<needs).map { mark("n\($0)", .needsYou(.ask)) },
-             agents: (0..<agents).map { mark("a\($0)", $0 % 2 == 0 ? .working : .idle) },
-             overflow: overflow, needsYouCount: needs, workingCount: (agents + 1) / 2)
+    private func session(
+        _ id: String,
+        title: String? = nil,
+        project: String? = nil,
+        pinned: Bool = false,
+        running: Bool = false,
+        archived: Bool = false,
+        parent: String? = nil,
+        desk: String? = nil,
+        ageSeconds: TimeInterval = 120,
+        finishedAgo: TimeInterval? = nil
+    ) -> SessionSummary {
+        SessionSummary(
+            id: id,
+            title: title ?? "Chat \(id)",
+            parent: parent,
+            project: project,
+            desk: desk,
+            updatedAt: now.addingTimeInterval(-ageSeconds),
+            finishedAt: finishedAgo.map { now.addingTimeInterval(-$0) },
+            pinned: pinned,
+            running: running,
+            archived: archived
+        )
     }
 
-    @Test func inboxPillCountsNeedsYouAndGoesGoldOnlyAboveZero() {
-        let quiet = RailPills.derive(rail: .empty, levels: [], hovered: nil)
-        #expect(quiet[.inbox].count == 0, "no count, no gold")
-        #expect(quiet.pills.map(\.kind) == [.inbox, .agents, .actions, .more], "the pill order is the stack order")
-        let busy = RailPills.derive(rail: rail(needs: 3, agents: 2), levels: [], hovered: nil)
-        #expect(busy[.inbox].count == 3)
-        #expect(busy[.inbox].dots.isEmpty, "the count rides on the inbox pill; the dots live on the agents pill")
+    @Test func orderAndEmptyPinnedHidden() {
+        let model = RailPills.derive(
+            rail: rail(needs: 0, working: 0),
+            items: [],
+            sessions: [
+                session("s1", project: "Theuth", ageSeconds: 300),
+            ],
+            activity: [],
+            projectStyles: [ProjectStyle(name: "Theuth", icon: "Rocket", color: "carnelian")],
+            now: now
+        )
+        #expect(model.items.map(\.kind) == [.broadcast, .inbox, .newChat, .active, .project("Theuth"), .settings])
+        #expect(model.item(for: .inbox)?.badge == 0, "badge hidden at 0")
+        #expect(model.item(for: .active)?.runningDot == false, "no green dot when nothing runs")
+        #expect(model.item(for: .pinned) == nil, "pinned hidden when no pinned chats")
+        let proj = model.item(for: .project("Theuth"))
+        #expect(proj?.iconName == "Rocket")
+        #expect(proj?.colorKey == "carnelian")
     }
 
-    @Test func agentsPillShowsAtMostTwelveDotsThenPlusN() {
-        let p = RailPills.derive(rail: rail(needs: 3, agents: 9), levels: [], hovered: nil)
-        #expect(p[.agents].dots.count == 12)
-        #expect(p[.agents].overflow == 0)
-        #expect(p[.agents].dots.prefix(3).allSatisfy { $0.isNeedsYou }, "gold needs-you dots first")
-        // `Rail` already capped at 12 with `overflow` 4 (RailModel.derive); the pill passes it through.
-        let capped = RailPills.derive(rail: rail(needs: 3, agents: 9, overflow: 4), levels: [], hovered: nil)
-        #expect(capped[.agents].overflow == 4)
-        #expect(capped[.agents].count == 16, "the pill knows the whole population")
-        // A hand-built rail over the cap is trimmed too.
-        let over = RailPills.derive(rail: rail(needs: 0, agents: 15), levels: [], hovered: nil)
-        #expect(over[.agents].dots.count == 12)
-        #expect(over[.agents].overflow == 3)
-        #expect(RailPills.derive(rail: .empty, levels: [], hovered: nil)[.agents].dots.isEmpty, "no agents: the pill stays, empty")
+    @Test func exactOrderWithPinnedBadgeRunningDotAndProjectsCappedAtThreeByRecency() {
+        let sessions = [
+            session("s-run", title: "Active build", project: "Beta", running: true, ageSeconds: 180),
+            session("s-pin", title: "Roadmap", project: "Alpha", pinned: true, ageSeconds: 60),
+            session("s-gamma", title: "Gamma task", project: "Gamma", ageSeconds: 300),
+            session("s-delta", title: "Oldest project", project: "Delta", ageSeconds: 900),
+            session("s-arch", title: "Archived only", project: "ArchivedProj", archived: true, ageSeconds: 10),
+        ]
+        let model = RailPills.derive(
+            rail: rail(needs: 3, working: 1),
+            items: [],
+            sessions: sessions,
+            activity: [],
+            projectStyles: [
+                ProjectStyle(name: "Alpha", icon: "Code", color: "lapis"),
+                ProjectStyle(name: "Beta", icon: "Rocket", color: "carnelian"),
+            ],
+            now: now
+        )
+        #expect(model.items.map(\.kind) == [
+            .broadcast,
+            .inbox,
+            .newChat,
+            .active,
+            .pinned,
+            .project("Alpha"),
+            .project("Beta"),
+            .project("Gamma"),
+            .settings,
+        ])
+        #expect(model.item(for: .inbox)?.badge == 3)
+        #expect(model.item(for: .active)?.runningDot == true)
+        #expect(model.item(for: .pinned)?.popover?.rows.map(\.id) == ["s-pin"])
+        #expect(model.item(for: .project("Gamma"))?.iconName == nil, "unstyled project falls back to default Folder")
+        #expect(model.item(for: .project("Gamma"))?.colorKey == nil, "unstyled project falls back to tertiary colour")
     }
 
-    @Test func actionsPillDrawsLevelBarsFromLevels() {
-        let p = RailPills.derive(rail: .empty, levels: [0.2, 0.6, 1.4, -0.1], hovered: nil)
-        #expect(p[.actions].levels == [0.2, 0.6, 1, 0], "one bar per band, clamped 0–1, order kept (newest right)")
-        #expect(p[.inbox].levels.isEmpty && p[.agents].levels.isEmpty && p[.more].levels.isEmpty)
-        #expect(RailPills.derive(rail: .empty, levels: [], hovered: nil)[.actions].levels.isEmpty, "quiet mic: the glyph, no bars")
+    @Test func activeIncludesRunningNeedsYouAndRecentFinishAndCapsPopoverAtEight() {
+        let nowMs = UInt64(now.timeIntervalSince1970 * 1000)
+        var sessions: [SessionSummary] = [
+            session("s-need", title: "Approval needed", ageSeconds: 30),
+            session("s-run", title: "Running job", running: true, ageSeconds: 240),
+            session("s-sub", title: "Worker", running: true, parent: "s-run", ageSeconds: 20),
+            session("s-recent", title: "Just finished", ageSeconds: 600, finishedAgo: 600),
+            session("s-stale", title: "Old finished", ageSeconds: 3600, finishedAgo: 3600),
+        ]
+        // Add 7 more running sessions so Active exceeds popoverCap (8)
+        for i in 1...7 {
+            sessions.append(session("s-extra-\(i)", title: "Extra \(i)", running: true, ageSeconds: Double(300 + i * 10)))
+        }
+        let attention = [
+            AttentionItem(id: "ap:1", kind: .approval, title: "Approve deploy", atMs: nowMs - 30_000, session: "s-need"),
+        ]
+        let model = RailPills.derive(
+            rail: rail(needs: 1, working: 8),
+            items: attention,
+            sessions: sessions,
+            activity: [],
+            projectStyles: [],
+            now: now
+        )
+        let activePop = model.item(for: .active)?.popover
+        #expect(activePop?.totalCount == 10, "s-need + s-run + s-recent + 7 extras; s-stale excluded; subagent not a top-level row")
+        #expect(activePop?.rows.count == RailPills.popoverCap, "popover capped at 8 rows")
+        #expect(activePop?.rows.first?.id == "s-need")
+        #expect(activePop?.rows.first?.status == .needsYou)
+        let runRow = activePop?.rows.first { $0.id == "s-run" }
+        #expect(runRow?.status == .running)
+        #expect(runRow?.runningSubagentCount == 1)
+        #expect(runRow?.age == "4m")
     }
 
-    @Test func hoverGrowsOnlyTheHoveredPill() {
-        let p = RailPills.derive(rail: rail(needs: 1, agents: 1), levels: [], hovered: .agents)
-        #expect(p.pills.filter(\.hovered).map(\.kind) == [.agents])
-        #expect(RailPills.derive(rail: .empty, levels: [], hovered: nil).pills.allSatisfy { !$0.hovered })
-    }
+    @Test func collapsedSliverLabelIsNeutralAndReportsCounts() {
+        let empty = RailPills.derive(rail: .empty, items: [], sessions: [], activity: [], projectStyles: [], now: now)
+        #expect(empty.sliverLabel == "Theuth rail, nothing needs you")
 
-    @Test func collapsedSliverKeepsTheCounts() {
-        #expect(RailPills.derive(rail: .empty, levels: [], hovered: nil).sliverLabel == "Theuth rail, nothing needs you")
-        #expect(RailPills.derive(rail: rail(needs: 1, agents: 0), levels: [], hovered: nil).sliverLabel == "Theuth rail, 1 needs you")
-        let p = RailPills.derive(rail: rail(needs: 3, agents: 9, overflow: 4), levels: [], hovered: nil)
-        #expect(p.sliverLabel == "Theuth rail, 3 need you, 13 agents", "the overflow is counted, not hidden; needs-you dots are not agents")
-        #expect(RailPills.stackHeight == 4 * 52 + 3 * 12, "D1 geometry: 52 pt pills, 12 pt gaps")
+        let oneNeed = RailPills.derive(rail: rail(needs: 1, working: 0), items: [], sessions: [], activity: [], projectStyles: [], now: now)
+        #expect(oneNeed.sliverLabel == "Theuth rail, 1 needs you")
+
+        let busy = RailPills.derive(
+            rail: rail(needs: 3, working: 2),
+            items: [],
+            sessions: [session("a", running: true), session("b", running: true)],
+            activity: [],
+            projectStyles: [],
+            now: now
+        )
+        #expect(busy.sliverLabel == "Theuth rail, 3 need you, 2 running")
     }
 }

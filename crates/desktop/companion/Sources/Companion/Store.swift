@@ -38,8 +38,9 @@ final class Store: ObservableObject {
     @Published var noteFor: String?
     /// W3: Ask bar routing, the Done zone's receipts, the R field (Store+Ask.swift).
     @Published var ask = AskModel()
-    // 149 C: joined the 250 ms fetch set; W1's agents panel reads them (nil until the engine answers).
+    // 149 C: joined the 250 ms fetch set; W1's agents panel and rail mirror read them (nil until the engine answers).
     @Published private(set) var sessions: [SessionSummary] = []
+    @Published private(set) var projectStyles: [ProjectStyle] = []
     @Published private(set) var sessionsStatus: SessionsStatus?
     @Published private(set) var meshStatus: MeshStatus?
     /// 149 W3: the island's slice (`MeetingReducer`); nil until W3 seeds it from `meeting_status`.
@@ -124,6 +125,8 @@ final class Store: ObservableObject {
             scheduleRefetch(now: true)
         case .other(let t):
             if WireEvent.attentionTriggers.contains(t) || t == "TurnStarted" || t == "SubagentSpawned" { scheduleRefetch() }
+            if t == "ProjectsChanged" { refreshProjectStyles() }
+            if t == "SessionMetadataChanged" || t == "TitleChanged" || t == "SessionDeleted" { refreshSessionsNow() }
         }
         askObserve(data)
         meetingObserve(data) // 149 W3: MeetingEvent.decode(data) → MeetingReducer.reduce(meeting, …)
@@ -184,11 +187,13 @@ final class Store: ObservableObject {
                 async let l = client.listActivity()
                 // 149: optional on an engine without these verbs — a failure leaves the last value.
                 async let s = withSessions ? (try? client.listSessions()) : nil
+                async let ps = withSessions ? (try? client.listProjectStyles()) : nil
                 async let ss = try? client.sessionsStatus()
                 async let m = try? client.meshStatus()
                 let (items, agents, activity) = try await (a, g, l)
                 apply(items: items, agents: agents, activity: activity)
                 if let s = await s { sessions = s }
+                if let ps = await ps { projectStyles = ps }
                 if let ss = await ss { sessionsStatus = ss }
                 if let m = await m { meshStatus = m }
                 await loadPackets()
@@ -360,15 +365,119 @@ final class Store: ObservableObject {
         Task { _ = try? await client.sendInput(session: session, text: note) }
     }
 
+    // MARK: rail mirror helpers (sessions, project styles, chat/new-chat/broadcast)
+
+    func refreshProjectStyles() {
+        guard !w1Frozen, let client else { return }
+        Task {
+            if let ps = try? await client.listProjectStyles() { projectStyles = ps }
+        }
+    }
+
+    func refreshSessionsNow() {
+        guard !w1Frozen, let client else { return }
+        Task {
+            if let s = try? await client.listSessions() { sessions = s }
+        }
+    }
+
+    func refreshSessionsAndStyles() {
+        guard !w1Frozen, let client else { return }
+        Task {
+            async let s = try? client.listSessions()
+            async let ps = try? client.listProjectStyles()
+            async let l = try? client.listActivity()
+            if let s = await s { sessions = s }
+            if let ps = await ps { projectStyles = ps }
+            if let l = await l { apply(items: items, agents: agents, activity: l) }
+        }
+    }
+
+    func projectStyle(for name: String?) -> ProjectStyle? {
+        guard let raw = name?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return projectStyles.first { $0.name == raw }
+            ?? projectStyles.first { $0.name.caseInsensitiveCompare(raw) == .orderedSame }
+    }
+
+    /// Projects ordered by most recent non-archived session activity, plus any styled projects without sessions.
+    var knownProjects: [String] {
+        var latestByName: [String: Date] = [:]
+        for s in sessions where s.parent == nil && s.desk == nil && !s.archived {
+            guard let p = s.project?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty else { continue }
+            let ts = s.updatedAt ?? .distantPast
+            if let prev = latestByName[p] {
+                if ts > prev { latestByName[p] = ts }
+            } else {
+                latestByName[p] = ts
+            }
+        }
+        var names = latestByName.sorted { a, b in
+            if a.value != b.value { return a.value > b.value }
+            return a.key.localizedCaseInsensitiveCompare(b.key) == .orderedAscending
+        }.map(\.key)
+        let seen = Set(names.map { $0.lowercased() })
+        let extras = projectStyles.map(\.name)
+            .filter { !seen.contains($0.lowercased()) }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        names.append(contentsOf: extras)
+        return names
+    }
+
+    /// Create a new root session (optional project) and send the initial message, returning the new session id.
+    func createChatAndSend(project: String?, text: String, files: [String] = []) async -> Result<String, Error> {
+        guard let client else { return .failure(NSError(domain: "theuth", code: 1, userInfo: [NSLocalizedDescriptionKey: "Engine not connected"])) }
+        do {
+            let sid: String
+            do {
+                sid = try await client.createSession(project: project).session
+            } catch {
+                // Fallback for older engines without `create_session`.
+                let created = try await client.newSession()
+                if let project, !project.isEmpty {
+                    try? await client.setSessionProject(session: created, project: project)
+                }
+                sid = created
+            }
+            _ = try await client.sendInput(session: sid, text: text, files: files, delivery: nil, id: nil)
+            refreshSessionsNow()
+            return .success(sid)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func sendChatInput(session: String, text: String, files: [String] = []) async -> Result<String, Error> {
+        guard let client else { return .failure(NSError(domain: "theuth", code: 1, userInfo: [NSLocalizedDescriptionKey: "Engine not connected"])) }
+        do {
+            let out = try await client.sendInput(session: session, text: text, files: files, delivery: nil, id: nil)
+            refreshSessionsNow()
+            return .success(out)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func sendBroadcast(targets: BroadcastTargets, text: String, dryRun: Bool = false) async -> Result<BroadcastReceipt, Error> {
+        guard let client else { return .failure(NSError(domain: "theuth", code: 1, userInfo: [NSLocalizedDescriptionKey: "Engine not connected"])) }
+        do {
+            let receipt = try await client.broadcast(BroadcastRequest(targets: targets, text: text, dryRun: dryRun))
+            return .success(receipt)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     // MARK: 149 W1 probes
 
     /// `--probe-rail/--probe-agents/--probe-panel`: the engine's lists replaced by fixtures; from then on `refetch` is a no-op
     /// (a reachable engine cannot overwrite them) and `connection` reads open so the surfaces render the fixture.
     private var w1Frozen = false
     func w1Seed(items: [AttentionItem], agents: [AgentSummary], activity: [AgentInfo], sessions: [SessionSummary],
-                mesh: MeshStatus?, status: SessionsStatus?, packets: [String: Packet] = [:]) {
+                mesh: MeshStatus?, status: SessionsStatus?, packets: [String: Packet] = [:],
+                projectStyles: [ProjectStyle] = []) {
         w1Frozen = true
         self.items = items; self.agents = agents; self.activity = activity; self.sessions = sessions
+        self.projectStyles = projectStyles
         meshStatus = mesh; sessionsStatus = status
         for (k, v) in packets { self.packets[k] = v }
         rail = RailModel.derive(items: items, agents: agents, activity: activity, now: Date())
