@@ -49,10 +49,16 @@ import { type WbTurnInfo, wbRpc } from './wire'
 import { awake, CURSOR_IDLE_MS, EXIT_SHOW_MS, presentKey, presentMode, revealsCluster, revealsExit } from './present'
 import { TasksPicker } from './TasksPicker'
 import { addTasks } from './task-cards'
+import {
+  clampOutlineWidth,
+  maxOutlineWidth,
+  OUTLINE_WIDTH_DEFAULT,
+  OUTLINE_WIDTH_MIN,
+  readOutlineWidth,
+  writeOutlineWidth,
+} from './outline-layout'
 
 const Canvas = lazy(() => import('./canvas/Canvas'))
-/** The outline's side panel (desktop and iPad, ≥ 768 px): docked at the left, the canvas beside it. */
-const OUTLINE_W = 300
 // Lazy: the task store and its queries, only for a board with a task card.
 const TaskSync = lazy(() => import('./canvas/cards/TaskCard').then((m) => ({ default: m.TaskSync })))
 
@@ -109,8 +115,11 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const board = useBoard(provider)
   const [title, rename] = useNoteTitle(doc, provider)
   const readOnly = board.meta.v > 1
-  // The outline: the phone's full default view; on wider screens a side panel beside the live canvas.
+  // The outline: the phone's full default view; on wider screens a resizable side panel beside the live canvas.
   const [outline, setOutline] = useState(phone)
+  const [outlineWidth, setOutlineWidth] = useState(() => readOutlineWidth())
+  const [containerWidth, setContainerWidth] = useState(0)
+  const [resizingOutline, setResizingOutline] = useState(false)
   const [openCard, setOpenCard] = useState<Id | null>(null)
   const [chooser, setChooser] = useState<Chooser | null>(null)
   const [pickingView, setPickingView] = useState(false)
@@ -162,9 +171,15 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   useEffect(() => {
     const el = frameEl.current
     if (!el) return
+    const syncWidth = () => {
+      const w = el.getBoundingClientRect().width || el.clientWidth
+      if (w > 0) setContainerWidth(Math.round(w))
+    }
     const invalidate = () => {
       frameRectRef.current = null
+      syncWidth()
     }
+    syncWidth()
     const ro = new ResizeObserver(invalidate)
     ro.observe(el)
     window.addEventListener('resize', invalidate)
@@ -201,22 +216,75 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const present = useStore(store, (s) => s.present)
   const fullOutline = outline && phone
   const sidePanel = outline && !phone && !present
+  const effectiveOutlineW = clampOutlineWidth(outlineWidth, containerWidth)
+  const outlineMaxW = maxOutlineWidth(containerWidth)
+  const outlineInset = sidePanel ? effectiveOutlineW : 0
   const selection = useStore(store, (s) => s.selection)
   // The panel's pointer leaves no highlight behind when it closes.
   useEffect(() => {
     if (!sidePanel) store.getState().set({ hover: null })
   }, [sidePanel, store])
-  // The canvas's left edge moves by the panel's width as it opens or closes: the view moves back by as much, so what
-  // was on screen stays where it was (the part the panel now covers goes under it).
-  const panelShown = useRef(sidePanel)
+  // The canvas's left edge moves by the panel's live width as it opens, resizes or closes: the view moves back by
+  // the delta, so what was on screen stays where it was (the part the panel covers goes under it).
+  const prevInset = useRef(outlineInset)
   useLayoutEffect(() => {
-    if (panelShown.current === sidePanel) return
-    panelShown.current = sidePanel
+    const delta = outlineInset - prevInset.current
+    if (delta === 0) return
+    prevInset.current = outlineInset
     const h = handle.current
     if (!h) return
     const v = h.view()
-    h.setView({ ...v, x: v.x + (sidePanel ? -OUTLINE_W : OUTLINE_W) })
-  }, [sidePanel])
+    h.setView({ ...v, x: v.x - delta })
+  }, [outlineInset])
+
+  const resizeCleanup = useRef<(() => void) | null>(null)
+  useEffect(() => () => resizeCleanup.current?.(), [])
+  const resetOutlineWidth = (e: React.MouseEvent | React.KeyboardEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const cw = frameEl.current?.getBoundingClientRect().width || frameEl.current?.clientWidth || containerWidth
+    const next = clampOutlineWidth(OUTLINE_WIDTH_DEFAULT, cw)
+    setOutlineWidth(next)
+    writeOutlineWidth(next)
+  }
+  const startOutlineResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    resizeCleanup.current?.()
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+    const startX = e.clientX
+    const startW = effectiveOutlineW
+    const initialCw = frameEl.current?.getBoundingClientRect().width || frameEl.current?.clientWidth || containerWidth
+    let latest = startW
+    setResizingOutline(true)
+    const prevCursor = document.body.style.cursor
+    document.body.style.cursor = 'col-resize'
+    const move = (ev: PointerEvent) => {
+      const cw = frameEl.current?.getBoundingClientRect().width || frameEl.current?.clientWidth || initialCw
+      latest = clampOutlineWidth(startW + (ev.clientX - startX), cw)
+      setOutlineWidth(latest)
+    }
+    const finish = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      document.body.style.cursor = prevCursor
+      resizeCleanup.current = null
+      setResizingOutline(false)
+      writeOutlineWidth(latest)
+    }
+    resizeCleanup.current = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      document.body.style.cursor = prevCursor
+      resizeCleanup.current = null
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+  }
   const [exitShown, setExitShown] = useState(false)
   const exitPeek = useMemo(() => awake({ ms: EXIT_SHOW_MS, onChange: setExitShown }), [])
   const cursorAwake = useMemo(() => awake({ ms: CURSOR_IDLE_MS, onChange: (on) => frameEl.current?.toggleAttribute('data-cursor-idle', !on) }), [])
@@ -370,7 +438,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   useEffect(() => {
     recomputeEdges()
     return () => cancelAnimationFrame(edgeFrame.current)
-  }, [recomputeEdges])
+  }, [recomputeEdges, outlineInset])
   const recomputeEdgesRef = useRef(recomputeEdges)
   recomputeEdgesRef.current = recomputeEdges
   const replanRef = useRef(replan)
@@ -783,8 +851,8 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
         <aside
           aria-label="Outline"
           data-outline-panel=""
-          className="wb-glass absolute inset-y-0 left-0 z-20 overflow-y-auto overscroll-contain pt-[var(--safe-top,0px)] pl-[var(--safe-left,0px)]"
-          style={{ width: OUTLINE_W }}
+          className="wb-glass absolute inset-y-0 left-0 z-20"
+          style={{ width: effectiveOutlineW }}
           onPointerDown={(e) => e.stopPropagation()}
           onWheel={(e) => e.stopPropagation()}
           onKeyUp={(e) => e.stopPropagation()}
@@ -804,23 +872,53 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
             next.focus()
           }}
         >
-          <OutlineView
-            panel
-            board={board}
-            title={title}
-            selected={selection}
-            a={{
-              onOpen: setOpenCard,
-              onSelect: reveal,
-              onHover: (id) => store.getState().set({ hover: id }),
-              onRestore: readOnly ? undefined : (id) => ops.restore(provider.doc, [id]),
-              onPin: readOnly ? undefined : (id, on) => ops.pinMark(provider.doc, id, on),
-              toolbar: (
-                <>
-                  <ToolbarButton onClick={() => setOutline(false)}>Close outline</ToolbarButton>
-                  <ToolbarButton onClick={() => void navigator.clipboard?.writeText(outlineText(board, title)).then(() => notify.success('Outline copied'))}>Copy outline</ToolbarButton>
-                </>
-              ),
+          <div className="h-full overflow-y-auto overscroll-contain pt-[var(--safe-top,0px)] pl-[var(--safe-left,0px)]">
+            <OutlineView
+              panel
+              board={board}
+              title={title}
+              selected={selection}
+              a={{
+                onOpen: setOpenCard,
+                onSelect: reveal,
+                onHover: (id) => store.getState().set({ hover: id }),
+                onRestore: readOnly ? undefined : (id) => ops.restore(provider.doc, [id]),
+                onPin: readOnly ? undefined : (id, on) => ops.pinMark(provider.doc, id, on),
+                toolbar: (
+                  <>
+                    <ToolbarButton onClick={() => setOutline(false)}>Close outline</ToolbarButton>
+                    <ToolbarButton onClick={() => void navigator.clipboard?.writeText(outlineText(board, title)).then(() => notify.success('Outline copied'))}>Copy outline</ToolbarButton>
+                  </>
+                ),
+              }}
+            />
+          </div>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize outline"
+            aria-valuenow={effectiveOutlineW}
+            aria-valuemin={OUTLINE_WIDTH_MIN}
+            aria-valuemax={outlineMaxW}
+            tabIndex={0}
+            data-outline-resizer=""
+            data-dragging={resizingOutline ? '' : undefined}
+            title="Drag to resize outline · Double-click to reset"
+            className="absolute inset-y-0 -right-1 z-30 w-2.5 cursor-col-resize touch-none select-none after:absolute after:inset-y-0 after:left-1 after:w-px after:bg-transparent after:transition-colors hover:after:w-0.5 hover:after:bg-fg-accent/70 focus-visible:outline-none focus-visible:after:w-0.5 focus-visible:after:bg-fg-accent data-[dragging]:after:w-0.5 data-[dragging]:after:bg-fg-accent"
+            onPointerDown={startOutlineResize}
+            onDoubleClick={resetOutlineWidth}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault()
+                e.stopPropagation()
+                const cw = frameEl.current?.getBoundingClientRect().width || frameEl.current?.clientWidth || containerWidth
+                const delta = e.key === 'ArrowRight' ? 20 : -20
+                const next = clampOutlineWidth(effectiveOutlineW + delta, cw)
+                setOutlineWidth(next)
+                writeOutlineWidth(next)
+              } else if (e.key === 'Home') {
+                resetOutlineWidth(e)
+              }
             }}
           />
         </aside>
@@ -828,7 +926,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
       {/* The canvas: beside the side panel; under the phone's full outline it stays mounted (its handle feeds the
        * composer), opacity-0 as well: React Flow sets `visibility: visible` inline on measured nodes, so `invisible`
        * alone leaves cards over the outline. */}
-      <div className="absolute inset-y-0 right-0" style={{ left: sidePanel ? OUTLINE_W : 0 }} data-canvas-region="">
+      <div className="absolute inset-y-0 right-0" style={{ left: outlineInset }} data-canvas-region="">
         <div className={fullOutline ? 'pointer-events-none invisible absolute inset-0 opacity-0' : 'absolute inset-0'} aria-hidden={fullOutline} onPointerDownCapture={pauseFollow}>
           <Suspense fallback={<div className="size-full bg-background" />}>
             <Canvas
@@ -839,6 +937,8 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
               readOnly={readOnly || phone}
               embedded={embedded}
               className="size-full"
+              outlineWidth={outlineInset}
+              frameRef={frameEl}
               anchored={anchored}
               onCanvasTap={onCanvasTap}
               onPenActivity={onPenActivity}

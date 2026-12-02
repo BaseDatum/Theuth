@@ -39,6 +39,7 @@ import { InkSelection, LassoPath, Offscreen, SelectionBar } from './Overlays'
 import { CARD_HEADER, commitSend as writeSend, headerOf, planSend as plan, type Caption } from './send'
 import { createUndo } from './undo'
 import { sourceOf } from './useBoard'
+import { availableGraphRect, type RectLike, viewportToCenterBox } from '../outline-layout'
 
 const NODE_TYPES = { card: CardNode, frame: FrameNode }
 const EDGE_TYPES = { link: LinkEdge }
@@ -150,7 +151,7 @@ function touches(s: Stroke, board: Board, x: number, y: number, tol: number): bo
 }
 
 function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<WhiteboardCanvasHandle> }) {
-  const { provider, store, host, embedded, className, anchored, onCanvasTap, onPenActivity, onViewChange, onCardOpen, handle } = props
+  const { provider, store, host, embedded, className, outlineWidth = 0, frameRef, anchored, onCanvasTap, onPenActivity, onViewChange, onCardOpen, handle } = props
   const doc = provider.doc
   const src = sourceOf(doc)
   const board = useSyncExternalStore(src.subscribe, src.get, src.get)
@@ -250,12 +251,29 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
 
   // ---- geometry ----
   const wrapRect = useRef<DOMRect | null>(null)
+  const outlineWidthRef = useRef(outlineWidth)
+  outlineWidthRef.current = outlineWidth
+  useLayoutEffect(() => {
+    wrapRect.current = null
+  }, [outlineWidth])
   const getWrapRect = useCallback((): DOMRect => {
     const el = wrap.current
     if (!el) return new DOMRect()
     if (!wrapRect.current) wrapRect.current = el.getBoundingClientRect()
     return wrapRect.current
   }, [])
+  const liveAvailableRect = useCallback(() => {
+    const el = wrap.current
+    const cr = el ? el.getBoundingClientRect() : null
+    const fr = frameRef?.current ? frameRef.current.getBoundingClientRect() : null
+    const canvasRect: RectLike =
+      cr && cr.width > 0 && cr.height > 0
+        ? { left: cr.left, width: cr.width, height: cr.height }
+        : { left: el?.offsetLeft ?? 0, width: el?.clientWidth ?? 0, height: el?.clientHeight ?? 0 }
+    const containerRect: RectLike | null =
+      fr && fr.width > 0 && fr.height > 0 ? { left: fr.left, width: fr.width, height: fr.height } : null
+    return availableGraphRect(canvasRect, outlineWidthRef.current, containerRect)
+  }, [frameRef])
   const worldView = useCallback((): Box => {
     const v = viewRef.current
     const el = wrap.current
@@ -548,14 +566,16 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const focus = useCallback((id: Id, opts?: { spotlight?: boolean; animate?: boolean }) => {
     const b = boxOf(id)
     if (!b) return
-    void rf.fitBounds({ x: b[0], y: b[1], width: b[2], height: b[3] }, { padding: 0.25, duration: opts?.animate === false || reducedMotion() ? 0 : 450 })
+    const duration = opts?.animate === false || reducedMotion() ? 0 : 450
+    const vp = viewportToCenterBox(b, liveAvailableRect(), { padding: 0.25, minZoom: 0.1, maxZoom: 1 })
+    void rf.setViewport(vp, { duration })
     if (opts?.spotlight) {
       live.setState({ spot: id })
       setTimeout(() => {
         if (live.getState().spot === id) live.setState({ spot: null })
       }, 1800)
     }
-  }, [boxOf, live, rf])
+  }, [boxOf, live, liveAvailableRect, rf])
 
   // Follow (P4 stretch): when on, the agent's `wb_focus` moves this viewport.
   const focusAt = board.meta.focus?.at
@@ -1208,7 +1228,16 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     fit(target = 'all') {
       const duration = reducedMotion() ? 0 : 350
       if (target === 'all') {
-        void rf.fitView({ padding: 0.1, duration })
+        const b = boardRef.current
+        let u: Box | null = null
+        for (const c of shownCards(b)) u = union(u, [c.x, c.y, c.w, c.h])
+        for (const f of Object.values(b.frames)) u = union(u, [f.x, f.y, f.w, f.h])
+        if (u) {
+          const vp = viewportToCenterBox(u, liveAvailableRect(), { padding: 0.1, minZoom: 0.1, maxZoom: 1 })
+          void rf.setViewport(vp, { duration })
+        } else {
+          void rf.fitView({ padding: 0.1, duration })
+        }
         return
       }
       const ids = target === 'selection' ? store.getState().selection : target.ids
@@ -1218,10 +1247,9 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         if (b) u = union(u, b)
       }
       if (!u) return
-      // fitBounds has no maxZoom: one small card would fill the window at 3×+. Cap at 100 %, centred.
-      const r = wrap.current ? getWrapRect() : undefined
-      const zoom = r ? Math.min(1, r.width / (u[2] * 1.3), r.height / (u[3] * 1.3)) : 1
-      void rf.setCenter(u[0] + u[2] / 2, u[1] + u[3] / 2, { zoom, duration })
+      // Cap at 100 % and center in the live available graph space on the right of the outline panel.
+      const vp = viewportToCenterBox(u, liveAvailableRect(), { padding: 0.15, minZoom: 0.1, maxZoom: 1 })
+      void rf.setViewport(vp, { duration })
     },
     focus,
     view: () => ({ ...viewRef.current }),
@@ -1264,7 +1292,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     commitSend(p, extra) {
       writeSend(doc, boardRef.current, p, extra)
     },
-  }), [boxOf, captions, commit, dark, doc, focus, freeSpot, host, rf, store, undo, windowRect, worldView])
+  }), [boxOf, captions, commit, dark, doc, focus, freeSpot, host, liveAvailableRect, rf, store, undo, windowRect, worldView])
 
   // ---- React Flow callbacks ----
   /** `--wb-zoom` on the wrapper: frame bands and link hit strokes keep a constant screen size (canvas.css).

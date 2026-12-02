@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import type { EngineProvider } from '@/lib/doc/provider'
 import type { Box, Id, InkColour, InkTool, Region } from './model'
 import type { WbStore } from './store'
@@ -29,6 +29,10 @@ export type WhiteboardCanvasProps = {
   readOnly?: boolean          // phone canvas, viewers: no ink, no edits
   embedded?: boolean          // inside a tile: the canvas keys only while the focus is inside it
   className?: string
+  /** Live width (CSS px) of an open left outline panel (0 when closed), so focus/fit center in the visible graph space. */
+  outlineWidth?: number
+  /** Outer whiteboard container element, paired with `outlineWidth` to compute the live visible graph bounds. */
+  frameRef?: RefObject<HTMLElement | null>
   /** Things B4 pins to a card (the reply bubble): rendered at the card's right-top, flipped when clipped; `card: null` is not rendered. */
   anchored?: { key: string; card: Id | null; node: ReactNode }[]
   onCanvasTap?(e: { pointerType: 'touch' | 'mouse' }): void    // a finger or mouse tap on empty canvas — never a pen, never during the palm window

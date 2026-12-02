@@ -12,6 +12,7 @@ import type * as Rpc from '@/lib/rpc'
 import { useConnection } from '@/store/connection'
 import { readBoard } from './canvas/model'
 import { addCard } from './canvas/ops'
+import { OUTLINE_WIDTH_STORAGE_KEY } from './outline-layout'
 import { WhiteboardShell } from './WhiteboardView'
 
 const rpc = vi.hoisted(() => ({ api: {} as Record<string, unknown> }))
@@ -30,6 +31,7 @@ let doc: Y.Doc
 
 beforeEach(() => {
   phone = false
+  localStorage.clear()
   // `useIsMobile` reads `(max-width: 767px)`; reduced motion makes every pan and zoom immediate.
   window.matchMedia = ((q: string) => ({ matches: q.includes('max-width') ? phone : q.includes('reduced-motion'), addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as never
   rpc.api = new Proxy({}, { get: (_, name: string) => async () => (name === 'load_session' ? new Promise(() => {}) : name.startsWith('list_') ? [] : null) })
@@ -158,6 +160,102 @@ describe('the outline on desktop and iPad: a side panel beside the live canvas',
     expect(at()).toEqual({ ...before, x: before.x - 300 })
     await key('o')
     expect(at()).toEqual(before)
+  })
+
+  it('resizes via the right-edge handle, clamps to min/max, persists in localStorage, and resets on double-click', async () => {
+    await mount()
+    const frame = q<HTMLElement>('[data-whiteboard]')!
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1000, 800))
+
+    await key('o')
+    const handle = q<HTMLElement>('[data-outline-resizer]')!
+    expect(handle).not.toBeNull()
+    expect(panel()!.style.width).toBe('300px')
+
+    // Drag wider by +150px → 450px
+    await act(async () => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 300 }))
+      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 450 }))
+      window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 450 }))
+    })
+    expect(panel()!.style.width).toBe('450px')
+    expect(q<HTMLElement>('[data-canvas-region]')!.style.left).toBe('450px')
+    expect(localStorage.getItem(OUTLINE_WIDTH_STORAGE_KEY)).toBe('450')
+
+    // Drag past 60% of 1000px container → clamped to 600px
+    await act(async () => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 450 }))
+      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 900 }))
+      window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 900 }))
+    })
+    expect(panel()!.style.width).toBe('600px')
+    expect(localStorage.getItem(OUTLINE_WIDTH_STORAGE_KEY)).toBe('600')
+
+    // Drag below min 180px → clamped to 180px
+    await act(async () => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 600 }))
+      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 50 }))
+      window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 50 }))
+    })
+    expect(panel()!.style.width).toBe('180px')
+    expect(localStorage.getItem(OUTLINE_WIDTH_STORAGE_KEY)).toBe('180')
+
+    // Reload (remount) restores persisted 180px width
+    act(() => root.unmount())
+    el.remove()
+    await mount()
+    await key('o')
+    expect(panel()!.style.width).toBe('180px')
+    expect(q<HTMLElement>('[data-canvas-region]')!.style.left).toBe('180px')
+
+    // Double-click handle resets to default 300px and persists
+    const handleAfterReload = q<HTMLElement>('[data-outline-resizer]')!
+    await act(async () => {
+      handleAfterReload.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+    })
+    expect(panel()!.style.width).toBe('300px')
+    expect(q<HTMLElement>('[data-canvas-region]')!.style.left).toBe('300px')
+    expect(localStorage.getItem(OUTLINE_WIDTH_STORAGE_KEY)).toBe('300')
+  })
+
+  it('clicking an outline item centers the target in the available graph space at the live outline width', async () => {
+    await mount()
+    const frame = q<HTMLElement>('[data-whiteboard]')!
+    const region = q<HTMLElement>('[data-canvas-region]')!
+    const canvasWrap = q<HTMLElement>('.wb-canvas')!
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1200, 800))
+    // Simulate live layout: canvas starts at region's inline `left` and fills the remaining width.
+    vi.spyOn(canvasWrap, 'getBoundingClientRect').mockImplementation(() => {
+      const left = Number.parseFloat(region.style.left) || 0
+      return new DOMRect(left, 0, 1200 - left, 800)
+    })
+
+    const at = () => {
+      const m = /translate\((-?[\d.]+)px, ?(-?[\d.]+)px\) scale\(([\d.]+)\)/.exec(viewport())!
+      return { x: Number(m[1]), y: Number(m[2]), zoom: Number(m[3]) }
+    }
+    // `far` card is at x=3000, y=2000, w=220, h=150 → world center (3110, 2075).
+    const farCenterScreenX = () => {
+      const left = Number.parseFloat(region.style.left) || 0
+      const v = at()
+      return left + (3110 * v.zoom + v.x)
+    }
+
+    // Open at default 300px → available graph space is [300, 1200], center = 750
+    await key('o')
+    await act(async () => row(ids.far)!.click())
+    expect(farCenterScreenX()).toBeCloseTo(750, 2)
+
+    // Resize outline to 480px → available graph space is [480, 1200], center = 840
+    const handle = q<HTMLElement>('[data-outline-resizer]')!
+    await act(async () => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 300 }))
+      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 480 }))
+      window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 480 }))
+    })
+    expect(panel()!.style.width).toBe('480px')
+    await act(async () => row(ids.far)!.click())
+    expect(farCenterScreenX()).toBeCloseTo(840, 2)
   })
 })
 
