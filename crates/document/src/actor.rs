@@ -189,17 +189,35 @@ struct SessionAgentEdit {
     pending_req: Option<u64>,
 }
 
+/// Reply channel for an edit started through [`DocumentActor::start_edit`].
+enum EditReply {
+    Typed(ReplySender<Result<EditOutcome, EditError>>),
+    String(ReplySender<Result<EditOutcome, String>>),
+}
+
+impl EditReply {
+    fn send(self, r: Result<EditOutcome, EditError>) {
+        match self {
+            Self::Typed(tx) => tx.send(r),
+            Self::String(tx) => tx.send(r.map_err(|e| e.to_string())),
+        }
+    }
+}
+
 /// An edit the helper is running; keyed by the helper request id. The update
 /// and the reply arrive on two tasks, so the entry lives until both did.
 struct PendingEdit {
     doc: DocId,
     by: Principal,
-    reply: Option<ReplySender<Result<EditOutcome, EditError>>>,
+    reply: Option<EditReply>,
     applied: bool,
     /// Label for a safety snapshot taken right before applying the helper update (e.g. `before-agent-edit`).
     snapshot_before_label: Option<&'static str>,
     /// `Open::edit_seq` stamped when `HelperEvent::Update` applied this edit's update.
     applied_seq: Option<u64>,
+    /// `UndoSessionEdit` callers that arrived after `EditDone` but before this edit's
+    /// `HelperEvent::Update` landed; replayed once the update finishes applying.
+    waiting_undos: Vec<(UndoSessionEdit, ReplySender<Result<EditOutcome, String>>)>,
 }
 
 /// Minimum removed body blocks (regardless of document size) that triggers a `before-agent-edit`
@@ -760,7 +778,13 @@ impl DocumentActor {
             finish_reply(reply, Err(crate::deck::DOC_REFUSAL.into()));
             return;
         }
-        if mode == ImportMode::Diff && o.meta.last_export.as_deref() == Some(sha.as_str()) {
+        // External-file echo suppression: skip re-importing a derived file write we just exported.
+        // Only applies to `Principal::File`; owner/helper imports (notably `Restore` of an older
+        // snapshot whose hash still equals `last_export` before debounce fires) must always apply.
+        if by == Principal::File
+            && mode == ImportMode::Diff
+            && o.meta.last_export.as_deref() == Some(sha.as_str())
+        {
             finish_reply(
                 reply,
                 Ok(ImportOutcome {
@@ -807,7 +831,7 @@ impl DocumentActor {
         doc: &DocId,
         edits: Vec<BlockEdit>,
         by: Principal,
-        reply: ReplySender<Result<EditOutcome, EditError>>,
+        reply: EditReply,
     ) {
         if let Err(e) = self.load(doc) {
             reply.send(Err(EditError::Other(e)));
@@ -855,6 +879,7 @@ impl DocumentActor {
                 applied: false,
                 snapshot_before_label,
                 applied_seq: None,
+                waiting_undos: Vec::new(),
             },
         );
         let me = self.actor_ref();
@@ -1012,6 +1037,16 @@ impl DocumentActor {
             && let Err(e) = self.snapshot(doc, None)
         {
             tracing::warn!(doc = %doc, error = %e, "snapshot at unload failed; log kept");
+        }
+        for e in self.edits.values_mut() {
+            if e.doc == *doc {
+                for (_, tx) in e.waiting_undos.drain(..) {
+                    tx.send(Err(
+                        "nothing to undo: document was unloaded before edit finished applying"
+                            .into(),
+                    ));
+                }
+            }
         }
         if let Some(o) = self.open.remove(doc) {
             if !o.meta.kind.is_pure_yjs() {
@@ -1714,7 +1749,7 @@ impl Message<Edit> for DocumentActor {
         // server that cannot be reached answers `NotHub:<id>` — an error the caller sees and may
         // retry, never a drop.
         match self.route_doc(&m.doc, false) {
-            Ok(Route::Serve) => self.start_edit(&m.doc, m.edits, m.by, tx),
+            Ok(Route::Serve) => self.start_edit(&m.doc, m.edits, m.by, EditReply::Typed(tx)),
             Ok(Route::Park) => {
                 let doc = m.doc.clone();
                 self.park(&doc, m, tx, None);
@@ -1767,14 +1802,28 @@ impl Message<EditDone> for DocumentActor {
                         session,
                         undo: r.undo.clone(),
                     });
-                    o.session_agent_edits.insert(
-                        session,
-                        SessionAgentEdit {
-                            seq: applied_seq.unwrap_or(o.edit_seq),
-                            undo: r.undo,
-                            pending_req: (!applied).then_some(m.req),
-                        },
-                    );
+                    let prev_pending = o
+                        .session_agent_edits
+                        .insert(
+                            session,
+                            SessionAgentEdit {
+                                seq: applied_seq.unwrap_or(o.edit_seq),
+                                undo: r.undo,
+                                pending_req: (!applied).then_some(m.req),
+                            },
+                        )
+                        .and_then(|old| old.pending_req);
+                    if let Some(old_req) = prev_pending
+                        && old_req != m.req
+                        && let Some(old_edit) = self.edits.get_mut(&old_req)
+                    {
+                        for (_, undo_tx) in old_edit.waiting_undos.drain(..) {
+                            undo_tx.send(Err(
+                                "cannot undo: a newer edit from this session replaced the pending undo"
+                                    .into(),
+                            ));
+                        }
+                    }
                 }
                 tx.send(Ok(EditOutcome {
                     inserted: r.inserted,
@@ -1850,6 +1899,129 @@ pub struct UndoSessionEdit {
     pub session: uuid::Uuid,
 }
 
+impl DocumentActor {
+    /// Validate and synchronously start a per-session undo (`doc_undo`).
+    ///
+    /// Called directly from [`UndoSessionEdit::handle`] (no spawned `ask` hop, closing the
+    /// check-to-apply TOCTOU) and replayed from [`HelperEvent::Update`] if the undo arrived
+    /// while this session's own edit update was still landing.
+    fn run_undo_session_edit(
+        &mut self,
+        m: UndoSessionEdit,
+        tx: ReplySender<Result<EditOutcome, String>>,
+    ) {
+        let Some(o) = self.open.get(&m.doc) else {
+            tx.send(Err(
+                "nothing to undo: this session has no recorded edit on this document".into(),
+            ));
+            return;
+        };
+        let entry = match o.session_agent_edits.get(&m.session) {
+            None => {
+                let msg = match &o.last_editor {
+                    Some(Principal::Agent { session }) if *session != m.session => {
+                        "cannot undo: the last edit on this document was made by another agent session"
+                    }
+                    Some(Principal::Owner { .. }) => {
+                        "cannot undo: this session has no edit to undo (the last edit was by the owner)"
+                    }
+                    Some(Principal::Member { .. }) => {
+                        "cannot undo: this session has no edit to undo (the last edit was by a collaborator)"
+                    }
+                    _ => "nothing to undo: this session has no recorded edit on this document",
+                };
+                tx.send(Err(msg.into()));
+                return;
+            }
+            Some(entry) => entry,
+        };
+        // If `EditDone` beat `HelperEvent::Update` to the mailbox, wait for our own update to
+        // apply and stamp `entry.seq` instead of comparing a stale `edit_seq`.
+        if let Some(pending_req) = entry.pending_req {
+            if let Some(pending) = self.edits.get_mut(&pending_req) {
+                pending.waiting_undos.push((m, tx));
+            } else {
+                tx.send(Err(
+                    "cannot undo: your last edit is still applying, retry".into(),
+                ));
+            }
+            return;
+        }
+        if entry.seq != o.edit_seq {
+            let msg = match &o.last_editor {
+                Some(Principal::Agent { session }) if *session != m.session => {
+                    "cannot undo: another agent session edited this document after your last edit"
+                }
+                Some(Principal::Owner { .. }) => {
+                    "cannot undo: the owner edited this document after your last edit"
+                }
+                Some(Principal::Member { .. }) => {
+                    "cannot undo: a collaborator edited this document after your last edit"
+                }
+                Some(Principal::File) => {
+                    "cannot undo: the document file changed after your last edit"
+                }
+                _ => "cannot undo: this document was edited after your last edit",
+            };
+            tx.send(Err(msg.into()));
+            return;
+        }
+        // Refuse if another edit or import on this document is already in flight ahead of us in
+        // the helper queue; otherwise our undo would queue behind it and clobber it.
+        let in_flight_by = self
+            .edits
+            .values()
+            .find(|e| e.doc == m.doc && !e.applied)
+            .map(|e| &e.by)
+            .or_else(|| {
+                self.imports
+                    .values()
+                    .find(|i| i.doc == m.doc && !i.applied && i.done_at.is_none())
+                    .map(|i| &i.by)
+            });
+        if let Some(by) = in_flight_by {
+            let msg = match by {
+                Principal::Agent { session } if *session == m.session => {
+                    "cannot undo: your edit is still applying, retry"
+                }
+                Principal::Agent { .. } => {
+                    "cannot undo: another agent session edited this document after your last edit"
+                }
+                Principal::Owner { .. } => {
+                    "cannot undo: the owner edited this document after your last edit"
+                }
+                Principal::Member { .. } => {
+                    "cannot undo: a collaborator edited this document after your last edit"
+                }
+                Principal::File => "cannot undo: the document file changed after your last edit",
+                Principal::Helper => {
+                    "cannot undo: another edit is currently in progress on this document"
+                }
+            };
+            tx.send(Err(msg.into()));
+            return;
+        }
+        let o = self.open.get_mut(&m.doc).expect("checked open");
+        let entry = o
+            .session_agent_edits
+            .remove(&m.session)
+            .expect("checked present");
+        if o.last_agent_edit
+            .as_ref()
+            .is_some_and(|l| l.session == m.session)
+        {
+            o.last_agent_edit = None;
+        }
+        tracing::debug!(doc = %m.doc, session = %m.session, "undoing session's last agent edit");
+        self.start_edit(
+            &m.doc,
+            entry.undo,
+            Principal::Owner { device: None },
+            EditReply::String(tx),
+        );
+    }
+}
+
 impl Message<UndoSessionEdit> for DocumentActor {
     type Reply = DelegatedReply<Result<EditOutcome, String>>;
 
@@ -1864,77 +2036,7 @@ impl Message<UndoSessionEdit> for DocumentActor {
         let Some((m, tx)) = self.gate_here(&doc, m, tx) else {
             return reply;
         };
-        let undo = {
-            let Some(o) = self.open.get_mut(&m.doc) else {
-                tx.send(Err(
-                    "nothing to undo: this session has no recorded edit on this document".into(),
-                ));
-                return reply;
-            };
-            match o.session_agent_edits.get(&m.session) {
-                None => {
-                    let msg = match &o.last_editor {
-                        Some(Principal::Agent { session }) if *session != m.session => {
-                            "cannot undo: the last edit on this document was made by another agent session"
-                        }
-                        Some(Principal::Owner { .. }) => {
-                            "cannot undo: this session has no edit to undo (the last edit was by the owner)"
-                        }
-                        Some(Principal::Member { .. }) => {
-                            "cannot undo: this session has no edit to undo (the last edit was by a collaborator)"
-                        }
-                        _ => "nothing to undo: this session has no recorded edit on this document",
-                    };
-                    tx.send(Err(msg.into()));
-                    return reply;
-                }
-                Some(entry) if entry.seq != o.edit_seq => {
-                    let msg = match &o.last_editor {
-                        Some(Principal::Agent { session }) if *session != m.session => {
-                            "cannot undo: another agent session edited this document after your last edit"
-                        }
-                        Some(Principal::Owner { .. }) => {
-                            "cannot undo: the owner edited this document after your last edit"
-                        }
-                        Some(Principal::Member { .. }) => {
-                            "cannot undo: a collaborator edited this document after your last edit"
-                        }
-                        Some(Principal::File) => {
-                            "cannot undo: the document file changed after your last edit"
-                        }
-                        _ => "cannot undo: this document was edited after your last edit",
-                    };
-                    tx.send(Err(msg.into()));
-                    return reply;
-                }
-                Some(_) => {
-                    let entry = o
-                        .session_agent_edits
-                        .remove(&m.session)
-                        .expect("checked present");
-                    if o.last_agent_edit
-                        .as_ref()
-                        .is_some_and(|l| l.session == m.session)
-                    {
-                        o.last_agent_edit = None;
-                    }
-                    entry.undo
-                }
-            }
-        };
-        tracing::debug!(doc = %m.doc, session = %m.session, "undoing session's last agent edit");
-        let me = ctx.actor_ref().clone();
-        tokio::spawn(async move {
-            let r = me
-                .ask(Edit {
-                    doc: m.doc,
-                    edits: undo,
-                    by: Principal::Owner { device: None },
-                })
-                .await
-                .map_err(|e| e.to_string());
-            tx.send(r);
-        });
+        self.run_undo_session_edit(m, tx);
         reply
     }
 }
@@ -3190,6 +3292,31 @@ impl Message<HelperEvent> for DocumentActor {
     async fn handle(&mut self, m: HelperEvent, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match m {
             HelperEvent::Restarted => {
+                // Any edit whose reply already arrived before the restart will never receive its
+                // `HelperEvent::Update`: release parked undos and drop stale `pending_req` markers.
+                let orphaned: Vec<u64> = self
+                    .edits
+                    .iter()
+                    .filter_map(|(&req, e)| (e.reply.is_none() && !e.applied).then_some(req))
+                    .collect();
+                for req in orphaned {
+                    let Some(mut e) = self.edits.remove(&req) else {
+                        continue;
+                    };
+                    if let (Principal::Agent { session }, Some(o)) =
+                        (&e.by, self.open.get_mut(&e.doc))
+                        && o.session_agent_edits
+                            .get(session)
+                            .is_some_and(|entry| entry.pending_req == Some(req))
+                    {
+                        o.session_agent_edits.remove(session);
+                    }
+                    for (_, tx) in e.waiting_undos.drain(..) {
+                        tx.send(Err(
+                            "cannot undo: edit did not finish applying, retry".into(),
+                        ));
+                    }
+                }
                 let ids: Vec<DocId> = self.open.keys().cloned().collect();
                 for id in ids {
                     let o = &self.open[&id];
@@ -3239,10 +3366,15 @@ impl Message<HelperEvent> for DocumentActor {
                         (Principal::Helper, None)
                     }
                 };
-                if done {
+                let waiting_undos = if done {
                     self.imports.remove(&req);
-                    self.edits.remove(&req);
-                }
+                    self.edits
+                        .remove(&req)
+                        .map(|e| e.waiting_undos)
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 if let Some(label) = snapshot_label
                     && let Err(e) = self.snapshot(&doc, Some(label))
                 {
@@ -3253,6 +3385,15 @@ impl Message<HelperEvent> for DocumentActor {
                 }
                 if let Err(e) = self.apply(&doc, update, by.clone(), true, touched).await {
                     tracing::warn!(doc = %doc, error = %e, "helper update refused");
+                    if is_edit
+                        && let (Principal::Agent { session }, Some(o)) =
+                            (&by, self.open.get_mut(&doc))
+                        && o.session_agent_edits
+                            .get(session)
+                            .is_some_and(|entry| entry.pending_req == Some(req))
+                    {
+                        o.session_agent_edits.remove(session);
+                    }
                 } else {
                     if is_edit {
                         let seq = self.open.get(&doc).map(|o| o.edit_seq);
@@ -3263,7 +3404,12 @@ impl Message<HelperEvent> for DocumentActor {
                             && let Some(entry) = o.session_agent_edits.get_mut(session)
                             && entry.pending_req == Some(req)
                         {
-                            entry.seq = seq;
+                            // Only stamp `entry.seq` if no other update applied between `EditDone`
+                            // and this `HelperEvent::Update`; otherwise leave `entry.seq` stale so
+                            // `doc_undo` refuses rather than clobbering the intervening edit.
+                            if seq == entry.seq.wrapping_add(1) {
+                                entry.seq = seq;
+                            }
                             entry.pending_req = None;
                         }
                     }
@@ -3271,6 +3417,9 @@ impl Message<HelperEvent> for DocumentActor {
                         // 184 §5.3: the create's reply came first; its update now snapshots.
                         tracing::warn!(doc = %doc, error = %e, "documents: first snapshot failed");
                     }
+                }
+                for (undo_msg, undo_tx) in waiting_undos {
+                    self.run_undo_session_edit(undo_msg, undo_tx);
                 }
             }
         }
