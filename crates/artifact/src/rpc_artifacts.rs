@@ -173,6 +173,11 @@ pub trait ArtifactArtifactsApi {
     /// its owner only, and never without naming the session (51 §4.2).
     #[method(name = "get_attachment", with_extensions)]
     async fn get_attachment(&self, path: PathBuf, session: Option<SessionId>) -> RpcResult<String>;
+    /// Read an attachment (`attachments/<hex>.<ext>`) referenced by `doc`, base64-encoded.
+    /// Callable by the owner or a member (guest) of `doc`; refuses paths outside the strict
+    /// `attachments/<hex>.<ext>` shape, non-members, and paths not referenced in `doc`.
+    #[method(name = "doc_get_attachment", with_extensions)]
+    async fn doc_get_attachment(&self, doc: document::DocId, path: String) -> RpcResult<String>;
 }
 
 #[async_trait]
@@ -521,6 +526,110 @@ impl ArtifactArtifactsApiServer for Server {
             .map_err(|e| failed(format!("{}: {e}", path.display())))?;
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     }
+
+    async fn doc_get_attachment(
+        &self,
+        ext: &Extensions,
+        doc: document::DocId,
+        path: String,
+    ) -> RpcResult<String> {
+        let docs = document::rpc_support::documents()?;
+        doc_get_attachment_with(&docs, &self.rt.data_dir, ext, doc, path).await
+    }
+}
+
+/// Strict relative path format accepted by `doc_get_attachment`:
+/// `attachments/<hex>.<ext>` with no traversal, subdirectories, or extra dots.
+pub(crate) fn is_valid_doc_attachment_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("attachments/") else {
+        return false;
+    };
+    let Some((hex, ext)) = rest.split_once('.') else {
+        return false;
+    };
+    !hex.is_empty()
+        && hex.len() <= 64
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        && !ext.is_empty()
+        && ext.len() <= 16
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Whether `markdown` references `path` as a standalone path token (not a prefix/suffix of a
+/// longer path or filename).
+pub(crate) fn markdown_references_attachment(markdown: &str, path: &str) -> bool {
+    fn is_path_char(c: char) -> bool {
+        c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\\')
+    }
+    let mut rest = markdown;
+    while let Some(idx) = rest.find(path) {
+        let before_ok = rest[..idx].chars().next_back().is_none_or(|c| !is_path_char(c));
+        let after = &rest[idx + path.len()..];
+        let after_ok = after.chars().next().is_none_or(|c| !is_path_char(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        let step = rest[idx..].chars().next().map_or(1, char::len_utf8);
+        rest = &rest[idx + step..];
+    }
+    false
+}
+
+/// Core implementation of `doc_get_attachment`, parameterized over the document actor and data dir
+/// so tests can exercise membership, path validation, and content reference checks in isolation.
+async fn doc_get_attachment_with(
+    docs: &kameo::actor::ActorRef<document::DocumentActor>,
+    data_dir: &std::path::Path,
+    ext: &Extensions,
+    doc: document::DocId,
+    path: String,
+) -> RpcResult<String> {
+    let (peer, by) = document::rpc_support::principal(ext)?;
+    let may = document::rpc_support::doc_send(
+        docs,
+        document::MayRead {
+            doc: doc.clone(),
+            by,
+        },
+    )
+    .await;
+    document::rpc_support::member_outcome(&peer, &may);
+    may?;
+
+    if !is_valid_doc_attachment_path(&path) {
+        return Err(failed(format!("{path}: invalid attachment path")));
+    }
+
+    let markdown = document::rpc_support::doc_send(
+        docs,
+        document::Markdown {
+            doc,
+            blocks: None,
+            annotate: false,
+        },
+    )
+    .await?;
+    if !markdown_references_attachment(&markdown, &path) {
+        return Err(failed(format!("{path}: not referenced in document")));
+    }
+
+    let real = artifact::mesh::resolve_attachment_file(
+        data_dir,
+        data_dir,
+        std::path::Path::new(&path),
+        None,
+    )
+    .await
+    .map_err(failed)?;
+    let att_root = std::fs::canonicalize(data_dir.join("attachments"))
+        .map_err(|e| failed(format!("{path}: {e}")))?;
+    if !real.starts_with(&att_root) {
+        return Err(failed(format!("{path}: not an attachment")));
+    }
+    let bytes = tokio::fs::read(&real)
+        .await
+        .map_err(|e| failed(format!("{path}: {e}")))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
@@ -585,5 +694,284 @@ mod tests {
         std::fs::write(&outside, b"secret").unwrap();
         let real_outside = std::fs::canonicalize(&outside).unwrap();
         assert!(!is_allowed_attachment(data_dir, &real_outside));
+    }
+
+    #[test]
+    fn doc_attachment_path_validation_is_strict() {
+        assert!(is_valid_doc_attachment_path(
+            "attachments/deadbeef12345678.png"
+        ));
+        assert!(is_valid_doc_attachment_path(
+            "attachments/0123456789ABCDEF.pdf"
+        ));
+        for bad in [
+            "",
+            "attachments/",
+            "attachments/deadbeef12345678",
+            "attachments/deadbeef12345678.",
+            "attachments/.png",
+            "attachments/nothex1234567890.png",
+            "attachments/../../etc/passwd",
+            "attachments/../deadbeef12345678.png",
+            "attachments/sub/deadbeef12345678.png",
+            "attachments/deadbeef12345678..png",
+            "attachments/deadbeef12345678.tar.gz",
+            "attachments/deadbeef12345678.png/..",
+            "attachments/deadbeef12345678.png?v=1",
+            "attachments/deadbeef12345678.png\0",
+            "/attachments/deadbeef12345678.png",
+            "artifacts/deadbeef12345678.png",
+            "attachments\\deadbeef12345678.png",
+        ] {
+            assert!(!is_valid_doc_attachment_path(bad), "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn markdown_reference_check_requires_exact_token_boundaries() {
+        let md = "Hello\n\n![shot](attachments/deadbeef12345678.png)\n\n[spec](attachments/abcdef0123456789.pdf \"title\")\n";
+        assert!(markdown_references_attachment(
+            md,
+            "attachments/deadbeef12345678.png"
+        ));
+        assert!(markdown_references_attachment(
+            md,
+            "attachments/abcdef0123456789.pdf"
+        ));
+        // Prefix of a longer extension must not match.
+        assert!(!markdown_references_attachment(
+            md,
+            "attachments/deadbeef12345678.p"
+        ));
+        // Prefixed with another path segment must not match.
+        assert!(!markdown_references_attachment(
+            "![](other/attachments/deadbeef12345678.png)",
+            "attachments/deadbeef12345678.png"
+        ));
+        assert!(!markdown_references_attachment(
+            md,
+            "attachments/9999999999999999.png"
+        ));
+    }
+
+    #[tokio::test]
+    async fn doc_get_attachment_enforces_membership_path_and_reference() {
+        use kameo::actor::Spawn as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_path_buf();
+        let att_dir = data_dir.join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+
+        let img_path = "attachments/deadbeef12345678.png";
+        let pdf_path = "attachments/abcdef0123456789.pdf";
+        let unref_path = "attachments/9999999999999999.png";
+        let img_bytes = b"\x89PNG\r\n\x1a\nfake-png-bytes";
+        let pdf_bytes = b"%PDF-1.4 fake-pdf";
+        std::fs::write(data_dir.join(img_path), img_bytes).unwrap();
+        std::fs::write(data_dir.join(pdf_path), pdf_bytes).unwrap();
+        std::fs::write(data_dir.join(unref_path), b"secret-unreferenced").unwrap();
+
+        let rt = runtime::Runtime::new(figment::Figment::new(), data_dir.clone());
+        let store = document::store::Store::open(&data_dir).await.unwrap();
+
+        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+        let helper = document::helper::Helper::new(ev_tx, rt.shutdown.clone());
+        let actor1 = document::DocumentActor::spawn(document::DocumentActor::new(
+            store.clone(),
+            helper,
+            document::DocumentsConfig::default(),
+            rt.clone(),
+        ));
+        let a1 = actor1.clone();
+        let pump1 = tokio::spawn(async move {
+            while let Some(ev) = ev_rx.recv().await {
+                if a1.tell(ev).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let summary = actor1
+            .ask(document::CreateNote {
+                title: "Shared note".into(),
+                markdown: format!(
+                    "Look at this:\n\n![shot]({img_path})\n\n[spec.pdf]({pdf_path})\n"
+                ),
+                by: document::Principal::Owner { device: None },
+                home: document::Homing::Here,
+            })
+            .await
+            .unwrap();
+        let doc_id = summary.id;
+        actor1.ask(document::Flush).await.unwrap();
+        actor1.kill();
+        let _ = actor1.wait_for_shutdown().await;
+        pump1.abort();
+
+        // Add one guest as a viewer member in meta.json, then spawn a fresh actor on the store.
+        let member_key = [11u8; 32];
+        let member_pub = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(member_key);
+        let mut meta = store.read_meta(&doc_id).unwrap();
+        meta.members.push(document::Member {
+            pub_: member_pub,
+            name: "Alice".into(),
+            color: "#3b82f6".into(),
+            role: document::Role::Viewer,
+            added_ms: 1,
+            via: None,
+            last_seen_ms: 0,
+        });
+        store.write_meta(&meta).await.unwrap();
+
+        let (ev_tx2, mut ev_rx2) = tokio::sync::mpsc::unbounded_channel();
+        let helper2 = document::helper::Helper::new(ev_tx2, rt.shutdown.clone());
+        let actor = document::DocumentActor::spawn(document::DocumentActor::new(
+            store,
+            helper2,
+            document::DocumentsConfig::default(),
+            rt.clone(),
+        ));
+        let a2 = actor.clone();
+        let pump2 = tokio::spawn(async move {
+            while let Some(ev) = ev_rx2.recv().await {
+                if a2.tell(ev).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        // 1. Member allowed for referenced image and file.
+        let (member_peer, _member_guard) = rpc_core::RpcPeer::open_guest(member_key, [1; 32]);
+        let mut member_ext = Extensions::new();
+        member_ext.insert(member_peer.clone());
+        let got_img = doc_get_attachment_with(
+            &actor,
+            &data_dir,
+            &member_ext,
+            doc_id.clone(),
+            img_path.into(),
+        )
+        .await
+        .expect("member should read referenced image");
+        assert_eq!(
+            got_img,
+            base64::engine::general_purpose::STANDARD.encode(img_bytes)
+        );
+        assert!(member_peer.guest().unwrap().joined());
+
+        let got_pdf = doc_get_attachment_with(
+            &actor,
+            &data_dir,
+            &member_ext,
+            doc_id.clone(),
+            pdf_path.into(),
+        )
+        .await
+        .expect("member should read referenced file");
+        assert_eq!(
+            got_pdf,
+            base64::engine::general_purpose::STANDARD.encode(pdf_bytes)
+        );
+
+        // 2. Owner allowed for referenced attachment.
+        let mut owner_ext = Extensions::new();
+        owner_ext.insert(rpc_core::RpcPeer::internal());
+        let got_owner = doc_get_attachment_with(
+            &actor,
+            &data_dir,
+            &owner_ext,
+            doc_id.clone(),
+            img_path.into(),
+        )
+        .await
+        .expect("owner should read referenced attachment");
+        assert_eq!(got_owner, got_img);
+
+        // 3. Non-member denied (even for referenced attachment).
+        let (stranger_peer, _stranger_guard) = rpc_core::RpcPeer::open_guest([22u8; 32], [2; 32]);
+        let mut stranger_ext = Extensions::new();
+        stranger_ext.insert(stranger_peer.clone());
+        let err = doc_get_attachment_with(
+            &actor,
+            &data_dir,
+            &stranger_ext,
+            doc_id.clone(),
+            img_path.into(),
+        )
+        .await
+        .expect_err("non-member must be denied");
+        assert!(
+            err.message().contains("not_member"),
+            "unexpected error: {}",
+            err.message()
+        );
+        assert!(!stranger_peer.guest().unwrap().joined());
+
+        // 4. Unauthenticated denied.
+        let err = doc_get_attachment_with(
+            &actor,
+            &data_dir,
+            &Extensions::new(),
+            doc_id.clone(),
+            img_path.into(),
+        )
+        .await
+        .expect_err("unauthenticated caller must be denied");
+        assert_eq!(err.code(), rpc_core::UNAUTHORIZED);
+
+        // 5. Traversal and malformed paths denied for members and owners.
+        for bad in [
+            "attachments/../../etc/passwd",
+            "attachments/../deadbeef12345678.png",
+            "/etc/passwd",
+            "artifacts/deadbeef12345678.png",
+            "attachments/deadbeef12345678.png/..",
+        ] {
+            let err = doc_get_attachment_with(
+                &actor,
+                &data_dir,
+                &member_ext,
+                doc_id.clone(),
+                bad.into(),
+            )
+            .await
+            .expect_err(&format!("traversal/malformed path {bad:?} must be denied"));
+            assert!(
+                err.message().contains("invalid attachment path"),
+                "unexpected error for {bad:?}: {}",
+                err.message()
+            );
+        }
+
+        // 6. Unreferenced attachment path denied (even though file exists on disk).
+        let err = doc_get_attachment_with(
+            &actor,
+            &data_dir,
+            &member_ext,
+            doc_id.clone(),
+            unref_path.into(),
+        )
+        .await
+        .expect_err("unreferenced attachment must be denied for member");
+        assert!(
+            err.message().contains("not referenced"),
+            "unexpected error: {}",
+            err.message()
+        );
+
+        let err = doc_get_attachment_with(&actor, &data_dir, &owner_ext, doc_id, unref_path.into())
+            .await
+            .expect_err("unreferenced attachment must be denied for owner too");
+        assert!(
+            err.message().contains("not referenced"),
+            "unexpected error: {}",
+            err.message()
+        );
+
+        rt.shutdown.cancel();
+        actor.kill();
+        let _ = actor.wait_for_shutdown().await;
+        pump2.abort();
     }
 }

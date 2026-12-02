@@ -1478,6 +1478,27 @@ mod tests {
     }
 
     #[test]
+    fn guest_gate_admits_doc_get_attachment_and_refuses_get_attachment() {
+        assert!(GUEST_METHODS.contains(&"doc_get_attachment"));
+        let req = br#"{"jsonrpc":"2.0","id":1,"method":"doc_get_attachment","params":["d1","attachments/deadbeef12345678.png"]}"#;
+        assert!(guest_gate(req).is_none());
+        for m in [
+            "get_attachment",
+            "put_attachment",
+            "put_session_attachment",
+            "get_artifact",
+            "list_artifacts",
+            "export_artifact",
+        ] {
+            assert!(!GUEST_METHODS.contains(&m), "{m}");
+            let req = format!(r#"{{"jsonrpc":"2.0","id":9,"method":"{m}","params":[]}}"#);
+            let refused = guest_gate(req.as_bytes()).expect(m);
+            let v: serde_json::Value = serde_json::from_str(refused.get()).unwrap();
+            assert_eq!(v["error"]["code"], -32601, "{m}");
+        }
+    }
+
+    #[test]
     fn guest_bucket_admits_ten_per_minute() {
         let mut b = crate::state::Bucket::default();
         let t0 = std::time::Instant::now();

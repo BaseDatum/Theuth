@@ -10,10 +10,11 @@ use crate::{Audience, Discovery};
 
 /// The document-member methods admitted by the mode-2 transport, plus discovery.
 /// Membership/role checks remain in the document owner; discovery grants nothing.
-pub const GUEST_METHODS: [&str; 14] = [
+pub const GUEST_METHODS: [&str; 15] = [
     "doc_join", "doc_open", "doc_subscribe", "doc_unsubscribe", "doc_update",
-    "doc_awareness", "doc_set_name", "notebook_get", "notebook_items_list",
-    "source_get", "cite_resolve", "cell_latest", "rpc.capabilities", "rpc.discover",
+    "doc_awareness", "doc_set_name", "doc_get_attachment", "notebook_get",
+    "notebook_items_list", "source_get", "cite_resolve", "cell_latest",
+    "rpc.capabilities", "rpc.discover",
 ];
 
 /// Authenticated visibility, independent of admission and live readiness.
