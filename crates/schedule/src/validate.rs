@@ -252,6 +252,7 @@ mod tests {
             version: None,
             needs_cpython: false,
             hosts: Vec::new(),
+            mcp: Vec::new(),
             has_probe,
             args: Vec::new(),
             description: None,

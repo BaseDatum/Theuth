@@ -82,6 +82,14 @@ arg; an `example` of `secret` means a vault name.
 Built-ins: `pr_watch.py` (a GitHub PR: `repo`, `pr`, `token`), `fs_exists.py` (a glob under `cwd`),
 `rss.py` (new entries in feeds: `urls`, optional `filter` regex and `backfill`).
 
+**Writing a sensor that reads an MCP server.** A Monty sensor may declare `# mcp: <name>[, <name>…]`
+in its header (first 16 lines) and `await` those tools — names exactly as the tool registry lists
+them (the remote name, or `<server>__<tool>` on a clash). Only tools gated `read_only` (in
+`mcp/config.yaml` or by the server's annotations) load; a mutating, destructive, off or unknown tool
+is the sensor's `error` in `list_sensors`. MCP calls share the 8-call / 1 MiB budget, never raise an
+approval, take no `{{secret:…}}` arguments, and do not work with `# needs: cpython`. If the user
+needs a mutating MCP tool, the sensor only detects; the fired run does the write.
+
 **YouTube rule.** A channel URL or `@handle` is resolved *in the conversation*, never by the sensor:
 `read_url` the channel page (or `search_web` the handle), find `channel_id=UC…` (or the
 `playlist_id`), and pin `urls=https://www.youtube.com/feeds/videos.xml?channel_id=UC…` in `when:`.

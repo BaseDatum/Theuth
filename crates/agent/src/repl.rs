@@ -544,6 +544,12 @@ fn params(schema: &Value) -> Vec<Param<'_>> {
     req
 }
 
+/// Parameter names in the order [`stubs`] renders them, so a positional call
+/// can be mapped to names (the sensor bridge's `# mcp:` tools).
+pub(crate) fn param_order(schema: &Value) -> Vec<String> {
+    params(schema).iter().map(|p| p.name.to_owned()).collect()
+}
+
 /// JSON Schema → Python type (codemcp `py_type`).
 fn py_type(schema: &Value) -> String {
     if let Some(vals) = schema.get("enum").and_then(Value::as_array) {

@@ -429,6 +429,50 @@ envelope; `on: fs: <glob>` replaces `every:`; `for` / `cooldown` / `mode` /
 `memory` / `expires` keep their meaning. Nothing in v1 prevents it;
 nothing is built for it.
 
+### 4.7 `# mcp:` — read-only MCP tools (2026-12-02)
+
+A Monty sensor may await MCP tools it names in its header:
+`# mcp: search_issues, slack__history`. Names are the registry's names —
+what the model sees: the remote tool name, or `<server>__<tool>` when two
+servers (or a native) offer the same one (01 §1.4). The Python name is the
+registry name with non-identifier characters as `_`, as in a cell. A sensor
+without the line is unchanged; unlisted MCP tools stay undefined names
+(`sensor uses <name>, not allowed`).
+
+- **Load gate.** Every evaluation and `list_sensors` (`SensorRunner::load`)
+  ask the registry (`InspectTool`) for each name. It must be registered,
+  come from an MCP server (`ToolSource::Mcp`), and have effective risk
+  `read_only` — the registry spec's risk, which `tools::mcp` already
+  resolved from `mcp/config.yaml` (tool line → server line → annotations).
+  `mutating` / `destructive` → `mcp tool <n> is mutating; sensors may only
+  use read_only tools`; an `off` tool → `is off on server <s>`; a native →
+  `not an MCP tool`; unknown → `no such MCP tool`. All are header errors:
+  `list_sensors` shows them as `error`. A name missing while some server is
+  not connected or needs login is `Unavailable` (the gate's strike
+  reason), not a header error. The listed specs join the five in the
+  checker's `.pyi`.
+- **Call path.** No struct to call, so the bridge goes through the registry
+  as `AppInvoke` with no activation (46 §6): same visibility, policy,
+  activity, secret expansion and output redaction as any call, and an
+  `Ask` comes back `NeedsApproval` — nothing is shown, nothing waits. The
+  sensor gets `PermissionError` (`the tool policy asks for approval; a
+  sensor never raises one`). The call is held to the identity seen at load.
+- **Secrets.** `{{secret:…}}` in MCP arguments is refused with
+  `PermissionError` before the registry sees it: the registry raises a call
+  carrying placeholders to `Ask`, which a sensor cannot answer. Placeholders
+  stay `http_request`-headers-only (§4.3).
+- **Budgets.** An MCP call is two suspensions like any tool call (the 8-call
+  cap is shared with the table); its output bytes (content + structured)
+  count toward the 1 MiB fetched; the result is redacted again by the
+  bridge before it re-enters the sandbox.
+- **Unavailable.** Each MCP call is bounded by the sensor's remaining
+  wall clock less 250 ms. No answer by then, the tool pruned since load
+  (its server disconnected), or an error while the MCP actor reports the
+  server down or needing login ends the evaluation as `Unavailable` with
+  the server's reason, not as a sandbox exception.
+- **CPython.** `# mcp:` with `# needs: cpython` is a header error: `MCP
+  tools are available to Monty sensors only`.
+
 ## 5. Budgets
 
 | ceiling | value | on breach |

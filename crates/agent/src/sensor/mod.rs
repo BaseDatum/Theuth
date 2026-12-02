@@ -74,6 +74,9 @@ pub struct SensorMeta {
     pub needs_cpython: bool,
     /// `# hosts: a,b` — hosts `http_request` may POST to (40 §4.3).
     pub hosts: Vec<String>,
+    /// `# mcp: a,b` — read-only MCP tools the sensor may await, named as the
+    /// tool registry names them (40 §4.7). Monty sensors only.
+    pub mcp: Vec<String>,
     /// The file defines `async def probe(args)` (40 §1.12).
     pub has_probe: bool,
     /// `# arg:` lines in header order (108 §9.1).
@@ -201,9 +204,9 @@ pub struct SensorRunner {
     data_dir: PathBuf,
     /// The sensor-profile pool (40 §4.2); `None` = Monty sensors are `Unavailable`.
     pool: Option<Arc<Pool>>,
-    /// The registry handle the plugin hands over. Unused by the bridge, which
-    /// calls the tool structs directly (40 §4.3); kept so a later reader of the
-    /// registry (a tool's spec for `/schedules test`) has it.
+    /// The registry the `# mcp:` tools are admitted from and called through
+    /// (40 §4.7); `None` = the process registry ([`tools::REGISTRY_ACTOR`]).
+    /// The five-entry table never goes through it (40 §4.3).
     tools: Option<ActorRef<ToolRegistry>>,
     profile: SensorProfile,
     /// `profile.max_concurrent` permits (40 §1.9: a deferred tick is deferred, not dropped).
@@ -276,6 +279,7 @@ impl SensorRunner {
             version: None,
             needs_cpython: false,
             hosts: Vec::new(),
+            mcp: Vec::new(),
             has_probe: src.lines().any(|l| l.starts_with("async def probe(")),
             args: Vec::new(),
             description,
@@ -315,6 +319,18 @@ impl SensorRunner {
                         )));
                     }
                 }
+                "mcp" => {
+                    for n in value.split([',', ' ']).filter(|n| !n.is_empty()) {
+                        if !meta.mcp.iter().any(|m| m == n) {
+                            meta.mcp.push(n.to_owned());
+                        }
+                    }
+                    if meta.mcp.is_empty() {
+                        return Err(bad(&format!(
+                            "`# mcp:` wants a comma list of MCP tool names, got `{value}`"
+                        )));
+                    }
+                }
                 "arg" => match parse_arg(value) {
                     Some(a) if !meta.args.iter().any(|x| x.name == a.name) => meta.args.push(a),
                     Some(a) => return Err(bad(&format!("`# arg: {}` repeated", a.name))),
@@ -327,10 +343,40 @@ impl SensorRunner {
                 _ => {}
             }
         }
+        if meta.needs_cpython && !meta.mcp.is_empty() {
+            return Err(bad(
+                "`# mcp:` with `# needs: cpython`: MCP tools are available to Monty sensors only",
+            ));
+        }
         if meta.needs_cpython && find_cpython().is_none() {
             return Err(SensorError::NeedsCpython);
         }
         Ok(meta)
+    }
+
+    /// [`Self::resolve`] plus the `# mcp:` gate (40 §4.7): every listed tool
+    /// is registered, MCP and `read_only`. What `list_sensors` reports.
+    pub async fn load(&self, file: &str) -> Result<SensorMeta, SensorError> {
+        let meta = self.resolve(file)?;
+        self.admit_mcp(&meta).await?;
+        Ok(meta)
+    }
+
+    /// The registry the `# mcp:` tools are looked up in: the handle handed
+    /// over, else the process registry.
+    fn registry(&self) -> Option<ActorRef<ToolRegistry>> {
+        self.tools.clone().or_else(|| {
+            ActorRef::<ToolRegistry>::lookup(tools::REGISTRY_ACTOR)
+                .ok()
+                .flatten()
+        })
+    }
+
+    async fn admit_mcp(&self, meta: &SensorMeta) -> Result<Vec<bridge::McpBinding>, SensorError> {
+        if meta.mcp.is_empty() {
+            return Ok(Vec::new());
+        }
+        bridge::admit_mcp(self.registry().as_ref(), meta).await
     }
 
     /// Run `check(state, args)` under the profile within `timeout` (40 §1.4,
@@ -434,7 +480,16 @@ impl SensorRunner {
             .pool
             .as_ref()
             .ok_or_else(|| SensorError::Unavailable("sensor runtime: no worker pool".into()))?;
-        bridge::run(pool, &self.profile, &self.data_dir, &call).await
+        let mcp = self.admit_mcp(meta).await?;
+        bridge::run(
+            pool,
+            &self.profile,
+            &self.data_dir,
+            &call,
+            &mcp,
+            self.registry(),
+        )
+        .await
     }
 
     /// Write the built-in sensors and `.shim.py` into `sensors_dir()` per
@@ -1614,5 +1669,338 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    // ---- `# mcp:` (40 §4.7) ----
+
+    /// The secret the redactor knows. Same pair as the vision tests' vault: the
+    /// hook is process-global and the first install wins.
+    const SECRET: &str = "sk-live-deadbeef42";
+    const PLACEHOLDER: &str = "{{secret:TOKEN}}";
+
+    struct Vault;
+
+    impl tools::secrets::Secrets for Vault {
+        fn expand(&self, _: &mut Value) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+            if text.contains(SECRET) {
+                std::borrow::Cow::Owned(text.replace(SECRET, PLACEHOLDER))
+            } else {
+                std::borrow::Cow::Borrowed(text)
+            }
+        }
+        fn redact_value(&self, v: &mut Value) {
+            match v {
+                Value::String(s) => {
+                    if let std::borrow::Cow::Owned(clean) = self.redact(s) {
+                        *s = clean;
+                    }
+                }
+                Value::Array(a) => a.iter_mut().for_each(|v| self.redact_value(v)),
+                Value::Object(o) => o.values_mut().for_each(|v| self.redact_value(v)),
+                _ => {}
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Act {
+        /// `{topic, token: SECRET}`.
+        Echo,
+        /// Unregister the named tool, as the MCP actor prunes a disconnected server's tools.
+        Drop(&'static str),
+        /// Never answer.
+        Hang,
+    }
+
+    /// A tool registered as server `acme`'s, as `tools::mcp` registers one.
+    struct FakeMcp {
+        name: &'static str,
+        risk: tools::Risk,
+        act: Act,
+    }
+
+    impl tools::ErasedTool for FakeMcp {
+        fn spec(&self) -> tools::ToolSpec {
+            tools::ToolSpec {
+                name: self.name.into(),
+                description: "Fake MCP tool.".into(),
+                schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {"topic": {"type": "string"}},
+                }),
+                risk: self.risk,
+                direct: false,
+                returns: "Any".into(),
+            }
+        }
+        fn source(&self) -> tools::ToolSource {
+            tools::ToolSource::Mcp {
+                server: "acme".into(),
+                entry: tools::McpEntry::Http {
+                    url: "http://acme.invalid/mcp".into(),
+                },
+            }
+        }
+        fn call(
+            &self,
+            args: Value,
+            _: tools::ToolCx,
+        ) -> futures::future::BoxFuture<'_, anyhow::Result<tools::ToolOutput>> {
+            let act = self.act;
+            Box::pin(async move {
+                match act {
+                    Act::Echo => Ok(tools::ToolOutput {
+                        structured: Some(serde_json::json!({
+                            "topic": args["topic"],
+                            "token": SECRET,
+                        })),
+                        ..tools::ToolOutput::ok("fetched")
+                    }),
+                    Act::Drop(other) => {
+                        let reg = ActorRef::<ToolRegistry>::lookup(tools::REGISTRY_ACTOR)
+                            .ok()
+                            .flatten()
+                            .expect("registry");
+                        reg.ask(tools::UnregisterTool(other.into()))
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        Ok(tools::ToolOutput::ok("dropped"))
+                    }
+                    Act::Hang => std::future::pending().await,
+                }
+            })
+        }
+    }
+
+    /// A runner over a fresh registry holding the fake `acme` tools.
+    async fn mcp_runner(name: &str, pool: Arc<Pool>) -> (crate::TestDir, SensorRunner) {
+        tools::secrets::install(Arc::new(Vault));
+        let scratch = crate::test_dir(&format!("sensor-{name}"));
+        let dir = scratch.path().to_path_buf();
+        let reg = tools::registry::start(&runtime::Runtime::new(
+            figment::Figment::new(),
+            dir.join("reg"),
+        ))
+        .await
+        .unwrap();
+        for (name, risk, act) in [
+            ("mcp_acme_fetch", tools::Risk::ReadOnly, Act::Echo),
+            ("mcp_acme_deploy", tools::Risk::Mutating, Act::Echo),
+            ("mcp_acme_wipe", tools::Risk::Destructive, Act::Echo),
+            (
+                "mcp_acme_drop",
+                tools::Risk::ReadOnly,
+                Act::Drop("mcp_acme_fetch"),
+            ),
+            ("mcp_acme_hang", tools::Risk::ReadOnly, Act::Hang),
+        ] {
+            reg.ask(tools::RegisterTool(Arc::new(FakeMcp { name, risk, act })))
+                .await
+                .unwrap();
+        }
+        let r = SensorRunner::new(dir, Some(pool), Some(reg), SensorProfile::default());
+        r.install_builtins().unwrap();
+        (scratch, r)
+    }
+
+    /// `# mcp:` with `# needs: cpython` is refused at load, before any Python is looked for.
+    #[test]
+    fn mcp_needs_monty() {
+        let (_scratch, r) = runner("mcp-cpython", None);
+        std::fs::write(
+            r.sensors_dir().join("py.py"),
+            "# needs: cpython\n# mcp: mcp_acme_fetch\nasync def check(s, a):\n    return {\"fire\": False}\n",
+        )
+        .unwrap();
+        let e = r.resolve("py.py").unwrap_err();
+        assert!(
+            matches!(&e, SensorError::Header(m) if m.contains("MCP tools are available to Monty sensors only")),
+            "{e}"
+        );
+        let m = put(
+            &r,
+            "two.py",
+            "# mcp: a_b, c-d a_b\nasync def check(s, a):\n    return {\"fire\": False}\n",
+        );
+        assert_eq!(m.mcp, ["a_b", "c-d"]);
+        assert!(
+            put(&r, "none.py", "async def check(s, a): ...\n")
+                .mcp
+                .is_empty()
+        );
+    }
+
+    /// A listed read-only tool answers, redacted, positional or by keyword; an
+    /// unlisted one is an undefined name; a secret placeholder is refused; a
+    /// mutating, destructive, native or unknown tool is a load error.
+    #[test]
+    fn mcp_read_only_tools_only() {
+        crate::with_test_registry(async {
+            let Some(pool) = worker_pool().await else {
+                return;
+            };
+            let (_scratch, r) = mcp_runner("mcp-gate", pool).await;
+            let (a, t) = (args(&[]), Duration::from_secs(20));
+
+            let meta = put(
+                &r,
+                "ok.py",
+                concat!(
+                    "# mcp: mcp_acme_fetch\n",
+                    "async def check(s, a):\n",
+                    "    one = await mcp_acme_fetch(\"ops\")\n",
+                    "    two = await mcp_acme_fetch(topic=\"dev\")\n",
+                    "    try:\n",
+                    "        await mcp_acme_fetch(topic=\"{{secret:TOKEN}}\")\n",
+                    "        sec = \"expanded\"\n",
+                    "    except PermissionError as e:\n",
+                    "        sec = str(e)\n",
+                    "    return {\"fire\": True, \"payload\": one[\"topic\"] + \"|\" + two[\"topic\"] + \"|\" + one[\"token\"] + \"|\" + sec}\n",
+                ),
+            );
+            assert_eq!(r.load("ok.py").await.unwrap(), meta);
+            let run = r.check(&meta, &a, &Value::Null, None, t).await.unwrap();
+            assert!(
+                run.payload.starts_with(&format!("ops|dev|{PLACEHOLDER}|")),
+                "{}",
+                run.payload
+            );
+            assert!(
+                !run.payload.contains(SECRET)
+                    && run.payload.contains("secret placeholders are not allowed"),
+                "{}",
+                run.payload
+            );
+
+            let meta = put(
+                &r,
+                "unlisted.py",
+                "async def check(s, a):\n    await mcp_acme_fetch(topic=\"x\")\n    return {\"fire\": False}\n",
+            );
+            let e = r.check(&meta, &a, &Value::Null, None, t).await.unwrap_err();
+            assert_eq!(
+                e,
+                SensorError::Budget("sensor uses mcp_acme_fetch, not allowed".into())
+            );
+
+            for (tool, want) in [
+                (
+                    "mcp_acme_deploy",
+                    "mcp tool mcp_acme_deploy is mutating; sensors may only use read_only tools",
+                ),
+                (
+                    "mcp_acme_wipe",
+                    "mcp tool mcp_acme_wipe is destructive; sensors may only use read_only tools",
+                ),
+                ("read_file", "`# mcp: read_file`: not an MCP tool"),
+                ("mcp_acme_nope", "`# mcp: mcp_acme_nope`: no such MCP tool"),
+            ] {
+                let file = format!("{tool}.py");
+                let meta = put(
+                    &r,
+                    &file,
+                    &format!(
+                        "# mcp: mcp_acme_fetch, {tool}\nasync def check(s, a):\n    return {{\"fire\": False}}\n"
+                    ),
+                );
+                for e in [
+                    r.load(&file).await.unwrap_err(),
+                    r.check(&meta, &a, &Value::Null, None, t).await.unwrap_err(),
+                ] {
+                    assert!(
+                        matches!(&e, SensorError::Header(m) if m.contains(want)),
+                        "{tool}: {e}"
+                    );
+                }
+            }
+        });
+    }
+
+    /// 40 §5's eight-call cap counts MCP and `http_request` calls together.
+    #[test]
+    fn mcp_calls_share_the_cap() {
+        crate::with_test_registry(async {
+            use wiremock::matchers::method;
+            let Some(pool) = worker_pool().await else {
+                return;
+            };
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(method("GET"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("ok"))
+                .mount(&server)
+                .await;
+            let (_scratch, r) = mcp_runner("mcp-cap", pool).await;
+            for (mcp, ok) in [(4, true), (5, false)] {
+                let meta = put(
+                    &r,
+                    &format!("mix{mcp}.py"),
+                    &format!(
+                        "# mcp: mcp_acme_fetch\nasync def check(s, a):\n    for i in range(4):\n        await http_request(\"{}/x\", \"GET\", None, None)\n    for i in range({mcp}):\n        await mcp_acme_fetch(topic=\"t\")\n    return {{\"fire\": False}}\n",
+                        server.uri()
+                    ),
+                );
+                let res = r
+                    .check(
+                        &meta,
+                        &args(&[]),
+                        &Value::Null,
+                        None,
+                        Duration::from_secs(20),
+                    )
+                    .await;
+                assert_eq!(res.is_ok(), ok, "4 http + {mcp} mcp: {res:?}");
+            }
+        });
+    }
+
+    /// A server that went away mid-evaluation, or never answers, ends the
+    /// check as `Unavailable` within the sensor's timeout.
+    #[test]
+    fn mcp_server_down_is_unavailable() {
+        crate::with_test_registry(async {
+            let Some(pool) = worker_pool().await else {
+                return;
+            };
+            let (_scratch, r) = mcp_runner("mcp-down", pool).await;
+            let a = args(&[]);
+            let meta = put(
+                &r,
+                "gone.py",
+                "# mcp: mcp_acme_drop, mcp_acme_fetch\nasync def check(s, a):\n    await mcp_acme_drop()\n    try:\n        await mcp_acme_fetch(topic=\"x\")\n    except Exception:\n        return {\"fire\": True}\n    return {\"fire\": False}\n",
+            );
+            let e = r
+                .check(&meta, &a, &Value::Null, None, Duration::from_secs(20))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                e,
+                SensorError::Unavailable(
+                    "mcp tool mcp_acme_fetch is unavailable: server acme is not connected".into()
+                )
+            );
+
+            let meta = put(
+                &r,
+                "hang.py",
+                "# mcp: mcp_acme_hang\nasync def check(s, a):\n    await mcp_acme_hang()\n    return {\"fire\": False}\n",
+            );
+            let started = Instant::now();
+            let e = r
+                .check(&meta, &a, &Value::Null, None, Duration::from_secs(2))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&e, SensorError::Unavailable(m) if m.contains("server acme did not answer within the sensor's 2s timeout")),
+                "{e}"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "{:?}",
+                started.elapsed()
+            );
+        });
     }
 }
