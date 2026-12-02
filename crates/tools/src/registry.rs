@@ -93,6 +93,12 @@ pub struct ToolRegistry {
     /// in them and their subagents is always ask until a [`RestoreAlwaysAsk`] reads the row.
     /// Only that failure path sets this; no entry a client can write means "everything".
     always_ask_unreadable: HashSet<SessionId>,
+    /// Per-session remembered secret-read canonical IDs (`vault:<name>`, `aws/<conn>/<name>`,
+    /// `bw/<conn>/<item-id>`), set via [`AllowSecretsForSession`]. In-memory only; cleared on
+    /// session forget or restart. Only waives the secret-read escalation and `Direction::Read`
+    /// external always-ask entries — never `Mutating`/`Destructive` tool policy, `human_only`,
+    /// or Write/Delete/Send gates.
+    session_secret_allow: HashMap<SessionId, HashSet<String>>,
     /// child → parent, from [`SetParent`]; a session inherits its ancestors' pin and hidden set.
     parents: HashMap<SessionId, SessionId>,
     /// Risk ceiling per session from [`SetCap`]: a tool above it is neither
@@ -1233,6 +1239,7 @@ impl Message<Forget> for ToolRegistry {
             self.hidden.remove(s);
             self.always_ask_session.remove(s);
             self.always_ask_unreadable.remove(s);
+            self.session_secret_allow.remove(s);
             self.pin.remove(s);
             self.cap.remove(s);
             self.turn_cap.remove(s);
@@ -1626,6 +1633,68 @@ impl ToolRegistry {
         sets
     }
 
+    /// Walk `parents` to the root session of `id`'s tree.
+    fn root_session_of(&self, mut id: SessionId) -> SessionId {
+        let mut steps = 0;
+        while let Some(&p) = self.parents.get(&id) {
+            if p == id || steps >= 64 {
+                break;
+            }
+            id = p;
+            steps += 1;
+        }
+        id
+    }
+
+    /// Secret reads for a call (sync, no I/O): local/external placeholders when `tool` consumes
+    /// secrets, plus bare refs for `secret_*` tools.
+    fn secret_reads_for(
+        &self,
+        tool: &DynTool,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Vec<crate::secrets::SecretReadRef> {
+        let consumes = tool.consumes_secrets();
+        if !consumes && !name.starts_with("secret_") {
+            return Vec::new();
+        }
+        crate::secrets::secret_reads(name, args, consumes)
+    }
+
+    /// True iff `secret_reads` is non-empty and EVERY `r.id` is present in
+    /// `session_secret_allow` for `session` or any ancestor via `parents`.
+    fn secrets_remembered(
+        &self,
+        session: Option<SessionId>,
+        secret_reads: &[crate::secrets::SecretReadRef],
+    ) -> bool {
+        if secret_reads.is_empty() || self.session_secret_allow.is_empty() {
+            return false;
+        }
+        let Some(start) = session else {
+            return false;
+        };
+        let mut sets: Vec<&HashSet<String>> = Vec::new();
+        let mut cur = Some(start);
+        let mut steps = 0;
+        while let Some(id) = cur {
+            if let Some(s) = self.session_secret_allow.get(&id) {
+                sets.push(s);
+            }
+            cur = self.parents.get(&id).copied().filter(|&p| p != id);
+            steps += 1;
+            if steps >= 64 {
+                break;
+            }
+        }
+        if sets.is_empty() {
+            return false;
+        }
+        secret_reads
+            .iter()
+            .all(|r| sets.iter().any(|s| s.contains(&r.id)))
+    }
+
     /// 221 D10: the `secret:<backend>/<conn>:<dir>` entries (harness-wide, session or ancestor
     /// set) of the external connections the call touches. Only a tool that consumes its
     /// placeholders reads through them; the `secret_*` tools name connections in their own
@@ -1636,6 +1705,7 @@ impl ToolRegistry {
         tool: &DynTool,
         name: &str,
         args: &serde_json::Value,
+        secret_reads: &[crate::secrets::SecretReadRef],
     ) -> Option<AlwaysAskWhy> {
         if !tool.consumes_secrets() && !name.starts_with("secret_") {
             return None;
@@ -1644,10 +1714,18 @@ impl ToolRegistry {
         if access.is_empty() {
             return None;
         }
+        let remembered = self.secrets_remembered(session, secret_reads);
         entries_why(
             &self.always_ask_sets(session),
             access
                 .iter()
+                .filter(|a| {
+                    !(remembered
+                        && a.dir == crate::secrets::Direction::Read
+                        && secret_reads
+                            .iter()
+                            .any(|r| secret_read_matches_external(r, a)))
+                })
                 .map(crate::secrets::ExternalAccess::always_ask_key),
         )
     }
@@ -1662,11 +1740,12 @@ impl ToolRegistry {
         name: &str,
         risk: Risk,
         args: &serde_json::Value,
+        secret_reads: &[crate::secrets::SecretReadRef],
     ) -> Option<AlwaysAskWhy> {
         if self.protected_write(session, name, risk, args) {
             return Some(AlwaysAskWhy::ConfigWrite);
         }
-        self.external_always(Some(session), tool, name, args)
+        self.external_always(Some(session), tool, name, args, secret_reads)
     }
 
     /// [`GetAlwaysAsk`]'s answer.
@@ -2021,12 +2100,14 @@ impl ToolRegistry {
     /// is an always-ask call ([`Self::always`]; `forced` is [`Self::forced`] of the call's
     /// args). Nothing else asks with approvals off: a session with no pin inherits
     /// `tools.approvals`.
+    #[allow(clippy::too_many_arguments)]
     fn effective(
         &self,
         session: Option<SessionId>,
         name: &str,
         risk: Risk,
         mentions: bool,
+        secret_reads: &[crate::secrets::SecretReadRef],
         forced: Option<&AlwaysAskWhy>,
         args: Option<&serde_json::Value>,
     ) -> PolicyAction {
@@ -2040,10 +2121,19 @@ impl ToolRegistry {
             return PolicyAction::Deny;
         }
         let by_card = tool.is_some_and(|t| t.approved_by_card());
-        let mut action = self
-            .policy
-            .action(if by_card { Risk::ReadOnly } else { risk });
-        if mentions {
+        let remembered = self.secrets_remembered(session, secret_reads);
+        // `secret_show` is a secret read elevated to `Mutating` via `CREDENTIALED` so caps and
+        // unreadable-always-ask apply; once the owner remembers its exact secret(s) for the
+        // session, waive only that `secret_show` read policy (never caps, `always_ask`,
+        // `human_only`, or any other Mutating/Destructive/credentialed tool).
+        let secret_show_waived = name == "secret_show" && remembered;
+        let mut action = self.policy.action(if by_card || secret_show_waived {
+            Risk::ReadOnly
+        } else {
+            risk
+        });
+        let secret_read_ask = (mentions || !secret_reads.is_empty()) && !remembered;
+        if secret_read_ask {
             action = action.max(PolicyAction::Ask);
         }
         if human_only || always {
@@ -2157,16 +2247,26 @@ impl ToolRegistry {
     /// [`Self::effective`] for a call theuth runs or vouches for, shared by
     /// [`Invoke`] and [`ExternalApproval`]: `Ok(None)` run now,
     /// `Ok(Some(approval))` ask the human first, `Err(why)` refuse.
+    #[allow(clippy::too_many_arguments)]
     fn gate(
         &mut self,
         session: SessionId,
         name: &str,
         risk: Risk,
         mentions: bool,
+        secret_reads: &[crate::secrets::SecretReadRef],
         forced: Option<&AlwaysAskWhy>,
         args: &serde_json::Value,
     ) -> Result<Option<ActorRef<Approval>>, String> {
-        match self.effective(Some(session), name, risk, mentions, forced, Some(args)) {
+        match self.effective(
+            Some(session),
+            name,
+            risk,
+            mentions,
+            secret_reads,
+            forced,
+            Some(args),
+        ) {
             PolicyAction::Allow => Ok(None),
             PolicyAction::Deny => Err(self.denied(session, name, risk, forced, args)),
             PolicyAction::Ask => self.approval_actor().map(Some),
@@ -2186,11 +2286,13 @@ impl ToolRegistry {
     /// Spec, origin, identity and effective action of one tool; `risk` is
     /// the call's risk when args were given ([`call_risk`]), else the spec's;
     /// `forced` is [`Self::forced`] of those args.
+    #[allow(clippy::too_many_arguments)]
     fn inspect(
         &self,
         tool: &DynTool,
         session: Option<SessionId>,
         mentions: bool,
+        secret_reads: &[crate::secrets::SecretReadRef],
         risk: Option<Risk>,
         forced: Option<&AlwaysAskWhy>,
         args: Option<&serde_json::Value>,
@@ -2200,7 +2302,15 @@ impl ToolRegistry {
             spec.risk = risk;
         }
         ToolInspection {
-            action: self.effective(session, &spec.name, spec.risk, mentions, forced, args),
+            action: self.effective(
+                session,
+                &spec.name,
+                spec.risk,
+                mentions,
+                secret_reads,
+                forced,
+                args,
+            ),
             identity: identity(tool, &spec),
             source: tool.source(),
             spec,
@@ -2252,12 +2362,20 @@ impl ToolRegistry {
             )));
         }
         let mentions = mentions(&tool, &call.args);
+        let secret_reads = self.secret_reads_for(&tool, name, &call.args);
         // The identity above binds the declared spec; the gate sees the call's risk.
         spec.risk = call_risk(&tool, call.session, spec.risk, &call.args);
         if let Some(why) = self.internal_state_write(call.session, name, spec.risk, &call.args) {
             return Err(Unavailable(why));
         }
-        let forced = self.forced(call.session, &tool, name, spec.risk, &call.args);
+        let forced = self.forced(
+            call.session,
+            &tool,
+            name,
+            spec.risk,
+            &call.args,
+            &secret_reads,
+        );
         let always = self.always(Some(call.session), name, spec.risk, forced.as_ref());
         let mut card = None;
         match self.effective(
@@ -2265,6 +2383,7 @@ impl ToolRegistry {
             name,
             spec.risk,
             mentions,
+            &secret_reads,
             forced.as_ref(),
             Some(&call.args),
         ) {
@@ -2283,11 +2402,14 @@ impl ToolRegistry {
                 None => return Err(Refused::NeedsApproval),
                 // 219 §2.2: nor is it the approval of an always-ask call: the press raises a card.
                 Some(_) if always.is_some() => {
+                    let root_session = Some(self.root_session_of(call.session));
                     card = Some(Card {
                         approval: self
                             .approval_actor()
                             .map_err(|why| Unavailable(format!("{name}: {why}")))?,
                         always_ask: always,
+                        secret_reads,
+                        root_session,
                     });
                 }
                 Some(a) => tracing::info!(
@@ -2393,6 +2515,45 @@ impl ToolRegistry {
 struct Card {
     approval: ActorRef<Approval>,
     always_ask: Option<AlwaysAskWhy>,
+    secret_reads: Vec<crate::secrets::SecretReadRef>,
+    root_session: Option<SessionId>,
+}
+
+/// `ask` → `usize`: remember `secret_ids` for `root_session` (and its subagents via `parents`)
+/// for the lifetime of the session in memory. Only waives the secret-read escalation and
+/// `Direction::Read` external always-ask entries. Returns the number of unique non-empty IDs.
+#[derive(Clone, Debug)]
+pub struct AllowSecretsForSession {
+    /// Root session of the tree.
+    pub root_session: SessionId,
+    /// Canonical secret IDs (`vault:<name>`, `aws/<conn>/<name>`, `bw/<conn>/<item-id>`).
+    pub secret_ids: Vec<String>,
+}
+
+impl Message<AllowSecretsForSession> for ToolRegistry {
+    type Reply = usize;
+
+    async fn handle(
+        &mut self,
+        m: AllowSecretsForSession,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> usize {
+        let mut unique: HashSet<String> = HashSet::new();
+        for id in m.secret_ids {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() {
+                unique.insert(trimmed.to_owned());
+            }
+        }
+        let count = unique.len();
+        if count > 0 {
+            self.session_secret_allow
+                .entry(m.root_session)
+                .or_default()
+                .extend(unique);
+        }
+        count
+    }
 }
 
 impl Message<AppInvoke> for ToolRegistry {
@@ -2421,17 +2582,30 @@ impl Message<InspectTool> for ToolRegistry {
             .visible(m.session, &m.name, false)
             .ok_or_else(|| format!("unknown tool: {}", m.name))?;
         let mentions = m.args.as_ref().is_some_and(|a| mentions(&tool, a));
+        let secret_reads = m
+            .args
+            .as_ref()
+            .map(|a| self.secret_reads_for(&tool, &m.name, a))
+            .unwrap_or_default();
         let risk = m
             .args
             .as_ref()
             .map(|a| call_risk(&tool, m.session, tool.spec().risk, a));
         let forced = m.args.as_ref().and_then(|a| {
-            self.forced(m.session, &tool, &m.name, risk.unwrap_or(Risk::ReadOnly), a)
+            self.forced(
+                m.session,
+                &tool,
+                &m.name,
+                risk.unwrap_or(Risk::ReadOnly),
+                a,
+                &secret_reads,
+            )
         });
         Ok(self.inspect(
             &tool,
             Some(m.session),
             mentions,
+            &secret_reads,
             risk,
             forced.as_ref(),
             m.args.as_ref(),
@@ -2451,7 +2625,7 @@ impl Message<DescribeTools> for ToolRegistry {
             .tools
             .iter()
             .filter(|(name, _)| !session.is_some_and(|s| self.is_hidden(s, name)))
-            .map(|(_, t)| self.inspect(t, session, false, None, None, None))
+            .map(|(_, t)| self.inspect(t, session, false, &[], None, None, None))
             .filter(|i| session.is_none_or(|s| self.capped(s, &i.spec.name, i.spec.risk).is_none()))
             .collect();
         out.sort_by(|a, b| a.spec.name.cmp(&b.spec.name));
@@ -2469,7 +2643,25 @@ impl Message<ExternalApproval> for ToolRegistry {
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
-        let approval = match self.gate(m.session, &m.tool, m.risk, false, None, &m.args) {
+        let consumes = self
+            .tools
+            .get(&m.tool)
+            .is_some_and(|t| t.consumes_secrets());
+        let secret_reads = if consumes || m.tool.starts_with("secret_") {
+            crate::secrets::secret_reads(&m.tool, &m.args, consumes)
+        } else {
+            Vec::new()
+        };
+        let root_session = Some(self.root_session_of(m.session));
+        let approval = match self.gate(
+            m.session,
+            &m.tool,
+            m.risk,
+            false,
+            &secret_reads,
+            None,
+            &m.args,
+        ) {
             Ok(None) => {
                 tx.send(ExternalVerdict::plain(Decision::Allow));
                 return reply;
@@ -2491,6 +2683,8 @@ impl Message<ExternalApproval> for ToolRegistry {
                 risk: m.risk,
                 call_id: None,
                 always_ask,
+                secret_reads,
+                root_session,
             };
             let asked = if human_only {
                 approval.ask(RequestHumanOnly(req)).await.ok()
@@ -2616,7 +2810,7 @@ impl Message<ListBuiltins> for ToolRegistry {
                 hidden: chain.iter().any(|set| {
                     names(set) || tool_category.as_ref().is_some_and(|key| set.contains(key))
                 }),
-                action: Some(self.effective(session, name, spec.risk, false, None, None)),
+                action: Some(self.effective(session, name, spec.risk, false, &[], None, None)),
                 secret_asks: if name.starts_with("secret_") {
                     secret_keys.clone()
                 } else if tool.consumes_secrets() {
@@ -3721,6 +3915,7 @@ impl ToolRegistry {
             }
         };
         let mentions = mentions(&tool, &call.args);
+        let secret_reads = self.secret_reads_for(&tool, &call.name, &call.args);
         // 209 D14: the approval card and the gate both see the call's risk.
         spec.risk = call_risk(&tool, call.session, spec.risk, &call.args);
         if let Some(why) =
@@ -3729,18 +3924,29 @@ impl ToolRegistry {
             tx.send(ToolOutput::err(why));
             return reply;
         }
-        let forced = self.forced(call.session, &tool, &call.name, spec.risk, &call.args);
+        let forced = self.forced(
+            call.session,
+            &tool,
+            &call.name,
+            spec.risk,
+            &call.args,
+            &secret_reads,
+        );
+        let root_session = Some(self.root_session_of(call.session));
         let card = match self.gate(
             call.session,
             &call.name,
             spec.risk,
             mentions,
+            &secret_reads,
             forced.as_ref(),
             &call.args,
         ) {
             Ok(a) => a.map(|approval| Card {
                 approval,
                 always_ask: self.always(Some(call.session), &call.name, spec.risk, forced.as_ref()),
+                secret_reads,
+                root_session,
             }),
             Err(why) => {
                 tx.send(ToolOutput::err(format!("{}: {why}", call.name)));
@@ -3852,6 +4058,29 @@ fn bound_for_contact(name: &str, args: &mut serde_json::Value) {
     }
 }
 
+/// True iff `r` is an external secret read for the exact `(a.backend, a.conn)` pair.
+fn secret_read_matches_external(
+    r: &crate::secrets::SecretReadRef,
+    a: &crate::secrets::ExternalAccess,
+) -> bool {
+    use crate::secrets::SecretSourceKind;
+    if r.conn.as_deref() != Some(a.conn.as_str()) {
+        return false;
+    }
+    let backend_ok = match r.source {
+        SecretSourceKind::Vault => false,
+        SecretSourceKind::Bw => a.backend == "bw",
+        SecretSourceKind::Aws => a.backend == "aws",
+        SecretSourceKind::External => a.backend != "bw" && a.backend != "aws",
+    };
+    backend_ok
+        && r.id
+            .strip_prefix(a.backend)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|rest| rest.strip_prefix(a.conn.as_str()))
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// The gate's secret input: a placeholder in `args` counts only for a tool
 /// that consumes it ([`crate::ErasedTool::consumes_secrets`]); for one that
 /// stores its arguments as data the placeholder is the data.
@@ -3936,6 +4165,8 @@ async fn invoke(
     if let Some(Card {
         approval,
         always_ask,
+        secret_reads,
+        root_session,
     }) = card
     {
         // 210 §7.3: the tool's own card details (`share_publish`: the exact URL) join the args
@@ -3961,6 +4192,8 @@ async fn invoke(
             risk: spec.risk,
             call_id: Some(call_id.clone()),
             always_ask,
+            secret_reads,
+            root_session,
         };
         let suspended = suspend();
         let human_only = tool.human_only_for_session(Some(session), &call.args);
@@ -3991,7 +4224,12 @@ async fn invoke(
             Ok(r) if r.timed_out => {
                 return ToolOutput::err(format!("{}: approval timed out", spec.name));
             }
-            Ok(_) => return ToolOutput::err(format!("{}: denied by user", spec.name)),
+            Ok(r) => match r.reason.as_deref().filter(|s| !s.is_empty()) {
+                Some(reason) => {
+                    return ToolOutput::err(format!("{}: denied by user ({reason})", spec.name));
+                }
+                None => return ToolOutput::err(format!("{}: denied by user", spec.name)),
+            },
             Err(e) => return ToolOutput::err(format!("{}: approval unavailable: {e}", spec.name)),
         }
         if let Some(s) = suspended
@@ -4279,6 +4517,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<ActorRef<ToolRegistry>> {
                 .collect(),
             always_ask_session: HashMap::new(),
             always_ask_unreadable: HashSet::new(),
+            session_secret_allow: HashMap::new(),
             parents: HashMap::new(),
             cap: HashMap::new(),
             turn_cap: HashMap::new(),
@@ -4361,6 +4600,7 @@ pub(crate) mod tests {
             always_ask: HashSet::new(),
             always_ask_session: HashMap::new(),
             always_ask_unreadable: HashSet::new(),
+            session_secret_allow: HashMap::new(),
             parents: HashMap::new(),
             cap: HashMap::new(),
             turn_cap: HashMap::new(),
@@ -8081,7 +8321,7 @@ pub(crate) mod tests {
         let s = SessionId::new();
         let args = serde_json::json!({ "command": "rm -rf build" });
         let action = |reg: &ToolRegistry, name: &str, risk: Risk, mentions: bool| {
-            reg.effective(Some(s), name, risk, mentions, None, Some(&args))
+            reg.effective(Some(s), name, risk, mentions, &[], None, Some(&args))
         };
         assert_eq!(
             action(&reg, "shell", Risk::Destructive, false),
@@ -8105,6 +8345,7 @@ pub(crate) mod tests {
                 "shell",
                 Risk::Destructive,
                 false,
+                &[],
                 None,
                 Some(&args)
             ),
@@ -8168,6 +8409,7 @@ pub(crate) mod tests {
                 "shell",
                 Risk::Destructive,
                 false,
+                &[],
                 Some(&secret),
                 None
             ),
@@ -8885,7 +9127,7 @@ pub(crate) mod tests {
             },
             "timeout_secs": 900,
         });
-        let forced = reg.forced(s, &tool, "shell", Risk::Destructive, &with_ref);
+        let forced = reg.forced(s, &tool, "shell", Risk::Destructive, &with_ref, &[]);
         let read = AlwaysAskWhy::Entries {
             entries: vec!["secret:bw/vw:read".into()],
         };
@@ -8900,13 +9142,14 @@ pub(crate) mod tests {
                 "shell",
                 Risk::Destructive,
                 false,
+                &[],
                 forced.as_ref(),
                 Some(&with_ref)
             ),
             PolicyAction::Ask
         );
         let plain = serde_json::json!({ "command": command, "timeout_secs": 900 });
-        let forced = reg.forced(s, &tool, "shell", Risk::Destructive, &plain);
+        let forced = reg.forced(s, &tool, "shell", Risk::Destructive, &plain, &[]);
         assert_eq!(forced, None);
         assert_eq!(
             reg.effective(
@@ -8914,6 +9157,7 @@ pub(crate) mod tests {
                 "shell",
                 Risk::Destructive,
                 false,
+                &[],
                 None,
                 Some(&plain)
             ),
@@ -9310,5 +9554,549 @@ pub(crate) mod tests {
             Some(ToolSource::native())
         );
         assert_eq!(reg.ask(ToolSourceOf("ping".into())).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn session_remember_only_covers_secret_reads() {
+        use crate::secrets::{Direction, ExternalAccess, SecretReadRef, SecretSourceKind, Secrets};
+
+        struct FakeSecretsHook;
+        impl Secrets for FakeSecretsHook {
+            fn expand(&self, _: &mut serde_json::Value) -> Result<usize, String> {
+                Ok(0)
+            }
+            fn external_access(&self, tool: &str, args: &serde_json::Value) -> Vec<ExternalAccess> {
+                match tool {
+                    "secret_external_list" => args
+                        .get("connection")
+                        .and_then(|v| v.as_str())
+                        .filter(|c| *c == "vw")
+                        .map(|_| ExternalAccess {
+                            backend: "bw",
+                            conn: "vw".into(),
+                            dir: Direction::Read,
+                        })
+                        .into_iter()
+                        .collect(),
+                    "secret_show" => args
+                        .get("ref")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| s.starts_with("bw/vw/"))
+                        .map(|_| ExternalAccess {
+                            backend: "bw",
+                            conn: "vw".into(),
+                            dir: Direction::Read,
+                        })
+                        .into_iter()
+                        .collect(),
+                    "secret_external_update" => vec![ExternalAccess {
+                        backend: "bw",
+                        conn: "vw".into(),
+                        dir: Direction::Write,
+                    }],
+                    "secret_external_delete" => vec![ExternalAccess {
+                        backend: "bw",
+                        conn: "vw".into(),
+                        dir: Direction::Delete,
+                    }],
+                    "secret_send_create" => vec![
+                        ExternalAccess {
+                            backend: "bw",
+                            conn: "vw".into(),
+                            dir: Direction::Send,
+                        },
+                        ExternalAccess {
+                            backend: "bw",
+                            conn: "vw".into(),
+                            dir: Direction::Read,
+                        },
+                    ],
+                    _ => {
+                        let s = args.to_string();
+                        if s.contains("{{secret:bw/vw/") {
+                            vec![ExternalAccess {
+                                backend: "bw",
+                                conn: "vw".into(),
+                                dir: Direction::Read,
+                            }]
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                }
+            }
+            fn secret_reads(
+                &self,
+                tool: &str,
+                args: &serde_json::Value,
+                consumes_secrets: bool,
+            ) -> Vec<SecretReadRef> {
+                let mut out = Vec::new();
+                if tool == "secret_show"
+                    && let Some(r) = args.get("ref").and_then(|v| v.as_str())
+                {
+                    if r.starts_with("bw/vw/") {
+                        out.push(SecretReadRef {
+                            id: r.to_owned(),
+                            label: r.to_owned(),
+                            source: SecretSourceKind::Bw,
+                            conn: Some("vw".into()),
+                        });
+                    } else {
+                        out.push(SecretReadRef {
+                            id: format!("vault:{r}"),
+                            label: r.to_owned(),
+                            source: SecretSourceKind::Vault,
+                            conn: None,
+                        });
+                    }
+                }
+                if !consumes_secrets {
+                    return out;
+                }
+                let s = args.to_string();
+                if s.contains("{{secret:db.pass}}") {
+                    out.push(SecretReadRef {
+                        id: "vault:db.pass".into(),
+                        label: "db.pass".into(),
+                        source: SecretSourceKind::Vault,
+                        conn: None,
+                    });
+                }
+                if s.contains("{{secret:other.pass}}") {
+                    out.push(SecretReadRef {
+                        id: "vault:other.pass".into(),
+                        label: "other.pass".into(),
+                        source: SecretSourceKind::Vault,
+                        conn: None,
+                    });
+                }
+                if s.contains("{{secret:bw/vw/item-1}}") {
+                    out.push(SecretReadRef {
+                        id: "bw/vw/item-1".into(),
+                        label: "bw/vw/item-1".into(),
+                        source: SecretSourceKind::Bw,
+                        conn: Some("vw".into()),
+                    });
+                }
+                out
+            }
+            fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+                std::borrow::Cow::Borrowed(text)
+            }
+            fn redact_value(&self, _: &mut serde_json::Value) {}
+        }
+
+        struct ShowDummy;
+        #[async_trait::async_trait]
+        impl Tool for ShowDummy {
+            const NAME: &'static str = "secret_show";
+            const RISK: Risk = Risk::ReadOnly;
+            const CONSUMES_SECRETS: bool = false;
+            const CREDENTIALED: bool = true;
+            type Args = serde_json::Value;
+            fn credentialed(&self, _: SessionId, _: &Self::Args) -> bool {
+                true
+            }
+            fn description(&self) -> String {
+                String::new()
+            }
+            async fn call(&self, _: Self::Args, _: ToolCx) -> anyhow::Result<ToolOutput> {
+                Ok(ToolOutput::ok("shown"))
+            }
+        }
+
+        struct CredDummy;
+        #[async_trait::async_trait]
+        impl Tool for CredDummy {
+            const NAME: &'static str = "cred_tool";
+            const RISK: Risk = Risk::ReadOnly;
+            const CREDENTIALED: bool = true;
+            type Args = serde_json::Value;
+            fn credentialed(&self, _: SessionId, _: &Self::Args) -> bool {
+                true
+            }
+            fn description(&self) -> String {
+                String::new()
+            }
+            async fn call(&self, _: Self::Args, _: ToolCx) -> anyhow::Result<ToolOutput> {
+                Ok(ToolOutput::ok("cred"))
+            }
+        }
+
+        struct ExtListDummy;
+        #[async_trait::async_trait]
+        impl Tool for ExtListDummy {
+            const NAME: &'static str = "secret_external_list";
+            const RISK: Risk = Risk::ReadOnly;
+            const CONSUMES_SECRETS: bool = false;
+            type Args = serde_json::Value;
+            fn description(&self) -> String {
+                String::new()
+            }
+            async fn call(&self, _: Self::Args, _: ToolCx) -> anyhow::Result<ToolOutput> {
+                Ok(ToolOutput::ok("listed"))
+            }
+        }
+
+        struct MutDummy;
+        #[async_trait::async_trait]
+        impl Tool for MutDummy {
+            const NAME: &'static str = "mut_tool";
+            const RISK: Risk = Risk::Mutating;
+            type Args = serde_json::Value;
+            fn description(&self) -> String {
+                String::new()
+            }
+            async fn call(&self, _: Self::Args, _: ToolCx) -> anyhow::Result<ToolOutput> {
+                Ok(ToolOutput::ok("ran"))
+            }
+        }
+
+        struct HumanOnlyDummy;
+        #[async_trait::async_trait]
+        impl Tool for HumanOnlyDummy {
+            const NAME: &'static str = "human_only_tool";
+            const RISK: Risk = Risk::ReadOnly;
+            const HUMAN_ONLY: bool = true;
+            type Args = serde_json::Value;
+            fn description(&self) -> String {
+                String::new()
+            }
+            async fn call(&self, _: Self::Args, _: ToolCx) -> anyhow::Result<ToolOutput> {
+                Ok(ToolOutput::ok("human"))
+            }
+        }
+
+        struct ExtWriteDummy;
+        #[async_trait::async_trait]
+        impl Tool for ExtWriteDummy {
+            const NAME: &'static str = "secret_external_update";
+            const RISK: Risk = Risk::ReadOnly;
+            const CONSUMES_SECRETS: bool = false;
+            type Args = serde_json::Value;
+            fn description(&self) -> String {
+                String::new()
+            }
+            async fn call(&self, _: Self::Args, _: ToolCx) -> anyhow::Result<ToolOutput> {
+                Ok(ToolOutput::ok("updated"))
+            }
+        }
+
+        struct ExtDeleteDummy;
+        #[async_trait::async_trait]
+        impl Tool for ExtDeleteDummy {
+            const NAME: &'static str = "secret_external_delete";
+            const RISK: Risk = Risk::ReadOnly;
+            const CONSUMES_SECRETS: bool = false;
+            type Args = serde_json::Value;
+            fn description(&self) -> String {
+                String::new()
+            }
+            async fn call(&self, _: Self::Args, _: ToolCx) -> anyhow::Result<ToolOutput> {
+                Ok(ToolOutput::ok("deleted"))
+            }
+        }
+
+        struct ExtSendDummy;
+        #[async_trait::async_trait]
+        impl Tool for ExtSendDummy {
+            const NAME: &'static str = "secret_send_create";
+            const RISK: Risk = Risk::ReadOnly;
+            const CONSUMES_SECRETS: bool = false;
+            type Args = serde_json::Value;
+            fn description(&self) -> String {
+                String::new()
+            }
+            async fn call(&self, _: Self::Args, _: ToolCx) -> anyhow::Result<ToolOutput> {
+                Ok(ToolOutput::ok("sent"))
+            }
+        }
+
+        let _guard = crate::secrets::test_override(Arc::new(FakeSecretsHook));
+        let mut r = build(
+            vec![
+                Arc::new(Echo),
+                Arc::new(ShowDummy),
+                Arc::new(CredDummy),
+                Arc::new(ExtListDummy),
+                Arc::new(MutDummy),
+                Arc::new(HumanOnlyDummy),
+                Arc::new(ExtWriteDummy),
+                Arc::new(ExtDeleteDummy),
+                Arc::new(ExtSendDummy),
+            ],
+            None,
+        );
+        r.always_ask.insert("secret:bw/vw:read".into());
+        r.always_ask.insert("secret:bw/vw:write".into());
+        r.always_ask.insert("secret:bw/vw:delete".into());
+        r.always_ask.insert("secret:bw/vw:send".into());
+        let reg = ToolRegistry::spawn(r);
+
+        let root = SessionId::new();
+        let child = SessionId::new();
+        reg.ask(SetParent {
+            session: child,
+            parent: root,
+        })
+        .await
+        .unwrap();
+
+        let inspect = |session: SessionId, name: &str, args: serde_json::Value| {
+            let reg = reg.clone();
+            let name = name.to_owned();
+            async move {
+                reg.ask(InspectTool {
+                    session,
+                    name,
+                    args: Some(args),
+                })
+                .await
+                .unwrap()
+                .action
+            }
+        };
+
+        // Before remember: ReadOnly + secret_show ask for vault & external reads.
+        assert_eq!(
+            inspect(root, "secret_show", serde_json::json!({"ref": "db.pass"})).await,
+            PolicyAction::Ask
+        );
+        assert_eq!(
+            inspect(
+                child,
+                "secret_show",
+                serde_json::json!({"ref": "bw/vw/item-1"})
+            )
+            .await,
+            PolicyAction::Ask
+        );
+
+        // Remember ONLY vault:db.pass first and verify it NEVER waives bw/vw reads.
+        let count_vault = reg
+            .ask(AllowSecretsForSession {
+                root_session: root,
+                secret_ids: vec!["vault:db.pass".into()],
+            })
+            .await
+            .unwrap();
+        assert_eq!(count_vault, 1);
+
+        // Remembering vault:db.pass covers secret_show for db.pass (despite CREDENTIALED -> Mutating).
+        assert_eq!(
+            inspect(root, "secret_show", serde_json::json!({"ref": "db.pass"})).await,
+            PolicyAction::Allow
+        );
+        // Remembering vault:db.pass does NOT waive bw/vw reads (even with literal placeholder text).
+        assert_eq!(
+            inspect(
+                root,
+                "secret_external_list",
+                serde_json::json!({"connection": "vw", "query": "{{secret:db.pass}}"})
+            )
+            .await,
+            PolicyAction::Ask
+        );
+        assert_eq!(
+            inspect(
+                root,
+                "secret_show",
+                serde_json::json!({"ref": "bw/vw/item-1", "reason": "{{secret:db.pass}}"})
+            )
+            .await,
+            PolicyAction::Ask
+        );
+        // Other CREDENTIALED tools (not secret_show) are NEVER waived by remembered secrets.
+        assert_eq!(
+            inspect(
+                root,
+                "cred_tool",
+                serde_json::json!({"cmd": "{{secret:db.pass}}"})
+            )
+            .await,
+            PolicyAction::Ask
+        );
+        // ReadOnly-capped subagent is STILL denied secret_show even for a remembered secret.
+        let capped_child = SessionId::new();
+        reg.ask(SetParent {
+            session: capped_child,
+            parent: root,
+        })
+        .await
+        .unwrap();
+        reg.ask(SetCap {
+            session: capped_child,
+            cap: Some(Risk::ReadOnly),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            inspect(
+                capped_child,
+                "secret_show",
+                serde_json::json!({"ref": "db.pass"})
+            )
+            .await,
+            PolicyAction::Deny
+        );
+
+        // Now also remember bw/vw/item-1 on root session.
+        let count = reg
+            .ask(AllowSecretsForSession {
+                root_session: root,
+                secret_ids: vec!["vault:db.pass".into(), "bw/vw/item-1".into()],
+            })
+            .await
+            .unwrap();
+        assert_eq!(count, 2);
+
+        // Remembered secret reads in ReadOnly / secret_show are now allowed for root and child.
+        assert_eq!(
+            inspect(root, "secret_show", serde_json::json!({"ref": "db.pass"})).await,
+            PolicyAction::Allow
+        );
+        assert_eq!(
+            inspect(
+                child,
+                "secret_show",
+                serde_json::json!({"ref": "bw/vw/item-1"})
+            )
+            .await,
+            PolicyAction::Allow
+        );
+        // Un-remembered secret in secret_show STILL asks.
+        assert_eq!(
+            inspect(
+                root,
+                "secret_show",
+                serde_json::json!({"ref": "other.pass"})
+            )
+            .await,
+            PolicyAction::Ask
+        );
+        assert_eq!(
+            inspect(
+                child,
+                "echo",
+                serde_json::json!({"cmd": "{{secret:db.pass}} {{secret:bw/vw/item-1}}"})
+            )
+            .await,
+            PolicyAction::Allow
+        );
+
+        // Un-remembered secret alongside remembered secret STILL asks.
+        assert_eq!(
+            inspect(
+                root,
+                "echo",
+                serde_json::json!({"cmd": "{{secret:db.pass}} {{secret:other.pass}}"})
+            )
+            .await,
+            PolicyAction::Ask
+        );
+
+        // Mutating tool with remembered secret STILL asks when approvals are on!
+        assert_eq!(
+            inspect(
+                root,
+                "mut_tool",
+                serde_json::json!({"cmd": "{{secret:db.pass}}"})
+            )
+            .await,
+            PolicyAction::Ask
+        );
+
+        // human_only tool is NEVER waived by session remember.
+        assert_eq!(
+            inspect(
+                root,
+                "human_only_tool",
+                serde_json::json!({"cmd": "{{secret:db.pass}}"})
+            )
+            .await,
+            PolicyAction::Ask
+        );
+
+        // Write, Delete, and Send external gates are NEVER waived by session remember.
+        assert_eq!(
+            inspect(
+                root,
+                "secret_external_update",
+                serde_json::json!({"ref": "bw/vw/item-1"})
+            )
+            .await,
+            PolicyAction::Ask
+        );
+        assert_eq!(
+            inspect(
+                root,
+                "secret_external_delete",
+                serde_json::json!({"ref": "bw/vw/item-1"})
+            )
+            .await,
+            PolicyAction::Ask
+        );
+        assert_eq!(
+            inspect(
+                root,
+                "secret_send_create",
+                serde_json::json!({"source": "bw/vw/item-1"})
+            )
+            .await,
+            PolicyAction::Ask
+        );
+    }
+
+    #[test]
+    fn remembering_vault_secret_does_not_waive_external_conn_read_in_external_always() {
+        use crate::secrets::{Direction, ExternalAccess, SecretReadRef, SecretSourceKind, Secrets};
+
+        struct FixedExternalHook;
+        impl Secrets for FixedExternalHook {
+            fn expand(&self, _: &mut serde_json::Value) -> Result<usize, String> {
+                Ok(0)
+            }
+            fn external_access(&self, _: &str, _: &serde_json::Value) -> Vec<ExternalAccess> {
+                vec![ExternalAccess {
+                    backend: "bw",
+                    conn: "vw".into(),
+                    dir: Direction::Read,
+                }]
+            }
+            fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+                std::borrow::Cow::Borrowed(text)
+            }
+            fn redact_value(&self, _: &mut serde_json::Value) {}
+        }
+
+        let _guard = crate::secrets::test_override(Arc::new(FixedExternalHook));
+        let mut r = build(vec![Arc::new(Echo)], None);
+        r.always_ask.insert("secret:bw/vw:read".into());
+        let root = SessionId::new();
+        r.session_secret_allow
+            .entry(root)
+            .or_default()
+            .insert("vault:db.pass".into());
+
+        let tool = r.tools.get("echo").unwrap().clone();
+        let vault_only = vec![SecretReadRef {
+            id: "vault:db.pass".into(),
+            label: "db.pass".into(),
+            source: SecretSourceKind::Vault,
+            conn: None,
+        }];
+        // Even though every entry in `vault_only` is remembered, none matches `bw/vw`.
+        assert!(
+            r.external_always(
+                Some(root),
+                &tool,
+                "echo",
+                &serde_json::json!({}),
+                &vault_only
+            )
+            .is_some(),
+            "remembering vault:db.pass must NOT waive secret:bw/vw:read"
+        );
     }
 }

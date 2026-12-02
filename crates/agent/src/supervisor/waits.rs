@@ -659,6 +659,8 @@ mod tests {
                 risk: Risk::Destructive,
                 call_id: Some("c2".into()),
                 always_ask: None,
+                secret_reads: Vec::new(),
+                root_session: None,
             })
             .await
             .unwrap();
@@ -675,6 +677,8 @@ mod tests {
                 risk: Risk::Destructive,
                 call_id: Some("c4".into()),
                 always_ask: None,
+                secret_reads: Vec::new(),
+                root_session: None,
             })
             .await
             .unwrap();
@@ -691,6 +695,8 @@ mod tests {
                 risk: Risk::Destructive,
                 call_id: Some("c1".into()),
                 always_ask: None,
+                secret_reads: Vec::new(),
+                root_session: None,
             })
             .await
             .unwrap();

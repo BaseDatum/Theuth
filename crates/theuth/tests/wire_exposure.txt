@@ -179,6 +179,7 @@ secrets.events#ExternalUnlockRequested dropped
 secrets.events#ExternalUnlockResolved public
 secrets.events#SecretRequested dropped
 secrets.events#SecretResolved public
+secrets.events#SecretShown dropped
 secrets.events#SecretsChanged public
 secrets.events#SecretsRotation public reviewed=key,peers.has_key
 sessionsync.follow-state internal
@@ -224,7 +225,7 @@ telegram.events#Starting public
 telegram.events#StreamFallback public
 telegram.events#Unconfigured public
 telegram.events#Unreachable public
-tools.approval-requested#ApprovalRequested public
+tools.approval-requested#ApprovalRequested public reviewed=secret_reads
 tools.approval-resolved#ApprovalResolved public
 tools.ask-requested#AskRequested public
 tools.ask-resolved#AskResolved public

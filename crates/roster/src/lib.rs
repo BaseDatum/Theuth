@@ -6411,6 +6411,8 @@ mod tests {
                             risk: ::tools::Risk::Mutating,
                             call_id: Some("c1".into()),
                             always_ask: None,
+                            secret_reads: Vec::new(),
+                            root_session: None,
                         })
                         .await
                         .unwrap()

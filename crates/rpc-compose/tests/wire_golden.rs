@@ -365,6 +365,8 @@ async fn pending_snapshot(rt: &Runtime, methods: &jsonrpsee::Methods, live: &mut
                     risk: tools::Risk::Destructive,
                     call_id: None,
                     always_ask: None,
+                    secret_reads: Vec::new(),
+                    root_session: None,
                 })
                 .await
                 .unwrap()

@@ -30178,6 +30178,15 @@
           "args": {
             "description": "Raw arguments; UIs format these per tool (shell: `command`)."
           },
+          "deadline_ms": {
+            "description": "Absolute Unix ms deadline when this approval times out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "human_only": {
             "default": false,
             "description": "210 §7.2 (D10): only the owner, in person, may answer: every client renders an\nowner-only card (\"only you can answer\"), a chat channel accepts only the owner's\nclick, and [`ResolveBy`] with any answerer but [`Answerer::Human`] is refused.",
@@ -30198,6 +30207,24 @@
               }
             ],
             "description": "Risk class that triggered the ask."
+          },
+          "root_session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.rpc_2estream.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Root session of the session tree this call belongs to (for grouping main + subagent batches)."
+          },
+          "secret_reads": {
+            "description": "Secret references read by this call (metadata only; never carries values or lengths).",
+            "items": {
+              "$ref": "#/components/schemas/event.rpc_2estream.output.SecretReadRef"
+            },
+            "type": "array"
           },
           "session": {
             "allOf": [
@@ -30897,6 +30924,42 @@
         ],
         "type": "object"
       },
+      "event.rpc_2estream.output.SecretReadRef": {
+        "description": "Metadata identifying one secret read by a tool call (never carries a value or length).",
+        "properties": {
+          "conn": {
+            "default": null,
+            "description": "Connection name for external secrets; `None` (`null` on the wire) for vault secrets.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Canonical deduplication key: `\"vault:<name>\"`, `\"aws/<conn>/<name>\"`, or `\"bw/<conn>/<item-id>\"`.",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable chip label.",
+            "type": "string"
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.rpc_2estream.output.SecretSourceKind"
+              }
+            ],
+            "description": "Secret store kind."
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "source",
+          "conn"
+        ],
+        "type": "object"
+      },
       "event.rpc_2estream.output.SecretRequestField": {
         "description": "One field of a replicated [`SecretRequest`] (79 §6.6).",
         "properties": {
@@ -30936,6 +30999,31 @@
           "current"
         ],
         "type": "object"
+      },
+      "event.rpc_2estream.output.SecretSourceKind": {
+        "description": "Where a secret read comes from (vault or an external secret manager).",
+        "oneOf": [
+          {
+            "const": "vault",
+            "description": "Local encrypted vault.",
+            "type": "string"
+          },
+          {
+            "const": "bw",
+            "description": "Bitwarden connection.",
+            "type": "string"
+          },
+          {
+            "const": "aws",
+            "description": "AWS Secrets Manager connection.",
+            "type": "string"
+          },
+          {
+            "const": "external",
+            "description": "Any other external backend.",
+            "type": "string"
+          }
+        ]
       },
       "event.rpc_2estream.output.SecretsEvent": {
         "description": "Bus events (37 §3.3).",
@@ -31163,6 +31251,56 @@
               "unlocked"
             ],
             "type": "object"
+          },
+          {
+            "description": "A `secret_show` card was created for the owner (metadata only; never carries values or\nlengths). Listed in `DROP` so external plugins never see it.",
+            "properties": {
+              "expires_ms": {
+                "description": "Absolute Unix ms when the card grant expires.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Card grant UUID.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Reason the agent provided for showing this card.",
+                "type": "string"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.rpc_2estream.output.SessionId"
+                  }
+                ],
+                "description": "Calling session."
+              },
+              "source_label": {
+                "description": "Source badge (`Vault · v3`, `Bitwarden · vw`, `AWS · prod`).",
+                "type": "string"
+              },
+              "title": {
+                "description": "Human title of the secret shown.",
+                "type": "string"
+              },
+              "type": {
+                "const": "SecretShown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "session",
+              "title",
+              "source_label",
+              "reason",
+              "expires_ms"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -31283,6 +31421,15 @@
           "args": {
             "description": "Raw arguments; UIs format these per tool (shell: `command`)."
           },
+          "deadline_ms": {
+            "description": "Absolute Unix ms deadline when this approval times out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "human_only": {
             "default": false,
             "description": "210 §7.2 (D10): only the owner, in person, may answer: every client renders an\nowner-only card (\"only you can answer\"), a chat channel accepts only the owner's\nclick, and [`ResolveBy`] with any answerer but [`Answerer::Human`] is refused.",
@@ -31303,6 +31450,24 @@
               }
             ],
             "description": "Risk class that triggered the ask."
+          },
+          "root_session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.rpc_2estream.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Root session of the session tree this call belongs to (for grouping main + subagent batches)."
+          },
+          "secret_reads": {
+            "description": "Secret references read by this call (metadata only; never carries values or lengths).",
+            "items": {
+              "$ref": "#/components/schemas/event.rpc_2estream.receiver.SecretReadRef"
+            },
+            "type": "array"
           },
           "session": {
             "allOf": [
@@ -31985,6 +32150,41 @@
         ],
         "type": "object"
       },
+      "event.rpc_2estream.receiver.SecretReadRef": {
+        "description": "Metadata identifying one secret read by a tool call (never carries a value or length).",
+        "properties": {
+          "conn": {
+            "default": null,
+            "description": "Connection name for external secrets; `None` (`null` on the wire) for vault secrets.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Canonical deduplication key: `\"vault:<name>\"`, `\"aws/<conn>/<name>\"`, or `\"bw/<conn>/<item-id>\"`.",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable chip label.",
+            "type": "string"
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.rpc_2estream.receiver.SecretSourceKind"
+              }
+            ],
+            "description": "Secret store kind."
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "source"
+        ],
+        "type": "object"
+      },
       "event.rpc_2estream.receiver.SecretRequestField": {
         "description": "One field of a replicated [`SecretRequest`] (79 §6.6).",
         "properties": {
@@ -32023,6 +32223,31 @@
           "masked"
         ],
         "type": "object"
+      },
+      "event.rpc_2estream.receiver.SecretSourceKind": {
+        "description": "Where a secret read comes from (vault or an external secret manager).",
+        "oneOf": [
+          {
+            "const": "vault",
+            "description": "Local encrypted vault.",
+            "type": "string"
+          },
+          {
+            "const": "bw",
+            "description": "Bitwarden connection.",
+            "type": "string"
+          },
+          {
+            "const": "aws",
+            "description": "AWS Secrets Manager connection.",
+            "type": "string"
+          },
+          {
+            "const": "external",
+            "description": "Any other external backend.",
+            "type": "string"
+          }
+        ]
       },
       "event.rpc_2estream.receiver.SecretsEvent": {
         "description": "Bus events (37 §3.3).",
@@ -32244,6 +32469,56 @@
               "type",
               "id",
               "unlocked"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A `secret_show` card was created for the owner (metadata only; never carries values or\nlengths). Listed in `DROP` so external plugins never see it.",
+            "properties": {
+              "expires_ms": {
+                "description": "Absolute Unix ms when the card grant expires.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Card grant UUID.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Reason the agent provided for showing this card.",
+                "type": "string"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.rpc_2estream.receiver.SessionId"
+                  }
+                ],
+                "description": "Calling session."
+              },
+              "source_label": {
+                "description": "Source badge (`Vault · v3`, `Bitwarden · vw`, `AWS · prod`).",
+                "type": "string"
+              },
+              "title": {
+                "description": "Human title of the secret shown.",
+                "type": "string"
+              },
+              "type": {
+                "const": "SecretShown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "session",
+              "title",
+              "source_label",
+              "reason",
+              "expires_ms"
             ],
             "type": "object"
           }
@@ -34519,6 +34794,56 @@
               "unlocked"
             ],
             "type": "object"
+          },
+          {
+            "description": "A `secret_show` card was created for the owner (metadata only; never carries values or\nlengths). Listed in `DROP` so external plugins never see it.",
+            "properties": {
+              "expires_ms": {
+                "description": "Absolute Unix ms when the card grant expires.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Card grant UUID.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Reason the agent provided for showing this card.",
+                "type": "string"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.secrets_2eevents.output.SessionId"
+                  }
+                ],
+                "description": "Calling session."
+              },
+              "source_label": {
+                "description": "Source badge (`Vault · v3`, `Bitwarden · vw`, `AWS · prod`).",
+                "type": "string"
+              },
+              "title": {
+                "description": "Human title of the secret shown.",
+                "type": "string"
+              },
+              "type": {
+                "const": "SecretShown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "session",
+              "title",
+              "source_label",
+              "reason",
+              "expires_ms"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -35264,6 +35589,56 @@
               "type",
               "id",
               "unlocked"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A `secret_show` card was created for the owner (metadata only; never carries values or\nlengths). Listed in `DROP` so external plugins never see it.",
+            "properties": {
+              "expires_ms": {
+                "description": "Absolute Unix ms when the card grant expires.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Card grant UUID.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Reason the agent provided for showing this card.",
+                "type": "string"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.secrets_2eevents.receiver.SessionId"
+                  }
+                ],
+                "description": "Calling session."
+              },
+              "source_label": {
+                "description": "Source badge (`Vault · v3`, `Bitwarden · vw`, `AWS · prod`).",
+                "type": "string"
+              },
+              "title": {
+                "description": "Human title of the secret shown.",
+                "type": "string"
+              },
+              "type": {
+                "const": "SecretShown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "session",
+              "title",
+              "source_label",
+              "reason",
+              "expires_ms"
             ],
             "type": "object"
           }
@@ -39198,6 +39573,15 @@
           "args": {
             "description": "Raw arguments; UIs format these per tool (shell: `command`)."
           },
+          "deadline_ms": {
+            "description": "Absolute Unix ms deadline when this approval times out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "human_only": {
             "default": false,
             "description": "210 §7.2 (D10): only the owner, in person, may answer: every client renders an\nowner-only card (\"only you can answer\"), a chat channel accepts only the owner's\nclick, and [`ResolveBy`] with any answerer but [`Answerer::Human`] is refused.",
@@ -39218,6 +39602,24 @@
               }
             ],
             "description": "Risk class that triggered the ask."
+          },
+          "root_session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2drequested.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Root session of the session tree this call belongs to (for grouping main + subagent batches)."
+          },
+          "secret_reads": {
+            "description": "Secret references read by this call (metadata only; never carries values or lengths).",
+            "items": {
+              "$ref": "#/components/schemas/event.tools_2eapproval_2drequested.output.SecretReadRef"
+            },
+            "type": "array"
           },
           "session": {
             "allOf": [
@@ -39263,6 +39665,67 @@
           {
             "const": "destructive",
             "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.tools_2eapproval_2drequested.output.SecretReadRef": {
+        "description": "Metadata identifying one secret read by a tool call (never carries a value or length).",
+        "properties": {
+          "conn": {
+            "default": null,
+            "description": "Connection name for external secrets; `None` (`null` on the wire) for vault secrets.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Canonical deduplication key: `\"vault:<name>\"`, `\"aws/<conn>/<name>\"`, or `\"bw/<conn>/<item-id>\"`.",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable chip label.",
+            "type": "string"
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2drequested.output.SecretSourceKind"
+              }
+            ],
+            "description": "Secret store kind."
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "source",
+          "conn"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapproval_2drequested.output.SecretSourceKind": {
+        "description": "Where a secret read comes from (vault or an external secret manager).",
+        "oneOf": [
+          {
+            "const": "vault",
+            "description": "Local encrypted vault.",
+            "type": "string"
+          },
+          {
+            "const": "bw",
+            "description": "Bitwarden connection.",
+            "type": "string"
+          },
+          {
+            "const": "aws",
+            "description": "AWS Secrets Manager connection.",
+            "type": "string"
+          },
+          {
+            "const": "external",
+            "description": "Any other external backend.",
             "type": "string"
           }
         ]
@@ -39363,6 +39826,15 @@
           "args": {
             "description": "Raw arguments; UIs format these per tool (shell: `command`)."
           },
+          "deadline_ms": {
+            "description": "Absolute Unix ms deadline when this approval times out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "human_only": {
             "default": false,
             "description": "210 §7.2 (D10): only the owner, in person, may answer: every client renders an\nowner-only card (\"only you can answer\"), a chat channel accepts only the owner's\nclick, and [`ResolveBy`] with any answerer but [`Answerer::Human`] is refused.",
@@ -39383,6 +39855,24 @@
               }
             ],
             "description": "Risk class that triggered the ask."
+          },
+          "root_session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2drequested.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Root session of the session tree this call belongs to (for grouping main + subagent batches)."
+          },
+          "secret_reads": {
+            "description": "Secret references read by this call (metadata only; never carries values or lengths).",
+            "items": {
+              "$ref": "#/components/schemas/event.tools_2eapproval_2drequested.receiver.SecretReadRef"
+            },
+            "type": "array"
           },
           "session": {
             "allOf": [
@@ -39431,6 +39921,66 @@
           }
         ]
       },
+      "event.tools_2eapproval_2drequested.receiver.SecretReadRef": {
+        "description": "Metadata identifying one secret read by a tool call (never carries a value or length).",
+        "properties": {
+          "conn": {
+            "default": null,
+            "description": "Connection name for external secrets; `None` (`null` on the wire) for vault secrets.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Canonical deduplication key: `\"vault:<name>\"`, `\"aws/<conn>/<name>\"`, or `\"bw/<conn>/<item-id>\"`.",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable chip label.",
+            "type": "string"
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2drequested.receiver.SecretSourceKind"
+              }
+            ],
+            "description": "Secret store kind."
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "source"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapproval_2drequested.receiver.SecretSourceKind": {
+        "description": "Where a secret read comes from (vault or an external secret manager).",
+        "oneOf": [
+          {
+            "const": "vault",
+            "description": "Local encrypted vault.",
+            "type": "string"
+          },
+          {
+            "const": "bw",
+            "description": "Bitwarden connection.",
+            "type": "string"
+          },
+          {
+            "const": "aws",
+            "description": "AWS Secrets Manager connection.",
+            "type": "string"
+          },
+          {
+            "const": "external",
+            "description": "Any other external backend.",
+            "type": "string"
+          }
+        ]
+      },
       "event.tools_2eapproval_2drequested.receiver.SessionId": {
         "description": "Identifies a conversation; every event carries one.",
         "format": "uuid",
@@ -39464,6 +40014,13 @@
               }
             ],
             "description": "The request."
+          },
+          "reason": {
+            "description": "Optional human-supplied reason (e.g. `\"excluded by owner\"` from batch approval).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "timed_out": {
             "description": "True when nobody answered in time.",
@@ -39526,6 +40083,13 @@
               }
             ],
             "description": "The request."
+          },
+          "reason": {
+            "description": "Optional human-supplied reason (e.g. `\"excluded by owner\"` from batch approval).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "timed_out": {
             "description": "True when nobody answered in time.",
@@ -140895,6 +141459,26 @@
         "format": "uuid",
         "type": "string"
       },
+      "method.secrets.input.SecretShowPurpose": {
+        "description": "Why the owner pressed reveal/copy/totp on a `secret_show` card (for auditing & TOTP handling).",
+        "oneOf": [
+          {
+            "const": "reveal",
+            "description": "Reveal plaintext in the card temporarily.",
+            "type": "string"
+          },
+          {
+            "const": "copy",
+            "description": "Copy plaintext to clipboard without rendering it in the DOM.",
+            "type": "string"
+          },
+          {
+            "const": "totp",
+            "description": "Fetch live TOTP code and countdown window.",
+            "type": "string"
+          }
+        ]
+      },
       "method.secrets.output.AskInfo": {
         "description": "§6.3 `ConnInfo.ask`: which of the connection's always-ask entries are in the global set.",
         "properties": {
@@ -141864,6 +142448,295 @@
         ],
         "type": "object"
       },
+      "method.secrets.output.SecretShowCardView": {
+        "description": "Metadata view returned by `secret_show_card(card_id)`. Never carries values or lengths.",
+        "properties": {
+          "allow_reveal": {
+            "description": "Whether reveal is allowed by the current vault/connection settings.",
+            "type": "boolean"
+          },
+          "approved_by_you": {
+            "description": "True when the tool call passed an explicit human approval gate.",
+            "type": "boolean"
+          },
+          "clipboard_clear_secs": {
+            "description": "Clipboard auto-clear duration in seconds (`secrets.ux.clipboard_clear_secs`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_ms": {
+            "description": "Absolute Unix ms when the card was created.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expired": {
+            "description": "True once `now_ms >= expires_ms`.",
+            "type": "boolean"
+          },
+          "expires_ms": {
+            "description": "Absolute Unix ms when the card expires.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fields": {
+            "description": "Field rows available to reveal/copy on this card.",
+            "items": {
+              "$ref": "#/components/schemas/method.secrets.output.SecretShowFieldView"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Card grant UUID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Reason the agent provided for showing this card.",
+            "type": "string"
+          },
+          "reveal_timeout_secs": {
+            "description": "Auto re-hide duration in seconds (`secrets.ux.reveal_timeout_secs`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.secrets.output.SessionId"
+              }
+            ],
+            "description": "Session that invoked `secret_show`."
+          },
+          "source_badge": {
+            "description": "Source badge (`Vault · v3`, `Bitwarden · vw`, `AWS · prod`).",
+            "type": "string"
+          },
+          "source_kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.secrets.output.SecretSourceKind"
+              }
+            ],
+            "description": "Secret store kind (`vault` | `bw` | `aws` | `external`)."
+          },
+          "subtitle": {
+            "description": "Secondary line (reference / version / kind).",
+            "type": "string"
+          },
+          "title": {
+            "description": "Human title (vault secret name or external item name).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "title",
+          "subtitle",
+          "source_kind",
+          "source_badge",
+          "reason",
+          "fields",
+          "created_ms",
+          "expires_ms",
+          "expired",
+          "approved_by_you",
+          "allow_reveal",
+          "reveal_timeout_secs",
+          "clipboard_clear_secs"
+        ],
+        "type": "object"
+      },
+      "method.secrets.output.SecretShowFieldKind": {
+        "description": "Kind of field rendered on a `secret_show` card.",
+        "oneOf": [
+          {
+            "const": "plain",
+            "description": "Non-masked field (e.g. Bitwarden username or URI; still fetched on demand, never in transcript).",
+            "type": "string"
+          },
+          {
+            "const": "secret",
+            "description": "Masked secret field (fixed-width mask until owner presses Reveal).",
+            "type": "string"
+          },
+          {
+            "const": "totp",
+            "description": "Live TOTP code with countdown ring.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.secrets.output.SecretShowFieldView": {
+        "description": "One field row of a `secret_show` card (metadata only).",
+        "properties": {
+          "key": {
+            "description": "Field identifier passed back to `secret_show_reveal`.",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.secrets.output.SecretShowFieldKind"
+              }
+            ],
+            "description": "Rendering and reveal behavior."
+          },
+          "label": {
+            "description": "Display label.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "method.secrets.output.SecretShowReveal": {
+        "description": "Plaintext payload returned ONLY by `secret_show_reveal` on an authenticated owner press.\nZeroized on drop and redacted in `Debug`.",
+        "properties": {
+          "totp": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.secrets.output.SecretShowTotp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Present when revealing a TOTP field; `null` otherwise."
+          },
+          "value": {
+            "description": "Plaintext secret value (zeroized on drop; never logged or cached).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "totp"
+        ],
+        "type": "object"
+      },
+      "method.secrets.output.SecretShowTotp": {
+        "description": "TOTP countdown metadata accompanying a TOTP reveal.",
+        "properties": {
+          "period_secs": {
+            "description": "Step period in seconds (from Bitwarden item when provided, default 30).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "remaining_secs": {
+            "description": "Seconds remaining in the current TOTP window (`1..=period_secs`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "period_secs",
+          "remaining_secs"
+        ],
+        "type": "object"
+      },
+      "method.secrets.output.SecretSourceKind": {
+        "description": "Where a secret read comes from (vault or an external secret manager).",
+        "oneOf": [
+          {
+            "const": "vault",
+            "description": "Local encrypted vault.",
+            "type": "string"
+          },
+          {
+            "const": "bw",
+            "description": "Bitwarden connection.",
+            "type": "string"
+          },
+          {
+            "const": "aws",
+            "description": "AWS Secrets Manager connection.",
+            "type": "string"
+          },
+          {
+            "const": "external",
+            "description": "Any other external backend.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.secrets.output.SecretUxSettings": {
+        "description": "Secret display cards (`secret_show`) and batched secret-read approval settings (`secrets.ux.…`).",
+        "properties": {
+          "allow_session_remember": {
+            "default": true,
+            "description": "Allow the \"Don't ask again for these secrets this session\" toggle in batch approvals.",
+            "type": "boolean"
+          },
+          "allow_vault_show": {
+            "default": true,
+            "description": "Allow `secret_show` to display local vault secrets.",
+            "type": "boolean"
+          },
+          "batch_approvals_enabled": {
+            "default": true,
+            "description": "Coalesce rapid secret-read approvals into a single desktop card.",
+            "type": "boolean"
+          },
+          "batch_idle_secs": {
+            "default": 5,
+            "description": "Idle window after last arrival before sealing a batch (0..=30).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "batch_max_secs": {
+            "default": 30,
+            "description": "Maximum window from first arrival before sealing a batch (5..=120, >= `batch_idle_secs`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "card_ttl_secs": {
+            "default": 600,
+            "description": "Time-to-live of an in-memory `secret_show` card grant in seconds (30..=3600).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "clipboard_clear_secs": {
+            "default": 30,
+            "description": "Seconds before a copied secret is cleared from the clipboard (5..=300).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reveal_timeout_secs": {
+            "default": 15,
+            "description": "Seconds a revealed secret stays visible before auto-hiding (5..=120).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allow_vault_show",
+          "reveal_timeout_secs",
+          "clipboard_clear_secs",
+          "card_ttl_secs",
+          "batch_approvals_enabled",
+          "batch_idle_secs",
+          "batch_max_secs",
+          "allow_session_remember"
+        ],
+        "type": "object"
+      },
       "method.secrets.output.SecretsList": {
         "description": "`secret_list` / `list_secrets` result.",
         "properties": {
@@ -142023,6 +142896,11 @@
             "type": "string"
           }
         ]
+      },
+      "method.secrets.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
       },
       "method.secrets.output.SsoBegin": {
         "description": "§9.6: what `connection_sso_begin` hands the UI. `authorize_url` carries no secret (the PKCE\nverifier stays in the engine).",
@@ -143186,6 +144064,284 @@
         ],
         "type": "object"
       },
+      "method.secrets.receiver.SecretShowCardView": {
+        "description": "Metadata view returned by `secret_show_card(card_id)`. Never carries values or lengths.",
+        "properties": {
+          "allow_reveal": {
+            "description": "Whether reveal is allowed by the current vault/connection settings.",
+            "type": "boolean"
+          },
+          "approved_by_you": {
+            "description": "True when the tool call passed an explicit human approval gate.",
+            "type": "boolean"
+          },
+          "clipboard_clear_secs": {
+            "description": "Clipboard auto-clear duration in seconds (`secrets.ux.clipboard_clear_secs`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_ms": {
+            "description": "Absolute Unix ms when the card was created.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expired": {
+            "description": "True once `now_ms >= expires_ms`.",
+            "type": "boolean"
+          },
+          "expires_ms": {
+            "description": "Absolute Unix ms when the card expires.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fields": {
+            "description": "Field rows available to reveal/copy on this card.",
+            "items": {
+              "$ref": "#/components/schemas/method.secrets.receiver.SecretShowFieldView"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Card grant UUID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Reason the agent provided for showing this card.",
+            "type": "string"
+          },
+          "reveal_timeout_secs": {
+            "description": "Auto re-hide duration in seconds (`secrets.ux.reveal_timeout_secs`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.secrets.receiver.SessionId"
+              }
+            ],
+            "description": "Session that invoked `secret_show`."
+          },
+          "source_badge": {
+            "description": "Source badge (`Vault · v3`, `Bitwarden · vw`, `AWS · prod`).",
+            "type": "string"
+          },
+          "source_kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.secrets.receiver.SecretSourceKind"
+              }
+            ],
+            "description": "Secret store kind (`vault` | `bw` | `aws` | `external`)."
+          },
+          "subtitle": {
+            "description": "Secondary line (reference / version / kind).",
+            "type": "string"
+          },
+          "title": {
+            "description": "Human title (vault secret name or external item name).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "title",
+          "subtitle",
+          "source_kind",
+          "source_badge",
+          "reason",
+          "fields",
+          "created_ms",
+          "expires_ms",
+          "expired",
+          "approved_by_you",
+          "allow_reveal",
+          "reveal_timeout_secs",
+          "clipboard_clear_secs"
+        ],
+        "type": "object"
+      },
+      "method.secrets.receiver.SecretShowFieldKind": {
+        "description": "Kind of field rendered on a `secret_show` card.",
+        "oneOf": [
+          {
+            "const": "plain",
+            "description": "Non-masked field (e.g. Bitwarden username or URI; still fetched on demand, never in transcript).",
+            "type": "string"
+          },
+          {
+            "const": "secret",
+            "description": "Masked secret field (fixed-width mask until owner presses Reveal).",
+            "type": "string"
+          },
+          {
+            "const": "totp",
+            "description": "Live TOTP code with countdown ring.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.secrets.receiver.SecretShowFieldView": {
+        "description": "One field row of a `secret_show` card (metadata only).",
+        "properties": {
+          "key": {
+            "description": "Field identifier passed back to `secret_show_reveal`.",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.secrets.receiver.SecretShowFieldKind"
+              }
+            ],
+            "description": "Rendering and reveal behavior."
+          },
+          "label": {
+            "description": "Display label.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "method.secrets.receiver.SecretShowReveal": {
+        "description": "Plaintext payload returned ONLY by `secret_show_reveal` on an authenticated owner press.\nZeroized on drop and redacted in `Debug`.",
+        "properties": {
+          "totp": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.secrets.receiver.SecretShowTotp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Present when revealing a TOTP field; `null` otherwise."
+          },
+          "value": {
+            "description": "Plaintext secret value (zeroized on drop; never logged or cached).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "type": "object"
+      },
+      "method.secrets.receiver.SecretShowTotp": {
+        "description": "TOTP countdown metadata accompanying a TOTP reveal.",
+        "properties": {
+          "period_secs": {
+            "description": "Step period in seconds (from Bitwarden item when provided, default 30).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "remaining_secs": {
+            "description": "Seconds remaining in the current TOTP window (`1..=period_secs`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "period_secs",
+          "remaining_secs"
+        ],
+        "type": "object"
+      },
+      "method.secrets.receiver.SecretSourceKind": {
+        "description": "Where a secret read comes from (vault or an external secret manager).",
+        "oneOf": [
+          {
+            "const": "vault",
+            "description": "Local encrypted vault.",
+            "type": "string"
+          },
+          {
+            "const": "bw",
+            "description": "Bitwarden connection.",
+            "type": "string"
+          },
+          {
+            "const": "aws",
+            "description": "AWS Secrets Manager connection.",
+            "type": "string"
+          },
+          {
+            "const": "external",
+            "description": "Any other external backend.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.secrets.receiver.SecretUxSettings": {
+        "description": "Secret display cards (`secret_show`) and batched secret-read approval settings (`secrets.ux.…`).",
+        "properties": {
+          "allow_session_remember": {
+            "default": true,
+            "description": "Allow the \"Don't ask again for these secrets this session\" toggle in batch approvals.",
+            "type": "boolean"
+          },
+          "allow_vault_show": {
+            "default": true,
+            "description": "Allow `secret_show` to display local vault secrets.",
+            "type": "boolean"
+          },
+          "batch_approvals_enabled": {
+            "default": true,
+            "description": "Coalesce rapid secret-read approvals into a single desktop card.",
+            "type": "boolean"
+          },
+          "batch_idle_secs": {
+            "default": 5,
+            "description": "Idle window after last arrival before sealing a batch (0..=30).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "batch_max_secs": {
+            "default": 30,
+            "description": "Maximum window from first arrival before sealing a batch (5..=120, >= `batch_idle_secs`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "card_ttl_secs": {
+            "default": 600,
+            "description": "Time-to-live of an in-memory `secret_show` card grant in seconds (30..=3600).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "clipboard_clear_secs": {
+            "default": 30,
+            "description": "Seconds before a copied secret is cleared from the clipboard (5..=300).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reveal_timeout_secs": {
+            "default": 15,
+            "description": "Seconds a revealed secret stays visible before auto-hiding (5..=120).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "method.secrets.receiver.SecretsList": {
         "description": "`secret_list` / `list_secrets` result.",
         "properties": {
@@ -143340,6 +144496,11 @@
             "type": "string"
           }
         ]
+      },
+      "method.secrets.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
       },
       "method.secrets.receiver.SsoBegin": {
         "description": "§9.6: what `connection_sso_begin` hands the UI. `authorize_url` carries no secret (the PKCE\nverifier stays in the engine).",
@@ -149868,6 +151029,40 @@
           }
         ]
       },
+      "method.tasks.input.ApprovalBatchDecision": {
+        "description": "One item in a `resolve_approval_batch` request.",
+        "properties": {
+          "decision": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.input.Decision"
+              }
+            ],
+            "description": "`allow` or `deny`."
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.input.ApprovalId"
+              }
+            ],
+            "description": "Exact pending approval UUID to resolve."
+          },
+          "reason": {
+            "default": null,
+            "description": "Optional owner-supplied reason (e.g. `\"excluded by owner\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "decision"
+        ],
+        "type": "object"
+      },
       "method.tasks.input.ApprovalId": {
         "description": "Correlates a request with its resolution.",
         "format": "uuid",
@@ -149892,6 +151087,72 @@
             "type": "string"
           }
         ]
+      },
+      "method.tasks.input.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "method.tasks.input.SessionSecretAllow": {
+        "description": "Optional per-session secret-read remember grant sent alongside `resolve_approval_batch`.",
+        "properties": {
+          "root_session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.input.SessionId"
+              }
+            ],
+            "description": "Root session of the session tree."
+          },
+          "secret_ids": {
+            "description": "Canonical secret IDs to remember for secret reads this session.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "root_session",
+          "secret_ids"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.ApprovalBatchResult": {
+        "description": "Result of `resolve_approval_batch`.",
+        "properties": {
+          "already_resolved": {
+            "description": "Approvals that were already resolved, timed out, or unknown.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.ApprovalId"
+            },
+            "type": "array"
+          },
+          "remembered_secrets": {
+            "description": "Number of unique secret IDs remembered for the session (0 when `session_allow` is `null`).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolved": {
+            "description": "Approvals that were still pending and resolved by this call.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.ApprovalId"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "resolved",
+          "already_resolved",
+          "remembered_secrets"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.ApprovalId": {
+        "description": "Correlates a request with its resolution.",
+        "format": "uuid",
+        "type": "string"
       },
       "method.tasks.output.AttachRef": {
         "description": "One attached reference: `title`/`meta` are frozen at attach time and are\ndisplay text only; `meta` may be empty.",
@@ -150415,6 +151676,42 @@
             "type": "string"
           }
         ]
+      },
+      "method.tasks.receiver.ApprovalBatchResult": {
+        "description": "Result of `resolve_approval_batch`.",
+        "properties": {
+          "already_resolved": {
+            "description": "Approvals that were already resolved, timed out, or unknown.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.ApprovalId"
+            },
+            "type": "array"
+          },
+          "remembered_secrets": {
+            "description": "Number of unique secret IDs remembered for the session (0 when `session_allow` is `null`).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolved": {
+            "description": "Approvals that were still pending and resolved by this call.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.ApprovalId"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "resolved",
+          "already_resolved",
+          "remembered_secrets"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.ApprovalId": {
+        "description": "Correlates a request with its resolution.",
+        "format": "uuid",
+        "type": "string"
       },
       "method.tasks.receiver.AttachRef": {
         "description": "One attached reference: `title`/`meta` are frozen at attach time and are\ndisplay text only; `meta` may be empty.",
@@ -166426,6 +167723,23 @@
       "x-theuth-owner": "schedule"
     },
     {
+      "name": "get_secret_ux_settings",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.secrets.output.SecretUxSettings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.secrets.receiver.SecretUxSettings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "secrets"
+    },
+    {
       "name": "get_todos",
       "paramStructure": "by-position",
       "params": [
@@ -173851,6 +175165,97 @@
       "x-theuth-owner": "tasks"
     },
     {
+      "name": "resolve_approval_batch",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "decisions",
+          "required": true,
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.input.ApprovalBatchDecision"
+            },
+            "type": "array"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session_allow",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.input.SessionSecretAllow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": [
+            "sessionAllow"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.tasks.output.ApprovalBatchResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.tasks.receiver.ApprovalBatchResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tasks"
+    },
+    {
+      "name": "resolve_approval_with_reason",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.tasks.input.ApprovalId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "decision",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.tasks.input.Decision"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "reason",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "mesh",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tasks"
+    },
+    {
       "name": "restore_external_secret",
       "paramStructure": "by-position",
       "params": [
@@ -175146,6 +176551,95 @@
             "$ref": "#/components/schemas/method.secrets.receiver.SecretRequest"
           },
           "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "secrets"
+    },
+    {
+      "name": "secret_show_card",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "card_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "cardId"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.secrets.output.SecretShowCardView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "x-theuth-receiverSchema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.secrets.receiver.SecretShowCardView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "secrets"
+    },
+    {
+      "name": "secret_show_reveal",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "card_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "cardId"
+          ]
+        },
+        {
+          "name": "field",
+          "required": true,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "purpose",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.secrets.input.SecretShowPurpose"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.secrets.output.SecretShowReveal"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.secrets.receiver.SecretShowReveal"
         }
       },
       "x-theuth-audience": "owner",
@@ -177608,6 +179102,38 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.secrets.receiver.SecretInfo"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "secrets"
+    },
+    {
+      "name": "set_secret_ux_setting",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "key",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "value",
+          "required": true,
+          "schema": true,
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
         }
       },
       "x-theuth-audience": "owner",

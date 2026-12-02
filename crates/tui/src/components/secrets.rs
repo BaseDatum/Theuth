@@ -1216,7 +1216,7 @@ impl Secrets {
                 }
                 self.refresh = self.secrets.is_some();
             }
-            Rotation(_) => {}
+            Rotation(_) | Shown { .. } => {}
         }
     }
     fn update_conn(&mut self, info: ConnInfo) {
@@ -1532,7 +1532,7 @@ mod tests {
         model.components.register(Secrets::default()).unwrap();
         model.session = Some(session);
         model.mount_components(&tx);
-        let approval = tools::ApprovalRequested { id: tools::ApprovalId(uuid::Uuid::now_v7()), session, tool: "shell".into(), args: json!({"command":"echo hi"}), risk: tools::Risk::ReadOnly, human_only: false, always_ask: false, always_ask_why: None };
+        let approval = tools::ApprovalRequested { id: tools::ApprovalId(uuid::Uuid::now_v7()), session, tool: "shell".into(), args: json!({"command":"echo hi"}), risk: tools::Risk::ReadOnly, human_only: false, always_ask: false, always_ask_why: None, secret_reads: Vec::new(), root_session: None, deadline_ms: None };
         let ask = tools::AskRequested { id: tools::AskId(uuid::Uuid::now_v7()), session, questions: vec![tools::Question { id: "q".into(), question: "Which?".into(), options: vec![], recommended: None }] };
         let secret = json!({"type":"SecretRequested","id":uuid::Uuid::now_v7(),"session":session,"name":"token","note":"API","current":null});
         let mut plain = String::new();

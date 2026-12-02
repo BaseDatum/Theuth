@@ -1208,6 +1208,9 @@ mod tests {
             human_only: false,
             always_ask: false,
             always_ask_why: None,
+            secret_reads: Vec::new(),
+            root_session: None,
+            deadline_ms: None,
         };
         let code = p.insert(&req, "+15550002222");
         assert_eq!(

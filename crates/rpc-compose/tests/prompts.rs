@@ -110,6 +110,8 @@ async fn prompts_resolve_everywhere_and_replay_only_while_pending() {
                     risk: tools::Risk::Destructive,
                     call_id: None,
                     always_ask: None,
+                    secret_reads: Vec::new(),
+                    root_session: None,
                 })
                 .await
                 .unwrap()

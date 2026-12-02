@@ -81,6 +81,21 @@ pub fn unlock_notice(target: &str, account: &str) -> String {
     )
 }
 
+/// Plain-text notice for a `secret_show` card. Never carries a value or its length;
+/// sent to the owner only.
+#[must_use]
+pub fn secret_shown_notice(title: &str, source: &str) -> String {
+    if source.trim().is_empty() {
+        format!(
+            "theuth is showing secret {title}. Open the desktop or mobile app to view or copy it — secret values are never sent to this chat."
+        )
+    } else {
+        format!(
+            "theuth is showing secret {title} ({source}). Open the desktop or mobile app to view or copy it — secret values are never sent to this chat."
+        )
+    }
+}
+
 /// Strips ` -.()` and prefixes `+` when what remains is all digits, so
 /// `"+1 (409) 519-3333"` and `"14095193333"` both match `"+14095193333"`.
 #[must_use]
@@ -1720,7 +1735,8 @@ impl Channel {
             }
             // 37 §7: the model asked the user for a secret; tell the owner where
             // to enter it (never here — the value would sit in Signal's history).
-            // 221 §9.4: likewise an external store's request and an unlock card.
+            // 221 §9.4: likewise an external store's request, an unlock card,
+            // and a `secret_show` notice.
             Event::Secret(event) => {
                 let text = match event {
                     secrets::SecretsEvent::Requested {
@@ -1745,6 +1761,11 @@ impl Channel {
                         account,
                         ..
                     } => unlock_notice(&format!("{backend}/{conn}"), &account),
+                    secrets::SecretsEvent::Shown {
+                        title,
+                        source_label,
+                        ..
+                    } => secret_shown_notice(&title, &source_label),
                     _ => return,
                 };
                 if self.owner.is_empty() {
@@ -3213,6 +3234,9 @@ mod tests {
                 human_only: false,
                 always_ask: false,
                 always_ask_why: None,
+                secret_reads: Vec::new(),
+                root_session: None,
+                deadline_ms: None,
             }))
             .await;
         let Some(SentItem::Text { timestamp, .. }) = f.transport.sent().last().cloned() else {
@@ -3239,6 +3263,7 @@ mod tests {
                 decision: Decision::Allow,
                 timed_out: false,
                 dismissed: false,
+                reason: None,
             }))
             .await;
         assert_eq!(
@@ -3270,6 +3295,9 @@ mod tests {
                 human_only: true,
                 always_ask: false,
                 always_ask_why: None,
+                secret_reads: Vec::new(),
+                root_session: None,
+                deadline_ms: None,
             }))
             .await;
         let Some(SentItem::Text {
@@ -3497,6 +3525,62 @@ mod tests {
             .handle_event(Event::Artifact(artifact(SessionId::new(), f._dir.path())))
             .await;
         assert!(f.transport.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn secret_shown_is_a_notice_to_the_owner_only_with_no_value_or_length() {
+        let f = fixture().await;
+        f.chan
+            .lock()
+            .threads
+            .bind(&Recipient::new(FRIEND), f.stub.session);
+        let shown: secrets::SecretsEvent = serde_json::from_value(serde_json::json!({
+            "type": "SecretShown",
+            "id": uuid::Uuid::new_v4(),
+            "session": f.stub.session,
+            "title": "prod-db.admin.password",
+            "source_label": "Vault · v3",
+            "reason": "Step 3 of 5: paste at psql prompt",
+            "expires_ms": 1_796_226_600_000_u64,
+        }))
+        .unwrap();
+        f.chan.handle_event(Event::Secret(shown)).await;
+        let expected_notice = secret_shown_notice("prod-db.admin.password", "Vault · v3");
+        assert!(!expected_notice.contains('`'));
+        assert!(!expected_notice.contains('•'));
+        assert!(!expected_notice.contains("Step 3 of 5"));
+        assert!(!expected_notice.contains("length"));
+        let sent = f.transport.sent();
+        assert!(matches!(
+            &sent[..],
+            [SentItem::Text { to, text, .. }]
+                if to == OWNER && text == &expected_notice
+        ));
+
+        // Without an owner configured, never falls back to a bound thread.
+        let no_owner = fixture_with(SignalConfig {
+            owner: String::new(),
+            allowed: vec![FRIEND.into()],
+            ..SignalConfig::default()
+        })
+        .await;
+        no_owner
+            .chan
+            .lock()
+            .threads
+            .bind(&Recipient::new(FRIEND), no_owner.stub.session);
+        let shown_again: secrets::SecretsEvent = serde_json::from_value(serde_json::json!({
+            "type": "SecretShown",
+            "id": uuid::Uuid::new_v4(),
+            "session": no_owner.stub.session,
+            "title": "prod-db.admin.password",
+            "source_label": "Vault · v3",
+            "reason": "Step 3 of 5: paste at psql prompt",
+            "expires_ms": 1_796_226_600_000_u64,
+        }))
+        .unwrap();
+        no_owner.chan.handle_event(Event::Secret(shown_again)).await;
+        assert!(no_owner.transport.sent().is_empty());
     }
 
     #[test]

@@ -1341,6 +1341,9 @@ mod tests {
                 human_only: false,
                 always_ask: false,
                 always_ask_why: None,
+                secret_reads: Vec::new(),
+                root_session: None,
+                deadline_ms: None,
             })
             .await;
         let got = tokio::time::timeout(Duration::from_secs(5), tapped.recv())
@@ -1367,6 +1370,7 @@ mod tests {
                 decision: tools::Decision::Allow,
                 timed_out: false,
                 dismissed: false,
+                reason: None,
             })
             .await;
         let got = tokio::time::timeout(Duration::from_secs(5), tapped.recv())
@@ -1391,6 +1395,9 @@ mod tests {
                 human_only: false,
                 always_ask: false,
                 always_ask_why: None,
+                secret_reads: Vec::new(),
+                root_session: None,
+                deadline_ms: None,
             })
             .await;
         tokio::time::timeout(Duration::from_secs(5), tapped.recv())
@@ -1797,6 +1804,9 @@ mod tests {
                 human_only: false,
                 always_ask: false,
                 always_ask_why: None,
+                secret_reads: Vec::new(),
+                root_session: None,
+                deadline_ms: None,
             })
             .await;
         let card = tokio::time::timeout(Duration::from_secs(5), rtapped.recv())
@@ -1831,6 +1841,8 @@ mod tests {
                     risk: tools::Risk::Mutating,
                     call_id: None,
                     always_ask: None,
+                    secret_reads: Vec::new(),
+                    root_session: None,
                 })
                 .await
         });
@@ -1865,6 +1877,9 @@ mod tests {
                 human_only: false,
                 always_ask: false,
                 always_ask_why: None,
+                secret_reads: Vec::new(),
+                root_session: None,
+                deadline_ms: None,
             })
             .await;
         let live = tokio::time::timeout(Duration::from_secs(5), tapped.recv())

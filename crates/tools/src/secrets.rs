@@ -19,9 +19,40 @@ use std::sync::{Arc, OnceLock};
 
 use futures::future::BoxFuture;
 use runtime::SessionId;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::ToolOutput;
+
+/// Where a secret read comes from (vault or an external secret manager).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum SecretSourceKind {
+    /// Local encrypted vault.
+    Vault,
+    /// Bitwarden connection.
+    Bw,
+    /// AWS Secrets Manager connection.
+    Aws,
+    /// Any other external backend.
+    External,
+}
+
+/// Metadata identifying one secret read by a tool call (never carries a value or length).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SecretReadRef {
+    /// Canonical deduplication key: `"vault:<name>"`, `"aws/<conn>/<name>"`, or `"bw/<conn>/<item-id>"`.
+    pub id: String,
+    /// Human-readable chip label.
+    pub label: String,
+    /// Secret store kind.
+    pub source: SecretSourceKind,
+    /// Connection name for external secrets; `None` (`null` on the wire) for vault secrets.
+    #[serde(default)]
+    pub conn: Option<String>,
+}
 
 /// 221 §3.3: which way a call uses an external connection. Each is one always-ask entry per
 /// connection, `secret:<backend>/<conn>:<dir>` (D6).
@@ -185,6 +216,19 @@ pub trait Secrets: Send + Sync {
     fn external_access(&self, _tool: &str, _args: &serde_json::Value) -> Vec<ExternalAccess> {
         Vec::new()
     }
+    /// Every secret this call reads (local vault placeholders, external placeholders, or bare
+    /// refs for secret-reading tools like `secret_show`). Sync, no I/O; deduplicated by `id`.
+    /// `consumes_secrets` reflects [`crate::Tool::CONSUMES_SECRETS`]: placeholder scanning only
+    /// applies when `consumes_secrets` is `true`, so literal `{{secret:...}}` text in tools that
+    /// treat arguments as data cannot inject phantom secret reads. Never carries values or lengths.
+    fn secret_reads(
+        &self,
+        _tool: &str,
+        _args: &serde_json::Value,
+        _consumes_secrets: bool,
+    ) -> Vec<SecretReadRef> {
+        Vec::new()
+    }
     /// Fetch every external reference in `args` (after the approval, before `expand_with`).
     /// Each value joins the scrub set before this returns. `Err` = unknown backend or
     /// connection, locked, not found, denied by the provider, timeout: the call fails whole.
@@ -291,6 +335,15 @@ pub fn expand_with(args: &mut serde_json::Value, fetched: &Fetched) -> Result<us
 /// [`Secrets::external_access`]; empty when nothing is installed.
 pub fn external_access(tool: &str, args: &serde_json::Value) -> Vec<ExternalAccess> {
     active().map_or_else(Vec::new, |s| s.external_access(tool, args))
+}
+
+/// [`Secrets::secret_reads`]; empty when nothing is installed.
+pub fn secret_reads(
+    tool: &str,
+    args: &serde_json::Value,
+    consumes_secrets: bool,
+) -> Vec<SecretReadRef> {
+    active().map_or_else(Vec::new, |s| s.secret_reads(tool, args, consumes_secrets))
 }
 
 /// [`Secrets::resolve_external`]; nothing fetched when nothing is installed.

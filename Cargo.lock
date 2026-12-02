@@ -23365,6 +23365,7 @@ dependencies = [
  "runtime",
  "schedule",
  "schemars 1.2.3",
+ "secrets",
  "serde",
  "serde_json",
  "sessionsync",

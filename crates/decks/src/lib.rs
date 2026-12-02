@@ -3215,6 +3215,9 @@ async def on_action(action, args, ctx):
             human_only: false,
             always_ask: false,
             always_ask_why: None,
+            secret_reads: Vec::new(),
+            root_session: None,
+            deadline_ms: None,
         });
         h.shared.on_approval_requested(&ApprovalRequested {
             id: id2,
@@ -3225,6 +3228,9 @@ async def on_action(action, args, ctx):
             human_only: false,
             always_ask: false,
             always_ask_why: None,
+            secret_reads: Vec::new(),
+            root_session: None,
+            deadline_ms: None,
         });
         assert_eq!(pending_approval_id(&h.shared, &deck_id), Some(id1));
         assert_eq!(
@@ -3244,6 +3250,7 @@ async def on_action(action, args, ctx):
             decision: Decision::Allow,
             timed_out: false,
             dismissed: false,
+            reason: None,
         });
         assert_eq!(pending_approval_id(&h.shared, &deck_id), Some(id2));
         assert_eq!(
@@ -3263,6 +3270,7 @@ async def on_action(action, args, ctx):
             decision: Decision::Allow,
             timed_out: false,
             dismissed: false,
+            reason: None,
         });
         assert_eq!(pending_approval_id(&h.shared, &deck_id), None);
         assert_eq!(

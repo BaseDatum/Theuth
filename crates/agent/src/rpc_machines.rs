@@ -506,7 +506,10 @@ async fn dispatch(
 /// front as [`NEEDS_PRESS`] wherever no press is present, so no card waits on a target.
 pub fn needs_press(method: &str, params: &Value) -> bool {
     match method {
-        "plugin_approve" => true,
+        "plugin_approve"
+        | "secret_show_reveal"
+        | "resolve_approval_batch"
+        | "set_secret_ux_setting" => true,
         "set_always_ask" => {
             params
                 .get("on")

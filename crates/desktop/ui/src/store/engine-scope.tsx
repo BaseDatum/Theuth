@@ -21,6 +21,7 @@ import {
 } from './approvals'
 import { type ConnectionApi, createConnection } from './connection'
 import { type ElementFormsApi, createElementForms } from './element-forms'
+import { type SecretBatchApi, createSecretBatches } from './secret-batch-core'
 import { type SessionsApi, createSessions } from './sessions'
 
 /** One engine's stores and query cache. */
@@ -30,6 +31,7 @@ export type Stores = {
   approvals: ApprovalsApi
   asks: AsksApi
   secretRequests: SecretRequestsApi
+  secretBatches: SecretBatchApi
   /** 209 §4.10: the form cards of `browser_show_element`. */
   elementForms: ElementFormsApi
   connection: ConnectionApi
@@ -52,6 +54,7 @@ export function scope(id: string): Stores {
       approvals: createApprovals(),
       asks: createAsks(),
       secretRequests: createSecretRequests(),
+      secretBatches: createSecretBatches(),
       elementForms: createElementForms(),
       connection: createConnection(),
       search: createSearchState(),

@@ -20,7 +20,9 @@ use agent::{
 };
 use artifact::{Artifact, ArtifactShown};
 use async_trait::async_trait;
-use chat_common::{agents, external_secret_notice, secret_notice, unlock_notice};
+use chat_common::{
+    agents, external_secret_notice, secret_notice, secret_shown_notice, unlock_notice,
+};
 use kameo::Actor;
 use kameo::actor::{ActorRef, Spawn};
 use kameo::message::{Context, Message};
@@ -1985,6 +1987,24 @@ impl Channel {
                     tracing::debug!(error = %e, "unlock notice to the owner DM failed");
                 }
             }
+            // secret_show: card shown in the desktop/mobile app; owner DM only
+            // (never a shared thread, never carries a value or its length).
+            Event::Secret(secrets::SecretsEvent::Shown {
+                title,
+                source_label,
+                ..
+            }) => {
+                if self.approvals != ApprovalsScope::All {
+                    return;
+                }
+                let Some(dm) = self.identity.get().and_then(|i| i.owner_dm.as_deref()) else {
+                    return;
+                };
+                let md = secret_shown_notice(&title, &source_label);
+                if let Err(e) = self.api.post_markdown(dm, None, &md).await {
+                    tracing::debug!(error = %e, "secret shown notice to the owner DM failed");
+                }
+            }
             Event::Secret(_) => {}
             Event::Lease(lease) => {
                 self.lock().follower.observe(&lease);
@@ -3590,6 +3610,9 @@ pub(crate) mod tests {
             human_only: false,
             always_ask: false,
             always_ask_why: None,
+            secret_reads: Vec::new(),
+            root_session: None,
+            deadline_ms: None,
         }
     }
 
@@ -4139,6 +4162,7 @@ pub(crate) mod tests {
                 decision: Decision::Allow,
                 timed_out: false,
                 dismissed: false,
+                reason: None,
             }))
             .await;
         let updated = format!("update_blocks {DM} 7.7");
@@ -4456,6 +4480,57 @@ pub(crate) mod tests {
                 local,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn secret_shown_is_a_notice_to_the_owner_dm_only_with_no_value_or_length() {
+        let f = fixture();
+        f.bind(FRIEND);
+        let shown: secrets::SecretsEvent = serde_json::from_value(serde_json::json!({
+            "type": "SecretShown",
+            "id": uuid::Uuid::new_v4(),
+            "session": f.stub.session,
+            "title": "prod-db.admin.password",
+            "source_label": "Vault · v3",
+            "reason": "Step 3 of 5: paste at psql prompt",
+            "expires_ms": 1_796_226_600_000_u64,
+        }))
+        .unwrap();
+        f.chan.route(Event::Secret(shown)).await;
+        let expected_notice = secret_shown_notice("prod-db.admin.password", "Vault · v3");
+        assert!(!expected_notice.contains('•'));
+        assert!(!expected_notice.contains("Step 3 of 5"));
+        assert!(!expected_notice.contains("length"));
+        let calls = f.api.calls();
+        assert_eq!(
+            calls,
+            vec![format!("post_markdown {OWNER_DM} - {expected_notice}")]
+        );
+        // Never posted to the bound (possibly shared) thread and never Block Kit reveal/copy controls.
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.contains(DM) || c.starts_with("post_blocks"))
+        );
+
+        // With ApprovalsScope::Threads, never falls back to a shared thread.
+        let threads_only = fixture_with(SlackConfig {
+            approvals: ApprovalsScope::Threads,
+            ..SlackConfig::default()
+        });
+        threads_only.bind(FRIEND);
+        let shown_again: secrets::SecretsEvent = serde_json::from_value(serde_json::json!({
+            "type": "SecretShown",
+            "id": uuid::Uuid::new_v4(),
+            "session": threads_only.stub.session,
+            "title": "prod-db.admin.password",
+            "source_label": "Vault · v3",
+            "reason": "Step 3 of 5: paste at psql prompt",
+            "expires_ms": 1_796_226_600_000_u64,
+        }))
+        .unwrap();
+        threads_only.chan.route(Event::Secret(shown_again)).await;
+        assert!(threads_only.api.calls().is_empty());
     }
 
     #[tokio::test]

@@ -14,7 +14,9 @@ use agent::{
     AgentEvent, ChannelChat, ChannelOrigin, ChannelVia, ObservedMeta, ObservedSource, ObservedState,
 };
 use artifact::ArtifactShown;
-use chat_common::{extension_for, external_secret_notice, secret_notice, sniff, unlock_notice};
+use chat_common::{
+    extension_for, external_secret_notice, secret_notice, secret_shown_notice, sniff, unlock_notice,
+};
 use kameo::Actor;
 use kameo::actor::{ActorRef, Spawn};
 use kameo::message::{Context, Message};
@@ -2548,7 +2550,8 @@ impl Channel {
             Event::Artifact(m) => self.artifact(m).await,
             // 37 §7: the model asked the user for a secret; say where to enter
             // it (never here). The owner's chat only. 221 §9.4: so is an
-            // external store's request and an unlock card; the app answers both.
+            // external store's request, an unlock card, and a `secret_show`
+            // notice; the app handles them all.
             Event::Secret(event) => {
                 let md = match event {
                     secrets::SecretsEvent::Requested {
@@ -2573,6 +2576,11 @@ impl Channel {
                         account,
                         ..
                     } => unlock_notice(&format!("{backend}/{conn}"), &account),
+                    secrets::SecretsEvent::Shown {
+                        title,
+                        source_label,
+                        ..
+                    } => secret_shown_notice(&title, &source_label),
                     _ => return,
                 };
                 let Some(owner) = self.owner() else {
@@ -3368,6 +3376,9 @@ pub(crate) mod tests {
             human_only: false,
             always_ask: false,
             always_ask_why: None,
+            secret_reads: Vec::new(),
+            root_session: None,
+            deadline_ms: None,
         }
     }
 
@@ -3978,6 +3989,7 @@ pub(crate) mod tests {
                 decision: Decision::Allow,
                 timed_out: false,
                 dismissed: false,
+                reason: None,
             }))
             .await;
         let calls = f.api.take_calls();
@@ -4218,6 +4230,40 @@ pub(crate) mod tests {
                     thread: None
                 },
                 md: unlock_notice("bw/personal", "me@example.org · vault.bitwarden.com"),
+                markup: None,
+                reply_to: None,
+                ephemeral: None,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn secret_shown_is_a_notice_to_the_owner_only_with_no_value_or_length() {
+        let f = fixture(false);
+        f.bind(&threads::key(FRIEND as i64, None), FRIEND);
+        let shown: secrets::SecretsEvent = serde_json::from_value(serde_json::json!({
+            "type": "SecretShown",
+            "id": uuid::Uuid::new_v4(),
+            "session": f.stub.session,
+            "title": "prod-db.admin.password",
+            "source_label": "Vault · v3",
+            "reason": "Step 3 of 5: paste at psql prompt",
+            "expires_ms": 1_796_226_600_000_u64,
+        }))
+        .unwrap();
+        f.chan.handle_event(Event::Secret(shown)).await;
+        let expected_notice = secret_shown_notice("prod-db.admin.password", "Vault · v3");
+        assert!(!expected_notice.contains('•'));
+        assert!(!expected_notice.contains("Step 3 of 5"));
+        assert!(!expected_notice.contains("length"));
+        assert_eq!(
+            f.api.calls(),
+            vec![Call::SendRich {
+                to: Target {
+                    chat: OWNER_CHAT,
+                    thread: None
+                },
+                md: expected_notice,
                 markup: None,
                 reply_to: None,
                 ephemeral: None,

@@ -34,7 +34,9 @@ secret that does not exist? `secret_request` asks the user to type it into a mas
 (username, password, one-time code) on one card with `title` + `fields`; the user may give them an expiry, after \
 which they are deleted. `secret_capture()` runs a tool and stores its output (a fresh token from a login command, \
 a key from a file) without showing it to you — `replace: true` to update one that exists; `secret_restore()` undoes \
-a bad update. `secret_delete` removes a secret and all its versions for good; the user is asked first. Never ask \
+a bad update. `secret_show(ref, reason)` displays a secret card to the user in the desktop or mobile app so they can \
+reveal or copy it directly without the value or its length ever entering the chat or being returned to you. \
+`secret_delete` removes a secret and all its versions for good; the user is asked first. Never ask \
 the user to paste a secret into the chat, and never try to print one.";
 
 /// Register the six tools and the prompt block on `reg`, and seed `secret_delete`'s
@@ -69,6 +71,12 @@ pub async fn register(
         .await;
     let _ = reg
         .ask(RegisterTool(Arc::new(SecretDeleteTool {
+            vault: vault.clone(),
+            actor: actor.clone(),
+        })))
+        .await;
+    let _ = reg
+        .ask(RegisterTool(Arc::new(crate::tools_show::SecretShowTool {
             vault: vault.clone(),
             actor,
         })))

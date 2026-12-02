@@ -3,6 +3,12 @@ import { Row, useAction } from '@/components/settings/shared'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { queryKeys, useApi } from '@/lib/rpc'
+import {
+  SECRET_UX_DEFAULTS,
+  type SecretUxSettings,
+  useSecretShowApi,
+  useSecretShowMethod,
+} from '@/lib/secret-show-wire'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { ConnInfo, ConnSettings, ExternalSettings } from '@/rpc/bindings/method.secrets.output'
 import { type Direction, alwaysAskKey } from './labels'
@@ -115,5 +121,179 @@ export function ExternalSettingsPanel() {
     <Row label="Copying a Send link needs your press" description="Off: any owner connection (a script, the TUI) may copy a link without a card.">
       <Switch aria-label="Copying a Send link needs your press" checked={s.copy_link_needs_press} disabled={!q.data || set.isPending} onCheckedChange={(value) => set.mutate({ key: 'copy_link_needs_press', value })} />
     </Row>
+  )
+}
+
+function useSecretUxEditor() {
+  const api = useSecretShowApi()
+  const canRead = useSecretShowMethod('get_secret_ux_settings')
+  const canWrite = useSecretShowMethod('set_secret_ux_setting')
+  const q = useQuery({
+    enabled: canRead && api !== null,
+    queryKey: queryKeys.secretUxSettings,
+    queryFn: () => api!.getSecretUxSettings(),
+    retry: false,
+  })
+  const set = useAction((v: Write<SecretUxSettings>) => api!.setSecretUxSetting(v.key, v.value), {
+    keys: [queryKeys.secretUxSettings],
+  })
+  const s = q.data ?? SECRET_UX_DEFAULTS
+  const disabled = !q.data || !canWrite || !api || set.isPending
+  return { s, set, disabled }
+}
+
+/** Settings › Security › Secrets › Secret display cards (`secrets.ux` display timeouts & vault gate). */
+export function SecretDisplaySettingsPanel() {
+  const { s, set, disabled } = useSecretUxEditor()
+  return (
+    <>
+      <Row
+        label="Allow showing vault secrets"
+        description="Agents may present a local vault secret on an owner-only card after you approve the read. Loosening requires confirmation."
+      >
+        <Switch
+          aria-label="Allow showing vault secrets"
+          checked={s.allow_vault_show}
+          disabled={disabled}
+          onCheckedChange={(value) => set.mutate({ key: 'allow_vault_show', value })}
+        />
+      </Row>
+      <Row
+        label="Auto-hide after reveal (seconds)"
+        description="Revealed values re-mask automatically after this many seconds (5–120)."
+      >
+        <Input
+          key={`reveal-${s.reveal_timeout_secs}`}
+          type="number"
+          min={5}
+          max={120}
+          defaultValue={s.reveal_timeout_secs}
+          disabled={disabled}
+          aria-label="Auto-hide after reveal (seconds)"
+          className="h-8 w-24"
+          onBlur={(e) => {
+            const n = Number(e.currentTarget.value)
+            if (Number.isInteger(n) && n >= 5 && n <= 120 && n !== s.reveal_timeout_secs) {
+              set.mutate({ key: 'reveal_timeout_secs', value: n })
+            }
+          }}
+        />
+      </Row>
+      <Row
+        label="Clear clipboard after copy (seconds)"
+        description="Copied secret values are cleared from the clipboard after this delay if unchanged (5–300)."
+      >
+        <Input
+          key={`clipboard-${s.clipboard_clear_secs}`}
+          type="number"
+          min={5}
+          max={300}
+          defaultValue={s.clipboard_clear_secs}
+          disabled={disabled}
+          aria-label="Clear clipboard after copy (seconds)"
+          className="h-8 w-24"
+          onBlur={(e) => {
+            const n = Number(e.currentTarget.value)
+            if (Number.isInteger(n) && n >= 5 && n <= 300 && n !== s.clipboard_clear_secs) {
+              set.mutate({ key: 'clipboard_clear_secs', value: n })
+            }
+          }}
+        />
+      </Row>
+      <Row
+        label="Card expiry (seconds)"
+        description="How long a shown secret card can be revealed or copied before expiring (30–3600)."
+      >
+        <Input
+          key={`ttl-${s.card_ttl_secs}`}
+          type="number"
+          min={30}
+          max={3600}
+          defaultValue={s.card_ttl_secs}
+          disabled={disabled}
+          aria-label="Card expiry (seconds)"
+          className="h-8 w-24"
+          onBlur={(e) => {
+            const n = Number(e.currentTarget.value)
+            if (Number.isInteger(n) && n >= 30 && n <= 3600 && n !== s.card_ttl_secs) {
+              set.mutate({ key: 'card_ttl_secs', value: n })
+            }
+          }}
+        />
+      </Row>
+    </>
+  )
+}
+
+/** Settings › Security › Secrets › Batched secret-read approvals (`secrets.ux` collect window & session remember). */
+export function SecretBatchSettingsPanel() {
+  const { s, set, disabled } = useSecretUxEditor()
+  return (
+    <>
+      <Row
+        label="Batch rapid secret-read approvals"
+        description="Combine 2 or more secret-read approvals arriving in a short window into one card with per-secret chips."
+      >
+        <Switch
+          aria-label="Batch rapid secret-read approvals"
+          checked={s.batch_approvals_enabled}
+          disabled={disabled}
+          onCheckedChange={(value) => set.mutate({ key: 'batch_approvals_enabled', value })}
+        />
+      </Row>
+      <Row
+        label="Collection idle window (seconds)"
+        description="Keep collecting approvals for this long after the latest arrival before sealing (0–30)."
+      >
+        <Input
+          key={`idle-${s.batch_idle_secs}`}
+          type="number"
+          min={0}
+          max={Math.min(30, s.batch_max_secs)}
+          defaultValue={s.batch_idle_secs}
+          disabled={disabled}
+          aria-label="Collection idle window (seconds)"
+          className="h-8 w-24"
+          onBlur={(e) => {
+            const n = Number(e.currentTarget.value)
+            if (Number.isInteger(n) && n >= 0 && n <= 30 && n <= s.batch_max_secs && n !== s.batch_idle_secs) {
+              set.mutate({ key: 'batch_idle_secs', value: n })
+            }
+          }}
+        />
+      </Row>
+      <Row
+        label="Maximum collection window (seconds)"
+        description="Cap total collection time from the first arrival (5–120, at least the idle window)."
+      >
+        <Input
+          key={`max-${s.batch_max_secs}`}
+          type="number"
+          min={Math.max(5, s.batch_idle_secs)}
+          max={120}
+          defaultValue={s.batch_max_secs}
+          disabled={disabled}
+          aria-label="Maximum collection window (seconds)"
+          className="h-8 w-24"
+          onBlur={(e) => {
+            const n = Number(e.currentTarget.value)
+            if (Number.isInteger(n) && n >= 5 && n <= 120 && n >= s.batch_idle_secs && n !== s.batch_max_secs) {
+              set.mutate({ key: 'batch_max_secs', value: n })
+            }
+          }}
+        />
+      </Row>
+      <Row
+        label="Allow remembering secrets this session"
+        description="Offer 'Don't ask again for these secrets this session' on batch cards. Applies only to the secret-read prompt; mutating or destructive tools still ask for their own risk."
+      >
+        <Switch
+          aria-label="Allow remembering secrets this session"
+          checked={s.allow_session_remember}
+          disabled={disabled}
+          onCheckedChange={(value) => set.mutate({ key: 'allow_session_remember', value })}
+        />
+      </Row>
+    </>
   )
 }

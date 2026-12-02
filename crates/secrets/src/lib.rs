@@ -39,6 +39,7 @@ pub mod store;
 pub mod tools;
 pub mod tools_external;
 pub mod tools_send;
+pub mod tools_show;
 pub mod vault;
 
 use std::collections::HashMap;
@@ -81,6 +82,8 @@ pub struct SecretsConfig {
     pub request_timeout_secs: u64,
     /// 221 D20: the harness-wide external-secret settings (`secrets.external`).
     pub external: settings::ExternalSettings,
+    /// Secret display cards and batched secret-read approval settings (`secrets.ux`).
+    pub ux: settings::SecretUxSettings,
     /// 221 §6: the external connections (`secrets.connections.<conn>`).
     pub connections: std::collections::BTreeMap<String, settings::ConnectionConfig>,
 }
@@ -92,6 +95,7 @@ impl Default for SecretsConfig {
             tools: true,
             request_timeout_secs: 1800,
             external: settings::ExternalSettings::default(),
+            ux: settings::SecretUxSettings::default(),
             connections: std::collections::BTreeMap::new(),
         }
     }
@@ -390,12 +394,31 @@ pub enum SecretsEvent {
         /// The connection is unlocked now.
         unlocked: bool,
     },
+    /// A `secret_show` card was created for the owner (metadata only; never carries values or
+    /// lengths). Listed in `DROP` so external plugins never see it.
+    #[serde(rename = "SecretShown")]
+    Shown {
+        /// Card grant UUID.
+        id: uuid::Uuid,
+        /// Calling session.
+        session: SessionId,
+        /// Human title of the secret shown.
+        title: String,
+        /// Source badge (`Vault · v3`, `Bitwarden · vw`, `AWS · prod`).
+        source_label: String,
+        /// Reason the agent provided for showing this card.
+        reason: String,
+        /// Absolute Unix ms when the card grant expires.
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        expires_ms: u64,
+    },
 }
 
 impl wire::WireEvent for SecretsEvent {
     const TOPIC: &'static str = "secrets.events";
     /// 216 §7.3 (a): the live masked-entry moments and wording a plugin could imitate.
-    const DROP: &'static [&'static str] = &["SecretRequested", "ExternalUnlockRequested"];
+    const DROP: &'static [&'static str] =
+        &["SecretRequested", "ExternalUnlockRequested", "SecretShown"];
     /// 216 §7.3, reviewed: `key` is a `KeyInfo` (key id hash, epoch, members, mint time; no
     /// material) and `has_key` a per-peer acknowledgement flag.
     const REVIEWED_PUBLIC: &'static [&'static str] =
@@ -427,6 +450,8 @@ pub struct SecretsActor {
     connections: connections::Connections,
     /// 221 §7.3: the external write's receipt per answered request, until its tool takes it.
     receipts: HashMap<RequestId, Result<String, String>>,
+    /// In-memory `secret_show` card grants, keyed by card UUID (never persisted).
+    show_grants: HashMap<uuid::Uuid, tools_show::ShowGrant>,
 }
 
 impl SecretsActor {
@@ -441,6 +466,7 @@ impl SecretsActor {
             pending: HashMap::new(),
             connections: connections::Connections::default(),
             receipts: HashMap::new(),
+            show_grants: HashMap::new(),
         }
     }
 
