@@ -10,25 +10,175 @@
 //! only (37 §2), through the same `tools::secrets` hook the registry uses;
 //! every result is scrubbed by the same redactor before it re-enters the
 //! sandbox.
+//!
+//! `# mcp:` tools (40 §4.7) are the one exception: an MCP tool has no struct
+//! here, so it goes through the registry — as [`AppInvoke`] without an
+//! activation, which answers `NeedsApproval` instead of raising a card. A
+//! listed tool must be registered, MCP and `read_only` at load ([`admit_mcp`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use kameo::actor::ActorRef;
+use kameo::error::SendError;
 use monty_types::{
     CallArgs, ExcType, MontyException, MontyObject, NameLookupResult, OsPolicy, ResourceLimits,
     SleepMode,
 };
 use runtime::SessionId;
 use serde_json::Value;
-use tools::{ErasedTool, Risk, SessionResources, ToolCx, ToolOutput, ToolSpec};
+use tokio::time::Instant;
+use tools::{
+    AppInvoke, AppInvoked, ErasedTool, InspectTool, McpAuth, McpServer, McpState, Risk,
+    SessionResources, ToolCall, ToolCx, ToolOutput, ToolRegistry, ToolSource, ToolSpec,
+};
 
 use super::{Call, SensorError, SensorMeta, SensorProfile};
 use crate::repl::{
     MontyPool as Pool, MountSpec, MountSpecMode, PoolError, ReplConfig, ResumeValue, TurnEvent,
-    from_monty, on_print_sync, stubs, to_monty,
+    from_monty, on_print_sync, param_order, sanitize_ident, stubs, to_monty,
 };
+
+/// Left of the sensor's wall clock when an MCP call is given up, so the
+/// reason is the server's, not a bare timeout (40 §4.7).
+const MCP_MARGIN: Duration = Duration::from_millis(250);
+
+/// One `# mcp:` tool admitted at load (40 §4.7).
+#[derive(Clone, Debug)]
+pub(super) struct McpBinding {
+    /// The registry's spec; `risk` is already the effective one
+    /// (`mcp/config.yaml` tool line → server line → annotations).
+    spec: ToolSpec,
+    /// The server offering it.
+    server: String,
+    /// [`tools::ToolInspection::identity`] every call is held to.
+    identity: String,
+    /// The Python name ([`sanitize_ident`]).
+    ident: String,
+    /// Positional parameter order, as the stub renders it.
+    order: Vec<String>,
+}
+
+/// 40 §4.7's load gate: each `# mcp:` name is a registered MCP tool whose
+/// effective risk is `read_only`. A mutating/destructive/off/unknown tool is
+/// a header error; a tool missing because its server is down is `Unavailable`.
+pub(super) async fn admit_mcp(
+    registry: Option<&ActorRef<ToolRegistry>>,
+    meta: &SensorMeta,
+) -> Result<Vec<McpBinding>, SensorError> {
+    let registry = registry.ok_or_else(|| {
+        SensorError::Unavailable("sensor runtime: no tool registry for `# mcp:`".into())
+    })?;
+    let session = SessionId::new();
+    let mut out = Vec::with_capacity(meta.mcp.len());
+    for name in &meta.mcp {
+        let inspected = registry
+            .ask(InspectTool {
+                session,
+                name: name.clone(),
+                args: None,
+            })
+            .await;
+        let i = match inspected {
+            Ok(i) => i,
+            Err(SendError::HandlerError(_)) => return Err(missing(meta, name).await),
+            Err(e) => {
+                return Err(SensorError::Unavailable(format!(
+                    "sensor runtime: tool registry: {e}"
+                )));
+            }
+        };
+        let ToolSource::Mcp { server, .. } = i.source else {
+            return Err(SensorError::Header(format!(
+                "{}: `# mcp: {name}`: not an MCP tool",
+                meta.name
+            )));
+        };
+        if i.spec.risk != Risk::ReadOnly {
+            return Err(SensorError::Header(format!(
+                "{}: mcp tool {name} is {}; sensors may only use read_only tools",
+                meta.name,
+                i.spec.risk.as_str()
+            )));
+        }
+        out.push(McpBinding {
+            ident: sanitize_ident(&i.spec.name),
+            order: param_order(&i.spec.schema),
+            spec: i.spec,
+            server,
+            identity: i.identity,
+        });
+    }
+    Ok(out)
+}
+
+/// Why `name` is not registered: `off` on a running server, every server
+/// that is down (it may be one of theirs), else unknown.
+async fn missing(meta: &SensorMeta, name: &str) -> SensorError {
+    let servers = servers().await.unwrap_or_default();
+    let off = servers.iter().find(|s| {
+        s.tools.iter().any(|t| {
+            t.registered.is_none() && (t.name == name || format!("{}__{}", s.name, t.name) == name)
+        })
+    });
+    if let Some(s) = off {
+        return SensorError::Header(format!(
+            "{}: mcp tool {name} is off on server {}",
+            meta.name, s.name
+        ));
+    }
+    let down: Vec<String> = servers.iter().filter_map(down).collect();
+    if down.is_empty() {
+        SensorError::Header(format!("{}: `# mcp: {name}`: no such MCP tool", meta.name))
+    } else {
+        SensorError::Unavailable(format!(
+            "mcp tool {name} is not available: {}",
+            down.join("; ")
+        ))
+    }
+}
+
+/// The MCP actor's server list; `None` without one.
+async fn servers() -> Option<Vec<McpServer>> {
+    let mcp = ActorRef::<tools::Mcp>::lookup(tools::MCP_ACTOR)
+        .ok()
+        .flatten()?;
+    mcp.ask(tools::ListServers { session: None }).await.ok()
+}
+
+/// Why `s` cannot answer now (needs login, not connected); `None` when it
+/// runs, or is deliberately not here (off, another engine).
+fn down(s: &McpServer) -> Option<String> {
+    if matches!(s.auth, McpAuth::Required) {
+        return Some(format!(
+            "mcp server {} needs login (`/login {}`)",
+            s.name, s.name
+        ));
+    }
+    match s.state {
+        McpState::Connecting | McpState::Error | McpState::UnavailableHere => Some(format!(
+            "mcp server {} is not connected{}",
+            s.name,
+            s.reason
+                .as_deref()
+                .map(|r| format!(": {r}"))
+                .unwrap_or_default()
+        )),
+        _ => None,
+    }
+}
+
+/// [`down`] for one server; gone from the list counts as down. `None`
+/// without an MCP actor.
+async fn server_down(server: &str) -> Option<String> {
+    let servers = servers().await?;
+    match servers.iter().find(|s| s.name == server) {
+        Some(s) => down(s),
+        None => Some(format!("mcp server {server} was removed")),
+    }
+}
 
 /// The allowlist (40 §4.3) with each tool's positional parameter order: the
 /// order [`stubs`] renders (required in schema order, then optional by name),
@@ -97,16 +247,46 @@ static HTTP: LazyLock<Result<web::http::HttpRequestTool, String>> = LazyLock::ne
     .map_err(|e| e.to_string())
 });
 
+/// What a sandbox future id is waiting on.
+enum Target {
+    /// A [`TABLE`] tool.
+    Table(&'static str),
+    /// `Bridge::mcp[i]`.
+    Mcp(usize),
+}
+
+/// Why the drive loop stopped early: the pool, or an MCP server that cannot
+/// answer (40 §4.7), which ends the evaluation as `Unavailable`.
+enum Stop {
+    Pool(PoolError),
+    Sensor(SensorError),
+}
+
+impl From<PoolError> for Stop {
+    fn from(e: PoolError) -> Self {
+        Self::Pool(e)
+    }
+}
+
 /// One evaluation's bridge state.
 struct Bridge<'a> {
     meta: &'a SensorMeta,
     profile: &'a SensorProfile,
     cwd: PathBuf,
     cx: ToolCx,
-    /// Response body bytes fetched so far (40 §5: ≤ 1 MiB per evaluation).
+    /// Response bytes fetched so far, `http_request` and MCP (40 §5: ≤ 1 MiB per evaluation).
     fetched: usize,
     /// Sandbox future id → (tool, merged JSON args).
-    pending: HashMap<u32, (&'static str, Value)>,
+    pending: HashMap<u32, (Target, Value)>,
+    /// The `# mcp:` tools admitted at load.
+    mcp: &'a [McpBinding],
+    /// Where they are called; `Some` whenever `mcp` is non-empty.
+    registry: Option<ActorRef<ToolRegistry>>,
+    /// MCP calls made, for unique call ids.
+    mcp_calls: usize,
+    /// The sensor's wall clock ends here.
+    deadline: Instant,
+    timeout: Duration,
 }
 
 /// Load the sensor, run `call.fn_name(...)` on a fresh checkout within
@@ -116,6 +296,8 @@ pub(super) async fn run(
     profile: &SensorProfile,
     data_dir: &Path,
     call: &Call<'_>,
+    mcp: &[McpBinding],
+    registry: Option<ActorRef<ToolRegistry>>,
 ) -> Result<Value, SensorError> {
     let Call {
         meta,
@@ -144,6 +326,12 @@ pub(super) async fn run(
     let code = format!("{src}\n\nimport json as _json\n_r = await {call}\n_r\n");
     let cwd = cwd.map_or_else(std::env::temp_dir, Path::to_path_buf);
     let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+    // 40 §4.7: the listed MCP tools join the allowlist's stubs.
+    let specs: Vec<ToolSpec> = SPECS
+        .iter()
+        .cloned()
+        .chain(mcp.iter().map(|b| b.spec.clone()))
+        .collect();
     let cfg = ReplConfig {
         script_name: meta.name.clone(),
         limits: Some(ResourceLimits {
@@ -157,7 +345,7 @@ pub(super) async fn run(
         // typeshed omits it, as it omits `open()` (see `repl::stubs`).
         type_check_stubs: Some(format!(
             "{}class PermissionError(Exception): ...\n",
-            stubs(&SPECS)
+            stubs(&specs)
         )),
         os_policy: OsPolicy {
             sleep: SleepMode::Zero,
@@ -186,6 +374,11 @@ pub(super) async fn run(
         },
         fetched: 0,
         pending: HashMap::new(),
+        mcp,
+        registry,
+        mcp_calls: 0,
+        deadline: Instant::now() + timeout,
+        timeout,
     };
     let mut checkout = pool.checkout(&cfg).await.map_err(|e| pool_error(meta, e))?;
     let mut stdout = String::new();
@@ -199,9 +392,11 @@ pub(super) async fn run(
             .await?;
         loop {
             ev = match ev {
-                TurnEvent::Complete(v) => return Ok(v),
+                TurnEvent::Complete(v) => return Ok::<_, Stop>(v),
                 TurnEvent::NameLookup { name, .. } => {
-                    let answer = if TABLE.iter().any(|(n, _)| *n == name) {
+                    let answer = if TABLE.iter().any(|(n, _)| *n == name)
+                        || bridge.mcp.iter().any(|b| b.ident == name)
+                    {
                         NameLookupResult::Value(MontyObject::function(name, None))
                     } else {
                         NameLookupResult::Undefined
@@ -214,9 +409,17 @@ pub(super) async fn run(
                     call_id,
                     ..
                 } => {
-                    let answer = match TABLE.iter().find(|(n, _)| *n == function_name) {
-                        Some((name, order)) => {
-                            bridge.pending.insert(call_id, (name, merge(order, &args)));
+                    let target = match TABLE.iter().find(|(n, _)| *n == function_name) {
+                        Some((name, order)) => Some((Target::Table(name), merge(order, &args))),
+                        None => bridge
+                            .mcp
+                            .iter()
+                            .position(|b| b.ident == function_name)
+                            .map(|i| (Target::Mcp(i), merge(&bridge.mcp[i].order, &args))),
+                    };
+                    let answer = match target {
+                        Some(t) => {
+                            bridge.pending.insert(call_id, t);
                             ResumeValue::Future
                         }
                         None => ResumeValue::NotFound,
@@ -230,7 +433,10 @@ pub(super) async fn run(
                     let mut results = Vec::with_capacity(pending_call_ids.len());
                     for id in pending_call_ids {
                         let r = match bridge.pending.remove(&id) {
-                            Some((name, args)) => bridge.call(name, args).await,
+                            Some((Target::Table(name), args)) => bridge.call(name, args).await,
+                            Some((Target::Mcp(i), args)) => {
+                                bridge.mcp_call(i, args).await.map_err(Stop::Sensor)?
+                            }
                             None => ResumeValue::Error(MontyException::new(
                                 ExcType::RuntimeError,
                                 Some("unknown pending call".into()),
@@ -264,7 +470,8 @@ pub(super) async fn run(
     };
     let out = match tokio::time::timeout(timeout, drive).await {
         Ok(Ok(v)) => Ok(from_monty(v.as_ref())),
-        Ok(Err(e)) => Err(pool_error(meta, e)),
+        Ok(Err(Stop::Pool(e))) => Err(pool_error(meta, e)),
+        Ok(Err(Stop::Sensor(e))) => Err(e),
         Err(_) => return Err(SensorError::Timeout(timeout)),
     };
     drop(on_print);
@@ -309,11 +516,11 @@ fn pool_error(meta: &SensorMeta, e: PoolError) -> SensorError {
 }
 
 /// kwargs by name; positional args in `order`.
-fn merge(order: &[&str], args: &CallArgs) -> Value {
+fn merge<S: AsRef<str>>(order: &[S], args: &CallArgs) -> Value {
     let mut out = serde_json::Map::new();
     for (i, a) in args.args().enumerate() {
         if let Some(k) = order.get(i) {
-            out.insert((*k).to_owned(), from_monty(a));
+            out.insert(k.as_ref().to_owned(), from_monty(a));
         }
     }
     for (k, v) in args.kwargs() {
@@ -355,6 +562,96 @@ pub(super) fn host_rule(method: &str, url: &str, hosts: &[String]) -> Result<(),
 }
 
 impl Bridge<'_> {
+    /// One `# mcp:` call (40 §4.7) through the registry as an app call
+    /// without an activation: whatever the policy would ask for is refused
+    /// (`NeedsApproval`), never raised. Secret placeholders are refused
+    /// before the registry sees them (they would raise the policy to ask).
+    /// `Err` ends the evaluation: the server cannot answer.
+    async fn mcp_call(&mut self, i: usize, args: Value) -> Result<ResumeValue, SensorError> {
+        let all = self.mcp;
+        let b = &all[i];
+        let name = b.spec.name.as_str();
+        if tools::secrets::mentions(&args) {
+            return Ok(deny(format!(
+                "{name}: secret placeholders are not allowed in MCP arguments from a sensor"
+            )));
+        }
+        let Some(registry) = &self.registry else {
+            return Err(SensorError::Unavailable(
+                "sensor runtime: no tool registry for `# mcp:`".into(),
+            ));
+        };
+        self.mcp_calls += 1;
+        let invoke = AppInvoke {
+            call: ToolCall {
+                id: format!("{}:mcp{}", self.cx.call_id, self.mcp_calls),
+                name: name.to_owned(),
+                args,
+                session: self.cx.session,
+                quiet: true,
+            },
+            activation: None,
+            expected_identity: b.identity.clone(),
+        };
+        let left = self
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(MCP_MARGIN);
+        let invoked = match tokio::time::timeout(left, registry.ask(invoke)).await {
+            Ok(Ok(invoked)) => invoked,
+            Ok(Err(e)) => {
+                return Err(SensorError::Unavailable(format!(
+                    "mcp tool {name}: tool registry: {e}"
+                )));
+            }
+            Err(_) => {
+                return Err(SensorError::Unavailable(format!(
+                    "mcp tool {name}: server {} did not answer within the sensor's {}s timeout",
+                    b.server,
+                    self.timeout.as_secs()
+                )));
+            }
+        };
+        let mut out = match invoked {
+            AppInvoked::Completed(out) => {
+                if out.is_error
+                    && let Some(why) = server_down(&b.server).await
+                {
+                    return Err(SensorError::Unavailable(why));
+                }
+                out
+            }
+            AppInvoked::NeedsApproval => {
+                return Ok(deny(format!(
+                    "{name}: the tool policy asks for approval; a sensor never raises one"
+                )));
+            }
+            // Pruned since load: its server disconnected (or was removed).
+            AppInvoked::Unavailable(why) if why.starts_with("unknown tool") => {
+                return Err(SensorError::Unavailable(
+                    server_down(&b.server).await.unwrap_or_else(|| {
+                        format!(
+                            "mcp tool {name} is unavailable: server {} is not connected",
+                            b.server
+                        )
+                    }),
+                ));
+            }
+            AppInvoked::Unavailable(why) => {
+                return Ok(deny(tools::secrets::redact(&why).into_owned()));
+            }
+        };
+        self.fetched +=
+            out.content.len() + out.structured.as_ref().map_or(0, |v| v.to_string().len());
+        if self.fetched > self.profile.max_fetch_bytes {
+            out = ToolOutput::err(format!(
+                "over budget: {} bytes fetched this evaluation (limit {})",
+                self.fetched, self.profile.max_fetch_bytes
+            ));
+        }
+        Ok(result(name, out))
+    }
+
     /// Run one allowlisted call and turn its output into the sandbox's value
     /// or exception (the shape `repl::tool_result` gives a cell).
     async fn call(&mut self, name: &'static str, mut args: Value) -> ResumeValue {

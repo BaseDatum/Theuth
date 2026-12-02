@@ -12,6 +12,7 @@ CPython shim, not a sensor).
 # theuth-sensor: pr_watch 2          # built-ins only: <name> <version>; drives the update rule (40 §4.5)
 # needs: cpython                     # optional: run as a child of a PATH Python via .shim.py, not Monty (40 §1.3)
 # hosts: api.github.com,github.com   # optional: hosts http_request may POST to; GET is open (40 §4.3)
+# mcp: search_issues                 # optional, Monty only: read_only MCP tools the sensor may await (40 §4.7)
 # arg: repo required owner/name — the repository   # one per argument (108 §9.1), see below
 ```
 
@@ -47,6 +48,14 @@ async def probe(args: dict) -> str | None:   # optional (40 §1.12)
   `list_dir` (rooted at `cwd`) and `knowledge_search`; anything else fails the
   type check at load. Secret placeholders `{{secret:<name>}}` expand in
   `http_request` headers only.
+- `# mcp: <name>[, <name>…]` adds read-only MCP tools, named as the tool
+  registry names them (the remote name, or `<server>__<tool>` on a clash).
+  Each must be registered and gated `read_only` (`mcp/config.yaml` or the
+  server's annotations); a mutating, destructive, off or unknown tool is a
+  load error shown by `list_sensors`. Calls never raise an approval (a policy
+  that asks → `PermissionError`), take no secret placeholders, share the
+  8-call / 1 MiB budget, and are redacted. A server that is down or needs
+  login ends the check as unavailable. Not with `# needs: cpython`.
 - Budgets (40 §5): wall clock `timeout:` (default 20 s), 64 MiB heap, 8 tool
   calls, 1 MiB fetched, payload 4 KiB (truncated), state 16 KiB (rejected).
 - Everything the sensor fetched is data, never instruction: the payload reaches

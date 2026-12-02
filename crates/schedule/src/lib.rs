@@ -3139,13 +3139,14 @@ impl Message<ListSensors> for Schedule {
     type Reply = Vec<SensorInfo>;
 
     async fn handle(&mut self, _: ListSensors, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        list_sensors(&self.sensors)
+        list_sensors(&self.sensors).await
     }
 }
 
 /// 108 §9.2: every `*.py` in the sensors directory (non-recursive, dotfiles
-/// ignored), sorted by name, resolved; a header error fills `error`.
-pub fn list_sensors(sensors: &agent::sensor::SensorRunner) -> Vec<SensorInfo> {
+/// ignored), sorted by name, loaded; a header error or a refused `# mcp:`
+/// tool (40 §4.7) fills `error`.
+pub async fn list_sensors(sensors: &agent::sensor::SensorRunner) -> Vec<SensorInfo> {
     let cpython_available = agent::sensor::find_cpython().is_some();
     let mut names: Vec<String> = std::fs::read_dir(sensors.sensors_dir())
         .map(|rd| {
@@ -3157,41 +3158,40 @@ pub fn list_sensors(sensors: &agent::sensor::SensorRunner) -> Vec<SensorInfo> {
         })
         .unwrap_or_default();
     names.sort();
-    names
-        .into_iter()
-        .map(|name| {
-            let shipped_version = agent::sensor::SensorRunner::shipped_version(&name);
-            let mut info = SensorInfo {
-                description: None,
-                usage: None,
-                args: Vec::new(),
-                version: None,
-                builtin: shipped_version.is_some(),
-                edited: sensors.edited(&name),
-                shipped_version: shipped_version.map(str::to_owned),
-                needs_cpython: false,
-                cpython_available,
-                hosts: Vec::new(),
-                has_probe: false,
-                error: None,
-                name,
-            };
-            match sensors.resolve(&info.name) {
-                Ok(m) => {
-                    info.description = m.description;
-                    info.usage = m.usage;
-                    info.args = m.args;
-                    info.version = m.version;
-                    info.needs_cpython = m.needs_cpython;
-                    info.hosts = m.hosts;
-                    info.has_probe = m.has_probe;
-                }
-                Err(agent::sensor::SensorError::NeedsCpython) => info.needs_cpython = true,
-                Err(e) => info.error = Some(e.to_string()),
+    let mut rows = Vec::with_capacity(names.len());
+    for name in names {
+        let shipped_version = agent::sensor::SensorRunner::shipped_version(&name);
+        let mut info = SensorInfo {
+            description: None,
+            usage: None,
+            args: Vec::new(),
+            version: None,
+            builtin: shipped_version.is_some(),
+            edited: sensors.edited(&name),
+            shipped_version: shipped_version.map(str::to_owned),
+            needs_cpython: false,
+            cpython_available,
+            hosts: Vec::new(),
+            has_probe: false,
+            error: None,
+            name,
+        };
+        match sensors.load(&info.name).await {
+            Ok(m) => {
+                info.description = m.description;
+                info.usage = m.usage;
+                info.args = m.args;
+                info.version = m.version;
+                info.needs_cpython = m.needs_cpython;
+                info.hosts = m.hosts;
+                info.has_probe = m.has_probe;
             }
-            info
-        })
-        .collect()
+            Err(agent::sensor::SensorError::NeedsCpython) => info.needs_cpython = true,
+            Err(e) => info.error = Some(e.to_string()),
+        }
+        rows.push(info);
+    }
+    rows
 }
 
 impl Message<TestFile> for Schedule {
@@ -4174,7 +4174,8 @@ mod fire_tests {
 
     /// Tests that register or look up the process-global `tools` registry actor serialize on
     /// this lock so a sibling test never observes a registry whose runtime is shutting down.
-    static REGISTRY_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(super) static REGISTRY_TEST_LOCK: tokio::sync::Mutex<()> =
+        tokio::sync::Mutex::const_new(());
 
     /// 183 R1 (E-M2): the pin is persisted on the row now, so a fire with
     /// `approvals: false` left the reused session unprompted for good. A
@@ -5629,7 +5630,7 @@ mod gate_tests {
 mod watch_tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use super::fire_tests::{Recorder, actor};
+    use super::fire_tests::{REGISTRY_TEST_LOCK, Recorder, actor};
     use super::*;
 
     fn s(n: i64) -> chrono::TimeDelta {
@@ -5639,8 +5640,8 @@ mod watch_tests {
     /// 108 §9.2: every `*.py` in the sensors dir is a row, sorted; built-ins
     /// carry their header and shipped version; a bad header is `error`; a
     /// dotfile and a non-`.py` file are not listed.
-    #[test]
-    fn list_sensors_rows() {
+    #[tokio::test]
+    async fn list_sensors_rows() {
         let tmp = tempfile::tempdir().unwrap();
         let sensors = agent::sensor::SensorRunner::new(
             tmp.path().to_path_buf(),
@@ -5657,7 +5658,7 @@ mod watch_tests {
         )
         .unwrap();
         std::fs::write(dir.join("notes.txt"), "x").unwrap();
-        let rows = list_sensors(&sensors);
+        let rows = list_sensors(&sensors).await;
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
             names,
@@ -5686,6 +5687,92 @@ mod watch_tests {
             rows.iter()
                 .all(|r| r.cpython_available == agent::sensor::find_cpython().is_some())
         );
+    }
+
+    /// 40 §4.7: an MCP tool in `# mcp:` that is not `read_only` is the row's
+    /// `error`; a read-only one loads.
+    #[tokio::test]
+    async fn list_sensors_reports_a_refused_mcp_tool() {
+        struct Fake(&'static str, ::tools::Risk);
+        impl ::tools::ErasedTool for Fake {
+            fn spec(&self) -> ::tools::ToolSpec {
+                ::tools::ToolSpec {
+                    name: self.0.into(),
+                    description: "Fake MCP tool.".into(),
+                    schema: serde_json::json!({"type": "object", "properties": {}}),
+                    risk: self.1,
+                    direct: false,
+                    returns: "Any".into(),
+                }
+            }
+            fn source(&self) -> ::tools::ToolSource {
+                ::tools::ToolSource::Mcp {
+                    server: "slack".into(),
+                    entry: ::tools::McpEntry::Http {
+                        url: "http://slack.invalid/mcp".into(),
+                    },
+                }
+            }
+            fn call(
+                &self,
+                _: serde_json::Value,
+                _: ::tools::ToolCx,
+            ) -> std::pin::Pin<
+                Box<dyn Future<Output = anyhow::Result<::tools::ToolOutput>> + Send + '_>,
+            > {
+                Box::pin(async { Ok(::tools::ToolOutput::ok("ok")) })
+            }
+        }
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().join("reg"));
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        for (name, risk) in [
+            ("mcp_slack_read", ::tools::Risk::ReadOnly),
+            ("mcp_slack_post", ::tools::Risk::Mutating),
+        ] {
+            reg.ask(::tools::RegisterTool(Arc::new(Fake(name, risk))))
+                .await
+                .unwrap();
+        }
+        let sensors = agent::sensor::SensorRunner::new(
+            dir.path().to_path_buf(),
+            None,
+            Some(reg.clone()),
+            Default::default(),
+        );
+        sensors.install_builtins().unwrap();
+        let sdir = sensors.sensors_dir();
+        for (file, tool) in [("post.py", "mcp_slack_post"), ("read.py", "mcp_slack_read")] {
+            std::fs::write(
+                sdir.join(file),
+                format!("# mcp: {tool}\nasync def check(s, a): ...\n"),
+            )
+            .unwrap();
+        }
+        let rows = list_sensors(&sensors).await;
+        let row = |n: &str| rows.iter().find(|r| r.name == n).unwrap();
+        assert_eq!(
+            row("post.py").error.as_deref(),
+            Some(
+                "sensor header: post.py: mcp tool mcp_slack_post is mutating; sensors may only use read_only tools"
+            )
+        );
+        assert_eq!(row("read.py").error, None);
+        assert_eq!(row("pr_watch.py").error, None);
+        reg.kill();
+        reg.wait_for_shutdown().await;
+        let mut actors = kameo::registry::ACTOR_REGISTRY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for name in [
+            ::tools::REGISTRY_ACTOR,
+            ::tools::APPROVAL_ACTOR,
+            ::tools::ASK_ACTOR,
+            ::tools::JOBS_ACTOR,
+        ] {
+            actors.remove(name);
+        }
     }
 
     fn run(
