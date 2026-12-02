@@ -50,6 +50,7 @@ function GlassFixture() {
         data-shell-root=""
         className="relative z-10 flex h-full flex-col [--statusbar-h:22px]"
       >
+        <div data-glass-header="" data-tauri-drag-region="" className="hidden" />
         <div
           data-slot="sidebar-wrapper"
           className="group/sidebar-wrapper flex min-h-0 flex-1 overflow-x-clip"
@@ -69,7 +70,7 @@ function GlassFixture() {
             />
             <div
               data-slot="sidebar-container"
-              className="fixed top-0 left-0 z-10 flex h-[calc(100dvh-22px)] w-(--sidebar-width) border-r"
+              className="fixed top-0 left-0 z-10 flex h-dvh max-h-[calc(100dvh-22px)] w-(--sidebar-width) border-r"
               style={collapsed ? { transform: 'translateX(calc(3.5rem - 256px))' } : undefined}
             >
               <div
@@ -167,10 +168,10 @@ function GlassFixture() {
             </div>
           </div>
 
-          {/* Simulated macOS Overlay titlebar traffic lights */}
+          {/* Simulated macOS Overlay titlebar traffic lights (vertically centred in the 32 px top strip when glass is on) */}
           <div
             aria-hidden="true"
-            className="pointer-events-none fixed top-[19px] left-[20px] z-30 flex items-center gap-2"
+            className={`pointer-events-none fixed z-30 flex items-center gap-2 ${glass ? 'top-[10px] left-[12px]' : 'top-[19px] left-[20px]'}`}
           >
             <span className="size-3 rounded-full bg-[#ff5f57] ring-1 ring-black/15" />
             <span className="size-3 rounded-full bg-[#febc2e] ring-1 ring-black/15" />
@@ -182,7 +183,7 @@ function GlassFixture() {
             <header
               data-header-tier="full"
               data-tauri-drag-region=""
-              className={`relative flex h-[52px] shrink-0 items-center justify-between px-4 ${collapsed ? 'pl-6' : ''}`}
+              className={`relative flex h-[52px] shrink-0 items-center justify-between px-3 ${collapsed ? 'pl-6' : ''}`}
             >
               <div className="flex items-center gap-2 text-sm font-medium">
                 <span>198 parity CSS glass</span>

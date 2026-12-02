@@ -218,13 +218,66 @@ describe('liquid-glass.css guards', () => {
     return parts.filter(Boolean)
   }
 
-  test('exposes top-level tunables matching 198 alphas for light and dark', () => {
-    for (const token of ['--lg-base', '--lg-alpha-sidebar', '--lg-alpha-content', '--lg-alpha-overlay', '--lg-hairline']) {
+  test('exposes top-level tunables matching 198 alphas and titlebar height for light and dark', () => {
+    for (const token of [
+      '--lg-base',
+      '--lg-titlebar-h',
+      '--lg-alpha-sidebar',
+      '--lg-alpha-content',
+      '--lg-alpha-overlay',
+      '--lg-hairline',
+      '--lg-composer-rim',
+      '--lg-composer-rim-focus',
+    ]) {
       expect(stripped).toContain(token)
     }
+    expect(stripped).toMatch(/--lg-titlebar-h:\s*32px/)
     expect(stripped).toMatch(/--lg-alpha-sidebar:\s*62%/)
     expect(stripped).toMatch(/--lg-alpha-sidebar:\s*65%/)
     expect(stripped).toMatch(/--lg-alpha-content:\s*90%/)
+  })
+
+  test('scopes every [data-glass-header] top-strip rule under html[data-glass="on"], matches status-bar tint, and shifts sidebar below it', () => {
+    const rules = extractRules(stripped)
+    const stripRules = rules.filter((r) => r.selector.includes('data-glass-header'))
+    expect(stripRules.length).toBeGreaterThan(0)
+    for (const rule of stripRules) {
+      for (const sel of splitSelectors(rule.selector)) {
+        expect(sel, `Unscoped top-strip selector: ${sel}`).toMatch(/^html\[data-glass="on"\]/)
+      }
+      expect(rule.body).not.toMatch(/backdrop-filter\s*:\s*(?!none)/)
+    }
+    const barRule = stripRules.find((r) => r.selector.trim() === 'html[data-glass="on"] [data-glass-header]')
+    expect(barRule).toBeDefined()
+    expect(barRule!.body).toMatch(/height\s*:\s*var\(--lg-titlebar-h\)/)
+    expect(barRule!.body).toMatch(/border-bottom\s*:\s*1px\s+solid\s+var\(--lg-hairline\)/)
+    expect(
+      stripRules.some((r) => r.selector.includes(':not([data-window-glass="on"])') && r.body.includes('--lg-alpha-sidebar')),
+    ).toBe(true)
+    expect(
+      stripRules.some((r) => r.selector.includes('[data-window-glass="on"]') && /background-color\s*:\s*transparent/.test(r.body)),
+    ).toBe(true)
+    const shiftRule = stripRules.find((r) => r.selector.includes('[data-slot="sidebar-container"]'))
+    expect(shiftRule).toBeDefined()
+    expect(shiftRule!.body).toMatch(/top\s*:\s*var\(--titlebar-h/)
+    expect(shiftRule!.body).toMatch(/max-height\s*:\s*calc\(/)
+  })
+
+  test('draws composer directional specular rim on ::after masked to a 1px ring without clipping popups', () => {
+    const rules = extractRules(stripped)
+    const composerRule = rules.find((r) => r.selector.trim() === 'html[data-glass="on"] [data-composer]')
+    expect(composerRule).toBeDefined()
+    expect(composerRule!.body).not.toMatch(/overflow\s*:\s*hidden/)
+
+    const rimRule = rules.find((r) => r.selector.trim() === 'html[data-glass="on"] [data-composer]::after')
+    expect(rimRule).toBeDefined()
+    expect(rimRule!.body).toMatch(/padding\s*:\s*1px/)
+    expect(rimRule!.body).toMatch(/border-radius\s*:\s*inherit/)
+    expect(rimRule!.body).toMatch(/pointer-events\s*:\s*none/)
+    expect(rimRule!.body).toMatch(/background\s*:\s*var\(--lg-composer-rim\)/)
+    expect(rimRule!.body).toMatch(/-webkit-mask-composite\s*:\s*xor/)
+    expect(rimRule!.body).toMatch(/mask-composite\s*:\s*exclude/)
+    expect(stripped).toMatch(/--lg-composer-rim:\s*linear-gradient\(\s*135deg/)
   })
 
   test('includes prefers-reduced-transparency and prefers-contrast fallbacks that drop backdrop-filter', () => {
@@ -259,15 +312,24 @@ describe('liquid-glass.css guards', () => {
         expect(sel).not.toContain('rail-surface')
         expect(sel).not.toContain('sidebar-inset')
         expect(sel).not.toContain('sidebar-header')
+        expect(sel).not.toContain('data-glass-header')
         expect(sel).not.toContain('data-header-tier')
         expect(sel).not.toContain('data-status-bar')
       }
     }
   })
 
-  test('omits sheens, mesh/noise backdrops, specular bevels, and user-bubble restyling', () => {
-    expect(stripped).not.toMatch(/linear-gradient|radial-gradient|feTurbulence/)
+  test('omits mesh/noise backdrops, top-edge bevels, and user-bubble restyling (gradients restricted to directional rim & ring masks)', () => {
+    expect(stripped).not.toMatch(/radial-gradient|feTurbulence/)
     expect(stripped).not.toMatch(/inset\s+0\s+1px/)
     expect(stripped).not.toContain('.bg-layer-3')
+    const rules = extractRules(stripped)
+    for (const rule of rules) {
+      if (!rule.body.includes('linear-gradient')) continue
+      // Gradients are allowed only inside theme rim tokens (`--lg-*-rim*`) or masked `::after` ring rules.
+      const isThemeTokenBlock = /^html\[data-glass="on"\](?:\.dark)?$/.test(rule.selector.trim())
+      const isMaskedRimPseudo = splitSelectors(rule.selector).every((s) => s.endsWith('::after'))
+      expect(isThemeTokenBlock || isMaskedRimPseudo, `Unexpected linear-gradient in ${rule.selector}`).toBe(true)
+    }
   })
 })

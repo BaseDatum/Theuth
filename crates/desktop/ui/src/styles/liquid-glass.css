@@ -25,6 +25,7 @@ html[data-glass="on"] {
   /* Core tunables — warm bone family (#e8dcc8, 198 `--bg-page`) */
   --lg-base: #e8dcc8;
   --lg-opaque-backdrop: #f3eadf;
+  --lg-titlebar-h: 32px;
   --lg-alpha-sidebar: 62%;
   --lg-alpha-content: 90%;
   --lg-alpha-composer: 82%;
@@ -35,8 +36,36 @@ html[data-glass="on"] {
   --lg-composer-base: #f3eadf;
   --lg-overlay-base: #f3eadf;
   --lg-hairline: color-mix(in oklab, #1a1612 10%, transparent);
-  --lg-composer-border: color-mix(in oklab, #1a1612 12%, transparent);
-  --lg-composer-border-focus: color-mix(in oklab, #1a1612 20%, transparent);
+  --lg-composer-border: color-mix(in oklab, #1a1612 8%, transparent);
+  --lg-composer-border-focus: color-mix(in oklab, #1a1612 14%, transparent);
+  /* Directional specular rim (198 native NSGlassEffectView: brighter top-left & bottom-right corners, quiet mid-edges). */
+  --lg-composer-rim: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.78) 0%,
+    rgba(255, 255, 255, 0.22) 18%,
+    rgba(26, 22, 18, 0.03) 40%,
+    rgba(26, 22, 18, 0.03) 60%,
+    rgba(255, 255, 255, 0.18) 82%,
+    rgba(255, 255, 255, 0.62) 100%
+  );
+  --lg-composer-rim-focus: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.9) 0%,
+    rgba(255, 255, 255, 0.28) 18%,
+    rgba(26, 22, 18, 0.05) 40%,
+    rgba(26, 22, 18, 0.05) 60%,
+    rgba(255, 255, 255, 0.24) 82%,
+    rgba(255, 255, 255, 0.74) 100%
+  );
+  --lg-overlay-rim: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(255, 255, 255, 0.16) 18%,
+    rgba(26, 22, 18, 0.02) 40%,
+    rgba(26, 22, 18, 0.02) 60%,
+    rgba(255, 255, 255, 0.14) 82%,
+    rgba(255, 255, 255, 0.44) 100%
+  );
   --lg-pill: color-mix(in oklab, #1a1612 7%, transparent);
 
   --lg-shadow-composer: 0 2px 10px rgba(26, 22, 18, 0.06);
@@ -57,6 +86,7 @@ html[data-glass="on"].dark {
   /* Core tunables — warm soot family (#12100e, 198 `--bg-page`) */
   --lg-base: #12100e;
   --lg-opaque-backdrop: #1c1915;
+  --lg-titlebar-h: 32px;
   --lg-alpha-sidebar: 65%;
   --lg-alpha-content: 90%;
   --lg-alpha-composer: 78%;
@@ -67,8 +97,35 @@ html[data-glass="on"].dark {
   --lg-composer-base: #1c1915;
   --lg-overlay-base: #1c1915;
   --lg-hairline: rgba(255, 255, 255, 0.08);
-  --lg-composer-border: rgba(255, 255, 255, 0.1);
-  --lg-composer-border-focus: rgba(255, 255, 255, 0.17);
+  --lg-composer-border: rgba(255, 255, 255, 0.045);
+  --lg-composer-border-focus: rgba(255, 255, 255, 0.09);
+  --lg-composer-rim: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.38) 0%,
+    rgba(255, 255, 255, 0.1) 18%,
+    rgba(255, 255, 255, 0.03) 40%,
+    rgba(255, 255, 255, 0.03) 60%,
+    rgba(255, 255, 255, 0.1) 82%,
+    rgba(255, 255, 255, 0.3) 100%
+  );
+  --lg-composer-rim-focus: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.48) 0%,
+    rgba(255, 255, 255, 0.14) 18%,
+    rgba(255, 255, 255, 0.05) 40%,
+    rgba(255, 255, 255, 0.05) 60%,
+    rgba(255, 255, 255, 0.14) 82%,
+    rgba(255, 255, 255, 0.38) 100%
+  );
+  --lg-overlay-rim: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.06) 18%,
+    rgba(255, 255, 255, 0.02) 40%,
+    rgba(255, 255, 255, 0.02) 60%,
+    rgba(255, 255, 255, 0.06) 82%,
+    rgba(255, 255, 255, 0.18) 100%
+  );
   --lg-pill: rgba(232, 220, 200, 0.09);
 
   --lg-shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.18);
@@ -207,6 +264,65 @@ html[data-glass="on"] .theuth-paper {
   background: color-mix(in oklab, var(--card) min(100%, calc(var(--lg-alpha-content) + 5%)), transparent);
 }
 
+/* 198 §9 (`79e814ed3`): thin 32 px full-width macOS top strip holding the traffic lights & drag region above both
+ * sidebar and content, tinted like `footer[data-status-bar]` with a bottom hairline. Everything below shifts down by
+ * `--titlebar-h` so the 52 px sidebar & content headers align below the traffic lights without `pl-20` / `pl-6` pads. */
+@media (min-width: 768px) {
+  html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) {
+    --titlebar-h: var(--lg-titlebar-h);
+  }
+
+  html[data-glass="on"] [data-glass-header] {
+    display: block;
+    width: 100%;
+    height: var(--lg-titlebar-h);
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--lg-hairline);
+  }
+
+  html[data-glass="on"]:not([data-window-glass="on"]) [data-glass-header] {
+    background-color: color-mix(in oklab, var(--lg-base) var(--lg-alpha-sidebar), transparent);
+  }
+
+  html[data-glass="on"][data-window-glass="on"] [data-glass-header] {
+    background-color: transparent;
+  }
+
+  html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-slot="sidebar-container"] {
+    top: var(--titlebar-h, 0px);
+    max-height: calc(var(--visible-band, 100dvh) - var(--titlebar-h, 0px) - var(--statusbar-h, 0px));
+  }
+
+  /* Expanded sidebar header sits below the strip: restore default `p-2` (0.5rem) left padding instead of macOS `pl-20`. */
+  html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-slot="sidebar-header"] {
+    padding-left: 0.5rem;
+  }
+
+  /* Collapsed icon rail sits below the strip: drop the 52 px traffic-light spacer and add top breathing room (`pt-2`). */
+  html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-sidebar="rail-surface"] > [data-tauri-drag-region] {
+    display: none;
+  }
+
+  html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-sidebar="rail-surface"] > [data-tauri-drag-region] + div {
+    padding-top: 0.5rem;
+  }
+
+  /* Content headers & Trellis `CornerTabs` sit below the strip: drop collapsed-sidebar traffic-light overhang (`pl-6`/`pl-20`). */
+  html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-slot="sidebar-inset"] :is(header.px-3, header > div.px-3).pl-6,
+  html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-slot="sidebar-inset"] :is(header.px-3, header > div.px-3).pl-20 {
+    padding-left: 0.75rem;
+  }
+
+  html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-slot="sidebar-inset"] :is(header.px-2, header > div.px-2).pl-6,
+  html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-slot="sidebar-inset"] :is(header.px-2, header > div.px-2).pl-20 {
+    padding-left: 0.5rem;
+  }
+
+  html[data-glass="on"] [data-shell-root]:has(> [data-glass-header]) [data-slot="sidebar"][data-state="collapsed"][data-collapsible] ~ [data-slot="sidebar-inset"] .trellis [data-trellis-part="tabbar"]:has([data-trellis-part="tab"][data-view]) {
+    padding-inline-start: 0;
+  }
+}
+
 /* Quiet 52px top row in normal flow: transparent over sidebar/content, whisper hairline where a header carries a border. */
 html[data-glass="on"] [data-slot="sidebar-header"],
 html[data-glass="on"] header[data-header-tier],
@@ -253,11 +369,12 @@ html[data-glass="on"] .trellis [data-trellis-part="menu"] {
 }
 
 /* --------------------------------------------------------------------------
- * 6. Quiet floating composer (~16px radius, thin 1px border, no specular highlight)
+ * 6. Floating composer (~16px radius, faint base hairline + directional specular rim)
  * -------------------------------------------------------------------------- */
 
 /* Paint the composer's backdrop on `::before` so `[data-composer]` does not establish a CSS Backdrop Root that would
- * trap child `SlashList` / `PathList` popups from blurring behind them. */
+ * trap child `SlashList` / `PathList` popups from blurring behind them, and draw the 198-style directional corner
+ * highlight rim on `::after` masked to a 1 px ring (no `overflow: hidden` so popups are never clipped). */
 html[data-glass="on"] [data-composer] {
   position: relative;
   z-index: 1;
@@ -284,8 +401,32 @@ html[data-glass="on"] [data-composer]::before {
     background-color 150ms ease;
 }
 
+html[data-glass="on"] [data-composer]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: var(--lg-composer-rim);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  transition: opacity 150ms ease;
+}
+
 html[data-glass="on"] [data-composer]:focus-within::before {
   border-color: var(--lg-composer-border-focus);
+}
+
+html[data-glass="on"] [data-composer]:focus-within::after {
+  background: var(--lg-composer-rim-focus);
 }
 
 /* Floating session-details cards above the composer */
@@ -324,6 +465,31 @@ html[data-glass="on"] [data-slot="command"] {
   backdrop-filter: blur(var(--lg-blur-overlay)) saturate(1.25);
   border-color: var(--lg-hairline);
   box-shadow: var(--lg-shadow-overlay);
+}
+
+/* Subtle directional specular rim on non-scrolling floating popovers & hover cards (matches composer light direction). */
+html[data-glass="on"] [data-slot="popover-content"]:not(.overflow-y-auto):not(.overflow-hidden),
+html[data-glass="on"] [data-slot="hover-card-content"]:not(.overflow-y-auto):not(.overflow-hidden) {
+  position: relative;
+}
+
+html[data-glass="on"] [data-slot="popover-content"]:not(.overflow-y-auto):not(.overflow-hidden)::after,
+html[data-glass="on"] [data-slot="hover-card-content"]:not(.overflow-y-auto):not(.overflow-hidden)::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: var(--lg-overlay-rim);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
 }
 
 /* Command palette mounted inside a dialog or popover inherits the parent backdrop — never double-blur. */
@@ -400,6 +566,7 @@ html[data-glass="on"] [data-slot="sheet-overlay"] {
   html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inner"],
   html[data-glass="on"][data-window-glass="on"] [data-sidebar="rail-surface"],
   html[data-glass="on"][data-window-glass="on"] [data-sidebar="select-bar"],
+  html[data-glass="on"][data-window-glass="on"] [data-glass-header],
   html[data-glass="on"][data-window-glass="on"] footer[data-status-bar] {
     background-color: var(--sidebar);
   }
@@ -453,6 +620,7 @@ html[data-glass="on"] [data-slot="sheet-overlay"] {
   html[data-glass="on"][data-window-glass="on"] [data-slot="sidebar-inner"],
   html[data-glass="on"][data-window-glass="on"] [data-sidebar="rail-surface"],
   html[data-glass="on"][data-window-glass="on"] [data-sidebar="select-bar"],
+  html[data-glass="on"][data-window-glass="on"] [data-glass-header],
   html[data-glass="on"][data-window-glass="on"] footer[data-status-bar] {
     background-color: var(--sidebar);
   }
@@ -479,14 +647,21 @@ html[data-glass="on"] [data-slot="sheet-overlay"] {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+  html[data-glass="on"] [data-composer]::after,
+  html[data-glass="on"] [data-slot="popover-content"]::after,
+  html[data-glass="on"] [data-slot="hover-card-content"]::after {
+    display: none;
+  }
 }
 
-html[data-glass="on"][data-animations="off"] [data-composer]::before {
+html[data-glass="on"][data-animations="off"] [data-composer]::before,
+html[data-glass="on"][data-animations="off"] [data-composer]::after {
   transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-glass="on"] [data-composer]::before {
+  html[data-glass="on"] [data-composer]::before,
+  html[data-glass="on"] [data-composer]::after {
     transition: none;
   }
 }
