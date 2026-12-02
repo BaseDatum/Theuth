@@ -202,9 +202,9 @@ export function Live({ provider, status, error, onAsk, dense }: LiveDocument & {
 
 /**
  * The live page of one document (59 §7.3): `Frame` + `Live`, with the owner's extras around the editor —
- * `above` (a search return), `rail` (beside the body; under `md` below it), `below` (a note's chat panel),
- * and any dialogs/sheets as `children`. `fallback` replaces `Live` while the document cannot be shown
- * (59 §24.y: the knowledge page's read-only markdown view).
+ * `above` (a search return), `rail` (beside the body; under `md` below it), `overlay` (a note's floating
+ * composer dock positioned inside the editor column), and any dialogs/sheets as `children`. `fallback` replaces
+ * `Live` while the document cannot be shown (59 §24.y: the knowledge page's read-only markdown view).
  */
 export function DocumentPage({
   live,
@@ -214,7 +214,7 @@ export function DocumentPage({
   above,
   rail,
   railClassName,
-  below,
+  overlay,
   children,
   actions,
   docId,
@@ -229,7 +229,7 @@ export function DocumentPage({
   rail?: ReactNode
   /** Optional class override for the desktop rail `<aside>` (defaults to `w-[260px]`). */
   railClassName?: string
-  below?: ReactNode
+  overlay?: ReactNode
   children?: ReactNode
   backTo: '/knowledge' | '/notes' | '/notebooks'
   backLabel: string
@@ -256,19 +256,19 @@ export function DocumentPage({
   return (
     <Frame {...frame} actions={bar}>
       <div className="flex min-h-0 flex-1">
-        <div ref={columnRef} tabIndex={-1} data-doc={docId ?? live.provider?.id} className="flex min-w-0 flex-1 flex-col outline-none">
+        <div ref={columnRef} tabIndex={-1} data-doc={docId ?? live.provider?.id} className="relative flex min-w-0 flex-1 flex-col outline-none">
           {live.provider && <ServerBanner provider={live.provider} />}
           {above}
           {fallback ?? <Live {...live} onAsk={onAsk} />}
           {mobile && rail && (
             <section className="max-h-[40%] shrink-0 overflow-y-auto border-t border-border-subtle">{rail}</section>
           )}
+          {overlay}
         </div>
         {!mobile && rail && (
           <aside className={cn('w-[260px] shrink-0 overflow-y-auto border-l border-border-subtle', railClassName)}>{rail}</aside>
         )}
       </div>
-      {below}
       {children}
     </Frame>
   )

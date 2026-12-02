@@ -247,7 +247,7 @@ export function NoteView({
     },
     onError: (e) => toast.error(e.message),
   })
-  // 59 §9.3: the slash item "Ask theuth…" opens the panel with the block named in its composer.
+  // 59 §9.3: the slash item "Ask theuth…" opens the floating composer with the block named in its draft.
   const ask = (block?: string) => {
     if (embedded) {
       // 156 D2: the meeting chat is beside the note — its composer renders the draft store, so the text lands at once.
@@ -256,11 +256,10 @@ export function NoteView({
       return
     }
     if (block) {
-      // The draft is read on the composer's mount (panel closed) or on the re-seed the event asks for (panel open).
-      prefillDraft(chat.session, `about block ${block}: `, [], true)
-      if (chat.open) window.dispatchEvent(new CustomEvent('theuth:note-ask', { detail: { note: id } }))
+      prefillDraft(meetingSession ?? chat.session, `about block ${block}: `, [], true)
     }
     setChat(id, { open: true })
+    window.dispatchEvent(new CustomEvent('theuth:note-ask', { detail: { note: id } }))
   }
   // Popped (`lib/popout.ts`): no second "new window"; the document is the one the main window edits, so both editors
   // follow each other through the document actor like two devices. The chat panel is there too (143 D8).
@@ -374,7 +373,7 @@ export function NoteView({
         ) : null
       }
       railClassName="w-[236px] bg-layer-1/35"
-      below={chat.open && !deleted && !embedded ? <NoteChat note={id} doc={doc} /> : null}
+      overlay={!deleted && !embedded ? <NoteChat note={id} doc={doc} pinnedSession={meetingSession} /> : null}
     >
       <ChatPicker open={attaching} onOpenChange={setAttaching} item={doc} />
       <Snapshots id={id} open={snapshots} onOpenChange={setSnapshots} />

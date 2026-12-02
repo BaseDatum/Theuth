@@ -4,28 +4,25 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { emitTo } from '@tauri-apps/api/event'
-import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { ChevronDown, ChevronUp, MessageSquare } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { HarnessBar } from '@/components/chat/NewChatPane'
 import { FloatingComposerDock } from '@/components/chat/floating/FloatingComposerDock'
 import { shortName, useSessionTitle } from '@/components/chat/floating/SessionChip'
+import { openFloatingSession } from '@/components/chat/floating/openSession'
 import { useLoadedSession, useTurnReply } from '@/components/chat/floating/useTurnReply'
 import { useMesh } from '@/components/tasks/queries'
 import { useTileHost } from '@/components/tiles/host'
 import { useDrafts } from '@/lib/drafts'
 import { useEngineLabel } from '@/lib/owner'
-import { usePanes } from '@/lib/panes'
-import { openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
-import { isTauri } from '@/lib/tauri'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 import { useSessionField, useSessions } from '@/store/sessions'
 import { terminalKey, useTerminalSessions } from '@/store/terminals'
 import { sendTerminalMessage, sessionsForEngine, terminalComposerPlaceholder } from './terminal-composer-model'
+
+export { openFloatingSession as openSessionFromTerminal }
 
 export type TerminalComposerProps = {
   /** Mesh engine id running this standalone shell. */
@@ -38,59 +35,6 @@ export type TerminalComposerProps = {
   popped: boolean
   /** True when rendered inside a Trellis workspace tile pane. */
   inTile: boolean
-}
-
-/**
- * Open `session` from a node terminal without replacing the terminal:
- * - In a Trellis tile pane: split/place the chat pane right beside the terminal tile and focus it.
- * - In a popout window: navigate and focus the main window in Tauri (falling back to a chat popout window in browsers).
- * - In a standalone full-page route: navigate to `/c/$session`.
- */
-export async function openSessionFromTerminal(
-  session: string,
-  opts: {
-    popped: boolean
-    inTile: boolean
-    tileHost: string | null
-    navigate(session: string): void
-  },
-): Promise<void> {
-  if (opts.popped) {
-    if (isTauri()) {
-      try {
-        await emitTo('main', 'navigate', `/c/${encodeURIComponent(session)}`)
-        const main = await WebviewWindow.getByLabel('main')
-        if (main) {
-          await main.show()
-          await main.setFocus()
-          return
-        }
-      } catch {
-        // Fall back to opening a chat popout window if main window IPC is unavailable.
-      }
-    }
-    void openPopout({ kind: 'chat', session })
-    return
-  }
-
-  if (opts.inTile) {
-    const panes = usePanes.getState()
-    if (panes.ws) {
-      const anchor =
-        (opts.tileHost && panes.leaves.includes(opts.tileHost) ? opts.tileHost : null) ??
-        (panes.selected && panes.leaves.includes(panes.selected) ? panes.selected : null) ??
-        panes.focused ??
-        panes.leaves[0] ??
-        null
-      if (!panes.leaves.includes(session) && anchor) {
-        panes.place(anchor, session, 'right')
-      }
-      opts.navigate(session)
-      return
-    }
-  }
-
-  opts.navigate(session)
 }
 
 export function TerminalComposer({ engine, shell, title, popped, inTile }: TerminalComposerProps) {
@@ -213,7 +157,7 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
 
   const openSession = useCallback(
     (targetSession: string) =>
-      void openSessionFromTerminal(targetSession, {
+      void openFloatingSession(targetSession, {
         popped,
         inTile,
         tileHost,
@@ -276,30 +220,6 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
     void qc.invalidateQueries({ queryKey: queryKeys.sessions })
   }
 
-  if (collapsed) {
-    return (
-      <>
-        <div data-terminal-composer-clearance="" aria-hidden className="h-[calc(28px+var(--safe-bottom,0px))] shrink-0" />
-        <div
-          data-terminal-composer-collapsed=""
-          className="absolute right-[calc(12px+var(--safe-right,0px))] bottom-[calc(12px+var(--safe-bottom,0px))] z-30"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            aria-label="Expand composer"
-            onClick={() => setCollapsed(false)}
-            className="wb-glass wb-press flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold"
-          >
-            <MessageSquare className="size-3.5 shrink-0" aria-hidden />
-            <span className="max-w-[10rem] truncate">{session ? shortName(sessionTitle, 20) : 'New session'}</span>
-            <ChevronUp className="size-3.5 shrink-0 opacity-60" aria-hidden />
-          </button>
-        </div>
-      </>
-    )
-  }
-
   return (
     <FloatingComposerDock
       session={session}
@@ -322,17 +242,13 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
         canvasSelector: '.xterm',
       }}
       stripExtra={session === null ? <HarnessBar engine={engine} compact /> : null}
-      stripEnd={
-        <button
-          type="button"
-          aria-label="Collapse composer"
-          title="Collapse composer"
-          onClick={() => setCollapsed(true)}
-          className="wb-glass wb-press ml-auto flex size-8 shrink-0 items-center justify-center rounded-full"
-        >
-          <ChevronDown className="size-4" aria-hidden />
-        </button>
-      }
+      collapsible={{
+        collapsed,
+        onCollapsedChange: setCollapsed,
+        collapsedLabel: session ? shortName(sessionTitle, 20) : 'New session',
+        collapsedMarker: 'data-terminal-composer-collapsed',
+        clearanceClassName: 'h-[calc(28px+var(--safe-bottom,0px))] shrink-0',
+      }}
       placeholder={terminalComposerPlaceholder(session, title)}
       deliver={deliver}
       onSent={onSent}
