@@ -2564,7 +2564,65 @@ impl Message<Snapshots> for DocumentActor {
     }
 }
 
-/// `ask` → `Result<ImportOutcome, String>`: import a kept snapshot's markdown as one diff transaction (§4.6: not a rewind).
+/// `ask` → `Result<String, String>`: read-only lossy markdown preview of a kept snapshot (§4.6).
+#[derive(Clone, Debug)]
+pub struct SnapshotMarkdown {
+    /// Document.
+    pub doc: DocId,
+    /// `SnapshotInfo.name`.
+    pub snapshot: String,
+}
+
+impl Message<SnapshotMarkdown> for DocumentActor {
+    type Reply = DelegatedReply<Result<String, String>>;
+
+    async fn handle(
+        &mut self,
+        m: SnapshotMarkdown,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let (kind, fragment) = match self.open.get(&m.doc) {
+            Some(o) => (o.meta.kind, o.meta.fragment.clone()),
+            None => match self.store.read_meta(&m.doc) {
+                Ok(meta) => (meta.kind, meta.fragment),
+                Err(e) => {
+                    tx.send(Err(format!("{e:#}")));
+                    return reply;
+                }
+            },
+        };
+        if kind == DocKind::Whiteboard {
+            tx.send(Err(crate::wb::DOC_REFUSAL.into()));
+            return reply;
+        }
+        if kind == DocKind::Deck {
+            tx.send(Err(crate::deck::DOC_REFUSAL.into()));
+            return reply;
+        }
+        let bytes = match self.store.read_snapshot(&m.doc, &m.snapshot) {
+            Ok(b) => b,
+            Err(e) => {
+                tx.send(Err(format!("{e:#}")));
+                return reply;
+            }
+        };
+        // Render via a throwaway mirror in the helper — never touches the live document.
+        let helper = self.helper.clone();
+        tokio::spawn(async move {
+            let tmp = DocId::new();
+            helper.open(&tmp, &bytes, &fragment).log("open snapshot");
+            let md = helper.markdown(&tmp).await;
+            helper.close(&tmp).log("close snapshot");
+            tx.send(md.map_err(|e| e.to_string()));
+        });
+        reply
+    }
+}
+
+/// `ask` → `Result<ImportOutcome, String>`: snapshot the current state as `before-restore`, then
+/// import a kept snapshot's markdown as one diff transaction (§4.6: not a rewind).
 #[derive(Clone, Debug)]
 pub struct Restore {
     /// Document.
@@ -2623,6 +2681,8 @@ impl Message<Restore> for DocumentActor {
         };
         // The snapshot's markdown comes from a throwaway mirror in the helper. The import is the
         // owner's (not `File`): a restore changes the document, so the derived file must follow it.
+        // Snapshot the current state as `before-restore` right before applying so every restore is
+        // reversible from history even after undo history is gone.
         let helper = self.helper.clone();
         let me = ctx.actor_ref().clone();
         tokio::spawn(async move {
@@ -2631,15 +2691,24 @@ impl Message<Restore> for DocumentActor {
             let md = helper.markdown(&tmp).await;
             helper.close(&tmp).log("close snapshot");
             let r = match md {
-                Ok(markdown) => me
-                    .ask(ImportMarkdown {
-                        doc: m.doc,
-                        markdown,
-                        by: Principal::Owner { device: None },
-                        mode: ImportMode::Diff,
+                Ok(markdown) => match me
+                    .ask(Snapshot {
+                        doc: m.doc.clone(),
+                        label: "before-restore".to_owned(),
                     })
                     .await
-                    .map_err(|e| e.to_string()),
+                {
+                    Ok(()) => me
+                        .ask(ImportMarkdown {
+                            doc: m.doc,
+                            markdown,
+                            by: Principal::Owner { device: None },
+                            mode: ImportMode::Diff,
+                        })
+                        .await
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                },
                 Err(e) => Err(e.to_string()),
             };
             tx.send(r);

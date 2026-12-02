@@ -2760,3 +2760,234 @@ async fn doc_read_annotates_note_cells_through_the_hook() {
     );
     stop(actor).await;
 }
+
+#[tokio::test]
+async fn snapshot_markdown_preview_is_read_only_and_exposed_over_rpc() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+    let actor = start_in(rt.clone(), dir.path(), DocumentsConfig::default()).await;
+
+    let created = actor
+        .ask(CreateNote {
+            title: "Plan".into(),
+            markdown: "# Plan\n\nVersion one\n".into(),
+            by: Principal::Owner { device: None },
+            home: document::Homing::Here,
+        })
+        .await
+        .unwrap();
+    let id = created.id;
+
+    actor
+        .ask(document::Snapshot {
+            doc: id.clone(),
+            label: "v1".into(),
+        })
+        .await
+        .unwrap();
+
+    actor
+        .ask(ImportMarkdown {
+            doc: id.clone(),
+            markdown: "# Plan\n\nVersion two\n".into(),
+            by: Principal::Owner { device: None },
+            mode: ImportMode::Diff,
+        })
+        .await
+        .unwrap();
+
+    let snaps = actor
+        .ask(document::Snapshots { doc: id.clone() })
+        .await
+        .unwrap();
+    let v1 = snaps
+        .iter()
+        .find(|s| s.label == "v1")
+        .expect("v1 snapshot present");
+
+    // Actor message renders the kept snapshot read-only without disturbing the live document.
+    let preview = actor
+        .ask(document::SnapshotMarkdown {
+            doc: id.clone(),
+            snapshot: v1.name.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(preview.contains("Version one"), "{preview}");
+    assert!(!preview.contains("Version two"), "{preview}");
+
+    let live_md = actor
+        .ask(document::Markdown {
+            doc: id.clone(),
+            blocks: None,
+            annotate: false,
+        })
+        .await
+        .unwrap();
+    assert!(live_md.contains("Version two"), "{live_md}");
+    assert!(!live_md.contains("Version one"), "{live_md}");
+
+    // RPC wire path (`doc_snapshot_markdown`) returns the same markdown and is owner-only.
+    assert!(
+        !rpc_core::GUEST_METHODS.contains(&"doc_snapshot_markdown"),
+        "doc_snapshot_markdown must remain owner-only like doc_snapshots"
+    );
+    let methods: jsonrpsee::Methods = document::rpc_module(rpc_core::Server::new(rt)).module.into();
+    let req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "doc_snapshot_markdown",
+        "params": [&id, &v1.name],
+        "id": 1
+    });
+    let (resp, _) = methods.raw_json_request(&req.to_string(), 1).await.unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(resp.get()).unwrap();
+    assert_eq!(parsed["result"].as_str(), Some(preview.as_str()), "{parsed}");
+
+    // Missing and invalid snapshot names fail cleanly.
+    let missing = actor
+        .ask(document::SnapshotMarkdown {
+            doc: id.clone(),
+            snapshot: "does-not-exist".into(),
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(missing.contains("no snapshot"), "{missing}");
+
+    let bad_path = actor
+        .ask(document::SnapshotMarkdown {
+            doc: id.clone(),
+            snapshot: "../meta".into(),
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(bad_path.contains("bad snapshot name"), "{bad_path}");
+
+    stop(actor).await;
+}
+
+#[tokio::test]
+async fn restore_snapshots_current_state_before_overwriting() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let actor = start(dir.path()).await;
+
+    let created = actor
+        .ask(CreateNote {
+            title: "Draft".into(),
+            markdown: "# Draft\n\nFirst draft\n".into(),
+            by: Principal::Owner { device: None },
+            home: document::Homing::Here,
+        })
+        .await
+        .unwrap();
+    let id = created.id;
+
+    actor
+        .ask(document::Snapshot {
+            doc: id.clone(),
+            label: "v1".into(),
+        })
+        .await
+        .unwrap();
+
+    actor
+        .ask(ImportMarkdown {
+            doc: id.clone(),
+            markdown: "# Draft\n\nSecond draft\n".into(),
+            by: Principal::Owner { device: None },
+            mode: ImportMode::Diff,
+        })
+        .await
+        .unwrap();
+
+    // Restoring a missing snapshot fails without polluting history with a `before-restore` entry.
+    assert!(
+        actor
+            .ask(document::Restore {
+                doc: id.clone(),
+                snapshot: "missing-snap".into(),
+            })
+            .await
+            .is_err()
+    );
+    let snaps_before = actor
+        .ask(document::Snapshots { doc: id.clone() })
+        .await
+        .unwrap();
+    assert!(
+        !snaps_before.iter().any(|s| s.label == "before-restore"),
+        "failed restore must not create a before-restore snapshot: {snaps_before:?}"
+    );
+    let v1 = snaps_before
+        .iter()
+        .find(|s| s.label == "v1")
+        .expect("v1 snapshot present")
+        .name
+        .clone();
+
+    // Ensure the safety snapshot gets a strictly newer timestamp than v1.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    actor
+        .ask(document::Restore {
+            doc: id.clone(),
+            snapshot: v1,
+        })
+        .await
+        .unwrap();
+
+    let after_restore = actor
+        .ask(document::Markdown {
+            doc: id.clone(),
+            blocks: None,
+            annotate: false,
+        })
+        .await
+        .unwrap();
+    assert!(after_restore.contains("First draft"), "{after_restore}");
+    assert!(!after_restore.contains("Second draft"), "{after_restore}");
+
+    let snaps_after = actor
+        .ask(document::Snapshots { doc: id.clone() })
+        .await
+        .unwrap();
+    let safety = snaps_after
+        .iter()
+        .find(|s| s.label == "before-restore")
+        .expect("restore must capture a before-restore snapshot first");
+
+    let safety_md = actor
+        .ask(document::SnapshotMarkdown {
+            doc: id.clone(),
+            snapshot: safety.name.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(safety_md.contains("Second draft"), "{safety_md}");
+    assert!(!safety_md.contains("First draft"), "{safety_md}");
+
+    // Restoring the `before-restore` snapshot recovers the pre-restore version.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    actor
+        .ask(document::Restore {
+            doc: id.clone(),
+            snapshot: safety.name.clone(),
+        })
+        .await
+        .unwrap();
+    let recovered = actor
+        .ask(document::Markdown {
+            doc: id.clone(),
+            blocks: None,
+            annotate: false,
+        })
+        .await
+        .unwrap();
+    assert!(recovered.contains("Second draft"), "{recovered}");
+    assert!(!recovered.contains("First draft"), "{recovered}");
+
+    stop(actor).await;
+}

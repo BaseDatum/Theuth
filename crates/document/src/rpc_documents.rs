@@ -54,6 +54,13 @@ pub trait DocumentDocumentsApi {
     /// Kept snapshots of `doc`, newest first (59 §4.6).
     #[method(name = "doc_snapshots")]
     async fn doc_snapshots(&self, doc: document::DocId) -> RpcResult<Vec<document::SnapshotInfo>>;
+    /// Read-only lossy markdown preview of a kept snapshot of `doc` (59 §4.6).
+    #[method(name = "doc_snapshot_markdown")]
+    async fn doc_snapshot_markdown(
+        &self,
+        doc: document::DocId,
+        snapshot: String,
+    ) -> RpcResult<String>;
     /// Whether the documents helper (`theuth-documents-<version>` beside `t`, 59 §3.2) is there and how its
     /// process is doing (`process`: `running` | `crashed{stderr}` | `missing` | `starting`); a missing or
     /// crashed helper disables notes, knowledge editing and meeting notes. Answers whether documents run or not.
@@ -179,6 +186,18 @@ impl DocumentDocumentsApiServer for Server {
 
     async fn doc_snapshots(&self, doc: document::DocId) -> RpcResult<Vec<document::SnapshotInfo>> {
         doc_send(&documents()?, document::Snapshots { doc }).await
+    }
+
+    async fn doc_snapshot_markdown(
+        &self,
+        doc: document::DocId,
+        snapshot: String,
+    ) -> RpcResult<String> {
+        doc_send(
+            &documents()?,
+            document::SnapshotMarkdown { doc, snapshot },
+        )
+        .await
     }
 
     async fn documents_status(&self) -> RpcResult<document::HelperStatus> {
