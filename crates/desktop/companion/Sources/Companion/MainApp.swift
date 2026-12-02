@@ -5,6 +5,12 @@ import CompanionCore
 enum MainApp {
     static let bundleID = AnyAppSession.mainAppBundleID
 
+    /// Whether `bundleId` belongs to any theuth main-app build (`io.theuth.mac` or `io.theuth.mac.*`),
+    /// explicitly excluding the companion itself (`io.theuth.mac.companion`).
+    static func isTheuthApp(bundleId: String?) -> Bool {
+        AnyAppSession.isTheuthApp(bundleId: bundleId)
+    }
+
     /// The running main app, if any (several copies → the first).
     static func running() -> NSRunningApplication? {
         NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first { !$0.isTerminated }

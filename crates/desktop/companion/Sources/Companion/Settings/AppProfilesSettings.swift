@@ -3,7 +3,7 @@ import CompanionCore
 import SwiftUI
 import TheuthKit
 
-/// 153 §14.3 / §9.1 (D2): Settings › Dictation › "Dictate anywhere" + "Apps" — the ⌃⌥D switch and its Keys row, the gesture
+/// 153 §14.3 / §9.1 (D2): Settings › Dictation › "Dictate anywhere" + "Apps" — the ⌘D switch and its Keys row, the gesture
 /// picker, the Accessibility status, the per-app profile rows (`ModeKeySettings.appProfiles`: terminal · polish · learn) with
 /// the "Other apps" default row, and the delivery toggles (`leaveTextOnClipboard`, `checkPasteLanded`, media pause §8.6).
 struct AppProfilesSection: View {

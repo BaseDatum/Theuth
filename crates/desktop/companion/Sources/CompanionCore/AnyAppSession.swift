@@ -1,7 +1,7 @@
 import Foundation
 import TheuthKit
 
-/// 153 §3.2 / §13: one ⌃⌥D gesture's decisions, pure. Pure dictation (owner ruling 2026-12-02: no rewrite LLM):
+/// 153 §3.2 / §13: one ⌘D gesture's decisions, pure. Pure dictation (owner ruling 2026-12-02: no rewrite LLM):
 /// the controller reads AX into `AXSnapshot`, resolves the `AppProfile` and asks this value what to do — refuse at
 /// the press or dictate (direct insertion or the clipboard lease per utterance), replacing any selection at the cursor.
 public struct AnyAppSession: Equatable, Sendable {
@@ -55,14 +55,27 @@ public struct AnyAppSession: Equatable, Sendable {
 
     /// The main desktop app's bundle identifier (`theuth.app`, `crates/desktop/tauri.conf.json`).
     public static let mainAppBundleID = "io.theuth.mac"
-    /// The companion's own bundle identifier.
+    /// The companion's own bundle identifier (`scripts/bundle-companion.sh`).
     public static let companionBundleID = "io.theuth.mac.companion"
-    /// The main app's default composer dictate shortcut (`Control+D` in `crates/desktop/ui/src/lib/shortcuts.ts`).
-    public static let defaultAppDictateChord = Chord(chars: "d", keyCode: 2, modifiers: .control)
+    /// The main app's default composer dictate shortcut (`Mod+D` → `⌘D` on macOS in `crates/desktop/ui/src/lib/shortcuts.ts`).
+    public static let defaultAppDictateChord = Chord(chars: "d", keyCode: 2, modifiers: .command)
+
+    /// Pure helper: whether `bundleId` belongs to ANY theuth main-app build (`io.theuth.mac` or a dev/variant
+    /// build like `io.theuth.mac.glass198dev`), explicitly excluding the companion's own bundle ID
+    /// (`io.theuth.mac.companion`).
+    public static func isTheuthApp(
+        bundleId: String?,
+        mainAppBundleId: String = mainAppBundleID,
+        companionBundleId: String? = companionBundleID
+    ) -> Bool {
+        guard let bundleId, !bundleId.isEmpty else { return false }
+        if let companionBundleId, bundleId == companionBundleId { return false }
+        return bundleId == mainAppBundleId || bundleId.hasPrefix(mainAppBundleId + ".")
+    }
 
     /// The refusal copy (§3.2 state table / §13.8).
     public static let refusalPrefix = "Nothing to type into — "
-    public static let ownWindowHint = "Use Ctrl+D here"
+    public static let ownWindowHint = "Use ⌘D here"
     public static let companionWindowHint = "Nothing to type into — companion window"
     public static let lockedHint = "Screen locked"
     public static let blindHint = "Accessibility off — pasting blind"
@@ -77,8 +90,9 @@ public struct AnyAppSession: Equatable, Sendable {
     /// or refuse.
     ///
     /// When `appDictateChord` is `nil` (the main app keeps its `dictate` binding in WebView `localStorage`, not shared
-    /// with the companion), the companion yields unconditionally while `mainAppBundleId` is frontmost so any shared
-    /// chord — default `⌃D` or user-rebound — reaches the main app untouched and can also be recorded in its Settings.
+    /// with the companion), the companion yields unconditionally while any theuth main-app build (`isTheuthApp`) is
+    /// frontmost so any shared chord — default `⌘D` or user-rebound — reaches the main app untouched and can also be
+    /// recorded in its Settings.
     public static func hotkeyDecision(
         frontmostBundleId: String?,
         companionChord: Chord?,
@@ -87,7 +101,7 @@ public struct AnyAppSession: Equatable, Sendable {
         companionBundleId: String? = companionBundleID
     ) -> HotkeyDecision {
         guard let companionChord else { return .yield }
-        if frontmostBundleId == mainAppBundleId {
+        if isTheuthApp(bundleId: frontmostBundleId, mainAppBundleId: mainAppBundleId, companionBundleId: companionBundleId) {
             guard let appDictateChord, companionChord != appDictateChord else { return .yield }
             return .refuse(hint: ownWindowHint(for: appDictateChord))
         }

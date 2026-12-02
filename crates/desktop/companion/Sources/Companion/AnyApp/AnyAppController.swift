@@ -2,7 +2,7 @@ import AppKit
 import CompanionCore
 import TheuthKit
 
-/// 153 §3.2 / §13: dictate ANYWHERE. `PointController` owns the gesture (⌃⌥D is its third mode key); this controller owns
+/// 153 §3.2 / §13: dictate ANYWHERE. `PointController` owns the gesture (⌘D is its third mode key); this controller owns
 /// the target: the AX capture at the press, D1's verdict → `AnyAppSession`, the delivery of every closed utterance (direct
 /// `kAXSelectedText` or the clipboard lease + ⌘V posted to the app's pid), the verification reads, "send it"'s Return,
 /// "scratch that", polish per app profile, the §13.5 failure card and the §8.6 media toggle.
@@ -46,8 +46,8 @@ final class AnyAppController {
         card.model.onAction = { [weak self] a in self?.cardAction(a) }
     }
 
-    /// The table's ⌃⌥D as the pill prints it.
-    static var chordSymbol: String { SettingsModel.shared.value.keys.chord(for: .dictateAnywhere)?.symbol ?? "⌃⌥D" }
+    /// The table's ⌘D as the pill prints it.
+    static var chordSymbol: String { SettingsModel.shared.value.keys.chord(for: .dictateAnywhere)?.symbol ?? "⌘D" }
 
     /// Registered when on. Default (key never written): on once Accessibility is granted, off until then (the brief's
     /// rule); an explicit switch wins either way (§13.7: pasting blind works without the grant).
@@ -77,7 +77,7 @@ final class AnyAppController {
         let (t, snapshot, selection): (AXTarget?, AXSnapshot, String?) = dryRun ? (nil, AXSnapshot(), nil) : AXTarget.capture()
         target = t
         let isCompanion = t.map { $0.pid == getpid() } ?? false
-        let isMainApp = !isCompanion && (t?.app.bundleIdentifier == MainApp.bundleID || snapshot.appBundleId == MainApp.bundleID)
+        let isMainApp = !isCompanion && (MainApp.isTheuthApp(bundleId: t?.app.bundleIdentifier) || MainApp.isTheuthApp(bundleId: snapshot.appBundleId))
         let profile = AppProfiles.resolve(bundleId: snapshot.appBundleId, name: t?.app.localizedName, in: ModeKeySettings.appProfiles(Settings.defaults))
         let s = AnyAppSession(
             snapshot: snapshot,

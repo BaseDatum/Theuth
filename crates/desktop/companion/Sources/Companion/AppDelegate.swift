@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // One-time orphaned KeyboardShortcuts cleanup and global hotkey startup.
         if !Flags.anyProbe { Hotkeys.start(SettingsModel.shared) }
         installW1(rail: rail, attention: panel) // agents panel (mouse/menu), rail pills' clicks, W1 probes
-        installPointAndSay() // the 3 global hotkeys (Dictation ⌃⌥D, Agent ⌃⇧Space, Point & ask ⌃S) + probes
+        installPointAndSay() // the 3 global hotkeys (Dictation ⌘D, Agent ⌃⇧Space, Point & ask ⌃S) + probes
         island.install() // 149 W3
         store.onAskBar = { [weak self] in
             self?.panel.close(returnKey: false)

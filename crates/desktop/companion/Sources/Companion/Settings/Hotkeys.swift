@@ -4,7 +4,7 @@ import CompanionCore
 import KeyboardShortcuts
 
 /// The `anywhere` scope: macOS reserved list, the "another app holds it" probe, and startup cleanup of orphaned
-/// `KeyboardShortcuts_*` defaults for removed global hotkeys. The three active global hotkeys (Dictation `⌃⌥D`,
+/// `KeyboardShortcuts_*` defaults for removed global hotkeys. The three active global hotkeys (Dictation `⌘D`,
 /// Agent `⌃⇧Space`, Point & ask `⌃S`) are registered by `PointController.applyHotkey`.
 @MainActor
 enum Hotkeys {
