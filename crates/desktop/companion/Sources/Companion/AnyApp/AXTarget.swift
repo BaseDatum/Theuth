@@ -35,7 +35,7 @@ struct AXTarget {
         if let w = element.attribute(kAXWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID() {
             snapshot.windowTitle = unsafeDowncast(w, to: AXUIElement.self).string(kAXTitleAttribute)
         }
-        // §13.6: a non-empty selection enters rewrite mode; a secure field's selection is never read.
+        // A secure field's selection is never read.
         let selection = snapshot.secure ? nil : element.string(kAXSelectedTextAttribute).flatMap { $0.isEmpty ? nil : $0 }
         return (app.map { AXTarget(app: $0, element: element) }, snapshot, selection)
     }

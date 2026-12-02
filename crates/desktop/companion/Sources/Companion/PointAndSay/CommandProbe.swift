@@ -40,7 +40,7 @@ enum CommandProbe {
     /// The §10.3 sequence: the request, four `ToolCallStarted`s with `purpose`, two finished, one approval, the ✓ line.
     static func commandState(_ kind: String) -> AnswerCardState? {
         var s = AnswerCardState()
-        s.begin(question: "move today's screenshots into Desktop/Shots and make a reminder to review them at six", kind: .command)
+        s.begin(question: "move today's screenshots into Desktop/Shots and make a reminder to review them at six")
         s.session = "probe-desk"
         s.status = "heard → working"
         if kind == "heard" { return s }
@@ -70,10 +70,10 @@ enum CommandProbe {
         }
     }
 
-    /// The §12.2 anatomies for the ask card.
+    /// The §12.2 anatomies for the answer card.
     static func cardState(_ kind: String) -> AnswerCardState? {
         var s = AnswerCardState()
-        s.begin(question: "why does the onset test fail", kind: .voiceNote)
+        s.begin(question: "why does the onset test fail", point: true)
         s.session = "probe-desk"
         s.tools = ["read_file", "code_symbol", "cargo test -p voice"]
         s.text = """

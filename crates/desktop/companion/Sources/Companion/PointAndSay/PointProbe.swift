@@ -57,10 +57,8 @@ enum PointProbe {
             for p in pts { samples.append(PointerSample(tMs: t, x: Float(p.x), y: Float(p.y), pen: true)); t += 1000 / 60 }
         }
         c.overlays.reveal(catchMouse: false)
-        c.pill.state.reset(chord: "⌃S")
-        c.pill.state.text = "probe — do not act"
-        c.pill.show(near: NSEvent.mouseLocation)
-        PointLog.write("overlays revealed: \(c.overlays.count) displays \(c.overlays.frames.map { "\($0.key)=\($0.value)" }.sorted()) pill=\(c.pill.panel.frame)")
+        PillController.shared.show(PillContent(mode: .point, label: "Point & ask", finals: "probe — do not act", status: "listening…", recording: true))
+        PointLog.write("overlays revealed: \(c.overlays.count) displays \(c.overlays.frames.map { "\($0.key)=\($0.value)" }.sorted()) pill=\(PillController.shared.anchorFrame)")
         // Animate the trail at 60 Hz for ~2 s, display after display.
         for i in stride(from: 1, through: samples.count, by: 1) {
             c.overlays.draw(samples: Array(samples.prefix(i)), displays: displays)
@@ -114,56 +112,40 @@ enum PointProbe {
         PointLog.write("dictation after stop: text=\"\(t2)\" phase=\(c.dictation.phase) error=\(c.dictation.error ?? "nil")")
         if let f = reply?.files.first { try? FileManager.default.removeItem(at: overviewCopy); try? FileManager.default.copyItem(atPath: f, toPath: overviewCopy.path); PointLog.write("overview copied to \(overviewCopy.path)") }
         // The answer card, not key, with a canned reply (nothing was sent).
-        c.pill.hide()
-        c.card.state.begin(question: "probe — do not act")
+        PillController.shared.dismiss()
+        c.card.state.begin(question: "probe — do not act", point: true)
         c.card.state.status = "replied"
         c.card.state.text = "Probe: this card shows the desk's streamed reply. Nothing was sent — the probe stopped before desk_open."
         c.card.show(near: NSEvent.mouseLocation, key: false)
         PointLog.write("answer card shown (not key): frame=\(c.card.panel.frame) visible=\(c.card.isVisible) key=\(c.card.panel.isKeyWindow); stopped before desk_open — nothing sent")
 
-        // Gesture phase: the real driver — press → Armed → tick → Holding → the sampler over the real pointer, the pill
-        // following it, the tone through `feed` → release → the Stop sequence — with `dryRun`, which stops it before
-        // `desk_open` even if the model hears words in a tone. No hotkey, no microphone, no Esc registration.
+        // Gesture phase: press → Armed → tick → Holding → sampler over pointer → release → Stop sequence (dryRun stops before desk_open).
         try? await Task.sleep(for: .seconds(4))
         c.card.hide(returnKey: false)
         c.dryRun = true
-        c.keyDown()
+        c.keyDown(.point)
         try? await Task.sleep(for: .milliseconds(400))
-        PointLog.write("gesture: after 400 ms state=\(c.state) overlays=\(c.overlays.revealed) pill=\(c.pill.isVisible) samples=\(c.sampler.samples.count) point.slice=\(store.point.map { "\($0.state)" } ?? "nil")")
-        // 149i §P: the pill sits in the island area of the pointer's display — the island anchor's centre line, under the
-        // notch or in the fallback slot under the menu bar — and stays put while the pointer moves.
+        PointLog.write("gesture: after 400 ms state=\(c.state) overlays=\(c.overlays.revealed) pill=\(PillController.shared.isVisible) samples=\(c.sampler.samples.count) point.slice=\(store.point.map { "\($0.state)" } ?? "nil")")
         let mouse0 = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse0) } ?? NSScreen.main!
-        let anchor = IslandGeometry.anchor(on: screen, forceNoNotch: false, fakeNotch: false)
-        let pill0 = c.pill.panel.frame
-        let wantTop = anchor.notch ? anchor.rect.minY - 6 : anchor.rect.maxY
-        PointLog.write("PILL AREA: pointer=\(mouse0) island anchor=\(anchor.rect) notch=\(anchor.notch) pill=\(pill0) (want midX=\(anchor.rect.midX) maxY=\(wantTop))")
+        let pill0 = PillController.shared.anchorFrame
+        PointLog.write("PILL AREA: pointer=\(mouse0) screen=\(screen.visibleFrame) pill=\(pill0)")
         let trusted = AXIsProcessTrusted()
-        var pillFrames: [NSRect] = []
         for i in 0..<20 {
             let start = i * VoiceRecorder.chunk
             c.feed((0..<VoiceRecorder.chunk).map { j in Int16(sin(2 * .pi * 440 * Double(start + j) / VoiceRecorder.sampleRate) * 0.3 * 32767) })
             if trusted, i % 4 == 0 {
-                // Walk the synthetic pointer around this display (far from the pill) while the gesture is live.
                 let v = screen.visibleFrame
                 let p = NSPoint(x: v.minX + 120 + CGFloat(i) * 80, y: v.minY + 120 + CGFloat(i) * 40)
                 if let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: p.x, y: NSScreen.screens[0].frame.maxY - p.y), mouseButton: .left) { e.post(tap: .cghidEventTap) }
             }
-            if i == 8 {
-                let shot = Process(); shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                shot.arguments = ["-x", "-o", "-l", "\(c.pill.panel.windowNumber)", "/tmp/149i-pill-notch-area.png"]; try? shot.run()
-            }
             try? await Task.sleep(for: .milliseconds(100))
-            pillFrames.append(c.pill.panel.frame)
         }
-        let moved = pillFrames.contains { abs($0.midX - pill0.midX) > 0.5 || abs($0.maxY - pill0.maxY) > 0.5 }
-        let inArea = abs(pill0.midX - anchor.rect.midX) <= 0.5 && abs(pill0.maxY - wantTop) <= 0.5
-        PointLog.write("PILL AREA: pointer now \(NSEvent.mouseLocation) (moved \(trusted ? "synthetically" : "not — AX untrusted")); pill frames over the gesture: \(Set(pillFrames.map { "\($0)" }).sorted()) → \(inArea && !moved ? "PASS" : "FAIL") (inArea=\(inArea) moved=\(moved)); PNG /tmp/149i-pill-notch-area.png")
         if trusted, let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: mouse0.x, y: NSScreen.screens[0].frame.maxY - mouse0.y), mouseButton: .left) { e.post(tap: .cghidEventTap) }
         let sampled = c.sampler.samples.count
-        c.keyUp()
+        c.keyUp(.point)
         try? await Task.sleep(for: .seconds(3))
-        PointLog.write("gesture: released after ~2.4 s with \(sampled) samples → state=\(c.state) overlays=\(c.overlays.revealed) card=\(c.card.isVisible) pill=\(c.pill.isVisible) hint=\"\(c.pill.state.hint)\" point.slice=\(store.point.map { "\($0.state)" } ?? "nil")")
+        PointLog.write("gesture: released after ~2.4 s with \(sampled) samples → state=\(c.state) overlays=\(c.overlays.revealed) card=\(c.card.isVisible) pill=\(PillController.shared.isVisible) hint=\"\(c.lastHint)\" point.slice=\(store.point.map { "\($0.state)" } ?? "nil")")
         await holdScenarios(store: store, controller: c)
     }
 
@@ -207,7 +189,7 @@ enum PointProbe {
                 if let e = escAtMs, !escSent, Date().timeIntervalSince(t0) * 1000 >= Double(e) {
                     escSent = true
                     c.send(.esc)
-                    PointLog.write("ESC DURING HOLD: Esc at repeat \(repeats) → state=\(c.state) overlays=\(c.overlays.revealed) pill=\(c.pill.isVisible) hint=\"\(c.pill.state.hint)\"")
+                    PointLog.write("ESC DURING HOLD: Esc at repeat \(repeats) → state=\(c.state) overlays=\(c.overlays.revealed) pill=\(PillController.shared.isVisible) hint=\"\(c.lastHint)\"")
                 }
                 if snapshot, shot == nil, repeats == 25 {
                     let samples = c.sampler.samples
@@ -229,7 +211,7 @@ enum PointProbe {
         let r0 = await hold(ms: 1500, tone: true, snapshot: true)
         await settle(3)
         let a0 = await active()
-        PointLog.write("HOLD result: \(r0) repeats → gestures=\(c.gesture - g0) state=\(c.state) hint=\"\(c.pill.state.hint)\" overlays=\(c.overlays.revealed) dictation.phase=\(c.dictation.phase) dictation_status.active=\(a0 ?? "nil")")
+        PointLog.write("HOLD result: \(r0) repeats → gestures=\(c.gesture - g0) state=\(c.state) hint=\"\(c.lastHint)\" overlays=\(c.overlays.revealed) dictation.phase=\(c.dictation.phase) dictation_status.active=\(a0 ?? "nil")")
         PointLog.write("ASSERT HOLD one gesture, idle after the Stop sequence, slot free: \((c.gesture - g0 == 1 && c.state == .idle && a0 == nil) ? "PASS" : "FAIL")")
 
         let held: String
@@ -239,7 +221,7 @@ enum PointProbe {
         let r1 = await hold(ms: 1500, tone: false)
         await settle()
         let a1 = await active()
-        PointLog.write("REFUSED HOLD result: \(r1) repeats → gestures=\(c.gesture - g1) state=\(c.state) hint=\"\(c.pill.state.hint)\" overlays=\(c.overlays.revealed) dictation_status.active=\(a1 ?? "nil") (the probe's \(held))")
+        PointLog.write("REFUSED HOLD result: \(r1) repeats → gestures=\(c.gesture - g1) state=\(c.state) hint=\"\(c.lastHint)\" overlays=\(c.overlays.revealed) dictation_status.active=\(a1 ?? "nil") (the probe's \(held))")
         PointLog.write("ASSERT REFUSED HOLD one gesture, idle, the probe's dictation untouched: \((c.gesture - g1 == 1 && c.state == .idle && a1 == held) ? "PASS" : "FAIL")")
         do { try await store.client.dictationStop(id: held) } catch { PointLog.write("dictation_stop \(held) failed: \(error)") }
         await settle()
@@ -267,7 +249,7 @@ enum PointProbe {
         c.probeStartDelay = .zero
         await settle(4)
         let a3 = await active()
-        PointLog.write("RELEASE BEFORE START result: gestures=\(c.gesture - g3) state=\(c.state) hint=\"\(c.pill.state.hint)\" dictation.phase=\(c.dictation.phase) dictation_status.active=\(a3 ?? "nil")")
+        PointLog.write("RELEASE BEFORE START result: gestures=\(c.gesture - g3) state=\(c.state) hint=\"\(c.lastHint)\" dictation.phase=\(c.dictation.phase) dictation_status.active=\(a3 ?? "nil")")
         PointLog.write("ASSERT RELEASE BEFORE START idle, slot free: \((c.gesture - g3 == 1 && c.state == .idle && a3 == nil) ? "PASS" : "FAIL")")
         if let leaked = a3, leaked != "rpc-failed" {
             do { try await store.client.dictationStop(id: leaked); PointLog.write("cleanup: stopped the leaked dictation \(leaked)") }
@@ -278,10 +260,10 @@ enum PointProbe {
         PointLog.write("ESC DURING HOLD: key-down, auto-repeat every 30 ms with the tone, Esc at 500 ms, held 300 ms more, key-up")
         let g4 = c.gesture
         let r4 = await hold(ms: 800, tone: true, escAtMs: 500)
-        let afterEsc = (state: c.state, overlays: c.overlays.revealed, hint: c.pill.state.hint)
+        let afterEsc = (state: c.state, overlays: c.overlays.revealed, hint: c.lastHint)
         await settle()
         let a4 = await active()
-        PointLog.write("ESC DURING HOLD result: \(r4) repeats → gestures=\(c.gesture - g4) state=\(c.state) overlays=\(c.overlays.revealed) hint=\"\(c.pill.state.hint)\" dictation.phase=\(c.dictation.phase) dictation_status.active=\(a4 ?? "nil")")
+        PointLog.write("ESC DURING HOLD result: \(r4) repeats → gestures=\(c.gesture - g4) state=\(c.state) overlays=\(c.overlays.revealed) hint=\"\(c.lastHint)\" dictation.phase=\(c.dictation.phase) dictation_status.active=\(a4 ?? "nil")")
         let pass4 = c.gesture - g4 == 1 && afterEsc.state == .idle && !afterEsc.overlays && afterEsc.hint == PointMachine.hint && c.state == .idle && a4 == nil
         PointLog.write("ASSERT ESC DURING HOLD one gesture, idle with the hint at the Esc, overlays down, slot free, key-up ignored: \(pass4 ? "PASS" : "FAIL")")
         if let leaked = a4, leaked != "rpc-failed" {

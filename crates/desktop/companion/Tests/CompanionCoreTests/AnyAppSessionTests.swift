@@ -15,9 +15,9 @@ struct AnyAppSessionTests {
         #expect(AnyAppSession(snapshot: AXSnapshot(role: "AXMenuItem"), profile: mail).entry == .refused(hint: "Nothing to type into — menu item"))
         #expect(AnyAppSession(snapshot: field(), profile: mail, ownWindow: true).entry == .refused(hint: AnyAppSession.ownWindowHint))
         #expect(AnyAppSession(snapshot: field(), profile: mail, screenLocked: true).entry == .refused(hint: AnyAppSession.lockedHint))
-        // A selection on a refused target is still a refusal; a selection on a field is a rewrite.
+        // A selection on a refused target is still a refusal; on an editable field, pure dictation replaces it (no rewrite LLM).
         #expect(AnyAppSession(snapshot: AXSnapshot(role: "AXStaticText"), profile: mail, selection: "abc").entry == .refused(hint: "Nothing to type into — static text"))
-        #expect(AnyAppSession(snapshot: field(), profile: mail, selection: "twelve chars").entry == .rewrite(chars: 12))
+        #expect(AnyAppSession(snapshot: field(), profile: mail, selection: "twelve chars").entry == .dictate(label: "Dictating into Mail"))
     }
 
     @Test func directVersusLease() {
@@ -70,14 +70,5 @@ struct AnyAppSessionTests {
         #expect(!s.exceedsCap(adding: String(repeating: "x", count: AnyAppSession.maxCharsPerGesture - 5)))
         #expect(s.exceedsCap(adding: String(repeating: "x", count: AnyAppSession.maxCharsPerGesture)))
         #expect(s.doneCopy == "✓ 1 line into Mail")
-    }
-
-    @Test func rewriteThreadBuilding() {
-        var s = AnyAppSession(snapshot: field(), profile: mail, selection: "The quick brown fox")
-        #expect(s.entry == .rewrite(chars: 19))
-        #expect(s.thread.isEmpty)
-        s.refined(instruction: "shorter", result: "Quick fox")
-        s.refined(instruction: "more formal", result: "The fox is quick.")
-        #expect(s.thread == [["shorter", "Quick fox"], ["more formal", "The fox is quick."]])
     }
 }

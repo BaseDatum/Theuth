@@ -17,7 +17,7 @@ final class VoiceRecorder {
     private var session = 0
     var onChunk: (([Int16]) -> Void)?
 
-    /// `nil` on success, else why it did not start (shown in the Ask bar's status). A second `start` while one runs replaces
+    /// `nil` on success, else why it did not start (shown in the waveform pill's error row). A second `start` while one runs replaces
     /// it (the old tap and engine are torn down first — never two input engines, never a leaked one).
     func start() async -> String? {
         tearDown()
@@ -40,8 +40,14 @@ final class VoiceRecorder {
         guard let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Self.sampleRate, channels: 1, interleaved: true),
               let converter = AVAudioConverter(from: inFormat, to: outFormat) else { return "audio format unsupported" }
         pending = []
-        input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 1024, format: inFormat) { [weak self] buffer, _ in
             guard let self else { return }
+            if let floats = buffer.floatChannelData?[0], buffer.frameLength > 0 {
+                PillController.shared.feed(
+                    samples: UnsafeBufferPointer(start: floats, count: Int(buffer.frameLength)),
+                    sampleRate: inFormat.sampleRate
+                )
+            }
             let ratio = outFormat.sampleRate / inFormat.sampleRate
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
             guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return }
@@ -54,6 +60,12 @@ final class VoiceRecorder {
                 return buffer
             }
             guard err == nil, let p = out.int16ChannelData?[0] else { return }
+            if buffer.floatChannelData == nil, out.frameLength > 0 {
+                let n = Int(out.frameLength)
+                var floats = [Float](repeating: 0, count: n)
+                for i in 0..<n { floats[i] = Float(p[i]) / 32768.0 }
+                floats.withUnsafeBufferPointer { PillController.shared.feed(samples: $0, sampleRate: Self.sampleRate) }
+            }
             // Audio thread: accumulate, hand out whole chunks on the main thread.
             self.lock.lock()
             self.pending.append(contentsOf: UnsafeBufferPointer(start: p, count: Int(out.frameLength)))

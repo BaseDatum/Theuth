@@ -3,11 +3,11 @@ import Foundation
 /// The command card's reducer (153 §10.3 step-typed rows, §10.4 turn cap, §10.6 approval row): desk-session events →
 /// step rows + the ✓/✗ verdict. Pure, tested on the Mac for both platforms.
 public struct CommandCard: Equatable, Sendable {
-    /// W-e: tool rounds per request; at the cap the controller sends `cancel(desk, root)`.
-    public static let maxSteps = 12
+    /// Tool rounds per request; at the cap the controller sends `cancel(desk, root)`.
+    public static let maxSteps = 40
     /// Row text cap (§10.3: `purpose` after the colon, ≤ 60 chars).
     public static let textCap = 60
-    public static let stoppedCopy = "stopped after \(maxSteps) steps — hold ⌃⌥C to continue"
+    public static let stoppedCopy = "stopped after \(maxSteps) steps — hold ⌃⇧Space to continue"
 
     public struct Row: Equatable, Sendable, Identifiable {
         /// From the `purpose` prefix ("checking: …"); `result` when it has none.
@@ -66,7 +66,7 @@ public struct CommandCard: Equatable, Sendable {
     public var steps = 0
     public var text = ""
     public var verdict: Verdict?
-    /// "stopped after 12 steps — hold ⌃⌥C to continue" / "✗ couldn't finish — ‹message›".
+    /// "stopped after 40 steps — hold ⌃⇧Space to continue" / "✗ couldn't finish — ‹message›".
     public var frozen: String?
     /// The tool names in start order (the §12.2 chips and the done line's "ls · mkdir/mv · ls").
     public var tools: [String] = []

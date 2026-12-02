@@ -14,6 +14,20 @@ extension Color {
     static let paused = Color(nsColor: .systemOrange)
 }
 
+/// Waveform pill colour tokens (theuth bone / soot / Egyptian blue).
+enum PillPalette {
+    static let fillLight = Color(red: 0xf3 / 255.0, green: 0xea / 255.0, blue: 0xdf / 255.0) // #f3eadf bone
+    static let fillDark = Color(red: 0x1c / 255.0, green: 0x19 / 255.0, blue: 0x15 / 255.0)  // #1c1915 soot
+    static let lineLight = Color(red: 0x1a / 255.0, green: 0x16 / 255.0, blue: 0x12 / 255.0) // #1a1612 soot
+    static let lineDark = Color(red: 0xe8 / 255.0, green: 0xdc / 255.0, blue: 0xc8 / 255.0)  // #e8dcc8 bone
+    static let glowLight = Color(red: 0x1d / 255.0, green: 0x5f / 255.0, blue: 0x82 / 255.0).opacity(0.35) // #1d5f82 @0.35
+    static let glowDark = Color(red: 0x52 / 255.0, green: 0xa2 / 255.0, blue: 0xcc / 255.0).opacity(0.45)  // #52a2cc @0.45
+
+    static func fill(isDark: Bool) -> Color { isDark ? fillDark : fillLight }
+    static func line(isDark: Bool) -> Color { isDark ? lineDark : lineLight }
+    static func glow(isDark: Bool) -> Color { isDark ? glowDark : glowLight }
+}
+
 /// stderr, always `~/.theuth/logs/companion.log` (append; rotated to `.1` past `rotateBytes` — 149f: the voice-key report had
 /// no companion log to read), plus `/tmp/130-w1-probe.log` during `--probe` and `/tmp/130-w6-probe.log` during a W6 probe
 /// (`open` gives the app no stdout).
@@ -91,32 +105,11 @@ enum Type {
     static let caps = Font.caption.weight(.medium)
     /// Key caps, counts, ids.
     static let mono = Font.caption.monospaced()
-    /// Standard macOS radii: panels/cards 12, option rows 10, buttons 6, key caps 4. Rail pills and the Ask bar are capsules.
+    /// Standard macOS radii: panels/cards 12, option rows 10, buttons 6, key caps 4. Rail pills are capsules.
     static let cardRadius: CGFloat = 12
     static let optionRadius: CGFloat = 10
     static let buttonRadius: CGFloat = 6
     static let capRadius: CGFloat = 4
-}
-
-/// Accent level bars from `DictationLevel.levels` (D8): one bar per band, newest right, 20 ms per frame as 54 §8's
-/// meter. Replaces the mic glyph in the Ask bar and the rail's actions pill while a dictation records.
-struct LevelBars: View {
-    var levels: [Float]
-    var height: CGFloat = 14
-    var barWidth: CGFloat = 2
-    var spacing: CGFloat = 1.5
-
-    var body: some View {
-        HStack(alignment: .center, spacing: spacing) {
-            ForEach(levels.indices, id: \.self) { i in
-                RoundedRectangle(cornerRadius: 1).fill(Color.accentColor)
-                    .frame(width: barWidth, height: max(2, CGFloat(min(1, max(0, levels[i]))) * height))
-            }
-        }
-        .frame(height: height)
-        .animation(.linear(duration: 0.02), value: levels)
-        .accessibilityLabel("Listening")
-    }
 }
 
 /// 149 W1 probes (§10): `--probe-rail N` · `--probe-agents N` · `--probe-panel <finished|ask|approval|review|empty>`;

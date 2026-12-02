@@ -395,32 +395,25 @@ struct ReplyRow: View {
             HStack(spacing: 6) {
                 ReplyButton(symbol: "scope", key: "P", hint: "Point at the screen and attach it") { w1.onPoint?() }
                 HStack(spacing: 6) {
-                    if voice.recording || voice.finishing {
-                        // Finals in primary, the open partial muted (the Ask bar's rule).
-                        (Text(voice.liveText.isEmpty && voice.partial.isEmpty ? "Listening…" : voice.liveText)
-                            .foregroundColor(voice.liveText.isEmpty ? .tertiary : .primary)
-                            + Text(voice.liveText.isEmpty || voice.partial.isEmpty ? "" : " ")
-                            + Text(voice.partial).foregroundColor(.tertiary))
-                            .font(Type.body).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        TextField(card.item.kind == .ask ? "Type your answer…" : "Reply to \(card.who)", text: $w1.replyText)
-                            .textFieldStyle(.plain).font(Type.body)
-                            .focused($replyFocused)
-                            .onSubmit(submit)
-                    }
+                    TextField(card.item.kind == .ask ? "Type your answer…" : "Reply to \(card.who)", text: $w1.replyText)
+                        .textFieldStyle(.plain).font(Type.body)
+                        .focused($replyFocused)
+                        .onSubmit(submit)
                     KeyCap("R") // Revision 1 row 18: space is the alias
                 }
                 .padding(.horizontal, 8).padding(.vertical, 5)
                 .background(RoundedRectangle(cornerRadius: Type.optionRadius).fill(Color.primary.opacity(0.06)))
                 .overlay(RoundedRectangle(cornerRadius: Type.optionRadius).stroke(replyFocused ? Color.accentColor : Color.separator, lineWidth: 1))
-                Group {
-                    if voice.recording { LevelBars(levels: voice.levels) } else { HStack(spacing: 3) { Image(systemName: "mic.fill").font(Type.meta); KeyCap("V") } }
+                HStack(spacing: 3) {
+                    Image(systemName: "mic.fill").font(Type.meta)
+                        .foregroundColor(voice.recording ? .accentColor : .primary)
+                    KeyCap("V")
                 }
                 .frame(minWidth: 40, minHeight: 28)
                 .background(RoundedRectangle(cornerRadius: Type.optionRadius).fill(Color.primary.opacity(0.06)))
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { _ in voice.press(target: card.item.id) } // `press` is a no-op while busy
+                    .onChanged { _ in voice.press(target: card.item.id, label: "Reply to \(card.who)") } // `press` is a no-op while busy
                     .onEnded { _ in voice.release() })
                 .accessibilityLabel("Hold to talk")
                 ReplyButton(symbol: "arrow.up", key: "⏎", hint: "Send", action: submit)

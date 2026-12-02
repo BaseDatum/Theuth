@@ -5,27 +5,23 @@ import KeyboardShortcuts
 import TheuthKit
 
 extension KeyboardShortcuts.Name {
-    /// The voice key (`KeyAction.voiceKey`, ⌃S on macOS): the chord comes from the table, never a library default.
-    static let voiceKey = Self("voiceKey")
-    /// 153 §15: the command key (`KeyAction.command`, ⌃⌥C) — the same gesture with `mode = .command`.
-    static let commandKey = Self("commandKey")
-    /// ⎋ between press and send only (§8's pointAndSay row; `DESK/point/mod.rs:38-42`'s rule) — enabled/disabled per gesture.
-    static let pointEscape = Self("pointEscape", default: .init(.escape))
-    /// 149g: the same ⎋ carrying the voice key's modifiers (⌃⎋ for ⌃S) — what ⎋ is while the chord is physically held, which
-    /// plain ⎋ never matches. Set from the table (`KeyTable.escapeDuringHold`), enabled/disabled with `pointEscape`.
-    static let pointEscapeHeld = Self("pointEscapeHeld")
-    /// 153 §15: the held-⎋ twin for the command chord (⌃⌥⎋).
-    static let commandEscapeHeld = Self("commandEscapeHeld")
-    /// 153 §15 / D2: the dictate-anywhere key (`KeyAction.dictateAnywhere`, ⌃⌥D) — the same gesture with `mode = .dictate`.
+    /// Dictation (`KeyAction.dictateAnywhere`, ⌃⌥D on macOS): pure dictation into the active app.
     static let dictateKey = Self("dictateKey")
     static let dictateEscapeHeld = Self("dictateEscapeHeld")
+    /// Agent (`KeyAction.agent`, ⌃⇧Space on macOS): hold to speak, tap (<250 ms) to type in the pill.
+    static let agentKey = Self("agentKey")
+    static let agentEscapeHeld = Self("agentEscapeHeld")
+    /// Point & ask (`KeyAction.voiceKey`, ⌃S on macOS): draw/point on screen, then unified agent turn.
+    static let voiceKey = Self("voiceKey")
+    static let pointEscapeHeld = Self("pointEscapeHeld")
+    /// ⎋ between press and send only — enabled/disabled per gesture.
+    static let pointEscape = Self("pointEscape", default: .init(.escape))
 }
 
 @MainActor private var pointAndSay: PointController?
 
 extension AppDelegate {
-    /// 149 W2: the voice key, overlays, dictation, screen context, the answer card, the spoken reply; `--probe-point`.
-    /// 153 C1: the command key, `--probe-command`, `--probe-card`. 153 D2: the dictate key, `--probe-anyapp`.
+    /// Installs the unified three-hotkey controller (Dictation ⌃⌥D, Agent ⌃⇧Space, Point & ask ⌃S) and probes.
     func installPointAndSay() {
         let c = PointController(store: store)
         pointAndSay = c
@@ -33,24 +29,27 @@ extension AppDelegate {
         if let kind = Flags.probeCommand { CommandProbe.run(kind: kind, card: false, store: store, controller: c) }
         if let kind = Flags.probeCard { CommandProbe.run(kind: kind, card: true, store: store, controller: c) }
         if let kind = Flags.probeAnyApp { AnyAppProbe.run(kind: kind, store: store, controller: c) }
+        if let seconds = AskFlags.probe { AgentProbe.run(seconds: seconds, store: store, controller: c) }
+        else if AskFlags.ask { c.openTypedAgent() }
     }
+
+    func openTypedAgent() { pointAndSay?.openTypedAgent() }
 }
 
 extension Store {
-    /// Every raw event (after `askObserve`): `Dictation*` for the voice key's own session, the desk's reply, `Speech*`.
+    /// Every raw event (after `askObserve`): `Dictation*` for the controller's own session, the desk's reply, `Approval*`.
     func pointObserve(_ data: Data) { pointAndSay?.observe(data) }
-    /// 153 §12.1: the Ask bar hands its reply state to the one card (`Store.showAnswerCard`).
+    /// `Store.showAnswerCard` hands its reply state to the one shared `AnswerCard`.
     func pointShowCard(_ state: AnswerCardState) { pointAndSay?.showExternal(state) }
 }
 
 extension Flags {
-    /// `--probe-point N`: the spiral on every display, the Stop sequence with a synthetic tone and a real `screen_context`,
-    /// quit after N s; nothing sent (§10).
+    /// `--probe-point N`: spiral on every display, Stop sequence with synthetic tone + `screen_context`, quit after N s.
     static let probePoint: TimeInterval? = {
         guard let i = args.firstIndex(of: "--probe-point"), i + 1 < args.count else { return nil }
         return TimeInterval(args[i + 1])
     }()
-    /// 153 §16 row 20: `--probe-command <heard|working|approval|done>` / `--probe-card <collapsed|expanded|failed>` → PNGs.
+    /// `--probe-command <heard|working|approval|done>` / `--probe-card <collapsed|expanded|failed>` → PNGs.
     static let probeCommand: String? = {
         guard let i = args.firstIndex(of: "--probe-command"), i + 1 < args.count else { return nil }
         return args[i + 1]
@@ -59,50 +58,53 @@ extension Flags {
         guard let i = args.firstIndex(of: "--probe-card"), i + 1 < args.count else { return nil }
         return args[i + 1]
     }()
-    /// 153 §16 row 24: `--probe-anyapp <refused|landed|notlanded|rewrite>` → PNGs under `/tmp/153-d2/` (render only).
+    /// `--probe-anyapp <refused|landed|notlanded>` → PNGs under `/tmp/153-d2/` (render only).
     static let probeAnyApp: String? = {
         guard let i = args.firstIndex(of: "--probe-anyapp"), i + 1 < args.count else { return nil }
         return args[i + 1]
     }()
 }
 
-/// 149 §3.7 / §5.4 D: the driver around `PointMachine` — the hotkey's key-down/key-up and ⎋ in, the effects out. Owns the
-/// timers (`after`), the sampler, the overlays, the voice pill, its own dictation session (`AskDictation`, the Ask bar's
-/// reducer with the companion's PCM — D17/Revision 1 row 11), the Stop sequence and the answer card.
-/// 153 §10: one controller for both mode keys — `mode` is chosen by the key that pressed and relabelled by the other key
-/// while the gesture is live; `.command` sends `[command, N s]` and reads the desk's turn into the step-typed card.
+/// Captured user context at hotkey press (before any panel or pill can move focus).
+struct CapturedContext {
+    var line: String?
+    var sample: PointerSample?
+}
+
+/// Unified driver for the three global hotkeys (owner ruling 2026-12-02):
+/// 1. DICTATION `⌃⌥D` (`.dictate`): hold/lock, pure dictation inserted at cursor via Direct AX / ClipboardLease.
+/// 2. AGENT `⌃⇧Space` (`.agent`): hold (≥ 250 ms) to speak or tap (< 250 ms) to type in the pill; always sends
+///    `AXTarget` context + optional screen context as `[command, N s]` / `[command]` to `theuth`'s desk.
+/// 3. POINT `⌃S` (`.point`): existing draw/point-on-screen gesture (`OverlayWindows`, `PointerSampler`, `screen_context`),
+///    routed through the exact same unified agent send and reply pipeline.
+/// All live dictation/agent/point UI renders in `PillController.shared`; replies render in `AnswerCard`.
 @MainActor
 final class PointController {
-    /// 96's `FINAL_TEXT_MS`: how long the final flush may take after `dictation_stop` before what we have is sent.
+    /// How long the final flush may take after `dictation_stop` before what we have is sent.
     static let finalTextMs: TimeInterval = 8
+    nonisolated static let hintDismissSeconds: TimeInterval = 2
 
     private let store: Store
     private(set) var state = PointMachine.State.idle
     private var pressAt: UInt64 = 0
-    /// Bumped on every `Start`: a Stop sequence that outlives its gesture drops its result. The probe counts gestures by it.
+    /// Bumped on every gesture start: an in-flight stop/dictation that outlives its gesture drops its result.
     private(set) var gesture = 0
-    /// 153 §10.1: the live gesture's mode (chosen at press, switched by the other key); the card's thread follows it.
-    private(set) var mode = PointMachine.Mode.ask
-    /// §12.6: the gesture table chosen at press (per mode).
+    private(set) var mode = PointMachine.Mode.point
     private var gestureKind = PointMachine.Gesture.holdLock
-    /// The press landed while the card was up: the send is a follow-up in its thread when the mode matches (§10.5 / §12.2);
-    /// the card steps aside for the pill (both live in the island area) and comes back at the send or a discard.
     private var cardWasUp = false
-    private var followUp: Bool { cardWasUp && card.state.kind == cardKind && card.state.session != nil }
+    private var followUp: Bool { cardWasUp && card.state.session != nil }
+
     let sampler = PointerSampler()
     let overlays = OverlayWindows()
-    let pill = VoicePill()
     let card = AnswerCard()
-    /// 153 D2: the target side of `.dictate` — AX capture, delivery, verification, the failure card, rewrite.
     let anyApp: AnyAppController
-    /// 149s: the Store's shared `Speaker`; `card.state.speaking` mirrors its `surface == .voiceKey`.
+
     private var speaker: Speaker { store.speaker }
     private let recorder = VoiceRecorder()
     private(set) var dictation = AskDictation()
     private var router = AskRouter()
     private var displays: [OverlayDisplay] = []
     private var subs = Set<AnyCancellable>()
-    /// 189 D2: the voice key's reply watchdog (`AskReply.watchdogDeadline`).
     private let watchdog = ReplyWatchdog()
     private var sendTask: Task<Void, Never>?
     private var pendingChunks: [[Int16]] = []
@@ -111,49 +113,62 @@ final class PointController {
     private var doneTimer: Timer?
     private var wasSpeaking = false
     private var desk: String?
-    /// The last `meeting_status` seen: a live meeting leases the mic, so a press is refused with the "Meeting running" hint.
+    private var currentReceiptId: String?
     private var meetingLive = false
     private var prewarmed = false
-    /// §10.6: the spoken-approval listen is live (`dictation` is its session); the timer closes it after `listenSecs`.
     private var approvalListen: Timer?
-    /// `--probe-point`'s gesture phase: the Stop sequence runs to the point of `desk_open` and stops there.
+
+    /// Agent hotkey (`⌃⇧Space`) hold-vs-tap (< 250 ms) state machine & context captured at key-down.
+    private var agentMachine = AskVoiceMachine()
+    private var agentGate = VoiceKeyGate()
+    private var agentTickTimer: Timer?
+    private var agentMicOpen = false
+    private var agentTyping = false
+    private var capturedContext = CapturedContext()
+
+    /// Current live pill state tracked for updates & probes.
+    private var pillLabelText = "theuth"
+    private(set) var lastHint = ""
+
+    /// Probes: Stop sequence stops before `desk_open`.
     var dryRun = false
-    /// `--probe-point` only: `dictation_start` is held this long before it is sent, so a release-into-send that beats the
-    /// reply (a slow engine) is reproducible against a live one.
+    /// Probes: artificial delay before `dictation_start`.
     var probeStartDelay: Duration = .zero
-    /// 149f: one physical press = one gesture; auto-repeat key-downs never reach the machine.
     private var gate = VoiceKeyGate()
 
     init(store: Store) {
         self.store = store
         anyApp = AnyAppController(store: store)
-        // A probe registers nothing: a Carbon hot key swallows the chord for every app while the process lives.
         if !AskFlags.automated {
             applyHotkey(SettingsModel.shared.value)
             SettingsModel.shared.$value.removeDuplicates().dropFirst().receive(on: RunLoop.main)
                 .sink { [weak self] v in MainActor.assumeIsolated { self?.applyHotkey(v) } }
                 .store(in: &subs)
-            KeyboardShortcuts.onKeyDown(for: .voiceKey) { [weak self] in self?.keyDown(.ask) }
-            KeyboardShortcuts.onKeyUp(for: .voiceKey) { [weak self] in self?.keyUp(.ask) }
-            KeyboardShortcuts.onKeyDown(for: .commandKey) { [weak self] in self?.keyDown(.command) }
-            KeyboardShortcuts.onKeyUp(for: .commandKey) { [weak self] in self?.keyUp(.command) }
             KeyboardShortcuts.onKeyDown(for: .dictateKey) { [weak self] in self?.keyDown(.dictate) }
             KeyboardShortcuts.onKeyUp(for: .dictateKey) { [weak self] in self?.keyUp(.dictate) }
-            for name in [KeyboardShortcuts.Name.pointEscape, .pointEscapeHeld, .commandEscapeHeld, .dictateEscapeHeld] {
-                KeyboardShortcuts.onKeyDown(for: name) { [weak self] in self?.send(.esc) }
+            KeyboardShortcuts.onKeyDown(for: .agentKey) { [weak self] in self?.agentKeyDown() }
+            KeyboardShortcuts.onKeyUp(for: .agentKey) { [weak self] in self?.agentKeyUp() }
+            KeyboardShortcuts.onKeyDown(for: .voiceKey) { [weak self] in self?.keyDown(.point) }
+            KeyboardShortcuts.onKeyUp(for: .voiceKey) { [weak self] in self?.keyUp(.point) }
+            for name in [KeyboardShortcuts.Name.pointEscape, .pointEscapeHeld, .agentEscapeHeld, .dictateEscapeHeld] {
+                KeyboardShortcuts.onKeyDown(for: name) { [weak self] in self?.handleEscape() }
             }
             escapeHotkeys(false)
         }
         recorder.onChunk = { [weak self] c in self?.feed(c) }
-        anyApp.onLabel = { [weak self] l in self?.pill.state.label = l }
-        anyApp.onHint = { [weak self] h in self?.pill.showHint(h, near: NSEvent.mouseLocation) }
+        anyApp.onLabel = { [weak self] l in
+            guard let self else { return }
+            self.pillLabelText = l
+            self.updatePill(status: l == "polishing…" ? "polishing…" : nil, recording: self.isLive)
+        }
+        anyApp.onHint = { [weak self] h in self?.showPillHint(h, mode: .dictation) }
         card.onEscape = { [weak self] in self?.cardEscape() }
         card.onOpen = { [weak self] in
             guard let self, let d = self.card.state.session ?? self.desk else { return }
             self.store.onOpenURL?(DeepLink.session(d))
         }
         card.onStop = { [weak self] in self?.speaker.stop() }
-        card.onHide = { [weak self] in self?.store.askCardHidden() } // 189 D1: the Ask's focus claim ends with its card
+        card.onHide = { [weak self] in self?.store.askCardHidden() }
         card.model.onApprove = { [weak self] d in self?.resolveApproval(d, spoken: false) }
         card.model.onFollowUp = { [weak self] t in self?.typedFollowUp(t) }
         card.model.onExpandChanged = { [weak self] expanded in
@@ -162,24 +177,24 @@ final class PointController {
         }
         card.historySource = { [weak self] in self?.store.ask.receipts.entries ?? [] }
         speaker.$surface.removeDuplicates().receive(on: RunLoop.main)
-            .sink { [weak self] s in MainActor.assumeIsolated { self?.speakingChanged(s == .voiceKey) } }
+            .sink { [weak self] s in MainActor.assumeIsolated { self?.speakingChanged(s == .agent) } }
             .store(in: &subs)
-        // Installed before `store.start` (the insertion point); the client exists once the connection opens.
-        // 189 D2: a reconnect may have lost the reply's events — read the transcript.
         store.$connection.removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] s in MainActor.assumeIsolated { if s == .open { self?.refreshMeeting(); self?.catchUp(.reconnect) } } }
             .store(in: &subs)
     }
 
-    /// The table's `voiceKey` / `command` chords into KeyboardShortcuts; off = unregistered. NOT in `Hotkeys.names`: that
-    /// launch probe would see Tauri's ⌃S (still bound until `companion-alive` lands, D22) and persist the row as unassigned.
+    // MARK: hotkeys
+
+    /// Register the three global hotkeys (Dictation ⌃⌥D, Agent ⌃⇧Space, Point & ask ⌃S) plus held-⎋ twins.
+    /// Kept out of `Hotkeys.names` so Tauri's `⌃S` before `companion-alive` never wipes the user's binding.
     private func applyHotkey(_ v: CompanionSettings) {
-        guard !AskFlags.automated else { return } // a probe registers nothing (the Settings tabs call `hotkeyChanged` on appear)
+        guard !AskFlags.automated else { return }
         var heldSeen: [KeyboardShortcuts.Shortcut] = []
         let rows: [(KeyAction, Bool, KeyboardShortcuts.Name, KeyboardShortcuts.Name)] = [
-            (.voiceKey, VoiceKeySettings.enabled, .voiceKey, .pointEscapeHeld),
-            (.command, ModeKeySettings.commandKeyEnabled(Settings.defaults), .commandKey, .commandEscapeHeld),
             (.dictateAnywhere, AnyAppController.hotkeyEnabled, .dictateKey, .dictateEscapeHeld),
+            (.agent, ModeKeySettings.agentKeyEnabled(Settings.defaults), .agentKey, .agentEscapeHeld),
+            (.voiceKey, VoiceKeySettings.enabled, .voiceKey, .pointEscapeHeld),
         ]
         for (action, enabled, name, heldName) in rows {
             let chord = enabled ? v.keys.chord(for: action) : nil
@@ -188,47 +203,68 @@ final class PointController {
                 KeyboardShortcuts.setShortcut(want, for: name)
                 PointLog.write("hotkey \(name.rawValue) \(want.map { "registered \($0)" } ?? "unregistered")")
             }
-            // 149g: ⎋ as the held chord makes it; `setShortcut` registers at once, so it goes off again unless a gesture is live.
-            // The held-⎋ twin is one Carbon registration per chord: ⌃⌥D and ⌃⌥C share ⌃⌥⎋, so the second row leaves it to the first.
             var held = chord.flatMap { KeyTable.escapeDuringHold(of: $0, reserved: Hotkeys.reserved) }.map(Hotkeys.shortcut)
             if let h = held { if heldSeen.contains(h) { held = nil } else { heldSeen.append(h) } }
             guard KeyboardShortcuts.getShortcut(for: heldName) != held else { continue }
             KeyboardShortcuts.setShortcut(held, for: heldName)
-            switch state {
-            case .idle, .replying: KeyboardShortcuts.disable(heldName)
-            default: break
-            }
-            PointLog.write("hotkey \(heldName.rawValue) \(held.map { "set \($0)" } ?? "cleared — \(chord?.symbol ?? "no chord"): ⎋ with its modifiers is bare or the system's")")
+            if !isLive && !agentMachine.isRecording { KeyboardShortcuts.disable(heldName) }
+            PointLog.write("hotkey \(heldName.rawValue) \(held.map { "set \($0)" } ?? "cleared")")
         }
     }
 
-    /// The ⎋ registrations live exactly as long as a gesture (press → send/discard); logged as the voice key's are.
     private func escapeHotkeys(_ on: Bool) {
-        guard !AskFlags.automated else { return } // a probe registers nothing, ⎋ included
-        let names: [KeyboardShortcuts.Name] = [.pointEscape, .pointEscapeHeld, .commandEscapeHeld, .dictateEscapeHeld]
+        guard !AskFlags.automated else { return }
+        let names: [KeyboardShortcuts.Name] = [.pointEscape, .pointEscapeHeld, .agentEscapeHeld, .dictateEscapeHeld]
         for name in names { on ? KeyboardShortcuts.enable(name) : KeyboardShortcuts.disable(name) }
         PointLog.write("hotkey pointEscape \(on ? "registered" : "unregistered") \(names.compactMap(KeyboardShortcuts.getShortcut).map { "\($0)" }.joined(separator: " "))")
     }
 
-    /// Settings › Voice key / › Command flipped "enabled".
     static func hotkeyChanged() { pointAndSay?.applyHotkey(SettingsModel.shared.value) }
 
     private func chordSymbol(_ m: PointMachine.Mode) -> String {
         let keys = SettingsModel.shared.value.keys
         switch m {
-        case .command: return keys.chord(for: .command)?.symbol ?? "⌃⌥C"
         case .dictate: return keys.chord(for: .dictateAnywhere)?.symbol ?? "⌃⌥D"
-        case .ask: return keys.chord(for: .voiceKey)?.symbol ?? "⌃S"
+        case .agent: return keys.chord(for: .agent)?.symbol ?? "⌃⇧Space"
+        case .point: return keys.chord(for: .voiceKey)?.symbol ?? "⌃S"
         }
     }
 
-    /// The pill's label after the chord; `.dictate` names the target ("Dictating into Mail") once the press assessed it.
+    private func pillMode(for m: PointMachine.Mode) -> PillMode {
+        switch m {
+        case .dictate: return .dictation
+        case .agent: return .agent
+        case .point: return .point
+        }
+    }
+
     private func pillLabel(_ m: PointMachine.Mode) -> String {
         switch m {
-        case .command: return "Command · theuth desk"
-        case .dictate: return anyApp.session?.label ?? "Dictate anywhere"
-        case .ask: return "theuth's desk"
+        case .dictate: return anyApp.session?.label ?? "Dictating"
+        case .agent: return "theuth"
+        case .point: return "Point & ask"
         }
+    }
+
+    private func showPill(mode m: PillMode, label: String, finals: String = "", partial: String = "",
+                          status: String? = "listening…", error: String? = nil, recording: Bool = true) {
+        pillLabelText = label
+        PillController.shared.show(PillContent(mode: m, label: label, finals: finals, partial: partial,
+                                               status: status, error: error, recording: recording))
+    }
+
+    private func updatePill(status: String? = nil, error: String? = nil, recording: Bool = true) {
+        PillController.shared.update(PillContent(mode: pillMode(for: mode), label: pillLabelText,
+                                                 finals: dictation.finalText, partial: dictation.partialText,
+                                                 status: status ?? dictation.deviceHint, error: error, recording: recording))
+    }
+
+    func showPillHint(_ text: String, mode m: PillMode? = nil, isError: Bool = false, after: TimeInterval = hintDismissSeconds) {
+        lastHint = text
+        let pm = m ?? pillMode(for: mode)
+        PillController.shared.show(PillContent(mode: pm, label: pillLabelText,
+                                               status: isError ? nil : text, error: isError ? text : nil, recording: false))
+        PillController.shared.dismiss(after: after)
     }
 
     private func refreshMeeting() {
@@ -238,14 +274,223 @@ final class PointController {
         }
     }
 
-    // MARK: the machine
+    /// Capture frontmost app, window title, focused element role, selected text (never on secure fields) and pointer sample.
+    private func captureContext() -> CapturedContext {
+        let p = PointerSampler.flipped(NSEvent.mouseLocation)
+        let sample = PointerSample(tMs: 0, x: Float(p.x), y: Float(p.y), pen: true)
+        guard !AskFlags.automated, !dryRun else { return CapturedContext(line: nil, sample: sample) }
+        let (target, snapshot, selection) = AXTarget.capture()
+        let line = AnswerCardState.contextLine(snapshot: snapshot, appName: target?.app.localizedName, selection: selection)
+        return CapturedContext(line: line, sample: sample)
+    }
 
-    /// The hot key's `kEventHotKeyPressed` — Carbon re-posts it for every keyboard auto-repeat while the chord is held, and
-    /// KeyboardShortcuts forwards each one — filtered by `VoiceKeyGate` to the real key-down; the probe's synthetic presses
-    /// come in here too. A gesture a refusal ended stays ended until the key is released. 153 §10.1: the other mode's key
-    /// while a gesture is live switches the mode (its auto-repeats are filtered by the same gate: the mode already matches).
-    func keyDown(_ m: PointMachine.Mode = .ask) {
-        if isLive, m != mode { send(.switchMode(m)); return }
+    // MARK: Agent hotkey (⌃⇧Space) — hold to speak, tap (< 250 ms) to type in the pill
+
+    func agentKeyDown() {
+        guard agentGate.press(now: PointClock.now()) else { return }
+        if agentTyping {
+            agentTyping = false
+            PillController.shared.dismiss()
+            return
+        }
+        guard !isLive, !agentMachine.isBusy else { return }
+        mode = .agent
+        capturedContext = captureContext()
+        agentMachine.micOnKeyDown = ModeKeySettings.micOnKeyDown(Settings.defaults)
+        let fx = agentMachine.handle(.keyDown(Date()))
+        applyAgentEffects(fx)
+        startAgentTick()
+    }
+
+    func agentKeyUp() {
+        guard agentGate.release() else { return }
+        let fx = agentMachine.handle(.keyUp(Date()))
+        applyAgentEffects(fx)
+        if !agentMachine.isBusy { stopAgentTick() }
+    }
+
+    private func startAgentTick() {
+        agentTickTimer?.invalidate()
+        agentTickTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let fx = self.agentMachine.handle(.tick(Date()))
+                self.applyAgentEffects(fx)
+                if !self.agentMachine.isBusy { self.stopAgentTick() }
+            }
+        }
+    }
+
+    private func stopAgentTick() {
+        agentTickTimer?.invalidate()
+        agentTickTimer = nil
+    }
+
+    private func applyAgentEffects(_ effects: [AskVoiceMachine.Effect]) {
+        for fx in effects {
+            switch fx {
+            case .openMic:
+                agentMicOpen = true
+                pendingChunks = []
+                if !AskFlags.automated {
+                    let g = gesture
+                    Task { [weak self] in
+                        guard let self, let why = await self.recorder.start(), g == self.gesture else { return }
+                        self.agentMicOpen = false
+                        _ = self.agentMachine.handle(.failed(why))
+                        self.stopAgentTick()
+                        self.showPillHint(Self.hint(for: why), mode: .agent, isError: true)
+                    }
+                }
+            case .discardMic:
+                agentMicOpen = false
+                recorder.cancel()
+                pendingChunks = []
+            case .tap:
+                stopAgentTick()
+                openTypedAgent(context: capturedContext)
+            case .startRecording:
+                if meetingLive || store.meeting?.isLive == true {
+                    agentMicOpen = false
+                    recorder.cancel()
+                    pendingChunks = []
+                    _ = agentMachine.handle(.failed("talking"))
+                    stopAgentTick()
+                    showPillHint(Self.hint(for: "talking"), mode: .agent, isError: true)
+                    return
+                }
+                gesture += 1
+                mode = .agent
+                pressAt = PointClock.now()
+                endApprovalListen()
+                cardWasUp = card.isVisible
+                card.hide(returnKey: false)
+                doneTimer?.invalidate(); doneTimer = nil
+                speaker.stop()
+                resetReply()
+                showPill(mode: .agent, label: "theuth", status: "listening…", recording: true)
+                escapeHotkeys(true)
+                prewarm()
+                let agoMs = agentMachine.pressedAt.map { UInt32(max(0, Date().timeIntervalSince($0) * 1000)) } ?? 0
+                let opts = DictationOpts(surface: .companion, destination: .agentPrompt, app: nil, commands: [], pressAgoMs: agoMs)
+                let opened = agentMicOpen
+                agentMicOpen = false
+                beginDictation(opts: opts, micAlreadyOpen: opened)
+            case .stopDictation:
+                stopAgentTick()
+                let g = gesture
+                let durationMs = PointClock.now() &- pressAt
+                Task { await self.agentStopSequence(gesture: g, durationMs: durationMs, reason: "release") }
+            case .setText(let t), .sendNow(let t):
+                stopAgentTick()
+                let g = gesture
+                let durationMs = PointClock.now() &- pressAt
+                Task { await self.agentFinishVoice(gesture: g, text: t, durationMs: durationMs, reason: "dictated") }
+            case .fail(let why):
+                stopAgentTick()
+                escapeHotkeys(false)
+                teardownGesture()
+                showPillHint(Self.hint(for: why), mode: .agent, isError: why != "Nothing recognized")
+                if followUp { card.show(near: NSEvent.mouseLocation, key: !AskFlags.automated) }
+                cardWasUp = false
+            }
+        }
+    }
+
+    private func agentStopSequence(gesture g: Int, durationMs: UInt64, reason: String) async {
+        recorder.stop()
+        endDictation()
+        escapeHotkeys(false)
+        updatePill(status: "sending…", recording: false)
+        let ctxSnapshot = capturedContext
+        async let text = finalText()
+        async let screen: ScreenContextReply? = {
+            guard VoiceKeySettings.includeScreen, let sample = ctxSnapshot.sample else { return nil }
+            return await self.screenContext(samples: [sample], durationMs: durationMs)
+        }()
+        let (t, screenReply) = await (text, screen)
+        guard g == gesture else { return }
+        _ = agentMachine.handle(.dictated(t, send: true))
+        let note = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty else {
+            showPillHint("Nothing recognized", mode: .agent)
+            if followUp { card.show(near: NSEvent.mouseLocation, key: !AskFlags.automated) }
+            cardWasUp = false
+            return
+        }
+        await sendAgentTurn(note: note, durationMs: durationMs, contextLine: ctxSnapshot.line,
+                            screen: screenReply, point: false, reason: reason)
+    }
+
+    private func agentFinishVoice(gesture g: Int, text: String, durationMs: UInt64, reason: String) async {
+        guard g == gesture else { return }
+        escapeHotkeys(false)
+        updatePill(status: "sending…", recording: false)
+        let ctxSnapshot = capturedContext
+        var screenReply: ScreenContextReply?
+        if VoiceKeySettings.includeScreen, let sample = ctxSnapshot.sample {
+            screenReply = await screenContext(samples: [sample], durationMs: durationMs)
+        }
+        guard g == gesture else { return }
+        await sendAgentTurn(note: text, durationMs: durationMs, contextLine: ctxSnapshot.line,
+                            screen: screenReply, point: false, reason: reason)
+    }
+
+    /// Open typed input in the waveform pill (tap `⌃⇧Space`, menu "Ask theuth…", Attention `⌘L`, rail actions pill, `--ask`).
+    func openTypedAgent(context: CapturedContext? = nil) {
+        let ctx = context ?? captureContext()
+        capturedContext = ctx
+        mode = .agent
+        agentTyping = true
+        speaker.stop()
+        cardWasUp = card.isVisible
+        showPill(mode: .agent, label: "theuth", status: nil, recording: false)
+        PillController.shared.beginTyping(
+            placeholder: "Ask or command theuth…",
+            initial: "",
+            onSubmit: { [weak self] text in
+                self?.submitTypedAgent(text, context: ctx)
+            },
+            onCancel: { [weak self] in
+                self?.agentTyping = false
+                self?.cardWasUp = false
+                PillController.shared.dismiss()
+            }
+        )
+    }
+
+    private func submitTypedAgent(_ text: String, context: CapturedContext) {
+        agentTyping = false
+        let note = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty else {
+            cardWasUp = false
+            PillController.shared.dismiss()
+            return
+        }
+        gesture += 1
+        let g = gesture
+        mode = .agent
+        card.hide(returnKey: false)
+        doneTimer?.invalidate(); doneTimer = nil
+        speaker.stop()
+        resetReply()
+        PillController.shared.update(PillContent(mode: .agent, label: "theuth", finals: note, status: "sending…", recording: false))
+        Task { [weak self] in
+            guard let self else { return }
+            var screenReply: ScreenContextReply?
+            if VoiceKeySettings.includeScreen, let sample = context.sample, !self.dryRun, !AskFlags.automated {
+                screenReply = await self.screenContext(samples: [sample], durationMs: 0)
+            }
+            guard g == self.gesture else { return }
+            await self.sendAgentTurn(note: note, durationMs: nil, contextLine: context.line,
+                                     screen: screenReply, point: false, reason: "typed")
+        }
+    }
+
+    // MARK: PointMachine driver (Dictation ⌃⌥D and Point & ask ⌃S)
+
+    func keyDown(_ m: PointMachine.Mode = .point) {
+        if m == .agent { agentKeyDown(); return }
         guard gate.press(now: PointClock.now()) else { return }
         if !isLive {
             mode = m
@@ -254,13 +499,26 @@ final class PointController {
         send(.pressed)
     }
 
-    /// Either chord's release ends the hold (§10.1); the second chord's key-up finds the gate already up and is ignored.
-    func keyUp(_ m: PointMachine.Mode = .ask) {
+    func keyUp(_ m: PointMachine.Mode = .point) {
+        if m == .agent { agentKeyUp(); return }
         guard gate.release() else { return PointLog.write("hotkey key-up without a key-down (ignored)") }
         send(.released)
     }
 
-    /// Press → send/discard: the states in which the other mode's key switches the mode.
+    private func handleEscape() {
+        if agentMachine.isBusy {
+            stopAgentTick()
+            _ = agentMachine.handle(.failed("cancelled"))
+            escapeHotkeys(false)
+            teardownGesture()
+            PillController.shared.dismiss()
+            if followUp { card.show(near: NSEvent.mouseLocation, key: !AskFlags.automated) }
+            cardWasUp = false
+            return
+        }
+        send(.esc)
+    }
+
     private var isLive: Bool {
         switch state {
         case .idle, .sending, .replying: return false
@@ -284,42 +542,39 @@ final class PointController {
         store.point = state == .idle ? nil : PointSlice(state: state, samples: sampler.samples, text: dictation.liveText)
     }
 
-    private var cardKind: AnswerCardState.Kind { mode == .command ? .command : .voiceNote }
-
     private func run(_ fx: PointMachine.Effect, now: UInt64) {
         switch fx {
         case .start:
             gesture += 1
             pressAt = now
             endApprovalListen()
-            // §10.5 / §12.2: a hold while the card is up in the same mode is a follow-up in its thread; else the old reply is over.
             cardWasUp = card.isVisible
             card.hide(returnKey: false)
             doneTimer?.invalidate(); doneTimer = nil
-            speaker.stop() // S3: a new gesture silences whatever is speaking, the Ask bar's reply included
+            speaker.stop()
             resetReply()
-            // D2 §13.1: the target is assessed before the mic opens; a certainly-not target ends the gesture with the hint.
             if mode == .dictate, !anyAppPress() { return }
-            if mode != .dictate { // the pointer trail is the voice key's and the command key's (§3.2: the pill alone for dictation)
+            if mode == .point {
+                capturedContext = captureContext()
                 displays = PointerSampler.displays()
                 let mouse = VoiceKeySettings.annotateMouse
                 overlays.reveal(catchMouse: mouse)
                 sampler.onTick = { [weak self] s, _ in self?.tick(s) }
                 sampler.start(t0: now, penAlways: !mouse, displays: displays)
             }
-            pill.state.reset(chord: chordSymbol(mode), label: pillLabel(mode))
-            pill.show(near: NSEvent.mouseLocation)
+            showPill(mode: pillMode(for: mode), label: pillLabel(mode), status: "listening…", recording: true)
             escapeHotkeys(true)
             prewarm()
             beginDictation(opts: mode == .dictate ? anyApp.opts(pressAgoMs: 0) : nil)
         case .showLock:
-            pill.state.phase = .locked
+            updatePill(status: "locked · tap \(chordSymbol(mode)) to send", recording: true)
         case .relabel(let m):
             let was = mode
             mode = m
             if was == .dictate, m != .dictate { anyApp.abandon() }
             if m == .dictate, was != .dictate, !anyAppPress() { return }
-            pill.state.chord = chordSymbol(m); pill.state.label = pillLabel(m)
+            pillLabelText = pillLabel(m)
+            updatePill(status: "listening…", recording: true)
             PointLog.write("point mode → \(m)")
         case .stop(let reason):
             let g = gesture
@@ -327,24 +582,23 @@ final class PointController {
         case .discard(let reason, let hint):
             if mode == .dictate { anyApp.abandon() }
             teardownGesture()
-            if let hint { pill.showHint(hint, near: NSEvent.mouseLocation) } else { pill.hide() }
-            if followUp { card.show(near: NSEvent.mouseLocation, key: !AskFlags.automated) } // the thread it interrupted stays
+            if let hint { showPillHint(hint) } else { PillController.shared.dismiss() }
+            if followUp { card.show(near: NSEvent.mouseLocation, key: !AskFlags.automated) }
             cardWasUp = false
             PointLog.write("point discarded: \(reason)")
         case .conceal:
             card.hide(returnKey: true)
-            pill.hide()
+            PillController.shared.dismiss()
             doneTimer?.invalidate(); doneTimer = nil
             endApprovalListen()
             stopSpeaking()
             resetReply()
         case .refuse(let reason):
-            pill.showHint(Self.hint(for: reason), near: NSEvent.mouseLocation)
+            showPillHint(Self.hint(for: reason), isError: true)
             PointLog.write("point refused: \(reason)")
         }
     }
 
-    /// Timers and the ⎋ lifetime follow the state, not the effects (`DESK/point/mod.rs:342-353`).
     private func after(_ prev: PointMachine.State, _ next: PointMachine.State) {
         switch next {
         case .armed(let t0): armTick(at: t0 + (gestureKind == .automatic ? PointMachine.tapToggleMs : PointMachine.holdMs))
@@ -364,19 +618,16 @@ final class PointController {
         }
     }
 
-    /// 96's refusal copy (`voice-key.ts:329-343`).
     static func hint(for reason: String) -> String {
         if reason.contains("talking") { return "Meeting running — use the island to ask" }
         if reason.contains("already dictating") { return "dictating elsewhere" }
         return reason
     }
 
-    /// Every pointer sample redraws the trail; the pill stays in the island area (149i §P).
     private func tick(_ s: PointerSample?) {
         if s != nil { overlays.draw(samples: sampler.samples, displays: displays) }
     }
 
-    /// Everything a discarded gesture leaves behind: the sampler, the overlays, the mic, the dictation session.
     private func teardownGesture() {
         sampler.stop()
         overlays.conceal()
@@ -388,67 +639,81 @@ final class PointController {
         publish()
     }
 
-    // MARK: the Stop sequence (§5.4 D 4-6)
+    // MARK: Stop sequences & unified Agent send pipeline
 
     private func stopSequence(gesture g: Int, reason: String) async {
         if mode == .dictate { return await dictateStop(gesture: g, reason: reason) }
         let samples = sampler.stop()
         let durationMs = PointClock.now() &- pressAt
-        // D13: every overlay out and one run-loop turn awaited before the capture can start.
         overlays.conceal()
         await Self.runLoopTurn()
-        recorder.stop() // the tail chunk goes out through `feed`
+        recorder.stop()
         endDictation()
-        pill.state.phase = .sending
-        let mode = self.mode
+        updatePill(status: "sending…", recording: false)
+        let ctxSnapshot = capturedContext
         async let text = finalText()
-        async let context = Self.wantsScreen(mode) ? screenContext(samples: samples, durationMs: durationMs) : nil
+        async let context = VoiceKeySettings.includeScreen ? screenContext(samples: samples, durationMs: durationMs) : nil
         let (t, ctx) = await (text, context)
         guard g == gesture, case .sending = state else { return }
         let note = t.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !note.isEmpty else { return finish(hint: "Nothing recognized") }
-        if dryRun { return finish(hint: "probe — stopped before desk_open (would send \(note.count) chars, \(ctx?.files.count ?? 0) files)") }
-        let desk: String
-        do { desk = try await store.resolveDesk() } catch { return finish(hint: "\(error)") } // off the hub: names the hub
-        guard g == gesture, case .sending = state else { return }
-        self.desk = desk
-        let kind = mode == .command ? AnswerCardState.Kind.command : .voiceNote
-        let body = ([AnswerCardState.marker(kind, durationMs: durationMs) + note] + (ctx?.lines ?? [])).joined(separator: "\n")
-        do { try await deliver(body, files: ctx?.files ?? [], to: desk) } catch { return finish(hint: "\(error)") }
-        guard g == gesture, case .sending = state else { return }
-        PointLog.write("point sent to desk \(desk) (\(note.count) chars, \(ctx?.files.count ?? 0) files, reason \(reason), mode \(mode), follow-up \(followUp))")
-        if followUp { card.state.followUp(question: note) } else { card.state.begin(question: note, kind: kind) }
-        cardWasUp = false
-        card.state.session = desk
-        card.state.status = mode == .command ? "heard → working" : "working…"
-        pill.hide()
-        card.show(near: NSEvent.mouseLocation, key: !AskFlags.automated)
-        send(.panelDone)
+        await sendAgentTurn(note: note, durationMs: durationMs, contextLine: ctxSnapshot.line,
+                            screen: ctx, point: true, reason: reason)
     }
 
-    // MARK: dictate anywhere (153 D2, §3.2 / §13)
+    /// Unified send path for both Agent (`⌃⇧Space` spoken/typed) and Point & ask (`⌃S`):
+    /// builds `[command, N s]` (spoken) or `[command]` (typed) + optional `[context …]` + optional `[screen …]` + PNGs,
+    /// sends via `steer`/`send_input` to `theuth`'s desk, attaches a `CommandCard`, and shows `AnswerCard`.
+    private func sendAgentTurn(note: String, durationMs: UInt64?, contextLine: String?,
+                               screen: ScreenContextReply?, point: Bool, reason: String) async {
+        if dryRun || AskFlags.automated {
+            let msg = "probe — stopped before desk_open (would send \(note.count) chars, \(screen?.files.count ?? 0) files)"
+            if case .sending = state { finish(hint: msg) } else { showPillHint(msg, mode: point ? .point : .agent) }
+            return
+        }
+        let desk: String
+        do { desk = try await store.resolveDesk() } catch {
+            if case .sending = state { finish(hint: "\(error)") } else { showPillHint("\(error)", mode: point ? .point : .agent, isError: true) }
+            return
+        }
+        self.desk = desk
+        let body = AnswerCardState.composeMessage(text: note, durationMs: durationMs,
+                                                  contextLine: contextLine, screenLines: screen?.lines ?? [])
+        do { try await deliver(body, files: screen?.files ?? [], to: desk) } catch {
+            if case .sending = state { finish(hint: "\(error)") } else { showPillHint("\(error)", mode: point ? .point : .agent, isError: true) }
+            return
+        }
+        let rid = "agent:\(UUID().uuidString)"
+        currentReceiptId = rid
+        store.ask.receipts.add(CompanionCore.Receipt(id: rid, kind: .ask, at: Date(), who: "theuth", text: note, session: desk), now: Date())
+        store.setReceiptCount(store.ask.receipts.count)
+        PointLog.write("agent sent to desk \(desk) (\(note.count) chars, \(screen?.files.count ?? 0) files, point=\(point), reason=\(reason), follow-up=\(followUp))")
+        if followUp { card.state.followUp(question: note) } else { card.state.begin(question: note, point: point) }
+        cardWasUp = false
+        card.state.session = desk
+        card.state.status = "working…"
+        PillController.shared.dismiss()
+        card.show(near: NSEvent.mouseLocation, key: !AskFlags.automated)
+        if case .sending = state { send(.panelDone) }
+    }
 
-    /// The press side of `.dictate`: the AX assessment; a refusal ends the gesture with the §13.1 hint before the mic opens.
-    /// Answers whether the gesture goes on.
+    // MARK: Dictate anywhere (⌃⌥D) — pure dictation, no agent, no rewrite
+
     private func anyAppPress() -> Bool {
         let (refused, _) = anyApp.press()
         guard let refused else { return true }
         Task { @MainActor in
             self.send(.cancel)
-            self.pill.showHint(refused, near: NSEvent.mouseLocation)
+            self.showPillHint(refused, mode: .dictation, isError: true)
         }
         return false
     }
 
-    /// The gesture ended (release / tap / "send it" settled): the open utterance is flushed and delivered, "send it" presses
-    /// Return when §7.4 allows, the pill says "✓ N lines into ‹App›" or the failure card opens (§13.5). Rewrite mode: the
-    /// words are the instruction (§13.6). Works from `sending` (a release) and from a live state ("send it" ended the
-    /// dictation under the held key): `finish(hint:)`'s `.cancel` idles the machine either way.
     private func dictateStop(gesture g: Int, reason: String) async {
         let mouse = NSEvent.mouseLocation
         recorder.stop()
         endDictation()
-        pill.state.phase = .sending
+        updatePill(status: "finishing…", recording: false)
         let text = await finalText()
         guard g == gesture, mode == .dictate, state != .idle else { return }
         let sendIt = dictation.send
@@ -456,18 +721,10 @@ final class PointController {
         let hint = await anyApp.finish(text: text, sendIt: sendIt, mouse: mouse)
         guard g == gesture else { return }
         send(.cancel)
-        if !hint.isEmpty { pill.showHint(hint, near: mouse) } else { pill.hide() }
+        if !hint.isEmpty { showPillHint(hint, mode: .dictation) } else { PillController.shared.dismiss() }
     }
 
-    /// §10.1 / Q (writer's default): the voice key sends the screen when its setting says so; command mode only when
-    /// "Include the screen" is on in Settings › Command (default off).
-    static func wantsScreen(_ m: PointMachine.Mode) -> Bool {
-        m == .command ? CommandSettings.includeScreen : VoiceKeySettings.includeScreen
-    }
-
-    /// The desk's path: `steer` into a running turn, else `send_input` (`PointController.swift:287-297` of 149).
-    /// 189 D1: the desk's focus is claimed before the send so its first deltas pass; a failed send with nothing else
-    /// collecting withdraws it.
+    /// The desk's path: `steer` into a running turn, else `send_input`.
     private func deliver(_ body: String, files: [String], to desk: String) async throws {
         let running = store.sessions.first { $0.id == desk }?.running ?? false
         let clientId = UUID().uuidString
@@ -484,37 +741,35 @@ final class PointController {
         PointLog.write("delivered via \(running ? "steer" : "send_input")")
     }
 
-    /// A new gesture or a concealed card: the reply being collected goes, with its focus claim and its watchdog.
     private func resetReply() {
         router = AskRouter()
+        currentReceiptId = nil
         store.claimFocus(.point, [])
         armWatchdog()
     }
 
-    /// 45 §4.4's marker, as `voice-note.ts:5-6`.
-    static func noteLine(_ text: String, durationMs: UInt64) -> String {
-        AnswerCardState.marker(.voiceNote, durationMs: durationMs) + text
+    /// Unified agent prefix helper (spoken when `durationMs != nil`, typed when `nil`).
+    static func agentLine(_ text: String, durationMs: UInt64?) -> String {
+        AnswerCardState.marker(durationMs: durationMs) + text
     }
 
-    /// §12.2: the expanded card's field — the same marker family, the same desk; the card appends a block.
+    /// Typed follow-up inside the expanded AnswerCard: `[command] <text>` on the same desk session.
     private func typedFollowUp(_ text: String) {
         guard let desk = card.state.session else { return }
-        let kind = card.state.kind
-        let body = AnswerCardState.marker(kind, durationMs: 0) + text
+        let body = AnswerCardState.composeMessage(text: text, durationMs: nil)
         doneTimer?.invalidate(); doneTimer = nil
         Task {
             do { try await deliver(body, files: [], to: desk) } catch { card.state.status = "couldn't send — \(error)"; return }
             self.desk = desk
             card.state.followUp(question: text)
-            card.state.status = kind == .command ? "heard → working" : "working…"
+            card.state.status = "working…"
         }
     }
 
-    /// The pill shows why for `hintMs`; the machine leaves `sending` without a send.
     private func finish(hint: String) {
         PointLog.write("point not sent: \(hint)")
         send(.cancel)
-        pill.showHint(hint, near: NSEvent.mouseLocation)
+        showPillHint(hint)
         if followUp { card.show(near: NSEvent.mouseLocation, key: !AskFlags.automated) }
         cardWasUp = false
     }
@@ -523,7 +778,6 @@ final class PointController {
         await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
     }
 
-    /// `color` nil = the accent, resolved at request time (in the body: a default argument is evaluated nonisolated).
     func screenContext(samples: [PointerSample], durationMs: UInt64, color: String? = nil) async -> ScreenContextReply? {
         let req = ScreenContextReq(samples: samples, color: color ?? Self.accentHex, sinceMs: durationMs, accessibility: VoiceKeySettings.accessibility)
         do {
@@ -532,12 +786,12 @@ final class PointController {
             return r
         } catch {
             PointLog.write("screen_context failed: \(error)")
-            pill.state.hint = "Screenshots off — sent without the screen"
+            lastHint = "Screenshots off — sent without the screen"
             return nil
         }
     }
 
-    // MARK: the companion's dictation (the Ask bar's path, `AskBarPanel.swift:247-292`, with its own `AskDictation`)
+    // MARK: dictation session
 
     private func enqueue(_ op: @escaping () async throws -> Void) {
         let prev = sendTask
@@ -547,7 +801,6 @@ final class PointController {
         }
     }
 
-    /// `dictation_prewarm` once, on the first gesture (not at launch — the Ask bar's rule).
     private func prewarm() {
         guard !prewarmed else { return }
         prewarmed = true
@@ -556,12 +809,12 @@ final class PointController {
         }
     }
 
-    /// `opts` only for the §10.6 approval listen (`Surface.companion`); the gesture's own dictation is today's call.
-    func beginDictation(opts: DictationOpts? = nil) {
+    func beginDictation(opts: DictationOpts? = nil, micAlreadyOpen: Bool = false) {
         _ = dictation.handle(.start)
-        pendingChunks = []; stopWanted = false
+        if !micAlreadyOpen { pendingChunks = [] }
+        stopWanted = false
         let g = gesture
-        if !AskFlags.automated {
+        if !AskFlags.automated, !micAlreadyOpen {
             Task { [weak self] in
                 guard let self, let why = await self.recorder.start(), g == self.gesture else { return }
                 self.refuse(why)
@@ -572,8 +825,6 @@ final class PointController {
                 if let d = self?.probeStartDelay, d > .zero { try? await Task.sleep(for: d) }
                 let id = try await store.client.dictationStart(opts: opts)
                 guard let self else { return }
-                // The gesture ended (cancel/Esc/short) before the reply: the dictation is live on the engine with no owner —
-                // stop it now, or it holds the one slot until `dictation_max_secs` ("dictating elsewhere" everywhere).
                 guard self.dictation.awaitsStart(from: g, current: self.gesture) else {
                     PointLog.write("dictation_start → \(id) landed after the gesture ended: dictation_stop")
                     return try await store.client.dictationStop(id: id)
@@ -593,20 +844,24 @@ final class PointController {
         }
     }
 
-    /// A refused `dictation_start` or microphone: the gesture ends with the hint (`talking` → "Meeting running").
     private func refuse(_ why: String) {
         PointLog.write("dictation refused: \(why)")
-        resumeFinal() // a Stop already waiting for the final text gets what there is
+        resumeFinal()
+        if agentMachine.isBusy {
+            let fx = agentMachine.handle(.failed(why))
+            applyAgentEffects(fx)
+            return
+        }
         switch state {
         case .armed, .holding, .tap1, .locked, .toggled: send(.cancel)
         default: endApprovalListen(); return
         }
-        pill.showHint(Self.hint(for: why), near: NSEvent.mouseLocation)
+        showPillHint(Self.hint(for: why), isError: true)
     }
 
-    /// One ~100 ms chunk from the microphone (or the probe's tone).
     func feed(_ chunk: [Int16]) {
-        if let id = dictation.id { sendChunk(chunk, id: id) } else if dictation.phase == .starting { pendingChunks.append(chunk) }
+        if let id = dictation.id { sendChunk(chunk, id: id) }
+        else if dictation.phase == .starting || agentMicOpen { pendingChunks.append(chunk) }
     }
 
     private func sendChunk(_ chunk: [Int16], id: String) {
@@ -619,7 +874,6 @@ final class PointController {
         enqueue { [store] in try await store.client.dictationStop(id: id) }
     }
 
-    /// `DictationFinished` (or `finalTextMs`) → the text so far.
     func finalText() async -> String {
         if dictation.isActive {
             await withCheckedContinuation { c in
@@ -635,7 +889,7 @@ final class PointController {
         finalWaiter = nil
     }
 
-    // MARK: events
+    // MARK: wire events
 
     struct Wire: Decodable {
         struct Reason: Decodable { let reason: String; let message: String? }
@@ -651,7 +905,6 @@ final class PointController {
         let reason: Reason?
         let name: String?
         let callId: String?
-        /// `ToolCallStarted.args` (`crates/agent/src/lib.rs` `args: serde_json::Value`); `arguments` accepted too (C2's wording).
         let args: JSONValue?
         let arguments: JSONValue?
         let isError: Bool?
@@ -659,10 +912,8 @@ final class PointController {
         let risk: String?
         let decision: String?
         let timedOut: Bool?
-        /// 153 §4.4 / §7: the shaped form and the end command of a `DictationText` piece (D2's dictate mode reads them).
         let shaped: String?
         let command: EndCommand?
-        /// 189 D2: `TurnStarted.turn_seq`, the transcript's turn id.
         let turnSeq: Int64?
         enum CodingKeys: String, CodingKey {
             case type, id, session, text, stopReason, message, utterance, isFinal = "final", levels, reason, name, callId, args, arguments, isError, tool, risk, decision, timedOut, shaped, command, turnSeq
@@ -672,33 +923,34 @@ final class PointController {
     func observe(_ data: Data) {
         guard let w = try? TheuthJSON.decoder.decode(Wire.self, from: data) else { return }
         switch w.type {
-        // `DictationStarted` is broadcast for EVERY dictation (the Ask bar's, Tauri's, a probe's): adopting it while `.starting`
-        // took a foreign id as ours (149g: the REFUSED HOLD probe then stopped the probe's dictation). Our id is the
-        // `dictation_start` reply's, nothing else.
         case "DictationText":
             guard let id = w.id else { return }
-            // §4.4: the field form is `shaped ?? text` — what goes into the app; the voice key keeps sending the raw words.
             let text = mode == .dictate ? (w.shaped ?? w.text ?? "") : (w.text ?? "")
             let i = w.utterance ?? 0, final = w.isFinal ?? false
             if dictation.handle(.text(id: id, utterance: i, text: text, final: final, command: w.command)) {
                 if approvalListen != nil { if final { spokenApproval(w.text ?? "") }; return }
-                pill.state.text = dictation.finalText
-                pill.state.partial = dictation.partialText
+                updatePill(recording: true)
                 publish()
-                if mode == .dictate, final { anyApp.utterance(i, text: text, final: true) } // §3.2: delivered as it closes
+                if mode == .dictate, final { anyApp.utterance(i, text: text, final: true) }
             }
         case "DictationLevel":
             guard let id = w.id else { return }
-            if dictation.handle(.level(id: id, levels: w.levels ?? [])) || id == dictation.id { pill.state.level = dictation.levels.max() ?? 0 }
+            if dictation.handle(.level(id: id, levels: w.levels ?? [])) || id == dictation.id {
+                PillController.shared.feed(level: dictation.levels.max() ?? 0)
+            }
         case "DictationFinished":
             guard let id = w.id, id == dictation.id else { return }
             _ = dictation.handle(.finished(id: id, error: w.reason?.reason == "error" ? (w.reason?.message ?? "dictation failed") : nil))
             if approvalListen != nil { return endApprovalListen() }
-            pill.state.text = dictation.liveText; pill.state.partial = ""
+            updatePill(recording: false)
             resumeFinal()
-            // §7.3: "send it" settled and the engine ended the dictation under the held key — the gesture ends now.
-            if mode == .dictate, dictation.send, isLive { let g = gesture; Task { await self.dictateStop(gesture: g, reason: "send it") } }
-        case "SpeechStarted", "SpeechAudio", "SpeechFinished": break // 149s: the Store's SpeechPlayer takes them
+            if mode == .dictate, dictation.send, isLive {
+                let g = gesture; Task { await self.dictateStop(gesture: g, reason: "send it") }
+            } else if mode == .agent, dictation.send, agentMachine.isRecording {
+                let fx = agentMachine.handle(.dictated(dictation.liveText, send: true))
+                applyAgentEffects(fx)
+            }
+        case "SpeechStarted", "SpeechAudio", "SpeechFinished": break
         case "TextDelta", "TurnStarted", "TurnFinished", "Error", "ToolCallPending", "ToolCallStarted", "ToolCallFinished", "ReasoningDelta":
             replyEvent(w)
         case "ReasoningDone":
@@ -708,24 +960,20 @@ final class PointController {
         case "ApprovalRequested", "ApprovalResolved":
             approvalEvent(w, data: data)
         default:
-            if ((try? MeetingEvent.decode(data)) ?? nil) != nil { refreshMeeting() } // a meeting event: the mic lease may have moved
+            if ((try? MeetingEvent.decode(data)) ?? nil) != nil { refreshMeeting() }
         }
     }
 
-    /// The desk's turn drives the card: "working…", tool names, the final text; then the spoken reply and `doneMs`.
-    /// Command mode (§10.3): the same events feed the `CommandCard` reducer — rows from `ToolCallStarted` with `purpose`,
-    /// colours from `ToolCallFinished`, the ✓/✗ line when the reply finishes, the cap at 12. 189 D2: a finished turn reads
-    /// the transcript before the reply ends (`catchUp`).
     private func replyEvent(_ w: Wire, ms: UInt64 = 0) {
         guard let r = router.reply, !r.finished, let session = w.session, session == r.session else { return }
         defer { armWatchdog() }
         switch w.type {
         case "TextDelta":
             if router.observe(.textDelta(session: session, text: w.text ?? "")) { card.state.command?.observe(.textDelta(w.text ?? "")) }
-            if router.reply?.deltas == 1 { PointLog.write("point: first TextDelta from \(session.prefix(8))") }
-        case "ReasoningDelta": // 192 P3: the card shows the thinking instead of the bare spinner
+            if router.reply?.deltas == 1 { PointLog.write("agent: first TextDelta from \(session.prefix(8))") }
+        case "ReasoningDelta":
             router.observe(.reasoningDelta(session: session, text: w.text ?? ""))
-            if router.reply?.reasoningDeltas == 1 { PointLog.write("point: first ReasoningDelta from \(session.prefix(8))") }
+            if router.reply?.reasoningDeltas == 1 { PointLog.write("agent: first ReasoningDelta from \(session.prefix(8))") }
         case "ReasoningDone":
             router.observe(.reasoningDone(session: session, ms: ms))
         case "TurnStarted":
@@ -740,7 +988,6 @@ final class PointController {
             guard let n = w.name else { return }
             card.state.tools.append(n)
             card.state.status = "working · \(n)"
-            // C2 (1fa78c3b): `purpose` is a top-level key of the tool's arguments on every tool; absent → the tool name.
             let args = w.args ?? w.arguments
             let purpose = args?["purpose"]?.string ?? args?["reason"]?.string
             if card.state.command?.observe(.toolCallStarted(id: w.callId ?? n, tool: n, purpose: purpose)) == true { capReached(session) }
@@ -757,12 +1004,16 @@ final class PointController {
         renderReply()
     }
 
-    /// The card follows the reply; a finished reply decides the command card, drops the focus claim and may be spoken.
+    /// Reply shape decides UI: ✓/✗ one-liner → compact command confirmation (auto-dismiss); prose → expanded markdown card.
     private func renderReply() {
         guard let reply = router.reply else { return }
         if reply.finished { card.state.command?.finish(text: reply.text, failure: reply.failure) }
         card.state.text = reply.text
         card.state.thinking = reply.thinking
+        card.state.applyReplyShape(text: reply.text, finished: reply.finished)
+        if let rid = currentReceiptId, !reply.receiptText.isEmpty {
+            store.ask.receipts.update(id: rid, text: reply.receiptText)
+        }
         if let c = card.state.command, c.finished {
             card.state.status = c.verdict.map { v -> String in
                 switch v { case .ok: return "done"; case .failed: return "failed"; case .replied: return "replied" }
@@ -774,46 +1025,45 @@ final class PointController {
             || (card.state.command?.frozen?.hasPrefix("✗") ?? false)
         card.state.phase = failed ? .failed : (reply.finished || !reply.text.isEmpty ? .answer : .thinking)
         guard reply.finished else { return }
-        PointLog.write("point finished: stop \(reply.stopReason ?? "none"), \(reply.failure.map { "failed — \($0)" } ?? "ok"), \(reply.text.count) chars")
+        PointLog.write("agent finished: stop \(reply.stopReason ?? "none"), \(reply.failure.map { "failed — \($0)" } ?? "ok"), \(reply.text.count) chars, compact=\(card.state.isCompactConfirmation)")
         store.claimFocus(.point, [])
         card.state.turnFinished = true
-        if SpokenReplies.shouldSpeak(enabled: VoiceKeySettings.speak, reply: reply) { speaker.speak(reply.text, on: reply.session, from: .voiceKey) } else { armDoneIfReady() }
+        if SpokenReplies.shouldSpeak(enabled: VoiceKeySettings.speak, reply: reply) {
+            speaker.speak(reply.text, on: reply.session, from: .agent)
+        } else {
+            armDoneIfReady()
+        }
     }
 
-    /// 189 D2: read the desk's transcript for the reply being collected; the router decides whether it finishes. A probe
-    /// never sent anything: its reply finishes on what streamed (the "read failed" path).
     private func catchUp(_ trigger: CatchUpTrigger) {
         guard let r = router.reply, !r.finished else { return }
         Task {
             let loaded = AskFlags.automated ? nil : await store.loadTranscript(r.session)
             guard router.caughtUp(id: r.id, loaded: loaded, trigger: trigger, now: Date()), let reply = router.reply else { return }
-            PointLog.write("point catch-up (\(trigger.rawValue)): \(reply.text.count) chars, running \(loaded.map { "\($0.running)" } ?? "unknown")")
+            PointLog.write("agent catch-up (\(trigger.rawValue)): \(reply.text.count) chars, running \(loaded.map { "\($0.running)" } ?? "unknown")")
             armWatchdog()
             renderReply()
         }
     }
 
-    /// 189 D2: 15 s without a desk event while collecting → read the transcript; re-armed after every event and catch-up.
     private func armWatchdog() {
         watchdog.arm(at: router.reply?.watchdogDeadline) { [weak self] in
             guard let self else { return }
             if self.router.watchdogFired(now: Date()) {
-                PointLog.write("point watchdog: no desk event for \(Int(AskReply.watchdog)) s")
+                PointLog.write("agent watchdog: no desk event for \(Int(AskReply.watchdog)) s")
                 self.catchUp(.watchdog)
             }
             self.armWatchdog()
         }
     }
 
-    /// §10.4: the 12th `ToolCallStarted` → `cancel(desk, root)`; the card already froze with "stopped after 12 steps".
     private func capReached(_ session: String) {
-        PointLog.write("command cap reached: cancel(\(session), root)")
+        PointLog.write("command cap reached (\(CommandCard.maxSteps)): cancel(\(session), root)")
         card.state.status = "stopped"
         card.state.phase = .failed
         Task { try? await store.client.cancel(session: session, scope: .root) }
     }
 
-    /// ⎋ on the card: during `thinking` it stops the turn and FREEZES the card (§12.4 — nothing vanishes); otherwise dismiss.
     private func cardEscape() {
         if card.state.phase == .thinking, let s = card.state.session, !card.state.turnFinished {
             PointLog.write("card esc while thinking: cancel(\(s), root)")
@@ -829,10 +1079,10 @@ final class PointController {
         }
     }
 
-    // MARK: approvals (§10.6)
+    // MARK: approvals (all unified agent turns)
 
     private func approvalEvent(_ w: Wire, data: Data) {
-        guard card.isVisible, card.state.kind == .command, let s = card.state.session, w.session == s || w.type == "ApprovalResolved" else { return }
+        guard card.isVisible, let s = card.state.session, w.session == s || w.type == "ApprovalResolved" else { return }
         switch w.type {
         case "ApprovalRequested":
             guard let a = try? TheuthJSON.decoder.decode(ApprovalRequested.self, from: data), card.state.approval?.outcome != nil || card.state.approval == nil else { return }
@@ -851,11 +1101,8 @@ final class PointController {
         }
     }
 
-    /// The exact target of the call (§10.6 "show the exact target"): the shell command, the script's first line, the
-    /// shortcut's name, else the `purpose`, else the tool name.
     static func target(of a: ApprovalRequested) -> String {
         let args = a.args
-        // A loop, not a `??` chain: seven optional coalesces in one expression time out the type checker.
         let keys: [String] = ["command", "cmd", "script", "name", "purpose", "path"]
         var s: String = a.tool
         for key in keys {
@@ -866,9 +1113,8 @@ final class PointController {
         return line.count > 80 ? String(line.prefix(79)) + "…" : line
     }
 
-    /// Open a short dictation (`Surface.companion`), read the first final utterance against the grammar; `listenSecs` closes it.
     private func beginApprovalListen() {
-        guard !AskFlags.automated, !dictation.isActive, isLive == false else { return }
+        guard !AskFlags.automated, !dictation.isActive, !isLive, !agentMachine.isBusy else { return }
         card.state.approval?.listening = true
         beginDictation(opts: DictationOpts(surface: .companion, destination: .agentPrompt))
         approvalListen?.invalidate()
@@ -897,7 +1143,6 @@ final class PointController {
         pendingChunks = []; stopWanted = false
     }
 
-    /// ⏎/⎋ or the grammar → `resolve_approval`; the row shows ✓/✗ at once (the engine's `ApprovalResolved` confirms it).
     private func resolveApproval(_ d: Decision, spoken: Bool) {
         guard var a = card.state.approval, a.outcome == nil else { return }
         endApprovalListen()
@@ -911,32 +1156,27 @@ final class PointController {
         }
     }
 
-    // MARK: the one card for the Ask bar too (§12.1)
+    // MARK: external AnswerCard updates
 
-    /// `Store.showAnswerCard`: the Ask bar's state replaces ours; the viewer's expansion survives a streaming update.
     func showExternal(_ s: AnswerCardState) {
         var next = s
-        if card.isVisible, card.state.generation == s.generation { next.expanded = card.state.expanded; next.current = card.state.current }
+        if card.isVisible, card.state.generation == s.generation { next.expanded = card.state.expanded || s.expanded; next.current = card.state.current }
         card.state = next
         if !next.visible { card.hide(returnKey: true); return }
         if !card.isVisible { card.show(near: NSEvent.mouseLocation, key: !AskFlags.automated) }
         armDoneIfReady()
     }
 
-    /// The shared speaker's utterance is ours → the glyph; ours ended (played out, stopped, or the ask bar took over) → `doneMs`.
     private func speakingChanged(_ ours: Bool) {
         card.state.speaking = ours
         defer { wasSpeaking = ours }
         if wasSpeaking, !ours { armDoneIfReady() }
     }
 
-    /// ⎋ / conceal ends the voice key's own utterance; the Ask bar's keeps playing.
     private func stopSpeaking() {
-        if speaker.surface == .voiceKey { speaker.stop() }
+        if speaker.surface == .agent { speaker.stop() }
     }
 
-    /// §12.4: `doneMs` only when the card says so (finished ∧ not speaking ∧ collapsed ∧ no open approval); the hide is
-    /// generation-checked, so a newer gesture's card never goes with an old timer.
     private func armDoneIfReady() {
         doneTimer?.invalidate(); doneTimer = nil
         guard card.state.armsDone else { return }
@@ -953,50 +1193,89 @@ final class PointController {
     }
 }
 
-/// `voiceKey.*` of 96 (`voice-key.ts:37-47`) in `Settings.defaults` (D19); the Settings › Voice key tab binds the same keys.
+/// Point & ask / screen-context settings in `Settings.defaults`.
 enum VoiceKeySettings {
     static let enabledKey = "voiceKeyEnabled", includeScreenKey = "voiceKeyIncludeScreen", accessibilityKey = "voiceKeyAccessibility",
                annotateMouseKey = "voiceKeyAnnotateMouse"
     static var enabled: Bool { flag(enabledKey, true) }
     static var includeScreen: Bool { flag(includeScreenKey, true) }
-    /// 96's `accessibility: 'auto' | 'off'` — `true` = auto (the engine's grant decides).
     static var accessibility: Bool { flag(accessibilityKey, true) }
-    /// 96's `annotate: 'always' | 'mouse'`.
     static var annotateMouse: Bool { flag(annotateMouseKey, false) }
-    /// 149s S1: off unless the user turned it on (was on as 96 shipped); the same key the Settings toggles bind.
-    static var speak: Bool { SpokenReplies.voiceKey(Settings.defaults) }
+    /// Unified spoken reply toggle (`agentSpeak`, migrated from `voiceKeySpeak || askSpeak`).
+    static var speak: Bool { SpokenReplies.agent(Settings.defaults) }
 
     static func flag(_ key: String, _ def: Bool) -> Bool {
         Settings.defaults.object(forKey: key) == nil ? def : Settings.defaults.bool(forKey: key)
     }
 }
 
-/// 153 §10.1: Settings › Command's own switch — the screen is NOT sent with a command by default (the words name the target).
-enum CommandSettings {
-    static let includeScreenKey = "commandIncludeScreen"
-    static var includeScreen: Bool { VoiceKeySettings.flag(includeScreenKey, false) }
-}
-
 extension PointController {
-    /// The accent colour as drawn (`OverlayView.show` uses `controlAccentColor.cgColor`, which resolves under the app's
-    /// effective appearance — the dark-mode accent is a lighter blue than the light-mode one), as sRGB components.
     static var accentSRGB: NSColor {
         var c = NSColor.controlAccentColor
         NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
-            // nil only for pattern colours, never for a system colour (the fallback must be RGB: `redComponent` throws on gray).
             c = c.usingColorSpace(.sRGB) ?? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
         }
         return c
     }
 
-    /// The trail colour the engine stamps on its capture (`screen_context.color`) as `#rrggbb`, resolved at request time.
     static var accentHex: String {
         let c = accentSRGB
         return OverlayModel.hex(red: c.redComponent, green: c.greenComponent, blue: c.blueComponent)
     }
 }
 
-/// stderr plus `/tmp/149-W2-probe.log` during `--probe-point` (and `/tmp/153-c1/probe.log` during the 153 probes).
+/// `--ask-probe N` / `--probe-agent N`: exercises desk resolution, the waveform pill, and optional `--probe-speak`
+/// without opening the mic or sending anything.
+@MainActor
+enum AgentProbe {
+    private static var subs = Set<AnyCancellable>()
+
+    static func run(seconds: TimeInterval, store: Store, controller c: PointController) {
+        AskLog.write("agent-probe start seconds=\(seconds) shareable=\(Flags.shareable)")
+        var resolved = false
+        store.$connection.receive(on: RunLoop.main).sink { s in
+            MainActor.assumeIsolated {
+                guard s == .open, !resolved else { return }
+                resolved = true
+                Task {
+                    do {
+                        let desk = try await store.resolveDesk()
+                        AskLog.write("agent-probe desk=\(desk) (nothing sent)")
+                    } catch {
+                        AskLog.write("agent-probe desk unresolved: \(error)")
+                    }
+                    if AskFlags.probeSpeak { await speakScenario(store: store) }
+                }
+            }
+        }.store(in: &subs)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            PillController.shared.show(PillContent(mode: .agent, label: "theuth", finals: "probe — do not act", status: "listening…", recording: false))
+            AskLog.write("agent-probe pill shown visible=\(PillController.shared.isVisible) anchor=\(PillController.shared.anchorFrame)")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            PillController.shared.dismiss()
+            AskLog.write("agent-probe done after \(seconds) s — quitting without sending")
+            NSApp.terminate(nil)
+        }
+    }
+
+    private static func speakScenario(store: Store) async {
+        guard let desk = try? await store.resolveDesk() else { return AskLog.write("probe-speak skipped: no desk") }
+        store.speech.volume = 0
+        let text = "Probe reply: the spoken-reply path works end to end."
+        store.ask.router.sent(on: desk)
+        func event(_ type: String, _ extra: [String: String]) -> Data {
+            var o = extra; o["type"] = type; o["session"] = desk
+            return try! JSONSerialization.data(withJSONObject: o)
+        }
+        store.askObserve(event("TextDelta", ["text": text]))
+        store.askObserve(event("TurnFinished", ["stop_reason": "end_turn"]))
+        try? await Task.sleep(for: .seconds(3))
+        AskLog.write("probe-speak decoded=\(store.speech.decoded) surface=\(String(describing: store.speaker.surface))")
+        store.speaker.stop()
+    }
+}
+
 enum PointLog {
     static let file = URL(fileURLWithPath: "/tmp/149-W2-probe.log")
     static let file153 = URL(fileURLWithPath: "/tmp/153-c1/probe.log")

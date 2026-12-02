@@ -2,12 +2,10 @@ import AppKit
 import CompanionCore
 
 extension AppDelegate {
-    /// 149 W1 (§3.1 behaviour, §3.2, §10 probes): the agents panel + its ⌃⇧A row, what the four pills and the agent dots
-    /// do, and the three W1 probes. Called once from `applicationDidFinishLaunching` at the W1 insertion point.
+    /// 149 W1: the agents panel (mouse/menu — no global hotkey), what the rail capsule items and agent dots do, and the W1 probes.
     func installW1(rail: RailController, attention: PanelController) {
         let agents = AgentsPanelController(store: store)
         AgentsPanelController.shared = agents
-        agents.installHotkeys()
 
         // D23: an agent dot opens the agents panel scrolled to its row; a needs-you/finished mark opens its card.
         rail.onMark = { [weak self, weak rail, weak agents] mark in

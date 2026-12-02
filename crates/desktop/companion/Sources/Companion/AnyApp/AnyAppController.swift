@@ -5,7 +5,7 @@ import TheuthKit
 /// 153 §3.2 / §13: dictate ANYWHERE. `PointController` owns the gesture (⌃⌥D is its third mode key); this controller owns
 /// the target: the AX capture at the press, D1's verdict → `AnyAppSession`, the delivery of every closed utterance (direct
 /// `kAXSelectedText` or the clipboard lease + ⌘V posted to the app's pid), the verification reads, "send it"'s Return,
-/// "scratch that", polish per app profile, the §13.5 failure card, the §13.6 rewrite panel and the §8.6 media toggle.
+/// "scratch that", polish per app profile, the §13.5 failure card and the §8.6 media toggle.
 @MainActor
 final class AnyAppController {
     /// §9.5: polish waits this long, then the shaped text goes.
@@ -60,20 +60,11 @@ final class AnyAppController {
     static let pauseMediaKey = "pauseMediaWhileDictating"
     static var pauseMedia: Bool { VoiceKeySettings.flag(pauseMediaKey, false) }
 
-    var isRewrite: Bool { if case .rewrite = session?.entry { return true } else { return false } }
-
     // MARK: press
 
-    /// At the press (or a mode switch into `.dictate`): capture the focused element, assess, resolve the profile. Answers the
-    /// refusal hint (no dictation), else `nil` with the pill's label in `label`. A hold while the rewrite panel is up refines
-    /// the same selection (the focused element is our panel then — never re-captured).
+    /// At the press: capture the focused element, assess, resolve the profile. Pure dictation (no rewrite LLM):
+    /// answers the refusal hint (no dictation), else `nil` with the pill's label in `label`.
     func press() -> (refused: String?, label: String) {
-        if card.isVisible, isRewrite, let s = session {
-            card.hide()
-            finished = false
-            texts = [:]
-            return (nil, "Refine · \(s.selection.count) chars selected · say what to change")
-        }
         if card.isVisible { card.hide() } // a new gesture retires the failure card (the words are in history, §6.5)
         gestureId = UUID().uuidString
         texts = [:]; finished = false; failed = []; failureNote = ""
@@ -90,8 +81,6 @@ final class AnyAppController {
         case .refused(let hint):
             session = nil
             return (hint, "")
-        case .rewrite(let chars):
-            return (nil, "Rewrite · \(chars) chars selected · say what to change")
         case .dictate(let label):
             if Self.pauseMedia, !dryRun { Keystrokes.mediaPlayPause(); mediaToggled = true }
             return (nil, label)
@@ -109,7 +98,7 @@ final class AnyAppController {
     /// A `DictationText` for utterance `i` (`shaped ?? text`). Finals are delivered in order through one chain; an earlier
     /// utterance re-sent empty is "scratch that" (§4.6) for a delivered one, or just nothing to deliver.
     func utterance(_ i: Int, text: String, final: Bool) {
-        guard session != nil, !isRewrite, final else { return }
+        guard session != nil, final else { return }
         texts[i] = text
         let g = gestureId
         enqueue { [weak self] in
@@ -242,10 +231,9 @@ final class AnyAppController {
     // MARK: finish
 
     /// The gesture ended: every queued delivery lands, "send it" presses Return when §7.4 allows, media toggles back.
-    /// Answers the pill's done copy. Rewrite mode: the instruction goes to `rewrite` and the panel opens instead.
+    /// Answers the pill's done copy.
     func finish(text: String, sendIt: Bool, mouse: NSPoint) async -> String {
         guard var s = session else { return "" }
-        if isRewrite { return await rewrite(instruction: text, mouse: mouse) }
         await chain?.value
         finished = true
         if mediaToggled { Keystrokes.mediaPlayPause(); mediaToggled = false }
@@ -265,10 +253,10 @@ final class AnyAppController {
         return s.delivered.isEmpty ? "Nothing recognized" : s.doneCopy
     }
 
-    /// Esc / cancel / a switch away from `.dictate`: what landed stays; media toggles back; nothing else.
+    /// Esc / cancel: what landed stays; media toggles back; nothing else.
     func abandon() {
         if mediaToggled { Keystrokes.mediaPlayPause(); mediaToggled = false }
-        if !isRewrite { session = nil; texts = [:] }
+        session = nil; texts = [:]
     }
 
     // MARK: §13.5 failure card
@@ -278,7 +266,6 @@ final class AnyAppController {
     private func showFailure(_ mouse: NSPoint? = nil) {
         guard let s = session else { return }
         if let mouse { failureAnchor = mouse }
-        card.model.kind = .failure
         card.model.title = "Couldn't type into \(s.profile.name) · paste not landed"
         card.model.text = failed.joined(separator: " ")
         card.model.note = failureNote
@@ -288,7 +275,7 @@ final class AnyAppController {
 
     private func dismissCard() {
         card.hide()
-        if !isRewrite { failed = [] }
+        failed = []
         session = nil
     }
 
@@ -317,7 +304,8 @@ final class AnyAppController {
             Task { @MainActor in
                 do {
                     let desk = try await self.store.resolveDesk()
-                    _ = try await self.store.client.sendInput(session: desk, text: PointController.noteLine(text, durationMs: 0))
+                    let body = AnswerCardState.composeMessage(text: text, durationMs: nil)
+                    _ = try await self.store.client.sendInput(session: desk, text: body)
                     self.dismissCard()
                     self.onHint?("sent to theuth's desk")
                 } catch {
@@ -325,61 +313,6 @@ final class AnyAppController {
                     self.card.model.note = "couldn't send — \(error)"
                 }
             }
-        case .replace:
-            replace()
-        }
-    }
-
-    // MARK: §13.6 rewrite
-
-    private var rewriteAnchor = NSPoint.zero
-
-    private func rewrite(instruction: String, mouse: NSPoint) async -> String {
-        guard var s = session else { return "" }
-        rewriteAnchor = mouse
-        let words = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty else { return "Nothing recognized" }
-        card.model.kind = .rewrite
-        card.model.title = "Rewrite · \(s.profile.name) · \(s.selection.count) chars selected"
-        card.model.instruction = words
-        card.model.excerpt = s.selection
-        card.model.text = ""
-        card.model.note = s.thread.isEmpty ? "" : "refinement \(s.thread.count + 1)"
-        card.model.busy = true
-        card.show(near: mouse, key: !AskFlags.automated)
-        guard !dryRun else { return "" }
-        do {
-            let r = try await store.client.rewrite(instruction: words, selection: s.selection, app: s.profile, thread: s.thread.isEmpty ? nil : s.thread)
-            guard let text = r.text, r.refused == nil, !text.isEmpty else {
-                card.model.busy = false
-                card.model.note = "no proposal — \(r.refused ?? "empty reply")"
-                return ""
-            }
-            s.refined(instruction: words, result: text)
-            session = s
-            card.model.text = text
-            card.model.busy = false
-            card.model.note = r.model.map { "by \($0) · \(r.ms) ms" } ?? ""
-        } catch {
-            card.model.busy = false
-            card.model.note = "couldn't rewrite — \(error)"
-        }
-        return ""
-    }
-
-    /// Replace: focus back to the captured element first (A:L165), then the proposal through the same delivery path — the
-    /// selection is what the write / the paste replaces.
-    private func replace() {
-        guard let s = session, let text = s.thread.last?[1], let t = target, !t.app.isTerminated else { card.model.note = "the app is gone"; return }
-        card.model.busy = true
-        Task { @MainActor in
-            self.card.hide()
-            t.focus()
-            try? await Task.sleep(for: .milliseconds(Self.refocusMs))
-            let (method, verified) = await self.deliver(text)
-            PointLog.write("anyapp replace via \(method) verified=\(verified)")
-            self.session = nil
-            self.onHint?("✓ replaced in \(s.profile.name)")
         }
     }
 }
