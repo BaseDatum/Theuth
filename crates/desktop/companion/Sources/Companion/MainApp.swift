@@ -1,8 +1,9 @@
 import AppKit
+import CompanionCore
 
 /// The outer theuth.app this companion is nested in (Contents/Library/LoginItems/Theuth Companion.app), by bundle id.
 enum MainApp {
-    static let bundleID = "io.theuth.mac"
+    static let bundleID = AnyAppSession.mainAppBundleID
 
     /// The running main app, if any (several copies → the first).
     static func running() -> NSRunningApplication? {

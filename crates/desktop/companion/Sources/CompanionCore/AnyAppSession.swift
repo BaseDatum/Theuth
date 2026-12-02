@@ -12,8 +12,22 @@ public struct AnyAppSession: Equatable, Sendable {
     public enum Entry: Equatable, Sendable {
         /// §13.1 certainly-not / §13.8: no dictation; the pill shows `hint` for 2.5 s.
         case refused(hint: String)
+        /// Yield to the frontmost app (theuth.app) so its own composer dictation handles the chord; no refusal hint.
+        case yield
         /// Words are delivered as utterances close; `label` is the pill's copy ("Dictating into Mail").
         case dictate(label: String)
+    }
+
+    /// Pure routing decision for the companion's global Dictation hotkey (`KeyAction.dictateAnywhere`) given the
+    /// frontmost app and configured chords.
+    public enum HotkeyDecision: Equatable, Sendable {
+        /// Temporarily disable `.dictateKey` in Carbon so the keystroke reaches the frontmost app (`theuth.app`) untouched.
+        case yield
+        /// Keep `.dictateKey` active and dictate into the frontmost app.
+        case dictate
+        /// Do not dictate: nothing in the frontmost window can dictate via Dictate Anywhere (or the main app is known
+        /// to use a different composer dictate chord).
+        case refuse(hint: String)
     }
 
     /// One closed utterance that went to the target.
@@ -39,14 +53,66 @@ public struct AnyAppSession: Equatable, Sendable {
         case ignore(hint: String)
     }
 
+    /// The main desktop app's bundle identifier (`theuth.app`, `crates/desktop/tauri.conf.json`).
+    public static let mainAppBundleID = "io.theuth.mac"
+    /// The companion's own bundle identifier.
+    public static let companionBundleID = "io.theuth.mac.companion"
+    /// The main app's default composer dictate shortcut (`Control+D` in `crates/desktop/ui/src/lib/shortcuts.ts`).
+    public static let defaultAppDictateChord = Chord(chars: "d", keyCode: 2, modifiers: .control)
+
     /// The refusal copy (§3.2 state table / §13.8).
     public static let refusalPrefix = "Nothing to type into — "
     public static let ownWindowHint = "Use Ctrl+D here"
+    public static let companionWindowHint = "Nothing to type into — companion window"
     public static let lockedHint = "Screen locked"
     public static let blindHint = "Accessibility off — pasting blind"
     public static let scratchHint = "Nothing of ours to scratch"
     /// §13.8: more than this in one gesture goes to the card, not the app.
     public static let maxCharsPerGesture = 20_000
+
+    /// Refusal copy when `theuth.app` is frontmost and its composer dictate chord is known to differ from the companion's.
+    public static func ownWindowHint(for appChord: Chord) -> String { "Use \(appChord.symbol) here" }
+
+    /// Decide whether the companion's global Dictation hotkey should yield to the frontmost app, dictate into it,
+    /// or refuse.
+    ///
+    /// When `appDictateChord` is `nil` (the main app keeps its `dictate` binding in WebView `localStorage`, not shared
+    /// with the companion), the companion yields unconditionally while `mainAppBundleId` is frontmost so any shared
+    /// chord — default `⌃D` or user-rebound — reaches the main app untouched and can also be recorded in its Settings.
+    public static func hotkeyDecision(
+        frontmostBundleId: String?,
+        companionChord: Chord?,
+        appDictateChord: Chord? = nil,
+        mainAppBundleId: String = mainAppBundleID,
+        companionBundleId: String? = companionBundleID
+    ) -> HotkeyDecision {
+        guard let companionChord else { return .yield }
+        if frontmostBundleId == mainAppBundleId {
+            guard let appDictateChord, companionChord != appDictateChord else { return .yield }
+            return .refuse(hint: ownWindowHint(for: appDictateChord))
+        }
+        if let companionBundleId, frontmostBundleId == companionBundleId {
+            return .refuse(hint: Self.companionWindowHint)
+        }
+        return .dictate
+    }
+
+    /// Whether `.dictateKey` should be temporarily disabled in Carbon right now for `frontmostBundleId`.
+    public static func shouldYieldHotkey(
+        frontmostBundleId: String?,
+        companionChord: Chord?,
+        appDictateChord: Chord? = nil,
+        mainAppBundleId: String = mainAppBundleID,
+        companionBundleId: String? = companionBundleID
+    ) -> Bool {
+        hotkeyDecision(
+            frontmostBundleId: frontmostBundleId,
+            companionChord: companionChord,
+            appDictateChord: appDictateChord,
+            mainAppBundleId: mainAppBundleId,
+            companionBundleId: companionBundleId
+        ) == .yield
+    }
 
     public let snapshot: AXSnapshot
     public let profile: AppProfile
@@ -54,22 +120,43 @@ public struct AnyAppSession: Equatable, Sendable {
     /// `AXIsProcessTrusted()` at the press: without it the assessment is `unknown` and the pill says so.
     public let trusted: Bool
     public let selection: String
-    /// Set when the focused element is one of ours (the companion, theuth.app) or the screen is locked.
+    /// Set when the target is refused (screen locked, companion's own window, or main app with a known different chord).
     public let refusal: String?
+    /// True when the press should yield silently to `theuth.app` so its own composer dictation handles the chord.
+    public let yieldsToMainApp: Bool
     /// §13.2: one failed read-back → the lease for every later utterance of the gesture.
     public private(set) var directFailed = false
     public private(set) var delivered: [Delivered] = []
 
-    public init(snapshot: AXSnapshot, profile: AppProfile, selection: String? = nil, trusted: Bool = true, ownWindow: Bool = false,
-                screenLocked: Bool = false) {
+    public init(snapshot: AXSnapshot, profile: AppProfile, selection: String? = nil, trusted: Bool = true,
+                ownWindow: Bool = false, companionWindow: Bool = false, screenLocked: Bool = false,
+                companionChord: Chord? = nil, appDictateChord: Chord? = nil) {
         self.snapshot = snapshot; self.profile = profile; self.trusted = trusted
         self.selection = selection ?? ""
         verdict = DeliveryAssessment.assess(snapshot, terminal: profile.terminal)
-        refusal = screenLocked ? Self.lockedHint : ownWindow ? Self.ownWindowHint : nil
+        if screenLocked {
+            refusal = Self.lockedHint
+            yieldsToMainApp = false
+        } else if companionWindow {
+            refusal = Self.companionWindowHint
+            yieldsToMainApp = false
+        } else if ownWindow {
+            if let appDictateChord, let companionChord, companionChord != appDictateChord {
+                refusal = Self.ownWindowHint(for: appDictateChord)
+                yieldsToMainApp = false
+            } else {
+                refusal = nil
+                yieldsToMainApp = true
+            }
+        } else {
+            refusal = nil
+            yieldsToMainApp = false
+        }
     }
 
     public var entry: Entry {
         if let refusal { return .refused(hint: refusal) }
+        if yieldsToMainApp { return .yield }
         if case .certainlyNot(let r) = verdict { return .refused(hint: Self.refusalPrefix + DeliveryAssessment.label(r)) }
         return .dictate(label: label)
     }

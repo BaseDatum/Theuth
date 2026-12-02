@@ -11,13 +11,58 @@ struct AnyAppSessionTests {
     func field(_ role: String = "AXTextArea", secure: Bool = false) -> AXSnapshot { AXSnapshot(role: role, isEditable: true, isSecure: secure) }
 
     @Test func refusePath() {
+        let ctrlD = AnyAppSession.defaultAppDictateChord
+        let ctrlOptD = Chord(chars: "d", keyCode: 2, modifiers: [.control, .option])
         #expect(AnyAppSession(snapshot: AXSnapshot(role: "AXButton"), profile: mail).entry == .refused(hint: "Nothing to type into — button"))
         #expect(AnyAppSession(snapshot: AXSnapshot(role: "AXMenuItem"), profile: mail).entry == .refused(hint: "Nothing to type into — menu item"))
-        #expect(AnyAppSession(snapshot: field(), profile: mail, ownWindow: true).entry == .refused(hint: AnyAppSession.ownWindowHint))
+        // Main app (`ownWindow: true`) yields when the chord is shared or app chord is unknown — never shows "Use Ctrl+D here".
+        #expect(AnyAppSession(snapshot: field(), profile: mail, ownWindow: true).entry == .yield)
+        #expect(AnyAppSession(snapshot: field(), profile: mail, ownWindow: true, companionChord: ctrlD, appDictateChord: ctrlD).entry == .yield)
+        // Main app refuses only when the app's composer chord is explicitly known to differ.
+        #expect(AnyAppSession(snapshot: field(), profile: mail, ownWindow: true, companionChord: ctrlOptD, appDictateChord: ctrlD).entry == .refused(hint: "Use ⌃D here"))
+        // Companion's own windows still refuse (nothing can dictate there via Dictate Anywhere).
+        #expect(AnyAppSession(snapshot: field(), profile: mail, companionWindow: true).entry == .refused(hint: AnyAppSession.companionWindowHint))
+        // Screen lock always wins.
         #expect(AnyAppSession(snapshot: field(), profile: mail, screenLocked: true).entry == .refused(hint: AnyAppSession.lockedHint))
+        #expect(AnyAppSession(snapshot: field(), profile: mail, ownWindow: true, screenLocked: true).entry == .refused(hint: AnyAppSession.lockedHint))
         // A selection on a refused target is still a refusal; on an editable field, pure dictation replaces it (no rewrite LLM).
         #expect(AnyAppSession(snapshot: AXSnapshot(role: "AXStaticText"), profile: mail, selection: "abc").entry == .refused(hint: "Nothing to type into — static text"))
         #expect(AnyAppSession(snapshot: field(), profile: mail, selection: "twelve chars").entry == .dictate(label: "Dictating into Mail"))
+    }
+
+    @Test func hotkeyDecisionRouting() {
+        let ctrlD = AnyAppSession.defaultAppDictateChord
+        let ctrlOptD = Chord(chars: "d", keyCode: 2, modifiers: [.control, .option])
+        let optD = Chord(chars: "d", keyCode: 2, modifiers: .option)
+
+        // Main app frontmost + same chord → yield (works for default Ctrl+D and any shared custom chord).
+        #expect(AnyAppSession.hotkeyDecision(frontmostBundleId: AnyAppSession.mainAppBundleID, companionChord: ctrlD, appDictateChord: ctrlD) == .yield)
+        #expect(AnyAppSession.hotkeyDecision(frontmostBundleId: AnyAppSession.mainAppBundleID, companionChord: ctrlOptD, appDictateChord: ctrlOptD) == .yield)
+        #expect(AnyAppSession.shouldYieldHotkey(frontmostBundleId: AnyAppSession.mainAppBundleID, companionChord: ctrlD, appDictateChord: ctrlD))
+
+        // Main app frontmost + unknown app chord (runtime default) → yield unconditionally so any shared chord reaches theuth.app.
+        #expect(AnyAppSession.hotkeyDecision(frontmostBundleId: AnyAppSession.mainAppBundleID, companionChord: ctrlD) == .yield)
+        #expect(AnyAppSession.hotkeyDecision(frontmostBundleId: AnyAppSession.mainAppBundleID, companionChord: ctrlOptD) == .yield)
+        #expect(AnyAppSession.shouldYieldHotkey(frontmostBundleId: AnyAppSession.mainAppBundleID, companionChord: ctrlOptD))
+
+        // Main app frontmost + known different app chord → refuse with that chord's hint.
+        #expect(AnyAppSession.hotkeyDecision(frontmostBundleId: AnyAppSession.mainAppBundleID, companionChord: ctrlOptD, appDictateChord: ctrlD) == .refuse(hint: "Use ⌃D here"))
+        #expect(AnyAppSession.hotkeyDecision(frontmostBundleId: AnyAppSession.mainAppBundleID, companionChord: ctrlOptD, appDictateChord: optD) == .refuse(hint: "Use ⌥D here"))
+        #expect(!AnyAppSession.shouldYieldHotkey(frontmostBundleId: AnyAppSession.mainAppBundleID, companionChord: ctrlOptD, appDictateChord: ctrlD))
+
+        // Companion's own window frontmost → refuse (truly nothing can dictate via Dictate Anywhere).
+        #expect(AnyAppSession.hotkeyDecision(frontmostBundleId: AnyAppSession.companionBundleID, companionChord: ctrlD, appDictateChord: ctrlD) == .refuse(hint: AnyAppSession.companionWindowHint))
+        #expect(!AnyAppSession.shouldYieldHotkey(frontmostBundleId: AnyAppSession.companionBundleID, companionChord: ctrlD))
+
+        // Any other app (or nil bundle id) → dictate, even when companion chord equals the app's composer chord.
+        #expect(AnyAppSession.hotkeyDecision(frontmostBundleId: "com.apple.Safari", companionChord: ctrlD, appDictateChord: ctrlD) == .dictate)
+        #expect(AnyAppSession.hotkeyDecision(frontmostBundleId: "com.apple.Terminal", companionChord: ctrlD) == .dictate)
+        #expect(AnyAppSession.hotkeyDecision(frontmostBundleId: nil, companionChord: ctrlD) == .dictate)
+        #expect(!AnyAppSession.shouldYieldHotkey(frontmostBundleId: "com.apple.Safari", companionChord: ctrlD))
+
+        // Unassigned / disabled companion hotkey → yield (nothing to register).
+        #expect(AnyAppSession.hotkeyDecision(frontmostBundleId: "com.apple.Safari", companionChord: nil, appDictateChord: ctrlD) == .yield)
+        #expect(AnyAppSession.shouldYieldHotkey(frontmostBundleId: "com.apple.Safari", companionChord: nil))
     }
 
     @Test func directVersusLease() {

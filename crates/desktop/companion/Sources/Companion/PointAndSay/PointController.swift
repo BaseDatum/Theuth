@@ -135,11 +135,17 @@ final class PointController {
     /// Probes: artificial delay before `dictation_start`.
     var probeStartDelay: Duration = .zero
     private var gate = VoiceKeyGate()
+    /// Bundle ID of the currently frontmost macOS app (`NSWorkspace`); used to yield `.dictateKey` while `theuth.app` is frontmost.
+    private var frontmostBundleID: String?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    /// Tracks whether `.dictateKey` is currently disabled in Carbon because `theuth.app` is frontmost.
+    private var dictateHotkeyYielded = false
 
     init(store: Store) {
         self.store = store
         anyApp = AnyAppController(store: store)
         if !AskFlags.automated {
+            frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
             applyHotkey(SettingsModel.shared.value)
             SettingsModel.shared.$value.removeDuplicates().dropFirst().receive(on: RunLoop.main)
                 .sink { [weak self] v in MainActor.assumeIsolated { self?.applyHotkey(v) } }
@@ -154,6 +160,9 @@ final class PointController {
                 KeyboardShortcuts.onKeyDown(for: name) { [weak self] in self?.handleEscape() }
             }
             escapeHotkeys(false)
+            // Must run after `onKeyDown`/`onKeyUp` because those call `registerShortcutIfNeeded`.
+            syncDictateHotkey(force: true)
+            installWorkspaceObservers()
         }
         recorder.onChunk = { [weak self] c in self?.feed(c) }
         anyApp.onLabel = { [weak self] l in
@@ -191,6 +200,7 @@ final class PointController {
     private func applyHotkey(_ v: CompanionSettings) {
         guard !AskFlags.automated else { return }
         var heldSeen: [KeyboardShortcuts.Shortcut] = []
+        var dictateShortcutChanged = false
         let rows: [(KeyAction, Bool, KeyboardShortcuts.Name, KeyboardShortcuts.Name)] = [
             (.dictateAnywhere, AnyAppController.hotkeyEnabled, .dictateKey, .dictateEscapeHeld),
             (.agent, ModeKeySettings.agentKeyEnabled(Settings.defaults), .agentKey, .agentEscapeHeld),
@@ -201,6 +211,7 @@ final class PointController {
             let want = chord.map(Hotkeys.shortcut)
             if KeyboardShortcuts.getShortcut(for: name) != want {
                 KeyboardShortcuts.setShortcut(want, for: name)
+                if name == .dictateKey { dictateShortcutChanged = true }
                 PointLog.write("hotkey \(name.rawValue) \(want.map { "registered \($0)" } ?? "unregistered")")
             }
             var held = chord.flatMap { KeyTable.escapeDuringHold(of: $0, reserved: Hotkeys.reserved) }.map(Hotkeys.shortcut)
@@ -209,6 +220,58 @@ final class PointController {
             KeyboardShortcuts.setShortcut(held, for: heldName)
             if !isLive && !agentMachine.isRecording { KeyboardShortcuts.disable(heldName) }
             PointLog.write("hotkey \(heldName.rawValue) \(held.map { "set \($0)" } ?? "cleared")")
+        }
+        // `setShortcut` unconditionally registers in Carbon; re-apply yield if `theuth.app` is frontmost.
+        syncDictateHotkey(force: dictateShortcutChanged)
+    }
+
+    private func installWorkspaceObservers() {
+        let nc = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(nc.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let id = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+                ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            MainActor.assumeIsolated { self?.frontmostAppChanged(id) }
+        })
+        workspaceObservers.append(nc.addObserver(
+            forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let deactivated = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+            guard deactivated == MainApp.bundleID else { return }
+            let current = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            guard current != MainApp.bundleID else { return }
+            MainActor.assumeIsolated { self?.frontmostAppChanged(current) }
+        })
+    }
+
+    private func frontmostAppChanged(_ bundleID: String?) {
+        guard bundleID != frontmostBundleID else { return }
+        frontmostBundleID = bundleID
+        syncDictateHotkey()
+    }
+
+    /// Temporarily disable `.dictateKey` in Carbon while `theuth.app` is frontmost so a shared dictation chord
+    /// (e.g. `⌃D`) reaches the main app's chat composer untouched; re-enable as soon as another app activates.
+    /// Never disables mid-gesture (so Carbon still delivers `keyUp` / unlock tap); `after(_:_:)` re-syncs on idle.
+    private func syncDictateHotkey(force: Bool = false) {
+        guard !AskFlags.automated else { return }
+        let chord = AnyAppController.hotkeyEnabled ? SettingsModel.shared.value.keys.chord(for: .dictateAnywhere) : nil
+        guard let chord else {
+            dictateHotkeyYielded = false
+            return
+        }
+        let shouldYield = !(isLive && mode == .dictate)
+            && AnyAppSession.shouldYieldHotkey(frontmostBundleId: frontmostBundleID, companionChord: chord)
+        let changed = shouldYield != dictateHotkeyYielded
+        guard force || changed else { return }
+        dictateHotkeyYielded = shouldYield
+        if shouldYield {
+            KeyboardShortcuts.disable(.dictateKey)
+            if changed || force { PointLog.write("hotkey dictateKey yielded to \(frontmostBundleID ?? "nil")") }
+        } else {
+            KeyboardShortcuts.enable(.dictateKey)
+            if changed { PointLog.write("hotkey dictateKey enabled (frontmost=\(frontmostBundleID ?? "nil"))") }
         }
     }
 
@@ -491,6 +554,18 @@ final class PointController {
 
     func keyDown(_ m: PointMachine.Mode = .point) {
         if m == .agent { agentKeyDown(); return }
+        if m == .dictate, !isLive, !AskFlags.automated, !dryRun {
+            let currentFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            if currentFront != frontmostBundleID {
+                frontmostBundleID = currentFront
+                syncDictateHotkey()
+            }
+            let chord = SettingsModel.shared.value.keys.chord(for: .dictateAnywhere)
+            if AnyAppSession.shouldYieldHotkey(frontmostBundleId: currentFront, companionChord: chord) {
+                PointLog.write("hotkey dictateKey pressed while \(currentFront ?? "nil") frontmost — yielding")
+                return
+            }
+        }
         guard gate.press(now: PointClock.now()) else { return }
         if !isLive {
             mode = m
@@ -606,7 +681,7 @@ final class PointController {
         case .idle, .replying:
             switch prev {
             case .idle, .replying: break
-            default: escapeHotkeys(false); refreshMeeting()
+            default: escapeHotkeys(false); refreshMeeting(); syncDictateHotkey()
             }
         default: break
         }
@@ -700,13 +775,22 @@ final class PointController {
     // MARK: Dictate anywhere (⌃⌥D) — pure dictation, no agent, no rewrite
 
     private func anyAppPress() -> Bool {
-        let (refused, _) = anyApp.press()
-        guard let refused else { return true }
-        Task { @MainActor in
-            self.send(.cancel)
-            self.showPillHint(refused, mode: .dictation, isError: true)
+        switch anyApp.press() {
+        case .dictate:
+            return true
+        case .yield:
+            Task { @MainActor in
+                self.send(.cancel)
+                self.syncDictateHotkey()
+            }
+            return false
+        case .refused(let hint):
+            Task { @MainActor in
+                self.send(.cancel)
+                self.showPillHint(hint, mode: .dictation, isError: true)
+            }
+            return false
         }
-        return false
     }
 
     private func dictateStop(gesture g: Int, reason: String) async {

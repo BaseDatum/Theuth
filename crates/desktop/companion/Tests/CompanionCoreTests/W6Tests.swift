@@ -80,6 +80,7 @@ struct KeyTableTests {
         #expect(t.check(Chord(chars: "A", keyCode: 0, modifiers: .shift), for: .agent) == .reservedByMacOS, "⇧ alone does not count")
         #expect(t.check(Chord(chars: "", keyCode: 96), for: .agent) == .ok, "F5")
         #expect(t.check(Chord(chars: "d", keyCode: 2, modifiers: [.control, .option]), for: .agent) == .usedBy(.dictateAnywhere))
+        #expect(t.check(AnyAppSession.defaultAppDictateChord, for: .dictateAnywhere) == .ok, "the main app's ⌃D is allowed on Dictation (no collision/reserved rejection)")
         #expect(t.check(Chord(chars: "a", keyCode: 0), for: .snooze) == .ok, "local rows take bare keys")
     }
 
