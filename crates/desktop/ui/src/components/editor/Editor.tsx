@@ -4,6 +4,7 @@ import {
   AddBlockButton,
   BlockColorsItem,
   DragHandleMenu,
+  FormattingToolbarController,
   RemoveBlockItem,
   SideMenu,
   SideMenuController,
@@ -24,17 +25,24 @@ import '@blocknote/shadcn/style.css'
 import { FRAGMENT, createDocumentSchema, links } from '@theuth/documents/schema'
 import { GripVertical, SquareTerminal, Workflow } from 'lucide-react'
 import { ThetaGlyph } from '@/components/Mark'
-import { type SyntheticEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type SyntheticEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { cellOf } from '@/components/cells/grammar'
 import { NoteHost } from '@/components/cells/note-context'
 import { CELL_STARTER, makeCell, makePlain, runnableLang } from '@/components/cells/note-edit'
 import { useOpenCite, usePulseBlock } from '@/components/chat/Citations'
 import { codeBlock } from '@/components/editor/CodeBlock'
 import { CODE_BLOCK_OPTIONS } from '@/components/editor/codeLanguages'
+import {
+  createLinkPopoverTrigger,
+  createPlainPasteTracker,
+  editorShortcutsExtension,
+  isPlainPasteKey,
+} from '@/components/editor/editorShortcuts'
 import { fileBlock } from '@/components/editor/FileBlock'
 import { frontmatterBlock } from '@/components/editor/FrontmatterBlock'
 import { imageBlock } from '@/components/editor/ImageBlock'
 import { MobileToolbar } from '@/components/editor/MobileToolbar'
+import { NoteFormattingToolbar } from '@/components/editor/NoteFormattingToolbar'
 import {
   type InsertableEditor,
   createNoteImageResolver,
@@ -96,6 +104,23 @@ export function filterNoteSlashItems<T extends { key?: string }>(items: readonly
 
 /** Remote-cursor palette for owner devices (59 §8.5); the agent's colour comes from `meta.agent.color`. */
 const CURSOR_COLORS = ['#1d5f82', '#8f2f1f', '#265c47', '#b41e7a', '#8a6d1e', '#1e8a8a']
+
+/** Stable CSS custom-property reference passed to `revealExtension` so `agentColor` updates never recreate the editor. */
+const AGENT_COLOR_VAR = 'var(--theuth-agent-color, #7c3aed)'
+
+/** Placeholders tailored to pointer precision: touch omits `/` since the slash menu is disabled on coarse pointers. */
+export function notePlaceholders(coarse: boolean): Record<string, string> {
+  if (coarse) {
+    return {
+      emptyDocument: 'Start writing…',
+      default: 'Write something…',
+    }
+  }
+  return {
+    emptyDocument: 'Start writing, or press / for blocks',
+    default: 'Type / for blocks',
+  }
+}
 
 const hhmm = (d: Date) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 
@@ -214,12 +239,17 @@ export function Editor({
   const active = useEngines((s) => s.active)
   const connRef = useRef({ api, active })
   connRef.current = { api, active }
+  const coarseRef = useRef(coarse)
+  coarseRef.current = coarse
   const editorRef = useRef<InsertableEditor | null>(null)
+  const linkTriggerRef = useRef(createLinkPopoverTrigger())
+  const plainPasteRef = useRef(createPlainPasteTracker())
   const editor = useCreateBlockNote(
     withCollaboration({
       schema,
       // 71 §2.3: `code:` anchors keep their href in the editor too (render, paste) — the same gate as the helper's.
       links,
+      placeholders: notePlaceholders(coarse),
       collaboration: {
         provider,
         fragment: provider.doc.getXmlFragment(FRAGMENT),
@@ -228,7 +258,20 @@ export function Editor({
         user: { name: deviceName(), color: CURSOR_COLORS[provider.doc.clientID % CURSOR_COLORS.length] as string },
         showCursorLabels: coarse ? 'always' : 'activity',
       },
-      extensions: [revealExtension(provider, agentColor), highlighter],
+      extensions: [
+        revealExtension(provider, AGENT_COLOR_VAR),
+        highlighter,
+        editorShortcutsExtension({
+          onOpenLink: () => {
+            if (coarseRef.current) return false
+            linkTriggerRef.current.requestOpen()
+            return true
+          },
+        }),
+      ],
+      pasteHandler: createNotePasteHandler({
+        consumePlainPaste: () => plainPasteRef.current.consume(),
+      }),
       ...(isOwner
         ? {
             uploadFile: createNoteImageUploader({
@@ -239,13 +282,18 @@ export function Editor({
               getApi: () => connRef.current.api,
               getActive: () => connRef.current.active,
             }),
-            pasteHandler: createNotePasteHandler(),
           }
         : {}),
     }),
-    [provider, agentColor, coarse, isOwner],
+    // `agentColor` is intentionally omitted: it flows via `--theuth-agent-color` CSS variable so loading
+    // `provider.meta` never recreates the editor or wipes the y-prosemirror undo stack.
+    [provider, coarse, isOwner],
   )
   editorRef.current = editor as unknown as InsertableEditor
+  const renderFormattingToolbar = useCallback(
+    () => <NoteFormattingToolbar linkTrigger={linkTriggerRef.current} />,
+    [],
+  )
   const [exported, setExported] = useState<Date | null>(null)
   const [fromFile, setFromFile] = useState<Date | null>(null)
   useEffect(
@@ -303,8 +351,12 @@ export function Editor({
     <NoteHost value={host}>
     <div
       className={cn('flex min-h-0 flex-1 flex-col', className)}
+      style={{ '--theuth-agent-color': agentColor } as CSSProperties}
       data-toolbar={toolbar || undefined}
       data-paper={dense ? 'dense' : 'page'}
+      onKeyDownCapture={(e) => {
+        if (isPlainPasteKey(e)) plainPasteRef.current.mark()
+      }}
       onClickCapture={(e) => {
         const href = (e.target as Element).closest('a[href^="theuth://"]')?.getAttribute('href')
         const cite = href ? parseTheuthHref(href) : null
@@ -324,7 +376,7 @@ export function Editor({
         editable={editable}
         slashMenu={false}
         sideMenu={false}
-        formattingToolbar={!coarse}
+        formattingToolbar={false}
         linkToolbar={!coarse}
         tableHandles={!coarse}
         className={cn(CANVAS, dense ? 'p-3 md:p-4' : 'md:p-6')}
@@ -333,6 +385,7 @@ export function Editor({
           <MobileToolbar editor={editor} readonly={!editable} onVisible={setToolbar} />
         ) : (
           <>
+            <FormattingToolbarController formattingToolbar={renderFormattingToolbar} />
             <SuggestionMenuController
               triggerCharacter="/"
               getItems={async (query) =>

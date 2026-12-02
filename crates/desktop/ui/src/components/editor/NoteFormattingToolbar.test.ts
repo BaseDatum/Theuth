@@ -1,4 +1,10 @@
 import '../settings/test-dom'
+import { BlockNoteEditor } from '@blocknote/core'
+import { BlockNoteView } from '@blocknote/shadcn'
+import { links, schema } from '@theuth/documents/schema'
+import { TextSelection } from 'prosemirror-state'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 const saveBlobMock = vi.hoisted(() => vi.fn())
@@ -30,7 +36,8 @@ vi.mock('@/lib/platform', async (actual) => {
 })
 
 import type { Api } from '@/rpc/bindings/client'
-import { copyImageToClipboard, downloadNoteBlockFile, normalizeLinkHref } from './NoteFormattingToolbar'
+import { createLinkPopoverTrigger } from './editorShortcuts'
+import { NoteFormattingToolbar, copyImageToClipboard, downloadNoteBlockFile, normalizeLinkHref } from './NoteFormattingToolbar'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -144,5 +151,99 @@ describe('downloadNoteBlockFile', () => {
       active: 'local',
     })
     expect(openExternalMock).toHaveBeenCalledWith('https://cdn.example.com/photo.png')
+  })
+})
+
+describe('NoteFormattingToolbar component', () => {
+  test('renders inline code button, shortcut-hinted aria-labels, and opens link popover via linkTrigger', async () => {
+    const origPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform')
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+    const trigger = createLinkPopoverTrigger()
+    const editor = BlockNoteEditor.create({
+      schema,
+      links,
+      initialContent: [{ type: 'paragraph', content: 'hello world' }],
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            BlockNoteView,
+            { editor: editor as never, formattingToolbar: false, slashMenu: false, sideMenu: false, linkToolbar: false, tableHandles: false },
+            createElement(NoteFormattingToolbar, { linkTrigger: trigger }),
+          ),
+        )
+      })
+
+      let textStart = -1
+      editor.prosemirrorState.doc.descendants((node, pos) => {
+        if (textStart === -1 && node.isText) textStart = pos
+      })
+      await act(async () => {
+        editor.prosemirrorView.dispatch(
+          editor.prosemirrorState.tr.setSelection(TextSelection.create(editor.prosemirrorState.doc, textStart, textStart + 5)),
+        )
+      })
+
+      const boldBtn = host.querySelector<HTMLButtonElement>('[data-test="bold"]')!
+      const strikeBtn = host.querySelector<HTMLButtonElement>('[data-test="strike"]')!
+      const codeBtn = host.querySelector<HTMLButtonElement>('[data-test="code"]')!
+      const linkBtn = host.querySelector<HTMLButtonElement>('[data-test="createLink"]')!
+
+      expect(boldBtn.getAttribute('aria-label')).toBe('Bold ⌘B')
+      expect(strikeBtn.getAttribute('aria-label')).toBe('Strikethrough ⇧⌘X')
+      expect(codeBtn.getAttribute('aria-label')).toBe('Inline code ⌘E')
+      expect(linkBtn.getAttribute('aria-label')).toBe('Create link ⌘K')
+
+      // Clicking the inline code button toggles code style on the selection
+      await act(async () => {
+        codeBtn.click()
+      })
+      expect(editor.getActiveStyles().code).toBe(true)
+
+      // Triggering linkTrigger opens the link popover input
+      await act(async () => {
+        trigger.requestOpen()
+      })
+      const urlInput = document.body.querySelector<HTMLInputElement>('input[name="url"]')
+      expect(urlInput).toBeTruthy()
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      if (origPlatform) Object.defineProperty(Navigator.prototype, 'platform', origPlatform)
+    }
+  })
+
+  test('renders Copy image and Download image buttons when an image block is selected', async () => {
+    const editor = BlockNoteEditor.create({
+      schema,
+      links,
+      initialContent: [{ type: 'image', props: { url: 'https://example.com/cat.png', name: 'cat.png' } }],
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            BlockNoteView,
+            { editor: editor as never, formattingToolbar: false, slashMenu: false, sideMenu: false, linkToolbar: false, tableHandles: false },
+            createElement(NoteFormattingToolbar, {}),
+          ),
+        )
+      })
+
+      expect(host.querySelector('[data-test="copyImage"]')?.getAttribute('aria-label')).toBe('Copy image')
+      expect(host.querySelector('[data-test="downloadFile"]')?.getAttribute('aria-label')).toBe('Download image')
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
   })
 })

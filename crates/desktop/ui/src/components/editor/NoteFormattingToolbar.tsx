@@ -470,7 +470,10 @@ function NoteFileDownloadButton() {
   }, [active, api, block, editor])
 
   if (!block) return null
-  const label = dict.formatting_toolbar.file_download.tooltip[block.type] || dict.formatting_toolbar.file_download.tooltip.file
+  const label =
+    dict.formatting_toolbar.file_download.tooltip[block.type] ||
+    dict.formatting_toolbar.file_download.tooltip.file ||
+    'Download file'
 
   return (
     <Components.FormattingToolbar.Button

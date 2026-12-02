@@ -1,12 +1,17 @@
 import '../settings/test-dom'
 import { BlockNoteEditor } from '@blocknote/core'
-import { links, schema } from '@theuth/documents/schema'
+import { withCollaboration } from '@blocknote/core/yjs'
+import { FRAGMENT, links, schema } from '@theuth/documents/schema'
 import { TextSelection } from 'prosemirror-state'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { yUndoPluginKey } from 'y-prosemirror'
+import { Awareness } from 'y-protocols/awareness'
+import * as Y from 'yjs'
 import { useHotkeys } from '@/lib/hotkeys'
 import { fallback, useShortcuts } from '@/lib/shortcuts'
+import { Editor, notePlaceholders } from './Editor'
 import {
   PLAIN_PASTE_WINDOW_MS,
   createLinkPopoverTrigger,
@@ -16,6 +21,7 @@ import {
   hasLinkableSelection,
   isPlainPasteKey,
 } from './editorShortcuts'
+import { revealExtension } from './reveal'
 
 const origPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform')
 const origUA = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgent')
@@ -232,5 +238,134 @@ describe('editorShortcutsExtension keyboard behavior', () => {
     } finally {
       cleanup()
     }
+  })
+
+  test('collaborative undo/redo: Cmd+Z, Cmd+Shift+Z, and Cmd+Y work with Yjs + revealExtension', () => {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const provider = {
+      id: 'doc-1',
+      doc,
+      awareness,
+      meta: null,
+      onAuthored: () => () => {},
+      onEvent: () => () => {},
+      agentPresence: () => null,
+    }
+    const editor = BlockNoteEditor.create(
+      withCollaboration({
+        schema,
+        links,
+        collaboration: {
+          provider: provider as never,
+          fragment: doc.getXmlFragment(FRAGMENT),
+          user: { name: 'Mac', color: '#1d5f82' },
+        },
+        extensions: [revealExtension(provider as never, 'var(--theuth-agent-color, #7c3aed)'), editorShortcutsExtension()],
+      }),
+    )
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    editor.mount(host)
+
+    try {
+      // Seed an initial paragraph as the engine does when opening a note, then clear undo so only local edits are tracked.
+      editor.replaceBlocks(editor.document, [{ type: 'paragraph', content: '' }])
+      yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.clear()
+      const firstId = editor.document[0]!.id
+      editor.setTextCursorPosition(firstId, 'start')
+
+      // Make a local edit via ProseMirror transaction (matching typing)
+      editor.transact((tr) => {
+        tr.insertText('first draft')
+      })
+      expect(editor.document[0]?.content).toEqual([{ type: 'text', text: 'first draft', styles: {} }])
+
+      // Cmd+Z undoes the edit
+      const undoEv = new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true })
+      editor.prosemirrorView.dom.dispatchEvent(undoEv)
+      expect(undoEv.defaultPrevented).toBe(true)
+      expect(editor.document[0]?.content).toEqual([])
+
+      // Cmd+Shift+Z redoes the edit
+      const redoShiftEv = new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, shiftKey: true, bubbles: true, cancelable: true })
+      editor.prosemirrorView.dom.dispatchEvent(redoShiftEv)
+      expect(redoShiftEv.defaultPrevented).toBe(true)
+      expect(editor.document[0]?.content).toEqual([{ type: 'text', text: 'first draft', styles: {} }])
+
+      // Cmd+Z again, then Cmd+Y redoes
+      editor.prosemirrorView.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true }))
+      expect(editor.document[0]?.content).toEqual([])
+
+      const redoYEv = new KeyboardEvent('keydown', { key: 'y', code: 'KeyY', metaKey: true, bubbles: true, cancelable: true })
+      editor.prosemirrorView.dom.dispatchEvent(redoYEv)
+      expect(redoYEv.defaultPrevented).toBe(true)
+      expect(editor.document[0]?.content).toEqual([{ type: 'text', text: 'first draft', styles: {} }])
+    } finally {
+      editor.unmount()
+      host.remove()
+      awareness.destroy()
+      doc.destroy()
+    }
+  })
+
+  test('Editor keeps the same editor instance and updates --theuth-agent-color when provider.meta arrives and autosave fires', async () => {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const eventListeners = new Set<(e: { type: string }) => void>()
+    const provider = {
+      id: 'doc-undo-stability',
+      doc,
+      awareness,
+      meta: null as { agent: { color: string } } | null,
+      onAuthored: () => () => {},
+      onEvent: (fn: (e: { type: string }) => void) => {
+        eventListeners.add(fn)
+        return () => eventListeners.delete(fn)
+      },
+      agentPresence: () => null,
+    }
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(createElement(Editor, { provider: provider as never, status: { kind: 'connecting', resync: true } }))
+      })
+
+      const wrapper = host.querySelector<HTMLElement>('[data-paper]')!
+      const initialEditorEl = host.querySelector<HTMLElement>('.bn-editor')!
+      expect(initialEditorEl).toBeTruthy()
+      expect(wrapper.style.getPropertyValue('--theuth-agent-color')).toBe('#7c3aed')
+
+      // Simulate provider.meta arriving with a different agent color + status becoming live + autosave Exported event.
+      provider.meta = { agent: { color: '#ff5500' } }
+      await act(async () => {
+        root.render(createElement(Editor, { provider: provider as never, status: { kind: 'live' } }))
+        for (const fn of eventListeners) fn({ type: 'Exported' })
+      })
+
+      expect(wrapper.style.getPropertyValue('--theuth-agent-color')).toBe('#ff5500')
+      expect(host.querySelector<HTMLElement>('.bn-editor')).toBe(initialEditorEl)
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      awareness.destroy()
+      doc.destroy()
+    }
+  })
+
+  test('notePlaceholders gives desktop slash hint and omits slash hint on touch', () => {
+    const desktop = notePlaceholders(false)
+    expect(desktop.emptyDocument).toBe('Start writing, or press / for blocks')
+    expect(desktop.default).toContain('/')
+
+    const touch = notePlaceholders(true)
+    expect(touch.emptyDocument).toBeTruthy()
+    expect(touch.emptyDocument).not.toContain('/')
+    expect(touch.default).toBeTruthy()
+    expect(touch.default).not.toContain('/')
   })
 })
