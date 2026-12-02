@@ -497,13 +497,17 @@ public struct Loaded: Codable, Equatable, Sendable {
     public init(history: [HistoryEntry], running: Bool) { self.history = history; self.running = running }
 }
 
-/// One `HistoryEntry` row, tagged by `role` (`user`, `assistant`, `reasoning`, `tool`, …); only what the catch-up reads.
+/// One `HistoryEntry` row, tagged by `role` (`user`, `assistant`, `reasoning`, `tool`, …); only what the catch-up and chat view read.
 /// `turn`: a user row's own seq when it opens a turn (`nil` for a steer), an assistant row's opening user seq.
 public struct HistoryEntry: Codable, Equatable, Sendable {
     public var role: String
     public var text: String?
     public var turn: Int64?
-    public init(role: String, text: String? = nil, turn: Int64? = nil) { self.role = role; self.text = text; self.turn = turn }
+    public var name: String?
+    public var args: JSONValue?
+    public init(role: String, text: String? = nil, turn: Int64? = nil, name: String? = nil, args: JSONValue? = nil) {
+        self.role = role; self.text = text; self.turn = turn; self.name = name; self.args = args
+    }
 }
 
 /// `fence_snapshot` reply (192): the desktop app's design-164 renderer drew a picture fence. `outcome` is `done`,
@@ -564,7 +568,7 @@ public enum WireEvent: Equatable, Sendable {
 
 // MARK: 149 — sessions (crates/agent/src/lib.rs:2232, crates/sessionsync/src/types.rs:251); `MeshStatus` lives in CompanionCore/AskRouter.swift
 
-/// `list_sessions` row; only what the agents panel reads. `owner` is `""` for this engine's own sessions.
+/// `list_sessions` row; only what the agents panel and rail mirror read. `owner` is `""` for this engine's own sessions.
 public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var title: String
@@ -575,16 +579,19 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
     public var project: String?
     public var desk: String?
     public var updatedAt: Date?
+    public var finishedAt: Date?
+    public var pinned: Bool
     public var running: Bool
     public var owner: String
     public var archived: Bool
 
     public init(id: String, title: String = "", name: String? = nil, agent: String? = nil, parent: String? = nil,
                 cwd: String? = nil, project: String? = nil, desk: String? = nil, updatedAt: Date? = nil,
-                running: Bool = false, owner: String = "", archived: Bool = false) {
+                finishedAt: Date? = nil, pinned: Bool = false, running: Bool = false, owner: String = "",
+                archived: Bool = false) {
         self.id = id; self.title = title; self.name = name; self.agent = agent; self.parent = parent; self.cwd = cwd
-        self.project = project; self.desk = desk; self.updatedAt = updatedAt; self.running = running
-        self.owner = owner; self.archived = archived
+        self.project = project; self.desk = desk; self.updatedAt = updatedAt; self.finishedAt = finishedAt
+        self.pinned = pinned; self.running = running; self.owner = owner; self.archived = archived
     }
 
     public init(from decoder: Decoder) throws {
@@ -598,9 +605,160 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
         project = try c.decodeIfPresent(String.self, forKey: .project)
         desk = try c.decodeIfPresent(String.self, forKey: .desk)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+        finishedAt = try c.decodeIfPresent(Date.self, forKey: .finishedAt)
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         running = try c.decodeIfPresent(Bool.self, forKey: .running) ?? false
         owner = try c.decodeIfPresent(String.self, forKey: .owner) ?? ""
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+    }
+}
+
+/// `list_project_styles` row (`crates/agent/src/lib.rs` `ProjectStyle`): one styled project's Lucide icon name and mineral colour key.
+public struct ProjectStyle: Codable, Equatable, Sendable {
+    public var name: String
+    public var icon: String?
+    public var color: String?
+
+    public init(name: String, icon: String? = nil, color: String? = nil) {
+        self.name = name; self.icon = icon; self.color = color
+    }
+}
+
+/// `create_session` options subset (`crates/agent/src/lifecycle.rs` `CreateSessionOptions`).
+public struct CreateSessionOptions: Codable, Equatable, Sendable {
+    public var project: String?
+
+    public init(project: String? = nil) {
+        self.project = project
+    }
+}
+
+/// `create_session` reply (`crates/agent/src/lifecycle.rs` `SessionOpen`).
+public struct SessionOpen: Codable, Equatable, Sendable {
+    public var session: String
+    public var root: String
+
+    public init(session: String, root: String) {
+        self.session = session; self.root = root
+    }
+}
+
+/// `broadcast` target selector (`crates/agent/src/lib.rs` `BroadcastTargets`, `#[serde(tag = "kind", rename_all = "snake_case")]`).
+public enum BroadcastTargets: Codable, Equatable, Sendable {
+    case running
+    case roots
+    case sessions([String])
+
+    private enum CodingKeys: String, CodingKey { case kind, ids }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "running": self = .running
+        case "roots": self = .roots
+        case "sessions": self = .sessions(try c.decode([String].self, forKey: .ids))
+        case let k: throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "unknown broadcast target \(k)")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .running: try c.encode("running", forKey: .kind)
+        case .roots: try c.encode("roots", forKey: .kind)
+        case .sessions(let ids):
+            try c.encode("sessions", forKey: .kind)
+            try c.encode(ids, forKey: .ids)
+        }
+    }
+}
+
+/// `broadcast` request (`crates/agent/src/lib.rs` `BroadcastRequest`).
+public struct BroadcastRequest: Codable, Equatable, Sendable {
+    public var targets: BroadcastTargets
+    public var text: String
+    public var files: [String]
+    public var delivery: Delivery?
+    public var dryRun: Bool
+
+    public init(targets: BroadcastTargets, text: String, files: [String] = [], delivery: Delivery? = nil, dryRun: Bool = false) {
+        self.targets = targets; self.text = text; self.files = files; self.delivery = delivery; self.dryRun = dryRun
+    }
+}
+
+/// One recipient's outcome in `BroadcastReceipt` (`#[serde(tag = "outcome", rename_all = "snake_case")]`).
+public enum BroadcastOutcome: Codable, Equatable, Sendable {
+    case started
+    case queued(inputId: String, delivery: Delivery)
+    case skipped(reason: String)
+    case failed(error: String)
+    case other(String)
+
+    public var sent: Bool {
+        switch self {
+        case .started, .queued: true
+        case .skipped, .failed, .other: false
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case outcome, inputId, delivery, reason, error }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .outcome) {
+        case "started": self = .started
+        case "queued":
+            self = .queued(
+                inputId: try c.decode(String.self, forKey: .inputId),
+                delivery: try c.decode(Delivery.self, forKey: .delivery)
+            )
+        case "skipped": self = .skipped(reason: try c.decode(String.self, forKey: .reason))
+        case "failed": self = .failed(error: try c.decode(String.self, forKey: .error))
+        case let k: self = .other(k)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .started: try c.encode("started", forKey: .outcome)
+        case .queued(let id, let d):
+            try c.encode("queued", forKey: .outcome)
+            try c.encode(id, forKey: .inputId)
+            try c.encode(d, forKey: .delivery)
+        case .skipped(let r):
+            try c.encode("skipped", forKey: .outcome)
+            try c.encode(r, forKey: .reason)
+        case .failed(let e):
+            try c.encode("failed", forKey: .outcome)
+            try c.encode(e, forKey: .error)
+        case .other(let k):
+            try c.encode(k, forKey: .outcome)
+        }
+    }
+}
+
+public struct BroadcastRow: Codable, Equatable, Sendable {
+    public var session: String
+    public var title: String
+    public var parent: String?
+    public var outcome: BroadcastOutcome
+
+    public init(session: String, title: String = "", parent: String? = nil, outcome: BroadcastOutcome) {
+        self.session = session; self.title = title; self.parent = parent; self.outcome = outcome
+    }
+}
+
+/// `broadcast` reply (`crates/agent/src/lib.rs` `BroadcastReceipt`).
+public struct BroadcastReceipt: Codable, Equatable, Sendable {
+    public var id: String
+    public var at: Date?
+    public var rows: [BroadcastRow]
+
+    public var sentCount: Int { rows.filter(\.outcome.sent).count }
+
+    public init(id: String, at: Date? = nil, rows: [BroadcastRow]) {
+        self.id = id; self.at = at; self.rows = rows
     }
 }
 

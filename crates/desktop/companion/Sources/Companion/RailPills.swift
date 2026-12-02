@@ -4,12 +4,12 @@ import CompanionCore
 import SwiftUI
 import TheuthKit
 
-/// 149 W1: the one `HoverSync` the rail and the agents panel share (a hovered row grows its dot, §3.1).
+/// 149 W1: shared `HoverSync` (kept for `AgentsPanel.swift`).
 enum W1Hover {
     @MainActor static let shared = HoverSync()
 }
 
-/// Dot and pill frames in the `"rail"` coordinate space: `mark.id` → dot, `"pill:<kind>"` → capsule.
+/// Item frames in the `"rail"` coordinate space: `item.id` → cell rect.
 struct RailAnchorKey: PreferenceKey {
     static let defaultValue: [String: CGRect] = [:]
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
@@ -17,111 +17,152 @@ struct RailAnchorKey: PreferenceKey {
     }
 }
 
-/// §3.1 / D1: the rail as four separate 52 pt capsules — inbox · agents · actions · more — 12 pt apart.
+/// Single-capsule rail mirroring the main app's collapsed sidebar rail:
+/// Broadcast · Inbox · New chat | Active · Pinned · Projects (≤ 3) | Settings.
 struct RailPillsView: View {
-    var pills: RailPills
+    var model: RailPills
     var collapsed: Bool
     var side: String
-    @ObservedObject var hover: HoverSync
     var connectionOpen: Bool
-    var onMark: (Mark) -> Void
-    /// View-space frame of the tapped capsule; the controller converts to screen.
-    var onPill: (RailPills.Kind, CGRect) -> Void
+    var activeItem: RailPills.ItemKind?
+    var onTapItem: (RailPills.ItemKind, CGRect) -> Void
+    var onHoverItem: (RailPills.ItemKind?, CGRect) -> Void
+    var onSettingsContextMenu: (CGRect) -> Void
     var onAnchors: ([String: CGRect]) -> Void
 
     @State private var anchors: [String: CGRect] = [:]
-    @State private var hoveredId: String?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hoveredKind: RailPills.ItemKind?
 
-    static let size = CGFloat(RailPills.height)
-    static let gap = CGFloat(RailPills.gap)
-    private static let dot: CGFloat = 10
-    private static let dotGap: CGFloat = 6
+    static let capsuleWidth = CGFloat(RailPills.width)
+    static let cellSize = CGFloat(RailPills.cellSize)
 
     var body: some View {
         if collapsed {
-            Capsule().fill(Color.tertiary.opacity(0.35)).frame(width: RailController.sliver, height: 120)
-                .accessibilityLabel(pills.sliverLabel)
+            // Neutral single-colour sliver — never tinted with status colours.
+            Capsule()
+                .fill(Color.tertiary.opacity(0.35))
+                .frame(width: RailController.sliver, height: 120)
+                .accessibilityLabel(model.sliverLabel)
         } else {
-            VStack(spacing: Self.gap) {
-                ForEach(pills.pills) { pill in
-                    capsule(pill.kind) { content(pill) }
+            VStack(spacing: CGFloat(RailPills.cellGap)) {
+                ForEach(model.topItems) { item in
+                    iconCell(item)
+                }
+                separator
+                ForEach(model.middleItems) { item in
+                    iconCell(item)
+                }
+                separator
+                ForEach(model.bottomItems) { item in
+                    iconCell(item)
                 }
             }
-            .frame(width: Self.size)
+            .padding(.vertical, 8)
+            .frame(width: Self.capsuleWidth)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Color.separator, lineWidth: 0.5))
+            .opacity(connectionOpen ? 1.0 : 0.62)
             .coordinateSpace(name: "rail")
-            .onPreferenceChange(RailAnchorKey.self) { anchors = $0; onAnchors($0) }
+            .onPreferenceChange(RailAnchorKey.self) {
+                anchors = $0
+                onAnchors($0)
+            }
         }
+    }
+
+    private var separator: some View {
+        Rectangle()
+            .fill(Color.separator)
+            .frame(width: 22, height: 1)
+            .padding(.vertical, 4)
     }
 
     @ViewBuilder
-    private func content(_ pill: RailPills.Pill) -> some View {
-        switch pill.kind {
-        case .inbox:
-            VStack(spacing: 3) {
-                Wordmark()
-                Text("\(pill.count)").font(Type.mono).foregroundColor(pill.count > 0 ? .accentColor : .secondary)
-                    .accessibilityLabel("\(pill.count) need you")
-                if !connectionOpen {
-                    Circle().fill(Color.failed).frame(width: 4, height: 4).help("engine unreachable")
-                }
-            }
-        case .agents:
-            let cols = pill.dots.count > 6 ? 2 : 1
-            VStack(spacing: Self.dotGap) {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(Self.dot), spacing: Self.dotGap), count: cols), spacing: Self.dotGap) {
-                    ForEach(pill.dots) { dot($0) }
-                }
-                .frame(width: CGFloat(cols) * Self.dot + CGFloat(cols - 1) * Self.dotGap)
-                if pill.overflow > 0 {
-                    Text("+\(pill.overflow)").font(Type.mono).foregroundColor(.secondary)
-                }
-            }
-        case .actions:
-            VStack(spacing: 8) {
-                Image(systemName: "text.cursor").font(.body).foregroundColor(.secondary).accessibilityLabel("Ask")
-                Image(systemName: pill.levels.isEmpty ? "mic" : "mic.fill").font(.body)
-                    .foregroundColor(pill.levels.isEmpty ? .secondary : .accentColor)
-                    .accessibilityLabel(pill.levels.isEmpty ? "Talk" : "Listening")
-                Image(systemName: "scope").font(.body).foregroundColor(.secondary).accessibilityLabel("Point")
-            }
-        case .more:
-            Image(systemName: "ellipsis").font(Type.body).foregroundColor(.secondary).accessibilityLabel("More")
-        }
-    }
+    private func iconCell(_ item: RailPills.Item) -> some View {
+        let highlighted = hoveredKind == item.kind || activeItem == item.kind
+        ZStack {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(highlighted ? Color.primary.opacity(0.11) : Color.clear)
+                .frame(width: Self.cellSize, height: Self.cellSize)
 
-    private func capsule<C: View>(_ kind: RailPills.Kind, @ViewBuilder _ content: () -> C) -> some View {
-        content()
-            .padding(.vertical, 10)
-            .frame(width: Self.size)
-            .frame(minHeight: Self.size)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.separator, lineWidth: 0.5))
-            .contentShape(Capsule())
-            .onTapGesture { onPill(kind, anchors["pill:\(kind)"] ?? .zero) }
-            .background(anchor("pill:\(kind)"))
-    }
+            glyph(for: item, highlighted: highlighted)
 
-    /// One agent dot: grows on hover here or when the agents panel hovers its row (`hover.session`).
-    private func dot(_ mark: Mark) -> some View {
-        let hovered = hoveredId == mark.id || (mark.session != nil && hover.session == mark.session)
-        return Group {
-            if mark.state == .working, !reduceMotion { ProgressView().controlSize(.mini) } else { MarkView(state: mark.state) }
+            if item.kind == .inbox, item.badge > 0 {
+                Text(item.badge > 99 ? "99+" : "\(item.badge)")
+                    .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 3.5)
+                    .frame(minWidth: 14, minHeight: 14)
+                    .background(Capsule().fill(Color.accentColor))
+                    .offset(x: 9, y: -9)
+                    .allowsHitTesting(false)
+            }
+
+            if item.kind == .active, item.runningDot {
+                Circle()
+                    .fill(Color.done)
+                    .frame(width: 6, height: 6)
+                    .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor).opacity(0.85), lineWidth: 1.5))
+                    .offset(x: 7.5, y: 7.5)
+                    .allowsHitTesting(false)
+            }
+
+            if item.kind == .settings, !connectionOpen {
+                Circle()
+                    .fill(Color.failed)
+                    .frame(width: 5, height: 5)
+                    .offset(y: 12)
+                    .allowsHitTesting(false)
+            }
         }
-        .frame(width: Self.dot, height: Self.dot)
-        .scaleEffect(hovered ? 1.4 : 1)
-        .animation(.spring(duration: 0.12), value: hovered)
-        .contentShape(Rectangle())
+        .frame(width: Self.cellSize, height: Self.cellSize)
+        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .onHover { inside in
-            hoveredId = inside ? mark.id : nil
-            hover.session = inside ? mark.session : nil
+            let next: RailPills.ItemKind? = inside ? item.kind : (hoveredKind == item.kind ? nil : hoveredKind)
+            hoveredKind = next
+            onHoverItem(next, anchors[item.id] ?? .zero)
         }
-        .onTapGesture { onMark(mark) }
-        .help(mark.detail)
+        .onTapGesture {
+            onTapItem(item.kind, anchors[item.id] ?? .zero)
+        }
+        .overlay {
+            if item.kind == .settings {
+                RightClickOverlay {
+                    onSettingsContextMenu(anchors[item.id] ?? .zero)
+                }
+            }
+        }
         .accessibilityElement()
-        .accessibilityLabel(mark.detail)
+        .accessibilityLabel(item.tooltip)
         .accessibilityAddTraits(.isButton)
-        .background(anchor(mark.id))
+        .background(anchor(item.id))
+    }
+
+    @ViewBuilder
+    private func glyph(for item: RailPills.Item, highlighted: Bool) -> some View {
+        switch item.kind {
+        case .broadcast:
+            LucideGlyph(icon: .megaphone, size: 17)
+                .foregroundColor(highlighted ? .primary : .secondary)
+        case .inbox:
+            LucideGlyph(icon: .inbox, size: 17)
+                .foregroundColor(highlighted ? .primary : .secondary)
+        case .newChat:
+            LucideGlyph(icon: .squarePen, size: 17)
+                .foregroundColor(highlighted ? .primary : .secondary)
+        case .active:
+            LucideGlyph(icon: .zap, size: 17)
+                .foregroundColor(highlighted ? .primary : .secondary)
+        case .pinned:
+            LucideGlyph(icon: .pin, size: 17)
+                .foregroundColor(highlighted ? .primary : .secondary)
+        case .project:
+            LucideGlyph(icon: LucideIcon.projectIcon(for: item.iconName), size: 17)
+                .foregroundColor(ProjectColorPalette.color(for: item.colorKey))
+        case .settings:
+            LucideGlyph(icon: .settings, size: 17)
+                .foregroundColor(highlighted ? .primary : .secondary)
+        }
     }
 
     private func anchor(_ key: String) -> some View {
@@ -131,10 +172,41 @@ struct RailPillsView: View {
     }
 }
 
-// MARK: --probe-rail N (§10)
+/// Transparent AppKit view that intercepts right-click without stealing left-click or hover from SwiftUI.
+private struct RightClickOverlay: NSViewRepresentable {
+    var onRightClick: () -> Void
 
-/// Seeded fixture (3 need you · 7 agents · six 0.6 level bars), three phases — pills right · sliver · pills left — then quit.
-/// Never key, never acts: `AskFlags.automated` is true, `ignoresMouseEvents` stays true.
+    func makeNSView(context: Context) -> CatcherView {
+        let v = CatcherView()
+        v.onRightClick = onRightClick
+        return v
+    }
+
+    func updateNSView(_ nsView: CatcherView, context: Context) {
+        nsView.onRightClick = onRightClick
+    }
+
+    final class CatcherView: NSView {
+        var onRightClick: (() -> Void)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard bounds.contains(point) else { return nil }
+            let type = NSApp.currentEvent?.type
+            if type == .rightMouseDown || type == .rightMouseUp {
+                return self
+            }
+            return nil
+        }
+
+        override func rightMouseDown(with event: NSEvent) {
+            onRightClick?()
+        }
+    }
+}
+
+// MARK: --probe-rail N
+
+/// Seeded fixture (3 need you · running + pinned + 2 styled projects), three phases — capsule right · neutral sliver · capsule left — then quit.
 enum RailProbe {
     @MainActor private static var subs = Set<AnyCancellable>()
 
@@ -147,12 +219,11 @@ enum RailProbe {
             .sink { _ in MainActor.assumeIsolated { seed(store) } }.store(in: &subs)
 
         func log(_ phase: String) {
-            W1Log.write("probe-rail phase=\(phase) frame=\(rail.panel.frame) visible=\(rail.panel.isVisible) key=\(rail.panel.isKeyWindow) ignoresMouse=\(rail.panel.ignoresMouseEvents) active=\(NSApp.isActive) needsYou=\(store.rail.needsYouCount) marks=\(store.rail.marks.count) levels=\(store.ask.dictation.levels.count) hover=\(W1Hover.shared.session ?? "nil")")
+            W1Log.write("probe-rail phase=\(phase) frame=\(rail.panel.frame) visible=\(rail.panel.isVisible) key=\(rail.panel.isKeyWindow) ignoresMouse=\(rail.panel.ignoresMouseEvents) active=\(NSApp.isActive) needsYou=\(store.rail.needsYouCount) sessions=\(store.sessions.count) styles=\(store.projectStyles.count)")
         }
-        // Phase 1 is pinned too: the user's presence (`alwaysSliver`) or side must not decide what the screenshot shows.
         rail.sideOverride = "right"
         rail.probeCollapse(false)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { log("pills") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { log("capsule-right") }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds / 3) {
             rail.probeCollapse(true)
             log("sliver")
@@ -160,10 +231,9 @@ enum RailProbe {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2 * seconds / 3) {
             rail.sideOverride = "left"
             rail.probeCollapse(false)
-            log("pills-left")
+            log("capsule-left")
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
-            // Ground truth from the window server (top-left origin), as `AppDelegate.runProbe` reads it.
             let wins = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
                 .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == getpid() }
                 .compactMap { $0[kCGWindowBounds as String] as? [String: Any] }
@@ -176,24 +246,33 @@ enum RailProbe {
 
     @MainActor
     private static func seed(_ store: Store) {
-        let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
+        let now = Date()
+        let nowMs = UInt64(now.timeIntervalSince1970 * 1000)
         let items = [
             AttentionItem(id: "ask:1", kind: .ask, title: "Which spacing?", atMs: nowMs - 120_000, agent: "w1", session: "s1"),
             AttentionItem(id: "approval:2", kind: .approval, title: "Run migrate", atMs: nowMs - 60_000, agent: "w2", session: "s2"),
             AttentionItem(id: "review:3", kind: .review, title: "PR 149", atMs: nowMs - 30_000, agent: "w3", session: "s3"),
         ]
-        func info(_ i: Int, _ state: AgentState) -> AgentInfo {
-            AgentInfo(id: "s\(i)", name: "agent \(i)", agent: "w\(i)", model: "sonnet", state: state,
-                      startedAt: Date().addingTimeInterval(-300),
-                      activity: SessionActivity(state: state, turnStartedAt: Date().addingTimeInterval(-40), live: true))
-        }
-        let activity = [info(1, .running), info(2, .running), info(3, .running), info(4, .awaiting(from: "user")),
-                        info(5, .idle), info(6, .error)]
-        let agents = [AgentSummary(file: AgentFile(name: "scribe", title: "Scribe", model: "haiku", paused: true), status: .paused)]
-        let sessions = activity.map { SessionSummary(id: $0.id, title: $0.name, agent: $0.agent, running: true) }
-        store.w1Seed(items: items, agents: agents, activity: activity, sessions: sessions, mesh: nil, status: nil)
-        _ = store.ask.dictation.handle(.start)
-        _ = store.ask.dictation.handle(.started(id: "probe"))
-        _ = store.ask.dictation.handle(.level(id: "probe", levels: [0.6, 0.6, 0.6, 0.6, 0.6, 0.6]))
+        let activity = [
+            AgentInfo(id: "s1", name: "status-dashes rebuild", agent: "omp", model: "sonnet", state: .running,
+                      startedAt: now.addingTimeInterval(-300), project: "Theuth",
+                      activity: SessionActivity(state: .running, turnStartedAt: now.addingTimeInterval(-240), children: 2, live: true)),
+            AgentInfo(id: "s2", name: "Release 0.212", agent: "omp", model: "sonnet", state: .approval(tool: "shell"),
+                      startedAt: now.addingTimeInterval(-120), project: "Theuth",
+                      activity: SessionActivity(state: .approval(tool: "shell"), live: true)),
+        ]
+        let sessions = [
+            SessionSummary(id: "s1", title: "status-dashes rebuild", project: "Theuth", updatedAt: now.addingTimeInterval(-240), pinned: false, running: true),
+            SessionSummary(id: "s1-sub1", title: "dash-hover", name: "dash-hover", parent: "s1", project: "Theuth", updatedAt: now.addingTimeInterval(-60), running: true),
+            SessionSummary(id: "s1-sub2", title: "overflow-tests", name: "overflow-tests", parent: "s1", project: "Theuth", updatedAt: now.addingTimeInterval(-40), running: true),
+            SessionSummary(id: "s2", title: "Release 0.212 — needs approval", project: "Theuth", updatedAt: now.addingTimeInterval(-30), running: false),
+            SessionSummary(id: "s3", title: "theuth roadmap", project: "Theuth", updatedAt: now.addingTimeInterval(-7200), pinned: true, running: false),
+            SessionSummary(id: "s4", title: "MikroTik VLAN plan", project: "Home", updatedAt: now.addingTimeInterval(-3600), pinned: true, running: false),
+        ]
+        let styles = [
+            ProjectStyle(name: "Theuth", icon: "Rocket", color: "carnelian"),
+            ProjectStyle(name: "Home", icon: "House", color: "faience"),
+        ]
+        store.w1Seed(items: items, agents: [], activity: activity, sessions: sessions, mesh: nil, status: nil, projectStyles: styles)
     }
 }

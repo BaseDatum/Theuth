@@ -5,40 +5,56 @@ import SwiftUI
 import TheuthKit
 
 /// The rail (D4): a never-ordered-out `NSPanel` at the edge of the main display, mouse-transparent except while the
-/// pointer is over it, a 4 pt sliver after 8 s of quiet — or always (W6, Settings › Rail presence).
-/// 149 W1 (D1): four separate 52 pt pills (`RailPillsView`); Settings › "Separate pills" off keeps 130's 26 pt strip.
+/// pointer is over it, a 4 pt neutral sliver after 8 s of quiet — or always (W6, Settings › Rail presence).
+/// Single capsule (`RailPillsView`) mirrors the main app's collapsed sidebar rail.
 @MainActor
 final class RailController {
     static let width = CGFloat(RailCollapse.width)
     static let sliver = CGFloat(RailCollapse.sliverWidth)
-    /// 149 W1: the pills column — 4 × 52 + 3 × 12.
-    static let pillsWidth = CGFloat(RailPills.height)
-    static let pillsHeight = CGFloat(4 * RailPills.height + 3 * RailPills.gap)
+    static let capsuleWidth = CGFloat(RailPills.width)
 
     let panel: NSPanel
+    private(set) var popover: RailPopoverController!
     private let store: Store
-    private let hover: HoverSync
     private let hosting: NSHostingView<AnyView>
     private var subs = Set<AnyCancellable>()
     private var quietTimer: Timer?
-    private var mouseMonitor: Any?
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
     private(set) var collapsed = false
     private var hovering = false
-    /// 149 W1: dot/pill frames in the hosting view's top-left space (`RailAnchorKey`).
+    /// Item frames in the hosting view's top-left space (`RailAnchorKey`).
     private var anchors: [String: CGRect] = [:]
-    private var pills = RailPills(pills: [])
-    /// 149 W1 probe: pinned by `probeCollapse` so refetches and hover cannot flip the phase under the screenshot.
+    private(set) var model = RailPills(items: [])
+    /// Currently hovered or popover-active item in the capsule.
+    var activeItem: RailPills.ItemKind? {
+        didSet { if activeItem != oldValue { render() } }
+    }
+    /// `--probe-rail`: pinned by `probeCollapse` so refetches and hover cannot flip the phase under the screenshot.
     private var pinned = false
     var onMark: ((Mark) -> Void)?
-    /// 149 W1 §3.1: a capsule was clicked (not a dot); the pill's screen frame anchors what opens.
-    var onPill: ((RailPills.Kind, NSRect) -> Void)?
-    /// 149 W1 probe: used instead of `Settings.railSide` when set.
+    /// A capsule icon was clicked; the item's screen frame anchors what opens.
+    var onItem: ((RailPills.ItemKind, NSRect) -> Void)?
+    /// Right-click on Settings icon shows the status menu.
+    var onSettingsMenu: ((NSRect) -> Void)?
+    /// Clicking a chat row inside a rail popover.
+    var onSelectSession: ((String) -> Void)? {
+        didSet { popover?.onSelectSession = onSelectSession }
+    }
+    /// Clicking `+` in a project popover header.
+    var onNewChatInProject: ((String) -> Void)? {
+        didSet { popover?.onNewChatInProject = onNewChatInProject }
+    }
+    /// Clicking "Show all N in theuth →" in a popover footer.
+    var onShowAll: ((RailPills.PopoverSection) -> Void)? {
+        didSet { popover?.onShowAll = onShowAll }
+    }
+    /// `--probe-rail`: used instead of `Settings.railSide` when set.
     var sideOverride: String?
 
     init(store: Store) {
         self.store = store
-        hover = W1Hover.shared
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 100),
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.capsuleWidth, height: 240),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
@@ -52,23 +68,27 @@ final class RailController {
         hosting = NSHostingView(rootView: AnyView(EmptyView()))
         panel.contentView = hosting
         panel.setAccessibilityLabel("Theuth rail")
-        pills = RailPills.derive(rail: store.rail, levels: store.ask.dictation.levels, hovered: nil)
+        popover = RailPopoverController(store: store, rail: self)
+        rebuildModel()
         render()
 
-        store.$rail.receive(on: RunLoop.main).sink { [weak self] rail in MainActor.assumeIsolated { self?.railChanged(rail) } }.store(in: &subs)
-        // 149 W1 (D8): the actions pill's mic shows the Ask bar's live level bars.
-        store.$ask.map(\.dictation.levels).removeDuplicates().receive(on: RunLoop.main)
-            .sink { [weak self] levels in MainActor.assumeIsolated { self?.levelsChanged(levels) } }.store(in: &subs)
+        store.$rail.receive(on: RunLoop.main).sink { [weak self] _ in MainActor.assumeIsolated { self?.stateChanged(railActivity: true) } }.store(in: &subs)
+        store.$sessions.receive(on: RunLoop.main).sink { [weak self] _ in MainActor.assumeIsolated { self?.stateChanged(railActivity: false) } }.store(in: &subs)
+        store.$activity.receive(on: RunLoop.main).sink { [weak self] _ in MainActor.assumeIsolated { self?.stateChanged(railActivity: false) } }.store(in: &subs)
+        store.$projectStyles.receive(on: RunLoop.main).sink { [weak self] _ in MainActor.assumeIsolated { self?.stateChanged(railActivity: false) } }.store(in: &subs)
         store.$connection.removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.render() } }.store(in: &subs)
-        // `ignoresMouseEvents` is the hit test: a global mouse-moved monitor flips it while the pointer is over
+        // `ignoresMouseEvents` is the hit test: mouse-moved monitors flip it while the pointer is over
         // the rail (no permission needed for mouse events). Hover over the sliver reveals the rail.
-        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
             Task { @MainActor in self?.mouseMoved() }
+        }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+            Task { @MainActor in self?.mouseMoved() }
+            return event
         }
         SettingsModel.shared.$value.map(\.railPresence).removeDuplicates().dropFirst().receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.presenceChanged() } }.store(in: &subs)
-        // 149 W1: pills ↔ strip live.
         SettingsModel.shared.$value.map(\.railPills).removeDuplicates().dropFirst().receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.render(); self?.layout() } }.store(in: &subs)
         layout()
@@ -78,42 +98,72 @@ final class RailController {
 
     private var presence: RailPresence { SettingsModel.shared.value.railPresence }
     private var usePills: Bool { SettingsModel.shared.value.railPills }
-    private var side: String { sideOverride ?? Settings.railSide }
+    var side: String { sideOverride ?? Settings.railSide }
+
+    private func rebuildModel() {
+        model = RailPills.derive(
+            rail: store.rail,
+            items: store.items,
+            sessions: store.sessions,
+            activity: store.activity,
+            projectStyles: store.projectStyles,
+            now: Date()
+        )
+    }
 
     /// The root view for the current mode; `AnyView` so one hosting view carries both.
     private func render() {
         if usePills {
             hosting.rootView = AnyView(RailPillsView(
-                pills: pills, collapsed: collapsed, side: side, hover: hover, connectionOpen: store.connection == .open,
-                onMark: { [weak self] in self?.onMark?($0) },
-                onPill: { [weak self] kind, r in
+                model: model,
+                collapsed: collapsed,
+                side: side,
+                connectionOpen: store.connection == .open,
+                activeItem: activeItem,
+                onTapItem: { [weak self] kind, r in
                     guard let self else { return }
-                    self.onPill?(kind, self.screenRect(r))
+                    let rect = self.screenRect(r)
+                    switch kind {
+                    case .active, .pinned, .project:
+                        self.popover.toggleOrShowPopover(kind: kind, anchor: rect)
+                    default:
+                        self.popover.closeNow()
+                        self.onItem?(kind, rect)
+                    }
                 },
-                onAnchors: { [weak self] in self?.anchors = $0 }))
+                onHoverItem: { [weak self] kind, r in
+                    guard let self else { return }
+                    self.popover.hoverItem(kind, anchor: self.screenRect(r))
+                },
+                onSettingsContextMenu: { [weak self] r in
+                    guard let self else { return }
+                    self.popover.closeNow()
+                    self.onSettingsMenu?(self.screenRect(r))
+                },
+                onAnchors: { [weak self] in self?.anchors = $0 }
+            ))
         } else {
             hosting.rootView = AnyView(RailView(store: store, collapsed: collapsed, side: side) { [weak self] m in self?.onMark?(m) })
         }
     }
 
-    private func railChanged(_ rail: Rail) {
-        pills = RailPills.derive(rail: rail, levels: store.ask.dictation.levels, hovered: nil)
+    private func stateChanged(railActivity: Bool) {
+        rebuildModel()
         render()
+        popover.refreshFromModel()
         guard !pinned else { return layout() }
-        if !rail.quiet, collapsed, RailCollapse.expandsOnActivity(presence) { setCollapsed(false) }
-        scheduleCollapse(afterHover: false)
+        if railActivity {
+            if !store.rail.quiet, collapsed, RailCollapse.expandsOnActivity(presence) { setCollapsed(false) }
+            scheduleCollapse(afterHover: false)
+        }
         layout()
-    }
-
-    private func levelsChanged(_ levels: [Float]) {
-        pills = RailPills.derive(rail: store.rail, levels: levels, hovered: nil)
-        render()
     }
 
     /// W6: `RailCollapse.collapseDelay` decides; a running quiet timer is left alone (W1: one 8 s window per
     /// quiet spell, not restarted by every refetch) unless the pointer just left.
-    private func scheduleCollapse(afterHover: Bool) {
+    func scheduleCollapse(afterHover: Bool) {
         guard !collapsed else { return }
+        if popover.isInteractiveOpen || popover.isHoldingRail(mouse: NSEvent.mouseLocation) { return }
         if quietTimer != nil, !afterHover { return }
         quietTimer?.invalidate(); quietTimer = nil
         guard let delay = RailCollapse.collapseDelay(presence, quiet: store.rail.quiet, hovering: hovering, afterHover: afterHover) else { return }
@@ -136,11 +186,12 @@ final class RailController {
         quietTimer?.invalidate()
         quietTimer = nil
         collapsed = c
+        if c { popover.closeNow() }
         render()
         layout()
     }
 
-    /// 149 W1 `--probe-rail`: force a phase and keep it there.
+    /// `--probe-rail`: force a phase and keep it there.
     func probeCollapse(_ c: Bool) {
         pinned = true
         setCollapsed(c)
@@ -148,14 +199,21 @@ final class RailController {
 
     private func mouseMoved() {
         guard !pinned else { return }
-        let inside = panel.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation)
+        let mouse = NSEvent.mouseLocation
+        let inRail = panel.frame.insetBy(dx: -4, dy: -4).contains(mouse)
+        let inPopover = popover.isHoldingRail(mouse: mouse)
+        let inside = inRail || inPopover
+        panel.ignoresMouseEvents = !inRail
+        if inside {
+            popover.cancelClose()
+        }
         if inside != hovering {
             hovering = inside
-            panel.ignoresMouseEvents = !inside
             if inside {
                 quietTimer?.invalidate(); quietTimer = nil
                 if collapsed { setCollapsed(false) }
             } else {
+                popover.scheduleClose()
                 scheduleCollapse(afterHover: true)
             }
         }
@@ -165,8 +223,9 @@ final class RailController {
     func layout() {
         guard let screen = NSScreen.screens.first else { return }
         let size = hosting.fittingSize
-        let w = collapsed ? Self.sliver : usePills ? Self.pillsWidth : Self.width
-        let h = max(collapsed ? 120 : usePills ? Self.pillsHeight : 60, size.height)
+        let w = collapsed ? Self.sliver : usePills ? Self.capsuleWidth : Self.width
+        let targetH = collapsed ? 120.0 : usePills ? model.capsuleHeight : 60.0
+        let h = max(CGFloat(targetH), size.height)
         let f = screen.frame
         let x = side == "left" ? f.minX : f.maxX - w
         panel.setFrame(NSRect(x: x, y: f.midY - h / 2, width: w, height: h), display: true)
@@ -174,13 +233,13 @@ final class RailController {
     }
 
     /// A top-left view-space rect (SwiftUI, `"rail"` space) → screen.
-    private func screenRect(_ r: CGRect) -> NSRect {
+    func screenRect(_ r: CGRect) -> NSRect {
         let f = panel.frame
+        if r == .zero { return f }
         return NSRect(x: f.minX + r.minX, y: f.maxY - r.maxY, width: r.width, height: r.height)
     }
 
-    /// Where a mark sits on screen, for anchoring the panel beside it: the dot's preference anchor in pills mode,
-    /// the strip's fixed 16 pt rows otherwise.
+    /// Where a mark sits on screen, for anchoring the panel beside it.
     func frame(of mark: Mark) -> NSRect {
         if let r = anchors[mark.id] { return screenRect(r) }
         guard let i = store.rail.marks.firstIndex(where: { $0.id == mark.id }) else { return panel.frame }
@@ -189,9 +248,8 @@ final class RailController {
         return NSRect(x: f.minX, y: y, width: f.width, height: 16)
     }
 
-    /// 149 W1: a capsule's screen frame; the whole rail when unknown (strip mode, collapsed).
-    func frame(ofPill kind: RailPills.Kind) -> NSRect {
-        anchors["pill:\(kind)"].map(screenRect) ?? panel.frame
+    func frame(ofItem item: RailPills.Item) -> NSRect {
+        anchors[item.id].map(screenRect) ?? panel.frame
     }
 }
 
