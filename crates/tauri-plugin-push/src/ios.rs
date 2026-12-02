@@ -24,7 +24,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, ffi, msg_send, sel};
 use objc2_foundation::{NSBundle, NSData, NSError, NSObject, NSObjectProtocol};
-use objc2_ui_kit::UIApplication;
+use objc2_ui_kit::{UIApplication, UIApplicationDelegate};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationDismissActionIdentifier,
     UNNotificationResponse, UNNotificationSettings, UNPushNotificationTrigger,
@@ -66,6 +66,14 @@ thread_local! {
     /// `UNUserNotificationCenter.delegate` holds a weak reference to it.
     static CENTER_DELEGATE: RefCell<Option<Retained<PushCenterDelegate>>> =
         const { RefCell::new(None) };
+
+    /// Strong reference keeping `UIApplication.delegate` alive when the fallback path must toggle
+    /// `setDelegate(None)` -> `setDelegate(Some(&delegate))` after `UIApplicationMain`.
+    /// `UIApplication.delegate` is `@property(assign)`: `UIApplicationMain` owns the delegate it
+    /// creates only until `setDelegate:` clears it, after which `setDelegate(Some(..))` stores an
+    /// unretained pointer.
+    static APP_DELEGATE: RefCell<Option<Retained<ProtocolObject<dyn UIApplicationDelegate>>>> =
+        const { RefCell::new(None) };
 }
 
 fn state() -> &'static Mutex<IosState> {
@@ -86,25 +94,23 @@ pub(crate) fn init<R: Runtime>(app: &AppHandle<R>) {
         }));
     }
 
-    // Plugin `setup` runs inside `Builder::build()`, BEFORE `app.run()` enters `UIApplicationMain`:
-    // there is no `UIApplication` yet, so nothing here may touch `sharedApplication` (2.35.0 aborted
-    // on every launch doing exactly that). The notification-center delegate is safe to install now
-    // and must be, so cold-launch push taps reach it. The APNs `UIApplicationDelegate` methods are
-    // installed later: best-effort on the main thread below (a no-op while UIKit is not up yet), and
-    // always by `register()` right before `registerForRemoteNotifications`, which is the only path
-    // that makes UIKit call them.
+    // Plugin `setup` runs inside `Builder::build()` after `tao::EventLoop::new()` has registered
+    // the `AppDelegate` class, but BEFORE `app.run()` enters `UIApplicationMain`: there is no
+    // `UIApplication` yet, so nothing here may touch `sharedApplication` (2.35.0 aborted on every
+    // launch doing exactly that).
+    // - Install the `UNUserNotificationCenterDelegate` now so cold-launch push taps reach it.
+    // - Attach the APNs methods directly to tao's `AppDelegate` class before `UIApplicationMain`
+    //   instantiates it, so UIKit caches them on first `setDelegate:` without ever needing a
+    //   post-launch `setDelegate(None)` toggle. `register()` still checks the live delegate class
+    //   as a fallback.
     if let Some(mtm) = MainThreadMarker::new() {
         install_center_delegate(mtm);
-        let _ = app.run_on_main_thread(|| {
-            if let Some(mtm) = MainThreadMarker::new() {
-                let _ = install_app_delegate_methods(mtm);
-            }
-        });
+        install_app_delegate_methods_on_registered_class();
     } else {
         let _ = app.run_on_main_thread(|| {
             if let Some(mtm) = MainThreadMarker::new() {
                 install_center_delegate(mtm);
-                let _ = install_app_delegate_methods(mtm);
+                install_app_delegate_methods_on_registered_class();
             }
         });
     }
@@ -272,6 +278,44 @@ fn shared_application(_mtm: MainThreadMarker) -> Option<Retained<UIApplication>>
     unsafe { msg_send![UIApplication::class(), sharedApplication] }
 }
 
+/// Idempotently add APNs delegate IMPs to `cls`. Returns `(added_register, added_fail)`.
+fn add_apns_methods_to_class(cls: &AnyClass) -> (bool, bool) {
+    if std::ptr::eq(cls, NSObject::class()) {
+        tracing::warn!("push: refusing to attach APNs delegate methods to NSObject");
+        return (false, false);
+    }
+    let cls_mut = (cls as *const AnyClass).cast_mut();
+    // SAFETY: both callbacks match the ObjC `v@:@@` encoding (void return, self, _cmd,
+    // `UIApplication*`, `NSData*` / `NSError*`). `class_addMethod` is idempotent and returns
+    // `YES` only when the method was added to `cls` on this call.
+    unsafe {
+        let added_register = ffi::class_addMethod(
+            cls_mut,
+            sel!(application:didRegisterForRemoteNotificationsWithDeviceToken:),
+            transmute::<DidRegisterImp, Imp>(did_register_for_remote_notifications),
+            c"v@:@@".as_ptr(),
+        )
+        .as_bool();
+        let added_fail = ffi::class_addMethod(
+            cls_mut,
+            sel!(application:didFailToRegisterForRemoteNotificationsWithError:),
+            transmute::<DidFailImp, Imp>(did_fail_to_register_for_remote_notifications),
+            c"v@:@@".as_ptr(),
+        )
+        .as_bool();
+        (added_register, added_fail)
+    }
+}
+
+/// Attach APNs delegate IMPs to tao's `AppDelegate` class before `UIApplicationMain` instantiates
+/// it, so UIKit inspects them on initial `setDelegate:` without needing a `setDelegate(None)`
+/// refresh later.
+fn install_app_delegate_methods_on_registered_class() {
+    if let Some(cls) = AnyClass::get(c"AppDelegate") {
+        let _ = add_apns_methods_to_class(cls);
+    }
+}
+
 /// Idempotently add APNs delegate IMPs to `UIApplication.sharedApplication.delegate`'s class.
 fn install_app_delegate_methods(mtm: MainThreadMarker) -> bool {
     if APP_DELEGATE_INSTALLED.load(Ordering::Acquire) {
@@ -292,34 +336,26 @@ fn install_app_delegate_methods(mtm: MainThreadMarker) -> bool {
     // SAFETY: `ProtocolObject<dyn UIApplicationDelegate>` is layout-compatible with `AnyObject`
     // and `delegate` is retained for the duration of this call.
     let cls: &AnyClass = unsafe { (*delegate_ptr).class() };
-    let cls_mut = (cls as *const AnyClass).cast_mut();
+    if std::ptr::eq(cls, NSObject::class()) {
+        tracing::warn!("push: UIApplication.delegate is raw NSObject; skipping APNs delegate install");
+        return false;
+    }
 
-    // SAFETY: both callbacks match the ObjC `v@:@@` encoding (void return, self, _cmd,
-    // `UIApplication*`, `NSData*` / `NSError*`). `class_addMethod` is idempotent and returns
-    // `YES` only when the method was added to `cls` on this call.
-    let (added_register, added_fail) = unsafe {
-        let added_register = ffi::class_addMethod(
-            cls_mut,
-            sel!(application:didRegisterForRemoteNotificationsWithDeviceToken:),
-            transmute::<DidRegisterImp, Imp>(did_register_for_remote_notifications),
-            c"v@:@@".as_ptr(),
-        )
-        .as_bool();
-        let added_fail = ffi::class_addMethod(
-            cls_mut,
-            sel!(application:didFailToRegisterForRemoteNotificationsWithError:),
-            transmute::<DidFailImp, Imp>(did_fail_to_register_for_remote_notifications),
-            c"v@:@@".as_ptr(),
-        )
-        .as_bool();
-        (added_register, added_fail)
-    };
+    let (added_register, added_fail) = add_apns_methods_to_class(cls);
 
     if added_register || added_fail {
         // UIKit caches `respondsToSelector:` results when `setDelegate:` is called; toggling
         // `None` -> `Some(&same_delegate)` on the main thread forces UIKit to re-read the newly
         // attached APNs delegate methods.
-        // SAFETY: `delegate` is retained locally across the reset on the main thread.
+        //
+        // `UIApplication.delegate` is `@property(assign)`. `UIApplicationMain` owns the delegate
+        // it instantiates only until `setDelegate(None)` releases it; `setDelegate(Some(..))` does
+        // NOT retain it. Store a strong ref in `APP_DELEGATE` before toggling so the delegate
+        // stays alive for the lifetime of the app instead of dangling once `delegate` drops.
+        APP_DELEGATE.with_borrow_mut(|slot| {
+            *slot = Some(delegate.clone());
+        });
+        // SAFETY: `delegate` is strongly retained both locally and in `APP_DELEGATE`.
         unsafe {
             app.setDelegate(None);
             app.setDelegate(Some(&delegate));
