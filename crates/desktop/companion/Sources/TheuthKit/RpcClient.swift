@@ -311,8 +311,24 @@ public extension RpcClient {
 // MARK: 149 — the calls the agents panel, the island and point-and-say make (api.rs order; positional)
 
 public extension RpcClient {
-    // agents panel (§3.2)
+    // agents panel & rail mirror (§3.2)
     func listSessions() async throws -> [SessionSummary] { try await call("list_sessions") }
+
+    func listProjectStyles() async throws -> [ProjectStyle] { try await call("list_project_styles") }
+
+    func createSession(project: String? = nil) async throws -> SessionOpen {
+        try await call("create_session", [.init(CreateSessionOptions(project: project))])
+    }
+
+    func newSession() async throws -> String { try await call("new_session") }
+
+    func setSessionProject(session: String, project: String?) async throws {
+        let _: JSONValue = try await call("set_session_project", [.init(session), .init(project)])
+    }
+
+    func broadcast(_ req: BroadcastRequest) async throws -> BroadcastReceipt {
+        try await call("broadcast", [.init(req)])
+    }
 
     func sessionsStatus() async throws -> SessionsStatus { try await call("sessions_status") }
 

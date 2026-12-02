@@ -196,8 +196,41 @@ struct FixtureTests {
         #expect(rows[1].parent == "s-7")
         #expect(rows[1].desk == "0192c5e0-7a1b-7c2d-9e3f-4a5b6c7d8e02")
         #expect(rows[2].archived, "pre-149 row shape: the defaults fill in")
+        #expect(rows.map(\.pinned) == [false, false, false])
         let status = try decode(SessionsStatus.self, "sessions_status_149")
         #expect(status.here == 2 && status.elsewhere == 1 && status.engine == "engine-mbp")
+    }
+
+    @Test func sessionPinnedProjectStyleAndBroadcastWireShapes() throws {
+        let pinnedJson = Data(#"{"id":"s-p","title":"Roadmap","pinned":true,"finished_at":"2026-10-09T01:00:00Z"}"#.utf8)
+        let s = try TheuthJSON.decoder.decode(SessionSummary.self, from: pinnedJson)
+        #expect(s.pinned)
+        #expect(s.finishedAt == Date(timeIntervalSince1970: 1_791_507_600))
+        let older = try TheuthJSON.decoder.decode(SessionSummary.self, from: Data(#"{"id":"s-old"}"#.utf8))
+        #expect(!older.pinned && older.finishedAt == nil)
+
+        let styles = try TheuthJSON.decoder.decode(
+            [ProjectStyle].self,
+            from: Data(#"[{"name":"Theuth","icon":"Rocket","color":"carnelian"},{"name":"Home","icon":null,"color":null}]"#.utf8)
+        )
+        #expect(styles == [
+            ProjectStyle(name: "Theuth", icon: "Rocket", color: "carnelian"),
+            ProjectStyle(name: "Home", icon: nil, color: nil),
+        ])
+
+        let req = BroadcastRequest(targets: .running, text: "Status check", dryRun: true)
+        #expect(try json(req) == #"{"dry_run":true,"files":[],"targets":{"kind":"running"},"text":"Status check"}"#)
+        #expect(try json(BroadcastTargets.roots) == #"{"kind":"roots"}"#)
+        #expect(try json(BroadcastTargets.sessions(["s-1"])) == #"{"ids":["s-1"],"kind":"sessions"}"#)
+
+        let receipt = try TheuthJSON.decoder.decode(
+            BroadcastReceipt.self,
+            from: Data(#"{"id":"0192c5e0-7a1b-7c2d-9e3f-4a5b6c7d8e99","at":"2026-10-09T01:05:00Z","rows":[{"session":"s-1","title":"One","parent":null,"outcome":{"outcome":"started"}},{"session":"s-2","title":"Two","parent":null,"outcome":{"outcome":"queued","input_id":"in-1","delivery":"steer"}},{"session":"s-3","title":"Three","parent":null,"outcome":{"outcome":"skipped","reason":"dry run"}}]}"#.utf8)
+        )
+        #expect(receipt.rows.count == 3)
+        #expect(receipt.sentCount == 2)
+        #expect(receipt.rows[1].outcome == .queued(inputId: "in-1", delivery: .steer))
+        #expect(receipt.rows[2].outcome == .skipped(reason: "dry run"))
     }
 
     @Test func meetingStatusInEveryShape() throws {
