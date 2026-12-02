@@ -156,14 +156,14 @@ struct PointMachineTests {
     /// Another mode's key while a gesture is live relabels it and changes nothing else; idle/sending/replying ignore it.
     @Test func switchModeKeepsRecording() {
         for st in [S.armed(t0: 0), .holding(t0: 0), .tap1(t0: 0, released: 10), .locked(t0: 0), .toggled(t0: 0)] {
-            expectStep(s(st, .switchMode(.command), 50), st, [.relabel(.command)], "\(st)")
+            expectStep(s(st, .switchMode(.agent), 50), st, [.relabel(.agent)], "\(st)")
         }
         for st in [S.idle, .sending(t0: 0), .replying] {
-            expectStep(s(st, .switchMode(.ask), 50), st, [], "\(st)")
+            expectStep(s(st, .switchMode(.point), 50), st, [], "\(st)")
         }
         // The gesture goes on as before: a relabelled hold still sends on release.
         var (st, _) = s(.idle, .pressed, 0)
-        (st, _) = s(st, .switchMode(.command), 300)
+        (st, _) = s(st, .switchMode(.agent), 300)
         expectStep(s(st, .released, 1200), .sending(t0: 0), [.stop(reason: "release")])
     }
 

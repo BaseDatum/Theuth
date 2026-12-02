@@ -214,42 +214,6 @@ struct BreakpointDetectorTests {
     }
 }
 
-struct DoubleTapDetectorTests {
-    private typealias Step = (Modifiers, TimeInterval)
-    private let o: Modifiers = .option
-    private let n: Modifiers = []
-
-    private func run(_ steps: [Step], cancelBefore: Int? = nil) -> [Bool] {
-        var d = DoubleTapDetector()
-        return steps.enumerated().map { i, s in
-            if i == cancelBefore { d.cancel() }
-            return d.feed(s.0, at: s.1)
-        }
-    }
-
-    @Test func doubleTap() { #expect(run([(o, 0), (n, 0.08), (o, 0.18), (n, 0.26)]) == [false, false, false, true]) }
-    @Test func tapThenHold() { #expect(run([(o, 0), (n, 0.08), (o, 0.18), (n, 1.0)]).allSatisfy { !$0 }) }
-    @Test func longHoldThenTap() { #expect(run([(o, 0), (n, 0.60), (o, 0.70), (n, 0.75)]).allSatisfy { !$0 }) }
-    @Test func chordReleaseThenTap() {
-        #expect(run([(o, 0), ([.option, .command], 0.05), (o, 0.10), (n, 0.15), (o, 0.20), (n, 0.25)]).allSatisfy { !$0 })
-    }
-    @Test func twoTapsTooFarApart() { #expect(run([(o, 0), (n, 0.05), (o, 0.40), (n, 0.45)]).allSatisfy { !$0 }) }
-    @Test func thirdTapCompletesWithTheSecond() {
-        #expect(run([(o, 0), (n, 0.05), (o, 0.40), (n, 0.45), (o, 0.55), (n, 0.60)]).last == true)
-    }
-    @Test func autoRepeatDuplicateIgnored() { #expect(run([(o, 0), (o, 0.03), (n, 0.08), (o, 0.18), (n, 0.26)]).last == true) }
-    @Test func keyBetweenTapsCancels() {
-        #expect(run([(o, 0), (n, 0.05), (o, 0.15), (n, 0.20)], cancelBefore: 2).allSatisfy { !$0 })
-    }
-    @Test func shiftBetweenTapsCancels() {
-        #expect(run([(o, 0), (n, 0.05), (.shift, 0.10), (n, 0.15), (o, 0.20), (n, 0.25)]).allSatisfy { !$0 })
-    }
-    @Test func capsLockIsMaskedByTheSource() {
-        // The AppKit source drops `.capsLock` before feeding; the detector only ever sees the five relevant bits.
-        #expect(run([(o, 0), (n, 0.08), (o, 0.18), (n, 0.26)]).last == true)
-    }
-}
-
 struct SettingsPersistenceTests {
     @Test func roundTripAndDefaults() throws {
         let suite = "io.theuth.mac.companion.tests.\(UUID().uuidString)"
@@ -257,7 +221,7 @@ struct SettingsPersistenceTests {
         defer { d.removePersistentDomain(forName: suite) }
         #expect(CompanionSettings.load(from: d) == CompanionSettings(), "empty defaults = the design's defaults")
         var s = CompanionSettings()
-        s.railSide = "left"; s.railPresence = .alwaysSliver; s.doubleTapOption = true; s.undoDelay = 7
+        s.railSide = "left"; s.railPresence = .alwaysSliver; s.undoDelay = 7
         s.keys.set(Chord(chars: "n", keyCode: 45), for: .next)
         s.notify.blocking = .atBreak; s.notify.deferrable = .off; s.launchAtLogin = true
         s.save(to: d)
@@ -280,6 +244,72 @@ struct SettingsPersistenceTests {
         #expect(CompanionSettings.load(from: d).railPresence == .sliverWhenQuiet)
         d.set("alwaysSliver", forKey: "railPresence")
         #expect(CompanionSettings.load(from: d).railPresence == .alwaysSliver, "the new key wins")
+    }
+
+    @Test func schemaV2MigrationPriorityAndIdempotency() throws {
+        let c1 = Chord(chars: "1", keyCode: 18, modifiers: [.control, .option])
+        let c2 = Chord(chars: "2", keyCode: 19, modifiers: [.control, .option])
+        let c3 = Chord(chars: "3", keyCode: 20, modifiers: [.control, .option])
+        let dictChord = Chord(chars: "x", keyCode: 7, modifiers: [.control, .option])
+        func encode(_ map: [String: Chord?]) throws -> String {
+            String(decoding: try JSONEncoder().encode(map), as: UTF8.self)
+        }
+
+        // Case 1: openAskBar wins over command and openPanel; removed keys dropped; dictateAnywhere preserved
+        do {
+            let suite = "io.theuth.mac.companion.migrate1.\(UUID().uuidString)"
+            let d = try #require(UserDefaults(suiteName: suite))
+            defer { d.removePersistentDomain(forName: suite) }
+            d.set(try encode([
+                "openAskBar": c1,
+                "command": c2,
+                "openPanel": c3,
+                "openAgents": c3,
+                "meetingPtt": c3,
+                "dictateAnywhere": dictChord,
+            ]), forKey: CompanionSettings.Key.keyOverrides.rawValue)
+            d.set(true, forKey: SpokenReplies.legacyAskKey)
+            d.set("automatic", forKey: "gesture.command")
+            d.set("automatic", forKey: "gesture.ask")
+
+            let s = CompanionSettings.load(from: d)
+            #expect(d.integer(forKey: CompanionSettings.schemaVersionKey) == 2)
+            #expect(s.keys.chord(for: .agent) == c1, "openAskBar wins")
+            #expect(s.keys.chord(for: .dictateAnywhere) == dictChord, "dictateAnywhere preserved")
+            let rawAfter = try JSONDecoder().decode([String: Chord?].self, from: Data((d.string(forKey: "keyOverrides") ?? "{}").utf8))
+            #expect(rawAfter["openAskBar"] == nil && rawAfter["command"] == nil && rawAfter["openPanel"] == nil && rawAfter["openAgents"] == nil && rawAfter["meetingPtt"] == nil)
+            #expect(SpokenReplies.agent(d) == true && d.bool(forKey: SpokenReplies.agentSpeakKey) == true)
+            #expect(ModeKeySettings.gesture(.agent, d) == .automatic)
+            #expect(ModeKeySettings.gesture(.point, d) == .automatic)
+
+            // Idempotent: a second migrate() does nothing even if user changes agentSpeak to false
+            d.set(false, forKey: SpokenReplies.agentSpeakKey)
+            #expect(CompanionSettings.migrate(in: d) == false)
+            #expect(SpokenReplies.agent(d) == false)
+        }
+
+        // Case 2: command wins over openPanel when openAskBar is absent
+        do {
+            let suite = "io.theuth.mac.companion.migrate2.\(UUID().uuidString)"
+            let d = try #require(UserDefaults(suiteName: suite))
+            defer { d.removePersistentDomain(forName: suite) }
+            d.set(try encode(["command": c2, "openPanel": c3]), forKey: "keyOverrides")
+            d.set(true, forKey: SpokenReplies.legacyVoiceKeyKey)
+            let s = CompanionSettings.load(from: d)
+            #expect(s.keys.chord(for: .agent) == c2, "command wins over openPanel")
+            #expect(SpokenReplies.agent(d) == true)
+            #expect(ModeKeySettings.gesture(.agent, d) == .holdLock, "defaults to holdLock when gesture.command unset")
+        }
+
+        // Case 3: openPanel migrates when neither openAskBar nor command was customized
+        do {
+            let suite = "io.theuth.mac.companion.migrate3.\(UUID().uuidString)"
+            let d = try #require(UserDefaults(suiteName: suite))
+            defer { d.removePersistentDomain(forName: suite) }
+            d.set(try encode(["openPanel": c3]), forKey: "keyOverrides")
+            let s = CompanionSettings.load(from: d)
+            #expect(s.keys.chord(for: .agent) == c3, "openPanel migrates to agent")
+        }
     }
 }
 

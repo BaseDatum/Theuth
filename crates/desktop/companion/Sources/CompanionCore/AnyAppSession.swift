@@ -1,10 +1,9 @@
 import Foundation
 import TheuthKit
 
-/// 153 §3.2 / §13: one ⌃⌥D gesture's decisions, pure. The controller reads AX into `AXSnapshot`, resolves the `AppProfile`
-/// and asks this value what to do: refuse at the press, dictate (direct insertion or the lease per utterance), or rewrite
-/// the selection; whether "send it" may press Return; what "scratch that" may do. D1's machines decide the verdict, the
-/// lease and the verification; this one holds the gesture's memory of them. The Windows twin mirrors it 1:1.
+/// 153 §3.2 / §13: one ⌃⌥D gesture's decisions, pure. Pure dictation (owner ruling 2026-12-02: no rewrite LLM):
+/// the controller reads AX into `AXSnapshot`, resolves the `AppProfile` and asks this value what to do — refuse at
+/// the press or dictate (direct insertion or the clipboard lease per utterance), replacing any selection at the cursor.
 public struct AnyAppSession: Equatable, Sendable {
     /// §13.2: direct `kAXSelectedText` write, else §13.3's clipboard lease + ⌘V.
     public enum Method: Equatable, Sendable { case direct, lease }
@@ -15,8 +14,6 @@ public struct AnyAppSession: Equatable, Sendable {
         case refused(hint: String)
         /// Words are delivered as utterances close; `label` is the pill's copy ("Dictating into Mail").
         case dictate(label: String)
-        /// §13.6: a non-empty selection — the spoken words are the instruction.
-        case rewrite(chars: Int)
     }
 
     /// One closed utterance that went to the target.
@@ -62,8 +59,6 @@ public struct AnyAppSession: Equatable, Sendable {
     /// §13.2: one failed read-back → the lease for every later utterance of the gesture.
     public private(set) var directFailed = false
     public private(set) var delivered: [Delivered] = []
-    /// §13.6: earlier (instruction, result) pairs for `rewrite(thread:)`.
-    public private(set) var thread: [[String]] = []
 
     public init(snapshot: AXSnapshot, profile: AppProfile, selection: String? = nil, trusted: Bool = true, ownWindow: Bool = false,
                 screenLocked: Bool = false) {
@@ -76,7 +71,6 @@ public struct AnyAppSession: Equatable, Sendable {
     public var entry: Entry {
         if let refusal { return .refused(hint: refusal) }
         if case .certainlyNot(let r) = verdict { return .refused(hint: Self.refusalPrefix + DeliveryAssessment.label(r)) }
-        if !selection.isEmpty { return .rewrite(chars: selection.count) }
         return .dictate(label: label)
     }
 
@@ -132,9 +126,6 @@ public struct AnyAppSession: Equatable, Sendable {
             return .backspace(chars: last.text.count)
         }
     }
-
-    /// §13.6: the proposal for `instruction` came back as `result`; the next hold refines with the pair in the thread.
-    public mutating func refined(instruction: String, result: String) { thread.append([instruction, result]) }
 
     /// "✓ 3 lines into Mail" (§3.2 done row).
     public var doneCopy: String {

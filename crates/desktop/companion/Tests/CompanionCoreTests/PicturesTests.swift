@@ -146,7 +146,7 @@ struct ThinkingTests {
 
     @Test func theCardCarriesItPerTurn() {
         var s = AnswerCardState()
-        s.begin(question: "q", kind: .voiceNote)
+        s.begin(question: "q")
         var t = Thinking()
         t.add("first", now: t0)
         s.thinking = t
