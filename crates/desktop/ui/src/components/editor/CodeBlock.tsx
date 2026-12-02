@@ -33,9 +33,12 @@ type Props = ReactCustomBlockRenderProps<typeof base.config>
 /** Visually hidden but in the DOM, so the caret can still land in the source (arrow keys, `setTextCursorPosition`). */
 const PARKED = 'absolute! h-px! w-px! overflow-hidden! p-0! opacity-0'
 
+/** Debounce window (ms) before running `mermaid.parse` while editing diagram source. */
+export const MERMAID_PARSE_DEBOUNCE_MS = 200
+
 /**
  * Whether `source` renders as `kind`: `false` also for empty source, `null` while mermaid is still parsing.
- * ponytail: mermaid is parsed on every keystroke while the block is edited; debounce if a large chart feels slow.
+ * Mermaid parsing is debounced (`MERMAID_PARSE_DEBOUNCE_MS`) so typing in large charts stays responsive.
  */
 function useParses(kind: Diagram | null, source: string): boolean | null {
   const [ok, setOk] = useState<boolean | null>(null)
@@ -51,15 +54,18 @@ function useParses(kind: Diagram | null, source: string): boolean | null {
     }
     let live = true
     setOk(null)
-    // Through the lazy loader (65 §4): a static `mermaid` import here would put the core back in the entry chunk.
-    loadMermaid()
-      .then((m) => m.parse(source, { suppressErrors: true }))
-      .then(
-        (r) => live && setOk(r !== false),
-        () => live && setOk(false),
-      )
+    const timer = setTimeout(() => {
+      // Through the lazy loader (65 §4): a static `mermaid` import here would put the core back in the entry chunk.
+      loadMermaid()
+        .then((m) => m.parse(source, { suppressErrors: true }))
+        .then(
+          (r) => live && setOk(r !== false),
+          () => live && setOk(false),
+        )
+    }, MERMAID_PARSE_DEBOUNCE_MS)
     return () => {
       live = false
+      clearTimeout(timer)
     }
   }, [kind, source])
   return ok
@@ -213,6 +219,7 @@ export function CodeBlock({ block, editor, contentRef }: Props) {
       {diagram && <DiagramView kind={kind} source={source} parses={parses} editable={editable} onEdit={open} blockId={block.id} docId={host?.provider.id} />}
       <div contentEditable={false} className={cn((diagram || defaults) && 'hidden')}>
         <select
+          aria-label="Code language"
           value={block.props.language}
           disabled={!editable}
           onChange={(e) => editor.updateBlock(block.id, { props: { language: e.target.value } })}
@@ -233,7 +240,7 @@ export function CodeBlock({ block, editor, contentRef }: Props) {
           }}
         />
       </div>
-      <pre className={cn((diagram || defaults) && PARKED)} aria-hidden={diagram || defaults || undefined}>
+      <pre spellCheck={false} className={cn((diagram || defaults) && PARKED)} aria-hidden={diagram || defaults || undefined}>
         <code ref={attachCode} />
       </pre>
       {kind !== null && !diagram && parses === false && (

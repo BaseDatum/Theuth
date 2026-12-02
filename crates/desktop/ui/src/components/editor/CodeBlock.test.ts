@@ -4,12 +4,19 @@ import { schema } from '@theuth/documents/schema'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
-import { CodeBlock, codeBlock } from './CodeBlock'
+import { CodeBlock, MERMAID_PARSE_DEBOUNCE_MS, codeBlock } from './CodeBlock'
 
 const notify = vi.hoisted(() => ({ message: vi.fn(), error: vi.fn() }))
+const mermaidParseMock = vi.hoisted(() => vi.fn(async () => true))
+const loadMermaidMock = vi.hoisted(() => vi.fn(async () => ({ parse: mermaidParseMock })))
 vi.mock('@/lib/notify', () => ({ notify }))
+vi.mock('@/components/chat/Mermaid', () => ({
+  loadMermaid: loadMermaidMock,
+  MermaidFence: ({ code }: { code: string }) => h('div', { 'data-mermaid-fence': code }),
+}))
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
   document.body.innerHTML = ''
@@ -60,5 +67,57 @@ test('CodeBlock copy button reads live raw text, works in read-only mode, and pr
   })
 
   expect(writeText).toHaveBeenCalledWith(updated)
+  await act(async () => root.unmount())
+})
+
+test('plain code <pre> disables spellCheck and mermaid.parse is debounced by 200ms', async () => {
+  vi.useFakeTimers()
+  const editor = BlockNoteEditor.create({ schema })
+  editor.replaceBlocks(editor.document, [{ type: 'codeBlock', props: { language: 'mermaid' }, content: 'flowchart LR\n  A' }] as never)
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const renderCurrent = () =>
+    root.render(h(CodeBlock, { block: editor.document[0]! as never, editor: editor as never, contentRef: () => undefined }))
+
+  await act(async () => renderCurrent())
+
+  const pre = host.querySelector('pre')!
+  expect(pre.getAttribute('spellcheck')).toBe('false')
+
+  // Typing rapidly within 200ms should NOT invoke mermaid.parse yet.
+  await act(async () => {
+    vi.advanceTimersByTime(100)
+  })
+  expect(mermaidParseMock).not.toHaveBeenCalled()
+
+  editor.updateBlock(editor.document[0]!.id, { content: 'flowchart LR\n  A --> B' } as never)
+  await act(async () => renderCurrent())
+
+  await act(async () => {
+    vi.advanceTimersByTime(100)
+  })
+  expect(mermaidParseMock).not.toHaveBeenCalled()
+
+  editor.updateBlock(editor.document[0]!.id, { content: 'flowchart LR\n  A --> B --> C' } as never)
+  await act(async () => renderCurrent())
+
+  // Still not called at 199ms after the final edit.
+  await act(async () => {
+    vi.advanceTimersByTime(MERMAID_PARSE_DEBOUNCE_MS - 1)
+  })
+  expect(mermaidParseMock).not.toHaveBeenCalled()
+
+  // At 200ms after the final edit, parses ONCE with the latest source.
+  await act(async () => {
+    vi.advanceTimersByTime(1)
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(mermaidParseMock).toHaveBeenCalledTimes(1)
+  expect(mermaidParseMock).toHaveBeenCalledWith('flowchart LR\n  A --> B --> C', { suppressErrors: true })
+
   await act(async () => root.unmount())
 })
