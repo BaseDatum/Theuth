@@ -163316,6 +163316,40 @@
       "x-theuth-owner": "artifact"
     },
     {
+      "name": "doc_get_attachment",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "doc",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.artifact.input.DocId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "string"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "string"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
       "name": "doc_join",
       "paramStructure": "by-position",
       "params": [
@@ -163900,6 +163934,40 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "doc_snapshot_markdown",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "doc",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.document.input.DocId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "snapshot",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "string"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "string"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "document"
     },
     {
       "name": "doc_snapshots",
