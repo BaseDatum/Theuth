@@ -1,5 +1,6 @@
 import AppKit
 import CompanionCore
+import KeyboardShortcuts
 import SwiftUI
 
 /// The recorder's verdict shown under a row: a collision ("Already used by …" + Use here instead), a reserved
@@ -20,6 +21,9 @@ final class ShortcutRecorderView: NSView {
     private(set) var recording = false {
         didSet { needsDisplay = true }
     }
+    /// True while this recorder paused the companion's global Carbon hotkeys so typing an already-bound chord
+    /// (such as `⌃D` on Dictation) reaches `keyDown` instead of being swallowed by Carbon.
+    private var suspendedHotkeys = false
 
     init(action: KeyAction, model: SettingsModel) {
         self.action = action
@@ -50,12 +54,31 @@ final class ShortcutRecorderView: NSView {
 
     override func becomeFirstResponder() -> Bool {
         recording = true
+        if !AskFlags.automated, KeyboardShortcuts.isEnabled {
+            KeyboardShortcuts.isEnabled = false
+            suspendedHotkeys = true
+        }
         return true
     }
 
     override func resignFirstResponder() -> Bool {
         recording = false
+        restoreHotkeys()
         return true
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            recording = false
+            restoreHotkeys()
+        }
+    }
+
+    private func restoreHotkeys() {
+        guard suspendedHotkeys else { return }
+        suspendedHotkeys = false
+        KeyboardShortcuts.isEnabled = true
     }
 
     /// ⌘-chords reach the key equivalent chain before `keyDown`; take them while recording.

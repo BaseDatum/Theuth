@@ -62,28 +62,46 @@ final class AnyAppController {
 
     // MARK: press
 
+    enum PressOutcome: Equatable {
+        case dictate(label: String)
+        case refused(hint: String)
+        case yield
+    }
+
     /// At the press: capture the focused element, assess, resolve the profile. Pure dictation (no rewrite LLM):
-    /// answers the refusal hint (no dictation), else `nil` with the pill's label in `label`.
-    func press() -> (refused: String?, label: String) {
+    /// answers `.dictate(label:)`, `.refused(hint:)`, or `.yield` (when `theuth.app` owns the chord).
+    func press() -> PressOutcome {
         if card.isVisible { card.hide() } // a new gesture retires the failure card (the words are in history, §6.5)
         gestureId = UUID().uuidString
         texts = [:]; finished = false; failed = []; failureNote = ""
         let (t, snapshot, selection): (AXTarget?, AXSnapshot, String?) = dryRun ? (nil, AXSnapshot(), nil) : AXTarget.capture()
         target = t
-        let own = t.map { $0.pid == getpid() || $0.app.bundleIdentifier == MainApp.bundleID } ?? false
+        let isCompanion = t.map { $0.pid == getpid() } ?? false
+        let isMainApp = !isCompanion && (t?.app.bundleIdentifier == MainApp.bundleID || snapshot.appBundleId == MainApp.bundleID)
         let profile = AppProfiles.resolve(bundleId: snapshot.appBundleId, name: t?.app.localizedName, in: ModeKeySettings.appProfiles(Settings.defaults))
-        let s = AnyAppSession(snapshot: snapshot, profile: profile, selection: selection, trusted: dryRun || SystemState.accessibilityTrusted,
-                              ownWindow: own, screenLocked: !dryRun && SystemState.screenLocked)
+        let s = AnyAppSession(
+            snapshot: snapshot,
+            profile: profile,
+            selection: selection,
+            trusted: dryRun || SystemState.accessibilityTrusted,
+            ownWindow: isMainApp,
+            companionWindow: isCompanion,
+            screenLocked: !dryRun && SystemState.screenLocked,
+            companionChord: SettingsModel.shared.value.keys.chord(for: .dictateAnywhere)
+        )
         session = s
         lease.leaveTextOnClipboard = ModeKeySettings.leaveTextOnClipboard(Settings.defaults)
         PointLog.write("anyapp press: \(snapshot.appBundleId ?? "?") role=\(snapshot.role ?? "nil") sub=\(snapshot.subrole ?? "nil") editable=\(String(describing: snapshot.isEditable)) → \(s.verdict) entry=\(s.entry) profile=\(profile.id) terminal=\(profile.terminal) polish=\(profile.polish)")
         switch s.entry {
+        case .yield:
+            session = nil
+            return .yield
         case .refused(let hint):
             session = nil
-            return (hint, "")
+            return .refused(hint: hint)
         case .dictate(let label):
             if Self.pauseMedia, !dryRun { Keystrokes.mediaPlayPause(); mediaToggled = true }
-            return (nil, label)
+            return .dictate(label: label)
         }
     }
 
