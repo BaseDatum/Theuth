@@ -160,6 +160,17 @@ export function createNoteItemLabel(query: string): string {
   return trimmed ? `Create note “${trimmed}”` : 'Create new note'
 }
 
+/** Resolve the project to file a newly created note under: explicit prop, else the current note's project. */
+export function resolveCreatedNoteProject(
+  explicitProject: string | null | undefined,
+  notes: readonly Pick<DocSummary, 'id' | 'project'>[],
+  currentNoteId?: string | null,
+): string | null {
+  if (explicitProject !== undefined && explicitProject !== null) return explicitProject
+  if (!currentNoteId) return null
+  return notes.find((n) => n.id === currentNoteId)?.project ?? null
+}
+
 /** Insert a note link followed by a trailing space into the editor and restore focus. */
 export function insertNoteLink(editor: BlockNoteEditor<any, any, any>, title: string, id: string): void {
   editor.insertInlineContent(buildNoteLinkContent(title, id))
@@ -288,9 +299,10 @@ export function NoteLinkSuggestions({
       }
 
       const desiredTitle = item.title.trim()
+      const targetProject = resolveCreatedNoteProject(project, notesRef.current, currentNoteId)
       void (async () => {
         try {
-          const created = await createNote(api, qc, notesRef.current, project)
+          const created = await createNote(api, qc, notesRef.current, targetProject)
           const linkTitle = desiredTitle || created.title || 'Untitled'
           insertNoteLink(editor, linkTitle, created.id)
 
@@ -309,7 +321,7 @@ export function NoteLinkSuggestions({
         }
       })()
     },
-    [api, editor, project, qc],
+    [api, currentNoteId, editor, project, qc],
   )
 
   return (

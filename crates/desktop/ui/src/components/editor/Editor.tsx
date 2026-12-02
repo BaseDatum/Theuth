@@ -41,6 +41,7 @@ import {
 import { fileBlock } from '@/components/editor/FileBlock'
 import { FindBar } from '@/components/editor/FindBar'
 import { frontmatterBlock } from '@/components/editor/FrontmatterBlock'
+import { guestResolveFileUrl } from '@/components/editor/guestAttachments'
 import { imageBlock } from '@/components/editor/ImageBlock'
 import { MobileToolbar } from '@/components/editor/MobileToolbar'
 import { NoteFormattingToolbar } from '@/components/editor/NoteFormattingToolbar'
@@ -247,6 +248,12 @@ export function Editor({
   const editorRef = useRef<InsertableEditor | null>(null)
   const linkTriggerRef = useRef(createLinkPopoverTrigger())
   const plainPasteRef = useRef(createPlainPasteTracker())
+  const guestResolver = useMemo(
+    () => (guest ? guestResolveFileUrl(guest, provider.id) : null),
+    [guest, provider.id],
+  )
+  const guestResolverRef = useRef(guestResolver)
+  guestResolverRef.current = guestResolver
   const editor = useCreateBlockNote(
     withCollaboration({
       schema,
@@ -286,7 +293,9 @@ export function Editor({
               getActive: () => connRef.current.active,
             }),
           }
-        : {}),
+        : {
+            resolveFileUrl: (url: string) => guestResolverRef.current?.(url) ?? Promise.resolve(''),
+          }),
     }),
     // `agentColor` is intentionally omitted: it flows via `--theuth-agent-color` CSS variable so loading
     // `provider.meta` never recreates the editor or wipes the y-prosemirror undo stack.

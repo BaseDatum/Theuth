@@ -12,6 +12,7 @@ import {
   formatNoteRelativeDate,
   insertNoteLink,
   noteLinkHref,
+  resolveCreatedNoteProject,
   shouldOpenNoteLinks,
 } from './noteLinks'
 
@@ -188,5 +189,28 @@ describe('shouldOpenNoteLinks', () => {
     const fmPos = doc.child(0).nodeSize + doc.child(1).nodeSize + 2
     const fmTr = state.tr.setSelection(TextSelection.create(doc, fmPos))
     expect(shouldOpenNoteLinks(fmTr)).toBe(false)
+  })
+})
+
+describe('resolveCreatedNoteProject', () => {
+  const notes: DocSummary[] = [
+    makeNote({ id: 'n1', title: 'Alpha', project: 'atlas' }),
+    makeNote({ id: 'n2', title: 'Unfiled', project: null }),
+  ]
+
+  test('prefers an explicit project prop when provided', () => {
+    expect(resolveCreatedNoteProject('override', notes, 'n1')).toBe('override')
+    expect(resolveCreatedNoteProject('override', notes, null)).toBe('override')
+  })
+
+  test('infers the current note project when no explicit project prop is set', () => {
+    expect(resolveCreatedNoteProject(null, notes, 'n1')).toBe('atlas')
+    expect(resolveCreatedNoteProject(undefined, notes, 'n1')).toBe('atlas')
+  })
+
+  test('returns null when current note is unfiled, missing, or unknown', () => {
+    expect(resolveCreatedNoteProject(null, notes, 'n2')).toBeNull()
+    expect(resolveCreatedNoteProject(null, notes, 'missing')).toBeNull()
+    expect(resolveCreatedNoteProject(null, notes, null)).toBeNull()
   })
 })

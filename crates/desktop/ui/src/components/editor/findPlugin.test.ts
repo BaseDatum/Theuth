@@ -103,7 +103,7 @@ describe('findMatchesInText (pure string matching)', () => {
     ])
   })
 
-  test('unicode: accented Latin, Greek, Cyrillic, CJK, and emoji surrogate pairs', () => {
+  test('unicode: accented Latin, Greek, Cyrillic, CJK, and astral surrogate pairs', () => {
     expect(findMatchesInText('Café and CAFÉ and café', 'café')).toEqual([
       { start: 0, end: 4 },
       { start: 9, end: 13 },
@@ -117,10 +117,11 @@ describe('findMatchesInText (pure string matching)', () => {
       { start: 4, end: 7 },
       { start: 8, end: 11 },
     ])
-    // Emoji surrogate pairs (UTF-16 length 2 each)
-    const emojiText = 'a 🎉🚀 b 🎉🚀 c'
-    const hits = findMatchesInText(emojiText, '🎉🚀')
-    expect(hits.map((h) => emojiText.slice(h.start, h.end))).toEqual(['🎉🚀', '🎉🚀'])
+    // Astral non-emoji surrogate pairs (UTF-16 length 2 each)
+    const astral = '\u{1D400}\u{1D401}'
+    const astralText = `a ${astral} b ${astral} c`
+    const hits = findMatchesInText(astralText, astral)
+    expect(hits.map((h) => astralText.slice(h.start, h.end))).toEqual([astral, astral])
     expect(hits).toEqual([
       { start: 2, end: 6 },
       { start: 9, end: 13 },
