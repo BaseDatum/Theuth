@@ -3,6 +3,8 @@
 var t = localStorage.getItem('theme')
 if (t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches))
   document.documentElement.classList.add('dark')
+if (localStorage.getItem('ui.liquidGlass') === 'true')
+  document.documentElement.setAttribute('data-glass', 'on')
 
 // Pop-out windows (`?window=popout-*`): unhide the pre-JS LaunchCard splash before first paint so
 // newly opened windows never sit blank while the JS bundle downloads and evaluates.

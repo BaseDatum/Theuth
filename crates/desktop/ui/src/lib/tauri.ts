@@ -249,3 +249,8 @@ export const hardwareKeyboardConnected = (): Promise<boolean> =>
 /** Fired on iOS when a hardware keyboard connects or disconnects; no-op outside iOS. */
 export const onHardwareKeyboard = (cb: (connected: boolean) => void): Promise<UnlistenFn> =>
   isIos() ? on<boolean>('hardware-keyboard', cb) : Promise.resolve(() => {})
+
+// Liquid Glass behind-window backdrop (`set_window_glass`). No-op outside Tauri; macOS applies native blur and
+// transparent webview background for the calling window, other platforms return Ok(()) no-op.
+export const setWindowGlass = (enabled: boolean): Promise<void> =>
+  isTauri() ? invoke<void>('set_window_glass', { enabled }) : Promise.resolve()

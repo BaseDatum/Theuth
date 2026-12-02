@@ -566,7 +566,7 @@ export const SessionItem = memo(function SessionItem({
       {editing !== null ? (
         <SessionEdit editing={editing} setEditing={setEditing} actions={actions} />
       ) : (
-        <div {...swipe.handlers} style={swipe.style} className="relative rounded-[10px] bg-sidebar">
+        <div {...swipe.handlers} style={swipe.style} className={cn('relative rounded-[10px]', swipe.dx !== 0 && 'bg-sidebar')}>
           <SidebarMenuButton
             asChild
             isActive={active}

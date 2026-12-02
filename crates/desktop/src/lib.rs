@@ -60,6 +60,8 @@ mod sso;
 mod web_rules;
 #[cfg(desktop)]
 mod webview;
+#[cfg(desktop)]
+mod window_glass;
 
 /// 218 §7: `wb_capture` where WebKit's `takeSnapshot` is not available (Linux, Windows, Android).
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -434,6 +436,7 @@ mod desktop {
             commands::share_stop_all,
             commands::open_window,
             crate::desktop_zoom::desktop_zoom,
+            crate::window_glass::set_window_glass,
             commands::legal_text,
             commands::pasteboard_change_count,
             commands::pasteboard_clear_if,
@@ -498,10 +501,15 @@ mod desktop {
                 }
                 WindowEvent::ThemeChanged(_) => {
                     if let Some(win) = window.app_handle().get_webview_window(window.label()) {
-                        paint_page_background(&win);
+                        if crate::window_glass::owns_background(win.label()) {
+                            crate::window_glass::on_theme_changed(win.label());
+                        } else {
+                            paint_page_background(&win);
+                        }
                     }
                 }
                 WindowEvent::Destroyed => {
+                    crate::window_glass::forget(window.label());
                     crate::webview::on_window_destroyed(window);
                     crate::desktop_zoom::forget(window.app_handle(), window.label());
                     if window.label().starts_with(commands::POPOUT_PREFIX) {
@@ -785,7 +793,10 @@ mod desktop {
     /// Not the island: it is transparent. Popouts get theirs from `open_window`; every window re-paints on
     /// `ThemeChanged`.
     pub(crate) fn paint_page_background(win: &WebviewWindow) {
-        if win.label() == "island" || win.label().starts_with(point::OVERLAY_PREFIX) {
+        if win.label() == "island"
+            || win.label().starts_with(point::OVERLAY_PREFIX)
+            || crate::window_glass::owns_background(win.label())
+        {
             return;
         }
         let dark = win.theme().is_ok_and(|t| t == tauri::Theme::Dark);

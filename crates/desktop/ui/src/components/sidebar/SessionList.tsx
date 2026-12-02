@@ -596,7 +596,7 @@ export function SessionList({
       {selected.size > 0 &&
         barEl &&
         createPortal(
-          <div className="flex items-center gap-0.5 border-t border-border-subtle bg-sidebar px-2 py-2 text-sm">
+          <div data-sidebar="select-bar" className="flex items-center gap-0.5 border-t border-border-subtle bg-sidebar px-2 py-2 text-sm">
             <span className="flex-1 truncate pl-1">{selected.size} selected</span>
             <Button variant="ghost" size="icon-sm" aria-label="Clear selection" title="Clear selection" onClick={() => select('', 'clear')}>
               <X />

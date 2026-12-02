@@ -141,9 +141,8 @@ pub async fn open_window(
             .as_deref()
             .and_then(window_title)
             .unwrap_or_else(|| APP_NAME.to_owned());
-        WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
             .title(initial)
-            .background_color(crate::page_background(dark))
             .disable_drag_drop_handler()
             .inner_size(w, h)
             .min_inner_size(480.0, 360.0)
@@ -151,7 +150,11 @@ pub async fn open_window(
                 if let Some(title) = window_title(&title) {
                     let _ = win.set_title(&title);
                 }
-            })
+            });
+        if !crate::window_glass::owns_background(&label) {
+            builder = builder.background_color(crate::page_background(dark));
+        }
+        builder
             .build()
             .map(|win| crate::desktop_zoom::apply(&app, &win))
             .map_err(|e| e.to_string())
