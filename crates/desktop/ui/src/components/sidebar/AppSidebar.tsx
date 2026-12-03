@@ -33,6 +33,7 @@ import { Checklist } from '@/components/onboarding/Checklist'
 import { SidebarSlot } from '@/components/plugins/SidebarSlot'
 import { StatusStrip } from '@/components/plugins/StatusStrip'
 import { isMacDesktop } from '@/lib/hotkeys'
+import { isIos, isIpad } from '@/lib/platform'
 import { sectionOf } from '@/lib/nav'
 import { type DropPlacement, safeRandomId } from '@/lib/panes'
 import { canPopout, openPopout } from '@/lib/popout'
@@ -101,6 +102,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const [kept, setKept] = useState(!rail)
   if (!rail && !kept) setKept(true)
   const mac = isMacDesktop()
+  const ipad = isIos() && isIpad()
   // Phones: the sidebar is a sheet over the chat, so every tap that navigates (a chat, New chat,
   // Knowledge, Settings) also dismisses it. Selecting rows for deletion does not navigate.
   const href = useRouterState({ select: (s) => s.location.href })
@@ -171,7 +173,14 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           {/* The macOS traffic lights sit over the rail's top: this strip is theirs (and drags the window); the 3.5rem
            * rail is narrower than they reach, so the header right of it adds the rest (`cornerPad`). */}
           {mac && <div data-tauri-drag-region className="h-[52px] w-full shrink-0" />}
-          <div className={cn('flex shrink-0 flex-col items-center gap-1 pb-1', !mac && 'pt-2')}>
+          {/* On iPadOS, `rail-surface` is `absolute inset-y-0` (so it ignores `sidebar-inner`'s `--safe-top`) and the
+           * top-left window controls (Stage Manager / iPadOS 26 traffic lights) sit over the rail's top; clear both. */}
+          <div
+            className={cn(
+              'flex shrink-0 flex-col items-center gap-1 pb-1',
+              !mac && (ipad ? 'pt-[max(52px,calc(var(--safe-top,0px)+44px))]' : 'pt-2'),
+            )}
+          >
             <RailTip label="Expand sidebar">
               <button type="button" className={RAIL_ITEM} aria-label="Expand sidebar" onClick={toggleSidebar}>
                 <PanelLeft />

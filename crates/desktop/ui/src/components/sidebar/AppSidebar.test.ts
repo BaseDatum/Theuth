@@ -378,3 +378,99 @@ test('every draggable sidebar row (all 7 + Settings) is a drag source with the r
     await verifyDrag(railEl, c.expected)
   }
 })
+
+test('collapsed rail toggle clears iPadOS window controls on iPad only; macOS, web, iPhone and expanded sidebar are unchanged', async () => {
+  const IPAD_PT = 'pt-[max(52px,calc(var(--safe-top,0px)+44px))]'
+  const withPlatform = async (
+    opts: { userAgent: string; maxTouchPoints: number; tauri: boolean; open?: boolean },
+    check: () => void,
+  ) => {
+    const win = window as unknown as Record<string, unknown>
+    const hadTauri = '__TAURI_INTERNALS__' in win
+    const prevTauri = win.__TAURI_INTERNALS__
+    if (opts.tauri) win.__TAURI_INTERNALS__ = { metadata: { currentWindow: { label: 'main' } } }
+    else delete win.__TAURI_INTERNALS__
+    vi.stubGlobal('navigator', { userAgent: opts.userAgent, maxTouchPoints: opts.maxTouchPoints })
+    try {
+      await mount({ open: opts.open ?? false })
+      check()
+    } finally {
+      await unmount()
+      vi.unstubAllGlobals()
+      if (hadTauri) win.__TAURI_INTERNALS__ = prevTauri
+      else delete win.__TAURI_INTERNALS__
+    }
+  }
+  const topControlsClasses = () => {
+    const expandBtn = document.querySelector<HTMLButtonElement>('[data-sidebar="rail-surface"] button[aria-label="Expand sidebar"]')!
+    return expandBtn.parentElement!.className.split(/\s+/)
+  }
+
+  // iPad Tauri shell (desktop-class Macintosh UA + multi-touch)
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain(IPAD_PT)
+      expect(cls).not.toContain('pt-2')
+    },
+  )
+
+  // iPad Tauri shell (iPad UA)
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain(IPAD_PT)
+      expect(cls).not.toContain('pt-2')
+    },
+  )
+
+  // Expanded sidebar on iPad is unchanged
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true, open: true },
+    () => {
+      const header = document.querySelector<HTMLElement>('[data-slot="sidebar-header"]')!
+      const cls = header.className.split(/\s+/)
+      expect(cls).not.toContain(IPAD_PT)
+      expect(cls).not.toContain('pl-20')
+    },
+  )
+
+  // macOS desktop Tauri shell keeps its 52px traffic-light drag strip
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 0, tauri: true },
+    () => {
+      const drag = document.querySelector<HTMLElement>('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')
+      expect(drag).not.toBeNull()
+      expect(drag!.className.split(/\s+/)).toContain('h-[52px]')
+      const cls = topControlsClasses()
+      expect(cls).not.toContain(IPAD_PT)
+      expect(cls).not.toContain('pt-2')
+    },
+  )
+
+  // Web (even Safari on iPad without Tauri shell) stays unchanged with pt-2
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: false },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain('pt-2')
+      expect(cls).not.toContain(IPAD_PT)
+    },
+  )
+
+  // iPhone Tauri shell stays unchanged with pt-2
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain('pt-2')
+      expect(cls).not.toContain(IPAD_PT)
+    },
+  )
+})
