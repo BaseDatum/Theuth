@@ -72,6 +72,21 @@ pub fn extract_message<F>(
 where
     F: FnMut(&str) -> ToolResultMeta,
 {
+    try_extract_message(body, seq, cap_chars, |call_id| Ok(resolve_result(call_id)))
+}
+
+/// Fallible variant of [`extract_message`] so transient database errors (such as
+/// `SQLITE_BUSY`) during `ToolResponse` metadata resolution propagate to the caller
+/// instead of being silently replaced with `NULL` metadata.
+pub fn try_extract_message<F>(
+    body: &str,
+    seq: i64,
+    cap_chars: usize,
+    mut resolve_result: F,
+) -> Result<Vec<ExtractedEvent>>
+where
+    F: FnMut(&str) -> Result<ToolResultMeta>,
+{
     let val: Value = serde_json::from_str(body).context("parse messages.body JSON")?;
     let role = parse_role(val.get("role").and_then(Value::as_str));
 
@@ -100,7 +115,7 @@ where
         Value::Array(parts) => {
             for (idx, part) in parts.iter().enumerate() {
                 if let Some(ev) =
-                    extract_part(part, idx as i64, role, seq, cap_chars, &mut resolve_result)
+                    extract_part(part, idx as i64, role, seq, cap_chars, &mut resolve_result)?
                 {
                     out.push(ev);
                 }
@@ -128,18 +143,20 @@ fn extract_part<F>(
     seq: i64,
     cap_chars: usize,
     resolve_result: &mut F,
-) -> Option<ExtractedEvent>
+) -> Result<Option<ExtractedEvent>>
 where
-    F: FnMut(&str) -> ToolResultMeta,
+    F: FnMut(&str) -> Result<ToolResultMeta>,
 {
-    let obj = part.as_object()?;
+    let Some(obj) = part.as_object() else {
+        return Ok(None);
+    };
 
     if let Some(text) = obj.get("Text").and_then(Value::as_str) {
         if text.is_empty() {
-            return None;
+            return Ok(None);
         }
         let bytes = text.len() as i64;
-        return Some(ExtractedEvent {
+        return Ok(Some(ExtractedEvent {
             part: part_idx,
             role,
             kind: "text",
@@ -148,7 +165,7 @@ where
             is_error: None,
             bytes,
             text: cut_head_tail(text, cap_chars, seq),
-        });
+        }));
     }
 
     if let Some(tc) = obj.get("ToolCall").and_then(Value::as_object) {
@@ -167,7 +184,7 @@ where
         let bytes = (fn_name.len() + raw_args_len) as i64;
         let formatted = format_tool_call(&fn_name, fn_args, seq);
         let text = cut_head_tail(&formatted, cap_chars, seq);
-        return Some(ExtractedEvent {
+        return Ok(Some(ExtractedEvent {
             part: part_idx,
             role,
             kind: "call",
@@ -184,7 +201,7 @@ where
             is_error: None,
             bytes,
             text,
-        });
+        }));
     }
 
     if let Some(tr) = obj.get("ToolResponse").and_then(Value::as_object) {
@@ -198,9 +215,9 @@ where
         let meta = if call_id.is_empty() {
             ToolResultMeta::default()
         } else {
-            resolve_result(&call_id)
+            resolve_result(&call_id)?
         };
-        return Some(ExtractedEvent {
+        return Ok(Some(ExtractedEvent {
             part: part_idx,
             role,
             kind: "result",
@@ -213,15 +230,15 @@ where
             is_error: meta.is_error.map(i64::from),
             bytes,
             text: cut_head_tail(content, cap_chars, seq),
-        });
+        }));
     }
 
     if let Some(thinking) = obj.get("ReasoningContent").and_then(Value::as_str) {
         if thinking.is_empty() {
-            return None;
+            return Ok(None);
         }
         let bytes = thinking.len() as i64;
-        return Some(ExtractedEvent {
+        return Ok(Some(ExtractedEvent {
             part: part_idx,
             role,
             kind: "thinking",
@@ -230,7 +247,7 @@ where
             is_error: None,
             bytes,
             text: cut_head_tail(thinking, cap_chars, seq),
-        });
+        }));
     }
 
     if let Some(bin) = obj.get("Binary").and_then(Value::as_object) {
@@ -254,7 +271,7 @@ where
         };
         let (body_bytes, decoded_bytes) = binary_sizes(bin.get("source"));
         let text = format!("[{label}: {display_name}, {decoded_bytes} bytes]");
-        return Some(ExtractedEvent {
+        return Ok(Some(ExtractedEvent {
             part: part_idx,
             role,
             kind: "binary",
@@ -263,11 +280,11 @@ where
             is_error: None,
             bytes: body_bytes as i64,
             text,
-        });
+        }));
     }
 
     // ThoughtSignature (and any unknown/custom part): intentionally not indexed.
-    None
+    Ok(None)
 }
 
 fn binary_sizes(source: Option<&Value>) -> (usize, usize) {

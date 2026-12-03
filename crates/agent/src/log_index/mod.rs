@@ -22,7 +22,44 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 pub use config::LogConfig;
-use writer::{MarkerRow, SharedState, Signal, WriterCmd};
+use writer::{MarkerRow, SharedState, Signal, SwapGate, SwapReadGuard, WriterCmd, WriterInit};
+
+/// Read-only SQLite connection wrapper returned by [`LogIndex::reader`] and
+/// [`LogIndex::sessions_reader`].
+///
+/// For `log.sqlite` connections (`reader()`), holds a swap read guard for the
+/// connection's full lifetime so `rebuild()` and `delete()` wait until all active
+/// readers close their file descriptors and WAL/SHM mappings before unlinking or
+/// renaming the database file.
+pub struct LogReader {
+    // Field order matters: Rust drops fields in declaration order, so `conn`
+    // closes its file descriptors and WAL/SHM mappings BEFORE `_guard`
+    // releases the swap read lock.
+    conn: rusqlite::Connection,
+    _guard: Option<SwapReadGuard>,
+}
+
+impl std::fmt::Debug for LogReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LogReader")
+            .field("guarded", &self._guard.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::ops::Deref for LogReader {
+    type Target = rusqlite::Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for LogReader {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.conn
+    }
+}
 
 /// Lifecycle state of the local log index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -95,9 +132,9 @@ impl LogSink {
 struct Inner {
     path: Option<PathBuf>,
     sessions_db: Option<PathBuf>,
-    cfg: RwLock<LogConfig>,
+    cfg: Arc<RwLock<LogConfig>>,
     shared: Arc<RwLock<SharedState>>,
-    swap_lock: Arc<RwLock<()>>,
+    swap_gate: Arc<SwapGate>,
     signal: Option<Arc<Signal>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -108,7 +145,14 @@ impl Drop for Inner {
             sig.shutdown();
         }
         if let Some(handle) = self.thread.lock().take() {
-            let _ = handle.join();
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                // Never block a Tokio worker thread waiting for a rebuild/trigram pass to unwind.
+                rt.spawn_blocking(move || {
+                    let _ = handle.join();
+                });
+            } else {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -135,7 +179,7 @@ impl LogIndex {
 
     fn open_sync(path: PathBuf, sessions_db: PathBuf, cfg: LogConfig) -> Result<LogIndex> {
         let path_str = path.to_string_lossy().into_owned();
-        let swap_lock = Arc::new(RwLock::new(()));
+        let swap_gate = SwapGate::new();
         let signal = Signal::new();
 
         let (initial_conn, initial_needs_rebuild, initial_shared) = if !cfg.index {
@@ -166,6 +210,7 @@ impl LogIndex {
                     schema::META_SOURCE_PATH,
                     &sessions_db.to_string_lossy(),
                 );
+                schema::chmod_sidecars(&path);
                 false
             };
 
@@ -208,7 +253,7 @@ impl LogIndex {
 
             let (state, percent) = if needs_rebuild {
                 (LogIndexState::Rebuilding, 0)
-            } else if fts_pending || max_source_rowid > cursor {
+            } else if fts_pending || max_source_rowid != cursor {
                 let pct = if max_source_rowid > 0 {
                     (((cursor.max(0) as u128) * 99) / (max_source_rowid as u128)).min(99) as u8
                 } else {
@@ -236,25 +281,27 @@ impl LogIndex {
             (Some(conn), needs_rebuild, shared)
         };
 
+        let cfg_shared = Arc::new(RwLock::new(cfg.clone()));
         let shared = Arc::new(RwLock::new(initial_shared));
-        let handle = writer::spawn_writer(
-            path.clone(),
-            sessions_db.clone(),
-            cfg.clone(),
-            Arc::clone(&signal),
-            Arc::clone(&shared),
-            Arc::clone(&swap_lock),
+        let handle = writer::spawn_writer(WriterInit {
+            path: path.clone(),
+            sessions_db: sessions_db.clone(),
+            cfg,
+            cfg_shared: Arc::clone(&cfg_shared),
+            signal: Arc::clone(&signal),
+            shared: Arc::clone(&shared),
+            swap_gate: Arc::clone(&swap_gate),
             initial_conn,
             initial_needs_rebuild,
-        )?;
+        })?;
 
         Ok(Self {
             inner: Arc::new(Inner {
                 path: Some(path),
                 sessions_db: Some(sessions_db),
-                cfg: RwLock::new(cfg),
+                cfg: cfg_shared,
                 shared,
-                swap_lock,
+                swap_gate,
                 signal: Some(signal),
                 thread: Mutex::new(Some(handle)),
             }),
@@ -285,9 +332,9 @@ impl LogIndex {
             inner: Arc::new(Inner {
                 path: None,
                 sessions_db: None,
-                cfg: RwLock::new(cfg),
+                cfg: Arc::new(RwLock::new(cfg)),
                 shared: Arc::new(RwLock::new(shared)),
-                swap_lock: Arc::new(RwLock::new(())),
+                swap_gate: SwapGate::new(),
                 signal: None,
                 thread: Mutex::new(None),
             }),
@@ -306,17 +353,11 @@ impl LogIndex {
         self.inner.shared.read().status.clone()
     }
 
-    /// `Ok(())` when every `messages` row of `session` up to the cursor is indexed;
-    /// `Err(percent)` while building or off.
+    /// `Ok(())` when every `messages` row of `session` is indexed; `Err(percent)` while building or off.
     pub fn session_ready(&self, session: runtime::SessionId) -> Result<(), u8> {
-        let (state, percent, cursor, fts_pending) = {
+        let (state, percent, fts_pending) = {
             let st = self.inner.shared.read();
-            (
-                st.status.state,
-                st.status.percent,
-                st.cursor,
-                st.fts_pending,
-            )
+            (st.status.state, st.status.percent, st.fts_pending)
         };
         match state {
             LogIndexState::Ready => Ok(()),
@@ -326,23 +367,41 @@ impl LogIndex {
                 if fts_pending {
                     return Err(percent);
                 }
-                // FTS is already live (incremental catch-up): check whether this session
-                // has any unindexed row past `cursor`.
+                // FTS is already live (incremental catch-up): compare per-session
+                // MAX(seq) between sessions.sqlite and log.sqlite rather than rowids
+                // so reused rowids cannot falsely report ready.
                 let Ok(sconn) = self.sessions_reader() else {
                     return Err(percent);
                 };
-                let max_for_session: Option<i64> = sconn
+                let uuid = session.to_string();
+                let src_max_seq: Option<i64> = sconn
                     .query_row(
-                        "SELECT MAX(rowid) FROM messages WHERE session_id = ?1",
-                        [session.to_string()],
+                        "SELECT MAX(seq) FROM messages WHERE session_id = ?1",
+                        [&uuid],
                         |r| r.get(0),
                     )
                     .ok()
                     .flatten();
-                match max_for_session {
-                    None => Ok(()),
-                    Some(max_id) if max_id <= cursor => Ok(()),
-                    Some(_) => Err(percent),
+                let Some(src_max) = src_max_seq else {
+                    return Ok(());
+                };
+                let Ok(lconn) = self.reader() else {
+                    return Err(percent);
+                };
+                let dst_max_seq: Option<i64> = lconn
+                    .query_row(
+                        "SELECT MAX(e.seq) \
+                         FROM events e \
+                         JOIN sessions s ON s.sid = e.sid \
+                         WHERE s.uuid = ?1",
+                        [&uuid],
+                        |r| r.get(0),
+                    )
+                    .ok()
+                    .flatten();
+                match dst_max_seq {
+                    Some(dst_max) if dst_max >= src_max => Ok(()),
+                    _ => Err(percent),
                 }
             }
         }
@@ -386,24 +445,29 @@ impl LogIndex {
     }
 
     /// A fresh read-only connection to `log.sqlite`: `query_only=1`, `mmap_size` 2 GiB,
-    /// `busy_timeout` 2 s.
-    pub fn reader(&self) -> Result<rusqlite::Connection> {
+    /// `busy_timeout` 2 s. Holds the swap read guard for the returned [`LogReader`]'s lifetime.
+    pub fn reader(&self) -> Result<LogReader> {
         let Some(ref path) = self.inner.path else {
             return Err(anyhow!("log index is off"));
         };
-        let _guard = self.inner.swap_lock.read();
+        let guard = self.inner.swap_gate.read();
         if self.inner.shared.read().status.state == LogIndexState::Off {
             return Err(anyhow!("log index is off"));
         }
-        schema::open_reader(path)
+        let conn = schema::open_reader(path)?;
+        Ok(LogReader {
+            conn,
+            _guard: Some(guard),
+        })
     }
 
     /// A fresh read-only connection to `sessions.sqlite` (for `log_read`).
-    pub fn sessions_reader(&self) -> Result<rusqlite::Connection> {
+    pub fn sessions_reader(&self) -> Result<LogReader> {
         let Some(ref path) = self.inner.sessions_db else {
             return Err(anyhow!("log index is off"));
         };
-        schema::open_sessions_reader(path)
+        let conn = schema::open_sessions_reader(path)?;
+        Ok(LogReader { conn, _guard: None })
     }
 
     /// Read persisted trim markers for `session`, in order (`n ASC`).
@@ -858,6 +922,15 @@ mod tests {
         }
 
         // SessionsDeleted removes events, FTS entries, trigram entries, markers, and session_state.
+        sconn
+            .execute(
+                "DELETE FROM messages WHERE session_id = ?1",
+                [s2.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute("DELETE FROM sessions WHERE id = ?1", [s2.to_string()])
+            .unwrap();
         idx.sink().send(LogNotice::SessionsDeleted(vec![s2]));
         wait_for_exact_rows(&idx, 6).await;
         {
@@ -887,10 +960,22 @@ mod tests {
         assert!(!log_path.exists());
         assert!(idx.reader().is_err());
 
-        // Rebuild after delete recreates the file cleanly.
+        // Rebuild after delete recreates the file cleanly and preserves fallback tool resolution.
         idx.rebuild().await.expect("rebuild after delete");
         assert_eq!(idx.status().state, LogIndexState::Ready);
+        assert!(idx.config().index);
         assert!(log_path.exists());
+        {
+            let r = idx.reader().expect("reader after second rebuild");
+            let tool: Option<String> = r
+                .query_row(
+                    "SELECT tool FROM events WHERE kind = 'result' AND call_id = 'tc-fallback'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("fallback tool after rebuild");
+            assert_eq!(tool.as_deref(), Some("grep_code"));
+        }
     }
 
     #[tokio::test]
@@ -974,6 +1059,630 @@ mod tests {
                 )
                 .expect("fts after delete");
             assert_eq!(hits, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn rowid_reuse_reconciliation_indexes_reused_rowids_and_checks_session_ready() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        let sconn = create_test_sessions_db(&sessions_path);
+        let s1 = runtime::SessionId::new();
+        let s2 = runtime::SessionId::new();
+
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'S1', 'chat')",
+                [s1.to_string()],
+            )
+            .unwrap();
+        for seq in 0..5_i64 {
+            sconn
+                .execute(
+                    "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, ?2, ?3, '2026-12-03T08:01:00Z')",
+                    params![
+                        s1.to_string(),
+                        seq,
+                        format!(r#"{{"role":"User","content":[{{"Text":"old_session_msg_{seq}"}}]}}"#)
+                    ],
+                )
+                .unwrap();
+        }
+
+        let idx = LogIndex::open(
+            log_path.clone(),
+            sessions_path.clone(),
+            LogConfig::default(),
+        )
+        .await
+        .expect("open log index");
+        wait_for_exact_rows(&idx, 5).await;
+
+        // Delete s1 (rowids 1..=5) so SQLite reuses rowids 1..=3 for s2 (max_rowid < cursor).
+        sconn
+            .execute(
+                "DELETE FROM messages WHERE session_id = ?1",
+                [s1.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute("DELETE FROM sessions WHERE id = ?1", [s1.to_string()])
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T09:00:00Z', 'S2', 'chat')",
+                [s2.to_string()],
+            )
+            .unwrap();
+        for seq in 0..3_i64 {
+            sconn
+                .execute(
+                    "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, ?2, ?3, '2026-12-03T09:01:00Z')",
+                    params![
+                        s2.to_string(),
+                        seq,
+                        format!(r#"{{"role":"User","content":[{{"Text":"reused_low_rowid_{seq}"}}]}}"#)
+                    ],
+                )
+                .unwrap();
+        }
+        let max_rowid_now: i64 = sconn
+            .query_row("SELECT MAX(rowid) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(max_rowid_now, 3, "SQLite should have reused rowids 1..=3");
+
+        // Verify session_ready compares per-session MAX(seq) rather than rowid <= cursor:
+        // force state to Building momentarily before waking the follower; s2 has rowids 1..=3
+        // (<= old cursor 5) yet 0 rows in log.sqlite, so session_ready(s2) MUST return Err!
+        {
+            let mut st = idx.inner.shared.write();
+            st.status.state = LogIndexState::Building;
+            st.status.percent = 50;
+            st.fts_pending = false;
+        }
+        assert_eq!(idx.session_ready(s2), Err(50));
+
+        // Wake the follower; rowid regression + reconciliation must purge s1 and index all 3 of s2.
+        idx.sink().send(LogNotice::Wake);
+        wait_for_exact_rows(&idx, 3).await;
+
+        {
+            let r = idx.reader().expect("reader");
+            let old_hits: i64 = r
+                .query_row(
+                    "SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'old_session_msg_0'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(old_hits, 0);
+
+            let new_hits: i64 = r
+                .query_row(
+                    "SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'reused_low_rowid_2'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(new_hits, 1);
+        }
+
+        // Case 2: max_rowid equals cursor (or exceeds cursor) after deleting and reusing rowids.
+        // Delete s2 (rowids 1..=3 -> cursor is 3), insert s3 with 4 rows (rowids 1..=4).
+        // Fast path rowid > 3 only sees rowid 4 (seq 3); per-session reconciliation must backfill seqs 0..=2.
+        let s3 = runtime::SessionId::new();
+        sconn
+            .execute(
+                "DELETE FROM messages WHERE session_id = ?1",
+                [s2.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute("DELETE FROM sessions WHERE id = ?1", [s2.to_string()])
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T10:00:00Z', 'S3', 'chat')",
+                [s3.to_string()],
+            )
+            .unwrap();
+        for seq in 0..4_i64 {
+            sconn
+                .execute(
+                    "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, ?2, ?3, '2026-12-03T10:01:00Z')",
+                    params![
+                        s3.to_string(),
+                        seq,
+                        format!(r#"{{"role":"User","content":[{{"Text":"reused_exceed_rowid_{seq}"}}]}}"#)
+                    ],
+                )
+                .unwrap();
+        }
+        idx.sink().send(LogNotice::Wake);
+        wait_for_exact_rows(&idx, 4).await;
+
+        {
+            let r = idx.reader().expect("reader");
+            for seq in 0..4_i64 {
+                let hits: i64 = r
+                    .query_row(
+                        "SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH ?1",
+                        [format!("reused_exceed_rowid_{seq}")],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(hits, 1, "missing seq {seq} after rowid reuse");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_delete_purge_and_title_sync_via_reconciliation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        let sconn = create_test_sessions_db(&sessions_path);
+        let s1 = runtime::SessionId::new();
+        let s2 = runtime::SessionId::new();
+
+        // Start s1 with empty title (simulating brand-new session before auto-titling).
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', '', 'chat')",
+                [s1.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:05:00Z', 'RemoteDeleted', 'chat')",
+                [s2.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 0, ?2, '2026-12-03T08:01:00Z')",
+                params![s1.to_string(), r#"{"role":"User","content":[{"Text":"keep_me_alpha"}]}"#],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 0, ?2, '2026-12-03T08:06:00Z')",
+                params![s2.to_string(), r#"{"role":"User","content":[{"Text":"remote_deleted_secret"}]}"#],
+            )
+            .unwrap();
+
+        let idx = LogIndex::open(
+            log_path.clone(),
+            sessions_path.clone(),
+            LogConfig::default(),
+        )
+        .await
+        .expect("open log index");
+        wait_for_exact_rows(&idx, 2).await;
+
+        // Attach marker & previous_mode to s2 so we verify they are purged too.
+        idx.set_previous_mode(s2, "epochs").await.unwrap();
+        idx.append_markers(
+            s2,
+            vec![markers::Marker {
+                from_seq: 0,
+                to_seq: 0,
+                from_at: None,
+                to_at: None,
+                turns: 1,
+                tools: Vec::new(),
+                files: Vec::new(),
+                errors: 0,
+                error_tools: Vec::new(),
+                users: vec!["remote_deleted_secret".to_owned()],
+            }],
+        )
+        .await
+        .unwrap();
+
+        // Simulate remote ApplyTx delete (no SessionsDeleted notice, only Wake) + title update on s1.
+        sconn
+            .execute(
+                "DELETE FROM messages WHERE session_id = ?1",
+                [s2.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute("DELETE FROM sessions WHERE id = ?1", [s2.to_string()])
+            .unwrap();
+        sconn
+            .execute(
+                "UPDATE sessions SET title = 'Auto Titled Alpha' WHERE id = ?1",
+                [s1.to_string()],
+            )
+            .unwrap();
+        idx.sink().send(LogNotice::Wake);
+
+        wait_for_exact_rows(&idx, 1).await;
+        assert!(idx.previous_mode(s2).await.is_none());
+        assert!(idx.markers(s2).await.unwrap().is_empty());
+
+        let r = idx.reader().expect("reader");
+        let fts_hits: i64 = r
+            .query_row(
+                "SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'remote_deleted_secret'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(fts_hits, 0);
+        let tri_hits: i64 = r
+            .query_row(
+                "SELECT COUNT(*) FROM events_tri WHERE text LIKE '%remote_deleted_secret%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tri_hits, 0);
+        let synced_title: String = r
+            .query_row(
+                "SELECT title FROM sessions WHERE uuid = ?1",
+                [s1.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(synced_title, "Auto Titled Alpha");
+    }
+
+    #[tokio::test]
+    async fn reader_held_across_rebuild_blocks_swap_until_dropped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        let sconn = create_test_sessions_db(&sessions_path);
+        let s1 = runtime::SessionId::new();
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'Hold', 'chat')",
+                [s1.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 0, ?2, '2026-12-03T08:01:00Z')",
+                params![s1.to_string(), r#"{"role":"User","content":[{"Text":"guard_swap_token"}]}"#],
+            )
+            .unwrap();
+
+        let idx = LogIndex::open(
+            log_path.clone(),
+            sessions_path.clone(),
+            LogConfig::default(),
+        )
+        .await
+        .expect("open log index");
+        wait_for_exact_rows(&idx, 1).await;
+
+        // Hold an open LogReader while rebuild runs in the background.
+        let held_reader = idx.reader().expect("held reader");
+        let rebuild_idx = idx.clone();
+        let rebuild_task = tokio::spawn(async move { rebuild_idx.rebuild().await });
+
+        // Give the writer thread time to build the temp DB and block on swap_gate.write().
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            !rebuild_task.is_finished(),
+            "rebuild must not swap/unlink log.sqlite while a LogReader is held"
+        );
+
+        // The held reader must still query cleanly without WAL/SHM corruption.
+        let count_while_held: i64 = held_reader
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .expect("query through held reader during rebuild");
+        assert_eq!(count_while_held, 1);
+
+        // Dropping the reader releases the swap read guard and lets rebuild complete.
+        drop(held_reader);
+        tokio::time::timeout(Duration::from_secs(10), rebuild_task)
+            .await
+            .expect("rebuild should finish once reader drops")
+            .expect("join rebuild task")
+            .expect("rebuild ok");
+
+        assert_eq!(idx.status().state, LogIndexState::Ready);
+        let fresh = idx.reader().expect("fresh reader after rebuild");
+        let hits: i64 = fresh
+            .query_row(
+                "SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'guard_swap_token'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("fts after rebuild");
+        assert_eq!(hits, 1);
+
+        // Verify no leftover .rebuild temp files remain.
+        assert!(!schema::sidecar_path(&log_path, ".rebuild").exists());
+    }
+
+    #[tokio::test]
+    async fn busy_sessions_db_is_transient_and_recovers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        // Use DELETE journal mode so BEGIN EXCLUSIVE reliably triggers SQLITE_BUSY for readers.
+        let sconn = Connection::open(&sessions_path).expect("open sessions");
+        sconn
+            .execute_batch(
+                "PRAGMA journal_mode = DELETE;\n\
+                 CREATE TABLE sessions (\n\
+                     id TEXT PRIMARY KEY,\n\
+                     created_at TEXT NOT NULL,\n\
+                     title TEXT NOT NULL DEFAULT '',\n\
+                     kind TEXT NOT NULL DEFAULT 'chat'\n\
+                 );\n\
+                 CREATE TABLE messages (\n\
+                     session_id TEXT NOT NULL,\n\
+                     seq INTEGER NOT NULL,\n\
+                     body TEXT NOT NULL,\n\
+                     at TEXT NULL,\n\
+                     PRIMARY KEY (session_id, seq)\n\
+                 );\n\
+                 CREATE TABLE tool_calls (\n\
+                     session_id TEXT NOT NULL,\n\
+                     call_id TEXT NOT NULL,\n\
+                     name TEXT NOT NULL,\n\
+                     is_error INTEGER NOT NULL DEFAULT 0,\n\
+                     PRIMARY KEY (session_id, call_id)\n\
+                 );",
+            )
+            .unwrap();
+
+        let s1 = runtime::SessionId::new();
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'Busy', 'chat')",
+                [s1.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 0, ?2, '2026-12-03T08:01:00Z')",
+                params![s1.to_string(), r#"{"role":"User","content":[{"Text":"before_busy_lock"}]}"#],
+            )
+            .unwrap();
+
+        let idx = LogIndex::open(
+            log_path.clone(),
+            sessions_path.clone(),
+            LogConfig::default(),
+        )
+        .await
+        .expect("open log index");
+        wait_for_exact_rows(&idx, 1).await;
+
+        // Hold an EXCLUSIVE lock on sessions.sqlite past the 2 s busy_timeout while waking follower.
+        sconn.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 1, ?2, '2026-12-03T08:02:00Z')",
+                params![s1.to_string(), r#"{"role":"User","content":[{"Text":"after_busy_lock"}]}"#],
+            )
+            .unwrap();
+        idx.sink().send(LogNotice::Wake);
+
+        // Wait >2 s so the follower actually experiences SQLITE_BUSY.
+        tokio::time::sleep(Duration::from_millis(2_400)).await;
+        let st_during_busy = idx.status();
+        assert_eq!(
+            st_during_busy.state,
+            LogIndexState::Ready,
+            "SQLITE_BUSY must be transient and never flip Ready -> Error; status={st_during_busy:?}"
+        );
+        assert!(st_during_busy.error.is_none());
+        assert_eq!(idx.session_ready(s1), Ok(()));
+
+        // Release the lock; follower should retry promptly and index the new row.
+        sconn.execute_batch("COMMIT;").unwrap();
+        wait_for_exact_rows(&idx, 2).await;
+
+        let r = idx.reader().expect("reader after busy recovery");
+        let hits: i64 = r
+            .query_row(
+                "SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'after_busy_lock'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 1);
+    }
+
+    #[tokio::test]
+    async fn index_off_to_on_via_set_config_uses_same_writer_and_creates_no_file_while_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        let sconn = create_test_sessions_db(&sessions_path);
+        let s1 = runtime::SessionId::new();
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'OffOn', 'chat')",
+                [s1.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 0, ?2, '2026-12-03T08:01:00Z')",
+                params![s1.to_string(), r#"{"role":"User","content":[{"Text":"initial_while_off"}]}"#],
+            )
+            .unwrap();
+
+        let off_cfg = LogConfig {
+            index: false,
+            ..LogConfig::default()
+        };
+        let idx = LogIndex::open(log_path.clone(), sessions_path.clone(), off_cfg)
+            .await
+            .expect("open with index=false");
+        let sink = idx.sink();
+
+        assert_eq!(idx.status().state, LogIndexState::Off);
+        assert!(
+            !log_path.exists(),
+            "must not create log.sqlite while index=false"
+        );
+        assert!(idx.reader().is_err());
+
+        // Wakes while off must keep it off and create no file.
+        sink.send(LogNotice::Wake);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(idx.status().state, LogIndexState::Off);
+        assert!(!log_path.exists());
+
+        // Turn index on via set_config: same writer thread creates log.sqlite and backfills.
+        idx.set_config(LogConfig {
+            index: true,
+            ..LogConfig::default()
+        });
+        wait_for_exact_rows(&idx, 1).await;
+        assert!(log_path.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for suffix in ["", "-wal", "-shm"] {
+                let p = if suffix.is_empty() {
+                    log_path.clone()
+                } else {
+                    schema::sidecar_path(&log_path, suffix)
+                };
+                if p.exists() {
+                    let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+                    assert_eq!(mode, 0o600, "expected 0600 on {}", p.display());
+                }
+            }
+        }
+
+        // The original sink obtained while Off must wake the same writer thread!
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 1, ?2, '2026-12-03T08:02:00Z')",
+                params![s1.to_string(), r#"{"role":"User","content":[{"Text":"after_turning_on"}]}"#],
+            )
+            .unwrap();
+        sink.send(LogNotice::Wake);
+        wait_for_exact_rows(&idx, 2).await;
+
+        // Toggle Off -> On again and verify the same sink & handle keep working cleanly.
+        idx.set_config(LogConfig {
+            index: false,
+            ..LogConfig::default()
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while idx.status().state != LogIndexState::Off {
+            assert!(Instant::now() < deadline, "timed out waiting for Off");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(idx.reader().is_err());
+
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 2, ?2, '2026-12-03T08:03:00Z')",
+                params![s1.to_string(), r#"{"role":"User","content":[{"Text":"after_second_on"}]}"#],
+            )
+            .unwrap();
+        idx.set_config(LogConfig {
+            index: true,
+            ..LogConfig::default()
+        });
+        wait_for_exact_rows(&idx, 3).await;
+        let r = idx.reader().expect("reader after second toggle");
+        let hits: i64 = r
+            .query_row(
+                "SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'after_second_on'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 1);
+    }
+
+    #[tokio::test]
+    async fn trigram_pending_recovers_on_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        let sconn = create_test_sessions_db(&sessions_path);
+        let s1 = runtime::SessionId::new();
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'Tri', 'chat')",
+                [s1.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 0, ?2, '2026-12-03T08:01:00Z')",
+                params![s1.to_string(), r#"{"role":"User","content":[{"Text":"tri_recovery_needle"}]}"#],
+            )
+            .unwrap();
+
+        {
+            let idx = LogIndex::open(
+                log_path.clone(),
+                sessions_path.clone(),
+                LogConfig {
+                    trigram: false,
+                    ..LogConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+            wait_for_exact_rows(&idx, 1).await;
+        }
+        // Wait briefly for detached drop thread to release writer lock.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Simulate a crashed half-created events_tri marked tri_pending = 1.
+        {
+            let conn = schema::open_writer(&log_path).unwrap();
+            schema::create_trigram_table(&conn).unwrap();
+            schema::set_meta(&conn, schema::META_TRI_PENDING, "1").unwrap();
+        }
+
+        // Reopen with trigram = true: writer must rebuild events_tri and clear tri_pending.
+        let idx = LogIndex::open(
+            log_path.clone(),
+            sessions_path.clone(),
+            LogConfig::default(),
+        )
+        .await
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let r = idx.reader().unwrap();
+            let hits: i64 = r
+                .query_row(
+                    "SELECT COUNT(*) FROM events_tri WHERE text LIKE '%tri_recovery_needle%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            if hits == 1 {
+                assert_eq!(
+                    schema::get_meta(&r, schema::META_TRI_PENDING)
+                        .unwrap()
+                        .as_deref(),
+                    Some("0")
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for events_tri recovery"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
 }

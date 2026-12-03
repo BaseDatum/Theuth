@@ -22,6 +22,8 @@ pub const META_CURSOR: &str = "cursor";
 pub const META_LAST_OPTIMIZE: &str = "last_optimize";
 /// Meta key indicating whether a bulk FTS rebuild is still pending (`"1"` or `"0"`).
 pub const META_FTS_PENDING: &str = "fts_pending";
+/// Meta key indicating whether a trigram FTS rebuild is still pending (`"1"` or `"0"`).
+pub const META_TRI_PENDING: &str = "tri_pending";
 /// Meta key recording the source `sessions.sqlite` path.
 pub const META_SOURCE_PATH: &str = "source_path";
 
@@ -112,12 +114,12 @@ pub fn ensure_private_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Best-effort `0600` on `-wal` and `-shm` sidecar files when present.
+/// Best-effort `0600` on `-wal`, `-shm`, and `-journal` sidecar files when present.
 pub fn chmod_sidecars(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for suffix in ["-wal", "-shm"] {
+        for suffix in ["-wal", "-shm", "-journal"] {
             let p = sidecar_path(path, suffix);
             if p.exists() {
                 let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));

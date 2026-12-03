@@ -106,7 +106,7 @@ pub struct Store {
     /// Last logged `seq`, for shippers waiting on new rows (68 §6; `log_watch`).
     log_tx: Arc<tokio::sync::watch::Sender<i64>>,
     /// 232: post-commit notice sink for the derived log index (never set on private stores).
-    log_sink: Arc<std::sync::OnceLock<crate::log_index::LogSink>>,
+    log_sink: Arc<parking_lot::RwLock<Option<crate::log_index::LogSink>>>,
     /// Bumped by every `harness_enqueue`, for shippers waiting on outbox rows (139 R2).
     harness_tx: Arc<tokio::sync::watch::Sender<u64>>,
     /// Monotonic generation bumped whenever accounting tables (`model_calls`,
@@ -966,7 +966,7 @@ impl Store {
             seq: Arc::new(AtomicI64::new(last_seq.unwrap_or(0))),
             reseed: Arc::default(),
             log_tx: Arc::new(tokio::sync::watch::Sender::new(last_seq.unwrap_or(0))),
-            log_sink: Arc::new(std::sync::OnceLock::new()),
+            log_sink: Arc::new(parking_lot::RwLock::new(None)),
             harness_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
             cost_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             write,
@@ -1044,7 +1044,7 @@ impl Store {
             seq: Arc::new(AtomicI64::new(0)),
             reseed: Arc::default(),
             log_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
-            log_sink: Arc::new(std::sync::OnceLock::new()),
+            log_sink: Arc::new(parking_lot::RwLock::new(None)),
             harness_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
             cost_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             #[cfg(not(target_os = "ios"))]
@@ -1061,11 +1061,11 @@ impl Store {
         if self.private {
             return;
         }
-        let _ = self.log_sink.set(sink);
+        *self.log_sink.write() = Some(sink);
     }
 
     fn notify_log(&self, notice: crate::log_index::LogNotice) {
-        if let Some(sink) = self.log_sink.get() {
+        if let Some(sink) = self.log_sink.read().as_ref() {
             sink.send(notice);
         }
     }
