@@ -1738,12 +1738,10 @@ impl Store {
             ]
             .into_iter()
             .find(|s| s.contains(MARK_START))
-            .unwrap_or_else(|| {
-                if !row.body_snip.is_empty() {
-                    row.body_snip.as_str()
-                } else {
-                    rec.command.as_str()
-                }
+            .unwrap_or(if !row.body_snip.is_empty() {
+                row.body_snip.as_str()
+            } else {
+                rec.command.as_str()
             });
 
             let (mut snippet, mut ranges) = strip_snippet_markers(chosen_raw);
