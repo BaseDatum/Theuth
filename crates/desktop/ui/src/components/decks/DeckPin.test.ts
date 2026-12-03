@@ -223,7 +223,7 @@ describe('DeckPinDialog and DecksList pin flows', () => {
     expect(onUnpin).toHaveBeenCalledTimes(1)
   })
 
-  it('DecksList card menu shows Pin to sidebar for unpinned cards and Change pin icon / Unpin for pinned cards', async () => {
+  it('DecksList card menu omits sidebar pin actions (pinned decks are no longer shown in the sidebar)', async () => {
     const qc = new QueryClient()
     pinMocks.rows = [
       makeDeck({ id: 'unpinned-1', title: 'Alpha', pin: null }),
@@ -240,48 +240,22 @@ describe('DeckPinDialog and DecksList pin flows', () => {
       )
     })
 
-    // Pinned card displays its custom pin icon badge.
+    // Pinned card still renders its custom icon badge from stored pin data.
     expect(el.querySelector('[data-deck-card-pinned="pinned-1"]')).not.toBeNull()
     expect(el.querySelector('[data-deck-card-pinned="unpinned-1"]')).toBeNull()
 
-    // Open unpinned card's menu -> Pin to sidebar opens dialog -> saving calls setPin.
+    // Card menu no longer offers Pin to sidebar / Change pin icon / Unpin.
     const unpinnedMenuBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Actions for Alpha"]')!
     await act(async () => {
       openDropdown(unpinnedMenuBtn)
     })
-    const pinItem = document.body.querySelector<HTMLElement>('[data-deck-card-pin="pin"]')!
-    expect(pinItem).not.toBeNull()
-    await act(async () => {
-      pinItem.click()
-    })
-    const saveBtn = document.body.querySelector<HTMLButtonElement>('[data-deck-pin-save-btn]')!
-    await act(async () => {
-      saveBtn.click()
-    })
-    expect(pinMocks.setPin).toHaveBeenCalledWith(
-      expect.objectContaining({
-        deck_id: 'unpinned-1',
-        pinned: true,
-        icon: 'layout-dashboard',
-      }),
-      expect.any(Object),
-    )
+    expect(document.body.querySelector('[data-deck-card-pin]')).toBeNull()
 
-    // Open pinned card's menu -> Unpin from sidebar calls setPin(pinned: false).
-    pinMocks.setPin.mockClear()
     const pinnedMenuBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Actions for Beta"]')!
     await act(async () => {
       openDropdown(pinnedMenuBtn)
     })
-    const unpinItem = document.body.querySelector<HTMLElement>('[data-deck-card-pin="unpin"]')!
-    expect(unpinItem).not.toBeNull()
-    await act(async () => {
-      unpinItem.click()
-    })
-    expect(pinMocks.setPin).toHaveBeenCalledWith(
-      { deck_id: 'pinned-1', pinned: false },
-      expect.any(Object),
-    )
+    expect(document.body.querySelector('[data-deck-card-pin]')).toBeNull()
   })
 
   it('DeckView header overflow menu offers Pin to sidebar when unpinned and Change pin icon / Unpin when pinned', async () => {
