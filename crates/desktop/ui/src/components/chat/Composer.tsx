@@ -1,6 +1,6 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { supports, UnsupportedCapability } from '@/rpc/discovery'
-import { privateRequirements, endlessRequirements } from './requirements'
+import { privateRequirements, endlessRequirements, logRequirements } from './requirements'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { open as pickFiles } from '@tauri-apps/plugin-dialog'
@@ -60,7 +60,7 @@ import { engineLabel, ownerUnreachable, parkIfOffline, retryNotOwner, routed, se
 import { VIEW, isPrivate, usePrivate } from '@/lib/private'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useMesh } from '@/components/tasks/queries'
-import type { CreateSessionOptions } from '@/rpc/bindings/method.sessionsync.input'
+import type { CreateSessionOptions, MemoryMode } from '@/rpc/bindings/method.sessionsync.input'
 import { EMPTY, PLAIN_OPTIONS, sendFirst, useDraftTarget, useDrafts, useSkillDraft } from '@/lib/drafts'
 import { sanitizeHarnessPick } from '@/lib/harness-options-cache'
 import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
@@ -119,11 +119,11 @@ import { usePluginCommands } from '@/lib/plugins'
 import { openTalkView } from '@/components/tiles/open'
 import { useTileHost } from '@/components/tiles/host'
 
-/** New Chat options (51 §8.3, 137 §11.3): `private` selects memory-only retention; `project` is root metadata; `endless` the summary-tree memory; `meshId` scopes a local chat to a paired mesh (Shape A). */
+/** New Chat options (51 §8.3, 137 §11.3): `private` selects memory-only retention; `project` is root metadata; `memory` selects the context mode (`epochs` | `endless` | `log`); `meshId` scopes a local chat to a paired mesh (Shape A). */
 export type DraftCreate = {
   private: boolean
   project: string | null
-  endless: boolean
+  memory?: MemoryMode
   /** External ACP harness key (`agents.yaml`), or `null`/`undefined` for native theuth. */
   harness?: string | null
   /** Shape A: mesh id for a local chat, `null` for device-only, or `undefined` when unscoped / not yet chosen. */
@@ -133,18 +133,19 @@ export type DraftCreate = {
   /** Temporary send blocker with user-facing explanation (e.g. target node still syncing mesh history). */
   waitingReason?: string | null
 }
-/** The draft with every switch off: what `new_session()` would create. */
-export const PLAIN_DRAFT: DraftCreate = { private: false, project: null, endless: false, harness: null }
+/** The draft with every option at its default: what `new_session()` would create. */
+export const PLAIN_DRAFT: DraftCreate = { private: false, project: null, memory: undefined, harness: null }
 
 /**
- * The `create_session` options for a draft; `memory` is sent only when the ∞ switch is on (the engine's default
- * otherwise). `pick` is the draft's model/effort (148 R1): this session's only, `null` = the engine's default.
- * When `draft.harness` is set, native-only options (private retention, endless memory) are suppressed.
+ * The `create_session` options for a draft; `memory` is passed whenever explicit or differing from the engine
+ * default (private sessions downgrade `'log'` to `'epochs'`). `pick` is the draft's model/effort (148 R1): this
+ * session's only, `null` = the engine's default. When `draft.harness` is set, native-only options (private
+ * retention, context memory mode) are suppressed.
  */
 export function createOptions(draft: DraftCreate, pick: { model: string | null; effort: string | null } = { model: null, effort: null }): CreateSessionOptions {
   const harness = isHarnessSession(draft.harness) ? draft.harness.trim() : null
   const priv = !harness && draft.private
-  const endless = !harness && draft.endless
+  const memory: MemoryMode | undefined = harness ? undefined : priv && draft.memory === 'log' ? 'epochs' : draft.memory
   const effectivePick = harness ? sanitizeHarnessPick(harness, pick) : pick
   return {
     ...PLAIN_OPTIONS,
@@ -154,7 +155,7 @@ export function createOptions(draft: DraftCreate, pick: { model: string | null; 
     model: effectivePick.model,
     effort: effectivePick.effort,
     ...(harness ? { harness } : {}),
-    memory: endless ? 'endless' : undefined,
+    memory,
     ...(draft.meshId !== undefined ? { mesh_id: draft.meshId } : {}),
   }
 }
@@ -1296,20 +1297,26 @@ export function Composer({
           : isHarnessSession(useDrafts.getState().settings.create?.harness)
             ? useDrafts.getState().settings.create!.harness!.trim()
             : null
+        const draftMemory = draftCreate
+          ? draftCreate.private && draftCreate.memory === 'log'
+            ? 'epochs'
+            : draftCreate.memory
+          : useDrafts.getState().settings.create?.memory
         if (!draftHarness && draftCreate?.private && (!client || !supports(client.discovery, privateRequirements))) throw new UnsupportedCapability('private sessions')
-        if (!draftHarness && draftCreate?.endless && (!client || !supports(client.discovery, endlessRequirements))) throw new UnsupportedCapability('fractal context')
+        if (!draftHarness && draftMemory === 'endless' && (!client || !supports(client.discovery, endlessRequirements))) throw new UnsupportedCapability('fractal context')
+        if (!draftHarness && !draftCreate?.private && draftMemory === 'log' && (!client || !supports(client.discovery, logRequirements))) throw new UnsupportedCapability('log mode')
         if (!draftHarness && draftCreate?.private && !usePrivate.getState().acknowledged)
           throw new Error('Acknowledge the private session notice first')
         if (draftCreate?.needsMeshChoice)
           throw new Error('Choose a mesh (or "This device only") before sending')
         if (draftCreate?.waitingReason)
           throw new Error(draftCreate.waitingReason)
-        // A switch on needs `create_session` with the pick in it; `openDraftSession` takes a bare pick there too, else `new_session()`.
+        // A switch or explicit mode needs `create_session` with the pick in it; `openDraftSession` takes a bare pick there too, else `new_session()`.
         // 183 §5.6: on another machine the chat opens at once with the message pending, and a failure comes back to this
         // draft with the text (a split pane's draft leaf via `onUncreated`).
         await sendFirst({
           api,
-          options: draftCreate && (draftCreate.private || draftCreate.project || draftCreate.endless || draftCreate.harness || draftCreate.meshId !== undefined) ? createOptions(draftCreate, useDrafts.getState().pick) : null,
+          options: draftCreate && (draftCreate.private || draftCreate.project || draftCreate.memory !== undefined || draftCreate.harness || draftCreate.meshId !== undefined) ? createOptions(draftCreate, useDrafts.getState().pick) : null,
           input: clientId,
           deferSpend: true,
           machine: (engine) => (engine !== mesh?.self_id ? engineLabel(engine, mesh?.peers) : null),

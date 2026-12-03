@@ -1,4 +1,4 @@
-import { useQuerySupport } from '@/rpc/capabilities'
+import { useQuerySupport, useSupported } from '@/rpc/capabilities'
 // 53 §4.1 / 03 §3: the start form — source picker (System audio by default, or one app; apps playing
 // audio first), title, a dictated context box, the one lawful sentence (158 R3, Amendment A2: no checkbox;
 // Start sends `consent: true`), the project (158 §9.2: a combobox; "Default" leaves the engine's remembered /
@@ -11,18 +11,21 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import { Check, LoaderCircle, RefreshCw, X } from 'lucide-react'
 import { useState } from 'react'
 import { notify as toast } from '@/lib/notify'
+import { ModePicker } from '@/components/chat/ModePicker'
 import { ModelCombobox } from '@/components/chat/ModelCombobox'
+import { logRequirements } from '@/components/chat/requirements'
 import { ProjectChip } from '@/components/meeting/ProjectChip'
 import { Empty, Row, Section, errorText, useAction } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { Switch } from '@/components/ui/switch'
 import { isMacDesktop } from '@/lib/hotkeys'
 import { LAWFUL } from '@/lib/detection'
 import { useMeetingSettings } from '@/lib/meeting-settings'
+import { useMemoryDefaults } from '@/lib/memoryDefaults'
 import { queryKeys, useApi } from '@/lib/rpc'
+import type { MemoryMode } from '@/rpc/bindings/method.agent.output'
 import type { PermissionState } from "@/rpc/bindings/method.meeting.output"
 import type { StartMeeting } from '@/rpc/bindings/method.meeting.input'
 
@@ -30,8 +33,14 @@ import type { StartMeeting } from '@/rpc/bindings/method.meeting.input'
 const SYSTEM = 0
 const PRIVACY = 'x-apple.systempreferences:com.apple.preference.security'
 
-/** What `Start` sends (137 R1-D6 adds `memory`: `'endless'` with the ∞ switch on, else `null` = the engine's `default_meeting`; 158 R3: `consent` is always `true` — the sentence was shown; 158 §9.2: `project` only when picked — absent = remembered or `meeting.project`; 158 §11.1: `template` only when picked, else the engine resolves remembered → `meeting.template`; 194: `session_effort` rides with `session_model`, absent = Default). */
-export function startOptions(form: { pid: number; title: string; context: string; model: string | null; effort?: string | null; endless: boolean; project: string | null; template?: string | null }): StartMeeting {
+const MEETING_MODE_DESC: Record<MemoryMode, string> = {
+  epochs: 'Classic windows: when the window fills, older turns are folded into a summary head.',
+  endless: 'Keeps a compressed view of the whole meeting behind the live transcript; zoom and recall bring any earlier moment back.',
+  log: 'Older turns stay verbatim in a searchable local log with deterministic markers; no summary model runs.',
+}
+
+/** What `Start` sends (137 R1-D6 adds `memory`: explicit `'epochs' | 'endless' | 'log'`, else absent = the engine's meeting default; 158 R3: `consent` is always `true` — the sentence was shown; 158 §9.2: `project` only when picked — absent = remembered or `meeting.project`; 158 §11.1: `template` only when picked, else the engine resolves remembered → `meeting.template`; 194: `session_effort` rides with `session_model`, absent = Default). */
+export function startOptions(form: { pid: number; title: string; context: string; model: string | null; effort?: string | null; memory?: MemoryMode; project: string | null; template?: string | null }): StartMeeting {
   return {
     process: form.pid === SYSTEM ? null : form.pid,
     title: form.title.trim() || null,
@@ -39,7 +48,7 @@ export function startOptions(form: { pid: number; title: string; context: string
     consent: true,
     session_model: form.model,
     session_effort: (form.model && form.effort) || undefined,
-    memory: form.endless ? 'endless' : undefined,
+    memory: form.memory,
     project: form.project ?? undefined,
     template: form.template ?? undefined,
   }
@@ -54,8 +63,8 @@ export function StartForm() {
   const canQuery1 = useQuerySupport(["meeting_processes"])
   const canQuery1_2 = useQuerySupport(["meeting_permissions"])
   const canQuery1_3 = useQuerySupport(["list_models"])
-  const canQuery1_4 = useQuerySupport(["endless_settings_get"])
   const canQuery1_5 = useQuerySupport(["meeting_templates"])
+  const canLog = useSupported(logRequirements)
   const api = useApi()
   const navigate = useNavigate()
   const processes = useQuery({ enabled: canQuery1, queryKey: queryKeys.meetingProcesses, queryFn: () => api.meeting_processes() })
@@ -70,17 +79,30 @@ export function StartForm() {
   const savedEffort = useMeetingSettings((s) => s.effort)
   const current = saved ? models.data?.find((m) => m.id === saved) : undefined
 
-  // 137 R1-D6: the ∞ switch starts at `agent.endless.default_meeting`, remembered for this form only.
-  const endlessSettings = useQuery({ enabled: canQuery1_4, queryKey: queryKeys.endlessSettings, queryFn: () => api.endless_settings_get() })
-  const [endless, setEndless] = useState<boolean | null>(null)
-  const endlessOn = endless ?? endlessSettings.data?.default_meeting ?? false
+  // 137 R1-D6: context mode starts at `memory_defaults_get().meeting` (fallback legacy `default_meeting`), remembered for this form only.
+  const defaults = useMemoryDefaults()
+  const [pickedMemory, setPickedMemory] = useState<MemoryMode | null>(null)
+  const defaultMemory: MemoryMode = defaults.data?.meeting ?? 'epochs'
+  const memory: MemoryMode = pickedMemory ?? defaultMemory
 
   // 158 §11.1: the note template; `null` = not picked here (remembered per event, else `meeting.template`).
   const templates = useQuery({ enabled: canQuery1_5, queryKey: queryKeys.meetingTemplates, queryFn: () => api.meeting_templates() })
   const [template, setTemplate] = useState<string | null>(null)
 
   const start = useAction(
-    (_: void) => api.meeting_start(startOptions({ pid, title, context, model: saved, effort: savedEffort, endless: endlessOn, project, template })),
+    (_: void) =>
+      api.meeting_start(
+        startOptions({
+          pid,
+          title,
+          context,
+          model: saved,
+          effort: savedEffort,
+          memory: pickedMemory ?? (memory !== 'epochs' ? memory : undefined),
+          project,
+          template,
+        }),
+      ),
     {
       keys: [queryKeys.meetings, queryKeys.meetingStatus],
       onSuccess: (started) => void navigate({ to: '/meetings/$id', params: { id: started.meeting } }),
@@ -157,17 +179,17 @@ export function StartForm() {
           </Select>
         </Row>
         <Row
-          label={
-            <span className="flex items-center gap-2">
-              <span aria-hidden className="text-base leading-5 [font-feature-settings:normal]">
-                ∞
-              </span>
-              Fractal context
-            </span>
-          }
-          description="Keeps a compressed view of the whole meeting behind the live transcript; zoom and recall bring any earlier moment back."
+          label="Context mode"
+          description={MEETING_MODE_DESC[memory]}
         >
-          <Switch aria-label="Fractal context" checked={endlessOn} onCheckedChange={setEndless} />
+          <ModePicker
+            aria-label="Context mode"
+            value={memory}
+            onChange={setPickedMemory}
+            disabledModes={{
+              log: !canLog ? 'This engine does not support Log mode' : false,
+            }}
+          />
         </Row>
         <Permission label="Microphone" state={perms.data?.microphone} pane="Privacy_Microphone" />
         <Permission label="System audio recording" state={perms.data?.audio_capture} pane="Privacy_AudioCapture" />

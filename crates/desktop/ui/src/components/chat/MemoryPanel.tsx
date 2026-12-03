@@ -1,4 +1,4 @@
-import { useQuerySupport } from '@/rpc/capabilities'
+import { useQuerySupport, useSupported } from '@/rpc/capabilities'
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { LoaderCircle, TriangleAlert } from 'lucide-react'
@@ -16,6 +16,7 @@ import { ago } from '@/lib/costs/format'
 import { fmtBytes } from '@/lib/files'
 import { ENDLESS_DEFAULTS, EARLIER_HISTORY, isFoldedNote, tailMark, tokenEstimate } from '@/lib/endless'
 import { type LogIndexStatus, logIndexStateLabel, stripLogHits, useLogIndexStatus } from '@/lib/logIndex'
+import { useMemoryDefaults } from '@/lib/memoryDefaults'
 import { notebookKeys } from '@/lib/notebooks-rpc'
 import { routed } from '@/lib/owner'
 import { useDrafts } from '@/lib/drafts'
@@ -32,7 +33,9 @@ import type { Stalled } from "@/rpc/bindings/method.agent.output"
 import type { ViewLine } from "@/rpc/bindings/method.agent.output"
 import type { LedgerStatus, TailMode, TailOverride } from "@/rpc/bindings/method.agent.output"
 import { MenuRow } from './HeaderMenu'
+import { ModePicker } from './ModePicker'
 import { ModelCombobox } from './ModelCombobox'
+import { logRequirements } from './requirements'
 import { settings } from './slash'
 import { useModels } from './ModelMenu'
 
@@ -478,21 +481,29 @@ export const DRAFT_NOTE = 'These choices apply before the first message.'
 export function DraftMemoryBody({ className }: { className?: string }) {
   const api = useApi()
   const supported = useQuerySupport(['endless_settings_get'])
+  const canLog = useSupported(logRequirements)
+  const memoryDefaults = useMemoryDefaults()
   const defaults = useQuery({ queryKey: queryKeys.endlessSettings, queryFn: () => api.endless_settings_get(), enabled: supported })
   const pending = useDrafts((s) => s.settings)
   const set = useDrafts((s) => s.setSettings)
-  const mode: MemoryMode = pending.create?.memory ?? (defaults.data?.default_chat ? 'endless' : 'epochs')
+  const priv = pending.create?.retention === 'private'
+  const defaultMode: MemoryMode = memoryDefaults.data?.chat ?? (defaults.data?.default_chat ? 'endless' : 'epochs')
+  const rawMode: MemoryMode = pending.create?.memory ?? defaultMode
+  const mode: MemoryMode = priv && rawMode === 'log' ? 'epochs' : rawMode
   const bytes = pending.viewBytes ?? defaults.data?.view_bytes
   return (
     <div className={cn('flex flex-col items-start gap-4 px-4', className)}>
-      <Select value={mode} onValueChange={(memory) => useDrafts.getState().setCreate({ memory: memory as MemoryMode })}>
-        <SelectTrigger aria-label="Context mode"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="epochs">Epochs</SelectItem>
-          <SelectItem value="endless">Fractal context</SelectItem>
-          <SelectItem value="log">Log</SelectItem>
-        </SelectContent>
-      </Select>
+      <ModePicker
+        value={mode}
+        onChange={(memory) => useDrafts.getState().setCreate({ memory })}
+        disabledModes={{
+          log: priv
+            ? 'Private sessions cannot use Log mode'
+            : !canLog
+              ? 'This engine does not support Log mode'
+              : false,
+        }}
+      />
       {mode === 'log' ? (
         <p className="text-xs text-fg-secondary">Raw event log with deterministic markers and full-text search; no summary model.</p>
       ) : (

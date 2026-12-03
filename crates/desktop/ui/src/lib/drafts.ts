@@ -301,7 +301,10 @@ export async function openDraftSession(
   const harness = isHarnessSession(rawHarness) ? rawHarness.trim() : null
   const pending = Object.keys(settings).length > 0
   const base = options ?? (pending || pick.model || pick.effort || target.engine || target.cwd ? { ...PLAIN_OPTIONS, ...pick } : null)
-  const rawWanted = !again && base && { ...base, ...settings.create, ...(target.engine ? { engine: target.engine } : {}), ...(target.cwd ? { cwd: target.cwd } : {}) }
+  const createPatch = settings.create
+    ? (Object.fromEntries(Object.entries(settings.create).filter(([, v]) => v !== undefined)) as Partial<CreateSessionOptions>)
+    : undefined
+  const rawWanted = !again && base && { ...base, ...createPatch, ...(target.engine ? { engine: target.engine } : {}), ...(target.cwd ? { cwd: target.cwd } : {}) }
   const cachedOptions = harness ? getCachedHarnessOptions(harness) : null
   const requestedPick: DraftPick = {
     model: (rawWanted ? rawWanted.model : pick.model) ?? null,
