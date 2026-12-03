@@ -29,6 +29,137 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::components::knowledge::revision_rows;
 use crate::model::{short, when};
 
+// 234-MIRROR(L6): local mirror of L1/L3 terminal search hit types so `tui`
+// compiles and tests standalone before L1 and L3 merge.
+// Integrator: delete `mod terminal_mirror` + `pub use terminal_mirror::*` and
+// replace with:
+//   use agent::terminal_search::TerminalSearchHit;
+//   use tools::terminal_history::{TerminalKind, TerminalRecordId, TerminalState};
+mod terminal_mirror {
+    use std::fmt;
+
+    use ::search::MatchRange;
+    use runtime::SessionId;
+    use serde::{Deserialize, Serialize};
+
+    /// 26-char uppercase Crockford Base32 ULID (`tools::terminal_history::TerminalRecordId`).
+    #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub struct TerminalRecordId(pub String);
+
+    impl TerminalRecordId {
+        /// Raw ULID string.
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
+
+        /// Canonical deep-link URI: `theuth://terminals/<ulid>`.
+        pub fn href(&self) -> String {
+            format!("theuth://terminals/{}", self.0)
+        }
+    }
+
+    impl fmt::Display for TerminalRecordId {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    /// Which kind of non-cell terminal this record represents (`tools::terminal_history::TerminalKind`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TerminalKind {
+        /// Agent-started PTY (`start()`, `show_pty()`).
+        AgentPty,
+        /// Owner-opened interactive terminal (`engine_shell` / `OpenOwnerTerminal`).
+        OwnerPty,
+        /// Non-PTY `shell()` job.
+        ShellJob,
+    }
+
+    impl TerminalKind {
+        /// Snake-case wire spelling.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::AgentPty => "agent_pty",
+                Self::OwnerPty => "owner_pty",
+                Self::ShellJob => "shell_job",
+            }
+        }
+    }
+
+    /// Lifecycle state of a recorded terminal (`tools::terminal_history::TerminalState`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TerminalState {
+        /// Process is still running.
+        Running,
+        /// Process exited normally / killed / timed out.
+        Settled,
+        /// Process was running when the engine crashed or restarted.
+        Lost,
+    }
+
+    impl TerminalState {
+        /// Snake-case wire spelling.
+        pub const fn as_str(self) -> &'static str {
+            match self {
+                Self::Running => "running",
+                Self::Settled => "settled",
+                Self::Lost => "lost",
+            }
+        }
+    }
+
+    /// Ranked terminal history hit (`agent::terminal_search::TerminalSearchHit`).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TerminalSearchHit {
+        /// Stable ULID.
+        pub id: TerminalRecordId,
+        /// `theuth://terminals/<id>[#cmd-<seq>]`.
+        pub href: String,
+        /// Terminal kind.
+        pub kind: TerminalKind,
+        /// Owning engine id (`""` on a lone engine).
+        pub engine: String,
+        /// Owning session for `AgentPty`/`ShellJob`; `None` for `OwnerPty`.
+        pub session_id: Option<SessionId>,
+        /// Optional human label.
+        pub name: Option<String>,
+        /// Command line or login shell program.
+        pub command: String,
+        /// Working directory.
+        pub cwd: String,
+        /// Lifecycle state.
+        pub state: TerminalState,
+        /// Settlement exit string (`exited 0`, `killed`, `timeout`, `lost`).
+        pub exit: Option<String>,
+        /// Start timestamp in unix ms.
+        pub started_ms: i64,
+        /// End timestamp in unix ms.
+        pub ended_ms: Option<i64>,
+        /// Exempt from global retention eviction when true.
+        pub pinned: bool,
+        /// Whether agents may read/search this terminal.
+        pub agent_visible: bool,
+        /// Matched command sequence number when the hit fell inside a segmented command.
+        pub command_seq: Option<u32>,
+        /// True if full transcript files reside on this engine; false if replicated summary only.
+        pub is_local_transcript: bool,
+        /// Matched snippet.
+        pub snippet: String,
+        /// Scalar highlight ranges inside `snippet`.
+        pub ranges: Vec<MatchRange>,
+    }
+}
+
+pub use terminal_mirror::{TerminalKind, TerminalRecordId, TerminalSearchHit, TerminalState};
+
+/// Display label for `SearchCategory::Terminals` (234 §5).
+pub const TERMINALS_LABEL: &str = "Terminals";
+/// Wire spelling for `SearchCategory::Terminals` (234 §5).
+pub const TERMINALS_WIRE: &str = "terminals";
+
 /// Text edits wait this long before a request (49 §2.2).
 pub const DEBOUNCE_MS: u64 = 150;
 /// Re-ask cadence for `indexing` groups, selected ones only (49 §4.3).
@@ -55,6 +186,8 @@ pub fn label(c: SearchCategory) -> &'static str {
         SearchCategory::Meetings => "Meetings",
         SearchCategory::Sources => "Sources",
         SearchCategory::Notebooks => "Notebooks",
+        // 234-MIRROR(L6): uncomment when L3 adds `SearchCategory::Terminals`.
+        // SearchCategory::Terminals => TERMINALS_LABEL,
     }
 }
 
@@ -69,6 +202,8 @@ pub fn wire(c: SearchCategory) -> &'static str {
         SearchCategory::Meetings => "meetings",
         SearchCategory::Sources => "sources",
         SearchCategory::Notebooks => "notebooks",
+        // 234-MIRROR(L6): uncomment when L3 adds `SearchCategory::Terminals`.
+        // SearchCategory::Terminals => TERMINALS_WIRE,
     }
 }
 
@@ -220,6 +355,8 @@ pub enum Key {
     Note(String),
     /// A meeting hit.
     Meeting(meeting::MeetingId),
+    /// A recorded terminal history hit (`TerminalRecordId`, 234).
+    Terminal(String),
     /// A group's `show more` row.
     More(SearchCategory),
     /// A recent-sessions row.
@@ -383,6 +520,80 @@ impl Hit {
     }
 }
 
+/// First row title for a [`TerminalSearchHit`] (234).
+pub fn terminal_title(h: &TerminalSearchHit) -> String {
+    let name = h.name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let cmd = h.command.trim();
+    match (name, cmd.is_empty()) {
+        (Some(n), true) => n.to_owned(),
+        (Some(n), false) if n == cmd => n.to_owned(),
+        (Some(n), false) => format!("{n} · {cmd}"),
+        (None, false) => cmd.to_owned(),
+        (None, true) => format!("terminal {}", h.id),
+    }
+}
+
+/// Muted provenance beside the title for a [`TerminalSearchHit`] (234).
+pub fn terminal_provenance(h: &TerminalSearchHit) -> String {
+    let kind = match h.kind {
+        TerminalKind::AgentPty => "agent pty",
+        TerminalKind::OwnerPty => "owner terminal",
+        TerminalKind::ShellJob => "shell job",
+    };
+    let mut parts = vec![kind.to_owned()];
+    if !h.engine.is_empty() {
+        parts.push(h.engine.clone());
+    }
+    let outcome = match (h.state, h.exit.as_deref().filter(|s| !s.trim().is_empty())) {
+        (TerminalState::Running, _) => "running",
+        (_, Some(exit)) => exit,
+        (state, None) => state.as_str(),
+    };
+    parts.push(outcome.to_owned());
+    if let Some(seq) = h.command_seq {
+        parts.push(format!("cmd #{seq}"));
+    }
+    let started = when(&ms_rfc3339(h.started_ms));
+    if !started.is_empty() {
+        parts.push(started);
+    }
+    if h.pinned {
+        parts.push("pinned".to_owned());
+    }
+    if !h.is_local_transcript {
+        parts.push("remote summary".to_owned());
+    }
+    if !h.agent_visible {
+        parts.push("owner only".to_owned());
+    }
+    parts.join(" · ")
+}
+
+/// Second row `(candidate label, snippet, ranges)` for a [`TerminalSearchHit`] (234).
+pub fn terminal_snippet(h: &TerminalSearchHit) -> (&'static str, &str, &[MatchRange]) {
+    let label = if h.command_seq.is_some() {
+        "cmd: "
+    } else {
+        ""
+    };
+    (label, h.snippet.as_str(), h.ranges.as_slice())
+}
+
+/// Exact identity for the line printer for a [`TerminalSearchHit`] (234).
+pub fn terminal_identity(h: &TerminalSearchHit) -> String {
+    format!("terminal {} ({})", h.id, h.href)
+}
+
+/// Attachment reference produced by `/attach` for a [`TerminalSearchHit`] (234).
+pub fn terminal_attach_ref(h: &TerminalSearchHit) -> agent::attach::AttachRef {
+    agent::attach::AttachRef {
+        kind: agent::attach::Kind::Terminal,
+        id: h.id.as_str().to_owned(),
+        title: terminal_title(h),
+        meta: terminal_provenance(h),
+    }
+}
+
 /// Unix milliseconds as RFC 3339 UTC, for [`when`].
 pub(crate) fn ms_rfc3339(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
@@ -424,8 +635,11 @@ pub struct Group {
     pub limit: u32,
     /// Page state.
     pub state: PageState,
-    /// Ranked hits.
+    /// Ranked hits for the core categories.
     pub hits: Vec<Hit>,
+    /// Ranked terminal history hits (234). Stored alongside `hits` so `Hit`'s
+    /// external `/attach` match table stays decoupled until unified.
+    pub terminals: Vec<TerminalSearchHit>,
     /// A further hit exists.
     pub has_more: bool,
     /// Coverage.
@@ -435,6 +649,38 @@ pub struct Group {
 }
 
 impl Group {
+    /// Number of rendered hits in this group across standard and terminal hits.
+    pub fn len(&self) -> usize {
+        self.hits.len() + self.terminals.len()
+    }
+
+    /// True when this group holds no rendered hits.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Build a [`Group`] from a `SearchPage<TerminalSearchHit>` (234 §5).
+    // 234-MIRROR(L6): remove `#[allow(dead_code)]` once L3 adds `SearchGroup::Terminals`.
+    #[allow(dead_code)]
+    pub(crate) fn from_terminals(
+        category: SearchCategory,
+        p: SearchPage<TerminalSearchHit>,
+        generation: u64,
+        limit: u32,
+    ) -> Self {
+        Group {
+            category,
+            generation,
+            limit,
+            state: p.state,
+            hits: Vec::new(),
+            terminals: p.hits,
+            has_more: p.has_more,
+            coverage: p.coverage,
+            notices: p.notices,
+        }
+    }
+
     fn from(g: SearchGroup, generation: u64, limit: u32) -> Self {
         fn page<T>(
             category: SearchCategory,
@@ -449,6 +695,7 @@ impl Group {
                 limit,
                 state: p.state,
                 hits: p.hits.into_iter().map(wrap).collect(),
+                terminals: Vec::new(),
                 has_more: p.has_more,
                 coverage: p.coverage,
                 notices: p.notices,
@@ -492,6 +739,7 @@ impl Group {
                 limit,
                 state: p.state,
                 hits: Vec::new(),
+                terminals: Vec::new(),
                 has_more: p.has_more,
                 coverage: p.coverage,
                 notices: p.notices,
@@ -502,10 +750,15 @@ impl Group {
                 limit,
                 state: p.state,
                 hits: Vec::new(),
+                terminals: Vec::new(),
                 has_more: p.has_more,
                 coverage: p.coverage,
                 notices: p.notices,
             },
+            // 234-MIRROR(L6): uncomment when L3 adds `SearchGroup::Terminals` & `SearchCategory::Terminals`.
+            // SearchGroup::Terminals { page: p } => {
+            //     Self::from_terminals(SearchCategory::Terminals, p, generation, limit)
+            // }
         }
     }
 
@@ -516,6 +769,7 @@ impl Group {
             limit,
             state: PageState::Error,
             hits: Vec::new(),
+            terminals: Vec::new(),
             has_more: false,
             coverage: Coverage::Partial,
             notices: vec![SearchNotice {
@@ -549,6 +803,8 @@ pub enum Row {
     Header(String),
     /// `groups[g].hits[i]`: title row plus snippet row.
     Hit(usize, usize),
+    /// `groups[g].terminals[i]`: terminal history hit (title row plus snippet row, 234).
+    Terminal(usize, usize),
     /// `groups[g]`'s `show more` action.
     More(usize),
     /// A status, notice or guidance line; never selectable.
@@ -560,13 +816,16 @@ pub enum Row {
 impl Row {
     /// The cursor can rest here.
     pub fn selectable(&self) -> bool {
-        matches!(self, Row::Hit(..) | Row::More(_) | Row::Recent(_))
+        matches!(
+            self,
+            Row::Hit(..) | Row::Terminal(..) | Row::More(_) | Row::Recent(_)
+        )
     }
 
     /// Terminal rows the row takes; hits lose their snippet in `compact`.
     pub fn height(&self, compact: bool) -> usize {
         match self {
-            Row::Hit(..) if !compact => 2,
+            Row::Hit(..) | Row::Terminal(..) if !compact => 2,
             _ => 1,
         }
     }
@@ -632,6 +891,13 @@ pub enum Preview {
         /// Leading columns dropped.
         col: usize,
     },
+    /// Read-only preview of a recorded terminal history search hit (234).
+    Terminal {
+        /// The matched terminal hit.
+        hit: Box<TerminalSearchHit>,
+        /// First shown wrapped row.
+        scroll: usize,
+    },
     /// Query syntax help (49 §2.2).
     Help,
 }
@@ -691,6 +957,11 @@ impl Preview {
                 revision.files.len(),
                 if revision.files.len() == 1 { "" } else { "s" }
             ),
+            Preview::Terminal { hit, .. } => format!(
+                "{} · {}   ↑↓ scroll  esc back",
+                terminal_title(hit),
+                terminal_provenance(hit)
+            ),
             Preview::Help => "search help   esc back".into(),
         }
     }
@@ -731,6 +1002,7 @@ impl Preview {
                     .map(|r| if *col == 0 { r } else { skip_cells(&r, *col) })
                     .collect(),
             ),
+            Preview::Terminal { hit, .. } => Some(terminal_preview_rows(hit, width)),
             Preview::Help => Some(HELP.iter().map(|s| (*s).to_owned()).collect()),
         }
     }
@@ -739,7 +1011,8 @@ impl Preview {
         match self {
             Preview::Artifact { scroll, .. }
             | Preview::Concept { scroll, .. }
-            | Preview::Historical { scroll, .. } => Some(scroll),
+            | Preview::Historical { scroll, .. }
+            | Preview::Terminal { scroll, .. } => Some(scroll),
             Preview::Changes { row, .. } => Some(row),
             Preview::Help => None,
         }
@@ -750,11 +1023,78 @@ impl Preview {
         match self {
             Preview::Artifact { scroll, .. }
             | Preview::Concept { scroll, .. }
-            | Preview::Historical { scroll, .. } => *scroll,
+            | Preview::Historical { scroll, .. }
+            | Preview::Terminal { scroll, .. } => *scroll,
             Preview::Changes { row, .. } => *row,
             Preview::Help => 0,
         }
     }
+}
+
+/// Wrapped preview lines for a [`TerminalSearchHit`] (234).
+fn terminal_preview_rows(hit: &TerminalSearchHit, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    rows.push(format!("href:    {}", hit.href));
+    rows.push(format!("command: {}", hit.command));
+    if !hit.cwd.is_empty() {
+        rows.push(format!("cwd:     {}", hit.cwd));
+    }
+    let engine = if hit.engine.is_empty() {
+        "local"
+    } else {
+        hit.engine.as_str()
+    };
+    let source = if hit.is_local_transcript {
+        "local transcript"
+    } else {
+        "replicated summary"
+    };
+    rows.push(format!(
+        "kind:    {} · engine: {engine} · {source}",
+        hit.kind.as_str()
+    ));
+    let mut status = format!(
+        "state:   {}",
+        hit.exit.as_deref().unwrap_or_else(|| hit.state.as_str())
+    );
+    if let Some(seq) = hit.command_seq {
+        let _ = write!(status, " · matched cmd #{seq}");
+    }
+    if hit.pinned {
+        status.push_str(" · pinned");
+    }
+    status.push_str(if hit.agent_visible {
+        " · agent-visible"
+    } else {
+        " · owner-only"
+    });
+    rows.push(status);
+    let started = ms_rfc3339(hit.started_ms);
+    if !started.is_empty() {
+        let mut timing = format!("started: {started}");
+        if let Some(ended) = hit.ended_ms {
+            let ended_s = ms_rfc3339(ended);
+            if !ended_s.is_empty() {
+                let _ = write!(timing, " · ended: {ended_s}");
+            }
+        }
+        rows.push(timing);
+    }
+    rows.push(String::new());
+    if hit.snippet.is_empty() {
+        rows.push("(no snippet)".into());
+    } else {
+        rows.extend(text_rows(&hit.snippet, width));
+    }
+    rows.push(String::new());
+    rows.extend(wrap_cells(
+        &format!(
+            "Full transcript: open {} in Desktop, call terminal_read(\"{}\"), or attach with /attach.",
+            hit.href, hit.id
+        ),
+        width,
+    ));
+    rows
 }
 
 /// `text` as rows: each line wrapped at `width` cells, capped at
@@ -1224,6 +1564,13 @@ impl State {
                 }
                 group.hits.get(*i).map(super::attach::from_hit)
             }
+            Row::Terminal(g, i) => {
+                let group = self.groups.get(*g)?;
+                if group.generation != self.generation {
+                    return None;
+                }
+                group.terminals.get(*i).map(terminal_attach_ref)
+            }
             Row::More(_) | Row::Header(_) | Row::Note(_) => None,
         }
     }
@@ -1262,6 +1609,23 @@ impl State {
                     return Act::None;
                 };
                 self.activate(hit.clone())
+            }
+            Row::Terminal(g, i) => {
+                let Some(group) = self.groups.get(g) else {
+                    return Act::None;
+                };
+                if group.generation != self.generation {
+                    return Act::None;
+                }
+                let Some(hit) = group.terminals.get(i) else {
+                    return Act::None;
+                };
+                self.notice = None;
+                self.previews.push(Preview::Terminal {
+                    hit: Box::new(hit.clone()),
+                    scroll: 0,
+                });
+                Act::None
             }
             Row::Header(_) | Row::Note(_) => Act::None,
         }
@@ -1489,6 +1853,7 @@ impl State {
     fn selected_snippet(&self) -> Option<String> {
         match self.rows.get(self.cursor)? {
             Row::Hit(g, i) => Some(self.groups.get(*g)?.hits.get(*i)?.snippet().1.to_owned()),
+            Row::Terminal(g, i) => Some(self.groups.get(*g)?.terminals.get(*i)?.snippet.clone()),
             _ => None,
         }
     }
@@ -1516,6 +1881,9 @@ impl State {
     pub fn key_at(&self, row: usize) -> Option<Key> {
         match self.rows.get(row)? {
             Row::Hit(g, i) => Some(self.groups.get(*g)?.hits.get(*i)?.key()),
+            Row::Terminal(g, i) => Some(Key::Terminal(
+                self.groups.get(*g)?.terminals.get(*i)?.id.as_str().to_owned(),
+            )),
             Row::More(g) => Some(Key::More(self.groups.get(*g)?.category)),
             Row::Recent(i) => Some(Key::Recent(self.recent.as_ref()?.get(*i)?.id)),
             Row::Header(_) | Row::Note(_) => None,
@@ -1560,8 +1928,8 @@ impl State {
                 let group = &self.groups[g];
                 let stale = group.generation != self.generation;
                 let count = match (group.state, group.has_more) {
-                    (PageState::Ready, true) => format!("{}+ matches", group.hits.len()),
-                    (PageState::Ready, false) => format!("{} shown", group.hits.len()),
+                    (PageState::Ready, true) => format!("{}+ matches", group.len()),
+                    (PageState::Ready, false) => format!("{} shown", group.len()),
                     (PageState::Indexing, _) => "indexing…".to_owned(),
                     (PageState::Unavailable, _) => "unavailable".to_owned(),
                     (PageState::Error, _) => "error".to_owned(),
@@ -1572,10 +1940,11 @@ impl State {
                 )));
                 match group.state {
                     PageState::Ready => {
-                        if group.hits.is_empty() {
+                        if group.is_empty() {
                             rows.push(Row::Note("no matches".into()));
                         }
                         rows.extend((0..group.hits.len()).map(|i| Row::Hit(g, i)));
+                        rows.extend((0..group.terminals.len()).map(|i| Row::Terminal(g, i)));
                         if group.coverage == Coverage::Partial {
                             rows.push(Row::Note(format!("partial: {}", group.reasons())));
                         }
@@ -1663,7 +2032,7 @@ impl State {
         if self.query.trim().is_empty() || self.categories().is_empty() {
             return String::new();
         }
-        let shown: usize = self.groups.iter().map(|g| g.hits.len()).sum();
+        let shown: usize = self.groups.iter().map(Group::len).sum();
         let bad = self
             .groups
             .iter()
@@ -1954,7 +2323,7 @@ pub fn print_lines(reply: &Reply) -> Vec<String> {
                     PageState::Unavailable => "unavailable",
                     PageState::Error => "error",
                 };
-                let mut head = format!("## {} — {state}, {} hits", wire(g.category), g.hits.len());
+                let mut head = format!("## {} — {state}, {} hits", wire(g.category), g.len());
                 if g.has_more {
                     head.push_str(", more available");
                 }
@@ -1978,6 +2347,19 @@ pub fn print_lines(reply: &Reply) -> Vec<String> {
                         h.identity(),
                         h.title(),
                         h.provenance()
+                    ));
+                }
+                for h in &g.terminals {
+                    let (label, snippet, _) = terminal_snippet(h);
+                    let snippet: String = snippet
+                        .chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect();
+                    out.push(format!(
+                        "{}  {}  {}  {label}{snippet}",
+                        terminal_identity(h),
+                        terminal_title(h),
+                        terminal_provenance(h)
                     ));
                 }
             }
@@ -2159,18 +2541,11 @@ mod tests {
             "All restores a usable selection and asks at once"
         );
         s.toggle(2);
-        assert_eq!(
-            s.categories(),
-            vec![
-                SearchCategory::Sessions,
-                SearchCategory::Knowledge,
-                SearchCategory::KnowledgeHistory,
-                SearchCategory::Notes,
-                SearchCategory::Meetings,
-                SearchCategory::Sources,
-                SearchCategory::Notebooks,
-            ]
-        );
+        let expected: Vec<SearchCategory> = SearchCategory::ALL
+            .into_iter()
+            .filter(|c| *c != SearchCategory::Artifacts)
+            .collect();
+        assert_eq!(s.categories(), expected);
     }
 
     #[test]
@@ -2469,5 +2844,135 @@ mod tests {
         assert_eq!(locate(text, "…deploy plan…"), Some(3));
         assert_eq!(locate(text, "…nowhere…"), None);
         assert_eq!(locate(text, "…"), None);
+    }
+
+    fn sample_terminal_hit(id: &str, pinned: bool, command_seq: Option<u32>) -> TerminalSearchHit {
+        let record_id = TerminalRecordId(id.to_owned());
+        let href = match command_seq {
+            Some(seq) => format!("{}#cmd-{seq}", record_id.href()),
+            None => record_id.href(),
+        };
+        TerminalSearchHit {
+            id: record_id,
+            href,
+            kind: TerminalKind::AgentPty,
+            engine: "build-box".into(),
+            session_id: Some(SessionId::new()),
+            name: Some("cargo-build".into()),
+            command: "cargo test -p tui".into(),
+            cwd: "/workspace/theuth".into(),
+            state: TerminalState::Settled,
+            exit: Some("exited 0".into()),
+            started_ms: 1_764_760_000_000,
+            ended_ms: Some(1_764_760_012_000),
+            pinned,
+            agent_visible: true,
+            command_seq,
+            is_local_transcript: false,
+            snippet: "test result: ok. 14 passed".into(),
+            ranges: vec![MatchRange { start: 0, end: 11 }],
+        }
+    }
+
+    #[test]
+    fn terminal_hit_formatting_preview_attach_and_cursor_stability() {
+        assert_eq!(TERMINALS_LABEL, "Terminals");
+        assert_eq!(TERMINALS_WIRE, "terminals");
+
+        let hit_a = sample_terminal_hit("01JFK7A000000000000000000A", true, Some(3));
+        let mut hit_b = sample_terminal_hit("01JFK7A000000000000000000B", false, None);
+        hit_b.kind = TerminalKind::OwnerPty;
+        hit_b.name = None;
+        hit_b.engine.clear();
+        hit_b.state = TerminalState::Running;
+        hit_b.exit = None;
+        hit_b.agent_visible = false;
+        hit_b.is_local_transcript = true;
+
+        assert_eq!(terminal_title(&hit_a), "cargo-build · cargo test -p tui");
+        assert_eq!(terminal_title(&hit_b), "cargo test -p tui");
+
+        let prov_a = terminal_provenance(&hit_a);
+        assert!(prov_a.contains("agent pty"));
+        assert!(prov_a.contains("build-box"));
+        assert!(prov_a.contains("exited 0"));
+        assert!(prov_a.contains("cmd #3"));
+        assert!(prov_a.contains("pinned"));
+        assert!(prov_a.contains("remote summary"));
+
+        let prov_b = terminal_provenance(&hit_b);
+        assert!(prov_b.contains("owner terminal"));
+        assert!(prov_b.contains("running"));
+        assert!(prov_b.contains("owner only"));
+
+        assert_eq!(terminal_snippet(&hit_a).0, "cmd: ");
+        assert_eq!(terminal_snippet(&hit_b).0, "");
+        assert_eq!(
+            terminal_identity(&hit_a),
+            "terminal 01JFK7A000000000000000000A (theuth://terminals/01JFK7A000000000000000000A#cmd-3)"
+        );
+
+        let mut s = State::default();
+        s.open("cargo");
+        let page = SearchPage::ready(vec![hit_a.clone(), hit_b.clone()], 10);
+        // 234-MIRROR(L6): substitute `SearchCategory::Terminals` once L3 merges.
+        let group = Group::from_terminals(SearchCategory::Sessions, page, s.generation, 10);
+        s.in_flight = 0;
+        s.set_group(group);
+        s.rebuild();
+
+        assert_eq!(s.status(), "2 shown");
+        assert!(matches!(s.rows.get(s.cursor), Some(Row::Terminal(0, 0))));
+        assert_eq!(
+            s.key_at(s.cursor),
+            Some(Key::Terminal("01JFK7A000000000000000000A".into()))
+        );
+
+        // `/attach` picks a `Kind::Terminal` reference with the ULID.
+        let picked = s.pick().expect("terminal row is attachable");
+        assert_eq!(picked.kind, agent::attach::Kind::Terminal);
+        assert_eq!(picked.id, "01JFK7A000000000000000000A");
+        assert_eq!(picked.title, "cargo-build · cargo test -p tui");
+
+        // Cursor follows identity across reorder on refresh.
+        s.move_cursor(1);
+        assert_eq!(
+            s.key_at(s.cursor),
+            Some(Key::Terminal("01JFK7A000000000000000000B".into()))
+        );
+        let reordered = SearchPage::ready(vec![hit_b.clone(), hit_a.clone()], 10);
+        s.set_group(Group::from_terminals(
+            SearchCategory::Sessions,
+            reordered,
+            s.generation,
+            10,
+        ));
+        s.rebuild();
+        assert_eq!(
+            s.key_at(s.cursor),
+            Some(Key::Terminal("01JFK7A000000000000000000B".into()))
+        );
+        assert!(matches!(s.rows[s.cursor], Row::Terminal(0, 0)));
+
+        // Enter opens `Preview::Terminal`; Esc pops back cleanly.
+        assert!(matches!(s.enter(), Act::None));
+        assert_eq!(s.previews.len(), 1);
+        let preview = s.previews.last().unwrap();
+        assert!(preview.title().contains("cargo test -p tui"));
+        let rows = preview.rows(80).expect("terminal preview has wrapped rows");
+        assert!(rows.iter().any(|r| r.contains("theuth://terminals/01JFK7A000000000000000000B")));
+        assert!(rows.iter().any(|r| r.contains("owner-only")));
+        assert!(rows.iter().any(|r| r.contains("test result: ok. 14 passed")));
+
+        // Render both the preview and result list via `ui::search_box` without panicking.
+        let _preview_view = super::super::ui::search_box(&s, false, None, 100, 20);
+        s.preview_key(iocraft::KeyCode::Esc, 80, 10);
+        assert!(s.previews.is_empty());
+        let editor = crate::components::EditorConfig {
+            value: s.query.clone(),
+            focused: true,
+            on_change: Box::new(|_| {}),
+        };
+        let _list_view = super::super::ui::search_box(&s, false, Some(editor), 100, 20);
     }
 }
