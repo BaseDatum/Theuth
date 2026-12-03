@@ -10,12 +10,17 @@ import { Streamdown } from 'streamdown'
 import { ThetaGlyph } from '@/components/Mark'
 import { THEUTH, shortId } from '@/components/tasks/helpers'
 import { Badge } from '@/components/ui/badge'
+import { parse as parseAttach } from '@/lib/attach'
 import { CAP } from '@/lib/contacts'
 import { fmtBytes } from '@/lib/files'
 import { humanSecs, type MovedNote, type RestartNote, type ResumeSection, tagAttrs } from '@/lib/injected'
+import { parseScreenLines } from '@/lib/screen-context'
 import { cn } from '@/lib/utils'
-import type { Risk } from "@/rpc/bindings/method.agent.output"
+import type { ContextEntry, Risk } from "@/rpc/bindings/method.agent.output"
+import { useConnection } from '@/store/connection'
 import type { Entry } from '@/store/sessions'
+import { AttachChip } from './AttachChip'
+import { Attachments } from './Attachments'
 import { markdownComponents, plugins, shikiTheme } from './MessageAssistant'
 import { Details, FenceText } from './disclosure'
 import { FenceContext } from './surface/FenceContext'
@@ -109,7 +114,29 @@ export function WakeCard({ task, title, reason, count, state, owner, reviewer, t
 }
 
 /** 62 §0.4: the human's one message sent to `count` sessions at once; the marker id names the broadcast. */
-export function BroadcastCard({ id, count, text }: { id: string; count: number; text: string }) {
+export function BroadcastCard({
+  id,
+  count,
+  text,
+  files,
+  session,
+  context,
+  readOnly,
+}: {
+  id: string
+  count: number
+  text: string
+  files?: string[]
+  session?: string
+  context?: ContextEntry
+  readOnly?: boolean
+}) {
+  const { refs, body } = parseAttach(text)
+  const { body: words, images } = parseScreenLines(body)
+  const dataDir = useConnection((s) => s.info?.data_dir)
+  const occurrences = context?.attachments
+  const paths = files ?? (occurrences || !dataDir ? undefined : images.filter((n) => !n.includes('/')).map((n) => `${dataDir}/attachments/${n}`))
+  const owner = readOnly ? undefined : session
   return (
     <div className={SHELL}>
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">
@@ -118,9 +145,19 @@ export function BroadcastCard({ id, count, text }: { id: string; count: number; 
         <span className="text-fg-tertiary">{id}</span>
         <Badge variant="outline">{count} sessions</Badge>
       </div>
-      <Streamdown mode="static" className="mt-2 text-sm">
-        {text}
-      </Streamdown>
+      <Attachments files={paths} occurrences={occurrences} session={owner} active={context?.active} className="mt-2" />
+      {refs.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {refs.map((r) => (
+            <AttachChip key={`${r.kind}:${r.id}`} item={r} again={owner} />
+          ))}
+        </div>
+      )}
+      {words && (
+        <Streamdown mode="static" className="mt-2 text-sm">
+          {words}
+        </Streamdown>
+      )}
     </div>
   )
 }

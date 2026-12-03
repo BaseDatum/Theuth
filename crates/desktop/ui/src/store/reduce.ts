@@ -937,14 +937,22 @@ export function apply(
 ): SessionSlice {
   // Bookkeeping that must not finish a streaming tail.
   switch (e.type) {
-    // 171F4 N7: `files` only on our own steer (the composer's attachments); the engine's echo of it changes nothing.
-    case "InputQueued":
-      return slice.queued.some((q) => q.id === e.id)
-        ? slice
-        : {
-            ...slice,
-            queued: [...slice.queued, { id: e.id, text: e.text, defer: e.defer, ...(e.channel ? { channel: e.channel } : {}), ...(e.files?.length ? { files: e.files } : {}) }],
-          };
+    // 171F4 N7: `files` only on our own steer or broadcast (the engine's echo has none); merge `files` onto an already-echoed
+    // item when the client learns the input id from `broadcast`'s receipt, and never drop `files` on a later echo.
+    case "InputQueued": {
+      const at = slice.queued.findIndex((q) => q.id === e.id);
+      if (at !== -1) {
+        const existing = slice.queued[at]!;
+        if (!existing.files?.length && e.files?.length) {
+          return { ...slice, queued: slice.queued.toSpliced(at, 1, { ...existing, files: e.files }) };
+        }
+        return slice;
+      }
+      return {
+        ...slice,
+        queued: [...slice.queued, { id: e.id, text: e.text, defer: e.defer, ...(e.channel ? { channel: e.channel } : {}), ...(e.files?.length ? { files: e.files } : {}) }],
+      };
+    }
     case "InputWithdrawn": {
       const queued = slice.queued.filter((q) => q.id !== e.id);
       return queued.length === slice.queued.length

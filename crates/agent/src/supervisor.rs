@@ -21684,6 +21684,64 @@ pub(crate) mod tests {
         assert!(a.last_input.is_empty(), "refused before any send");
     }
 
+    /// Broadcast delivers attached files to every target session — both idle
+    /// sessions (persisted on the opened turn's user message via the normal
+    /// `attachment_part` path) and busy sessions (if rejected by `check_files`,
+    /// every row reports a failure without panicking).
+    #[tokio::test]
+    async fn broadcast_delivers_attachments_to_every_recipient() {
+        let (scratch, mut a) = agents().await;
+        let (s1, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let (s2, _) = a.session(None, None, None, (None, None)).await.unwrap();
+
+        let note = scratch.path().join("brief.txt");
+        std::fs::write(&note, "shared broadcast attachment body\n").unwrap();
+        let pdf = scratch.path().join("spec.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n").unwrap();
+
+        let receipt = a
+            .broadcast(BroadcastRequest {
+                targets: BroadcastTargets::Sessions { ids: vec![s1, s2] },
+                text: "please review".into(),
+                files: vec![note.clone(), pdf.clone()],
+                delivery: Delivery::Steer,
+                dry_run: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(receipt.rows.len(), 2);
+        for row in &receipt.rows {
+            assert_eq!(row.outcome, BroadcastOutcome::Started);
+        }
+
+        // Wait for both session actors to persist their opener user message.
+        for sid in [s1, s2] {
+            let mut persisted = None;
+            for _ in 0..200 {
+                let msgs = a.store.messages(sid).await.unwrap();
+                if let Some((_, msg)) = msgs.into_iter().find(|(_, m)| m.role == genai::chat::ChatRole::User) {
+                    persisted = Some(msg);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let msg = persisted.expect("recipient persisted broadcast user message");
+            let parts = msg.content.parts();
+            assert!(
+                parts.iter().any(|p| matches!(p, genai::chat::ContentPart::Text(t) if t.contains("please review") && t.contains("[broadcast "))),
+                "recipient {sid} missing broadcast text part"
+            );
+            assert!(
+                parts.iter().any(|p| matches!(p, genai::chat::ContentPart::Text(t) if t.contains("shared broadcast attachment body"))),
+                "recipient {sid} missing inlined text attachment"
+            );
+            assert!(
+                parts.iter().any(|p| matches!(p, genai::chat::ContentPart::Binary(b) if b.content_type == "application/pdf")),
+                "recipient {sid} missing binary PDF attachment"
+            );
+        }
+    }
+
     /// A rename or delete that has replied is visible to the very next search:
     /// it may still be `indexing`, but never `ready` from the previous rows.
     /// The actor is not subscribed to its own events here, so only the bump

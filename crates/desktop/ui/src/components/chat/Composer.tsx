@@ -409,6 +409,7 @@ export function Composer({
   carries = false,
   autoFocus = true,
   targetEngine,
+  variant = 'default',
 }: {
   session: string | null
   /** The split pane this composer sits in when it is not `session`'s (a draft pane's id); `null` = not tiled, always addressed. */
@@ -448,7 +449,10 @@ export function Composer({
   autoFocus?: boolean
   /** Explicit target engine for a draft (`session === null`), overriding `useDraftTarget` for model listing. */
   targetEngine?: string | null
+  /** `'broadcast'` omits per-chat tools, context, approvals and model controls while keeping attachments. */
+  variant?: 'default' | 'broadcast'
 }) {
+  const broadcast = variant === 'broadcast'
   const client = useConnection(s => s.client)
   const canQuery1 = useQuerySupport(["list_models"])
   const canQuery1_2 = useQuerySupport(["vision_model"])
@@ -483,7 +487,7 @@ export function Composer({
   const defaultModel = useConnection((s) => s.info?.default_model)
   // 148 R1: a new session starts on the draft's pick, else the engine's defaults (a draft pick never sets those).
   const defaultEffort = useConnection((s) => s.info?.default_effort)
-  const { data: models } = useQuery({ enabled: canQuery1,
+  const { data: models } = useQuery({ enabled: canQuery1 && !broadcast,
     queryKey: targetEngine ? [...queryKeys.models, targetEngine] : queryKeys.models,
     queryFn: () => api.list_models(targetEngine),
   })
@@ -880,6 +884,7 @@ export function Composer({
 
   const addFiles = (paths: string[], dims?: [number, number]) => {
     setPastes((h) => paths.reduce((held, path) => attach(path, dims?.[0] ?? 0, dims?.[1] ?? 0, held, floor()), h))
+    if (broadcast) return
     const id = model ?? (session ? defaultModel : (useDrafts.getState().pick.model ?? defaultModel))
     const info = models?.find((m) => m.id === id)
     if (info && !info.image && paths.some((p) => IMAGE.test(p)))
@@ -1709,7 +1714,7 @@ export function Composer({
         suffix={suffix}
         onClearSuffix={() => useSuffixes.getState().clear(suffixChat)}
       />
-      {session && !compact && <ContextPicker session={session} />}
+      {session && !compact && !broadcast && <ContextPicker session={session} />}
       <input
         ref={fileInput}
         type="file"
@@ -1975,16 +1980,16 @@ export function Composer({
               )}
             </PopoverContent>
           </Popover>
-          {/* #4: this chat's MCP servers, beside `+`; a HUD composer sends into a chat named on demand, so it has none. */}
-          {!readOnly && !resolveSession && <McpMenu session={session ?? ''} className={cn(stage !== 'idle' && 'hidden')} />}
+          {/* #4: this chat's MCP servers, beside `+`; a HUD or broadcast composer has no single chat, so it has none. */}
+          {!readOnly && !resolveSession && !broadcast && <McpMenu session={session ?? ''} className={cn(stage !== 'idle' && 'hidden')} />}
           {/* How full this chat's context is, and compact / shake / clear: between tools and the shield. */}
-          {!readOnly && !resolveSession && (session || !deliver) && stage === 'idle' && <ContextButton session={session} />}
+          {!readOnly && !resolveSession && !broadcast && (session || !deliver) && stage === 'idle' && <ContextButton session={session} />}
           {/* This chat's approval level, right of the context button: the one composer item that never sheds on a narrow bar. */}
-          {!readOnly && !resolveSession && (session || !deliver) && stage === 'idle' && <ApprovalShield session={session} targetEngine={targetEngine} />}
+          {!readOnly && !resolveSession && !broadcast && (session || !deliver) && stage === 'idle' && <ApprovalShield session={session} targetEngine={targetEngine} />}
           {/* 215 C2: the spacer, and the model's slot at its right end: `flex-1` from a 0 basis, so its width is exactly
-              the room left, whatever the label shows. `-ml-1` cancels its own gap — 4px a 280px pane needs. A HUD
-              composer's chat is named on demand, so no picker; a voice note takes the row, so it goes meanwhile. */}
-          <ModelSlot session={session} own={ownModel} show={!resolveSession && stage === 'idle'} targetEngine={targetEngine} />
+              the room left, whatever the label shows. `-ml-1` cancels its own gap — 4px a 280px pane needs. A HUD or
+              broadcast composer has no single target model, so no picker; a voice note takes the row, so it goes meanwhile. */}
+          <ModelSlot session={session} own={ownModel} show={!resolveSession && !broadcast && stage === 'idle'} targetEngine={targetEngine} />
           {/* 76 §0.12: the former voice-note button is Talk — the live spoken conversation on this session. B3: while it
               runs here, the chat view keeps a compact indicator: tap opens the talk view, the x ends the talk. */}
           {talkHere ? (

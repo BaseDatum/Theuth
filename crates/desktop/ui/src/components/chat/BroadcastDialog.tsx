@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils'
 import type { BroadcastReceipt } from "@/rpc/bindings/method.agent.output"
 import type { Delivery } from "@/rpc/bindings/method.agent.output"
 import type { AgentInfo } from '@/store/ui-events'
+import { useSessions } from '@/store/sessions'
 import { Composer } from './Composer'
 import { allRoots, BROADCAST_DRAFT, type BroadcastRequest, deskRoots, outcomeLines, runningRoots, summarize } from './broadcast'
 
@@ -130,6 +131,18 @@ export function Form({ req, active, onDone }: { req: BroadcastRequest; active?: 
   const deliver = async ({ text, files }: { text: string; files: string[] }) => {
     if (ids.size === 0) throw new Error('Pick at least one session')
     const receipt = await api.broadcast({ targets: { kind: 'sessions', ids: [...ids] }, text, files, delivery, dry_run: false })
+    if (files.length > 0) {
+      const store = useSessions.getState()
+      const short = receipt.id.replaceAll('-', '').slice(0, 4)
+      const count = receipt.rows.filter((r) => r.outcome.outcome === 'started' || r.outcome.outcome === 'queued').length
+      const marker = `[broadcast ${short} · ${count} sessions]\n${text}`
+      const queuedEvents = receipt.rows.flatMap((r) =>
+        r.outcome.outcome === 'queued' && store.sessions[r.session]
+          ? [{ type: 'InputQueued' as const, session: r.session, id: r.outcome.input_id, text: marker, defer: r.outcome.delivery === 'next_turn', files }]
+          : [],
+      )
+      if (queuedEvents.length > 0) store.applyEvents(queuedEvents)
+    }
     const failed = receipt.rows.filter((r) => r.outcome.outcome === 'failed').length
     const lines = outcomeLines(receipt, sessions)
     ;(failed > 0 ? toast.warning : toast.success)(
@@ -144,7 +157,7 @@ export function Form({ req, active, onDone }: { req: BroadcastRequest; active?: 
   return (
     <>
       <section className="space-y-2 text-sm">
-        <Composer session={null} draftScope={BROADCAST_DRAFT} deliver={deliver} onSent={onDone} />
+        <Composer session={null} draftScope={BROADCAST_DRAFT} deliver={deliver} onSent={onDone} variant="broadcast" />
         <ToggleGroup
           type="single"
           variant="outline"

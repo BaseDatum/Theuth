@@ -246,8 +246,8 @@ test('the model picker is on the bar, right before talk · mic · send, and not 
   expect(slot).toContain('<div ref={slot} data-model-slot="" className="-ml-1 flex min-w-0 flex-1 justify-end">')
   expect(bar.match(/className="[^"]*\bflex-1\b/g) ?? []).toHaveLength(0)
   expect(slot).toContain('const room = useWidth(slot)')
-  // Hidden during a voice note and in a HUD composer, as before.
-  expect(bar).toContain("<ModelSlot session={session} own={ownModel} show={!resolveSession && stage === 'idle'} targetEngine={targetEngine} />")
+  // Hidden during a voice note, in a HUD composer, and in the broadcast dialog.
+  expect(bar).toContain("<ModelSlot session={session} own={ownModel} show={!resolveSession && !broadcast && stage === 'idle'} targetEngine={targetEngine} />")
   // The menu still opens upward.
   expect(readFileSync(new URL('./ModelMenu.tsx', import.meta.url), 'utf8')).toContain('<PopoverContent side="top" align="end"')
 })
