@@ -767,3 +767,57 @@ async fn encrypted_odf_and_encrypted_email_attachment_report_clear_errors() {
         conv.markdown
     );
 }
+
+#[tokio::test]
+async fn binary_and_headerless_eml_and_mbox_are_rejected() {
+    // Headerless text with blank line must be rejected as `.eml`.
+    let headerless = b"just some plain text\n\nwith a blank line\n".to_vec();
+    let err = convert_any(headerless.clone(), Kind::Email(EmailKind::Eml))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DocError::Failed(_)), "{err:?}");
+
+    // Arbitrary binary with blank line and NUL bytes must be rejected as `.eml` and `.mbox` fallback.
+    let binary = b"\x89PNG\r\n\x1a\n\r\n\r\n\x00\x01\x02\xFF\xFE\xFD\xFC".to_vec();
+    let err = convert_any(binary.clone(), Kind::Email(EmailKind::Eml))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DocError::Failed(_)), "{err:?}");
+    let err = convert_any(binary, Kind::Email(EmailKind::Mbox))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DocError::Failed(_)), "{err:?}");
+
+    // Headered message with binary garbage body must be rejected as `.eml`.
+    let fake_hdr_binary =
+        b"From: a@example.com\r\nSubject: Fake\r\n\r\n\xFF\xFE\xFD\xFC\x01\x02\x03\x04\xFF\xFE"
+            .to_vec();
+    let err = convert_any(fake_hdr_binary, Kind::Email(EmailKind::Eml))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DocError::Failed(_)), "{err:?}");
+
+    // In `.mbox`, a corrupt/headerless/binary message becomes `## (Unparseable Message)` while
+    // surrounding valid messages still render cleanly.
+    let mut mbox = Vec::new();
+    mbox.extend_from_slice(
+        b"From a@example.com Mon Jan 12 08:00:00 2026\nFrom: a@example.com\nSubject: Good One\n\nHello!\n\n",
+    );
+    mbox.extend_from_slice(b"From bad@example.com Mon Jan 12 08:01:00 2026\n");
+    mbox.extend_from_slice(b"\x00\x01\x02\xFF\xFE\n\n\xDE\xAD\xBE\xEF\n\n");
+    mbox.extend_from_slice(
+        b"From b@example.com Mon Jan 12 08:02:00 2026\nFrom: b@example.com\nSubject: Good Two\n\nWorld!\n",
+    );
+    let conv = convert_any(mbox, Kind::Email(EmailKind::Mbox))
+        .await
+        .unwrap();
+    assert!(conv.markdown.contains("## Good One"), "{}", conv.markdown);
+    assert!(
+        conv.markdown.contains("## (Unparseable Message)"),
+        "{}",
+        conv.markdown
+    );
+    assert!(conv.markdown.contains("## Good Two"), "{}", conv.markdown);
+    assert!(!conv.markdown.contains('\u{FFFD}'), "{}", conv.markdown);
+    assert!(!conv.markdown.contains('\0'), "{}", conv.markdown);
+}

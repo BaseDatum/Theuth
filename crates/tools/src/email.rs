@@ -256,14 +256,105 @@ fn remap_image_placeholders(md: &str, offset: usize, count: usize) -> String {
     out
 }
 
+fn header_block(raw: &[u8]) -> &[u8] {
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'\n' {
+            if raw.get(i + 1) == Some(&b'\n') {
+                return &raw[..i];
+            }
+            if raw.get(i + 1) == Some(&b'\r') && raw.get(i + 2) == Some(&b'\n') {
+                return &raw[..i];
+            }
+        }
+        i += 1;
+    }
+    raw
+}
+
+fn has_binary_control_bytes(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .any(|&b| b == 0 || b == 0x7F || (b < 0x20 && !matches!(b, b'\t' | b'\r' | b'\n' | 0x0C)))
+}
+
+fn looks_like_binary_text(s: &str) -> bool {
+    if s.contains('\0') {
+        return true;
+    }
+    let mut total = 0usize;
+    let mut ctrl = 0usize;
+    let mut replacement = 0usize;
+    for ch in s.chars() {
+        total += 1;
+        if ch == '\u{FFFD}' {
+            replacement += 1;
+        } else if ch == '\x7F' || (ch < '\x20' && !matches!(ch, '\t' | '\r' | '\n' | '\x0C')) {
+            ctrl += 1;
+        }
+    }
+    if total == 0 {
+        return false;
+    }
+    let bad = ctrl + replacement;
+    if ctrl >= 8 || (ctrl >= 2 && ctrl * 10 >= total) {
+        return true;
+    }
+    if bad >= 3 && bad * 5 >= total {
+        return true;
+    }
+    total < 10 && bad >= 2
+}
+
+fn parse_valid_rfc5322<'a>(parser: &MessageParser, raw: &'a [u8]) -> Result<Message<'a>, DocError> {
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Err(DocError::Failed("empty email message".into()));
+    }
+    if raw.contains(&0) {
+        return Err(DocError::Failed(
+            "invalid email message: payload contains NUL bytes (binary data)".into(),
+        ));
+    }
+    if has_binary_control_bytes(header_block(raw)) {
+        return Err(DocError::Failed(
+            "invalid email message: header block contains binary data".into(),
+        ));
+    }
+    let msg = parser
+        .parse(raw)
+        .ok_or_else(|| DocError::Failed("could not parse RFC 5322 email message".into()))?;
+    if msg.headers().is_empty() {
+        return Err(DocError::Failed(
+            "invalid email message: no RFC 5322 headers found".into(),
+        ));
+    }
+    for part in msg.html_bodies() {
+        if let PartType::Html(h) = &part.body
+            && looks_like_binary_text(h)
+        {
+            return Err(DocError::Failed(
+                "invalid email message: HTML body appears to be binary data".into(),
+            ));
+        }
+    }
+    for part in msg.text_bodies() {
+        if let PartType::Text(t) = &part.body
+            && looks_like_binary_text(t)
+        {
+            return Err(DocError::Failed(
+                "invalid email message: text body appears to be binary data".into(),
+            ));
+        }
+    }
+    Ok(msg)
+}
+
 fn convert_eml_sync(bytes: &[u8], depth: usize, ctx: &mut EmailCtx) -> Result<(), DocError> {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Err(DocError::Failed("empty .eml message".into()));
     }
-    let msg = MessageParser::default()
-        .parse(bytes)
-        .ok_or_else(|| DocError::Failed("could not parse .eml message".into()))?;
+    let msg = parse_valid_rfc5322(&MessageParser::default(), bytes)?;
     render_rfc5322_message(&msg, depth, ctx);
     Ok(())
 }
@@ -297,7 +388,7 @@ fn convert_mbox_sync(bytes: &[u8], depth: usize, ctx: &mut EmailCtx) -> Result<(
         if shown > 0 {
             ctx.push_str("\n\n---\n\n");
         }
-        if let Some(msg) = parser.parse(raw.contents()) {
+        if let Ok(msg) = parse_valid_rfc5322(&parser, raw.contents()) {
             render_rfc5322_message(&msg, depth, ctx);
         } else {
             ctx.push_str("## (Unparseable Message)\n");
@@ -307,16 +398,12 @@ fn convert_mbox_sync(bytes: &[u8], depth: usize, ctx: &mut EmailCtx) -> Result<(
 
     if total == 0 {
         // Fallback: some `.mbox` files omit the leading `From ` separator and hold one RFC 5322 message.
-        if let Some(msg) = parser.parse(bytes)
-            && (!msg.headers().is_empty()
-                || msg.html_body_count() > 0
-                || msg.text_body_count() > 0)
-        {
+        if let Ok(msg) = parse_valid_rfc5322(&parser, bytes) {
             render_rfc5322_message(&msg, depth, ctx);
             return Ok(());
         }
         return Err(DocError::Failed(
-            "no messages found in .mbox archive".into(),
+            "no valid messages found in .mbox archive".into(),
         ));
     }
 
@@ -560,15 +647,18 @@ fn render_email_body(
     plain: Option<String>,
     cid_map: &HashMap<String, usize>,
 ) -> String {
-    if let Some(html) = html {
+    if let Some(html) = html
+        && !looks_like_binary_text(&html)
+    {
         let rewritten = rewrite_cid_urls(&html, cid_map);
         let md = html_to_markdown(&rewritten);
         let trimmed = md.trim();
-        if !trimmed.is_empty() {
+        if !trimmed.is_empty() && !looks_like_binary_text(trimmed) {
             return trimmed.to_owned();
         }
     }
     plain
+        .filter(|p| !looks_like_binary_text(p))
         .map(|p| p.replace("\r\n", "\n").trim().to_owned())
         .unwrap_or_default()
 }
@@ -674,7 +764,11 @@ fn render_attachments_section(
             AttachmentPayload::NestedRfc822(nested) => {
                 ctx.push_str(&format!("\n#### {}\n\n", clean_inline(&att.name)));
                 if depth < MAX_DEPTH {
-                    render_rfc5322_message(nested, depth + 1, ctx);
+                    if nested.headers().is_empty() || nested.raw_message().contains(&0) {
+                        ctx.push_str("*(nested message unparseable)*\n");
+                    } else {
+                        render_rfc5322_message(nested, depth + 1, ctx);
+                    }
                 } else {
                     ctx.push_str("*(nested message omitted: maximum recursion depth reached)*\n");
                 }
