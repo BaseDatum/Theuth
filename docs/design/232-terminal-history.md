@@ -16,7 +16,7 @@ Today terminal output in `theuth` is ephemeral, split, and unsearchable:
 This design makes every non-cell terminal a **first-class, durable, scrubbed, searchable record** with a stable ULID identity (`theuth://terminals/<ulid>`), unified across agent PTYs, owner terminals, and non-PTY `shell()` background jobs, across all three phases:
 
 - **Phase 1**: Durable on-disk store + SQLite metadata + scrubbed transcripts + actor-attributed input journal + retention/pinning + zstd compression on close.
-- **Phase 2**: `SearchCategory::Terminals` + `terminal_read` runtime tool + `theuth://terminals/<id>` links + owner RPCs + Desktop UI (`/terminals` History tab, `/terminals/$id` viewer, `JobsSheet` links, `SearchPanel` hits) + TUI/iOS search support.
+- **Phase 2**: `SearchCategory::Terminals` + `terminal_read` runtime tool + `theuth://terminals/<id>` links + owner RPCs + Desktop UI (Unified Library `terminal` adapter with `live`/`history` sub-types, `/terminals/$id` viewer, `JobsSheet` links, `SearchPanel` hits) + TUI/iOS search support.
 - **Phase 3**: OSC 133 (`A`/`B`/`C`/`D`) + OSC 7 shell integration hooks + per-command segmentation + mesh replication of metadata/summaries and on-demand full transcript fetch over `ALPN_RPC`.
 
 ### Owner Decisions (Binding)
@@ -75,7 +75,8 @@ This design makes every non-cell terminal a **first-class, durable, scrubbed, se
                         ▼
        ┌────────────────────────────────────┐
        │ Desktop UI + TUI + iOS             │
-       │  • /terminals (Active | History)   │
+       │  • Library terminal adapter        │
+       │    (sub: live | history)           │
        │  • /terminals/$id viewer           │
        │  • JobsSheet / JobCard links       │
        │  • SearchPanel + theuth://terminals│
@@ -294,8 +295,8 @@ Mounted as `TerminalHistoryApi` inside `agent::rpc_module` (`crates/agent/src/li
 
 ### 3.5 Desktop UI, TUI, and iOS
 
-- **Desktop UI**:
-  - `/terminals` (`routes/terminals.tsx`, `components/cloud/TerminalsList.tsx`): segmented tab header **Active** (existing node launcher + live session terminals) | **History** (`TerminalHistoryList.tsx`: search box, kind/engine/pinned filters, owner/agent visibility badge, pin toggle, click → `/terminals/$id`).
+- **Desktop UI** (branches from `main` **after** `feat/unified-library` merges):
+  - **Unified Library `terminal` adapter (NO `/terminals` History tab)**: Do **not** add a History tab to `/terminals` (`routes/terminals.tsx` and `TerminalsList.tsx` stay untouched). Instead, add a pluggable `terminal` source adapter file in the Unified Library's adapter directory emitting rows matching `{ id, type: 'terminal', sub: 'live' | 'history', title, project?, updatedAt, open() }` — combining live terminals (`sub: 'live'`) and durable history from `terminal_history_list` (`sub: 'history'`) — and register it with a **one-line edit** in the Library's adapter registry.
   - `/terminals/$id` (`routes/terminals_.$id.tsx`, `components/cloud/TerminalHistoryViewer.tsx`): header with command, cwd, engine badge, exit badge, duration, size, pin/delete buttons, `agent_visible` indicator + session chips ("Visible to N sessions"), and if `state === 'running'` a "Jump to live terminal" button. Tabs for **Transcript** (clean plain text with search/line-jump + optional ANSI/xterm static replay toggle reading `raw`), **Commands** (OSC 133 segmented cards with exit code/cwd/duration, or graceful fallback notice pointing to Timeline when unmarked), and **Timeline** (actor-attributed `events.jsonl` showing Owner vs Agent session badges, echo-off redaction pill, resize/cwd/exit events).
   - `JobsSheet.tsx` & `JobCard.tsx`: when `job.terminal_id` is present, show a subtle "History" link opening `/terminals/${job.terminal_id}`.
   - `SearchPanel.tsx` & `lib/search.ts`: add `'terminals'` category chip (`Terminal` icon from `lucide-react`), hit row showing title/command, engine, kind badge, highlighted snippet, and `destinationHref` → `/terminals/${dest.id}` (with `#cmd-${dest.commandSeq}` or `#L${dest.line}` if present).
