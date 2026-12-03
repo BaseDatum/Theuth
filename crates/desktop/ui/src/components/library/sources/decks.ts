@@ -1,13 +1,19 @@
+import { useQuery } from '@tanstack/react-query'
 import { Layers } from 'lucide-react'
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { formatLivePillLabel, mapRuntimeStateToSummary } from '@/components/decks/deck-format'
 import { requirements as deckRequirements } from '@/components/decks/requirements'
-import { decksKey, useDecksList } from '@/components/decks/useDeckLive'
+import { decksKey } from '@/components/decks/useDeckLive'
+import type { DeckSummary } from '@/components/decks/types'
 import { openPopout } from '@/lib/popout'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
+import { onTopic } from '@/store/sessions'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
-import { parseDateMs } from './helpers'
+import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS, parseDateMs } from './helpers'
+
+const DECKS_LIMIT = 50
+const DECKS_QUERY_KEY = [...decksKey, DECKS_LIMIT] as const
 
 export const decksSource: LibrarySource = {
   type: 'deck',
@@ -19,11 +25,32 @@ export const decksSource: LibrarySource = {
   useRows(ctx: LibrarySourceContext): LibrarySourceResult {
     const hasDeckQuery = useQuerySupport(['deck_list'])
     const canDecks = supports(ctx.discovery, deckRequirements) && hasDeckQuery
-    const decksQ = useDecksList(50, canDecks)
+    const qc = ctx.queryClient
+    useEffect(() => {
+      const offDeck = onTopic('decks.changed@1', () => {
+        void qc.invalidateQueries({ queryKey: decksKey })
+      })
+      const offDoc = onTopic('document.changed@1', (payload) => {
+        const ev = payload as { kind?: string } | null
+        if (!ev?.kind || ev.kind === 'deck') {
+          void qc.invalidateQueries({ queryKey: decksKey })
+        }
+      })
+      return () => {
+        offDeck()
+        offDoc()
+      }
+    }, [qc])
+    const decksQ = useQuery({
+      ...LIBRARY_QUERY_OPTIONS,
+      enabled: canDecks,
+      queryKey: DECKS_QUERY_KEY,
+      queryFn: () => ctx.api.deck_list(DECKS_LIMIT) as unknown as Promise<DeckSummary[]>,
+    })
 
     const rows = useMemo<LibraryRow[]>(() => {
-      if (!canDecks) return []
-      return (decksQ.data ?? []).map((d) => {
+      if (!canDecks || !decksQ.data?.length) return EMPTY_ROWS
+      return decksQ.data.map((d) => {
         const summaryState = mapRuntimeStateToSummary(d.state, Boolean(d.pending_rev && !d.active_rev))
         const pill = formatLivePillLabel({
           state: summaryState,
@@ -65,12 +92,12 @@ export const decksSource: LibrarySource = {
       })
     }, [canDecks, decksQ.data, ctx.navigate, ctx.canPopout, ctx.api, ctx.queryClient])
 
-    return {
-      rows,
-      loading: canDecks && decksQ.isPending,
-      fetching: canDecks && decksQ.isFetching,
-      error: decksQ.error ?? undefined,
-      available: canDecks,
-    }
+    const loading = canDecks && decksQ.isPending
+    const fetching = canDecks && decksQ.isFetching
+    const error = decksQ.error ?? undefined
+    return useMemo(
+      () => ({ rows, loading, fetching, error, available: canDecks }),
+      [rows, loading, fetching, error, canDecks],
+    )
   },
 }

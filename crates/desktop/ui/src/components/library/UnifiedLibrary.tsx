@@ -1,6 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
+  observeElementRect as defaultObserveElementRect,
+  useVirtualizer,
+  type Virtualizer,
+} from '@tanstack/react-virtual'
+import {
   AppWindow,
   Copy,
   ExternalLink,
@@ -21,7 +26,16 @@ import {
   Trash2,
   type LucideIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import {
+  type CSSProperties,
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useCreateDeck } from '@/components/decks/useDeckLive'
 import { useCanRecord } from '@/components/meeting/MeetingList'
 import { SidebarLead } from '@/components/nav/SectionBand'
@@ -51,11 +65,12 @@ import type { AttachRef } from '@/lib/attach'
 import { isMacDesktop } from '@/lib/hotkeys'
 import { notify as toast } from '@/lib/notify'
 import { useOnboarding } from '@/lib/onboarding/state'
+import { colorFor, iconFor } from '@/lib/project-style'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cornerPad } from '@/lib/sidebar-corner'
 import { fullAt } from '@/lib/time'
 import { cn } from '@/lib/utils'
-import type { DocSummary } from '@/rpc/bindings/method.agent.output'
+import type { DocSummary, ProjectStyle } from '@/rpc/bindings/method.agent.output'
 import {
   applyLibraryFilter,
   clearSubTokens,
@@ -77,6 +92,7 @@ import {
 } from './libraryFilter'
 import { LibraryOmnibox } from './LibraryOmnibox'
 import { type LibraryRow, rowKey } from './librarySources'
+import { ScrollableChipRow } from './ScrollableChipRow'
 import { useLibraryItems } from './useLibraryItems'
 
 /** Derived icon lookup per registered `LibrarySource` type. */
@@ -86,10 +102,247 @@ export const TYPE_ICON: Readonly<Record<string, LucideIcon>> = Object.fromEntrie
 
 const FALLBACK_TINT = 'bg-[var(--project-slate)]/16 text-[var(--project-slate)]'
 const ALL_VALUE = '__all__'
+const EMPTY_PROJECT_STYLES: Readonly<Record<string, ProjectStyle>> = {}
+
+/** Fixed row height (py-2 + size-7 badge + 1px hairline) used by the virtualizer. */
+export const LIBRARY_ROW_HEIGHT = 44
+const INITIAL_VIEWPORT = { width: 800, height: 600 }
+
+function observeListRect(
+  instance: Virtualizer<HTMLDivElement, Element>,
+  cb: (rect: { width: number; height: number }) => void,
+) {
+  return defaultObserveElementRect(instance, (rect) => {
+    // In layout-less test environments (jsdom), getBoundingClientRect reports 0×0; fall back to
+    // the initial viewport estimate so the windowed slice still renders and stays bounded.
+    if (rect.height === 0 && rect.width === 0) {
+      cb(INITIAL_VIEWPORT)
+    } else {
+      cb(rect)
+    }
+  })
+}
+
+/** Lightweight project glyph backed by the hoisted `projectStyles` map (no per-row `useQuery`). */
+function RowProjectIcon({ style, className }: { style: ProjectStyle | undefined; className?: string }) {
+  const Icon = iconFor(style?.icon)
+  return <Icon className={cn('shrink-0', colorFor(style?.color), className)} aria-hidden />
+}
+
+/**
+ * Lazy row overflow menu: renders a plain lightweight button while closed and only mounts Radix
+ * `DropdownMenu` + items when opened, avoiding hundreds/thousands of mounted menu portals.
+ */
+function RowOverflowMenu({
+  item,
+  deletePending,
+  onOpen,
+  onAttach,
+  onDelete,
+}: {
+  item: LibraryRow
+  deletePending: boolean
+  onOpen: (item: LibraryRow) => void
+  onAttach: (ref: AttachRef) => void
+  onDelete: (item: LibraryRow) => void
+}) {
+  const [open, setOpen] = useState(false)
+
+  const triggerClass =
+    'inline-flex size-7 items-center justify-center rounded-md text-fg-secondary opacity-0 hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100'
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        aria-label={`Actions for ${item.title}`}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        onClick={() => setOpen(true)}
+        className={triggerClass}
+      >
+        <MoreHorizontal className="size-4" aria-hidden />
+      </button>
+    )
+  }
+
+  const attachRef = item.attachRef ?? null
+  const allowPopout = Boolean(item.popout)
+  const allowDelete = Boolean(item.onDelete)
+
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
+        <button type="button" aria-label={`Actions for ${item.title}`} className={triggerClass}>
+          <MoreHorizontal className="size-4" aria-hidden />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => onOpen(item)}>
+          <ExternalLink /> Open
+        </DropdownMenuItem>
+        {allowPopout && (
+          <DropdownMenuItem onSelect={() => item.popout?.()}>
+            <AppWindow /> Open in new window
+          </DropdownMenuItem>
+        )}
+        {attachRef && (
+          <DropdownMenuItem onSelect={() => onAttach(attachRef)}>
+            <Paperclip /> Attach to chat…
+          </DropdownMenuItem>
+        )}
+        {item.copyIdToast && (
+          <DropdownMenuItem
+            onSelect={() => {
+              void navigator.clipboard?.writeText(item.id)
+              toast(item.copyIdToast!)
+            }}
+          >
+            <Copy /> Copy ID
+          </DropdownMenuItem>
+        )}
+        {allowDelete && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" disabled={deletePending} onSelect={() => onDelete(item)}>
+              <Trash2 /> Delete
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+interface LibraryRowItemProps {
+  item: LibraryRow
+  itemKey: string
+  top: number
+  now: number
+  projectStyle: ProjectStyle | undefined
+  deletePending: boolean
+  onOpen: (item: LibraryRow) => void
+  onSelectProject: (project: string) => void
+  onAttach: (ref: AttachRef) => void
+  onDelete: (item: LibraryRow) => void
+}
+
+const LibraryRowItem = memo(function LibraryRowItem({
+  item,
+  itemKey,
+  top,
+  now,
+  projectStyle,
+  deletePending,
+  onOpen,
+  onSelectProject,
+  onAttach,
+  onDelete,
+}: LibraryRowItemProps) {
+  const meta = TYPE_META[item.type]
+  const Icon = meta?.icon ?? FileText
+  const singular = meta?.singular ?? item.type
+  const tint = meta?.tint ?? FALLBACK_TINT
+  const rowStyle: CSSProperties = {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: '100%',
+    transform: `translateY(${top}px)`,
+  }
+
+  return (
+    <li
+      style={rowStyle}
+      data-library-row={itemKey}
+      data-library-type={item.type}
+      data-library-sub={item.sub || undefined}
+      className="group grid h-[44px] grid-cols-[28px_minmax(0,1fr)_auto_32px] items-center gap-2.5 border-b border-border-subtle/70 px-3 [contain:content] hover:bg-layer-2/70 @md:grid-cols-[28px_minmax(0,1.5fr)_110px_76px_32px] @xl:grid-cols-[28px_minmax(0,1.5fr)_minmax(0,1fr)_120px_76px_32px]"
+    >
+      {/* Type icon badge */}
+      <span
+        title={singular}
+        className={cn('inline-flex size-7 shrink-0 items-center justify-center rounded-md', tint)}
+      >
+        {item.busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Icon className="size-3.5" aria-hidden />}
+      </span>
+
+      {/* Clickable title + small type & status pills */}
+      <button
+        type="button"
+        onClick={() => onOpen(item)}
+        className="flex min-w-0 items-center gap-2 text-left outline-none focus-visible:underline"
+      >
+        <span className="min-w-0 truncate text-[13px] font-medium text-foreground">{item.title}</span>
+        <span className="shrink-0 rounded-full border border-border-subtle bg-layer-1 px-1.5 py-0.5 text-[10.5px] leading-none text-fg-secondary">
+          {item.sub && item.sub !== item.type ? `${singular} · ${item.sub}` : singular}
+        </span>
+        {item.badge && (
+          <span
+            className={cn(
+              'hidden shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10.5px] leading-none font-medium @sm:inline-flex',
+              item.statusTone === 'live'
+                ? 'bg-success/15 text-success'
+                : item.statusTone === 'error'
+                  ? 'bg-danger/15 text-danger'
+                  : item.statusTone === 'warn'
+                    ? 'bg-warning/15 text-warning'
+                    : 'bg-layer-2 text-fg-secondary',
+            )}
+          >
+            {item.statusTone === 'live' && <span className="size-1.5 rounded-full bg-current" aria-hidden />}
+            {item.badge}
+          </span>
+        )}
+      </button>
+
+      {/* Meta / Details column on wide panes */}
+      <div className="hidden min-w-0 items-center gap-1.5 text-xs text-fg-secondary @xl:flex">
+        {item.meta ? <span className="truncate">{item.meta}</span> : <span className="text-fg-tertiary">—</span>}
+      </div>
+
+      {/* Project column on medium+ panes */}
+      <div className="hidden min-w-0 items-center @md:flex">
+        {item.project ? (
+          <button
+            type="button"
+            title={`Filter by project ${item.project}`}
+            onClick={() => onSelectProject(item.project!)}
+            className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-xs text-fg-secondary hover:bg-layer-2 hover:text-foreground"
+          >
+            <RowProjectIcon style={projectStyle} className="size-3" />
+            <span className="truncate">{item.project}</span>
+          </button>
+        ) : (
+          <span className="px-1 text-xs text-fg-tertiary">—</span>
+        )}
+      </div>
+
+      {/* Relative updated time */}
+      <div
+        className="shrink-0 text-right text-xs text-fg-tertiary tabular-nums"
+        title={item.updatedAt ? fullAt(item.updatedAt) : undefined}
+      >
+        {formatRelativeUpdated(item.updatedAt, now)}
+      </div>
+
+      {/* Lazy row overflow menu */}
+      <div className="flex justify-end">
+        <RowOverflowMenu
+          item={item}
+          deletePending={deletePending}
+          onOpen={onOpen}
+          onAttach={onAttach}
+          onDelete={onDelete}
+        />
+      </div>
+    </li>
+  )
+})
 
 /**
  * `/library`: unified dense Library view combining Design C's token omnibox with Design A's
- * multi-select type chips, Project/Updated/Sort filters, and scannable item list.
+ * multi-select type chips, Project/Updated/Sort filters, and virtualized scannable item list.
  *
  * Secrets (local vault and external connections) are excluded from the list, chips, counts,
  * tokens, and search; only a quiet lock-icon "Secrets vault →" link opens `/secrets`.
@@ -103,9 +356,11 @@ export function UnifiedLibrary() {
   const mac = isMacDesktop()
 
   const [filter, setFilter] = useState<LibraryFilterState>(INITIAL_FILTER_STATE)
+  const deferredFilter = useDeferredValue(filter)
   const [now, setNow] = useState(() => Date.now())
   const [attaching, setAttaching] = useState<AttachRef | null>(null)
   const [launchingLocalTerminal, setLaunchingLocalTerminal] = useState(false)
+  const listRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     useOnboarding.getState().markVisited('library')
@@ -126,25 +381,51 @@ export function UnifiedLibrary() {
     updated: activeUpdated,
   } = useMemo(() => readFilterValues(filter.tokens), [filter.tokens])
 
+  const deferredUpdated = useMemo(() => readFilterValues(deferredFilter.tokens).updated, [deferredFilter.tokens])
+
   const {
     items: allItems,
     availableTypes,
     projects,
+    projectStyles = EMPTY_PROJECT_STYLES,
     canSecrets,
     capabilities,
     isLoading,
     loadingNotices,
   } = useLibraryItems({ activeTypes, activeSubs })
 
+  // Only pass ticking `now` into `applyLibraryFilter` when an `updated:` filter is active.
+  const filterNow = deferredUpdated ? now : 0
   const { items: rows, counts } = useMemo(
-    () => applyLibraryFilter(allItems, filter, now, DEFAULT_LIBRARY_REGISTRY),
-    [allItems, filter, now],
+    () => applyLibraryFilter(allItems, deferredFilter, filterNow, DEFAULT_LIBRARY_REGISTRY),
+    [allItems, deferredFilter, filterNow],
   )
 
   const activeSubTypes = useMemo(
     () => (activeTypes.size > 0 ? getSubTypesForTypes(activeTypes, DEFAULT_LIBRARY_REGISTRY) : []),
     [activeTypes],
   )
+
+  const rowVirtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => listRef.current,
+    estimateSize: () => LIBRARY_ROW_HEIGHT,
+    overscan: 10,
+    getItemKey: (index) => {
+      const item = rows[index]
+      return item ? rowKey(item) : index
+    },
+    initialRect: INITIAL_VIEWPORT,
+    observeElementRect: observeListRect,
+  })
+
+  // Reset scroll offset to top when filter criteria or sort change.
+  useEffect(() => {
+    const el = listRef.current
+    if (el && el.scrollTop !== 0) {
+      el.scrollTop = 0
+    }
+  }, [deferredFilter])
 
   const canRecord = useCanRecord()
 
@@ -181,10 +462,19 @@ export function UnifiedLibrary() {
     onSuccess: (_res, item) => toast(`Deleted ${item.title}`),
     onError: (e) => toast.error(e instanceof Error ? e.message : String(e)),
   })
+  const deleteMutateRef = useRef(deleteItemMut.mutate)
+  deleteMutateRef.current = deleteItemMut.mutate
 
-  const setTokens = (tokens: FilterToken[]) => setFilter((prev) => ({ ...prev, tokens }))
-  const setText = (text: string) => setFilter((prev) => ({ ...prev, text }))
-  const setSort = (sort: LibrarySort) => setFilter((prev) => ({ ...prev, sort }))
+  const setTokens = useCallback((tokens: FilterToken[]) => setFilter((prev) => ({ ...prev, tokens })), [])
+  const setText = useCallback((text: string) => setFilter((prev) => ({ ...prev, text })), [])
+  const setSort = useCallback((sort: LibrarySort) => setFilter((prev) => ({ ...prev, sort })), [])
+  const handleOpenRow = useCallback((item: LibraryRow) => item.open(), [])
+  const handleSelectProject = useCallback(
+    (project: string) => setFilter((prev) => ({ ...prev, tokens: setProjectToken(prev.tokens, project) })),
+    [],
+  )
+  const handleAttach = useCallback((ref: AttachRef) => setAttaching(ref), [])
+  const handleDelete = useCallback((item: LibraryRow) => deleteMutateRef.current(item), [])
 
   const isDirty = filter.tokens.length > 0 || filter.text.trim().length > 0
   const hasCustomUpdated =
@@ -198,6 +488,8 @@ export function UnifiedLibrary() {
     capabilities.skill ||
     capabilities.terminal ||
     canRecord
+
+  const virtualItems = rowVirtualizer.getVirtualItems()
 
   return (
     <article className="@container flex min-h-0 min-w-0 flex-1 flex-col" data-unified-library>
@@ -230,7 +522,7 @@ export function UnifiedLibrary() {
             <Link
               to="/secrets"
               data-secrets-vault-link
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-fg-secondary transition-colors hover:bg-layer-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-fg-secondary hover:bg-layer-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
             >
               <Lock className="size-3.5 shrink-0" aria-hidden />
               <span className="hidden @md:inline">Secrets vault</span>
@@ -307,12 +599,13 @@ export function UnifiedLibrary() {
         </div>
       </header>
 
-      {/* Design A multi-select type chip strip with live counts */}
-      <div
-        role="group"
+      {/* Design A multi-select type chip strip with live counts and overflow scroll indicators */}
+      <ScrollableChipRow
         aria-label="Filter by item type"
-        data-library-type-chips
-        className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-subtle px-3 py-2 [scrollbar-width:none]"
+        dataAttr="data-library-type-chips"
+        fadeColor="var(--bg-page)"
+        className="shrink-0 border-b border-border-subtle"
+        trackClassName="gap-1.5 px-3 py-2"
       >
         <button
           type="button"
@@ -320,7 +613,7 @@ export function UnifiedLibrary() {
           aria-pressed={activeTypes.size === 0}
           onClick={() => setTokens(clearSubTokens(clearTypeTokens(filter.tokens)))}
           className={cn(
-            'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+            'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
             activeTypes.size === 0
               ? 'border-[var(--fg-accent)] bg-[var(--fg-accent)]/12 font-semibold text-[var(--fg-accent)]'
               : 'border-border-subtle bg-layer-1 text-fg-secondary hover:bg-layer-2 hover:text-foreground',
@@ -343,7 +636,7 @@ export function UnifiedLibrary() {
               aria-pressed={on}
               onClick={() => setTokens(toggleTypeToken(filter.tokens, type))}
               className={cn(
-                'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                 on
                   ? 'border-[var(--fg-accent)] bg-[var(--fg-accent)]/12 font-semibold text-[var(--fg-accent)]'
                   : 'border-border-subtle bg-layer-1 text-fg-secondary hover:bg-layer-2 hover:text-foreground',
@@ -355,12 +648,19 @@ export function UnifiedLibrary() {
             </button>
           )
         })}
-      </div>
+      </ScrollableChipRow>
 
       {/* Design A secondary filter strip: Sub-type pills (when applicable), Project, Updated, Reset, count, Sort */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle bg-layer-1/60 px-3 py-1.5">
         {activeSubTypes.length > 0 && (
-          <div role="group" aria-label="Filter by sub-type" data-library-sub-chips className="flex items-center gap-1">
+          <ScrollableChipRow
+            aria-label="Filter by sub-type"
+            dataAttr="data-library-sub-chips"
+            fadeColor="var(--bg-layer-1)"
+            compact
+            className="max-w-full"
+            trackClassName="gap-1"
+          >
             {activeSubTypes.map((st) => {
               const on = activeSubs.has(st.value)
               return (
@@ -371,7 +671,7 @@ export function UnifiedLibrary() {
                   aria-pressed={on}
                   onClick={() => setTokens(toggleSubToken(filter.tokens, st.value))}
                   className={cn(
-                    'inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-[11.5px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                    'inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-[11.5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                     on
                       ? 'border-[var(--fg-accent)] bg-[var(--fg-accent)]/12 font-semibold text-[var(--fg-accent)]'
                       : 'border-border-subtle bg-layer-1 text-fg-secondary hover:bg-layer-2 hover:text-foreground',
@@ -382,7 +682,7 @@ export function UnifiedLibrary() {
                 </button>
               )
             })}
-          </div>
+          </ScrollableChipRow>
         )}
 
         <Select
@@ -463,8 +763,8 @@ export function UnifiedLibrary() {
         <span />
       </div>
 
-      {/* Main dense unified list */}
-      <div className="min-h-0 flex-1 overflow-y-auto" data-library-list>
+      {/* Main dense unified virtualized list */}
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto" data-library-list>
         {isLoading ? (
           <div className="space-y-2 p-4">
             <Skeleton className="h-9 w-full" />
@@ -488,160 +788,28 @@ export function UnifiedLibrary() {
             )}
           </div>
         ) : (
-          <ul className="divide-y divide-border-subtle/70">
-            {rows.map((item) => {
-              const meta = TYPE_META[item.type]
-              const Icon = meta?.icon ?? FileText
-              const singular = meta?.singular ?? item.type
-              const tint = meta?.tint ?? FALLBACK_TINT
+          <ul
+            className="relative w-full"
+            style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+          >
+            {virtualItems.map((vItem) => {
+              const item = rows[vItem.index]
+              if (!item) return null
               const key = rowKey(item)
-              const attachRef = item.attachRef ?? null
-              const allowPopout = Boolean(item.popout)
-              const allowDelete = Boolean(item.onDelete)
-
               return (
-                <li
+                <LibraryRowItem
                   key={key}
-                  data-library-row={key}
-                  data-library-type={item.type}
-                  data-library-sub={item.sub || undefined}
-                  className="group relative grid grid-cols-[28px_minmax(0,1fr)_auto_32px] items-center gap-2.5 px-3 py-2 transition-colors hover:bg-layer-2/70 @md:grid-cols-[28px_minmax(0,1.5fr)_110px_76px_32px] @xl:grid-cols-[28px_minmax(0,1.5fr)_minmax(0,1fr)_120px_76px_32px]"
-                >
-                  {/* Type icon badge */}
-                  <span
-                    title={singular}
-                    className={cn(
-                      'inline-flex size-7 shrink-0 items-center justify-center rounded-md',
-                      tint,
-                    )}
-                  >
-                    {item.busy ? (
-                      <Loader2 className="size-3.5 animate-spin" aria-hidden />
-                    ) : (
-                      <Icon className="size-3.5" aria-hidden />
-                    )}
-                  </span>
-
-                  {/* Clickable title + small type & status pills */}
-                  <button
-                    type="button"
-                    onClick={() => item.open()}
-                    className="flex min-w-0 items-center gap-2 text-left outline-none focus-visible:underline"
-                  >
-                    <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
-                      {item.title}
-                    </span>
-                    <span className="shrink-0 rounded-full border border-border-subtle bg-layer-1 px-1.5 py-0.5 text-[10.5px] leading-none text-fg-secondary">
-                      {item.sub && item.sub !== item.type ? `${singular} · ${item.sub}` : singular}
-                    </span>
-                    {item.badge && (
-                      <span
-                        className={cn(
-                          'hidden shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10.5px] leading-none font-medium @sm:inline-flex',
-                          item.statusTone === 'live'
-                            ? 'bg-success/15 text-success'
-                            : item.statusTone === 'error'
-                              ? 'bg-danger/15 text-danger'
-                              : item.statusTone === 'warn'
-                                ? 'bg-warning/15 text-warning'
-                                : 'bg-layer-2 text-fg-secondary',
-                        )}
-                      >
-                        {item.statusTone === 'live' && (
-                          <span className="size-1.5 rounded-full bg-current" aria-hidden />
-                        )}
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-
-                  {/* Meta / Details column on wide panes */}
-                  <div className="hidden min-w-0 items-center gap-1.5 text-xs text-fg-secondary @xl:flex">
-                    {item.meta ? (
-                      <span className="truncate">{item.meta}</span>
-                    ) : (
-                      <span className="text-fg-tertiary">—</span>
-                    )}
-                  </div>
-
-                  {/* Project column on medium+ panes */}
-                  <div className="hidden min-w-0 items-center @md:flex">
-                    {item.project ? (
-                      <button
-                        type="button"
-                        title={`Filter by project ${item.project}`}
-                        onClick={() => setTokens(setProjectToken(filter.tokens, item.project ?? null))}
-                        className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-xs text-fg-secondary hover:bg-layer-2 hover:text-foreground"
-                      >
-                        <ProjectIcon project={item.project} className="size-3 shrink-0" />
-                        <span className="truncate">{item.project}</span>
-                      </button>
-                    ) : (
-                      <span className="px-1 text-xs text-fg-tertiary">—</span>
-                    )}
-                  </div>
-
-                  {/* Relative updated time */}
-                  <div
-                    className="shrink-0 text-right text-xs text-fg-tertiary tabular-nums"
-                    title={item.updatedAt ? fullAt(item.updatedAt) : undefined}
-                  >
-                    {formatRelativeUpdated(item.updatedAt, now)}
-                  </div>
-
-                  {/* Row overflow menu */}
-                  <div className="flex justify-end">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Actions for ${item.title}`}
-                          className="size-7 opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"
-                        >
-                          <MoreHorizontal className="size-4" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem onSelect={() => item.open()}>
-                          <ExternalLink /> Open
-                        </DropdownMenuItem>
-                        {allowPopout && (
-                          <DropdownMenuItem onSelect={() => item.popout?.()}>
-                            <AppWindow /> Open in new window
-                          </DropdownMenuItem>
-                        )}
-                        {attachRef && (
-                          <DropdownMenuItem onSelect={() => setAttaching(attachRef)}>
-                            <Paperclip /> Attach to chat…
-                          </DropdownMenuItem>
-                        )}
-                        {item.copyIdToast && (
-                          <DropdownMenuItem
-                            onSelect={() => {
-                              void navigator.clipboard?.writeText(item.id)
-                              toast(item.copyIdToast!)
-                            }}
-                          >
-                            <Copy /> Copy ID
-                          </DropdownMenuItem>
-                        )}
-                        {allowDelete && (
-                          <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              variant="destructive"
-                              disabled={deleteItemMut.isPending}
-                              onSelect={() => deleteItemMut.mutate(item)}
-                            >
-                              <Trash2 /> Delete
-                            </DropdownMenuItem>
-                          </>
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                </li>
+                  item={item}
+                  itemKey={key}
+                  top={vItem.start}
+                  now={now}
+                  projectStyle={item.project ? projectStyles[item.project] : undefined}
+                  deletePending={deleteItemMut.isPending}
+                  onOpen={handleOpenRow}
+                  onSelectProject={handleSelectProject}
+                  onAttach={handleAttach}
+                  onDelete={handleDelete}
+                />
               )
             })}
           </ul>

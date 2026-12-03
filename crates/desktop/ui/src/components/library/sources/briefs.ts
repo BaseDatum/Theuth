@@ -6,7 +6,7 @@ import { queryKeys } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
-import { parseDateMs } from './helpers'
+import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS, parseDateMs } from './helpers'
 
 export const briefsSource: LibrarySource = {
   type: 'brief',
@@ -19,14 +19,15 @@ export const briefsSource: LibrarySource = {
     const hasBriefQuery = useQuerySupport(['brief_list'])
     const canBriefs = supports(ctx.discovery, meetingRequirements) && hasBriefQuery
     const briefsQ = useQuery({
+      ...LIBRARY_QUERY_OPTIONS,
       enabled: canBriefs,
       queryKey: queryKeys.briefsList(null),
       queryFn: () => ctx.api.brief_list(null, 50),
     })
 
     const rows = useMemo<LibraryRow[]>(() => {
-      if (!canBriefs) return []
-      return (briefsQ.data ?? []).map((b) => {
+      if (!canBriefs || !briefsQ.data?.length) return EMPTY_ROWS
+      return briefsQ.data.map((b) => {
         const metaParts = [b.uses > 0 ? `used ${b.uses}x` : null, b.bullets[0] ?? null].filter(Boolean)
         return {
           key: `brief:${b.id}`,
@@ -47,12 +48,12 @@ export const briefsSource: LibrarySource = {
       })
     }, [canBriefs, briefsQ.data, ctx.navigate, ctx.api, ctx.queryClient])
 
-    return {
-      rows,
-      loading: canBriefs && briefsQ.isPending,
-      fetching: canBriefs && briefsQ.isFetching,
-      error: briefsQ.error ?? undefined,
-      available: canBriefs,
-    }
+    const loading = canBriefs && briefsQ.isPending
+    const fetching = canBriefs && briefsQ.isFetching
+    const error = briefsQ.error ?? undefined
+    return useMemo(
+      () => ({ rows, loading, fetching, error, available: canBriefs }),
+      [rows, loading, fetching, error, canBriefs],
+    )
   },
 }

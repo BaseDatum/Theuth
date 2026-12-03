@@ -10,7 +10,7 @@ import { queryKeys } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
-import { parseDateMs } from './helpers'
+import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS, parseDateMs } from './helpers'
 
 export const meetingsSource: LibrarySource = {
   type: 'meeting',
@@ -23,13 +23,14 @@ export const meetingsSource: LibrarySource = {
     const hasMeetingQuery = useQuerySupport(['meeting_list'])
     const canMeetings = supports(ctx.discovery, meetingRequirements) && hasMeetingQuery
     const meetingsQ = useQuery({
+      ...LIBRARY_QUERY_OPTIONS,
       ...meetingsQuery(ctx.api, null),
       enabled: canMeetings,
     })
 
     const rows = useMemo<LibraryRow[]>(() => {
-      if (!canMeetings) return []
-      return (meetingsQ.data ?? []).map((m) => {
+      if (!canMeetings || !meetingsQ.data?.length) return EMPTY_ROWS
+      return meetingsQ.data.map((m) => {
         const st = stateLabel(m.state)
         const metaParts = [m.process_name || null, m.duration_ms ? duration(m.duration_ms) : null].filter(Boolean)
         return {
@@ -56,12 +57,12 @@ export const meetingsSource: LibrarySource = {
       })
     }, [canMeetings, meetingsQ.data, ctx.navigate, ctx.canPopout, ctx.api, ctx.queryClient])
 
-    return {
-      rows,
-      loading: canMeetings && meetingsQ.isPending,
-      fetching: canMeetings && meetingsQ.isFetching,
-      error: meetingsQ.error ?? undefined,
-      available: canMeetings,
-    }
+    const loading = canMeetings && meetingsQ.isPending
+    const fetching = canMeetings && meetingsQ.isFetching
+    const error = meetingsQ.error ?? undefined
+    return useMemo(
+      () => ({ rows, loading, fetching, error, available: canMeetings }),
+      [rows, loading, fetching, error, canMeetings],
+    )
   },
 }
