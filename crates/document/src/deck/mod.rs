@@ -72,6 +72,9 @@ pub const MAX_SECTION_CONTENT_BYTES: usize = 256 * 1024;
 /// Maximum OpenUI section source bytes (64 KiB).
 pub const MAX_OPENUI_CONTENT_BYTES: usize = 64 * 1024;
 
+/// Maximum `model_3d` section `.scene3d` template bytes (256 KiB, `MAX_SPEC_BYTES`, contract §8).
+pub const MAX_MODEL3D_CONTENT_BYTES: usize = 256 * 1024;
+
 /// Maximum content bytes stored inside a single history entry (16 KiB excerpt for large sections).
 pub const MAX_HISTORY_CONTENT_BYTES: usize = 16 * 1024;
 
@@ -141,6 +144,9 @@ pub enum SectionKind {
     Html,
     /// Restricted interactive OpenUI Lang section (capped at 64 KiB, Deck synthetic catalog only).
     Openui,
+    /// Templated `.scene3d` 3D data visualization section (design 236 §8.3, contract §8; never evaluates forma).
+    #[serde(rename = "model_3d")]
+    Model3d,
 }
 
 impl SectionKind {
@@ -150,6 +156,7 @@ impl SectionKind {
             Self::Note => "note",
             Self::Html => "html",
             Self::Openui => "openui",
+            Self::Model3d => "model_3d",
         }
     }
 
@@ -159,6 +166,7 @@ impl SectionKind {
             "note" => Some(Self::Note),
             "html" => Some(Self::Html),
             "openui" => Some(Self::Openui),
+            "model_3d" => Some(Self::Model3d),
             _ => None,
         }
     }
@@ -166,13 +174,14 @@ impl SectionKind {
     pub fn max_content_bytes(self) -> usize {
         match self {
             Self::Openui => MAX_OPENUI_CONTENT_BYTES,
+            Self::Model3d => MAX_MODEL3D_CONTENT_BYTES,
             Self::JsonRender | Self::Note | Self::Html => MAX_SECTION_CONTENT_BYTES,
         }
     }
 
     pub fn default_col_span(self) -> u32 {
         match self {
-            Self::JsonRender | Self::Html | Self::Openui => 6,
+            Self::JsonRender | Self::Html | Self::Openui | Self::Model3d => 6,
             Self::Note => 12,
         }
     }
@@ -4343,5 +4352,24 @@ mod tests {
         assert_eq!(snap.sections[0].id, s3.id);
         assert_eq!(snap.sections[0].height, Some(2000));
         assert!(snap.archived_sections.is_empty());
+    }
+
+    #[tokio::test]
+    async fn model3d_section_kind_wire_tag_cap_and_span() {
+        assert_eq!(SectionKind::parse("model_3d"), Some(SectionKind::Model3d));
+        assert_eq!(SectionKind::Model3d.as_str(), "model_3d");
+        assert_eq!(SectionKind::Model3d.default_col_span(), 6);
+        assert_eq!(
+            SectionKind::Model3d.max_content_bytes(),
+            MAX_MODEL3D_CONTENT_BYTES
+        );
+        assert_eq!(
+            serde_json::to_value(SectionKind::Model3d).unwrap(),
+            json!("model_3d")
+        );
+        assert_eq!(
+            serde_json::from_value::<SectionKind>(json!("model_3d")).unwrap(),
+            SectionKind::Model3d
+        );
     }
 }

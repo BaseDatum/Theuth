@@ -168,6 +168,7 @@ fn evaluate_section_bind(
         SectionKind::Openui => evaluate_openui(sec, bind, frame, last_frame_at),
         SectionKind::Note => evaluate_note(sec, bind, frame, last_frame_at),
         SectionKind::Html => evaluate_html(sec, bind, frame, last_frame_at),
+        SectionKind::Model3d => evaluate_model3d(sec, bind, frame, last_frame_at),
     }
 }
 
@@ -721,6 +722,392 @@ fn evaluate_html(
     }
 }
 
+fn resolve_model3d_path<'a>(slice: &'a Value, path: &str) -> Option<&'a Value> {
+    if let Some(v) = resolve_path(slice, path) {
+        return Some(v);
+    }
+    if let Some(rest) = path.strip_prefix("data.")
+        && slice.as_object().is_some_and(|m| !m.contains_key("data"))
+    {
+        return resolve_path(slice, rest);
+    }
+    None
+}
+
+fn format_scalar_value(val: &Value) -> String {
+    match val {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Null => String::new(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn interpolate_model3d_string(input: &str, slice: &Value) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inside = &after[..end];
+        let (raw_path, fallback) = match inside.split_once('|') {
+            Some((p, d)) => (p.trim(), Some(d)),
+            None => (inside.trim(), None),
+        };
+        if let Some(val) = resolve_model3d_path(slice, raw_path) {
+            if !val.is_null() {
+                out.push_str(&format_scalar_value(val));
+            } else if let Some(fb) = fallback {
+                out.push_str(fb);
+            }
+        } else if let Some(fb) = fallback {
+            out.push_str(fb);
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn interpolate_model3d_ast(node: &Value, slice: &Value) -> Value {
+    match node {
+        Value::String(s) => {
+            if let Some(inner) = s.strip_prefix("{{").and_then(|t| t.strip_suffix("}}"))
+                && !inner.contains("{{")
+                && !inner.contains("}}")
+            {
+                let (raw_path, fallback) = match inner.split_once('|') {
+                    Some((p, d)) => (p.trim(), Some(d)),
+                    None => (inner.trim(), None),
+                };
+                if let Some(val) = resolve_model3d_path(slice, raw_path)
+                    && !val.is_null()
+                {
+                    return val.clone();
+                }
+                if let Some(fb) = fallback {
+                    return serde_json::from_str::<Value>(fb)
+                        .unwrap_or_else(|_| Value::String(fb.to_owned()));
+                }
+                return Value::Null;
+            }
+            Value::String(interpolate_model3d_string(s, slice))
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| interpolate_model3d_ast(item, slice))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k.clone(), interpolate_model3d_ast(v, slice));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Interpolate a Deck `model_3d` `.scene3d` template against `slice` (design 236 §8.3, contract §8).
+///
+/// Handles both valid-JSON templates with string placeholders (`"distance": "{{data.dist}}"`,
+/// `"points": "{{data.pts}}"`) and raw-JSON templates with unquoted holes (`"distance": {{data.dist}}`).
+/// Never evaluates forma scripts.
+pub fn interpolate_model3d_template(template: &str, slice: &Value) -> String {
+    if let Ok(parsed) = serde_json::from_str::<Value>(template) {
+        let interpolated = interpolate_model3d_ast(&parsed, slice);
+        return serde_json::to_string(&interpolated).unwrap_or_else(|_| template.to_owned());
+    }
+    // Raw-template path for unquoted `{{path}}` holes (e.g. `"distance": {{data.dist}}`).
+    let mut out = String::with_capacity(template.len());
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+                let ch = template[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+                continue;
+            }
+            if b == b'\\' {
+                escaped = true;
+                out.push('\\');
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_string = false;
+                out.push('"');
+                i += 1;
+                continue;
+            }
+        } else if b == b'"' {
+            in_string = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if template[i..].starts_with("{{")
+            && let Some(rel_end) = template[i + 2..].find("}}")
+        {
+            let inside = &template[i + 2..i + 2 + rel_end];
+            let (raw_path, fallback) = match inside.split_once('|') {
+                Some((p, d)) => (p.trim(), Some(d)),
+                None => (inside.trim(), None),
+            };
+            let resolved = resolve_model3d_path(slice, raw_path);
+            if in_string {
+                let text = match resolved {
+                    Some(v) if !v.is_null() => format_scalar_value(v),
+                    _ => fallback.unwrap_or("").to_owned(),
+                };
+                if let Ok(encoded) = serde_json::to_string(&text) {
+                    out.push_str(&encoded[1..encoded.len() - 1]);
+                }
+            } else {
+                match resolved {
+                    Some(v) if !v.is_null() => {
+                        out.push_str(&serde_json::to_string(v).unwrap_or_else(|_| "null".into()));
+                    }
+                    _ => {
+                        if let Some(fb) = fallback {
+                            out.push_str(fb.trim());
+                        } else {
+                            out.push_str("null");
+                        }
+                    }
+                }
+            }
+            i += 2 + rel_end + 2;
+            continue;
+        }
+        let ch = template[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Evaluate a Deck `model_3d` section against the latest frame (design 236 §8.3, contract §8).
+///
+/// Interpolates `{{path}}` holes against the frame, parses as `Scene3d`, validates caps and
+/// legality (`surface::parse_and_validate_scene3d`, mirror of `theuth_3d::spec::validate`), and
+/// returns a `SectionBindReport` with layer counts on success or the first `SpecError` at its
+/// JSON pointer on failure.
+// 236-MIRROR(P3): validates via `surface::parse_and_validate_scene3d` (exact mirror of
+// `theuth_3d::spec::validate` because `surface` and `decks` do not depend on `theuth-3d`).
+fn evaluate_model3d(
+    sec: &DeckSection,
+    bind: Option<String>,
+    frame: Option<&Value>,
+    last_frame_at: Option<String>,
+) -> SectionBindReport {
+    let template_paths = extract_template_paths(&sec.content);
+    let has_any_binding = bind.is_some() || !template_paths.is_empty();
+
+    if !has_any_binding {
+        return match surface::parse_and_validate_scene3d(&sec.content) {
+            Ok(scene) => SectionBindReport {
+                section_id: sec.id.clone(),
+                title: sec.title.clone(),
+                kind: sec.kind,
+                bind: None,
+                status: BindStatus::Static,
+                last_frame_at,
+                detail: Some(format!(
+                    "ok · {} layers · {} points (static model_3d spec)",
+                    scene.layers.len(),
+                    scene.summary_point_count()
+                )),
+                binds: Vec::new(),
+            },
+            Err(err) => {
+                let detail = if err.path.is_empty() {
+                    err.message
+                } else {
+                    format!("{}: {}", err.path, err.message)
+                };
+                SectionBindReport {
+                    section_id: sec.id.clone(),
+                    title: sec.title.clone(),
+                    kind: sec.kind,
+                    bind: None,
+                    status: BindStatus::Unsupported,
+                    last_frame_at,
+                    detail: Some(detail),
+                    binds: Vec::new(),
+                }
+            }
+        };
+    }
+
+    let Some(frame_val) = frame else {
+        let binds = template_paths
+            .into_iter()
+            .enumerate()
+            .map(|(idx, path)| ElementBindEntry {
+                element: format!("template:{idx}"),
+                path,
+                status: BindStatus::NoFrame,
+            })
+            .collect();
+        return SectionBindReport {
+            section_id: sec.id.clone(),
+            title: sec.title.clone(),
+            kind: sec.kind,
+            bind,
+            status: BindStatus::NoFrame,
+            last_frame_at,
+            detail: Some("no frame emitted yet".into()),
+            binds,
+        };
+    };
+
+    let slice = match bind.as_deref() {
+        Some(dk) => match resolve_path(frame_val, dk) {
+            Some(v) => v,
+            None => {
+                let binds = template_paths
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, path)| ElementBindEntry {
+                        element: format!("template:{idx}"),
+                        path,
+                        status: BindStatus::MissingKey,
+                    })
+                    .collect();
+                return SectionBindReport {
+                    section_id: sec.id.clone(),
+                    title: sec.title.clone(),
+                    kind: sec.kind,
+                    bind: Some(dk.to_owned()),
+                    status: BindStatus::MissingKey,
+                    last_frame_at,
+                    detail: Some(format!("frame is missing data_key `{dk}`")),
+                    binds,
+                };
+            }
+        },
+        None => frame_val,
+    };
+
+    // If `data_key` is set and there are no template holes, treat the slice itself as a Scene3d spec.
+    if bind.is_some() && template_paths.is_empty() {
+        let raw = serde_json::to_string(slice).unwrap_or_default();
+        return match surface::parse_and_validate_scene3d(&raw) {
+            Ok(scene) => SectionBindReport {
+                section_id: sec.id.clone(),
+                title: sec.title.clone(),
+                kind: sec.kind,
+                bind,
+                status: BindStatus::Bound,
+                last_frame_at,
+                detail: Some(format!(
+                    "ok · {} layers · {} points",
+                    scene.layers.len(),
+                    scene.summary_point_count()
+                )),
+                binds: Vec::new(),
+            },
+            Err(err) => {
+                let detail = if err.path.is_empty() {
+                    err.message
+                } else {
+                    format!("{}: {}", err.path, err.message)
+                };
+                SectionBindReport {
+                    section_id: sec.id.clone(),
+                    title: sec.title.clone(),
+                    kind: sec.kind,
+                    bind,
+                    status: BindStatus::Unsupported,
+                    last_frame_at,
+                    detail: Some(detail),
+                    binds: Vec::new(),
+                }
+            }
+        };
+    }
+
+    let mut missing = Vec::new();
+    let mut binds = Vec::with_capacity(template_paths.len());
+    for (idx, path) in template_paths.iter().enumerate() {
+        let found = resolve_model3d_path(slice, path).is_some();
+        if !found {
+            missing.push(path.as_str());
+        }
+        binds.push(ElementBindEntry {
+            element: format!("template:{idx}"),
+            path: path.clone(),
+            status: if found {
+                BindStatus::Bound
+            } else {
+                BindStatus::MissingKey
+            },
+        });
+    }
+
+    if !missing.is_empty() {
+        return SectionBindReport {
+            section_id: sec.id.clone(),
+            title: sec.title.clone(),
+            kind: sec.kind,
+            bind,
+            status: BindStatus::MissingKey,
+            last_frame_at,
+            detail: Some(format!("missing template path(s): {}", missing.join(", "))),
+            binds,
+        };
+    }
+
+    let interpolated = interpolate_model3d_template(&sec.content, slice);
+    match surface::parse_and_validate_scene3d(&interpolated) {
+        Ok(scene) => SectionBindReport {
+            section_id: sec.id.clone(),
+            title: sec.title.clone(),
+            kind: sec.kind,
+            bind,
+            status: BindStatus::Bound,
+            last_frame_at,
+            detail: Some(format!(
+                "ok · {} layers · {} points",
+                scene.layers.len(),
+                scene.summary_point_count()
+            )),
+            binds,
+        },
+        Err(err) => {
+            let detail = if err.path.is_empty() {
+                err.message
+            } else {
+                format!("{}: {}", err.path, err.message)
+            };
+            SectionBindReport {
+                section_id: sec.id.clone(),
+                title: sec.title.clone(),
+                kind: sec.kind,
+                bind,
+                status: BindStatus::Unsupported,
+                last_frame_at,
+                detail: Some(detail),
+                binds,
+            }
+        }
+    }
+}
+
 fn json_kind_label(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
@@ -1056,5 +1443,67 @@ mod tests {
         assert_eq!(errs[0].line, Some(4));
         assert_eq!(errs[0].column, Some(12));
         assert_eq!(errs[0].code.as_deref(), Some("unsupported-operator"));
+    }
+
+    #[test]
+    fn bind_report_model3d_interpolates_validates_and_reports_errors() {
+        let template = r##"{
+            "v": 1,
+            "title": "Run {{data.run}}",
+            "camera": {
+                "mode": "perspective",
+                "target": [0, 0, 0],
+                "distance": "{{data.distance}}",
+                "yaw": 35,
+                "pitch": 18,
+                "fov": 42
+            },
+            "layers": [
+                { "kind": "points", "points": "{{data.points}}", "color": "#7fb2ff", "size": 3 }
+            ]
+        }"##;
+        let sec = make_sec("m1", SectionKind::Model3d, template, None);
+
+        // 1. No frame yet -> NoFrame.
+        let r0 = compute_bind_report(std::slice::from_ref(&sec), None, None);
+        assert_eq!(r0[0].status, BindStatus::NoFrame);
+        assert_eq!(r0[0].binds.len(), 3);
+
+        // 2. Valid frame -> Bound with layer/point summary.
+        let good_frame = json!({
+            "data": {
+                "run": "42",
+                "distance": 4.5,
+                "points": [[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]]
+            }
+        });
+        let r1 = compute_bind_report(std::slice::from_ref(&sec), Some(&good_frame), None);
+        assert_eq!(r1[0].status, BindStatus::Bound, "{:?}", r1[0].detail);
+        let detail = r1[0].detail.as_deref().unwrap_or("");
+        assert!(detail.contains("1 layers"), "{detail}");
+        assert!(detail.contains("2 points"), "{detail}");
+
+        // 3. Bad frame value (negative distance) -> Unsupported with JSON pointer error.
+        let bad_frame = json!({
+            "data": {
+                "run": "43",
+                "distance": -5.0,
+                "points": [[0.0, 0.0, 0.0]]
+            }
+        });
+        let r2 = compute_bind_report(std::slice::from_ref(&sec), Some(&bad_frame), None);
+        assert_eq!(r2[0].status, BindStatus::Unsupported);
+        let err_detail = r2[0].detail.as_deref().unwrap_or("");
+        assert!(err_detail.contains("/camera/distance"), "{err_detail}");
+
+        // 4. Unquoted hole template also interpolates cleanly.
+        let unquoted = r##"{"v":1,"camera":{"mode":"perspective","target":[0,0,0],"distance":{{data.x}},"yaw":35,"pitch":18},"layers":[{"kind":"points","points":[[0,0,0]],"color":"#7fb2ff"}]}"##;
+        let sec_unquoted = make_sec("m2", SectionKind::Model3d, unquoted, None);
+        let r3 = compute_bind_report(&[sec_unquoted], Some(&json!({ "x": 3.2 })), None);
+        assert_eq!(r3[0].status, BindStatus::Bound, "{:?}", r3[0].detail);
+
+        // 5. Missing template path -> MissingKey.
+        let r4 = compute_bind_report(std::slice::from_ref(&sec), Some(&json!({ "data": { "run": "1" } })), None);
+        assert_eq!(r4[0].status, BindStatus::MissingKey);
     }
 }

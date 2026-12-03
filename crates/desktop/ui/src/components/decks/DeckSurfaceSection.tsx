@@ -1,10 +1,13 @@
 import { jsonrepair } from 'jsonrepair'
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
+import { parseScene3dJson, sceneSummaryLine } from '@/components/chat/Model3dFence'
 import { BareSurface } from '@/components/chat/surface/bare'
 import { DeckInteractContext, type DeckInteractContextValue } from '@/components/chat/surface/deck-context'
 import { JsonRenderFence, type JsonRenderFenceProps } from '@/components/chat/surface/JsonRenderFence'
 import { parseSpec } from '@/components/chat/surface/parse'
 import { applyDeckBindings, isFullJsonRenderSpec, resolveBindPath } from './deck-bind'
+
+const LazyScene3DView = lazy(() => import('@/components/model3d/Scene3DView'))
 
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
 const PLACEHOLDER_RE = /\{\{([^}|]+?)(?:\|([^}]*))?\}\}/g
@@ -271,5 +274,232 @@ export function DeckSurfaceSection({ sectionId, template, data, dataKey, context
         <JsonRenderFence {...fenceProps} />
       )}
     </DeckInteractContext.Provider>
+  )
+}
+
+function lookupModel3dPath(slice: unknown, path: string): unknown {
+  const direct = lookupPath(slice, path)
+  if (direct !== undefined) return direct
+  if (
+    path.startsWith('data.') &&
+    slice !== null &&
+    typeof slice === 'object' &&
+    !Array.isArray(slice) &&
+    !Object.hasOwn(slice, 'data')
+  ) {
+    return lookupPath(slice, path.slice('data.'.length))
+  }
+  return undefined
+}
+
+function interpolateModel3dAst(node: unknown, slice: unknown): unknown {
+  if (typeof node === 'string') {
+    const exact = EXACT_PLACEHOLDER_RE.exec(node)
+    if (exact) {
+      const val = lookupModel3dPath(slice, exact[1]!.trim())
+      if (val !== undefined && val !== null) {
+        return sanitizeStructuredValue(val)
+      }
+      const fb = exact[2]
+      if (fb !== undefined) {
+        try {
+          return JSON.parse(fb)
+        } catch {
+          return fb
+        }
+      }
+      return null
+    }
+    return node.replace(PLACEHOLDER_RE, (_m, rawPath: string, fallback?: string) => {
+      const val = lookupModel3dPath(slice, rawPath.trim())
+      return formatPlaceholderValue(val, fallback)
+    })
+  }
+  if (Array.isArray(node)) {
+    return node.map((item) => interpolateModel3dAst(item, slice))
+  }
+  if (node !== null && typeof node === 'object') {
+    const obj = node as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(obj)) {
+      if (FORBIDDEN_PATH_SEGMENTS.has(key)) continue
+      out[key] = interpolateModel3dAst(obj[key], slice)
+    }
+    return out
+  }
+  return node
+}
+
+/**
+ * Interpolate a Deck `model_3d` `.scene3d` template against the live frame (design 236 §8.3,
+ * contract §8). Supports both valid-JSON string placeholders (`"distance": "{{data.x}}"`) and
+ * unquoted holes (`"distance": {{data.x}}`). Never evaluates forma scripts.
+ */
+export function interpolateDeckModel3dTemplate(
+  template: string,
+  data: unknown,
+  dataKey?: string | null,
+): string {
+  const trimmedKey = typeof dataKey === 'string' && dataKey.trim() ? dataKey.trim() : null
+  const sliceRes = resolveBindPath(data, trimmedKey)
+  const sliceData = sliceRes.found ? sliceRes.value : trimmedKey ? null : data
+
+  if (trimmedKey && sliceRes.found && !template.includes('{{')) {
+    const v = sliceRes.value
+    if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      return JSON.stringify(sanitizeStructuredValue(v))
+    }
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(template)
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return JSON.stringify(interpolateModel3dAst(parsed, sliceData))
+    }
+  } catch {
+    // Fall through to raw-template hole substitution for unquoted `{{path}}` placeholders.
+  }
+
+  let out = ''
+  let i = 0
+  let inString = false
+  let escaped = false
+  while (i < template.length) {
+    const ch = template[i]!
+    if (inString) {
+      if (escaped) {
+        escaped = false
+        out += ch
+        i++
+        continue
+      }
+      if (ch === '\\') {
+        escaped = true
+        out += ch
+        i++
+        continue
+      }
+      if (ch === '"') {
+        inString = false
+        out += ch
+        i++
+        continue
+      }
+    } else if (ch === '"') {
+      inString = true
+      out += ch
+      i++
+      continue
+    }
+
+    if (template.startsWith('{{', i)) {
+      const end = template.indexOf('}}', i + 2)
+      if (end !== -1) {
+        const inside = template.slice(i + 2, end)
+        const pipe = inside.indexOf('|')
+        const rawPath = (pipe === -1 ? inside : inside.slice(0, pipe)).trim()
+        const fallback = pipe === -1 ? undefined : inside.slice(pipe + 1)
+        const val = lookupModel3dPath(sliceData, rawPath)
+        if (inString) {
+          const text = formatPlaceholderValue(val, fallback)
+          const encoded = JSON.stringify(text)
+          out += encoded === undefined ? '' : encoded.slice(1, -1)
+        } else if (val !== undefined && val !== null) {
+          const encoded = JSON.stringify(sanitizeStructuredValue(val))
+          out += encoded === undefined ? 'null' : encoded
+        } else {
+          out += fallback !== undefined ? fallback.trim() : 'null'
+        }
+        i = end + 2
+        continue
+      }
+    }
+
+    out += ch
+    i++
+  }
+  return out
+}
+
+type Model3dSectionProps = {
+  sectionId?: string
+  template: string
+  data: unknown
+  dataKey?: string | null
+  height?: number | null
+  bare?: boolean
+}
+
+/**
+ * Renders a Deck `model_3d` section (design 236 §8.3, contract §8): interpolates `{{path}}` holes
+ * against the live frame, validates as `.scene3d`, and mounts `Scene3DView` lazily. A bad frame
+ * value surfaces an inline section error card instead of a blank stage.
+ */
+export function DeckModel3dSection({
+  template,
+  data,
+  dataKey,
+  height,
+  bare,
+}: Model3dSectionProps) {
+  const [showSource, setShowSource] = useState(false)
+  const code = useMemo(
+    () => interpolateDeckModel3dTemplate(template, data, dataKey),
+    [template, data, dataKey],
+  )
+  const validation = useMemo(() => parseScene3dJson(code), [code])
+
+  if (!validation.ok) {
+    const detail = validation.at ? `${validation.at}: ${validation.msg}` : validation.msg
+    return (
+      <div
+        role="alert"
+        data-deck-model3d-error
+        data-deck-section-error
+        className="space-y-1.5 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger"
+      >
+        <div className="flex items-center justify-between gap-2 font-medium">
+          <span>Invalid 3D scene</span>
+          <button
+            type="button"
+            className="text-[11px] font-normal underline opacity-80 hover:opacity-100"
+            onClick={() => setShowSource((v) => !v)}
+          >
+            {showSource ? 'Hide spec' : 'Show spec'}
+          </button>
+        </div>
+        <p className="font-mono text-[11px] break-words text-danger/90">{detail}</p>
+        {showSource && (
+          <pre className="max-h-40 overflow-auto rounded bg-background/80 p-2 font-mono text-[11px] text-fg-secondary">
+            {code}
+          </pre>
+        )}
+      </div>
+    )
+  }
+
+  const effectiveHeight = height ?? 360
+  const summary = sceneSummaryLine(validation.spec)
+
+  return (
+    <div data-deck-model3d="live">
+      <span className="sr-only">
+        {validation.spec.title ? `${validation.spec.title} — ` : ''}
+        {summary}
+        {validation.spec.caption ? `. ${validation.spec.caption}` : ''}
+      </span>
+      <Suspense
+        fallback={
+          <div
+            style={{ height: effectiveHeight }}
+            className="flex items-center justify-center rounded-xl border border-border-subtle bg-layer-1 text-xs text-fg-tertiary"
+          >
+            Loading 3D scene…
+          </div>
+        }
+      >
+        <LazyScene3DView spec={validation.spec} height={effectiveHeight} bare={bare} />
+      </Suspense>
+    </div>
   )
 }

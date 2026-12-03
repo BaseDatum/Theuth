@@ -284,10 +284,10 @@ impl Tool for DeckReadTool {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct DeckSectionAddArgs {
     pub deck_id: String,
-    /// Section kind: `json_render`, `note`, `html`, or `openui` (restricted OpenUI Lang, 64 KiB cap).
+    /// Section kind: `json_render`, `note`, `html`, `openui` (restricted OpenUI Lang, 64 KiB cap), or `model_3d` (templated `.scene3d` spec, 256 KiB cap; never evaluates forma).
     pub kind: SectionKind,
     pub title: String,
-    /// Section body (`json-render` JSON with optional element `bind`, markdown note with `{{path}}`/fenced `json-render`/`mermaid`, strict-CSP HTML with `window.theuthDeck`, or OpenUI Lang using `$deck_data`/`$deck_status`).
+    /// Section body (`json-render` JSON with optional element `bind`, markdown note with `{{path}}`/fenced `json-render`/`mermaid`, strict-CSP HTML with `window.theuthDeck`, OpenUI Lang using `$deck_data`/`$deck_status`, or templated `.scene3d` JSON with `{{path}}` holes).
     pub content: String,
     /// Grid column span (1..=12).
     #[serde(default)]
@@ -313,7 +313,7 @@ impl Tool for DeckSectionAddTool {
     type Args = DeckSectionAddArgs;
 
     fn description(&self) -> String {
-        "Add one Deck section (`json_render`: `data_key` + element `bind` paths; `openui`: `$deck_data`/`$deck_status`; `note`: `{{path}}` + fenced `json-render`/`mermaid`; `html`: `window.theuthDeck` + theme vars, auto-sized up to optional `height` 80-2000 px).".into()
+        "Add one Deck section (`json_render`: `data_key` + element `bind` paths; `openui`: `$deck_data`/`$deck_status`; `note`: `{{path}}` + fenced `json-render`/`mermaid`; `html`: `window.theuthDeck` + theme vars, auto-sized up to optional `height` 80-2000 px; `model_3d`: templated `.scene3d` JSON with `{{path}}` holes, never evaluates forma).".into()
     }
 
     async fn call(&self, a: DeckSectionAddArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {

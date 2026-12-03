@@ -1120,7 +1120,8 @@ export function useDeckLive(deckId: string, pinnedSnapshotId?: string): DeckLive
       const dataKey = input.data_key ?? null
       const index = input.index ?? null
       const sec = api?.deck_section_add
-        ? await api.deck_section_add(targetDeckId, input.kind, input.title, input.content, colSpan, dataKey, index)
+        // 236-TEMP(wire): `method.decks.input.ts` regenerates with `"model_3d"` at integration.
+        ? await api.deck_section_add(targetDeckId, input.kind as Parameters<typeof api.deck_section_add>[1], input.title, input.content, colSpan, dataKey, index)
         : await callDeck<DeckSection>(client!, 'deck_section_add', [
             targetDeckId,
             input.kind,
