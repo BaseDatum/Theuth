@@ -27,6 +27,7 @@ import { Route as SearchRouteImport } from './routes/search'
 import { Route as SecretsRouteImport } from './routes/secrets'
 import { Route as TerminalsRouteImport } from './routes/terminals'
 import { Route as ToolsRouteImport } from './routes/tools'
+import { Route as VaultRouteImport } from './routes/vault'
 import { Route as WhiteboardsRouteImport } from './routes/whiteboards'
 import { Route as WorkspaceRouteImport } from './routes/workspace'
 import { Route as AgentsIndexRouteImport } from './routes/agents.index'
@@ -163,6 +164,11 @@ const TerminalsRoute = TerminalsRouteImport.update({
 const ToolsRoute = ToolsRouteImport.update({
   id: '/tools',
   path: '/tools',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const VaultRoute = VaultRouteImport.update({
+  id: '/vault',
+  path: '/vault',
   getParentRoute: () => rootRouteImport,
 } as any)
 const WhiteboardsRoute = WhiteboardsRouteImport.update({
@@ -420,6 +426,7 @@ export interface FileRoutesByFullPath {
   '/secrets': typeof SecretsRoute
   '/terminals': typeof TerminalsRoute
   '/tools': typeof ToolsRoute
+  '/vault': typeof VaultRoute
   '/whiteboards': typeof WhiteboardsRoute
   '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
@@ -486,6 +493,7 @@ export interface FileRoutesByTo {
   '/secrets': typeof SecretsRoute
   '/terminals': typeof TerminalsRoute
   '/tools': typeof ToolsRoute
+  '/vault': typeof VaultRoute
   '/whiteboards': typeof WhiteboardsRoute
   '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
@@ -554,6 +562,7 @@ export interface FileRoutesById {
   '/secrets': typeof SecretsRoute
   '/terminals': typeof TerminalsRoute
   '/tools': typeof ToolsRoute
+  '/vault': typeof VaultRoute
   '/whiteboards': typeof WhiteboardsRoute
   '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
@@ -623,6 +632,7 @@ export interface FileRouteTypes {
     | '/secrets'
     | '/terminals'
     | '/tools'
+    | '/vault'
     | '/whiteboards'
     | '/workspace'
     | '/agents/new'
@@ -689,6 +699,7 @@ export interface FileRouteTypes {
     | '/secrets'
     | '/terminals'
     | '/tools'
+    | '/vault'
     | '/whiteboards'
     | '/workspace'
     | '/agents/new'
@@ -756,6 +767,7 @@ export interface FileRouteTypes {
     | '/secrets'
     | '/terminals'
     | '/tools'
+    | '/vault'
     | '/whiteboards'
     | '/workspace'
     | '/agents/new'
@@ -824,6 +836,7 @@ export interface RootRouteChildren {
   SecretsRoute: typeof SecretsRoute
   TerminalsRoute: typeof TerminalsRoute
   ToolsRoute: typeof ToolsRoute
+  VaultRoute: typeof VaultRoute
   WhiteboardsRoute: typeof WhiteboardsRoute
   WorkspaceRoute: typeof WorkspaceRoute
   AgentsNewRoute: typeof AgentsNewRoute
@@ -993,6 +1006,13 @@ declare module '@tanstack/react-router' {
       path: '/tools'
       fullPath: '/tools'
       preLoaderRoute: typeof ToolsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/vault': {
+      id: '/vault'
+      path: '/vault'
+      fullPath: '/vault'
+      preLoaderRoute: typeof VaultRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/whiteboards': {
@@ -1398,6 +1418,7 @@ const rootRouteChildren: RootRouteChildren = {
   SecretsRoute: SecretsRoute,
   TerminalsRoute: TerminalsRoute,
   ToolsRoute: ToolsRoute,
+  VaultRoute: VaultRoute,
   WhiteboardsRoute: WhiteboardsRoute,
   WorkspaceRoute: WorkspaceRoute,
   AgentsNewRoute: AgentsNewRoute,

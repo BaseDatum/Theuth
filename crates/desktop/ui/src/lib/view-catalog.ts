@@ -173,8 +173,8 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
   },
   {
     path: '/secrets',
-    title: 'Secrets',
-    group: 'library',
+    title: 'Vault',
+    group: 'vault',
     description: 'Encrypted secrets vault entries and versions',
     required: secretsRequirements,
   },
@@ -263,6 +263,7 @@ const VALID_EXACT_PATHS = new Set<string>([
   '/meetings/new',
   '/meetings/briefs',
   '/secrets',
+  '/vault',
   '/costs',
   '/search',
   '/settings',

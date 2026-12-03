@@ -4,9 +4,10 @@ import { useConnection } from '@/store/connection'
 import { GROUPS, projectsLandingTab } from '@/lib/nav'
 import { requirements as attentionRequirements } from '@/components/attention/requirements'
 import { requirements as costsRequirements } from '@/components/costs/requirements'
+import { secretsRequirements } from '@/components/library/requirements'
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Bot, ChartColumn, FolderKanban, Inbox, Megaphone, PanelLeft, Settings, SquareCheckBig, SquarePen } from 'lucide-react'
+import { Bot, ChartColumn, FolderKanban, Inbox, Lock, Megaphone, PanelLeft, Settings, SquareCheckBig, SquarePen } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
 import { Button } from '@/components/ui/button'
@@ -83,7 +84,7 @@ function RailTip({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * Left sidebar & collapsed icon rail: Inbox, Spaces, Chat, Task, Agents, Projects, Library, Costs, then Desks,
+ * Left sidebar & collapsed icon rail: Inbox, Spaces, Chat, Task, Agents, Projects, Library, Vault, Costs, then Desks,
  * plugin items, the chat list, and Settings; Search sits in the header beside the toggle (49 §5.1). 97: the Agents
  * pages and Library pages are grouped under their rows; the page under them carries the tab band (`SectionBand`), so
  * the rail stays short.
@@ -136,6 +137,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const dragInbox = useViewDrag('/attention', 'Inbox')
   const dragAgents = useViewDrag(agentsTab?.to ?? '/agents', 'Agents')
   const dragProjects = useViewDrag(projectsTab?.to ?? '/projects', 'Projects')
+  const dragVault = useViewDrag('/secrets', 'Vault')
   const dragCosts = useViewDrag('/costs', 'Costs')
   const dragSettings = useViewDrag('/settings/appearance', 'Settings')
   // The Chat row's ▸ ("New chat on", only with peers) sits at the right edge; the popout button moves left of it.
@@ -250,6 +252,13 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               </RailTip>
             )}
             <LibraryRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Library">{t}</RailTip>} />
+            <Capability required={secretsRequirements} hide>
+              <RailTip label="Vault">
+                <Link to="/secrets" preload="intent" aria-label="Vault" className={RAIL_ITEM} data-active={section === 'vault' || undefined} data-tour="nav-vault" {...dragVault}>
+                  <Lock />
+                </Link>
+              </RailTip>
+            </Capability>
             <Capability required={costsRequirements} hide>
               <RailTip label="Costs">
                 <Link to="/costs" preload="intent" aria-label="Costs" className={RAIL_ITEM} data-active={section === 'costs' || undefined} data-tour="nav-costs" {...dragCosts}>
@@ -379,6 +388,14 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             <SidebarPopoutButton target={{ kind: 'page', path: projectsTab.to }} className="top-2 right-2" />
           </SidebarMenuItem>)}
           <LibraryRow className="h-9 rounded-[10px] px-2.5" />
+          <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-vault">
+            <SidebarMenuButton asChild isActive={section === 'vault'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
+              <Link to="/secrets" preload="intent" {...dragVault}>
+                <Lock /> Vault
+              </Link>
+            </SidebarMenuButton>
+            <SidebarPopoutButton target={{ kind: 'page', path: '/secrets' }} className="top-2 right-2" />
+          </SidebarMenuItem></Capability>
           {/* Sky, 2026-11-02: the costs dashboard (160) gets its own row; the HUD SPEND button stays too. */}
           <Capability required={costsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-costs">
             <SidebarMenuButton asChild isActive={section === 'costs'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
