@@ -1242,25 +1242,15 @@ impl Store {
         &self.me
     }
 
-    /// 68 decision 8: `projects` and `cost_owners` are global records, not
-    /// session rows — they join the stage-1 record replica (per-column LWW)
-    /// on the write connection, so a replica that takes a session already
-    /// holds the accounting owner its `model_calls` rows reference. 191 (D2): so
-    /// do the mesh-wide contact records ([`contacts::RECORD_TABLES`]), and the
-    /// prompt suffixes ([`suffixes::SUFFIX_TABLES`]). None of
-    /// these tables is in the capture session, so replicated rows never echo into
-    /// the session log. Rows the replica has not stamped yet (every row of a
-    /// pre-68 store; rows written since the last start — the accounting
-    /// writers never stamp) are announced and stamped once. Returns how many
-    /// were, and the handle (its feed carries local and applied peer batches).
-    /// Errors on a private store or without the replica plugin.
-    pub async fn replicate_records(&self) -> anyhow::Result<(u64, replica::ReplicaHandle)> {
-        anyhow::ensure!(!self.private, "a private store never replicates");
+    fn record_replica_tables() -> Vec<&'static str> {
         let mut tables = vec!["projects", "cost_owners"];
         tables.extend(contacts::RECORD_TABLES);
         tables.extend(suffixes::SUFFIX_TABLES);
         tables.extend(TERMINAL_REPLICA_TABLES);
-        let handle = replica::attach(&self.write, &tables).await?;
+        tables
+    }
+
+    fn spawn_record_replica_listener(&self, handle: &replica::ReplicaHandle) {
         let mut rx = handle.subscribe();
         let cost_gen = self.cost_gen.clone();
         let store = self.clone();
@@ -1285,7 +1275,7 @@ impl Store {
                                 Ok(tids) => affected_ids.extend(tids),
                                 Err(e) => {
                                     tracing::warn!(
-                                        "232 replica: resolve terminal_commands parents: {e:#}"
+                                        "234 replica: resolve terminal_commands parents: {e:#}"
                                     );
                                 }
                             }
@@ -1295,7 +1285,7 @@ impl Store {
                                 store.terminal_reindex_from_replicated(&affected_ids).await
                         {
                             tracing::warn!(
-                                "232 replica: terminal_reindex_from_replicated: {e:#}"
+                                "234 replica: terminal_reindex_from_replicated: {e:#}"
                             );
                         }
                     }
@@ -1306,6 +1296,38 @@ impl Store {
                 }
             }
         });
+    }
+
+    /// 68 decision 8: `projects` and `cost_owners` are global records, not
+    /// session rows — they join the stage-1 record replica (per-column LWW)
+    /// on the write connection, so a replica that takes a session already
+    /// holds the accounting owner its `model_calls` rows reference. 191 (D2): so
+    /// do the mesh-wide contact records ([`contacts::RECORD_TABLES`]), and the
+    /// prompt suffixes ([`suffixes::SUFFIX_TABLES`]). None of
+    /// these tables is in the capture session, so replicated rows never echo into
+    /// the session log. Rows the replica has not stamped yet (every row of a
+    /// pre-68 store; rows written since the last start — the accounting
+    /// writers never stamp) are announced and stamped once. Returns how many
+    /// were, and the handle (its feed carries local and applied peer batches).
+    /// Errors on a private store or without the replica plugin.
+    pub async fn replicate_records(&self) -> anyhow::Result<(u64, replica::ReplicaHandle)> {
+        anyhow::ensure!(!self.private, "a private store never replicates");
+        let tables = Self::record_replica_tables();
+        let handle = replica::attach(&self.write, &tables).await?;
+        self.spawn_record_replica_listener(&handle);
+        Ok((handle.announce_unstamped().await?, handle))
+    }
+
+    /// Attach the record-replica tables and peer FTS listener to an explicit [`replica::Engine`]
+    /// (used by multi-engine loopback integration tests without relying on the global plugin actor).
+    pub async fn replicate_records_on(
+        &self,
+        engine: &std::sync::Arc<replica::Engine>,
+    ) -> anyhow::Result<(u64, replica::ReplicaHandle)> {
+        anyhow::ensure!(!self.private, "a private store never replicates");
+        let tables = Self::record_replica_tables();
+        let handle = engine.attach(&self.write, &tables).await?;
+        self.spawn_record_replica_listener(&handle);
         Ok((handle.announce_unstamped().await?, handle))
     }
 
