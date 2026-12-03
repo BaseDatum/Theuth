@@ -11495,7 +11495,7 @@
         ]
       },
       "event.artifact_2efence_2dsnapshot_2drequested.output.FenceLang": {
-        "description": "The fence languages a client draws.",
+        "description": "The fence languages supported by the snapshot path.",
         "oneOf": [
           {
             "const": "json-render",
@@ -11510,6 +11510,11 @@
           {
             "const": "openui",
             "description": "`openui`.",
+            "type": "string"
+          },
+          {
+            "const": "model3d",
+            "description": "`model3d` (design 236 L9, contract §9): rendered in the engine, never via `FenceSnapshotRequested`.",
             "type": "string"
           }
         ]
@@ -11594,7 +11599,7 @@
         ]
       },
       "event.artifact_2efence_2dsnapshot_2drequested.receiver.FenceLang": {
-        "description": "The fence languages a client draws.",
+        "description": "The fence languages supported by the snapshot path.",
         "oneOf": [
           {
             "const": "json-render",
@@ -11609,6 +11614,11 @@
           {
             "const": "openui",
             "description": "`openui`.",
+            "type": "string"
+          },
+          {
+            "const": "model3d",
+            "description": "`model3d` (design 236 L9, contract §9): rendered in the engine, never via `FenceSnapshotRequested`.",
             "type": "string"
           }
         ]
@@ -13198,6 +13208,16 @@
             "type": "string"
           },
           {
+            "const": "model",
+            "description": "`glb`, `gltf`, `stl`, `3mf`: a 3D model artifact (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "scene",
+            "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -13402,6 +13422,16 @@
           {
             "const": "mermaid",
             "description": "`mmd`, `mermaid`: a standalone diagram source.",
+            "type": "string"
+          },
+          {
+            "const": "model",
+            "description": "`glb`, `gltf`, `stl`, `3mf`: a 3D model artifact (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "scene",
+            "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
             "type": "string"
           },
           {
@@ -19654,6 +19684,11 @@
             "const": "openui",
             "description": "Restricted interactive OpenUI Lang section (capped at 64 KiB, Deck synthetic catalog only).",
             "type": "string"
+          },
+          {
+            "const": "model_3d",
+            "description": "Templated `.scene3d` 3D data visualization section (design 236 §8.3, contract §8; never evaluates forma).",
+            "type": "string"
           }
         ]
       },
@@ -20502,6 +20537,11 @@
           {
             "const": "openui",
             "description": "Restricted interactive OpenUI Lang section (capped at 64 KiB, Deck synthetic catalog only).",
+            "type": "string"
+          },
+          {
+            "const": "model_3d",
+            "description": "Templated `.scene3d` 3D data visualization section (design 236 §8.3, contract §8; never evaluates forma).",
             "type": "string"
           }
         ]
@@ -71432,6 +71472,16 @@
             "type": "string"
           },
           {
+            "const": "model",
+            "description": "`glb`, `gltf`, `stl`, `3mf`: a 3D model artifact (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "scene",
+            "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -71863,6 +71913,16 @@
             "type": "string"
           },
           {
+            "const": "model",
+            "description": "`glb`, `gltf`, `stl`, `3mf`: a 3D model artifact (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "scene",
+            "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -72100,7 +72160,7 @@
         ]
       },
       "method.artifact.input.FenceLang": {
-        "description": "The fence languages a client draws.",
+        "description": "The fence languages supported by the snapshot path.",
         "oneOf": [
           {
             "const": "json-render",
@@ -72115,6 +72175,11 @@
           {
             "const": "openui",
             "description": "`openui`.",
+            "type": "string"
+          },
+          {
+            "const": "model3d",
+            "description": "`model3d` (design 236 L9, contract §9): rendered in the engine, never via `FenceSnapshotRequested`.",
             "type": "string"
           }
         ]
@@ -72638,6 +72703,24 @@
         ],
         "type": "object"
       },
+      "method.artifact.output.ArtifactBytes": {
+        "description": "Binary artifact payload returned by `artifact_bytes` (design 236 §6.3, contract §10).",
+        "properties": {
+          "bytes": {
+            "description": "Standard base64-encoded bytes.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "MIME type derived from the file extension (e.g. `model/gltf-binary`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes",
+          "mime"
+        ],
+        "type": "object"
+      },
       "method.artifact.output.ArtifactMatchContext": {
         "description": "[`ReadSearchMatch`]'s answer: the same winning field a search would pick,\nwith up to [`CONTEXT_CHARS`] scalars around it and ranges rebased to it.",
         "properties": {
@@ -73025,6 +73108,16 @@
             "type": "string"
           },
           {
+            "const": "model",
+            "description": "`glb`, `gltf`, `stl`, `3mf`: a 3D model artifact (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "scene",
+            "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -73277,6 +73370,24 @@
           "version",
           "path",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.ArtifactBytes": {
+        "description": "Binary artifact payload returned by `artifact_bytes` (design 236 §6.3, contract §10).",
+        "properties": {
+          "bytes": {
+            "description": "Standard base64-encoded bytes.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "MIME type derived from the file extension (e.g. `model/gltf-binary`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes",
+          "mime"
         ],
         "type": "object"
       },
@@ -73655,6 +73766,16 @@
           {
             "const": "mermaid",
             "description": "`mmd`, `mermaid`: a standalone diagram source.",
+            "type": "string"
+          },
+          {
+            "const": "model",
+            "description": "`glb`, `gltf`, `stl`, `3mf`: a 3D model artifact (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "scene",
+            "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
             "type": "string"
           },
           {
@@ -98215,6 +98336,11 @@
             "const": "openui",
             "description": "Restricted interactive OpenUI Lang section (capped at 64 KiB, Deck synthetic catalog only).",
             "type": "string"
+          },
+          {
+            "const": "model_3d",
+            "description": "Templated `.scene3d` 3D data visualization section (design 236 §8.3, contract §8; never evaluates forma).",
+            "type": "string"
           }
         ]
       },
@@ -100145,6 +100271,11 @@
           {
             "const": "openui",
             "description": "Restricted interactive OpenUI Lang section (capped at 64 KiB, Deck synthetic catalog only).",
+            "type": "string"
+          },
+          {
+            "const": "model_3d",
+            "description": "Templated `.scene3d` 3D data visualization section (design 236 §8.3, contract §8; never evaluates forma).",
             "type": "string"
           }
         ]
@@ -102101,6 +102232,11 @@
           {
             "const": "openui",
             "description": "Restricted interactive OpenUI Lang section (capped at 64 KiB, Deck synthetic catalog only).",
+            "type": "string"
+          },
+          {
+            "const": "model_3d",
+            "description": "Templated `.scene3d` 3D data visualization section (design 236 §8.3, contract §8; never evaluates forma).",
             "type": "string"
           }
         ]
@@ -132827,6 +132963,16 @@
             "type": "string"
           },
           {
+            "const": "model",
+            "description": "`glb`, `gltf`, `stl`, `3mf`: a 3D model artifact (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "scene",
+            "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -135489,6 +135635,16 @@
           {
             "const": "mermaid",
             "description": "`mmd`, `mermaid`: a standalone diagram source.",
+            "type": "string"
+          },
+          {
+            "const": "model",
+            "description": "`glb`, `gltf`, `stl`, `3mf`: a 3D model artifact (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "scene",
+            "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
             "type": "string"
           },
           {
@@ -157487,6 +157643,47 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "a2a"
+    },
+    {
+      "name": "artifact_bytes",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.artifact.output.ArtifactBytes"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.artifact.receiver.ArtifactBytes"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
     },
     {
       "name": "artifact_search_match",
@@ -186682,6 +186879,7 @@
       "talk",
       "tasks",
       "telegram",
+      "three_d",
       "tools",
       "update",
       "voice",
