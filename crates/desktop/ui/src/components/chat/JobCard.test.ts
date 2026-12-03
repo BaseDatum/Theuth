@@ -20,7 +20,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 vi.mock('@/rpc/capabilities', () => ({ useQuerySupport: () => true }))
 vi.mock('@/lib/shiki', () => ({ loadHighlighter: async () => ({ loadLanguage: async () => {}, codeToTokens: (s: string) => ({ tokens: [[{ content: s }]] }) }) }))
 vi.mock('./TerminalViewer', () => ({ PopoutTerminalButton: () => null, Terminal: ({ job }: { job: string }) => h('div', null, `Terminal for ${job}`) }))
-vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: ReactNode }) => children, useNavigate: () => () => {} }))
+const navSpy = vi.fn()
+vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: ReactNode }) => children, useNavigate: () => navSpy }))
 vi.mock('@/lib/theme', () => ({ subscribeDark: () => () => {} }))
 const api = {
   job_log: vi.fn<(_s: string, _id: string, offset: number | null, limit: number) => Promise<JobLogPage>>(),
@@ -174,4 +175,32 @@ test('an old transcript job resolves beyond multiple pages sharing the same star
   expect(api.job_history).toHaveBeenCalledWith('s', { started_ms: 500_000, id: 'j0101' }, 200)
   expect(host.textContent).toContain('exit 9')
   expect(host.textContent).not.toContain('Kill')
+})
+
+test('JobCard shows a History link when terminal_id is set and navigates to /terminals/$id', async () => {
+  navSpy.mockReset()
+  const close = vi.fn()
+  await mount(
+    h(JobCard, {
+      job: { ...job, state: 'exited 0', terminal_id: '01JABCDEFGHJKMNPQRSTVWXYZ7' },
+      onOpenHistory: close,
+    }),
+  )
+
+  const link = host.querySelector<HTMLAnchorElement>('a[data-terminal-history-link="01JABCDEFGHJKMNPQRSTVWXYZ7"]')
+  expect(link).not.toBeNull()
+  expect(link?.getAttribute('href')).toBe('/terminals/01JABCDEFGHJKMNPQRSTVWXYZ7')
+  expect(link?.textContent).toContain('History')
+
+  await run(() => link!.click())
+  expect(close).toHaveBeenCalledOnce()
+  expect(navSpy).toHaveBeenCalledWith({
+    to: '/terminals/$id',
+    params: { id: '01JABCDEFGHJKMNPQRSTVWXYZ7' },
+  })
+})
+
+test('JobCard omits History link when terminal_id is absent', async () => {
+  await mount(h(JobCard, { job: { ...job, state: 'exited 0' } }))
+  expect(host.querySelector('a[data-terminal-history-link]')).toBeNull()
 })

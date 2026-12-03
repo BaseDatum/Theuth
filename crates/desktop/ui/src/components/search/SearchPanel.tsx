@@ -2,7 +2,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { Command as CommandPrimitive } from 'cmdk'
-import { Check, ChevronDown, FileText, History, MessageSquare, Mic, Paperclip, RefreshCw, Search, SquarePen, StickyNote } from 'lucide-react'
+import { Check, ChevronDown, FileText, History, MessageSquare, Mic, Paperclip, RefreshCw, Search, SquarePen, StickyNote, Terminal } from 'lucide-react'
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { VoiceWave, useVoiceSource } from '@/components/voice/VoiceWave'
 import { Button } from '@/components/ui/button'
@@ -43,11 +43,19 @@ import {
 import { SearchQueue } from '@/lib/search-queue'
 import { LOCAL, useEngines } from '@/link/engines'
 import { cn } from '@/lib/utils'
-import type { ArtifactSearchHit, ConceptSearchHit, HistorySearchHit, MeetingSearchHit, NoteSearchHit, SearchGroup, SearchHit, SearchResponse } from '@/rpc/bindings/method.rpc_2dcompose.output'
+import type { ArtifactSearchHit, ConceptSearchHit, HistorySearchHit, MeetingSearchHit, NoteSearchHit, SearchGroup as WireSearchGroup, SearchHit } from '@/rpc/bindings/method.rpc_2dcompose.output'
 import type { BlockHit } from '@/rpc/bindings/method.document.output'
-import type { SearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
+import type { SearchCategory as WireSearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
 import type { MatchRange } from '@/rpc/bindings/method.artifact.output'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
+// 234-TEMP(wire): swap for `@/rpc/bindings/*` once bindings regenerate.
+import type {
+  ExtendedSearchCategory as SearchCategory,
+  ExtendedSearchGroup as SearchGroup,
+  ExtendedSearchResponse as SearchResponse,
+  TerminalKind,
+  TerminalSearchHit,
+} from '@/lib/terminal-history-types'
 import { Archived, Notice, Notices, Section, Snippet, status } from '@/components/search/parts'
 import { ago } from '@/components/sidebar/AgentTree'
 
@@ -64,6 +72,7 @@ const ICON: Record<SearchCategory, typeof Search> = {
   // 144 §7.4: rows for the two block-level groups land with the notebook UI (W4).
   sources: FileText,
   notebooks: StickyNote,
+  terminals: Terminal,
 }
 
 /** Show more steps 10 → 30 → 50; the cap stays put. */
@@ -96,6 +105,11 @@ export function destinationHref(dest: SearchDestination): string {
       return `/sources/${encodeURIComponent(dest.id)}${dest.block ? `#${dest.block}` : ''}`
     case 'notebooks':
       return `/notebooks/${encodeURIComponent(dest.id)}`
+    case 'terminals': {
+      const hash =
+        dest.commandSeq != null ? `#cmd-${dest.commandSeq}` : dest.line != null ? `#L${dest.line}` : ''
+      return `/terminals/${encodeURIComponent(dest.id)}${hash}`
+    }
   }
 }
 
@@ -184,6 +198,18 @@ function items(g: SearchGroup): Item[] {
         dest: { category: 'notebooks', id: h.doc, block: h.block },
         node: <BlockRow hit={h} kind="notebook" />,
         ref: toRef({ kind: 'notebook', hit: h }),
+      }))
+    case 'terminals':
+      return g.page.hits.map((h) => ({
+        key: `terminals:${h.id}:${h.command_seq ?? 'record'}`,
+        dest: { category: 'terminals', id: h.id, commandSeq: h.command_seq },
+        node: <TerminalRow hit={h} />,
+        ref: {
+          kind: 'terminal',
+          id: h.id,
+          title: h.name || h.command,
+          meta: [h.cwd, h.engine || 'local'].filter(Boolean).join(' · '),
+        },
       }))
   }
 }
@@ -329,7 +355,8 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
     setRefreshing(which)
     setRefreshError(null)
     try {
-      await api.search_refresh(which)
+      // 234-TEMP(wire): drop `as WireSearchCategory[]` once `'terminals'` lands in generated bindings.
+      await api.search_refresh(which as WireSearchCategory[])
     } catch (e) {
       if (gen === refreshGen.current) setRefreshError(errorText(e))
     } finally {
@@ -391,16 +418,24 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   }, [])
 
   const baseKey = queryKeys.search(debounced, debouncedCats, LIMITS[0], 0)
-  const base = useQuery({
+  const base = useQuery<SearchResponse>({
     queryKey: baseKey,
-    queryFn: () => queue.run(requestKey, () => api.search(debounced, debouncedCats, LIMITS[0])),
+    // 234-TEMP(wire): drop casts once `'terminals'` lands in generated bindings.
+    queryFn: () =>
+      queue.run(requestKey, () =>
+        api.search(debounced, debouncedCats as WireSearchCategory[], LIMITS[0]) as unknown as Promise<SearchResponse>,
+      ),
     enabled: canQuery1 && searching,
   })
   const moreCats = debouncedCats.filter((c) => limits[c] > LIMITS[0])
   const more = useQueries({
     queries: moreCats.map((c) => ({
       queryKey: queryKeys.search(debounced, [c], limits[c], 0),
-      queryFn: () => queue.run(requestKey, () => api.search(debounced, [c], limits[c])),
+      // 234-TEMP(wire): drop casts once `'terminals'` lands in generated bindings.
+      queryFn: () =>
+        queue.run(requestKey, () =>
+          api.search(debounced, [c] as WireSearchCategory[], limits[c]) as unknown as Promise<SearchResponse>,
+        ),
       enabled: canQuery1_2 && searching,
       // A one-category page re-asks only itself while it indexes.
       refetchInterval: (q: { state: { data?: { groups: SearchGroup[] } } }) =>
@@ -414,7 +449,10 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   useQuery({
     queryKey: queryKeys.search(debounced, building, LIMITS[0], 0),
     queryFn: async () => {
-      const fresh = await queue.run(requestKey, () => api.search(debounced, building, LIMITS[0]))
+      // 234-TEMP(wire): drop casts once `'terminals'` lands in generated bindings.
+      const fresh = (await queue.run(requestKey, () =>
+        api.search(debounced, building as WireSearchCategory[], LIMITS[0]) as unknown as Promise<SearchResponse>,
+      ))
       qc.setQueryData<SearchResponse>(baseKey, (old) => old && { groups: patch(old.groups, fresh.groups) })
       return fresh
     },
@@ -506,6 +544,13 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
         return void navigate({ to: '/sources/$id', params: { id: dest.id }, search: {}, hash: dest.block })
       case 'notebooks':
         return void navigate({ to: '/notebooks/$id', params: { id: dest.id }, search: {} })
+      case 'terminals':
+        return void navigate({
+          to: '/terminals/$id',
+          params: { id: dest.id },
+          hash:
+            dest.commandSeq != null ? `cmd-${dest.commandSeq}` : dest.line != null ? `L${dest.line}` : undefined,
+        })
     }
   }
 
@@ -562,7 +607,7 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   const announce = !settled
     ? ''
     : display
-        .map((d) => `${CATEGORY_LABEL[d.category]}: ${d.group ? status(d.group.page) : 'no answer'}`)
+        .map((d) => `${CATEGORY_LABEL[d.category]}: ${d.group ? status(d.group.page as WireSearchGroup['page']) : 'no answer'}`)
         .join('. ')
 
   const headerControls: SearchHeaderControls = {
@@ -849,7 +894,7 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
                     }
                   />
                 ) : (
-                  <Section key={category} category={category} state="No answer for this category." />
+                  <Section key={category} category={category as WireSearchCategory} state="No answer for this category." />
                 ),
               )}
             </>
@@ -926,7 +971,7 @@ function Group({
   const { category, page } = group
   if (page.state !== 'ready') {
     return (
-      <Section category={category} state={status(page)}>
+      <Section category={category as WireSearchCategory} state={status(page as WireSearchGroup['page'])}>
         <Notices notices={page.notices} />
         {page.state === 'error' && (
           <div className="px-2 pb-2">
@@ -944,7 +989,7 @@ function Group({
     )
   }
   const Icon = ICON[category]
-  const heading = `${CATEGORY_LABEL[category]} · ${status(page)}${page.coverage === 'partial' ? ' · some content not searched' : ''}${refreshing ? ' · updating…' : ''}`
+  const heading = `${CATEGORY_LABEL[category]} · ${status(page as WireSearchGroup['page'])}${page.coverage === 'partial' ? ' · some content not searched' : ''}${refreshing ? ' · updating…' : ''}`
   const atCap = !(limit in NEXT_LIMIT)
   return (
     <CommandGroup heading={heading} className={cn('pt-2', stale && 'opacity-50')}>
@@ -1135,6 +1180,30 @@ function MeetingRow({ hit }: { hit: MeetingSearchHit }) {
         ago(mt.started_at),
         mt.duration_ms === null ? '' : `${Math.round(Number(mt.duration_ms) / 60000)} min`,
         typeof mt.state === 'string' ? mt.state : 'Post',
+      ]}
+    />
+  )
+}
+
+const TERMINAL_KIND_LABEL: Record<TerminalKind, string> = {
+  agent_pty: 'agent PTY',
+  owner_pty: 'owner terminal',
+  shell_job: 'shell job',
+}
+
+function TerminalRow({ hit }: { hit: TerminalSearchHit }) {
+  return (
+    <Lines
+      title={hit.name || hit.command}
+      snippet={hit.snippet ? <Snippet text={hit.snippet} ranges={hit.ranges} /> : null}
+      meta={[
+        TERMINAL_KIND_LABEL[hit.kind],
+        hit.engine || 'local',
+        hit.command_seq != null ? `cmd #${hit.command_seq}` : '',
+        hit.exit ?? hit.state,
+        hit.cwd,
+        ago(new Date(Number(hit.started_ms)).toISOString()),
+        !hit.is_local_transcript ? 'replicated summary' : '',
       ]}
     />
   )

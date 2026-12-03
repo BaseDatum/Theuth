@@ -33,6 +33,7 @@ import { notebooksSource } from './sources/notebooks'
 import { notesSource } from './sources/notes'
 import { skillsSource } from './sources/skills'
 import { terminalsSource } from './sources/terminals'
+import { terminalHistorySource } from './sources/terminalHistory'
 import { whiteboardsSource } from './sources/whiteboards'
 
 /** Normalized row produced by a `LibrarySource` and rendered in the unified Library list. */
@@ -154,6 +155,7 @@ export const librarySources: LibrarySource[] = [
   whiteboardsSource,
   decksSource,
   terminalsSource,
+  terminalHistorySource,
   notebooksSource,
   asksSource,
   meetingsSource,
