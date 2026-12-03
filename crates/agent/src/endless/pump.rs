@@ -3689,13 +3689,17 @@ async fn ledger_at_trim(
 
 /// 201 §9 (P6a): [`super::Endless::ledger_listed`].
 pub(crate) async fn ledger_listed(inner: &Inner, session: SessionId) -> bool {
+    let store = inner.store_for(session);
+    if store.session_memory(session).await.ok() == Some(MemoryMode::Log) {
+        return inner.cfg.read().ledger;
+    }
     match state_of(inner, session) {
         Some(state) if state.live.lock().filter == UnitFilter::Meeting => false,
         Some(_) => match generation(inner, session).await {
             Ok(Some(g)) => g.ledger.is_some(),
             _ => inner.cfg.read().ledger,
         },
-        None => match inner.store_for(session).endless_generation(session).await {
+        None => match store.endless_generation(session).await {
             Ok(Some(g)) => g.ledger.is_some(),
             _ => inner.cfg.read().ledger,
         },
@@ -3709,15 +3713,22 @@ pub(crate) async fn ledger_op(
     session: SessionId,
     op: &super::ledger::Op,
 ) -> Result<String, String> {
-    let g = generation(inner, session)
-        .await
-        .map_err(|e| format!("ledger: {e:#}"))?;
-    let n = match g {
-        Some(g) if g.ledger.is_some() => g.n,
-        Some(_) => return Err("ledger: the state ledger is off in this session".to_owned()),
-        None => return Err("ledger: this session's memory has no generation yet".to_owned()),
-    };
     let store = inner.store_for(session);
+    let n = if store.session_memory(session).await.ok() == Some(MemoryMode::Log) {
+        if !inner.cfg.read().ledger {
+            return Err("ledger: the state ledger is off in this session".to_owned());
+        }
+        1
+    } else {
+        let g = generation(inner, session)
+            .await
+            .map_err(|e| format!("ledger: {e:#}"))?;
+        match g {
+            Some(g) if g.ledger.is_some() => g.n,
+            Some(_) => return Err("ledger: the state ledger is off in this session".to_owned()),
+            None => return Err("ledger: this session's memory has no generation yet".to_owned()),
+        }
+    };
     let _w = LEDGER_LOCK.lock().await;
     let mut ledger = load_or_rebuild_ledger(&store, session)
         .await
@@ -4416,14 +4427,20 @@ pub(crate) async fn set_mode(
             }
             let head = match state_of(inner, session) {
                 Some(state) => {
-                    ingest(&state).await?;
-                    let mut live = state.live.lock();
-                    let cfg = live.fold_cfg(&state.cfg.read());
-                    // G9 / R1-7: the head fits the session model's turn budget too.
-                    let view = render_within(&mut live, cfg, max_bytes, session).text();
-                    live.mode = MemoryMode::Epochs;
-                    drop(live);
-                    Some(off_head(epoch, &view))
+                    let was_endless = state.live.lock().mode == MemoryMode::Endless;
+                    if was_endless {
+                        ingest(&state).await?;
+                        let mut live = state.live.lock();
+                        let cfg = live.fold_cfg(&state.cfg.read());
+                        // G9 / R1-7: the head fits the session model's turn budget too.
+                        let view = render_within(&mut live, cfg, max_bytes, session).text();
+                        live.mode = MemoryMode::Epochs;
+                        drop(live);
+                        Some(off_head(epoch, &view))
+                    } else {
+                        state.live.lock().mode = MemoryMode::Epochs;
+                        None
+                    }
                 }
                 None => None,
             };
@@ -4431,6 +4448,25 @@ pub(crate) async fn set_mode(
             Ok(SetMode {
                 memory: memory(inner, session).await?,
                 head,
+            })
+        }
+        MemoryMode::Log => {
+            // 232 B3: private (:memory:) stores never use the on-disk log index.
+            if store.is_private() {
+                anyhow::bail!("log mode needs the on-disk index; private sessions cannot use it");
+            }
+            // 232 §10: stop any endless pump without deleting the summary tree.
+            if let Some(h) = inner.sessions.lock().get_mut(&session) {
+                h.cancel.cancel();
+                h.cancel = CancellationToken::new();
+            }
+            if let Some(state) = state_of(inner, session) {
+                state.live.lock().mode = MemoryMode::Log;
+            }
+            store.set_session_memory(session, MemoryMode::Log).await?;
+            Ok(SetMode {
+                memory: memory(inner, session).await?,
+                head: None,
             })
         }
     }

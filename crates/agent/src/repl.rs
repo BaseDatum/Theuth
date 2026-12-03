@@ -1431,6 +1431,14 @@ pub struct Repl {
     /// Concept ids cells read in full since the loop last took them (`knowledge_get`, the
     /// relevant rows of `peek_memory`; 10 §7, 212 §4.3).
     pub(crate) knowledge_read: Vec<String>,
+    /// 232: the log index behind `log_*` in `cx.local` (set by the loop, like `status_cx`).
+    pub(crate) log: Option<crate::log_index::LogIndex>,
+    /// 232 §7: isolated-memory session set when the desk has `isolated_memory`; `None` = all.
+    pub(crate) log_allowed: Option<Vec<SessionId>>,
+    /// 232: log tool calls made from cells this turn (for `log: turn`).
+    pub(crate) log_calls: u32,
+    /// 232: elapsed milliseconds of log tool calls made from cells this turn.
+    pub(crate) log_ms: u64,
 }
 
 impl Repl {
@@ -1527,6 +1535,10 @@ impl Repl {
             status_cx: None,
             inner_calls: 0,
             knowledge_read: Vec::new(),
+            log: None,
+            log_allowed: None,
+            log_calls: 0,
+            log_ms: 0,
         };
         if let Err(e) = repl.ensure_checkout().await {
             tracing::warn!("python runtime checkout failed: {e}");
@@ -2005,8 +2017,14 @@ impl Repl {
             status_cx,
             inner_calls,
             knowledge_read,
+            log,
+            log_allowed,
+            log_calls,
+            log_ms,
             ..
         } = self;
+        let (log, log_allowed): (&Option<crate::log_index::LogIndex>, &Option<Vec<SessionId>>) =
+            (log, log_allowed);
         let (cx, spill): (&RunCx, &Path) = (cx, spill);
         let checkout = checkout.as_mut().ok_or(PoolError::Finished)?.get_mut();
         let mut pending = Pending {
@@ -2165,17 +2183,47 @@ impl Repl {
                         // still running may overwrite the same path next.
                         let outs = join_all(calls.iter().zip(todo_outs).map(
                             |((_, c), done)| async move {
-                                let mut out = match (done, &cx.endless) {
-                                    (Some(out), _) => out,
-                                    (None, Some(e)) if c.local => {
-                                        endless_tools::run(e, cx.session, &c.name, &c.args, &cx.spill_dir.with_file_name("zoom")).await
+                                let is_log = c.local && crate::loop_::log_tools::is_local(&c.name);
+                                let t0 = is_log.then(std::time::Instant::now);
+                                let mut out = if let Some(out) = done {
+                                    out
+                                } else if is_log {
+                                    match log {
+                                        Some(log) => {
+                                            crate::loop_::log_tools::run(
+                                                log,
+                                                cx.session,
+                                                log_allowed.clone(),
+                                                &c.name,
+                                                c.args.clone(),
+                                                &cx.spill_dir.with_file_name("log_read"),
+                                            )
+                                            .await
+                                        }
+                                        None => ToolOutput::err(format!(
+                                            "{}: log index is not available in this process",
+                                            c.name
+                                        )),
                                     }
-                                    (None, None) if c.local => ToolOutput::err(format!(
-                                        "{}: not available in this process",
-                                        c.name
-                                    )),
-                                    _ => cx
-                                        .registry
+                                } else if c.local {
+                                    match &cx.endless {
+                                        Some(e) => {
+                                            endless_tools::run(
+                                                e,
+                                                cx.session,
+                                                &c.name,
+                                                &c.args,
+                                                &cx.spill_dir.with_file_name("zoom"),
+                                            )
+                                            .await
+                                        }
+                                        None => ToolOutput::err(format!(
+                                            "{}: not available in this process",
+                                            c.name
+                                        )),
+                                    }
+                                } else {
+                                    cx.registry
                                         .ask(Invoke(tools::ToolCall {
                                             id: c.id.clone(),
                                             name: c.name.clone(),
@@ -2187,8 +2235,9 @@ impl Repl {
                                         .await
                                         .unwrap_or_else(|e| {
                                             ToolOutput::err(format!("tool registry: {e}"))
-                                        }),
+                                        })
                                 };
+                                let log_elapsed = t0.map(|t| t.elapsed().as_millis() as u64);
                                 if c.name == "add_mcp_server" && !out.is_error
                                     && let Some(name) = c.args.get("name").and_then(Value::as_str)
                                 {
@@ -2206,13 +2255,25 @@ impl Repl {
                                 snapshot_files(&mut out, spill);
                                 // R3-1: the sandbox keeps its own copy; zoom's scratch goes.
                                 endless_tools::discard(&c.name, &originals).await;
-                                out
+                                if is_log && !originals.is_empty() {
+                                    crate::loop_::log_tools::discard(&ToolOutput {
+                                        content: String::new(),
+                                        is_error: false,
+                                        files: originals,
+                                        structured: None,
+                                    });
+                                }
+                                (out, log_elapsed)
                             },
                         ))
                         .await;
                         running = hold(cx.permit.as_ref()).await?;
                         let mut results = Vec::with_capacity(calls.len());
-                        for ((fid, call), mut out) in calls.into_iter().zip(outs) {
+                        for ((fid, call), (mut out, log_elapsed)) in calls.into_iter().zip(outs) {
+                            if let Some(ms) = log_elapsed {
+                                *log_calls += 1;
+                                *log_ms += ms;
+                            }
                             knowledge_read.extend(knowledge_read_ids(&call.name, &call.args, &out));
                             cx.rt
                                 .publish(AgentEvent::ToolCallFinished {

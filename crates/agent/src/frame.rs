@@ -379,6 +379,10 @@ pub const VIEW_MARKS: usize = 2;
 /// appended to its system prompt — its first message opens with the parent's view.
 pub const CHILD_VIEW_NOTE: &str = "Your first message holds the view below, then your task. The view shows what your parent knows: what the user wants, decided and taught. Use it as context only, and do what your task says.";
 
+/// 232 §4.3: the fixed paragraph appended to the system prompt in log-mode
+/// sessions. Never changes, so it sits inside the cached prefix.
+pub const LOG_DOC: &str = "Log memory: older turns have left this context window verbatim into the raw event log (nothing was summarized away). The `<log seq=\"a-b\" ...>` markers above the recent messages are an index of what each trimmed range covered; the messages after them are the latest turns word for word. Four tools reach the log: `log_describe` shows the queryable views, session seq range and counts; `log_search` searches by words, phrases or substrings; `log_read` returns verbatim messages for a `seq_from`..`seq_to` range (re-attaching files/images); `log_query` runs read-only SQL over the log views. The `seq` numbers in `<log>` markers and `log_search` hits are the addresses `log_read` takes. Search or read the log whenever a marker only hints at a decision, error, path or earlier detail before guessing or asking.";
+
 /// Replaces every `ContentPart::Binary` in a user-role message with
 /// `Text("[image omitted: model is text-only]")` — `document` for a PDF
 /// (17 §3.3, 20 §2.5). In a tool-role message the images of each
