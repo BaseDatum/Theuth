@@ -35,7 +35,7 @@ use crate::rpc_forward as forward;
 use crate::shells::{PeerRpcError, call_peer_rpc, resolve_target};
 
 pub use crate::rpc_terminals::{
-    TerminalHistoryEventsResp, TerminalHistoryReadReq, TerminalRemoteFetcher,
+    RemoteFetchError, TerminalHistoryEventsResp, TerminalHistoryReadReq, TerminalRemoteFetcher,
 };
 pub use crate::store::terminals::{ReadStream, TerminalReadPage, TerminalReadPageReq};
 pub use tools::terminal_history::{Actor, OscMarkKind, TerminalEvent, TerminalRecordId};
@@ -346,7 +346,7 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
         &self,
         engine: &str,
         req: &TerminalHistoryReadReq,
-    ) -> Result<TerminalReadPage, String> {
+    ) -> Result<TerminalReadPage, RemoteFetchError> {
         let record_info = match &self.lookup {
             Some(l) => l.record_info(&req.id).await,
             None => None,
@@ -358,7 +358,7 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
             && let Some(ref info) = record_info
             && !info.agent_visible
         {
-            return Err("terminal not found".into());
+            return Err(RemoteFetchError::Remote("terminal not found".into()));
         }
 
         let is_settled = record_info.as_ref().is_some_and(|i| i.settled);
@@ -373,7 +373,9 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
         }
 
         let Some(peer) = self.resolve_peer(engine).await else {
-            return Err(format!("engine `{engine}` resolved to local engine"));
+            return Err(RemoteFetchError::Offline(format!(
+                "engine `{engine}` resolved to local engine"
+            )));
         };
         let transport = self.transport().await;
 
@@ -396,7 +398,7 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
             Err(PeerRpcError::Remote(msg)) => {
                 // Reachable peer refused (e.g. `"terminal not found"` on private owner terminal):
                 // NEVER fall back to cache or summary.
-                Err(msg)
+                Err(RemoteFetchError::Remote(msg))
             }
             Err(PeerRpcError::Offline(why)) => {
                 // Check cache even if `lookup` was absent (only matching `agent_scope` slot!).
@@ -410,13 +412,15 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
                 if let Some(ref lookup) = self.lookup {
                     let Some(info) = record_info else {
                         return Err(if req.agent_scope {
-                            "terminal not found".into()
+                            RemoteFetchError::Remote("terminal not found".into())
                         } else {
-                            format!("owning engine `{engine}` is offline: {why}")
+                            RemoteFetchError::Offline(format!(
+                                "owning engine `{engine}` is offline: {why}"
+                            ))
                         });
                     };
                     if req.agent_scope && !info.agent_visible {
-                        return Err("terminal not found".into());
+                        return Err(RemoteFetchError::Remote("terminal not found".into()));
                     }
                     let summary_text = match req.page.command_seq {
                         Some(seq) => lookup
@@ -432,7 +436,9 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
                         info.raw_truncated_bytes,
                     ));
                 }
-                Err(format!("owning engine `{engine}` is offline: {why}"))
+                Err(RemoteFetchError::Offline(format!(
+                    "owning engine `{engine}` is offline: {why}"
+                )))
             }
         }
     }
@@ -444,7 +450,7 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
         after_index: Option<u64>,
         limit: Option<u32>,
         agent_scope: bool,
-    ) -> Result<TerminalHistoryEventsResp, String> {
+    ) -> Result<TerminalHistoryEventsResp, RemoteFetchError> {
         let record_info = match &self.lookup {
             Some(l) => l.record_info(id).await,
             None => None,
@@ -454,7 +460,7 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
             && let Some(ref info) = record_info
             && !info.agent_visible
         {
-            return Err("terminal not found".into());
+            return Err(RemoteFetchError::Remote("terminal not found".into()));
         }
 
         let is_settled = record_info.as_ref().is_some_and(|i| i.settled);
@@ -468,7 +474,9 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
         }
 
         let Some(peer) = self.resolve_peer(engine).await else {
-            return Err(format!("engine `{engine}` resolved to local engine"));
+            return Err(RemoteFetchError::Offline(format!(
+                "engine `{engine}` resolved to local engine"
+            )));
         };
         let transport = self.transport().await;
 
@@ -487,7 +495,7 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
                 }
                 Ok(resp)
             }
-            Err(PeerRpcError::Remote(msg)) => Err(msg),
+            Err(PeerRpcError::Remote(msg)) => Err(RemoteFetchError::Remote(msg)),
             Err(PeerRpcError::Offline(why)) => {
                 if let Some(cached) =
                     self.read_cached_json::<TerminalHistoryEventsResp>(id, &cache_key)
@@ -497,13 +505,15 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
                 if self.lookup.is_some() {
                     let Some(info) = record_info else {
                         return Err(if agent_scope {
-                            "terminal not found".into()
+                            RemoteFetchError::Remote("terminal not found".into())
                         } else {
-                            format!("owning engine `{engine}` is offline: {why}")
+                            RemoteFetchError::Offline(format!(
+                                "owning engine `{engine}` is offline: {why}"
+                            ))
                         });
                     };
                     if agent_scope && !info.agent_visible {
-                        return Err("terminal not found".into());
+                        return Err(RemoteFetchError::Remote("terminal not found".into()));
                     }
                     return Ok(TerminalHistoryEventsResp {
                         id: id.clone(),
@@ -513,16 +523,24 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
                         partial_remote_offline: true,
                     });
                 }
-                Err(format!("owning engine `{engine}` is offline: {why}"))
+                Err(RemoteFetchError::Offline(format!(
+                    "owning engine `{engine}` is offline: {why}"
+                )))
             }
         }
     }
 
-    async fn delete_remote(&self, engine: &str, id: &TerminalRecordId) -> Result<bool, String> {
+    async fn delete_remote(
+        &self,
+        engine: &str,
+        id: &TerminalRecordId,
+    ) -> Result<bool, RemoteFetchError> {
         self.evict_cached(id);
 
         let Some(peer) = self.resolve_peer(engine).await else {
-            return Err(format!("engine `{engine}` resolved to local engine"));
+            return Err(RemoteFetchError::Offline(format!(
+                "engine `{engine}` resolved to local engine"
+            )));
         };
         let transport = self.transport().await;
 
@@ -534,7 +552,10 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
             forward::TIMEOUT,
         )
         .await
-        .map_err(|e| e.message().to_owned())
+        .map_err(|e| match e {
+            PeerRpcError::Offline(m) => RemoteFetchError::Offline(m),
+            PeerRpcError::Remote(m) => RemoteFetchError::Remote(m),
+        })
     }
 }
 
@@ -867,7 +888,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert_eq!(err, "terminal not found");
+        assert_eq!(err, RemoteFetchError::Remote("terminal not found".into()));
 
         // Owner scope on offline private owner terminal => replicated summary with offline flag.
         let owner_page = fetcher

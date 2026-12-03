@@ -260,6 +260,43 @@ pub struct TerminalHistoryEventsResp {
     pub partial_remote_offline: bool,
 }
 
+/// Typed error returned by [`TerminalRemoteFetcher`].
+///
+/// Callers MUST only degrade to replicated summary / offline fallback on [`Self::Offline`],
+/// and MUST propagate [`Self::Remote`] refusals directly (e.g. `"terminal not found"` when
+/// the owning engine denies access under `VisibilityScope::Agent`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteFetchError {
+    /// Owning engine is unreachable / offline; caller may degrade to replicated summary.
+    Offline(String),
+    /// Owning engine was reachable and rejected the request; caller MUST propagate this error.
+    Remote(String),
+}
+
+impl RemoteFetchError {
+    /// Human-readable error message.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Offline(m) | Self::Remote(m) => m,
+        }
+    }
+
+    /// Consume and return the inner message.
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Offline(m) | Self::Remote(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for RemoteFetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for RemoteFetchError {}
+
 /// Remote fetch seam implemented by L4 (`crates/agent/src/terminal_mesh.rs`) over `ALPN_RPC`.
 #[async_trait]
 pub trait TerminalRemoteFetcher: Send + Sync {
@@ -268,7 +305,7 @@ pub trait TerminalRemoteFetcher: Send + Sync {
         &self,
         engine: &str,
         req: &TerminalHistoryReadReq,
-    ) -> Result<TerminalReadPage, String>;
+    ) -> Result<TerminalReadPage, RemoteFetchError>;
 
     /// Fetch paged events from `engine`.
     async fn read_remote_events(
@@ -278,14 +315,14 @@ pub trait TerminalRemoteFetcher: Send + Sync {
         after_index: Option<u64>,
         limit: Option<u32>,
         agent_scope: bool,
-    ) -> Result<TerminalHistoryEventsResp, String>;
+    ) -> Result<TerminalHistoryEventsResp, RemoteFetchError>;
 
     /// Delete a terminal's on-disk directory on `engine`.
     async fn delete_remote(
         &self,
         engine: &str,
         id: &TerminalRecordId,
-    ) -> Result<bool, String>;
+    ) -> Result<bool, RemoteFetchError>;
 }
 
 /// Default offline fetcher shipped by L3 until Integrator wires L4's `MeshTerminalFetcher`.
@@ -298,8 +335,8 @@ impl TerminalRemoteFetcher for NoopRemoteFetcher {
         &self,
         _engine: &str,
         _req: &TerminalHistoryReadReq,
-    ) -> Result<TerminalReadPage, String> {
-        Err("remote engine offline".to_owned())
+    ) -> Result<TerminalReadPage, RemoteFetchError> {
+        Err(RemoteFetchError::Offline("remote engine offline".to_owned()))
     }
 
     async fn read_remote_events(
@@ -309,16 +346,16 @@ impl TerminalRemoteFetcher for NoopRemoteFetcher {
         _after_index: Option<u64>,
         _limit: Option<u32>,
         _agent_scope: bool,
-    ) -> Result<TerminalHistoryEventsResp, String> {
-        Err("remote engine offline".to_owned())
+    ) -> Result<TerminalHistoryEventsResp, RemoteFetchError> {
+        Err(RemoteFetchError::Offline("remote engine offline".to_owned()))
     }
 
     async fn delete_remote(
         &self,
         _engine: &str,
         _id: &TerminalRecordId,
-    ) -> Result<bool, String> {
-        Err("remote engine offline".to_owned())
+    ) -> Result<bool, RemoteFetchError> {
+        Err(RemoteFetchError::Offline("remote engine offline".to_owned()))
     }
 }
 
@@ -569,13 +606,14 @@ pub(crate) async fn handle_read(
         fwd.id = id.clone();
         match fetcher.read_remote_page(&rec.engine, &fwd).await {
             Ok(page) => Ok(page),
-            Err(_) => {
+            Err(RemoteFetchError::Offline(_)) => {
                 let commands = backend
                     .terminal_commands(&id, scope)
                     .await
                     .unwrap_or_default();
                 Ok(fallback_read_page_from_summary(&rec, &commands, &req.page))
             }
+            Err(RemoteFetchError::Remote(msg)) => Err(msg),
         }
     } else {
         backend
@@ -612,13 +650,14 @@ pub(crate) async fn handle_events(
             .await
         {
             Ok(resp) => Ok(resp),
-            Err(_) => Ok(TerminalHistoryEventsResp {
+            Err(RemoteFetchError::Offline(_)) => Ok(TerminalHistoryEventsResp {
                 id,
                 events: Vec::new(),
                 next_index: after_index.unwrap_or(0),
                 eof: true,
                 partial_remote_offline: true,
             }),
+            Err(RemoteFetchError::Remote(msg)) => Err(msg),
         }
     } else {
         let (events, next_index, eof) = backend
@@ -676,15 +715,14 @@ pub(crate) async fn handle_delete(
         .await
         .map_err(|e| e.to_string())?
         && is_remote(&rec.engine, backend.engine())
+        && let Err(err) = fetcher.delete_remote(&rec.engine, &id).await
     {
-        if let Err(err) = fetcher.delete_remote(&rec.engine, &id).await {
-            tracing::warn!(
-                terminal_id = %id,
-                engine = %rec.engine,
-                error = %err,
-                "remote terminal file delete failed; deleting replicated metadata locally"
-            );
-        }
+        tracing::warn!(
+            terminal_id = %id,
+            engine = %rec.engine,
+            error = %err,
+            "remote terminal file delete failed; deleting replicated metadata locally"
+        );
     }
     backend
         .terminal_delete(data_dir, &id)
@@ -1554,8 +1592,8 @@ mod tests {
                 &self,
                 _: &str,
                 _: &TerminalHistoryReadReq,
-            ) -> Result<TerminalReadPage, String> {
-                Err("unused".into())
+            ) -> Result<TerminalReadPage, RemoteFetchError> {
+                Err(RemoteFetchError::Remote("terminal not found".into()))
             }
             async fn read_remote_events(
                 &self,
@@ -1564,15 +1602,46 @@ mod tests {
                 _: Option<u64>,
                 _: Option<u32>,
                 _: bool,
-            ) -> Result<TerminalHistoryEventsResp, String> {
-                Err("unused".into())
+            ) -> Result<TerminalHistoryEventsResp, RemoteFetchError> {
+                Err(RemoteFetchError::Remote("terminal not found".into()))
             }
-            async fn delete_remote(&self, _: &str, _: &TerminalRecordId) -> Result<bool, String> {
+            async fn delete_remote(
+                &self,
+                _: &str,
+                _: &TerminalRecordId,
+            ) -> Result<bool, RemoteFetchError> {
                 self.0.store(true, Ordering::SeqCst);
                 Ok(true)
             }
         }
         let spy = SpyFetcher(AtomicBool::new(false));
+        // Remote refusal (`RemoteFetchError::Remote`) MUST propagate and NEVER degrade to summary.
+        let refused_read = handle_read(
+            &store,
+            &spy,
+            dir.path(),
+            &TerminalHistoryReadReq {
+                id: TerminalRecordId::parse(ID_REMOTE).unwrap(),
+                page: TerminalReadPageReq::default(),
+                agent_scope: true,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused_read, "terminal not found");
+        let refused_evs = handle_events(
+            &store,
+            &spy,
+            dir.path(),
+            &TerminalRecordId::parse(ID_REMOTE).unwrap(),
+            None,
+            None,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused_evs, "terminal not found");
+
         assert!(
             handle_delete(
                 &store,

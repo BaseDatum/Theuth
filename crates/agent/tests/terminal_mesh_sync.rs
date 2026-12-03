@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use agent::rpc_forward as forward;
 use agent::terminal_mesh::{
-    Actor, MeshTerminalFetcher, ReadStream, ReplicatedTerminalInfo, TerminalEvent,
-    TerminalHistoryEventsResp, TerminalHistoryReadReq, TerminalReadPage, TerminalReadPageReq,
-    TerminalRecordId, TerminalRemoteFetcher, TerminalRemoteLookup,
+    Actor, MeshTerminalFetcher, ReadStream, RemoteFetchError, ReplicatedTerminalInfo,
+    TerminalEvent, TerminalHistoryEventsResp, TerminalHistoryReadReq, TerminalReadPage,
+    TerminalReadPageReq, TerminalRecordId, TerminalRemoteFetcher, TerminalRemoteLookup,
 };
 use jsonrpsee::Methods;
 use parking_lot::Mutex;
@@ -383,7 +383,10 @@ async fn mesh_fetches_full_transcript_events_and_delete_over_alpn_rpc() {
         )
         .await
         .unwrap_err();
-    assert!(err.contains("terminal not found"), "got: {err}");
+    assert!(
+        matches!(&err, RemoteFetchError::Remote(msg) if msg.contains("terminal not found")),
+        "got: {err:?}"
+    );
 
     remote_rt.shutdown.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(2), serve_task).await;
@@ -480,7 +483,7 @@ async fn mesh_read_through_cache_lru_and_privacy_isolation() {
         )
         .await
         .unwrap_err();
-    assert_eq!(agent_err, "terminal not found");
+    assert_eq!(agent_err, RemoteFetchError::Remote("terminal not found".into()));
 
     // Fetch running terminal while online (not cached).
     let live_running = fetcher
@@ -527,7 +530,10 @@ async fn mesh_read_through_cache_lru_and_privacy_isolation() {
         )
         .await
         .unwrap_err();
-    assert_eq!(agent_offline_err, "terminal not found");
+    assert_eq!(
+        agent_offline_err,
+        RemoteFetchError::Remote("terminal not found".into())
+    );
 
     // Running terminal (not cached) degrades gracefully to replicated `plain_summary`.
     let running_offline = fetcher

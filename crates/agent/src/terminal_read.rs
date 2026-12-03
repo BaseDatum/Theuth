@@ -14,9 +14,9 @@ use tools::registry::{RegisterTool, ToolRegistry};
 use tools::{REGISTRY_ACTOR, Risk, Tool, ToolCx, ToolOutput};
 
 use crate::rpc_terminals::{
-    Actor, OscMarkKind, ReadStream, TerminalCommand, TerminalEvent, TerminalHistoryReadReq,
-    TerminalKind, TerminalReadPage, TerminalReadPageReq, TerminalRecord, TerminalRecordId,
-    TerminalRemoteFetcher, TerminalState, TerminalStoreBackend, VisibilityScope,
+    Actor, OscMarkKind, ReadStream, RemoteFetchError, TerminalCommand, TerminalEvent,
+    TerminalHistoryReadReq, TerminalKind, TerminalReadPage, TerminalReadPageReq, TerminalRecord,
+    TerminalRecordId, TerminalRemoteFetcher, TerminalState, TerminalStoreBackend, VisibilityScope,
     fallback_read_page_from_summary, is_remote, slice_text_page,
 };
 
@@ -279,8 +279,7 @@ pub(crate) async fn execute(
     // Private OwnerPty (`agent_visible == false`) yields the exact same error as nonexistent ID.
     let Some(rec) = backend
         .terminal_get(&target.id, VisibilityScope::Agent)
-        .await
-        .map_err(anyhow::Error::from)?
+        .await?
     else {
         return Ok(ToolOutput::err("terminal not found"));
     };
@@ -395,7 +394,7 @@ pub(crate) async fn execute(
             } else {
                 // Design §3.2: if no OSC 133 marks were present, note it and return the
                 // input-event timeline summary instead.
-                let (events, next_index, eof, offline) = fetch_events(
+                let (events, next_index, eof, offline) = match fetch_events(
                     backend,
                     fetcher,
                     data_dir,
@@ -404,7 +403,11 @@ pub(crate) async fn execute(
                     Some(args.limit.unwrap_or(100).clamp(1, 500)),
                     from_remote,
                 )
-                .await;
+                .await
+                {
+                    Ok(v) => v,
+                    Err(msg) => return Ok(ToolOutput::err(msg)),
+                };
                 let notice = if offline {
                     format!(
                         "no OSC 133 marks recorded; owning engine {} is offline so input timeline is unavailable",
@@ -442,7 +445,7 @@ pub(crate) async fn execute(
         }
         TerminalReadMode::Events => {
             let lim = args.limit.unwrap_or(100).clamp(1, 500);
-            let (events, next_index, eof, offline) = fetch_events(
+            let (events, next_index, eof, offline) = match fetch_events(
                 backend,
                 fetcher,
                 data_dir,
@@ -451,7 +454,11 @@ pub(crate) async fn execute(
                 Some(lim),
                 from_remote,
             )
-            .await;
+            .await
+            {
+                Ok(v) => v,
+                Err(msg) => return Ok(ToolOutput::err(msg)),
+            };
             let notice = offline.then(|| {
                 format!(
                     "owning engine {} is offline; events timeline is unavailable",
@@ -510,13 +517,14 @@ async fn fetch_page(
         };
         match fetcher.read_remote_page(&rec.engine, &fwd).await {
             Ok(page) => Ok(page),
-            Err(_) => {
+            Err(RemoteFetchError::Offline(_)) => {
                 let commands = backend
                     .terminal_commands(&rec.id, VisibilityScope::Agent)
                     .await
                     .unwrap_or_default();
                 Ok(fallback_read_page_from_summary(rec, &commands, page_req))
             }
+            Err(RemoteFetchError::Remote(msg)) => Err(msg),
         }
     } else {
         match backend
@@ -556,27 +564,30 @@ async fn fetch_events(
     after_index: Option<u64>,
     limit: Option<u32>,
     from_remote: bool,
-) -> (Vec<TerminalEvent>, u64, bool, bool) {
+) -> Result<(Vec<TerminalEvent>, u64, bool, bool), String> {
     if from_remote {
         match fetcher
             .read_remote_events(&rec.engine, &rec.id, after_index, limit, true)
             .await
         {
-            Ok(resp) => (
+            Ok(resp) => Ok((
                 resp.events,
                 resp.next_index,
                 resp.eof,
                 resp.partial_remote_offline,
-            ),
-            Err(_) => (Vec::new(), after_index.unwrap_or(0), true, true),
+            )),
+            Err(RemoteFetchError::Offline(_)) => {
+                Ok((Vec::new(), after_index.unwrap_or(0), true, true))
+            }
+            Err(RemoteFetchError::Remote(msg)) => Err(msg),
         }
     } else {
         match backend
             .terminal_read_events(data_dir, &rec.id, after_index, limit, VisibilityScope::Agent)
             .await
         {
-            Ok((events, next_index, eof)) => (events, next_index, eof, false),
-            Err(_) => (Vec::new(), after_index.unwrap_or(0), true, false),
+            Ok((events, next_index, eof)) => Ok((events, next_index, eof, false)),
+            Err(_) => Ok((Vec::new(), after_index.unwrap_or(0), true, false)),
         }
     }
 }
@@ -1103,5 +1114,75 @@ mod tests {
         assert!(parsed.partial_remote_offline);
         assert_eq!(parsed.text.as_deref(), Some("remote summary ok"));
         assert!(parsed.notice.unwrap().contains("eng-remote is offline"));
+
+        // Remote refusal (`RemoteFetchError::Remote`) MUST propagate as error and never fall back.
+        struct RefusingFetcher;
+        #[async_trait::async_trait]
+        impl TerminalRemoteFetcher for RefusingFetcher {
+            async fn read_remote_page(
+                &self,
+                _: &str,
+                _: &TerminalHistoryReadReq,
+            ) -> Result<TerminalReadPage, RemoteFetchError> {
+                Err(RemoteFetchError::Remote("terminal not found".into()))
+            }
+
+            async fn read_remote_events(
+                &self,
+                _: &str,
+                _: &TerminalRecordId,
+                _: Option<u64>,
+                _: Option<u32>,
+                _: bool,
+            ) -> Result<crate::rpc_terminals::TerminalHistoryEventsResp, RemoteFetchError> {
+                Err(RemoteFetchError::Remote("terminal not found".into()))
+            }
+
+            async fn delete_remote(
+                &self,
+                _: &str,
+                _: &TerminalRecordId,
+            ) -> Result<bool, RemoteFetchError> {
+                Err(RemoteFetchError::Remote("terminal not found".into()))
+            }
+        }
+
+        let refused_plain = execute(
+            &store,
+            &RefusingFetcher,
+            dir.path(),
+            TerminalReadArgs {
+                id: ID_REMOTE.into(),
+                mode: TerminalReadMode::Plain,
+                offset: None,
+                limit: None,
+                command_seq: None,
+                grep: None,
+            },
+            sess,
+        )
+        .await
+        .unwrap();
+        assert!(refused_plain.is_error);
+        assert_eq!(refused_plain.content, "terminal not found");
+
+        let refused_events = execute(
+            &store,
+            &RefusingFetcher,
+            dir.path(),
+            TerminalReadArgs {
+                id: ID_REMOTE.into(),
+                mode: TerminalReadMode::Events,
+                offset: None,
+                limit: None,
+                command_seq: None,
+                grep: None,
+            },
+            sess,
+        )
+        .await
+        .unwrap();
+        assert!(refused_events.is_error);
+        assert_eq!(refused_events.content, "terminal not found");
     }
 }
