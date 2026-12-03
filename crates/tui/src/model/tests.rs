@@ -1619,6 +1619,8 @@
             updated_at: String::new(),
             context_removed: false,
             archived: false,
+            parent: None,
+            root: None,
         }
     }
 

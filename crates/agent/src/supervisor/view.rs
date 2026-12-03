@@ -245,15 +245,17 @@ impl View {
         ids: &[SessionId],
         counts: &HashMap<SessionId, (u16, u16)>,
     ) -> HashMap<SessionId, SessionActivity> {
-        let mut cold = HashMap::new();
+        let mut stored = HashMap::new();
         for &id in ids {
             if self.last_active(id).is_none()
                 && let Ok(Some(s)) = self.store_for(id).session(id).await
             {
-                cold.insert(id, s.updated_at);
+                stored.insert(id, s);
             }
         }
-        self.activity_with(ids, counts, &cold)
+        let rows: HashMap<SessionId, &SessionSummary> =
+            stored.iter().map(|(&id, s)| (id, s)).collect();
+        self.activity_with(ids, counts, &rows)
     }
 
     /// [`Self::activity_for`] over rows already read: a cold row's
@@ -263,36 +265,108 @@ impl View {
         rows: impl IntoIterator<Item = &'a SessionSummary>,
         counts: &HashMap<SessionId, (u16, u16)>,
     ) -> HashMap<SessionId, SessionActivity> {
-        let (ids, cold): (Vec<_>, HashMap<_, _>) = rows
-            .into_iter()
-            .map(|r| (r.id, (r.id, r.updated_at)))
-            .unzip();
-        self.activity_with(&ids, counts, &cold)
+        let mut ids = Vec::new();
+        let mut by_id = HashMap::new();
+        for r in rows {
+            ids.push(r.id);
+            by_id.insert(r.id, r);
+        }
+        self.activity_with(&ids, counts, &by_id)
     }
 
-    /// The activity rows; `cold` is the `updated_at` fallback per id.
+    /// The activity rows; `rows` supplies observed state, parent fallback and
+    /// cold `updated_at` when available.
     fn activity_with(
         &self,
         ids: &[SessionId],
         counts: &HashMap<SessionId, (u16, u16)>,
-        cold: &HashMap<SessionId, DateTime<Utc>>,
+        rows: &HashMap<SessionId, &SessionSummary>,
     ) -> HashMap<SessionId, SessionActivity> {
-        // Live descendants per ancestor: walk each live session's parent chain.
+        let names = HashMap::new();
+        let is_working = |state: &AgentState, jobs: u16, ptys: u16| {
+            matches!(
+                state,
+                AgentState::Running | AgentState::Approval { .. } | AgentState::Awaiting { .. }
+            ) || jobs + ptys > 0
+        };
+        let parent_of = |cur: SessionId| {
+            self.parents
+                .get(&cur)
+                .map(|(p, _)| *p)
+                .or_else(|| rows.get(&cur).and_then(|r| r.parent))
+        };
+        // Live descendants (and working live descendants) per ancestor: walk
+        // each live session's parent chain.
         let mut children: HashMap<SessionId, u16> = HashMap::new();
-        for id in &self.alive {
-            let mut cur = *id;
+        let mut working_children: HashMap<SessionId, u16> = HashMap::new();
+        for &id in &self.alive {
+            let parent = parent_of(id);
+            let state = match rows.get(&id) {
+                Some(row) => self.state_of_row(row, parent, &names),
+                None => self.state_of(id, parent, &names),
+            };
+            let (jobs, ptys) = counts.get(&id).copied().unwrap_or_default();
+            let working = is_working(&state, jobs, ptys);
+            let mut cur = id;
+            let mut hops = 0;
             while let Some((p, _)) = self.parents.get(&cur) {
                 *children.entry(*p).or_default() += 1;
+                if working {
+                    *working_children.entry(*p).or_default() += 1;
+                }
                 cur = *p;
+                hops += 1;
+                if hops >= 64 {
+                    break;
+                }
+            }
+            // If a working live child's intermediate parent is cold, keep walking
+            // via `rows` so its root still sees `working_children`.
+            if working && hops < 64 {
+                while let Some(p) = rows.get(&cur).and_then(|r| r.parent) {
+                    if self.parents.contains_key(&cur) {
+                        break;
+                    }
+                    *working_children.entry(p).or_default() += 1;
+                    cur = p;
+                    hops += 1;
+                    if hops >= 64 {
+                        break;
+                    }
+                }
             }
         }
-        let names = HashMap::new();
+        // Observed children have no live actor of their own; count any running
+        // or approval-blocked observed descendant toward its ancestors too.
+        for (&id, row) in rows {
+            if self.alive.contains(&id) || row.observed.is_none() {
+                continue;
+            }
+            let state = self.state_of_row(row, row.parent, &names);
+            if is_working(&state, 0, 0) {
+                let mut cur = id;
+                let mut hops = 0;
+                while let Some(p) = parent_of(cur) {
+                    *working_children.entry(p).or_default() += 1;
+                    cur = p;
+                    hops += 1;
+                    if hops >= 64 {
+                        break;
+                    }
+                }
+            }
+        }
         let mut out = HashMap::with_capacity(ids.len());
         for &id in ids {
-            let parent = self.parents.get(&id).map(|(p, _)| *p);
-            let last_active = self.last_active(id).or_else(|| cold.get(&id).copied());
+            let parent = parent_of(id);
+            let last_active = self
+                .last_active(id)
+                .or_else(|| rows.get(&id).map(|r| r.updated_at));
             let (jobs, ptys) = counts.get(&id).copied().unwrap_or_default();
-            let state = self.state_of(id, parent, &names);
+            let state = match rows.get(&id) {
+                Some(row) => self.state_of_row(row, parent, &names),
+                None => self.state_of(id, parent, &names),
+            };
             // 130 E2: how long the user (or a peer) has been waited on.
             let waiting_since_ms = match &state {
                 AgentState::Approval { .. } => self.approvals.get(&id).map(|(_, at)| *at),
@@ -312,6 +386,7 @@ impl View {
                     jobs,
                     ptys,
                     children: children.get(&id).copied().unwrap_or_default(),
+                    working_children: working_children.get(&id).copied().unwrap_or_default(),
                     asks: None,
                     live: self.alive.contains(&id),
                     waiting_since_ms,

@@ -551,7 +551,7 @@ pub(crate) fn param_order(schema: &Value) -> Vec<String> {
 }
 
 /// JSON Schema → Python type (codemcp `py_type`).
-fn py_type(schema: &Value) -> String {
+pub(crate) fn py_type(schema: &Value) -> String {
     if let Some(vals) = schema.get("enum").and_then(Value::as_array) {
         let lits: Vec<String> = vals.iter().map(py_literal).collect();
         return format!("Literal[{}]", lits.join(", "));

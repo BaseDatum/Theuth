@@ -2027,6 +2027,8 @@ mod tests {
             updated_at: "2026-09-18T10:00:00Z".into(),
             context_removed: false,
             archived: false,
+            parent: None,
+            root: None,
         }
     }
 

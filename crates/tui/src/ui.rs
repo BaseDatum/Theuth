@@ -1334,6 +1334,8 @@ mod tests {
             updated_at: "2026-09-18T10:00:00Z".into(),
             context_removed: true,
             archived: false,
+            parent: None,
+            root: None,
         };
         let mut page = SearchPage::ready(vec![session], 10);
         page.has_more = true;

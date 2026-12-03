@@ -8150,7 +8150,7 @@ impl PeerPlan {
         let query = m
             .query
             .as_deref()
-            .map(str::to_lowercase)
+            .map(|q| q.trim().to_lowercase())
             .filter(|q| !q.is_empty());
         let names: Vec<&str> = granting.iter().map(|(n, _)| n.as_str()).collect();
         let walks = matches!(m.kind, None | Some(DirectoryKind::Contact));
@@ -8277,6 +8277,7 @@ impl PeerPlan {
         // A listed row was filtered by its member (`query` included).
         if let Some(q) = &query {
             rows.retain(|p| access::is_session_row(p) || peer_matches(p, q));
+            rank_query_results(&mut rows, q);
         }
         // The cursor is the last address of the previous page (stable order).
         let start = match &m.cursor {
@@ -8328,15 +8329,59 @@ fn partial_of(
         .collect()
 }
 
-/// `discover_peers(query)`: `q` (lowercase) in the name or the address, and (183 §6.6) in a
-/// tag or the engine (`xeus`).
+/// `discover_peers(query)`: case-insensitive multi-term match. Split `q` on
+/// whitespace; a row matches when EVERY term appears in at least one of title,
+/// project, tags, name, address, or engine.
 fn peer_matches(p: &PeerInfo, q: &str) -> bool {
-    p.name.to_lowercase().contains(q)
-        || p.address.contains(q)
-        || p.tags.iter().any(|t| t.to_lowercase().contains(q))
-        || p.engine
-            .as_deref()
-            .is_some_and(|e| e.to_lowercase().contains(q))
+    let terms: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+    if terms.is_empty() {
+        return true;
+    }
+    let title = p.title.as_deref().map(str::to_lowercase);
+    let project = p.project.as_deref().map(str::to_lowercase);
+    let name = p.name.to_lowercase();
+    let address = p.address.to_lowercase();
+    let engine = p.engine.as_deref().map(str::to_lowercase);
+    let tags: Vec<String> = p.tags.iter().map(|t| t.to_lowercase()).collect();
+    terms.iter().all(|term| {
+        title.as_deref().is_some_and(|t| t.contains(term))
+            || project.as_deref().is_some_and(|pr| pr.contains(term))
+            || tags.iter().any(|t| t.contains(term))
+            || name.contains(term)
+            || address.contains(term)
+            || engine.as_deref().is_some_and(|e| e.contains(term))
+    })
+}
+
+/// Whether `p.title` contains every lowercase term in `terms`.
+fn title_matches_all(p: &PeerInfo, terms: &[String]) -> bool {
+    let Some(title) = p.title.as_deref() else {
+        return false;
+    };
+    let lower = title.to_lowercase();
+    terms.iter().all(|term| lower.contains(term))
+}
+
+/// Rank `discover_peers(query=...)` results: rows whose title contains every
+/// query term first, then all other matches; preserve existing order within
+/// each tier (working first, then most recently active). When both a root and
+/// its descendants match, place the root before its descendants.
+fn rank_query_results(rows: &mut Vec<PeerInfo>, q: &str) {
+    let terms: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+    if terms.is_empty() {
+        return;
+    }
+    rows.sort_by_key(|p| !title_matches_all(p, &terms));
+    for i in 0..rows.len() {
+        let addr = rows[i].address.as_str();
+        if let Some(first_child) = rows[..i]
+            .iter()
+            .position(|c| c.root.as_deref() == Some(addr) || c.parent.as_deref() == Some(addr))
+        {
+            let ancestor = rows.remove(i);
+            rows.insert(first_child, ancestor);
+        }
+    }
 }
 
 /// [`Agents::directory_from`]'s I/O, read off the mailbox: the durable rows
@@ -8444,13 +8489,19 @@ impl Agents {
                     PeerRelationship::Descendant
                 };
                 let name = if their_root == root {
-                    r.name.clone().unwrap_or_else(|| short(r.id))
-                } else {
-                    // Never another root's title (50 §5.1): the owner alias or a short id.
+                    r.name
+                        .clone()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| short(r.id))
+                } else if r.id == their_root {
                     p.state(Some(their_root))
                         .ok()
                         .and_then(|s| s.alias)
-                        .filter(|_| r.id == their_root)
+                        .unwrap_or_else(|| short(r.id))
+                } else {
+                    r.name
+                        .clone()
+                        .filter(|n| !n.is_empty())
                         .unwrap_or_else(|| short(r.id))
                 };
                 let kind = self.row_kind(r);
@@ -8460,10 +8511,10 @@ impl Agents {
                 } else {
                     self.row_state(r.id)
                 };
-                // The title is the caller's own tree's business only (62 §0.7);
-                // the tags cross roots so a model can tell related work apart
-                // (50 §5.1 as-built).
-                let title = (their_root == root).then(|| r.title.clone());
+                let title = (!r.title.trim().is_empty()).then(|| r.title.clone());
+                let project = r.project.clone().filter(|s| !s.trim().is_empty());
+                let parent = r.parent.map(|id| format!("session:{id}"));
+                let row_root = (their_root != r.id).then(|| format!("session:{their_root}"));
                 let info = PeerInfo {
                     address: format!("session:{}", r.id),
                     name,
@@ -8486,6 +8537,9 @@ impl Agents {
                     }),
                     // 183 §6.6: whether the owner is connected now.
                     reachable: remote.then(|| connected.contains(&r.owner)),
+                    project,
+                    parent,
+                    root: row_root,
                 };
                 if their_root == root {
                     same.push((r.id, info));
@@ -8496,21 +8550,18 @@ impl Agents {
         }
         same.extend(other);
         // Remote rows have no activity here: their owner's engine would know.
-        let wanted: HashSet<SessionId> = same
-            .iter()
-            .filter(|(_, info)| info.state != PeerState::Remote)
-            .map(|(id, _)| *id)
-            .collect();
         let mut activity = self
             .view()
-            .activity_of_rows(rows.iter().filter(|r| wanted.contains(&r.id)), &counts);
+            .activity_of_rows(rows.iter().filter(|r| r.here || r.owner.is_empty()), &counts);
         let now = Instant::now();
         let mut out: Vec<PeerInfo> = same
             .into_iter()
             .map(|(id, mut info)| {
-                info.activity = activity
-                    .remove(&id)
-                    .map(|a| peer_activity(a, self.activity.stalled_secs(id, now)));
+                if info.state != PeerState::Remote {
+                    info.activity = activity
+                        .remove(&id)
+                        .map(|a| peer_activity(a, self.activity.stalled_secs(id, now)));
+                }
                 info
             })
             .collect();
@@ -8711,15 +8762,23 @@ fn remote_parent_row(p: &RemoteParent) -> PeerInfo {
         tags: Vec::new(),
         engine: p.engine.clone(),
         reachable: None,
+        project: None,
+        parent: None,
+        root: None,
     }
 }
 
 /// [`SessionActivity`] as a directory row shows it (62 §3.4): liveness
 /// detail without `Awaiting { from }` / `Approval { tool }` content. `Stored`
-/// when no actor is loaded; `Offline` is never derived here (no node-down
+/// when no actor is loaded (except observed children whose harness reports
+/// `Running`/`Approval`); `Offline` is never derived here (no node-down
 /// notion reaches the supervisor).
 fn peer_activity(a: SessionActivity, stalled_secs: Option<u64>) -> PeerActivity {
-    let state = if !a.live {
+    let state = if !a.live
+        && !matches!(
+            a.state,
+            AgentState::Running | AgentState::Approval { .. }
+        ) {
         PeerLiveState::Stored
     } else {
         match a.state {
@@ -8740,6 +8799,7 @@ fn peer_activity(a: SessionActivity, stalled_secs: Option<u64>) -> PeerActivity 
         jobs: a.jobs,
         ptys: a.ptys,
         children: a.children,
+        working_children: a.working_children,
         stalled_secs,
     }
 }
@@ -19275,6 +19335,20 @@ pub(crate) mod tests {
         );
         assert!(a.store.session(ghost).await.unwrap().is_none());
         // Both roots `owner`: the route opens and the directory shows it as `Root`.
+        a.store.set_project(other, Some("theuth")).await.unwrap();
+        let other_child = SessionId::new();
+        a.store
+            .create_session(other_child, "m", Some(other), Some("builder"), None)
+            .await
+            .unwrap();
+        a.store
+            .set_acp(other_child, "claude", None, &[])
+            .await
+            .unwrap();
+        a.store
+            .set_title(other_child, "Build subagent brief")
+            .await
+            .unwrap();
         for r in [me, other] {
             a.store
                 .set_root_scope(r, PeerScope::Owner, None)
@@ -19287,17 +19361,33 @@ pub(crate) mod tests {
                 .unwrap();
         }
         let rows = a.directory(me).await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].address, format!("session:{other}"));
-        assert_eq!(rows[0].relationship, PeerRelationship::Root);
-        assert_eq!(rows[0].state, PeerState::Idle);
-        // 62 §0.7: liveness detail crosses roots, the title does not; the
-        // tags do (50 §5.1 as-built), so a model can pick relevant roots.
-        assert_eq!(rows[0].title, None);
-        assert_eq!(rows[0].tags, ["rust", "merge"]);
-        let act = rows[0].activity.as_ref().expect("activity");
+        assert_eq!(rows.len(), 2);
+        let root_row = rows
+            .iter()
+            .find(|r| r.address == format!("session:{other}"))
+            .expect("other root");
+        assert_eq!(root_row.relationship, PeerRelationship::Root);
+        assert_eq!(root_row.state, PeerState::Idle);
+        // R1 & R2: cross-tree root carries its title and project, plus tags and activity.
+        assert_eq!(root_row.title.as_deref(), Some("Merge design 62"));
+        assert_eq!(root_row.project.as_deref(), Some("theuth"));
+        assert_eq!(root_row.parent, None);
+        assert_eq!(root_row.root, None);
+        assert_eq!(root_row.tags, ["rust", "merge"]);
+        let act = root_row.activity.as_ref().expect("activity");
         assert_eq!(act.state, PeerLiveState::Idle);
-        assert_eq!((act.jobs, act.ptys, act.children), (0, 0, 0));
+        assert_eq!((act.jobs, act.ptys, act.children, act.working_children), (0, 0, 0, 0));
+
+        // R4: cross-tree child carries parent, root, title, and its real name (not short id).
+        let child_row = rows
+            .iter()
+            .find(|r| r.address == format!("session:{other_child}"))
+            .expect("other child");
+        assert_eq!(child_row.relationship, PeerRelationship::Root);
+        assert_eq!(child_row.name, "builder");
+        assert_eq!(child_row.title.as_deref(), Some("Build subagent brief"));
+        assert_eq!(child_row.parent.as_deref(), Some(format!("session:{other}").as_str()));
+        assert_eq!(child_row.root.as_deref(), Some(format!("session:{other}").as_str()));
     }
 
     /// 62 §0.8: a fan-out resolves every address first; each answer is the
@@ -19388,6 +19478,9 @@ pub(crate) mod tests {
             tags: Vec::new(),
             engine: None,
             reachable: None,
+            project: None,
+            parent: None,
+            root: None,
         };
         let act = |state: PeerLiveState, ptys: u16, secs_ago: i64| PeerActivity {
             state,
@@ -19396,6 +19489,7 @@ pub(crate) mod tests {
             jobs: 0,
             ptys,
             children: 0,
+            working_children: 0,
             stalled_secs: None,
         };
         let mut rows = vec![
@@ -19404,16 +19498,40 @@ pub(crate) mod tests {
             row("pty", Some(act(PeerLiveState::Idle, 1, 300))),
             row("idle-new", Some(act(PeerLiveState::Idle, 0, 10))),
             row("running", Some(act(PeerLiveState::Running, 0, 900))),
+            row(
+                "orchestrator-working-child",
+                Some(PeerActivity {
+                    children: 1,
+                    working_children: 1,
+                    ..act(PeerLiveState::Idle, 0, 500)
+                }),
+            ),
+            row(
+                "orchestrator-idle-child",
+                Some(PeerActivity {
+                    children: 1,
+                    working_children: 0,
+                    ..act(PeerLiveState::Idle, 0, 5)
+                }),
+            ),
         ];
         arrange(&mut rows, false, false);
         let order: Vec<&str> = rows.iter().map(|r| r.address.as_str()).collect();
         assert_eq!(
             order,
-            ["pty", "running", "idle-new", "idle-old", "peer:lab"]
+            [
+                "pty",
+                "orchestrator-working-child",
+                "running",
+                "orchestrator-idle-child",
+                "idle-new",
+                "idle-old",
+                "peer:lab"
+            ]
         );
         arrange(&mut rows, true, false);
         let order: Vec<&str> = rows.iter().map(|r| r.address.as_str()).collect();
-        assert_eq!(order, ["pty", "running"]);
+        assert_eq!(order, ["pty", "orchestrator-working-child", "running"]);
 
         // 183 F6 (review 1): the own tree first, then contacts with at most 8 export rows
         // each (the contact's row names the call that lists the rest), then the rest;
@@ -19664,6 +19782,9 @@ pub(crate) mod tests {
             tags: vec!["contact".into()],
             engine: None,
             reachable: None,
+            project: None,
+            parent: None,
+            root: None,
         };
         let members = Arc::new(Members {
             rows: vec![("A", vec![100, 80]), ("B", vec![90, 70])],
@@ -23312,11 +23433,12 @@ pub(crate) mod tests {
         assert_eq!(a.directory(a_root).await.unwrap()[0].reachable, Some(false));
     }
 
-    /// 183 §6.6: `discover_peers(query)` also matches a row's tags and its engine.
+    /// 183 §6.6 + R2: `discover_peers(query)` matches title, project, tags, name,
+    /// case-insensitive address, and engine, requiring every whitespace-separated term.
     #[test]
     fn a_discover_query_matches_tags_and_engine() {
         let row = PeerInfo {
-            address: "session:0190".into(),
+            address: "session:0190AbCd".into(),
             name: "deadbeef".into(),
             kind: PeerKind::Native,
             relationship: PeerRelationship::Root,
@@ -23325,15 +23447,182 @@ pub(crate) mod tests {
             reply: true,
             stream: false,
             activity: None,
-            title: None,
+            title: Some("Terminal history as artifacts".into()),
             tags: vec!["Release-Notes".into()],
             engine: Some("Xeus".into()),
             reachable: Some(true),
+            project: Some("Theuth-Core".into()),
+            parent: None,
+            root: None,
         };
-        for q in ["dead", "0190", "release", "xeus"] {
+        for q in [
+            "dead",
+            "0190abcd",
+            "0190ABCD",
+            "release",
+            "xeus",
+            "terminal history",
+            "theuth-core",
+            "terminal theuth xeus",
+            "artifacts release",
+        ] {
             assert!(peer_matches(&row, q), "{q}");
         }
         assert!(!peer_matches(&row, "cloud"));
+        assert!(!peer_matches(&row, "terminal cloud"));
+    }
+
+    /// R2/R3/R4 regression: a native root titled "Terminal history as artifacts" with
+    /// an ACP child whose title is a brief about terminal history, plus an unrelated
+    /// session. `discover_peers(query="terminal history")` returns the root FIRST, the
+    /// child after it with `parent == Some(root)`, and omits the unrelated session.
+    /// Also checks R3: idle parent with a working live child has `working_children == 1`
+    /// and passes `active_only`, idle parent with only an idle child has `working_children == 0`
+    /// and is dropped, and a running observed child reports `PeerLiveState::Running`.
+    #[tokio::test]
+    async fn a_discover_query_ranks_root_before_acp_child() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (caller, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let (target_root, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let (unrelated, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let (idle_parent, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        for r in [caller, target_root, unrelated, idle_parent] {
+            a.store
+                .set_root_scope(r, PeerScope::Owner, None)
+                .await
+                .unwrap();
+            a.communication
+                .0
+                .write()
+                .set_scope(r, PeerScope::Owner, None)
+                .unwrap();
+        }
+        a.store
+            .set_title(target_root, "Terminal history as artifacts")
+            .await
+            .unwrap();
+        a.store
+            .set_title(unrelated, "Weekly grocery checklist")
+            .await
+            .unwrap();
+        a.store
+            .set_title(idle_parent, "Idle orchestrator")
+            .await
+            .unwrap();
+
+        // ACP child under target_root, spawned after target_root and currently running.
+        let acp_child = SessionId::new();
+        a.session(Some(acp_child), Some((target_root, "worker")), None, (None, None))
+            .await
+            .unwrap();
+        a.store
+            .set_acp(acp_child, "claude", None, &[])
+            .await
+            .unwrap();
+        a.store
+            .set_title(acp_child, "Investigate terminal history artifact storage")
+            .await
+            .unwrap();
+        a.running.insert(acp_child);
+
+        // Running observed child under acp_child.
+        let mut up = crate::store::ObservedUpsert::new(
+            acp_child,
+            crate::ObservedSource::OmpTask,
+            "obs-task",
+        );
+        up.state = Some(ObservedState::Running);
+        let (observed_child, _) = a.store.upsert_observed(up).await.unwrap();
+
+        // Idle live child under idle_parent.
+        let idle_child = SessionId::new();
+        a.session(Some(idle_child), Some((idle_parent, "helper")), None, (None, None))
+            .await
+            .unwrap();
+
+        let rows = a.directory(caller).await.unwrap();
+        // Verify R3 on the live directory rows before filtering:
+        let root_act = rows
+            .iter()
+            .find(|r| r.address == format!("session:{target_root}"))
+            .unwrap()
+            .activity
+            .as_ref()
+            .unwrap();
+        assert_eq!(root_act.state, PeerLiveState::Idle);
+        assert!(root_act.working_children >= 1, "{root_act:?}");
+        assert!(root_act.active(), "idle orchestrator with working child is active");
+
+        let idle_parent_act = rows
+            .iter()
+            .find(|r| r.address == format!("session:{idle_parent}"))
+            .unwrap()
+            .activity
+            .as_ref()
+            .unwrap();
+        assert_eq!(idle_parent_act.children, 1);
+        assert_eq!(idle_parent_act.working_children, 0);
+        assert!(!idle_parent_act.active(), "idle parent with only idle child is inactive");
+
+        let obs_act = rows
+            .iter()
+            .find(|r| r.address == format!("session:{observed_child}"))
+            .unwrap()
+            .activity
+            .as_ref()
+            .unwrap();
+        assert_eq!(obs_act.state, PeerLiveState::Running);
+
+        // Run full PeerPlan::finish for query="terminal history".
+        let page = PeerPlan {
+            m: ListPeers {
+                session: caller,
+                query: Some("terminal history".into()),
+                cursor: None,
+                limit: None,
+                active_only: false,
+                kind: None,
+            },
+            rows: rows.clone(),
+            granting: Vec::new(),
+        }
+        .finish()
+        .await
+        .unwrap();
+
+        let addrs: Vec<&str> = page.peers.iter().map(|p| p.address.as_str()).collect();
+        let want_root = format!("session:{target_root}");
+        let want_child = format!("session:{acp_child}");
+        assert_eq!(addrs, [want_root.as_str(), want_child.as_str()]);
+        assert_eq!(page.peers[0].parent, None);
+        assert_eq!(page.peers[0].root, None);
+        assert_eq!(page.peers[1].parent.as_deref(), Some(want_root.as_str()));
+        assert_eq!(page.peers[1].root.as_deref(), Some(want_root.as_str()));
+        assert_eq!(page.peers[1].name, "worker");
+
+        // Run PeerPlan::finish with active_only=true: target_root is kept, idle_parent dropped.
+        let active_page = PeerPlan {
+            m: ListPeers {
+                session: caller,
+                query: None,
+                cursor: None,
+                limit: None,
+                active_only: true,
+                kind: None,
+            },
+            rows,
+            granting: Vec::new(),
+        }
+        .finish()
+        .await
+        .unwrap();
+        let active_addrs: Vec<&str> = active_page.peers.iter().map(|p| p.address.as_str()).collect();
+        assert!(active_addrs.contains(&want_root.as_str()), "{active_addrs:?}");
+        assert!(active_addrs.contains(&want_child.as_str()), "{active_addrs:?}");
+        assert!(
+            !active_addrs.contains(&format!("session:{idle_parent}").as_str()),
+            "{active_addrs:?}"
+        );
     }
 
     fn envelope_from(from: SessionId) -> PeerEnvelope {
