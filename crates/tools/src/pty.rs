@@ -2422,21 +2422,13 @@ impl Message<Launch<StartPty>> for Jobs {
             Some((path, argv)) => (path.clone(), argv.clone()),
             None => platform::pty_command(&m.args.command, m.pty_shell.as_deref()),
         };
-        let wrapped = if !cell && self.history_config.shell_integration {
-            crate::shell_registry::prepare_shell_spawn(
-                base_program,
-                base_argv,
-                &self.rt.data_dir,
-                true,
-            )
-        } else {
-            crate::shell_registry::ShellSpawn {
-                program: base_program,
-                args: base_argv,
-                extra_env: Vec::new(),
-                shell_integration_active: false,
-            }
-        };
+        let wrapped = crate::shell_registry::prepare_agent_shell(
+            &self.rt.data_dir,
+            base_program,
+            base_argv,
+            cell,
+            self.history_config.shell_integration,
+        );
         let resolved_program = (wrapped.program, wrapped.args);
         let s = spawn(
             &dir,
@@ -2880,10 +2872,10 @@ impl Message<OpenOwnerTerminal> for Jobs {
             .unwrap_or_default();
         // 234 §4.1: inject spawn-time OSC 133/7 hooks on owner terminals when
         // `terminals.history.shell_integration` is true (never touches user dotfiles).
-        let shell_spawn = crate::shell_registry::prepare_shell_spawn(
-            program,
-            argv,
+        let shell_spawn = crate::shell_registry::prepare_owner_shell(
             &self.rt.data_dir,
+            Some(program),
+            Some(argv),
             self.history_config.shell_integration,
         );
         let s = spawn_owner(
