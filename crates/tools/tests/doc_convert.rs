@@ -821,3 +821,87 @@ async fn binary_and_headerless_eml_and_mbox_are_rejected() {
     assert!(!conv.markdown.contains('\u{FFFD}'), "{}", conv.markdown);
     assert!(!conv.markdown.contains('\0'), "{}", conv.markdown);
 }
+
+#[tokio::test]
+async fn msg_attachment_cap_and_embedded_msg_depth_cap() {
+    // 1. Attachment count cap: 205 attachments -> first 200 shown + `*5 attachments not shown*`.
+    let mut ole = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    ole.create_stream("__substg1.0_0037001F")
+        .unwrap()
+        .write_all(&utf16le_bytes("Many Attachments"))
+        .unwrap();
+    ole.create_stream("__substg1.0_1000001F")
+        .unwrap()
+        .write_all(&utf16le_bytes("See attached."))
+        .unwrap();
+    for i in 0..205u32 {
+        let dir = format!("__attach_version1.0_#{i:08X}");
+        ole.create_storage(&dir).unwrap();
+        ole.create_stream(format!("/{dir}/__substg1.0_3707001F"))
+            .unwrap()
+            .write_all(&utf16le_bytes(&format!("item-{i:03}.txt")))
+            .unwrap();
+        ole.create_stream(format!("/{dir}/__substg1.0_37010102"))
+            .unwrap()
+            .write_all(b"hi")
+            .unwrap();
+    }
+    let many_msg = ole.into_inner().into_inner();
+    let conv = convert_any(many_msg, Kind::Email(EmailKind::Msg))
+        .await
+        .unwrap();
+    assert!(conv.markdown.contains("item-000.txt"), "{}", conv.markdown);
+    assert!(conv.markdown.contains("item-199.txt"), "{}", conv.markdown);
+    assert!(!conv.markdown.contains("item-200.txt"), "{}", conv.markdown);
+    assert!(
+        conv.markdown.contains("*5 attachments not shown*"),
+        "{}",
+        conv.markdown
+    );
+
+    // 2. Embedded `.msg` recursion depth cap (`__substg1.0_3701000D`): 5 levels deep.
+    let mut nested_ole = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    let mut prefix = String::new();
+    for lvl in 0..=5usize {
+        let base = if prefix.is_empty() {
+            "/".to_owned()
+        } else {
+            format!("{prefix}/")
+        };
+        nested_ole
+            .create_stream(format!("{base}__substg1.0_0037001F"))
+            .unwrap()
+            .write_all(&utf16le_bytes(&format!("Embedded Level {lvl}")))
+            .unwrap();
+        nested_ole
+            .create_stream(format!("{base}__substg1.0_1000001F"))
+            .unwrap()
+            .write_all(&utf16le_bytes(&format!("MsgBody {lvl}")))
+            .unwrap();
+        if lvl < 5 {
+            let att_dir = format!("{base}__attach_version1.0_#00000000");
+            nested_ole.create_storage(&att_dir).unwrap();
+            nested_ole
+                .create_stream(format!("{att_dir}/__substg1.0_3707001F"))
+                .unwrap()
+                .write_all(&utf16le_bytes(&format!("nested-{}.msg", lvl + 1)))
+                .unwrap();
+            let emb = format!("{att_dir}/__substg1.0_3701000D");
+            nested_ole.create_storage(&emb).unwrap();
+            prefix = emb;
+        }
+    }
+    let nested_bytes = nested_ole.into_inner().into_inner();
+    let deep = convert_any(nested_bytes, Kind::Email(EmailKind::Msg))
+        .await
+        .unwrap();
+    assert!(deep.markdown.contains("## Embedded Level 0"), "{}", deep.markdown);
+    assert!(deep.markdown.contains("## Embedded Level 3"), "{}", deep.markdown);
+    assert!(!deep.markdown.contains("MsgBody 4"), "{}", deep.markdown);
+    assert!(!deep.markdown.contains("MsgBody 5"), "{}", deep.markdown);
+    assert!(
+        deep.markdown.contains("maximum recursion depth reached"),
+        "{}",
+        deep.markdown
+    );
+}

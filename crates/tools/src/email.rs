@@ -26,6 +26,12 @@ const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum number of images extracted from one email / mailbox.
 const MAX_IMAGES: usize = 100;
 
+/// Maximum number of attachments processed per email message.
+pub(crate) const MAX_ATTACHMENTS: usize = 200;
+
+/// Cumulative byte budget across all CFB streams read while converting one `.msg`.
+const MAX_CFB_TOTAL_BYTES: usize = crate::doc::MAX_BYTES;
+
 /// Maximum bytes read from a single MAPI stream inside a `.msg` container.
 const MAX_MAPI_STREAM_BYTES: u64 = crate::doc::MAX_BYTES as u64;
 
@@ -161,11 +167,26 @@ pub(crate) fn convert_email_sync(
     })
 }
 
-#[derive(Default)]
 struct EmailCtx {
     out: String,
     images: Vec<Image>,
     truncated: bool,
+    cfb_bytes_read: usize,
+    cfb_byte_budget: usize,
+    cfb_budget_exceeded: bool,
+}
+
+impl Default for EmailCtx {
+    fn default() -> Self {
+        Self {
+            out: String::new(),
+            images: Vec::new(),
+            truncated: false,
+            cfb_bytes_read: 0,
+            cfb_byte_budget: MAX_CFB_TOTAL_BYTES,
+            cfb_budget_exceeded: false,
+        }
+    }
 }
 
 impl EmailCtx {
@@ -487,6 +508,8 @@ fn render_header_block(headers: &MessageHeaders, ctx: &mut EmailCtx) {
 enum AttachmentPayload<'a> {
     Bytes(&'a [u8]),
     OwnedBytes(Vec<u8>),
+    /// Image bytes were already moved into [`EmailCtx::images`] (or dropped at the cap).
+    ImageOnly,
     NestedRfc822(&'a Message<'a>),
     EmbeddedMsgStorage(PathBuf),
 }
@@ -496,6 +519,7 @@ impl AttachmentPayload<'_> {
         match self {
             AttachmentPayload::Bytes(b) => Some(b.len()),
             AttachmentPayload::OwnedBytes(b) => Some(b.len()),
+            AttachmentPayload::ImageOnly => None,
             AttachmentPayload::NestedRfc822(m) => Some(m.raw_message().len()),
             AttachmentPayload::EmbeddedMsgStorage(_) => None,
         }
@@ -505,8 +529,8 @@ impl AttachmentPayload<'_> {
         match self {
             AttachmentPayload::Bytes(b) => Some(b),
             AttachmentPayload::OwnedBytes(b) => Some(b.as_slice()),
+            AttachmentPayload::ImageOnly | AttachmentPayload::EmbeddedMsgStorage(_) => None,
             AttachmentPayload::NestedRfc822(m) => Some(m.raw_message()),
-            AttachmentPayload::EmbeddedMsgStorage(_) => None,
         }
     }
 }
@@ -542,8 +566,13 @@ fn render_rfc5322_message(msg: &Message<'_>, depth: usize, ctx: &mut EmailCtx) {
     // Pre-scan attachments so inline `cid:` images can be mapped before HTML conversion.
     let mut cid_map: HashMap<String, usize> = HashMap::new();
     let mut attachments: Vec<PreparedAttachment<'_>> = Vec::new();
+    let mut skipped_attachments = 0usize;
 
     for (i, part) in msg.attachments().enumerate() {
+        if i >= MAX_ATTACHMENTS {
+            skipped_attachments += 1;
+            continue;
+        }
         let content_id = part
             .content_id()
             .map(|c| c.trim().trim_matches(|ch| ch == '<' || ch == '>').to_owned())
@@ -639,7 +668,14 @@ fn render_rfc5322_message(msg: &Message<'_>, depth: usize, ctx: &mut EmailCtx) {
         }
     }
 
-    render_attachments_section(&attachments, &rendered_body, depth, ctx, None);
+    render_attachments_section(
+        &attachments,
+        skipped_attachments,
+        &rendered_body,
+        depth,
+        ctx,
+        None,
+    );
 }
 
 fn render_email_body(
@@ -724,12 +760,13 @@ fn rewrite_cid_urls(html: &str, cid_map: &HashMap<String, usize>) -> String {
 
 fn render_attachments_section(
     attachments: &[PreparedAttachment<'_>],
+    skipped_attachments: usize,
     rendered_body: &str,
     depth: usize,
     ctx: &mut EmailCtx,
     mut msg_cfb: Option<&mut cfb::CompoundFile<Cursor<&[u8]>>>,
 ) {
-    if attachments.is_empty() || ctx.truncated {
+    if (attachments.is_empty() && skipped_attachments == 0) || ctx.truncated {
         return;
     }
 
@@ -746,6 +783,14 @@ fn render_attachments_section(
             size_str
         ));
     }
+    if skipped_attachments > 0 {
+        let noun = if skipped_attachments == 1 {
+            "attachment"
+        } else {
+            "attachments"
+        };
+        ctx.push_str(&format!("\n*{skipped_attachments} {noun} not shown*\n"));
+    }
 
     for att in attachments {
         if ctx.truncated {
@@ -761,6 +806,7 @@ fn render_attachments_section(
         }
 
         match &att.payload {
+            AttachmentPayload::ImageOnly => {}
             AttachmentPayload::NestedRfc822(nested) => {
                 ctx.push_str(&format!("\n#### {}\n\n", clean_inline(&att.name)));
                 if depth < MAX_DEPTH {
@@ -865,13 +911,31 @@ fn list_cfb_children(
 fn read_cfb_stream(
     cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>,
     path: &Path,
+    ctx: &mut EmailCtx,
 ) -> Option<Vec<u8>> {
+    let remaining = ctx.cfb_byte_budget.saturating_sub(ctx.cfb_bytes_read);
+    if remaining == 0 {
+        ctx.cfb_budget_exceeded = true;
+        return None;
+    }
     let stream = cfb.open_stream(path).ok()?;
-    let mut buf = Vec::new();
+    let declared = stream.len();
+    let cap = (remaining as u64).min(MAX_MAPI_STREAM_BYTES);
+    if declared > cap {
+        ctx.cfb_budget_exceeded = true;
+        return None;
+    }
+    let mut buf = Vec::with_capacity(usize::try_from(declared).unwrap_or(0).min(remaining));
     stream
-        .take(MAX_MAPI_STREAM_BYTES)
+        .take(cap.saturating_add(1))
         .read_to_end(&mut buf)
         .ok()?;
+    if (buf.len() as u64) > cap {
+        ctx.cfb_budget_exceeded = true;
+        ctx.cfb_bytes_read = ctx.cfb_byte_budget;
+        return None;
+    }
+    ctx.cfb_bytes_read = ctx.cfb_bytes_read.saturating_add(buf.len());
     Some(buf)
 }
 
@@ -879,12 +943,13 @@ fn read_mapi_string(
     cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>,
     children: &[CfbChild],
     prop_hex: &str,
+    ctx: &mut EmailCtx,
 ) -> Option<String> {
     let unicode_name = format!("__SUBSTG1.0_{prop_hex}001F");
     if let Some(child) = children
         .iter()
         .find(|c| c.is_stream && c.upper == unicode_name)
-        && let Some(bytes) = read_cfb_stream(cfb, &child.path)
+        && let Some(bytes) = read_cfb_stream(cfb, &child.path, ctx)
     {
         let s = decode_utf16le(&bytes);
         if !s.is_empty() {
@@ -895,7 +960,7 @@ fn read_mapi_string(
     if let Some(child) = children
         .iter()
         .find(|c| c.is_stream && c.upper == ansi_name)
-        && let Some(bytes) = read_cfb_stream(cfb, &child.path)
+        && let Some(bytes) = read_cfb_stream(cfb, &child.path, ctx)
     {
         let s = decode_ansi(&bytes);
         if !s.is_empty() {
@@ -909,23 +974,25 @@ fn read_mapi_binary(
     cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>,
     children: &[CfbChild],
     prop_hex: &str,
+    ctx: &mut EmailCtx,
 ) -> Option<Vec<u8>> {
     let bin_name = format!("__SUBSTG1.0_{prop_hex}0102");
     let child = children.iter().find(|c| c.is_stream && c.upper == bin_name)?;
-    read_cfb_stream(cfb, &child.path)
+    read_cfb_stream(cfb, &child.path, ctx)
 }
 
 fn read_mapi_html(
     cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>,
     children: &[CfbChild],
+    ctx: &mut EmailCtx,
 ) -> Option<String> {
-    if let Some(bytes) = read_mapi_binary(cfb, children, "1013") {
+    if let Some(bytes) = read_mapi_binary(cfb, children, "1013", ctx) {
         let s = decode_html_bytes(&bytes);
         if !s.trim().is_empty() {
             return Some(s);
         }
     }
-    read_mapi_string(cfb, children, "1013").filter(|s| !s.trim().is_empty())
+    read_mapi_string(cfb, children, "1013", ctx).filter(|s| !s.trim().is_empty())
 }
 
 fn render_msg_storage(
@@ -934,6 +1001,11 @@ fn render_msg_storage(
     depth: usize,
     ctx: &mut EmailCtx,
 ) -> Result<(), DocError> {
+    if depth > MAX_DEPTH {
+        ctx.push_str("*(nested message omitted: maximum recursion depth reached)*\n");
+        return Ok(());
+    }
+
     let children = list_cfb_children(cfb, storage)?;
     let has_mapi = children.iter().any(|c| {
         c.upper == "__PROPERTIES_VERSION1.0" || c.upper.starts_with("__SUBSTG1.0_")
@@ -944,13 +1016,13 @@ fn render_msg_storage(
         ));
     }
 
-    let mut subject = read_mapi_string(cfb, &children, "0037")
-        .or_else(|| read_mapi_string(cfb, &children, "0E1D"));
-    let sender_name = read_mapi_string(cfb, &children, "0C1A")
-        .or_else(|| read_mapi_string(cfb, &children, "0042"));
+    let mut subject = read_mapi_string(cfb, &children, "0037", ctx)
+        .or_else(|| read_mapi_string(cfb, &children, "0E1D", ctx));
+    let sender_name = read_mapi_string(cfb, &children, "0C1A", ctx)
+        .or_else(|| read_mapi_string(cfb, &children, "0042", ctx));
     let sender_email = ["5D01", "5D02", "0C1F", "0065"]
         .into_iter()
-        .filter_map(|tag| read_mapi_string(cfb, &children, tag))
+        .filter_map(|tag| read_mapi_string(cfb, &children, tag, ctx))
         .fold(None::<String>, |best, cand| match best {
             Some(ref b) if b.contains('@') => best,
             _ if cand.contains('@') => Some(cand),
@@ -958,14 +1030,14 @@ fn render_msg_storage(
             None => Some(cand),
         });
     let mut from = format_sender(sender_name.as_deref(), sender_email.as_deref());
-    let mut to = read_mapi_string(cfb, &children, "0E04");
-    let mut cc = read_mapi_string(cfb, &children, "0E03");
-    let mut message_id = read_mapi_string(cfb, &children, "1035");
+    let mut to = read_mapi_string(cfb, &children, "0E04", ctx);
+    let mut cc = read_mapi_string(cfb, &children, "0E03", ctx);
+    let mut message_id = read_mapi_string(cfb, &children, "1035", ctx);
     let mut date: Option<String> = None;
 
     // Fallback To/Cc from `__recip_version1.0_#XXXXXXXX` sub-storages if display strings absent.
     if to.is_none() || cc.is_none() {
-        let (recip_to, recip_cc) = extract_msg_recipients(cfb, &children);
+        let (recip_to, recip_cc) = extract_msg_recipients(cfb, &children, ctx);
         if to.is_none() && !recip_to.is_empty() {
             to = Some(recip_to.join(", "));
         }
@@ -975,7 +1047,7 @@ fn render_msg_storage(
     }
 
     // Parse PR_TRANSPORT_MESSAGE_HEADERS (`007D`) for Date, Message-ID, and any missing fields.
-    if let Some(transport_headers) = read_mapi_string(cfb, &children, "007D")
+    if let Some(transport_headers) = read_mapi_string(cfb, &children, "007D", ctx)
         && let Some(parsed) = MessageParser::default().parse(transport_headers.as_bytes())
     {
         if date.is_none() {
@@ -1016,7 +1088,7 @@ fn render_msg_storage(
     // PR_MESSAGE_DELIVERY_TIME 0x0E06).
     if date.is_none() {
         let is_root = storage == Path::new("/");
-        date = extract_msg_filetime(cfb, &children, is_root);
+        date = extract_msg_filetime(cfb, &children, is_root, ctx);
     }
 
     let headers = MessageHeaders {
@@ -1039,17 +1111,18 @@ fn render_msg_storage(
         .collect();
     attach_storages.sort_by(|a, b| a.upper.cmp(&b.upper));
 
+    let mut skipped_attachments = attach_storages.len().saturating_sub(MAX_ATTACHMENTS);
     let mut cid_map: HashMap<String, usize> = HashMap::new();
     let mut attachments: Vec<PreparedAttachment<'static>> = Vec::new();
 
-    for (i, att_dir) in attach_storages.iter().enumerate() {
+    for (i, att_dir) in attach_storages.iter().take(MAX_ATTACHMENTS).enumerate() {
         let Ok(att_children) = list_cfb_children(cfb, &att_dir.path) else {
             continue;
         };
-        let raw_name = read_mapi_string(cfb, &att_children, "3707")
-            .or_else(|| read_mapi_string(cfb, &att_children, "3704"))
-            .or_else(|| read_mapi_string(cfb, &att_children, "3001"));
-        let content_id = read_mapi_string(cfb, &att_children, "3712")
+        let raw_name = read_mapi_string(cfb, &att_children, "3707", ctx)
+            .or_else(|| read_mapi_string(cfb, &att_children, "3704", ctx))
+            .or_else(|| read_mapi_string(cfb, &att_children, "3001", ctx));
+        let content_id = read_mapi_string(cfb, &att_children, "3712", ctx)
             .map(|s| s.trim().trim_matches(|c| c == '<' || c == '>').to_owned())
             .filter(|s| !s.is_empty());
 
@@ -1069,10 +1142,16 @@ fn render_msg_storage(
             continue;
         }
 
-        let Some(data) = read_mapi_binary(cfb, &att_children, "3701") else {
+        let has_binary_stream = att_children
+            .iter()
+            .any(|c| c.is_stream && c.upper == "__SUBSTG1.0_37010102");
+        let Some(data) = read_mapi_binary(cfb, &att_children, "3701", ctx) else {
+            if has_binary_stream && ctx.cfb_budget_exceeded {
+                skipped_attachments += 1;
+            }
             continue;
         };
-        let mut mime = read_mapi_string(cfb, &att_children, "370E")
+        let mut mime = read_mapi_string(cfb, &att_children, "370E", ctx)
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .unwrap_or_default();
@@ -1096,28 +1175,28 @@ fn render_msg_storage(
         let is_image =
             !data.is_empty() && (mime.starts_with("image/") || crate::images::sniff(&data).is_some());
 
-        let image_index = if is_image {
-            let idx = ctx.add_image(name.clone(), mime.clone(), data.clone());
+        let size = Some(data.len());
+        let (image_index, payload) = if is_image {
+            let idx = ctx.add_image(name.clone(), mime.clone(), data);
             if let (Some(idx), Some(cid)) = (idx, content_id.as_ref()) {
                 cid_map.insert(cid.to_ascii_lowercase(), idx);
             }
-            idx
+            (idx, AttachmentPayload::ImageOnly)
         } else {
-            None
+            (None, AttachmentPayload::OwnedBytes(data))
         };
 
-        let size = Some(data.len());
         attachments.push(PreparedAttachment {
             name,
             mime,
             size,
             image_index,
-            payload: AttachmentPayload::OwnedBytes(data),
+            payload,
         });
     }
 
-    let html = read_mapi_html(cfb, &children);
-    let plain = read_mapi_string(cfb, &children, "1000");
+    let html = read_mapi_html(cfb, &children, ctx);
+    let plain = read_mapi_string(cfb, &children, "1000", ctx);
     let rendered_body = render_email_body(html, plain, &cid_map);
 
     if !rendered_body.is_empty() {
@@ -1128,13 +1207,21 @@ fn render_msg_storage(
         }
     }
 
-    render_attachments_section(&attachments, &rendered_body, depth, ctx, Some(cfb));
+    render_attachments_section(
+        &attachments,
+        skipped_attachments,
+        &rendered_body,
+        depth,
+        ctx,
+        Some(cfb),
+    );
     Ok(())
 }
 
 fn extract_msg_recipients(
     cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>,
     children: &[CfbChild],
+    ctx: &mut EmailCtx,
 ) -> (Vec<String>, Vec<String>) {
     let mut recips: Vec<CfbChild> = children
         .iter()
@@ -1149,13 +1236,13 @@ fn extract_msg_recipients(
         let Ok(rc) = list_cfb_children(cfb, &recip.path) else {
             continue;
         };
-        let display = read_mapi_string(cfb, &rc, "3001");
-        let email = read_mapi_string(cfb, &rc, "39FE")
-            .or_else(|| read_mapi_string(cfb, &rc, "3003"));
+        let display = read_mapi_string(cfb, &rc, "3001", ctx);
+        let email = read_mapi_string(cfb, &rc, "39FE", ctx)
+            .or_else(|| read_mapi_string(cfb, &rc, "3003", ctx));
         let Some(formatted) = format_sender(display.as_deref(), email.as_deref()) else {
             continue;
         };
-        let rtype = extract_recip_type(cfb, &rc).unwrap_or(1);
+        let rtype = extract_recip_type(cfb, &rc, ctx).unwrap_or(1);
         match rtype {
             2 => cc.push(formatted),
             _ => to.push(formatted),
@@ -1167,11 +1254,12 @@ fn extract_msg_recipients(
 fn extract_recip_type(
     cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>,
     children: &[CfbChild],
+    ctx: &mut EmailCtx,
 ) -> Option<u32> {
     let prop_child = children
         .iter()
         .find(|c| c.is_stream && c.upper == "__PROPERTIES_VERSION1.0")?;
-    let bytes = read_cfb_stream(cfb, &prop_child.path)?;
+    let bytes = read_cfb_stream(cfb, &prop_child.path, ctx)?;
     // Recipient storage `__properties_version1.0` has an 8-byte header.
     let body = bytes.get(8..)?;
     for chunk in body.as_chunks::<16>().0 {
@@ -1188,11 +1276,12 @@ fn extract_msg_filetime(
     cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>,
     children: &[CfbChild],
     is_root: bool,
+    ctx: &mut EmailCtx,
 ) -> Option<String> {
     let prop_child = children
         .iter()
         .find(|c| c.is_stream && c.upper == "__PROPERTIES_VERSION1.0")?;
-    let bytes = read_cfb_stream(cfb, &prop_child.path)?;
+    let bytes = read_cfb_stream(cfb, &prop_child.path, ctx)?;
     let header_len = if is_root { 32 } else { 24 };
     let body = bytes.get(header_len..)?;
     let mut submit_time: Option<u64> = None;
@@ -1314,4 +1403,51 @@ fn clean_cell(s: &str) -> String {
 
 fn escape_alt(s: &str) -> String {
     clean_inline(s).replace(['[', ']'], "")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    fn utf16le(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn msg_cumulative_cfb_byte_budget_caps_stream_reads() {
+        let mut ole = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        ole.create_stream("__substg1.0_0037001F")
+            .unwrap()
+            .write_all(&utf16le("Budget Test"))
+            .unwrap();
+        ole.create_stream("__substg1.0_1000001F")
+            .unwrap()
+            .write_all(&utf16le("Body text"))
+            .unwrap();
+        for i in 0..10u32 {
+            let dir = format!("__attach_version1.0_#{i:08X}");
+            ole.create_storage(&dir).unwrap();
+            ole.create_stream(format!("/{dir}/__substg1.0_3707001F"))
+                .unwrap()
+                .write_all(&utf16le(&format!("file-{i}.bin")))
+                .unwrap();
+            ole.create_stream(format!("/{dir}/__substg1.0_37010102"))
+                .unwrap()
+                .write_all(&vec![b'Z'; 1024])
+                .unwrap();
+        }
+        let msg_bytes = ole.into_inner().into_inner();
+
+        let mut ctx = EmailCtx {
+            cfb_byte_budget: 4096,
+            ..EmailCtx::default()
+        };
+        assert_eq!(EmailCtx::default().cfb_byte_budget, crate::doc::MAX_BYTES);
+        convert_msg_sync(&msg_bytes, 0, &mut ctx).unwrap();
+        assert!(ctx.cfb_bytes_read <= 4096, "read {} bytes", ctx.cfb_bytes_read);
+        assert!(ctx.cfb_budget_exceeded, "expected budget exceeded flag");
+        assert!(ctx.out.contains("attachments not shown"), "{}", ctx.out);
+    }
 }
