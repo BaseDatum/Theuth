@@ -3753,20 +3753,41 @@ pub(crate) async fn ledger_notes(inner: &Inner, session: SessionId) -> Option<St
     Some(notes)
 }
 
-/// 201 §9 (P6a): the status numbers (counts from the store, bytes from the
-/// frozen snapshot); `None` when the generation in force has no ledger.
+/// 201 §9 (P6a) / 232 §8: the status numbers (counts from the store, bytes from
+/// the frozen snapshot or current render in log mode); `None` when the ledger is off.
 async fn ledger_status(
     inner: &Inner,
     session: SessionId,
 ) -> anyhow::Result<Option<super::LedgerStatus>> {
-    let snapshot = match generation(inner, session).await? {
-        Some(g) => g.ledger,
-        None => return Ok(None),
+    let store = inner.store_for(session);
+    let bytes = if store.session_memory(session).await.ok() == Some(MemoryMode::Log) {
+        let cfg = inner.cfg.read().clone().clamped();
+        if !cfg.ledger {
+            return Ok(None);
+        }
+        let l = load_ledger(&store, session).await?;
+        let rendered = l.render(cfg.ledger_bytes as usize);
+        let c = l.counts();
+        return Ok(Some(super::LedgerStatus {
+            goals: c[0],
+            decisions: c[1],
+            constraints: c[2],
+            open_tasks: c[3],
+            artefacts: c[4],
+            suggested: c[5],
+            bytes: u32::try_from(rendered.len()).unwrap_or(u32::MAX),
+        }));
+    } else {
+        let snapshot = match generation(inner, session).await? {
+            Some(g) => g.ledger,
+            None => return Ok(None),
+        };
+        let Some(snapshot) = snapshot else {
+            return Ok(None);
+        };
+        u32::try_from(snapshot.len()).unwrap_or(u32::MAX)
     };
-    let Some(snapshot) = snapshot else {
-        return Ok(None);
-    };
-    let l = load_ledger(&inner.store_for(session), session).await?;
+    let l = load_ledger(&store, session).await?;
     let c = l.counts();
     Ok(Some(super::LedgerStatus {
         goals: c[0],
@@ -3775,7 +3796,7 @@ async fn ledger_status(
         open_tasks: c[3],
         artefacts: c[4],
         suggested: c[5],
-        bytes: u32::try_from(snapshot.len()).unwrap_or(u32::MAX),
+        bytes,
     }))
 }
 
@@ -4478,7 +4499,7 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
     let Some(state) = state_of(inner, session) else {
         let tail = store.endless_meta(session).await?.tail;
         let cfg = with_agent_tail(inner, session, &inner.cfg.read());
-        return Ok(tail_status(
+        let mut out = tail_status(
             SessionMemory {
                 mode,
                 view_bytes: cfg.view_bytes,
@@ -4487,7 +4508,14 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
             &cfg,
             tail,
             turn_allowance_bytes(inner, session),
-        ));
+        );
+        if mode == MemoryMode::Log {
+            out.ledger = ledger_status(inner, session).await.unwrap_or_else(|e| {
+                tracing::warn!(%session, "ledger status: {e:#}");
+                None
+            });
+        }
+        return Ok(out);
     };
     let stats = store.endless_stats(session).await?;
     let spend_today_usd = store.endless_spend_since(session, &utc_day_start()).await?;
@@ -4550,7 +4578,7 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
     );
     out.profile = profile;
     out.profile_reason = reason.to_owned();
-    if mode == MemoryMode::Endless {
+    if matches!(mode, MemoryMode::Endless | MemoryMode::Log) {
         out.ledger = ledger_status(inner, session).await.unwrap_or_else(|e| {
             tracing::warn!(%session, "ledger status: {e:#}");
             None

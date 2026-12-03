@@ -697,3 +697,117 @@ async fn scenario_tools_and_prefetch() {
         "expected <log_hits> prefetch note in turn 2: {last_texts:?}"
     );
 }
+
+#[test]
+fn endless_to_log_preserves_tree_and_restore_previous_returns_to_endless() {
+    crate::with_test_registry(scenario_endless_log_roundtrip());
+}
+
+async fn scenario_endless_log_roundtrip() {
+    let _reg_dir = registry().await;
+    let mut h = Harness::new(Fake::compact_held(Duration::ZERO)).await;
+    let endless = Endless::new(
+        h.store.clone(),
+        h.rt.clone(),
+        h.client.clone(),
+        Auth::stub(&h.dir),
+        h.catalog.clone(),
+        EndlessConfig::default(),
+        None,
+    );
+    let log = LogIndex::open(
+        h.dir.join("log.sqlite"),
+        h.dir.join("sessions.sqlite"),
+        LogConfig {
+            prefetch_bytes: 0,
+            ..LogConfig::default()
+        },
+    )
+    .await
+    .unwrap();
+    h.store.set_log_sink(log.sink());
+    h.store
+        .set_session_memory(h.id, MemoryMode::Endless)
+        .await
+        .unwrap();
+    endless
+        .attach(
+            h.id,
+            crate::endless::Attached {
+                model: h.resolve("openai/textonly"),
+                effort: None,
+                agent: "theuth".into(),
+                store: None,
+            },
+        )
+        .await
+        .unwrap();
+    endless.pause(h.id, true).await.unwrap();
+
+    let (epoch, head, history) = h.store.frame(h.id).await.unwrap();
+    let session = Session::new(
+        h.id,
+        0,
+        (h.resolve("openai/textonly"), None),
+        None,
+        SessionState::resume(epoch, head, history),
+        Arc::new(AgentConfig::default()),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+        h.store.clone(),
+        h.client.clone(),
+        Auth::stub(&h.dir),
+        h.rt.clone(),
+        h.catalog.clone(),
+        None,
+        Arc::new(Semaphore::new(1)),
+        SessionResources::durable_arc(&h.dir),
+    )
+    .with_endless(endless.clone())
+    .with_log(log.clone());
+    let actor = Session::spawn(session);
+
+    // Switch Endless -> Log: stores previous_mode = "endless" and stops serving endless.
+    let to_log = actor
+        .ask(SetMemoryNow {
+            mode: MemoryMode::Log,
+            filter: UnitFilter::All,
+            restore_previous: false,
+        })
+        .await
+        .unwrap();
+    h.drain_until(
+        |e| matches!(e, AgentEvent::ContextChanged { reason, .. } if reason == "settled"),
+    )
+    .await;
+    assert_eq!(to_log.memory.mode, MemoryMode::Log);
+    assert_eq!(log.previous_mode(h.id).await.as_deref(), Some("endless"));
+    assert!(!endless.active(h.id));
+    assert!(!endless.served(h.id));
+
+    // A turn in Log mode offers `log_*`, not `zoom`/`recall`/`date`.
+    send(&mut h, &actor, "Hello in log mode.").await;
+    let req = main_calls(&h).await.pop().unwrap();
+    let names = tool_names(&req);
+    assert!(names.iter().any(|n| n == "log_search"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "zoom"), "{names:?}");
+
+    // `/log off` (`restore_previous: true`) returns to Endless.
+    let back = actor
+        .ask(SetMemoryNow {
+            mode: MemoryMode::Epochs,
+            filter: UnitFilter::All,
+            restore_previous: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(back.memory.mode, MemoryMode::Endless);
+    assert_eq!(
+        h.store.session_memory(h.id).await.unwrap(),
+        MemoryMode::Endless
+    );
+    assert!(endless.served(h.id));
+}
