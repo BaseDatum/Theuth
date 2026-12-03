@@ -1562,6 +1562,7 @@ impl Store {
 
         reindex_fts_in(&mut tx, fin.id.as_str(), full_plain.as_deref(), false).await?;
         tx.commit().await?;
+        self.terminal_gc_notify.notify_one();
         Ok(())
     }
 

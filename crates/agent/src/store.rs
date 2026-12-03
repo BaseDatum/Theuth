@@ -116,6 +116,9 @@ pub struct Store {
     /// or replicated batches commit, so [`crate::costs::CostService`] skips
     /// idle 15 s refreshes when no writes occurred.
     cost_gen: Arc<std::sync::atomic::AtomicU64>,
+    /// Woken after every `Store::terminal_finalize` commit so the background
+    /// retention GC loop can run a debounced sweep (design doc 234 §2.7).
+    terminal_gc_notify: Arc<tokio::sync::Notify>,
     /// Exactly one connection; every mutating statement runs on it.
     write: SqlitePool,
     /// Readers (four connections; the write pool itself on a private store).
@@ -971,6 +974,7 @@ impl Store {
             log_sink: Arc::new(parking_lot::RwLock::new(None)),
             harness_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
             cost_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            terminal_gc_notify: Arc::new(tokio::sync::Notify::new()),
             write,
             read,
             #[cfg(any(test, feature = "test-support"))]
@@ -1049,6 +1053,7 @@ impl Store {
             log_sink: Arc::new(parking_lot::RwLock::new(None)),
             harness_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
             cost_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            terminal_gc_notify: Arc::new(tokio::sync::Notify::new()),
             #[cfg(not(target_os = "ios"))]
             clock: Arc::new(replica::Clock::new(hlc_origin(""), (0, 0))),
             write: pool.clone(),
@@ -1056,6 +1061,12 @@ impl Store {
             #[cfg(any(test, feature = "test-support"))]
             read_delay: Arc::default(),
         })
+    }
+
+    /// Notification woken after every `Store::terminal_finalize` commit so the
+    /// background retention GC loop can run a debounced sweep (design doc 234 §2.7).
+    pub fn terminal_gc_notify(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.terminal_gc_notify)
     }
 
     /// Attach the index sink (never on a private store).

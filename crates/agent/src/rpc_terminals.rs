@@ -116,6 +116,12 @@ pub trait TerminalStoreBackend: Send + Sync {
 
     /// Persist terminal settlement metadata, compression/disk counters, and final FTS5 index.
     async fn terminal_finalize(&self, fin: &TerminalFinalize) -> anyhow::Result<()>;
+
+    /// Optional notification woken whenever a terminal finalizes, allowing the GC loop
+    /// to trigger a debounced retention pass (design doc 234 §2.7).
+    fn terminal_gc_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
+        None
+    }
 }
 
 /// Adapter backed by `crate::store::Store`.
@@ -230,6 +236,10 @@ impl TerminalStoreBackend for StoreTerminalBackend {
 
     async fn terminal_finalize(&self, fin: &TerminalFinalize) -> anyhow::Result<()> {
         self.store.terminal_finalize(fin).await
+    }
+
+    fn terminal_gc_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
+        Some(self.store.terminal_gc_notify())
     }
 }
 
@@ -862,6 +872,8 @@ pub(crate) fn filter_lines(text: &str, pattern: &str) -> String {
 const GC_STARTUP_DELAY: Duration = Duration::from_secs(30);
 /// Periodic interval between global retention GC passes (5 min per design §2.7).
 const GC_INTERVAL: Duration = Duration::from_secs(300);
+/// Debounce window after a `terminal_finalize` wake before running GC (design §2.7).
+const GC_FINALIZE_DEBOUNCE: Duration = Duration::from_secs(5);
 
 /// Concurrency cap for background startup-recovery `vt100` renders (design §2.5).
 static RECOVERY_RENDER_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> =
@@ -1200,47 +1212,99 @@ pub fn start_gc_task(rt: Runtime, backend: Arc<dyn TerminalStoreBackend>) {
         if !cfg.history.enabled || cfg.history.max_total_bytes == 0 {
             return;
         }
-        let max_total_bytes = cfg.history.max_total_bytes;
-
-        tokio::select! {
-            _ = rt.shutdown.cancelled() => return,
-            _ = tokio::time::sleep(GC_STARTUP_DELAY) => {}
-        }
-
-        let mut warned_over_cap = false;
-        loop {
-            match run_gc_once(backend.as_ref(), &data_dir, max_total_bytes).await {
-                Ok(report) => {
-                    if report.evicted_count > 0 {
-                        tracing::info!(
-                            evicted = report.evicted_count,
-                            freed_bytes = report.freed_bytes,
-                            remaining_bytes = report.remaining_bytes,
-                            "terminal history retention GC reclaimed disk space"
-                        );
-                    }
-                    if report.over_cap_pinned_or_running && !warned_over_cap {
-                        tracing::warn!(
-                            remaining_bytes = report.remaining_bytes,
-                            cap_bytes = max_total_bytes,
-                            "terminal history pinned/running records exceed max_total_bytes; refusing to evict them"
-                        );
-                        warned_over_cap = true;
-                    } else if !report.over_cap_pinned_or_running {
-                        warned_over_cap = false;
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "terminal history retention GC failed");
-                }
-            }
-
-            tokio::select! {
-                _ = rt.shutdown.cancelled() => return,
-                _ = tokio::time::sleep(GC_INTERVAL) => {}
-            }
-        }
+        run_gc_loop(
+            backend,
+            data_dir,
+            cfg.history.max_total_bytes,
+            GC_STARTUP_DELAY,
+            GC_INTERVAL,
+            GC_FINALIZE_DEBOUNCE,
+            rt.shutdown.clone(),
+        )
+        .await;
     });
+}
+
+/// Periodic + finalize-debounced global retention GC loop (design doc 234 §2.7).
+async fn run_gc_loop(
+    backend: Arc<dyn TerminalStoreBackend>,
+    data_dir: PathBuf,
+    max_total_bytes: u64,
+    startup_delay: Duration,
+    interval: Duration,
+    finalize_debounce: Duration,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    let gc_notify = backend.terminal_gc_notify();
+
+    tokio::select! {
+        _ = shutdown.cancelled() => return,
+        _ = tokio::time::sleep(startup_delay) => {}
+    }
+
+    let mut warned_over_cap = false;
+    loop {
+        // Consume any pre-existing finalize wake before inspecting the DB so
+        // wakes that arrived prior to this pass are covered by this sweep,
+        // while any finalize that commits *during* `run_gc_once` arms a fresh wake.
+        if let Some(notify) = &gc_notify {
+            tokio::select! {
+                biased;
+                _ = notify.notified() => {}
+                _ = std::future::ready(()) => {}
+            }
+        }
+
+        match run_gc_once(backend.as_ref(), &data_dir, max_total_bytes).await {
+            Ok(report) => {
+                if report.evicted_count > 0 {
+                    tracing::info!(
+                        evicted = report.evicted_count,
+                        freed_bytes = report.freed_bytes,
+                        remaining_bytes = report.remaining_bytes,
+                        "terminal history retention GC reclaimed disk space"
+                    );
+                }
+                if report.over_cap_pinned_or_running && !warned_over_cap {
+                    tracing::warn!(
+                        remaining_bytes = report.remaining_bytes,
+                        cap_bytes = max_total_bytes,
+                        "terminal history pinned/running records exceed max_total_bytes; refusing to evict them"
+                    );
+                    warned_over_cap = true;
+                } else if !report.over_cap_pinned_or_running {
+                    warned_over_cap = false;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "terminal history retention GC failed");
+            }
+        }
+
+        let woke_by_finalize = match &gc_notify {
+            Some(notify) => {
+                tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    _ = tokio::time::sleep(interval) => false,
+                    _ = notify.notified() => true,
+                }
+            }
+            None => {
+                tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    _ = tokio::time::sleep(interval) => false,
+                }
+            }
+        };
+
+        if woke_by_finalize {
+            // Debounce rapid bursts of terminal finalizations into a single GC pass.
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(finalize_debounce) => {}
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -2148,6 +2212,141 @@ mod tests {
         assert_eq!(hits.hits.len(), 1);
         assert_eq!(hits.hits[0].id, id);
 
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn debounced_gc_loop_wakes_after_terminal_finalize_and_coalesces_bursts() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_path_buf();
+        let store = Store::open(
+            &data_dir.join("sessions.sqlite"),
+            Some(mesh::EngineId("eng-gc-debounce".into())),
+        )
+        .await
+        .unwrap();
+
+        // Seed one settled terminal under the 1_000-byte cap (600 bytes).
+        let id1 = TerminalRecordId::generate();
+        let mut rec1 = sample_record(
+            id1.as_str(),
+            TerminalKind::AgentPty,
+            "eng-gc-debounce",
+            Some(SessionId::new()),
+            Some("j1"),
+            true,
+            1_000,
+        );
+        rec1.state = TerminalState::Settled;
+        rec1.ended_ms = Some(1_100);
+        rec1.disk_bytes = 600;
+        store.terminal_insert(&rec1).await.unwrap();
+        let dir1 = terminal_dir(&data_dir, &id1);
+        std::fs::create_dir_all(&dir1).unwrap();
+        std::fs::write(plain_txt_path(&data_dir, &id1), "old terminal\n").unwrap();
+
+        let backend: Arc<dyn TerminalStoreBackend> =
+            Arc::new(StoreTerminalBackend::new(store.clone()));
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let loop_handle = tokio::spawn(run_gc_loop(
+            Arc::clone(&backend),
+            data_dir.clone(),
+            1_000,
+            Duration::from_millis(20),
+            Duration::from_secs(60), // far longer than test timeout
+            Duration::from_millis(60),
+            shutdown.clone(),
+        ));
+
+        // Let the initial startup sweep run; rec1 (600 <= 1_000) must survive.
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(
+            store
+                .terminal_get(&id1, VisibilityScope::Owner)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // Finalize two more terminals back-to-back (total 1_800 > 1_000) to trigger
+        // debounced GC well before the 60s periodic interval.
+        let mut ids = Vec::new();
+        for (i, started) in [(2u64, 2_000i64), (3u64, 3_000i64)] {
+            let id = TerminalRecordId::generate();
+            let mut rec = sample_record(
+                id.as_str(),
+                TerminalKind::AgentPty,
+                "eng-gc-debounce",
+                Some(SessionId::new()),
+                Some(&format!("j{i}")),
+                true,
+                started,
+            );
+            rec.state = TerminalState::Running;
+            rec.ended_ms = None;
+            rec.disk_bytes = 0;
+            store.terminal_insert(&rec).await.unwrap();
+            let tdir = terminal_dir(&data_dir, &id);
+            std::fs::create_dir_all(&tdir).unwrap();
+            let plain_path = plain_txt_path(&data_dir, &id);
+            std::fs::write(&plain_path, format!("terminal {i}\n")).unwrap();
+            store
+                .terminal_finalize(&TerminalFinalize {
+                    id: id.clone(),
+                    state: TerminalState::Settled,
+                    exit: Some("exited 0".to_owned()),
+                    exit_code: Some(0),
+                    ended_ms: started + 100,
+                    last_cwd: None,
+                    has_shell_integration: false,
+                    total_raw_bytes: 600,
+                    total_plain_bytes: 16,
+                    raw_truncated_bytes: 0,
+                    raw_head_bytes: 0,
+                    raw_compressed: true,
+                    disk_bytes: 600,
+                    plain_summary: format!("terminal {i}"),
+                    plain_path,
+                })
+                .await
+                .unwrap();
+            ids.push(id);
+        }
+
+        // Wait up to 2s for the debounced GC pass to evict the two oldest records (id1, id2)
+        // so remaining disk_bytes (600 for id3) <= 1_000.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let r1 = store
+                .terminal_get(&id1, VisibilityScope::Owner)
+                .await
+                .unwrap();
+            let r2 = store
+                .terminal_get(&ids[0], VisibilityScope::Owner)
+                .await
+                .unwrap();
+            if r1.is_none() && r2.is_none() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "debounced GC did not evict oldest records after terminal_finalize"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        assert!(!dir1.exists(), "evicted oldest terminal dir must be removed");
+        assert!(
+            store
+                .terminal_get(&ids[1], VisibilityScope::Owner)
+                .await
+                .unwrap()
+                .is_some(),
+            "newest terminal (600 <= 1_000) must survive"
+        );
+
+        shutdown.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(2), loop_handle).await;
         store.close().await;
     }
 }
