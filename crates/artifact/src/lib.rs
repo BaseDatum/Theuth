@@ -36,6 +36,7 @@ pub mod layout;
 pub mod mesh;
 pub mod pdf;
 pub mod preview;
+pub mod render_tool;
 pub mod rpc_support;
 pub mod search;
 pub mod snapshot;
@@ -965,6 +966,11 @@ impl runtime::Plugin for ArtifactPlugin {
                     })))
                     .await;
                 let _ = reg
+                    .ask(::tools::RegisterTool(Arc::new(
+                        render_tool::RenderVisualTool { rt: rt.clone() },
+                    )))
+                    .await;
+                let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(layout::ShowViewTool {
                         rt: rt.clone(),
                     })))
@@ -1021,6 +1027,7 @@ mod tests {
             let names: Vec<String> = specs.into_iter().map(|s| s.name).collect();
             if names.iter().any(|n| n == "doc_attach")
                 && names.iter().any(|n| n == "doc_read_attachment")
+                && names.iter().any(|n| n == "render_visual")
             {
                 break names;
             }
@@ -1034,6 +1041,7 @@ mod tests {
         assert!(names.iter().any(|n| n == "doc_export"));
         assert!(names.iter().any(|n| n == "doc_attach"));
         assert!(names.iter().any(|n| n == "doc_read_attachment"));
+        assert!(names.iter().any(|n| n == "render_visual"));
 
         rt.shutdown.cancel();
     }

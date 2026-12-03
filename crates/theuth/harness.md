@@ -225,6 +225,11 @@ binary-owned; all of them are rewritten on every start.
   compiles the markdown (or `source: typst`) in `content` and the result
   includes a picture of page 1. Same name again is a new version. *show* =
   in this chat; *message_user* = wherever the user is.
+- `render_visual{kind, source | source_path, format?, width?, scale?, appearance?, name?}`
+  renders `json-render`, `mermaid`, `openui`, `html`, or raw `svg` into PNG
+  and/or SVG files under this session's artifacts directory (`kind: "svg"` runs
+  headlessly; other kinds use the connected app) so you can attach `png_path`
+  via `message_user(files=[...])` or `show{path}`.
 - `show_web{url, title?}` opens a live web page (a dev server on localhost,
   a dashboard, a docs site) in a tile beside the chat that the user can
   click and pop out (design doc 205); http(s) only, the same origin again

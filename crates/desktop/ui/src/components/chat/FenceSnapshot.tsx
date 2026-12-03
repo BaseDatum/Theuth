@@ -7,10 +7,15 @@
 // `standalone()` + `rasterize()` like the frame's Copy PNG; anything else as DOM → SVG `<foreignObject>` → canvas.
 
 import { createRoot } from 'react-dom/client'
+import { captureFrameSnapshotInDom, type FrameSnapshotOutcome } from '@/components/decks/deck-html-snapshot'
+import { decode as decodeBase64 } from '@/lib/base64'
 import { rasterize, standalone } from '@/lib/diagram-export'
-import { fitPng, fitSvg, frameFor, type Outcome, settleAt } from '@/lib/fence-snapshot'
-import type { Appearance } from '@/lib/page-theme'
+import { fitPng, fitSvg, frameFor, MAX_PNG_BYTES, type Outcome, QUIET_MS, SETTLE_MS, settleAt } from '@/lib/fence-snapshot'
+import { injectBootstrap, themeFragment } from '@/lib/page-bootstrap'
+import { type Appearance, type PageTheme, pageThemeFor } from '@/lib/page-theme'
+import { pageDrop, pagePut } from '@/lib/pages'
 import { SnapshotContext, type SnapshotMode } from '@/lib/snapshot-mode'
+import { isTauri } from '@/lib/tauri'
 import type { FenceSnapshotRequested } from "@/rpc/bindings/event.artifact_2efence_2dsnapshot_2drequested.output"
 import { plugins } from './MessageAssistant'
 
@@ -216,8 +221,155 @@ async function capture(frame: HTMLElement, content: HTMLElement, requested: numb
   return 'png' in fitted && diagramSvg !== undefined ? { png: fitted.png, svg: diagramSvg } : fitted
 }
 
+const HTML_SNAPSHOT_CHANNEL = 'theuth-fence-html-snapshot'
+
+/** Escape `</script` inside embedded script payloads so a page cannot break out of the script element. */
+function escapeScriptPayload(src: string): string {
+  return src.replace(/<\/script/gi, '<\\/script')
+}
+
+/**
+ * Build the themed HTML document with an inline in-frame snapshot responder reusing
+ * `captureFrameSnapshotInDom` from `deck-html-snapshot.ts`.
+ */
+export function buildHtmlSnapshotDoc(html: string, theme: PageTheme, nonce: string): string {
+  const bootstrapped = injectBootstrap(html, theme)
+  const captureFn = escapeScriptPayload(captureFrameSnapshotInDom.toString())
+  const channelLit = JSON.stringify(HTML_SNAPSHOT_CHANNEL)
+  const nonceLit = JSON.stringify(nonce).replace(/</g, '\\u003c')
+  const script = `<script>(function(){var CH=${channelLit},NONCE=${nonceLit};var capture=${captureFn};window.addEventListener('message',function(ev){var d=ev.data;if(!d||d.channel!==CH||d.nonce!==NONCE||d.kind!=='capture')return;Promise.resolve().then(function(){return capture({width:d.width,scale:d.scale,background:d.background,maxBase64Bytes:d.maxBase64Bytes});}).then(function(outcome){try{window.parent.postMessage({channel:CH,nonce:NONCE,kind:'captured',outcome:outcome},'*');}catch(e){}},function(err){try{window.parent.postMessage({channel:CH,nonce:NONCE,kind:'captured',outcome:{width:0,height:0,error:err&&err.message?err.message:String(err)}},'*');}catch(e){}});});})();</script>`
+  const headClose = /<\/head>/i.exec(bootstrapped)
+  if (headClose) {
+    return bootstrapped.slice(0, headClose.index) + script + bootstrapped.slice(headClose.index)
+  }
+  return script + bootstrapped
+}
+
+/** Mount a hidden sandboxed HTML iframe, wait for load/settle, capture in-frame (with WebKit SVG-fallback host rasterize). */
+function snapshotHtml(e: FenceSnapshotRequested, finish: (o: Outcome) => void): () => void {
+  const theme = pageThemeFor(e.appearance)
+  const background = theme.variables['--background'] || (e.appearance === 'dark' ? '#12100e' : '#e8dcc8')
+  const nonce = `${e.id}-${Math.random().toString(36).slice(2, 10)}`
+  const doc = buildHtmlSnapshotDoc(e.source, theme, nonce)
+
+  const frame = document.createElement('iframe')
+  frame.setAttribute('sandbox', 'allow-scripts')
+  frame.setAttribute('aria-hidden', 'true')
+  frame.setAttribute('data-fence-snapshot', e.id)
+  frame.title = 'html visual snapshot'
+  frame.style.cssText = `position:fixed;left:-100000px;top:0;z-index:-1;opacity:0;pointer-events:none;width:${e.width}px;height:800px;border:0`
+  const key = isTauri() ? `fence-html-${e.id}` : null
+
+  let over = false
+  let captureRequested = false
+  let loadTimer: number | undefined
+  let settleTimer: number | undefined
+
+  const teardown = () => {
+    if (over) return
+    over = true
+    window.clearTimeout(loadTimer)
+    window.clearTimeout(settleTimer)
+    window.removeEventListener('message', onMessage)
+    frame.remove()
+    if (key) void pageDrop(key).catch(() => {})
+  }
+  const end = (o: Outcome) => {
+    if (over) return
+    teardown()
+    finish(o)
+  }
+  const triggerCapture = () => {
+    if (over || captureRequested) return
+    captureRequested = true
+    window.clearTimeout(loadTimer)
+    window.clearTimeout(settleTimer)
+    const win = frame.contentWindow
+    if (!win) {
+      end({ reason: 'html snapshot iframe unavailable' })
+      return
+    }
+    win.postMessage(
+      {
+        channel: HTML_SNAPSHOT_CHANNEL,
+        nonce,
+        kind: 'capture',
+        width: e.width,
+        scale: e.scale,
+        background,
+        maxBase64Bytes: Math.floor((MAX_PNG_BYTES * 4) / 3),
+      },
+      '*',
+    )
+  }
+  const onMessage = (ev: MessageEvent) => {
+    if (over || !frame.contentWindow || ev.source !== frame.contentWindow) return
+    const d = ev.data as { channel?: unknown; nonce?: unknown; kind?: unknown; outcome?: FrameSnapshotOutcome } | null
+    if (!d || d.channel !== HTML_SNAPSHOT_CHANNEL || d.nonce !== nonce || d.kind !== 'captured') return
+    const outcome = d.outcome
+    if (!outcome) {
+      end({ reason: 'html snapshot returned empty outcome' })
+      return
+    }
+    if (outcome.error) {
+      end({ reason: outcome.error })
+      return
+    }
+    if (outcome.png_base64) {
+      try {
+        const png = decodeBase64(outcome.png_base64)
+        if (png.byteLength > MAX_PNG_BYTES) {
+          end({ reason: `PNG of ${png.byteLength} bytes exceeds ${MAX_PNG_BYTES}` })
+          return
+        }
+        end({ png })
+      } catch (err) {
+        end({ reason: err instanceof Error ? err.message : String(err) })
+      }
+      return
+    }
+    if (outcome.svg && outcome.width > 0 && outcome.height > 0) {
+      const svg = outcome.svg
+      const w = outcome.width
+      const h = outcome.height
+      void fitPng(w, h, e.scale, async (s) => {
+        const blob = await rasterize({ svg, width: w, height: h }, s)
+        return new Uint8Array(await blob.arrayBuffer())
+      }).then(end, (err: unknown) => end({ reason: err instanceof Error ? err.message : String(err) }))
+      return
+    }
+    end({ reason: 'html snapshot returned neither PNG nor SVG fallback' })
+  }
+
+  window.addEventListener('message', onMessage)
+  frame.addEventListener('load', () => {
+    if (over || captureRequested) return
+    window.clearTimeout(settleTimer)
+    settleTimer = window.setTimeout(triggerCapture, QUIET_MS)
+  })
+  // Bound waiting for `load` so a stalled external subresource still triggers capture before FAIL_MS.
+  loadTimer = window.setTimeout(triggerCapture, SETTLE_MS)
+
+  if (key) {
+    void pagePut(key, doc).then(
+      (url) => {
+        if (over) return
+        frame.src = url + themeFragment(theme)
+        document.body.append(frame)
+      },
+      (err: unknown) => end({ reason: `page_put failed: ${String(err)}` }),
+    )
+  } else {
+    frame.srcdoc = doc
+    document.body.append(frame)
+  }
+
+  return teardown
+}
+
 /** Mount, settle and draw `e`; `finish` gets the outcome once. Returns the cancel (unmount without an outcome). */
 export function snapshotFence(e: FenceSnapshotRequested, finish: (o: Outcome) => void): () => void {
+  if (e.lang === 'html') return snapshotHtml(e, finish)
   const renderer = plugins.renderers?.find((r) => (Array.isArray(r.language) ? r.language.includes(e.lang) : r.language === e.lang))
   if (!renderer) {
     finish({ reason: `no renderer for ${e.lang}` })
