@@ -11511,6 +11511,11 @@
             "const": "openui",
             "description": "`openui`.",
             "type": "string"
+          },
+          {
+            "const": "html",
+            "description": "Self-contained HTML page (`render_visual`).",
+            "type": "string"
           }
         ]
       },
@@ -11552,6 +11557,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.artifact_2efence_2dsnapshot_2drequested.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional owning session for mesh answer routing."
+          },
           "source": {
             "description": "The fence body verbatim (between the fence lines).",
             "type": "string"
@@ -11577,6 +11593,11 @@
           "type"
         ],
         "type": "object"
+      },
+      "event.artifact_2efence_2dsnapshot_2drequested.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
       },
       "event.artifact_2efence_2dsnapshot_2drequested.receiver.Appearance": {
         "description": "The appearance the page is rendered under.",
@@ -11609,6 +11630,11 @@
           {
             "const": "openui",
             "description": "`openui`.",
+            "type": "string"
+          },
+          {
+            "const": "html",
+            "description": "Self-contained HTML page (`render_visual`).",
             "type": "string"
           }
         ]
@@ -11651,6 +11677,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.artifact_2efence_2dsnapshot_2drequested.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional owning session for mesh answer routing."
+          },
           "source": {
             "description": "The fence body verbatim (between the fence lines).",
             "type": "string"
@@ -11676,6 +11713,11 @@
           "type"
         ],
         "type": "object"
+      },
+      "event.artifact_2efence_2dsnapshot_2drequested.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
       },
       "event.artifact_2efence_2dsnapshot_2dresolved.output.FenceSnapshotId": {
         "description": "Correlates a snapshot request with its answers.",
@@ -72115,6 +72157,11 @@
           {
             "const": "openui",
             "description": "`openui`.",
+            "type": "string"
+          },
+          {
+            "const": "html",
+            "description": "Self-contained HTML page (`render_visual`).",
             "type": "string"
           }
         ]
@@ -156982,6 +157029,21 @@
           "required": true,
           "schema": {
             "$ref": "#/components/schemas/method.artifact.input.FenceSnapshotAnswer"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "x-theuth-aliases": []
         }
