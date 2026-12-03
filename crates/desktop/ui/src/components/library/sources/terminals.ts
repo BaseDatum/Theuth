@@ -16,6 +16,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import { terminalKey, useUserTerminals, type UserTerminal } from '@/store/terminals'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
+import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS } from './helpers'
 
 /** Track first-seen timestamps for active session terminals so their sort order stays stable. */
 const terminalSeenAt = new Map<string, number>()
@@ -50,13 +51,15 @@ export const terminalsSource: LibrarySource = {
     // Mesh launch nodes are fetched lazily only when the `terminal` chip/token is explicitly active.
     const loadMesh = ctx.typeSelected
     const meshQ = useQuery({
+      ...LIBRARY_QUERY_OPTIONS,
       enabled: canMesh && loadMesh,
       queryKey: taskKeys.mesh,
       queryFn: () => ctx.api.mesh_status(),
     })
 
     const rows = useMemo<LibraryRow[]>(() => {
-      if (!canTerminals) return []
+      if (!canTerminals) return EMPTY_ROWS
+      if (userTerminals.length === 0 && !(loadMesh && meshQ.data)) return EMPTY_ROWS
       const out: LibraryRow[] = []
 
       userTerminals.forEach((t, idx) => {
@@ -112,16 +115,15 @@ export const terminalsSource: LibrarySource = {
         }
       }
 
-      return out
+      return out.length > 0 ? out : EMPTY_ROWS
     }, [canTerminals, userTerminals, loadMesh, meshQ.data, launchingNode, ctx.api, ctx.navigate, ctx.canPopout])
 
-    return {
-      rows,
-      loading: false,
-      fetching: loadMesh && canMesh && meshQ.isFetching,
-      loadingNotice: loadMesh && canMesh && meshQ.isPending ? 'Loading mesh terminal nodes…' : null,
-      error: meshQ.error ?? undefined,
-      available: canTerminals,
-    }
+    const fetching = loadMesh && canMesh && meshQ.isFetching
+    const loadingNotice = loadMesh && canMesh && meshQ.isPending ? 'Loading mesh terminal nodes…' : null
+    const error = meshQ.error ?? undefined
+    return useMemo(
+      () => ({ rows, loading: false, fetching, loadingNotice, error, available: canTerminals }),
+      [rows, fetching, loadingNotice, error, canTerminals],
+    )
   },
 }

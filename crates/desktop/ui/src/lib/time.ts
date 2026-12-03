@@ -21,8 +21,10 @@ export function formatAt(ms: number, now = Date.now()): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${time}`
 }
 
+const FULL_AT_FMT = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' })
+
 /** The full local date-time, for a `title`. */
-export const fullAt = (ms: number): string => new Date(ms).toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' })
+export const fullAt = (ms: number): string => FULL_AT_FMT.format(ms)
 
 /** `1 h 12 min later · Mon 15:15` when `next` is at least {@link GAP_MS} after `prev`; `null` otherwise. */
 export function gapLabel(prev: number | undefined, next: number | undefined, now = Date.now()): string | null {
