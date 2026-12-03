@@ -56,6 +56,7 @@ pub const RESERVED_NAMES: &[&str] = &[
     "jobs",
     "knowledge",
     "link",
+    "log",
     "login",
     "logout",
     "mcp",
