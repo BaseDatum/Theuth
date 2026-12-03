@@ -242,19 +242,13 @@ async fn read_image(
 }
 
 /// Cache root for images extracted by `read_file` / [`text_of`]: prefers the
-/// session resource root (the theuth data dir in production), then the engine
-/// data dir / `$THEUTH_DATA_DIR`, falling back to `<temp>/theuth-doc-images`.
+/// session resource root (the theuth data dir in production), otherwise falls
+/// back to [`crate::doc::image_cache_dir`].
 fn doc_image_cache_dir(session_root: Option<&Path>) -> PathBuf {
     if let Some(root) = session_root.filter(|p| !p.as_os_str().is_empty()) {
         return root.to_path_buf();
     }
-    if let Some(dir) = crate::seat::engine_data_dir() {
-        return dir;
-    }
-    if let Some(dir) = std::env::var_os("THEUTH_DATA_DIR").filter(|s| !s.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    std::env::temp_dir().join("theuth-doc-images")
+    crate::doc::image_cache_dir()
 }
 
 /// `bytes` as text: a detected document or email (PDF, Office, ODF, RTF, EPUB,

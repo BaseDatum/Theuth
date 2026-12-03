@@ -8,7 +8,8 @@ use std::fmt;
 use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -22,6 +23,33 @@ pub const MAX_INLINE_MARKDOWN: usize = 64 * 1024;
 
 /// Wall-clock cap on one conversion.
 const DEADLINE: Duration = Duration::from_secs(30);
+
+/// Maximum age of cached `<cache>/doc-images/<sha16>` directories before pruning.
+const IMAGE_CACHE_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Maximum total size of cached `<cache>/doc-images/` before oldest entries are evicted.
+const IMAGE_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Minimum interval between best-effort cache prune passes per process.
+const IMAGE_CACHE_PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Tracks the last prune time per `<cache>/doc-images` root in this process.
+static LAST_IMAGE_CACHE_PRUNE: LazyLock<Mutex<HashMap<PathBuf, Instant>>> =
+    LazyLock::new(Default::default);
+
+/// Default cache root for extracted document and email images: resolves the
+/// engine data directory ([`crate::seat::engine_data_dir`]), then
+/// `$THEUTH_DATA_DIR`, falling back to `<temp_dir>/theuth-doc-images`.
+#[must_use]
+pub fn image_cache_dir() -> PathBuf {
+    if let Some(dir) = crate::seat::engine_data_dir().filter(|p| !p.as_os_str().is_empty()) {
+        return dir;
+    }
+    if let Some(dir) = std::env::var_os("THEUTH_DATA_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    std::env::temp_dir().join("theuth-doc-images")
+}
 
 /// OLE2 Compound File Binary magic bytes.
 const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
@@ -489,10 +517,13 @@ pub async fn to_markdown_with_images(
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(cache_dir)
     };
-    let dir = abs_cache.join("doc-images").join(&sha16);
+    let doc_images_root = abs_cache.join("doc-images");
+    let dir = doc_images_root.join(&sha16);
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| DocError::Failed(format!("failed to create image cache dir: {e}")))?;
+
+    maybe_prune_image_cache(&doc_images_root, &sha16);
 
     let mut used_names: HashSet<String> = HashSet::new();
     let mut paths: Vec<String> = Vec::with_capacity(converted.images.len());
@@ -516,6 +547,115 @@ pub async fn to_markdown_with_images(
     }
 
     Ok(rewrite_image_placeholders(&converted.markdown, &paths))
+}
+
+/// Schedule a best-effort prune of `doc_images_root` at most once per hour per
+/// root in this process. Never removes `keep_dir_name` (the active write target).
+fn maybe_prune_image_cache(doc_images_root: &Path, keep_dir_name: &str) {
+    let now = Instant::now();
+    {
+        let mut guard = LAST_IMAGE_CACHE_PRUNE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(&last) = guard.get(doc_images_root)
+            && now.duration_since(last) < IMAGE_CACHE_PRUNE_INTERVAL
+        {
+            return;
+        }
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(doc_images_root.to_path_buf(), now);
+    }
+
+    let root = doc_images_root.to_path_buf();
+    let keep = keep_dir_name.to_owned();
+    let _ = tokio::task::spawn_blocking(move || {
+        prune_image_cache_with_limits(
+            &root,
+            Some(&keep),
+            IMAGE_CACHE_MAX_AGE,
+            IMAGE_CACHE_MAX_BYTES,
+        );
+    });
+}
+
+/// Best-effort prune of `<cache>/doc-images/`: drops sha subdirectories older
+/// than `max_age` and then evicts oldest remaining subdirectories until total
+/// size is at or below `max_bytes`.
+fn prune_image_cache_with_limits(
+    doc_images_root: &Path,
+    keep_dir_name: Option<&str>,
+    max_age: Duration,
+    max_bytes: u64,
+) {
+    let Ok(entries) = std::fs::read_dir(doc_images_root) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut kept: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() || ft.is_symlink() {
+            continue;
+        }
+        if let Some(keep) = keep_dir_name
+            && entry.file_name() == std::ffi::OsStr::new(keep)
+        {
+            continue;
+        }
+        let path = entry.path();
+        let (mtime, size) = dir_mtime_and_size(&path);
+        let age = now.duration_since(mtime).unwrap_or(Duration::ZERO);
+        if age > max_age {
+            let _ = std::fs::remove_dir_all(&path);
+            continue;
+        }
+        total_bytes = total_bytes.saturating_add(size);
+        kept.push((path, mtime, size));
+    }
+
+    if total_bytes > max_bytes {
+        kept.sort_by_key(|(_, mtime, _)| *mtime);
+        for (path, _, size) in kept {
+            if total_bytes <= max_bytes {
+                break;
+            }
+            if std::fs::remove_dir_all(&path).is_ok() {
+                total_bytes = total_bytes.saturating_sub(size);
+            }
+        }
+    }
+}
+
+fn dir_mtime_and_size(dir: &Path) -> (SystemTime, u64) {
+    let mut newest = std::fs::metadata(dir)
+        .and_then(|m| m.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut size: u64 = 0;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() || !ft.is_file() {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                size = size.saturating_add(meta.len());
+                if let Ok(mtime) = meta.modified()
+                    && mtime > newest
+                {
+                    newest = mtime;
+                }
+            }
+        }
+    }
+    (newest, size)
 }
 
 fn rewrite_image_placeholders(md: &str, paths: &[String]) -> String {
@@ -599,5 +739,51 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(!err.is_empty(), "{err}");
+    }
+
+    #[test]
+    fn image_cache_dir_is_non_empty() {
+        let dir = image_cache_dir();
+        assert!(!dir.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn prune_image_cache_evicts_by_size_and_age_while_keeping_active() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("doc-images");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let d1 = root.join("aaaa000000000001");
+        let d2 = root.join("aaaa000000000002");
+        let d3 = root.join("aaaa000000000003");
+        for (i, d) in [&d1, &d2, &d3].into_iter().enumerate() {
+            std::fs::create_dir_all(d).unwrap();
+            let file = d.join("img.bin");
+            std::fs::write(&file, vec![b'x'; 100]).unwrap();
+            if i < 2 {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+
+        // Size cap 150 bytes: oldest two (d1, d2) must be evicted, newest (d3) kept.
+        prune_image_cache_with_limits(&root, None, Duration::from_secs(3600), 150);
+        assert!(!d1.exists(), "oldest dir should be evicted");
+        assert!(!d2.exists(), "second oldest dir should be evicted");
+        assert!(d3.exists(), "newest dir should remain under byte cap");
+
+        // Age cap: sleep briefly, then prune with tiny max_age while protecting `keep`.
+        let keep = root.join("bbbb000000000001");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::write(keep.join("img.bin"), b"keep").unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+
+        prune_image_cache_with_limits(
+            &root,
+            Some("bbbb000000000001"),
+            Duration::from_millis(5),
+            IMAGE_CACHE_MAX_BYTES,
+        );
+        assert!(!d3.exists(), "expired dir should be removed");
+        assert!(keep.exists(), "active keep dir must not be removed");
     }
 }
