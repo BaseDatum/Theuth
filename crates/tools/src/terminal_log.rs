@@ -1644,8 +1644,7 @@ impl TerminalRecorder {
     }
 
     /// Whether the recorder currently holds any open file descriptor (`raw.log` or `events.jsonl`).
-    #[cfg(test)]
-    pub(crate) fn has_open_files(&self) -> bool {
+    pub fn has_open_files(&self) -> bool {
         self.open_files.load(Ordering::SeqCst)
     }
 
