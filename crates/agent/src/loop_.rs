@@ -1009,6 +1009,9 @@ struct Shared {
     cfg: Arc<AgentConfig>,
     /// Live default style; shared with the supervisor so [`crate::SetCompactStyle`] is in-process.
     compact_style: Arc<RwLock<CompactStyle>>,
+    /// Live epochs compaction settings (`agent.compact_at` and `agent.compaction.*`);
+    /// shared with the supervisor so [`crate::SetEpochsSettings`] applies in-process.
+    epochs_settings: Arc<parking_lot::RwLock<crate::EpochsSettings>>,
     /// [`SetCompactionOverride`]; shared with the running turn.
     compaction: Arc<parking_lot::RwLock<CompactionOverride>>,
     /// [`SetToolsetOverride`] (`meetings/06-live-toolset.md`); shared with the running turn.
@@ -1258,6 +1261,9 @@ impl Session {
                 id,
                 depth,
                 model: Arc::new(Mutex::new(current)),
+                epochs_settings: Arc::new(parking_lot::RwLock::new(
+                    crate::EpochsSettings::from_config(&cfg),
+                )),
                 cfg,
                 compact_style,
                 compaction: Arc::default(),
@@ -1385,6 +1391,15 @@ impl Session {
     /// 194 D4h: the supervisor's shared `agent.subagents.effort` slot.
     pub(crate) fn with_subagent_effort(mut self, slot: Arc<RwLock<Option<String>>>) -> Self {
         self.shared.subagent_effort = slot;
+        self
+    }
+
+    /// The supervisor's shared epochs compaction settings (`agent.compact_at` / `agent.compaction.*`).
+    pub(crate) fn with_epochs_settings(
+        mut self,
+        slot: Arc<parking_lot::RwLock<crate::EpochsSettings>>,
+    ) -> Self {
+        self.shared.epochs_settings = slot;
         self
     }
 
@@ -5046,7 +5061,7 @@ impl Turn {
             }
             return Some(limit);
         }
-        let compact_at = self.shared.cfg.compact_at;
+        let compact_at = self.shared.epochs_settings.read().compact_at;
         (window > 0 && compact_at > 0.0).then_some((compact_at * window as f32) as u32)
     }
 
@@ -9082,7 +9097,10 @@ impl Turn {
                 match self.shared.endless.as_ref().filter(|_| endless) {
                     Some(e) => e.config().view_bytes / 4,
                     None => self.threshold(window).unwrap_or_else(|| {
-                        crate::notebook_context::default_limit(window, self.shared.cfg.compact_at)
+                        crate::notebook_context::default_limit(
+                            window,
+                            self.shared.epochs_settings.read().compact_at,
+                        )
                     }),
                 }
             };
@@ -10872,7 +10890,7 @@ impl Turn {
         // boundary; without a calibration the message count is capped too.
         // Invariant: head + tail ≤ 60 % of the headroom (`compact::FoldBudget`).
         // No trigger at all (unknown window, `compact_at: 0`): the ceilings apply.
-        let budgets = self.shared.cfg.compaction;
+        let budgets = self.shared.epochs_settings.read().compaction();
         let window = self.window(&current.model);
         let limit = self
             .threshold(window)

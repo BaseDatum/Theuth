@@ -4,7 +4,7 @@
 
 import { receiveComponent } from '@/rpc/bindings/receive'
 import type { Api } from '@/rpc/bindings/client'
-import type { EndlessConfig } from "@/rpc/bindings/method.agent.output"
+import type { EndlessConfig, EpochsSettings, MemoryDefaults } from "@/rpc/bindings/method.agent.output"
 import type { SessionMemory } from "@/rpc/bindings/method.agent.output"
 import type { ViewLine } from "@/rpc/bindings/method.agent.output"
 
@@ -196,6 +196,19 @@ let settings: EndlessConfig = receiveComponent("method.agent.output.EndlessConfi
   describe_images: 'auto',
 })
 
+let memoryDefaults: MemoryDefaults = {
+  chat: 'epochs',
+  desk: 'endless',
+  meeting: 'epochs',
+}
+
+let epochsSettings: EpochsSettings = {
+  compact_at: 0.8,
+  tail_tokens: 40_000,
+  image_tokens: 30_000,
+  target_tokens: 120_000,
+}
+
 const wrapped = new WeakMap<Api, Api>()
 
 /** The engine's `Api` with the 137 methods answered here when the fixture is on; the same object otherwise. One wrapper per `api` (`useApi` callers key effects on it). */
@@ -255,8 +268,28 @@ export function endlessFixture(api: Api): Api {
     },
     endless_settings_get: () => Promise.resolve(settings),
     endless_settings_set: (next) => {
+      const prev = settings
       settings = receiveComponent('method.agent.output.EndlessConfig', next)
+      if (settings.default_chat !== prev.default_chat) memoryDefaults = { ...memoryDefaults, chat: settings.default_chat ? 'endless' : 'epochs' }
+      if (settings.default_desk !== prev.default_desk) memoryDefaults = { ...memoryDefaults, desk: settings.default_desk ? 'endless' : 'epochs' }
+      if (settings.default_meeting !== prev.default_meeting) memoryDefaults = { ...memoryDefaults, meeting: settings.default_meeting ? 'endless' : 'epochs' }
       return Promise.resolve(settings)
+    },
+    memory_defaults_get: () => Promise.resolve(memoryDefaults),
+    memory_defaults_set: (next) => {
+      memoryDefaults = { ...next }
+      settings = {
+        ...settings,
+        default_chat: next.chat === 'endless',
+        default_desk: next.desk === 'endless',
+        default_meeting: next.meeting === 'endless',
+      }
+      return Promise.resolve(memoryDefaults)
+    },
+    epochs_settings_get: () => Promise.resolve(epochsSettings),
+    epochs_settings_set: (next) => {
+      epochsSettings = { ...next }
+      return Promise.resolve(epochsSettings)
     },
   }
   wrapped.set(api, fixture)

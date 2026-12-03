@@ -3,12 +3,28 @@ import { readFileSync } from 'node:fs'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, test, vi } from 'vitest'
+import { TileHost } from '@/components/tiles/host'
+import * as tilesOpen from '@/components/tiles/open'
 import { EMPTY, NO_PICK, useDraftTarget, useDrafts } from '@/lib/drafts'
 import type { Api } from '@/rpc/bindings/client'
 import { useConnection } from '@/store/connection'
 import { approvalsChoice, setApprovalsLevel } from './approvals-level'
-import { ApprovalShield, ApprovalShieldView, ComposerMeta, ContextButtonView, costBallpark, shieldState } from './ComposerMeta'
+import type { TailContextReading } from './ContextMeter'
+import {
+  ApprovalShield,
+  ApprovalShieldView,
+  ComposerMeta,
+  ContextButton,
+  ContextButtonView,
+  ContextPopoverBody,
+  costBallpark,
+  formatLogIndexState,
+  formatTail,
+  shieldState,
+  tailTone,
+} from './ComposerMeta'
 
 vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { error: vi.fn(), message: vi.fn() }) }))
 
@@ -568,4 +584,242 @@ test('ApprovalShield with session=null reads approvals from a remote draft targe
   click(shield())
   const levels = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
   expect(levels.find((l) => l.dataset.level === 'default')?.textContent).toBe('Studio default (off)')
+})
+
+test('tailTone: muted below the low mark, normal from the low mark up, never warning or danger', () => {
+  expect(tailTone(0, 24_000, 64_000)).toBe('text-fg-tertiary')
+  expect(tailTone(12_000, 24_000, 64_000)).toBe('text-fg-tertiary')
+  expect(tailTone(23_999, 24_000, 64_000)).toBe('text-fg-tertiary')
+  expect(tailTone(24_000, 24_000, 64_000)).toBe('text-fg-secondary')
+  expect(tailTone(48_000, 24_000, 64_000)).toBe('text-fg-secondary')
+  expect(tailTone(64_000, 24_000, 64_000)).toBe('text-fg-secondary')
+  expect(tailTone(80_000, 24_000, 64_000)).toBe('text-fg-secondary')
+  expect(tailTone(24_000, null, null)).toBe('text-fg-tertiary')
+  expect(tailTone(0, 0, 64_000)).toBe('text-fg-tertiary')
+})
+
+test('formatTail and formatLogIndexState format bytes and index readiness', () => {
+  expect(formatTail(24_000, 64_000)).toBe('24 / 64 KB')
+  expect(formatTail(24_000, null)).toBe('24 KB')
+  expect(formatLogIndexState({ state: 'ready', percent: 100 })).toBe('ready')
+  expect(formatLogIndexState({ state: 'building', percent: 42 })).toBe('building 42 %')
+  expect(formatLogIndexState({ state: 'rebuilding', percent: 75 })).toBe('rebuilding 75 %')
+  expect(formatLogIndexState({ state: 'off', percent: 0 })).toBe('off')
+  expect(formatLogIndexState({ state: 'error', percent: 0 })).toBe('error')
+})
+
+test('ContextPopoverBody renders mode-specific rows per mode (renderToStaticMarkup): Log, Fractal, scaled, and Epochs', () => {
+  const noop = () => undefined
+
+  const logReading: TailContextReading = {
+    mode: 'log',
+    tailBytes: 24_000,
+    tailLow: 24_000,
+    tailHigh: 64_000,
+    pct: 38,
+    generation: 3,
+    viewLines: 12,
+    viewBytes: 4_800,
+    logStatus: { state: 'ready', percent: 100, rows: 120, sessions: 3, bytes: 8_192, path: '/tmp/log.db', last_optimize: null, error: null },
+  }
+  const logHtml = renderToStaticMarkup(h(ContextPopoverBody, { reading: logReading, onAction: noop }))
+  expect(logHtml).toContain('data-context-mode="log"')
+  expect(logHtml).toContain('>Log<')
+  expect(logHtml).toContain('Tail')
+  expect(logHtml).toContain('24 / 64 KB')
+  expect(logHtml).toContain('role="meter"')
+  expect(logHtml).toContain('data-tail-low-mark=""')
+  expect(logHtml).toContain('Trims so far')
+  expect(logHtml).toContain('>3<')
+  expect(logHtml).toContain('Markers')
+  expect(logHtml).toContain('>12<')
+  expect(logHtml).toContain('Log index')
+  expect(logHtml).toContain('ready')
+  expect(logHtml).toContain('Trim now')
+  expect(logHtml).toContain('Open context panel')
+  expect(logHtml).toContain('Clear')
+  expect(logHtml).not.toContain('data-compact-style')
+  expect(logHtml).not.toContain('Shake…')
+
+  // Building index state + scaled mode without marks (no meter bar)
+  const logBuildingScaled: TailContextReading = {
+    ...logReading,
+    tailLow: null,
+    tailHigh: null,
+    pct: null,
+    logStatus: { state: 'building', percent: 42, rows: 10, sessions: 1, bytes: 512, path: '/tmp/log.db', last_optimize: null, error: null },
+  }
+  const scaledHtml = renderToStaticMarkup(h(ContextPopoverBody, { reading: logBuildingScaled, onAction: noop }))
+  expect(scaledHtml).toContain('24 KB')
+  expect(scaledHtml).not.toContain('role="meter"')
+  expect(scaledHtml).toContain('building 42 %')
+
+  // Fractal (endless) mode
+  const fractalReading: TailContextReading = {
+    mode: 'endless',
+    tailBytes: 48_000,
+    tailLow: 24_000,
+    tailHigh: 64_000,
+    pct: 75,
+    generation: 5,
+    viewLines: 71,
+    viewBytes: 61_000,
+  }
+  const fractalHtml = renderToStaticMarkup(h(ContextPopoverBody, { reading: fractalReading, onAction: noop }))
+  expect(fractalHtml).toContain('data-context-mode="endless"')
+  expect(fractalHtml).toContain('>Fractal<')
+  expect(fractalHtml).toContain('48 / 64 KB')
+  expect(fractalHtml).toContain('Trims so far')
+  expect(fractalHtml).toContain('>5<')
+  expect(fractalHtml).toContain('View')
+  expect(fractalHtml).toContain('71 lines · 61 kB')
+  expect(fractalHtml).not.toContain('Markers')
+  expect(fractalHtml).not.toContain('Log index')
+  expect(fractalHtml).toContain('Trim now')
+  expect(fractalHtml).toContain('Open context panel')
+  expect(fractalHtml).toContain('Clear')
+  expect(fractalHtml).not.toContain('data-compact-style')
+  expect(fractalHtml).not.toContain('Shake…')
+
+  // Epochs mode unchanged
+  const epochsHtml = renderToStaticMarkup(
+    h(ContextPopoverBody, {
+      reading: { used: 128_000, limit: 200_000, pct: 64, cache: null, estimated: false },
+      onAction: noop,
+    }),
+  )
+  expect(epochsHtml).toContain('128k of 200k · 64%')
+  expect(epochsHtml).toContain('data-compact-style="snap"')
+  expect(epochsHtml).toContain('data-compact-style="cut"')
+  expect(epochsHtml).toContain('data-compact-style="summary"')
+  expect(epochsHtml).toContain('Shake…')
+  expect(epochsHtml).toContain('Clear')
+  expect(epochsHtml).not.toContain('Trim now')
+  expect(epochsHtml).not.toContain('Open context panel')
+})
+
+test('ContextButtonView in Log and Fractal modes uses tail tone (never alarm), fills ring, and wires Trim now / Open context panel / Clear', () => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  const onAction = vi.fn()
+  const show = (reading: TailContextReading) => act(() => root!.render(h(ContextButtonView, { reading, onAction })))
+  const button = () => document.querySelector<HTMLButtonElement>('[data-context-button]')!
+  const tone = () => button().className.split(' ').filter((c) => /^text-(fg-tertiary|fg-secondary|warning|danger)$/.test(c))
+
+  const base: TailContextReading = {
+    mode: 'log',
+    tailBytes: 12_000,
+    tailLow: 24_000,
+    tailHigh: 64_000,
+    pct: 19,
+    generation: 1,
+    viewLines: 4,
+    viewBytes: 2_000,
+    logStatus: { state: 'ready', percent: 100, rows: 40, sessions: 2, bytes: 2048, path: '/tmp/log.db', last_optimize: null, error: null },
+  }
+
+  // Below low mark -> muted
+  show(base)
+  expect(tone()).toEqual(['text-fg-tertiary'])
+  expect(button().getAttribute('aria-label')).toBe('Log · Tail 12 / 64 KB (19%)')
+
+  // At/above low mark and even at 100% -> normal, never warning or danger
+  show({ ...base, tailBytes: 64_000, pct: 100 })
+  expect(tone()).toEqual(['text-fg-secondary'])
+  const used = button().querySelector('[data-ring-used]')!.getAttribute('stroke-dasharray')!.split(' ').map(Number)
+  expect(used[0]! / used[1]!).toBeCloseTo(1)
+
+  click(button())
+  expect(document.querySelector('[data-compact-style]')).toBeNull()
+  const trim = document.querySelector<HTMLButtonElement>('[data-context-action="/compact"]')!
+  const panel = document.querySelector<HTMLButtonElement>('[data-context-action="open-panel"]')!
+  const clear = document.querySelector<HTMLButtonElement>('[data-context-action="/clear"]')!
+  click(trim)
+  expect(onAction).toHaveBeenCalledWith('/compact')
+  click(panel)
+  expect(onAction).toHaveBeenCalledWith('open-panel')
+  onAction.mockClear()
+  // Clear still requires two taps.
+  click(clear)
+  expect(onAction).not.toHaveBeenCalled()
+  click(clear)
+  expect(onAction).toHaveBeenCalledWith('/clear')
+})
+
+test('ContextButton in Log mode trims via api.compact(session, null), invalidates sessionMemory, and opens memory tile', async () => {
+  const openTileSpy = vi.spyOn(tilesOpen, 'openMemoryTile').mockReturnValue('memory:s1')
+  try {
+    const compact = vi.fn(async () => 0)
+    const session_memory = vi.fn(async () => ({
+      mode: 'log',
+      model: '',
+      model_override: null,
+      model_source: '',
+      effort: null,
+      effort_override: null,
+      view: [{ id: 1, n: 4, level: 0, text: '<log seq="1-4">m</log>', mechanical: false }],
+      view_bytes: 16_000,
+      units: 4,
+      unbuilt: 0,
+      settling: false,
+      backfill: null,
+      backlog: null,
+      stalled: null,
+      spend_today_usd: 0,
+      stats: { calls: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0, usd_estimate: 0, guard_trips: { copy: 0, grounding: 0, status: 0, format: 0, empty: 0, size: 0 } },
+      tail_bytes: 40_000,
+      tail_low: 24_000,
+      tail_high: 64_000,
+      tail_mode: 'fixed',
+      tail_override: null,
+      generation: 2,
+      drafts: 0,
+      profile: 'standard',
+      profile_reason: '',
+      ledger: null,
+      zooms: 0,
+      tools_pending: false,
+    }))
+    const list_sessions = vi.fn(async () => [{ id: 's1', memory: 'log' }])
+    const log_index_status = vi.fn(async () => ({ state: 'ready', percent: 100, rows: 10, bytes: 1024, path: '/tmp/log.db', error: null }))
+    const fakeApi = { compact, session_memory, list_sessions, log_index_status } as unknown as Api
+    useConnection.setState({
+      api: fakeApi,
+      info: null,
+      discovery: {
+        phase: 'ready',
+        capabilities: null,
+        document: discoveryDoc(['list_sessions', 'session_memory', 'log_index_status', 'compact']),
+        unavailable: new Set(),
+      },
+    })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    await act(async () => {
+      root!.render(
+        h(
+          QueryClientProvider,
+          { client: qc },
+          h(TileHost.Provider, { value: 's1' }, h(ContextButton, { session: 's1' })),
+        ),
+      )
+    })
+    const button = () => document.querySelector<HTMLButtonElement>('[data-context-button]')!
+    await vi.waitFor(() => expect(button().getAttribute('aria-label')).toBe('Log · Tail 40 / 64 KB (63%)'))
+    expect(session_memory).toHaveBeenCalledTimes(1)
+
+    click(button())
+    click(document.querySelector<HTMLButtonElement>('[data-context-action="/compact"]')!)
+    await vi.waitFor(() => expect(compact).toHaveBeenCalledWith('s1', null))
+    await vi.waitFor(() => expect(session_memory).toHaveBeenCalledTimes(2))
+
+    click(button())
+    click(document.querySelector<HTMLButtonElement>('[data-context-action="open-panel"]')!)
+    expect(openTileSpy).toHaveBeenCalledWith('s1')
+  } finally {
+    openTileSpy.mockRestore()
+  }
 })

@@ -22,6 +22,9 @@ use crate::head::Earlier;
 /// The direct tools the meeting session gains with the mode on (137 §9).
 pub const TOOLS: [&str; 3] = ["zoom", "recall", "date"];
 
+/// The direct tools the meeting session gains in log mode (235 §6).
+pub const LOG_TOOLS: [&str; 4] = ["log_describe", "log_search", "log_read", "log_query"];
+
 /// How long a head push waits for the view before reusing the last one. The
 /// render is a fold over the in-memory tree — milliseconds; this bounds a
 /// stalled port, never the compactor (the head never waits for it).
@@ -44,53 +47,74 @@ gives message id in full. recall(words) searches every message's summary line. d
 gives the date and time of message id. Zoom or recall when a topic was raised earlier in \
 the meeting and the summary only hints at it.";
 
-/// The two `agent.endless` keys the meeting uses (137 R1-D2, R1-D6 f), taken
-/// from the agent's own `EndlessConfig` so one YAML section serves both.
+/// The `agent` config section keys the meeting reads.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct AgentSection {
+    endless: agent::EndlessConfig,
+    memory_default: agent::MemoryDefaultConfig,
+    log: agent::LogConfig,
+}
+
+/// The `agent` context-mode keys the meeting uses (137 R1-D2, R1-D6 f, per-kind
+/// defaults), taken from `agent.{endless,memory_default,log}`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
-    /// A meeting started without `memory` uses the endless mode.
-    pub default_meeting: bool,
+    /// Default mode when a meeting starts without an explicit `memory`.
+    pub default_meeting: MemoryMode,
     /// The `## Earlier in this meeting` section's budget in bytes.
     pub meeting_view_bytes: u32,
+    /// Whether `agent.log.index` is enabled (`Log` degrades to `Epochs` when off).
+    pub log_index: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self::from(&agent::EndlessConfig::default())
+        let endless = agent::EndlessConfig::default();
+        let defaults = agent::MemoryDefaultConfig::default().resolve(&endless);
+        Self {
+            default_meeting: defaults.meeting,
+            meeting_view_bytes: endless.meeting_view_bytes,
+            log_index: agent::LogConfig::default().index,
+        }
     }
 }
 
 impl From<&agent::EndlessConfig> for Config {
     fn from(c: &agent::EndlessConfig) -> Self {
         Self {
-            default_meeting: c.default_meeting,
+            default_meeting: if c.default_meeting {
+                MemoryMode::Endless
+            } else {
+                MemoryMode::Epochs
+            },
             meeting_view_bytes: c.meeting_view_bytes,
+            log_index: agent::LogConfig::default().index,
         }
     }
 }
 
 impl Config {
-    /// `agent.endless` from the merged config; the agent's defaults when absent.
+    /// `agent.{endless,memory_default,log}` from the merged config; the agent's
+    /// defaults when absent.
     pub fn load(rt: &runtime::Runtime) -> Self {
-        Self::from(
-            &rt.section::<agent::EndlessConfig>("agent.endless")
-                .unwrap_or_default(),
-        )
+        let s = rt.section::<AgentSection>("agent").unwrap_or_default();
+        let defaults = s.memory_default.resolve(&s.endless);
+        Self {
+            default_meeting: defaults.meeting,
+            meeting_view_bytes: s.endless.meeting_view_bytes,
+            log_index: s.log.index,
+        }
     }
 
     /// The mode a meeting starts in: the start option, else the configured default.
-    /// Meetings do not use log mode (235): a requested `Log` degrades to `Epochs`.
+    /// `Log` is allowed for meetings and falls back to `Epochs` when `agent.log.index` is off.
     pub fn resolve(&self, requested: Option<MemoryMode>) -> MemoryMode {
-        match requested {
-            Some(MemoryMode::Log) => MemoryMode::Epochs,
-            Some(m) => m,
-            None => {
-                if self.default_meeting {
-                    MemoryMode::Endless
-                } else {
-                    MemoryMode::Epochs
-                }
-            }
+        let mode = requested.unwrap_or(self.default_meeting);
+        if mode == MemoryMode::Log && !self.log_index {
+            MemoryMode::Epochs
+        } else {
+            mode
         }
     }
 }
@@ -123,6 +147,17 @@ pub fn port() -> Option<Arc<dyn Memory>> {
 pub fn toolset(base: &agent::Toolset) -> agent::Toolset {
     let mut t = base.clone();
     for name in TOOLS {
+        if !t.tools.iter().any(|n| n == name) {
+            t.tools.push(name.to_owned());
+        }
+    }
+    t
+}
+
+/// The live allowlist plus the four log tools (235 §6), each once.
+pub fn log_toolset(base: &agent::Toolset) -> agent::Toolset {
+    let mut t = base.clone();
+    for name in LOG_TOOLS {
         if !t.tools.iter().any(|n| n == name) {
             t.tools.push(name.to_owned());
         }
@@ -218,12 +253,14 @@ mod tests {
         assert_eq!(
             c,
             Config {
-                default_meeting: true,
-                meeting_view_bytes: 8_000
+                default_meeting: MemoryMode::Endless,
+                meeting_view_bytes: 8_000,
+                log_index: true,
             }
         );
         assert_eq!(c.resolve(None), MemoryMode::Endless);
         assert_eq!(c.resolve(Some(MemoryMode::Epochs)), MemoryMode::Epochs);
+        assert_eq!(c.resolve(Some(MemoryMode::Log)), MemoryMode::Log);
         assert_eq!(Config::default().resolve(None), MemoryMode::Epochs);
         assert_eq!(
             Config::default().resolve(Some(MemoryMode::Endless)),
@@ -232,10 +269,39 @@ mod tests {
         assert_eq!(
             Config::default(),
             Config {
-                default_meeting: false,
-                meeting_view_bytes: 32_000
+                default_meeting: MemoryMode::Epochs,
+                meeting_view_bytes: 32_000,
+                log_index: true,
             }
         );
+
+        // `agent.memory_default.meeting: log` resolves to Log when index is on.
+        let c_log = Config::load(&rt("agent:\n  memory_default:\n    meeting: log\n"));
+        assert_eq!(c_log.default_meeting, MemoryMode::Log);
+        assert_eq!(c_log.resolve(None), MemoryMode::Log);
+        assert_eq!(c_log.resolve(Some(MemoryMode::Epochs)), MemoryMode::Epochs);
+
+        // When `agent.log.index` is false, Log falls back to Epochs.
+        let c_log_off = Config::load(&rt(
+            "agent:\n  memory_default:\n    meeting: log\n  log:\n    index: false\n",
+        ));
+        assert!(!c_log_off.log_index);
+        assert_eq!(c_log_off.resolve(None), MemoryMode::Epochs);
+        assert_eq!(c_log_off.resolve(Some(MemoryMode::Log)), MemoryMode::Epochs);
+        assert_eq!(
+            c_log_off.resolve(Some(MemoryMode::Endless)),
+            MemoryMode::Endless
+        );
+    }
+
+    #[test]
+    fn log_toolset_gains_the_four_log_tools_once() {
+        let base = crate::MeetingConfig::default().live_toolset();
+        let on = log_toolset(&base);
+        for name in LOG_TOOLS {
+            assert!(on.tools.iter().any(|t| t == name), "missing {name}");
+        }
+        assert_eq!(log_toolset(&on), on, "idempotent");
     }
 
     /// `meeting_start` carries `memory`; absent means "the configured default".

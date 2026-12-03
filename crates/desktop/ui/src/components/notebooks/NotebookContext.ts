@@ -2,14 +2,14 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { createContext, useContext } from 'react'
 import { create } from 'zustand'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMemoryDefaults } from '@/lib/memoryDefaults'
 import { useNotebook, useNotebookChats } from '@/components/notebooks/useNotebook'
 import { type DraftPick, PLAIN_OPTIONS, useDrafts } from '@/lib/drafts'
 import { remembered, useContextDefaults } from '@/lib/notebook-context'
 import { type ContextApi, notebookKeys, useContextApi } from '@/lib/notebooks-rpc'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { CreateSessionOptions } from '@/rpc/bindings/method.sessionsync.input'
-import type { EndlessConfig } from "@/rpc/bindings/method.agent.output"
-import type { DocSummary } from "@/rpc/bindings/method.agent.output"
+import type { DocSummary, EndlessConfig, MemoryMode } from "@/rpc/bindings/method.agent.output"
 
 /**
  * 144 §8: provided by a notebook's chat column around its transcript so each assistant message can offer
@@ -35,21 +35,27 @@ function load(): Saved {
 }
 
 /**
- * `open`: the thread shown per notebook (persisted). `endless` (157 D3): the ∞ choice of the notebook's *new* chat,
- * NewChatPane's semantics — `undefined` = the `agent.endless.default_chat` default, remembered for that draft only:
- * `set` (a thread opened, created, or **New chat**) forgets it. Memory only, never stored.
+ * `open`: the thread shown per notebook (persisted). `memory` (157 D3): the context-mode choice of the notebook's
+ * *new* chat, NewChatPane's semantics — `undefined` = the engine chat default (`memory_defaults_get().chat`, fallback
+ * legacy `default_chat`), remembered for that draft only: `set` (a thread opened, created, or **New chat**) forgets
+ * it. Memory only, never stored.
  */
-export const useOpenThread = create<{ open: Saved; endless: Record<string, boolean | undefined>; set(notebook: string, session: string | null): void; setEndless(notebook: string, on: boolean): void }>()((set, get) => ({
+export const useOpenThread = create<{
+  open: Saved
+  memory: Record<string, MemoryMode | undefined>
+  set(notebook: string, session: string | null): void
+  setMemory(notebook: string, mode: MemoryMode): void
+}>()((set, get) => ({
   open: load(),
-  endless: {},
+  memory: {},
   set(notebook, session) {
     const open = { ...get().open, [notebook]: session }
     localStorage.setItem(KEY, JSON.stringify(open))
-    const { [notebook]: _, ...endless } = get().endless
-    set({ open, endless })
+    const { [notebook]: _, ...memory } = get().memory
+    set({ open, memory })
   },
-  setEndless(notebook, on) {
-    set({ endless: { ...get().endless, [notebook]: on } })
+  setMemory(notebook, mode) {
+    set({ memory: { ...get().memory, [notebook]: mode } })
   },
 }))
 
@@ -70,19 +76,19 @@ export const applyContextDefaults = (ctx: ContextApi, session: string, notebook:
 
 /**
  * 157 D2: the `create_session` arguments of a notebook thread the dial creates before the first send — the draft's
- * model and effort pick (148 R1, the same pick the composer's path spends) and the ∞ choice as `memory: 'endless'`
- * (sent only when on, like `createOptions`), bound to the notebook. Pure, so both creation paths are provable.
+ * model and effort pick (148 R1, the same pick the composer's path spends) and the chosen context `memory` mode,
+ * bound to the notebook. Pure, so both creation paths are provable.
  */
-export function ensureCreateOptions(notebook: string, pick: DraftPick, endless: boolean): CreateSessionOptions & { notebook: string } {
-  return { ...PLAIN_OPTIONS, notebook, model: pick.model, effort: pick.effort, ...(endless ? { memory: 'endless' as const } : {}) }
+export function ensureCreateOptions(notebook: string, pick: DraftPick, memory: MemoryMode): CreateSessionOptions & { notebook: string } {
+  return { ...PLAIN_OPTIONS, notebook, model: pick.model, effort: pick.effort, memory }
 }
 
 /**
  * 144 wave 2 §5.1 (Z2): a dial touched before the first message needs a thread to write to, or the first turn would
  * run on the default rule. Creates the notebook-bound durable session (`create_session { notebook }` — the same
- * binding the composer's first send gets through `session_set_notebook`) with the draft's model, effort and ∞ choice
- * (157 D2), titles it like the composer does, remembers it as the open thread (the composer re-keys onto it, so the
- * first message lands there), spends the pick, writes the device defaults to it and refreshes the chat list.
+ * binding the composer's first send gets through `session_set_notebook`) with the draft's model, effort and context
+ * mode choice (157 D2), titles it like the composer does, remembers it as the open thread (the composer re-keys onto
+ * it, so the first message lands there), spends the pick, writes the device defaults to it and refreshes the chat list.
  * Answers the existing thread when there is one.
  */
 export function useEnsureNotebookSession(notebook: string): () => Promise<string> {
@@ -92,11 +98,14 @@ export function useEnsureNotebookSession(notebook: string): () => Promise<string
   const session = useNotebookSession(notebook)
   const title = useNotebook(notebook).data?.doc.title
   const remember = useOpenThread((s) => s.set)
+  const defaults = useMemoryDefaults()
   const settings = useEndlessSettings()
   return async () => {
     if (session) return session
-    // The ∞ choice as it stands when the dial is touched (the switch may have moved since this render).
-    const open = await api.create_session(ensureCreateOptions(notebook, useDrafts.getState().pick, useOpenThread.getState().endless[notebook] ?? settings?.default_chat ?? false))
+    // The context mode choice as it stands when the dial is touched (the picker may have moved since this render).
+    const defaultMode: MemoryMode = defaults.data?.chat ?? (settings?.default_chat ? 'endless' : 'epochs')
+    const chosen: MemoryMode = useOpenThread.getState().memory[notebook] ?? defaultMode
+    const open = await api.create_session(ensureCreateOptions(notebook, useDrafts.getState().pick, chosen))
     useDrafts.getState().resetPick()
     remember(notebook, open.session)
     if (title) await api.rename_session(open.session, title)

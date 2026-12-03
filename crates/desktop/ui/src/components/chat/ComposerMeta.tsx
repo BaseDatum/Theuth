@@ -5,16 +5,20 @@ import { useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useMesh } from '@/components/tasks/queries'
+import { useTileHost } from '@/components/tiles/host'
+import { openMemoryTile } from '@/components/tiles/open'
 import { useDraftTarget, useDrafts } from '@/lib/drafts'
 import { forEngine } from '@/lib/engine-call'
+import { fmtBytes } from '@/lib/files'
 import { approvalsOff } from '@/lib/header'
+import type { LogIndexStatus } from '@/lib/logIndex'
 import { costTitle, costTotal, moneyParts } from '@/lib/money'
 import { engineLabel, ownerUnreachable, routed, useOwnerOffline } from '@/lib/owner'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
-import { useQuerySupport } from '@/rpc/capabilities'
+import { Capability, useQuerySupport } from '@/rpc/capabilities'
 import { RpcError } from '@/rpc/client'
-import type { CompactStyle, CostBucket } from '@/rpc/bindings/method.agent.output'
+import type { CompactStyle, CostBucket, MemoryMode, SessionSummary } from '@/rpc/bindings/method.agent.output'
 import { useApprovals } from '@/store/approvals'
 import { sessionCaps } from '@/lib/sessionCaps'
 import { useConnection } from '@/store/connection'
@@ -22,7 +26,9 @@ import { useSessionField } from '@/store/sessions'
 import { type ApprovalLevel, type ApprovalsChoice, approvalsChoice, setApprovalsLevel } from './approvals-level'
 import { type AlwaysAskScope, alwaysAskEntries, alwaysAskSummary, alwaysAskWhere, useAlwaysAsk } from '@/lib/always-ask'
 import { useToolsSheet } from './tools-sheet'
-import { type ContextReading, useContextReading } from './ContextMeter'
+import { type ContextReading, isTailReading, type TailContextReading, useContextReading } from './ContextMeter'
+import { MemoryPanel } from './MemoryPanel'
+import { memoryRequirements } from './requirements'
 import { compactWith, contextCommand } from './slash'
 import { useCost } from './CostPill'
 
@@ -52,12 +58,16 @@ export type MetaData = {
 }
 
 /** The context meter's reading of `session` (its memory mode from `list_sessions`): the context button's ring and popover. */
-function useSessionContext(session: string | null | undefined): ContextReading | null {
+function useSessionContext(session: string | null | undefined): {
+  reading: ContextReading | null
+  memory: SessionSummary['memory'] | undefined
+} {
   const canSessions = useQuerySupport(['list_sessions'])
   const api = useApi()
   const sessions = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canSessions && !!session })
   const memory = sessions.data?.find((s) => s.id === session)?.memory
-  return useContextReading(session ?? '', memory)
+  const reading = useContextReading(session ?? '', memory)
+  return { reading, memory }
 }
 
 /**
@@ -268,9 +278,39 @@ export function ApprovalShield({ session, targetEngine }: { session: string | nu
   return <ApprovalShieldView state={state} choice={choice} waiting={waiting.length} alwaysAsk={alwaysAsk} onPick={pick} onJump={jump} onAlwaysAsk={openTools} open={open} onOpenChange={setOpen} />
 }
 
-/** The ring's tone: muted, then warning from 80 % and danger from 95 % of the window. */
+/** The ring's tone for epochs: muted, then warning from 80 % and danger from 95 % of the window. */
 export function contextTone(pct: number | null): string {
   return pct === null || pct < 80 ? 'text-fg-tertiary' : pct < 95 ? 'text-warning' : 'text-danger'
+}
+
+/** Tail ring tone for Fractal / Log: muted below the low mark, normal from the low mark up (never warning/danger). */
+export function tailTone(tailBytes: number, tailLow: number | null, tailHigh: number | null): string {
+  if (tailHigh === null || tailHigh <= 0 || tailLow === null || tailBytes <= 0) return 'text-fg-tertiary'
+  return tailBytes < tailLow ? 'text-fg-tertiary' : 'text-fg-secondary'
+}
+
+const kbRound = (bytes: number): number => Math.round(bytes / 1000)
+
+/** Verbatim tail size formatted for the popover and tooltip: `24 / 64 KB`, or `24 KB` when the high mark is unknown. */
+export function formatTail(tailBytes: number, tailHigh: number | null): string {
+  if (tailHigh !== null && tailHigh > 0) return `${kbRound(tailBytes)} / ${kbRound(tailHigh)} KB`
+  return `${kbRound(tailBytes)} KB`
+}
+
+/** Log index status text for the popover: `ready`, `building 42 %`, `rebuilding 42 %`, `off`, `error`. */
+export function formatLogIndexState(status: Pick<LogIndexStatus, 'state' | 'percent'>): string {
+  switch (status.state) {
+    case 'ready':
+      return 'ready'
+    case 'building':
+      return `building ${status.percent} %`
+    case 'rebuilding':
+      return `rebuilding ${status.percent} %`
+    case 'off':
+      return 'off'
+    case 'error':
+      return 'error'
+  }
 }
 
 const RING = 2 * Math.PI * 8
@@ -288,8 +328,8 @@ export function ContextRing({ pct, className }: { pct: number | null; className?
 
 type CompactPick = Exclude<CompactStyle, 'clear'>
 
-/** A popover row: one compaction style, the context picker, or clearing the conversation. */
-export type ContextAction = { compact: CompactPick } | '/shake' | '/clear'
+/** A popover row: one compaction style, trim/compact, the context picker, clearing the conversation, or opening the context panel. */
+export type ContextAction = { compact: CompactPick } | '/compact' | '/shake' | '/clear' | 'open-panel'
 
 const COMPACT_STYLES: readonly { style: CompactPick; icon: typeof ScrollText; does: string }[] = [
   { style: 'snap', icon: Images, does: 'keep older turns as images' },
@@ -302,10 +342,41 @@ export const CLEAR_CONFIRM_MS = 4000
 
 const ROW = 'flex min-h-9 w-full flex-col items-start justify-center rounded-md px-2 py-1.5 text-left'
 
+function ClearRow({
+  canClear,
+  clearWhy,
+  armed,
+  onArm,
+  onClear,
+}: {
+  canClear: boolean
+  clearWhy: string | null
+  armed: boolean
+  onArm(): void
+  onClear(): void
+}) {
+  return (
+    <button
+      type="button"
+      data-context-action="/clear"
+      data-confirm={armed || undefined}
+      disabled={!canClear}
+      title={clearWhy ?? undefined}
+      className={cn(ROW, 'disabled:pointer-events-none disabled:opacity-45', armed ? 'bg-danger text-primary-foreground hover:bg-danger/90' : 'hover:bg-foreground/6')}
+      onClick={() => canClear && (armed ? onClear() : onArm())}
+    >
+      <span className={cn('font-medium', !armed && 'text-danger')}>{armed ? 'Tap again to clear' : 'Clear'}</span>
+      <span className={cn('text-[11px]', armed ? 'text-primary-foreground/85' : 'text-fg-tertiary')}>
+        {!canClear ? clearWhy : armed ? 'This drops the whole conversation' : "Drop the conversation, keep this chat's settings"}
+      </span>
+    </button>
+  )
+}
+
 /**
- * The popover's rows. Compact carries one icon button per style; Clear arms on the first tap (danger-filled, "Tap again
- * to clear") and only the second within `CLEAR_CONFIRM_MS` clears. Mounted with the popover's content, so closing the
- * popover disarms it too; using another row disarms it.
+ * The popover's rows for epochs. Compact carries one icon button per style; Clear arms on the first tap (danger-filled,
+ * "Tap again to clear") and only the second within `CLEAR_CONFIRM_MS` clears. Mounted with the popover's content, so
+ * closing the popover disarms it too; using another row disarms it.
  */
 function ContextActions({ onAction, agent, hasSession = true }: { onAction(action: ContextAction): void; agent?: string | null; hasSession?: boolean }) {
   const caps = sessionCaps(agent)
@@ -367,30 +438,195 @@ function ContextActions({ onAction, agent, hasSession = true }: { onAction(actio
         <span className="font-medium">Shake…</span>
         <span className="text-[11px] text-fg-tertiary">{canShake ? 'Pick what to drop: tool output, files, images' : shakeWhy}</span>
       </button>
+      <ClearRow canClear={canClear} clearWhy={clearWhy} armed={armed} onArm={() => setArmed(true)} onClear={() => run('/clear')} />
+    </>
+  )
+}
+
+/** The popover's actions for Fractal and Log sessions: Trim now, Open context panel, and Clear (hides epochs compact styles). */
+function TailContextActions({
+  mode,
+  onAction,
+  agent,
+  hasSession = true,
+}: {
+  mode: 'endless' | 'log'
+  onAction(action: ContextAction): void
+  agent?: string | null
+  hasSession?: boolean
+}) {
+  const caps = sessionCaps(agent)
+  const noSession = hasSession ? null : 'Available once the chat starts'
+  const compactWhy = noSession ?? caps.why('compact')
+  const panelWhy = noSession ?? caps.why('sessionMemory')
+  const clearWhy = noSession ?? caps.why('clear')
+  const canCompact = hasSession && caps.can('compact')
+  const canPanel = hasSession && caps.can('sessionMemory')
+  const canClear = hasSession && caps.can('clear')
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    if (!armed) return
+    const t = setTimeout(() => setArmed(false), CLEAR_CONFIRM_MS)
+    return () => clearTimeout(t)
+  }, [armed])
+  const run = (action: ContextAction) => {
+    setArmed(false)
+    onAction(action)
+  }
+  return (
+    <>
       <button
         type="button"
-        data-context-action="/clear"
-        data-confirm={armed || undefined}
-        disabled={!canClear}
-        title={clearWhy ?? undefined}
-        className={cn(ROW, 'disabled:pointer-events-none disabled:opacity-45', armed ? 'bg-danger text-primary-foreground hover:bg-danger/90' : 'hover:bg-foreground/6')}
-        onClick={() => canClear && (armed ? run('/clear') : setArmed(true))}
+        data-context-action="/compact"
+        disabled={!canCompact}
+        title={compactWhy ?? undefined}
+        className={cn(ROW, 'hover:bg-foreground/6 disabled:pointer-events-none disabled:opacity-45')}
+        onClick={() => canCompact && run('/compact')}
       >
-        <span className={cn('font-medium', !armed && 'text-danger')}>{armed ? 'Tap again to clear' : 'Clear'}</span>
-        <span className={cn('text-[11px]', armed ? 'text-primary-foreground/85' : 'text-fg-tertiary')}>
-          {!canClear ? clearWhy : armed ? 'This drops the whole conversation' : "Drop the conversation, keep this chat's settings"}
+        <span className="font-medium">Trim now</span>
+        <span className="text-[11px] text-fg-tertiary">{canCompact ? 'Cut the verbatim tail back to the low mark' : compactWhy}</span>
+      </button>
+      <button
+        type="button"
+        data-context-action="open-panel"
+        disabled={!canPanel}
+        title={panelWhy ?? undefined}
+        className={cn(ROW, 'hover:bg-foreground/6 disabled:pointer-events-none disabled:opacity-45')}
+        onClick={() => canPanel && run('open-panel')}
+      >
+        <span className="font-medium">Open context panel</span>
+        <span className="text-[11px] text-fg-tertiary">
+          {canPanel ? (mode === 'log' ? 'Inspect markers, tail and settings' : 'Inspect view, recall and settings') : panelWhy}
         </span>
       </button>
+      <ClearRow canClear={canClear} clearWhy={clearWhy} armed={armed} onArm={() => setArmed(true)} onClear={() => run('/clear')} />
+    </>
+  )
+}
+
+function TailStatsRows({ reading, tone }: { reading: TailContextReading; tone: string }) {
+  const pct = reading.pct
+  const hasHigh = reading.tailHigh !== null && reading.tailHigh > 0
+  const hasLowTick = hasHigh && reading.tailLow !== null && reading.tailLow > 0 && reading.tailLow < reading.tailHigh!
+  return (
+    <div className="flex flex-col gap-1 px-2 pt-1 pb-1.5 text-xs">
+      <div data-context-row="tail" className="flex flex-col gap-1">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-fg-tertiary">Tail</span>
+          <span className="tabular-nums text-fg-secondary">{formatTail(reading.tailBytes, reading.tailHigh)}</span>
+        </div>
+        {hasHigh && (
+          <div
+            role="meter"
+            aria-label="Tail fill"
+            aria-valuemin={0}
+            aria-valuemax={reading.tailHigh ?? undefined}
+            aria-valuenow={reading.tailBytes}
+            className="relative h-1 overflow-hidden rounded-full bg-foreground/10"
+          >
+            <div className={cn('h-full rounded-full bg-current', tone)} style={{ width: `${Math.min(100, Math.max(0, pct ?? 0))}%` }} />
+            {hasLowTick && (
+              <span
+                data-tail-low-mark=""
+                className="absolute inset-y-0 w-px bg-fg-tertiary/80"
+                style={{ left: `${(reading.tailLow! / reading.tailHigh!) * 100}%` }}
+              />
+            )}
+          </div>
+        )}
+      </div>
+      <div data-context-row="trims" className="flex items-baseline justify-between gap-2">
+        <span className="text-fg-tertiary">Trims so far</span>
+        <span className="tabular-nums text-fg-secondary">{reading.generation}</span>
+      </div>
+      {reading.mode === 'log' ? (
+        <>
+          <div data-context-row="markers" className="flex items-baseline justify-between gap-2">
+            <span className="text-fg-tertiary">Markers</span>
+            <span className="tabular-nums text-fg-secondary">{reading.viewLines}</span>
+          </div>
+          {reading.logStatus && (
+            <div data-context-row="log-index" className="flex items-baseline justify-between gap-2">
+              <span className="text-fg-tertiary">Log index</span>
+              <span className="tabular-nums text-fg-secondary">{formatLogIndexState(reading.logStatus)}</span>
+            </div>
+          )}
+        </>
+      ) : (
+        <div data-context-row="view" className="flex items-baseline justify-between gap-2">
+          <span className="text-fg-tertiary">View</span>
+          <span className="tabular-nums text-fg-secondary">
+            {reading.viewLines} {reading.viewLines === 1 ? 'line' : 'lines'} · {fmtBytes(reading.viewBytes)}
+          </span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** The popover's content body, shared by `ContextButtonView` and static render tests. */
+export function ContextPopoverBody({
+  reading,
+  mode,
+  onAction,
+  agent,
+  hasSession = true,
+}: {
+  reading: ContextReading | null
+  mode?: MemoryMode
+  onAction(action: ContextAction): void
+  agent?: string | null
+  hasSession?: boolean
+}) {
+  const tail = isTailReading(reading) ? reading : null
+  const effectiveMode = tail?.mode ?? (mode === 'endless' || mode === 'log' ? mode : 'epochs')
+  if (effectiveMode === 'endless' || effectiveMode === 'log') {
+    const tone = tail ? tailTone(tail.tailBytes, tail.tailLow, tail.tailHigh) : 'text-fg-tertiary'
+    return (
+      <>
+        <div data-context-mode={effectiveMode} className="flex items-baseline justify-between gap-2 px-2 pt-1.5 font-medium">
+          <span>{effectiveMode === 'log' ? 'Log' : 'Fractal'}</span>
+          {tail && tail.pct !== null && <span className="truncate text-[11px] font-normal text-fg-tertiary tabular-nums">{tail.pct}%</span>}
+        </div>
+        {tail && <TailStatsRows reading={tail} tone={tone} />}
+        <div className="my-1 border-t border-border-subtle" />
+        <TailContextActions mode={effectiveMode} onAction={onAction} agent={agent} hasSession={hasSession} />
+      </>
+    )
+  }
+  const epochs = reading && !isTailReading(reading) ? reading : null
+  const pct = epochs?.pct ?? null
+  const tone = contextTone(pct)
+  return (
+    <>
+      <div className="flex items-baseline justify-between gap-2 px-2 pt-1.5 font-medium">
+        <span>Context</span>
+        {epochs && (
+          <span className="truncate text-[11px] font-normal text-fg-tertiary tabular-nums">
+            {epochs.estimated && '≈ '}
+            {ktok(epochs.used)}
+            {epochs.limit > 0 && ` of ${ktok(epochs.limit)}`}
+            {pct !== null && ` · ${pct}%`}
+          </span>
+        )}
+      </div>
+      <div className="mx-2 mt-2 mb-1.5 h-1 overflow-hidden rounded-full bg-foreground/10">
+        <div className={cn('h-full rounded-full bg-current', tone === 'text-fg-tertiary' ? 'text-fg-secondary' : tone)} style={{ width: `${Math.min(100, Math.max(0, pct ?? 0))}%` }} />
+      </div>
+      <ContextActions onAction={onAction} agent={agent} hasSession={hasSession} />
     </>
   )
 }
 
 /**
- * The context button and its popover, without data: the fill ring (muted, warning from 80 %, danger from 95 %), and
- * a popover with `<used> of <window> · N%`, a thin meter and the ways to free room (compact by style, shake, clear).
+ * The context button and its popover, without data:
+ * - Epochs: fill ring (muted, warning from 80 %, danger from 95 %) + `<used> of <window> · N%`, compact by style, shake, clear.
+ * - Fractal / Log: verbatim tail fill ring (muted below low mark, normal up to/past high mark — no alarm tones) + mode header,
+ *   tail/trims/markers-or-view/log-index rows, Trim now, Open context panel, and clear.
  */
 export function ContextButtonView({
   reading,
+  mode,
   onAction,
   agent,
   hasSession = true,
@@ -398,15 +634,34 @@ export function ContextButtonView({
   onOpenChange,
 }: {
   reading: ContextReading | null
+  mode?: MemoryMode
   onAction(action: ContextAction): void
   agent?: string | null
   hasSession?: boolean
   open?: boolean
   onOpenChange?(open: boolean): void
 }) {
+  const tail = isTailReading(reading) ? reading : null
+  const effectiveMode = tail?.mode ?? (mode === 'endless' || mode === 'log' ? mode : 'epochs')
   const pct = reading?.pct ?? null
-  const tone = contextTone(pct)
-  const label = pct === null ? 'Context' : `Context ${pct}% used`
+  const tone =
+    effectiveMode === 'endless' || effectiveMode === 'log'
+      ? tail
+        ? tailTone(tail.tailBytes, tail.tailLow, tail.tailHigh)
+        : 'text-fg-tertiary'
+      : contextTone(pct)
+  const label =
+    effectiveMode === 'endless' || effectiveMode === 'log'
+      ? (() => {
+          const name = effectiveMode === 'log' ? 'Log' : 'Fractal'
+          if (!tail) return `${name} context`
+          return tail.pct !== null
+            ? `${name} · Tail ${formatTail(tail.tailBytes, tail.tailHigh)} (${tail.pct}%)`
+            : `${name} · Tail ${formatTail(tail.tailBytes, tail.tailHigh)}`
+        })()
+      : pct === null
+        ? 'Context'
+        : `Context ${pct}% used`
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
@@ -421,42 +676,64 @@ export function ContextButtonView({
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" side="top" className="w-72 p-1 text-[13px]">
-        <div className="flex items-baseline justify-between gap-2 px-2 pt-1.5 font-medium">
-          <span>Context</span>
-          {reading && (
-            <span className="truncate text-[11px] font-normal text-fg-tertiary tabular-nums">
-              {reading.estimated && '≈ '}
-              {ktok(reading.used)}
-              {reading.limit > 0 && ` of ${ktok(reading.limit)}`}
-              {pct !== null && ` · ${pct}%`}
-            </span>
-          )}
-        </div>
-        <div className="mx-2 mt-2 mb-1.5 h-1 overflow-hidden rounded-full bg-foreground/10">
-          <div className={cn('h-full rounded-full bg-current', tone === 'text-fg-tertiary' ? 'text-fg-secondary' : tone)} style={{ width: `${Math.min(100, Math.max(0, pct ?? 0))}%` }} />
-        </div>
-        <ContextActions onAction={onAction} agent={agent} hasSession={hasSession} />
+        <ContextPopoverBody reading={reading} mode={mode} onAction={onAction} agent={agent} hasSession={hasSession} />
       </PopoverContent>
     </Popover>
   )
 }
 
 /**
- * Between the MCP button and the shield: how full this chat's context is (`useContextReading`), and a popover running
- * `/compact <style>` (`compactWith`), `/shake` (the context picker) and `/clear` exactly as typed (`contextCommand`).
+ * Between the MCP button and the shield: how full this chat's context (or verbatim tail in Fractal/Log) is
+ * (`useContextReading`), and a popover running mode-appropriate actions (`/compact <style>`, `/shake`, `/clear` for
+ * epochs; trim now, open context panel, `/clear` for Fractal/Log).
  */
 export function ContextButton({ session }: { session: string | null }) {
   const api = useApi()
-  const reading = useSessionContext(session)
+  const queryClient = useQueryClient()
+  const host = useTileHost()
+  const { reading, memory } = useSessionContext(session)
   const sessionAgent = useSessionField(session ?? '', 'agent')
   const draftAgent = useDrafts((s) => s.settings.create?.harness ?? null)
   const agent = session ? sessionAgent : draftAgent
   const [open, setOpen] = useState(false)
+  const [panelOpen, setPanelOpen] = useState(false)
   const act = (action: ContextAction) => {
     setOpen(false)
     if (!session) return
+    if (action === 'open-panel') {
+      if (host !== null) void openMemoryTile(host)
+      else setPanelOpen(true)
+      return
+    }
+    if (action === '/compact') {
+      void routed(session, () => api.compact(session, null))
+        .then((res) => {
+          if (res === undefined) return
+          void queryClient.invalidateQueries({ queryKey: queryKeys.sessionMemory(session) })
+          toast('Tail trimmed')
+        })
+        .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
+      return
+    }
     if (action === '/shake' || action === '/clear') contextCommand(api, session, action)
     else compactWith(api, session, action.compact)
   }
-  return <ContextButtonView reading={session ? reading : null} hasSession={!!session} onAction={act} agent={agent} open={open} onOpenChange={setOpen} />
+  return (
+    <>
+      <ContextButtonView
+        reading={session ? reading : null}
+        mode={session ? memory : undefined}
+        hasSession={!!session}
+        onAction={act}
+        agent={agent}
+        open={open}
+        onOpenChange={setOpen}
+      />
+      {session && host === null && (
+        <Capability required={memoryRequirements} hide>
+          <MemoryPanel session={session} open={panelOpen} onOpenChange={setPanelOpen} />
+        </Capability>
+      )}
+    </>
+  )
 }

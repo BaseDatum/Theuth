@@ -5,21 +5,22 @@ import { useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Composer, PLAIN_DRAFT } from '@/components/chat/Composer'
 import { MemoryBadge, MemoryPanel } from '@/components/chat/MemoryPanel'
+import { ModePicker } from '@/components/chat/ModePicker'
+import { endlessRequirements, logRequirements } from '@/components/chat/requirements'
 import { Transcript } from '@/components/chat/Transcript'
 import { NotebookContext, applyContextDefaults, useEndlessSettings, useNotebookSession, useOpenThread } from '@/components/notebooks/NotebookContext'
 import { useContextEstimate, useNotebook, useNotebookChats } from '@/components/notebooks/useNotebook'
 import { ago } from '@/components/sidebar/AgentTree'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { Switch } from '@/components/ui/switch'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { AttachRef } from '@/lib/attach'
 import { useCompactorLabel } from '@/lib/endless'
+import { useMemoryDefaults } from '@/lib/memoryDefaults'
 import { contextLine } from '@/lib/notebook-context'
 import { notebookKeys, useContextApi, useNotebooksApi } from '@/lib/notebooks-rpc'
 import { queryKeys, useApi } from '@/lib/rpc'
-import type { ContextEstimate } from "@/rpc/bindings/method.agent.output"
-import type { DocSummary } from "@/rpc/bindings/method.agent.output"
+import { useSupported } from '@/rpc/capabilities'
+import type { ContextEstimate, DocSummary, MemoryMode } from "@/rpc/bindings/method.agent.output"
 import { useSessions } from '@/store/sessions'
 
 const PAGE = 60
@@ -64,12 +65,16 @@ export function ChatColumn({ notebook, title, notes, composerOnly = false }: { n
   useLoadSession(session)
   const summary = session ? chats.find((c) => c.id === session) : undefined
   const [memory, setMemory] = useState(false)
-  // 157 D3: the new chat's ∞ choice — the draft's own once touched, else the engine default; forgotten with the draft.
+  // 157 D3: the new chat's context mode — the draft's own once touched, else the engine chat default; forgotten with the draft.
+  const canEndless = useSupported(endlessRequirements)
+  const canLog = useSupported(logRequirements)
   const settings = useEndlessSettings()
-  const picked = useOpenThread((s) => s.endless[notebook])
-  const endless = picked ?? settings?.default_chat ?? false
-  const setEndless = useOpenThread((s) => s.setEndless)
-  const compactor = useCompactorLabel(settings?.model)
+  const defaults = useMemoryDefaults()
+  const picked = useOpenThread((s) => s.memory[notebook])
+  const defaultMode: MemoryMode = defaults.data?.chat ?? (settings?.default_chat ? 'endless' : 'epochs')
+  const mode: MemoryMode = picked ?? defaultMode
+  const setMode = useOpenThread((s) => s.setMemory)
+  const compactor = useCompactorLabel(settings?.model, mode === 'endless' && canEndless)
   const row = useNotebook(notebook).data
   const sources = row?.sources ?? 0
   const estimate = useContextEstimate(notebook, session)
@@ -96,8 +101,18 @@ export function ChatColumn({ notebook, title, notes, composerOnly = false }: { n
   const composer = (
     <div className="shrink-0 border-t border-border-subtle bg-background">
       <ContextLine estimate={estimate.data} error={estimate.error} />
-      {!session && endless && <p className="px-3 pt-1 text-[11px] text-fg-tertiary">Fractal context · compactor: {compactor}</p>}
-      <Composer key={session ?? 'new'} session={session} pinned={pinned} sessionTitle={title} draftCreate={{ ...PLAIN_DRAFT, endless }} onCreated={(id) => void onCreated(id)} compact ownModel />
+      {!session && mode === 'endless' && <p className="px-3 pt-1 text-[11px] text-fg-tertiary">Fractal context · compactor: {compactor}</p>}
+      {!session && mode === 'log' && <p className="px-3 pt-1 text-[11px] text-fg-tertiary">Log mode · verbatim searchable history, no summary model</p>}
+      <Composer
+        key={session ?? 'new'}
+        session={session}
+        pinned={pinned}
+        sessionTitle={title}
+        draftCreate={{ ...PLAIN_DRAFT, memory: picked !== undefined || mode !== defaultMode || mode !== 'epochs' ? mode : undefined }}
+        onCreated={(id) => void onCreated(id)}
+        compact
+        ownModel
+      />
     </div>
   )
   if (composerOnly) return composer
@@ -113,17 +128,18 @@ export function ChatColumn({ notebook, title, notes, composerOnly = false }: { n
         {session ? (
           <MemoryBadge session={session} summary={summary} open={memory} onToggle={() => setMemory((o) => !o)} />
         ) : (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <label className="flex shrink-0 items-center gap-1.5">
-                <Switch checked={endless} onCheckedChange={(on) => setEndless(notebook, on)} aria-label="Fractal context" />
-                <span aria-hidden className="relative -top-px text-sm leading-4 [font-feature-settings:normal]">
-                  {'\u221E'}
-                </span>
-              </label>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Fractal context for this new chat{endless ? ` · compactor: ${compactor}` : ''}</TooltipContent>
-          </Tooltip>
+          canEndless && (
+            <ModePicker
+              value={mode}
+              onChange={(m) => setMode(notebook, m)}
+              disabledModes={{
+                log: !canLog ? 'This engine does not support Log mode' : false,
+              }}
+              titles={{
+                endless: `Fractal context for this new chat${mode === 'endless' ? ` · compactor: ${compactor}` : ''}`,
+              }}
+            />
+          )
         )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

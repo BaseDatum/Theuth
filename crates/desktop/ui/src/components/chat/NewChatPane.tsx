@@ -5,6 +5,7 @@ import { type UseNavigateResult, useNavigate } from '@tanstack/react-router'
 import { Check, ChevronDown, ChevronRight, Folder, HatGlasses, Loader2 } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Composer, type DraftCreate } from '@/components/chat/Composer'
+import { ModePicker } from '@/components/chat/ModePicker'
 import { Header } from '@/components/chat/Header'
 import { EclipseMark } from '@/components/Mark'
 import { LinkBanner } from '@/components/link/LinkFailure'
@@ -24,6 +25,7 @@ import { draftProject, newDraft, usePanes } from '@/lib/panes'
 import { BOOTSTRAPPING_HINT, bootstrappingLabel, isPeerBootstrapping, usePeerSync } from '@/lib/peer-sync'
 import { promoteDraft } from '@/lib/tiles'
 import { useCompactorLabel } from '@/lib/endless'
+import { useMemoryDefaults } from '@/lib/memoryDefaults'
 import { newChatPopout } from '@/lib/popout'
 import { VIEW, usePrivate } from '@/lib/private'
 import { HarnessGlyph } from '@/components/sidebar/harnessGlyph'
@@ -33,7 +35,7 @@ import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
 import type { EntryInfo } from '@/rpc/bindings/method.agent.output'
 import { cn } from '@/lib/utils'
 import { type Engine, LOCAL, useEngines } from '@/link/engines'
-import type { EndlessConfig } from "@/rpc/bindings/method.agent.output"
+import type { EndlessConfig, MemoryMode } from "@/rpc/bindings/method.agent.output"
 import type { EngineClass } from "@/rpc/bindings/method.nodes.output"
 import type { MeshStatus } from "@/rpc/bindings/method.nodes.output"
 import type { PeerSync } from '@/rpc/bindings/method.sessionsync.receiver'
@@ -553,13 +555,20 @@ export function NewChat({
       useDrafts.getState().setCreate({ project: preset })
     lastPreset.current = preset
   }, [preset])
+  const memoryDefaults = useMemoryDefaults()
   const endlessSettings = useQuery({ enabled: canQuery2, queryKey: queryKeys.endlessSettings, queryFn: () => api.endless_settings_get() })
-  const endlessOn = caps.can('sessionMemory') && (create?.memory ? create.memory === 'endless' : canQuery2 && (endlessSettings.data?.default_chat ?? false))
-  const logOn = caps.can('sessionMemory') && !priv && create?.memory === 'log'
+  const defaultMode: MemoryMode = memoryDefaults.data?.chat ?? (canQuery2 && endlessSettings.data?.default_chat ? 'endless' : 'epochs')
+  const rawMode: MemoryMode = caps.can('sessionMemory') ? (create?.memory ?? defaultMode) : 'epochs'
+  const mode: MemoryMode = priv && rawMode === 'log' ? 'epochs' : rawMode
+  const draftMemory: MemoryMode | undefined = !caps.can('sessionMemory')
+    ? undefined
+    : create?.memory !== undefined || mode !== defaultMode || mode !== 'epochs'
+      ? mode
+      : undefined
   const draft: DraftCreate = {
     private: priv,
     project: project?.trim() || null,
-    endless: endlessOn,
+    memory: draftMemory,
     harness,
     ...(meshId !== undefined ? { meshId } : {}),
     ...(needsMeshChoice ? { needsMeshChoice: true } : {}),
@@ -573,20 +582,18 @@ export function NewChat({
         <EclipseMark className="mx-auto mb-5 size-16" duration={24} />
         <h1 className="mb-6 text-center text-[28px] leading-9 font-semibold">Where should we begin?</h1>
         {/* 215 C3: the draft's model picker lives at the left of the composer's top row (`ComposerModel`), which also answers `/model`. */}
-        {(priv && !privateSupported) || (endlessOn && !canQuery2) || (logOn && !canLog) ? <Unavailable /> : <Composer session={null} pane={pane} draftCreate={draft} onCreated={onCreated} onUncreated={onUncreated} />}
+        {(priv && !privateSupported) || (mode === 'endless' && !canQuery2) || (mode === 'log' && !canLog) ? <Unavailable /> : <Composer session={null} pane={pane} draftCreate={draft} onCreated={onCreated} onUncreated={onUncreated} />}
         <CreateOptions
           priv={priv}
           onPriv={(v) => {
-            setCreate({ retention: v ? 'private' : 'durable', view: v ? VIEW : null, ...(v ? { advisor: null, ...(create?.memory === 'log' ? { memory: undefined } : {}) } : {}) })
+            setCreate({ retention: v ? 'private' : 'durable', view: v ? VIEW : null, ...(v ? { advisor: null, ...(mode === 'log' ? { memory: 'epochs' } : {}) } : {}) })
             // A private chat's tree is owned by this window's view (51 §4.3): it starts here.
             if (v) useDraftTarget.getState().set({ engine: null, cwd: null })
           }}
           project={project}
           onProject={(project) => setCreate({ project })}
-          endless={endlessOn}
-          onEndless={(on) => setCreate({ memory: on ? 'endless' : 'epochs' })}
-          log={logOn}
-          onLog={(on) => setCreate({ memory: on ? 'log' : 'epochs' })}
+          memory={mode}
+          onMemory={(memory) => setCreate({ memory })}
           harness={harness}
           settings={endlessSettings.data}
           syncingNote={syncingNote}
@@ -683,19 +690,17 @@ export function NewChatPane({ id, first }: { id: string; first: boolean }) {
 }
 
 /**
- * Private toggle, project picker, the ∞ (endless memory) toggle, and their notices (51 §1, §8.3; 137 §11.3); sits under
- * the composer. `settings` is `agent.endless` for the compactor line; absent before its first read. `target` (the
- * `MachineBar` node and folder pickers) follows the project picker in the same row.
+ * Private toggle, context mode picker (Epochs | Fractal | Log), project picker, and their notices (51 §1, §8.3;
+ * 137 §11.3); sits under the composer. `settings` is `agent.endless` for the compactor line; absent before its first
+ * read. `target` (the `MachineBar` node and folder pickers) follows the project picker in the same row.
  */
 export function CreateOptions({
   priv,
   onPriv,
   project,
   onProject,
-  endless,
-  onEndless,
-  log = false,
-  onLog,
+  memory,
+  onMemory,
   harness = null,
   settings,
   syncingNote,
@@ -705,10 +710,8 @@ export function CreateOptions({
   onPriv(v: boolean): void
   project: string | null
   onProject(v: string | null): void
-  endless: boolean
-  onEndless(v: boolean): void
-  log?: boolean
-  onLog?(v: boolean): void
+  memory: MemoryMode
+  onMemory(v: MemoryMode): void
   harness?: string | null
   settings: EndlessConfig | undefined
   syncingNote?: string | null
@@ -719,11 +722,13 @@ export function CreateOptions({
   const opening = useDrafts((s) => s.opening)
   const caps = sessionCaps(harness)
   const allowPrivate = caps.can('privateRetention')
-  const allowEndless = caps.can('sessionMemory')
+  const allowMemory = caps.can('sessionMemory')
   // Two draft panes may be open at once; label ids must not collide.
   const pid = useId()
   const supported = useSupported(endlessRequirements)
-  const compactor = useCompactorLabel(settings?.model, endless && allowEndless && supported)
+  const logSupported = useSupported(logRequirements)
+  const effectiveMemory: MemoryMode = priv && memory === 'log' ? 'epochs' : memory
+  const compactor = useCompactorLabel(settings?.model, effectiveMemory === 'endless' && allowMemory && supported)
   return (
     <div className="mx-auto mt-1 w-full max-w-[768px] px-4 text-sm">
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
@@ -736,18 +741,22 @@ export function CreateOptions({
           </TooltipTrigger>
           <TooltipContent side="bottom">Private</TooltipContent>
         </Tooltip></Capability>}
-        {allowEndless && <Capability required={endlessRequirements} hide><Tooltip>
-          <TooltipTrigger asChild>
-            <label className="flex items-center gap-2">
-              <Switch checked={endless} onCheckedChange={onEndless} aria-label="Fractal context" />
-              {/* One text size up, pulled up a hair: the glyph's optical centre sits on the x-height, not the baseline. */}
-              <span aria-hidden className="relative -top-px text-base leading-5 [font-feature-settings:normal]">
-                ∞
-              </span>
-            </label>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">Fractal context</TooltipContent>
-        </Tooltip></Capability>}
+        {allowMemory && (
+          <Capability required={endlessRequirements} hide>
+            <ModePicker
+              value={effectiveMemory}
+              onChange={onMemory}
+              disabled={opening !== null}
+              disabledModes={{
+                log: priv
+                  ? 'Private sessions cannot use Log mode'
+                  : !logSupported
+                    ? 'This engine does not support Log mode'
+                    : false,
+              }}
+            />
+          </Capability>
+        )}
         <div className="flex items-center gap-2">
           <Label htmlFor={pid} className="text-fg-secondary">
             Project
@@ -762,7 +771,7 @@ export function CreateOptions({
           <span>{syncingNote}</span>
         </div>
       )}
-      {allowEndless && endless && (
+      {allowMemory && effectiveMemory === 'endless' && (
         <div className="mt-3 rounded-xl border border-border-subtle bg-muted/40 p-3">
           <p className="font-medium">Fractal context</p>
           <ul className="mt-1 list-disc space-y-0.5 pl-5 text-fg-secondary">
@@ -773,15 +782,13 @@ export function CreateOptions({
           <p className="mt-2 text-xs text-fg-tertiary">Compactor: {compactor}</p>
         </div>
       )}
-      {allowEndless && log && !priv && (
+      {allowMemory && effectiveMemory === 'log' && !priv && (
         <div className="mt-3 rounded-xl border border-border-subtle bg-muted/40 p-3">
           <div className="flex items-center justify-between gap-2">
             <p className="font-medium">Log mode</p>
-            {onLog && (
-              <Button size="xs" variant="ghost" onClick={() => onLog(false)}>
-                Switch to epochs
-              </Button>
-            )}
+            <Button size="xs" variant="ghost" onClick={() => onMemory('epochs')}>
+              Switch to epochs
+            </Button>
           </div>
           <ul className="mt-1 list-disc space-y-0.5 pl-5 text-fg-secondary">
             <li>Older turns leave the window verbatim in the local index and are represented by deterministic markers; no summary model runs.</li>
