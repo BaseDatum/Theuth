@@ -2843,7 +2843,8 @@ impl Store {
             Option<SessionId>,
         )>,
     > {
-        let rows: Vec<(
+        /// id, title, created_at, updated_at, private, parent, root_id.
+        type TitleRow = (
             String,
             String,
             String,
@@ -2851,7 +2852,8 @@ impl Store {
             bool,
             Option<String>,
             Option<String>,
-        )> = sqlx::query_as(
+        );
+        let rows: Vec<TitleRow> = sqlx::query_as(
             "WITH RECURSIVE roots(id, root_id) AS ( \
                  SELECT id, id FROM sessions WHERE parent IS NULL \
                  UNION ALL \
