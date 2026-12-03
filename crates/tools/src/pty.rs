@@ -3035,15 +3035,20 @@ impl Message<OwnerTerminalAttach> for Jobs {
             tx.send(Err(format!("no live terminal `{}`", m.id)));
             return reply;
         };
-        if let Some((rows, cols)) = m.size
-            && pty.exit().is_none()
-            && let Err(e) = pty.resize(rows, cols)
-        {
-            tx.send(Err(e));
-            return reply;
-        }
+        // Snapshot & subscribe BEFORE resizing: vt100::Screen::set_size truncates
+        // lines without reflow, so resizing first would replay a truncated grid.
+        let requested_size = m.size;
         tokio::task::spawn_blocking(move || {
             let (replay, (rows, cols), rx, exit) = pty.attach();
+            if let Some((req_rows, req_cols)) = requested_size
+                && exit.is_none()
+                && pty.exit().is_none()
+                && (req_rows, req_cols) != (rows, cols)
+                && let Err(e) = pty.resize(req_rows, req_cols)
+            {
+                tx.send(Err(e));
+                return;
+            }
             tx.send(Ok(PtyAttached {
                 replay,
                 rows,
@@ -3711,17 +3716,22 @@ impl Message<PtyAttach> for Jobs {
             }
             Ok(p) => p,
         };
+        // Snapshot & subscribe BEFORE resizing: vt100::Screen::set_size truncates
+        // lines without reflow, so resizing first would replay a truncated grid.
         // A finished job keeps its last size; the viewer adopts it.
-        if let Some((rows, cols)) = m.size
-            && pty.exit().is_none()
-            && let Err(e) = pty.resize(rows, cols)
-        {
-            tx.send(Err(e));
-            return reply;
-        }
         // The replay of up to 552 rows is formatted off the mailbox.
+        let requested_size = m.size;
         tokio::task::spawn_blocking(move || {
             let (replay, (rows, cols), rx, exit) = pty.attach();
+            if let Some((req_rows, req_cols)) = requested_size
+                && exit.is_none()
+                && pty.exit().is_none()
+                && (req_rows, req_cols) != (rows, cols)
+                && let Err(e) = pty.resize(req_rows, req_cols)
+            {
+                tx.send(Err(e));
+                return;
+            }
             tx.send(Ok(PtyAttached {
                 replay,
                 rows,
@@ -6558,15 +6568,17 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!((attached.rows, attached.cols), (24, 80));
+        // Reset replay carries the pre-resize grid dimensions so vt100 does not truncate before replay.
+        assert_eq!((attached.rows, attached.cols), (ROWS, COLS));
         assert!(attached.exit.is_none());
-        let mut viewer = vt100::Parser::new(nz(24), nz(80), 1000);
+        let mut viewer = vt100::Parser::new(nz(attached.rows), nz(attached.cols), 1000);
         viewer.process(&attached.replay);
         assert!(
             viewer.screen().contents().contains("before"),
             "{}",
             viewer.screen().contents()
         );
+        // The live PTY was resized to the requested (24, 80) right after snapshotting.
         let terms = fx
             .jobs
             .ask(ListTerminals {
@@ -6667,6 +6679,87 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// Attaching at a narrower width must snapshot the full pre-resize grid before
+    /// calling `vt100::Screen::set_size` (which truncates without reflow), and then
+    /// resize the live PTY to the requested narrower dimensions.
+    #[tokio::test]
+    async fn attach_at_narrower_width_replays_unresized_grid_then_resizes() {
+        let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
+        let (start, _, screen, _) = tools(&fx);
+        let out = Tool::call(&start, start_args("cat"), cx(&fx))
+            .await
+            .unwrap();
+        assert!(
+            out.content.starts_with("job j1 · running"),
+            "{}",
+            out.content
+        );
+
+        let long_line = format!("{}TAIL_BEYOND_80", "X".repeat(82));
+        fx.jobs
+            .ask(PtyInput {
+                session: fx.session,
+                id: JobId("j1".into()),
+                text: Some(long_line.clone()),
+                keys: vec![Key::Enter],
+            })
+            .await
+            .unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let scr = Tool::call(
+                &screen,
+                ScreenArgs {
+                    id: "j1".into(),
+                    engine: None,
+                },
+                cx(&fx),
+            )
+            .await
+            .unwrap();
+            if scr.content.contains("TAIL_BEYOND_80") {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "long line never appeared on screen: {}",
+                scr.content
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let attached = fx
+            .jobs
+            .ask(PtyAttach {
+                session: fx.session,
+                id: JobId("j1".into()),
+                size: Some((24, 80)),
+            })
+            .await
+            .unwrap();
+        assert_eq!((attached.rows, attached.cols), (ROWS, COLS));
+
+        let mut viewer = vt100::Parser::new(nz(attached.rows), nz(attached.cols), 1000);
+        viewer.process(&attached.replay);
+        assert!(
+            viewer.screen().contents().contains("TAIL_BEYOND_80"),
+            "replay should preserve characters beyond col 80 before narrowing: {}",
+            viewer.screen().contents()
+        );
+
+        let terms = fx
+            .jobs
+            .ask(ListTerminals {
+                sessions: vec![fx.session],
+            })
+            .await
+            .unwrap();
+        assert_eq!((terms[0].rows, terms[0].cols), (24, 80));
+
+        cancel_from(&fx, "j1", CancelOrigin::Shutdown).await;
     }
 
     fn tools(fx: &Fx) -> (StartTool, SendTool, ScreenTool, WaitTool) {

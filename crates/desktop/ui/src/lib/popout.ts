@@ -23,8 +23,9 @@ export type PopoutTarget =
   | { kind: 'meeting-note'; meeting: string }
   /** `/pty/$session/$job`: one agent-started terminal alone (`components/chat/TerminalViewer.tsx`). */
   | { kind: 'pty'; session: string; job: string }
-  /** `/terminal/$engine/$shell`: a standalone login shell on a mesh/cloud engine (no session, no job); label `popout-terminal-<engine>-<shell>`. */
-  | { kind: 'node-terminal'; engine: string; shell: string; name?: string }
+  /** `/terminal/$engine/$shell`: a standalone login shell on a mesh/cloud engine (no session, no job); label `popout-terminal-<engine>-<shell>`.
+   * `ownsShell` (omitted/true for direct standalone opens; false when popped out from an existing tile/card): whether closing the popout ends the shell with `shell_close`. */
+  | { kind: 'node-terminal'; engine: string; shell: string; name?: string; ownsShell?: boolean }
   /** `/codemap/$session/$root`: one session's CodeMap on one root alone (73 §6.9). */
   | { kind: 'codemap'; session: string; root: string }
   /** `/talk/$session`: the session's talk view alone (76 §0.12); it attaches to the running talk, never starts one. */
@@ -131,6 +132,37 @@ export function deckPopoutTarget(href: string, title?: string): Extract<PopoutTa
   }
 }
 
+/** Parse a `/terminal/<engine>/<shell>` route (with optional `?name=...`) into a `node-terminal` popout target. */
+export function nodeTerminalPopoutTarget(
+  href: string,
+  title?: string,
+): Extract<PopoutTarget, { kind: 'node-terminal' }> | null {
+  const clean = href.split('#')[0] ?? href
+  const url = new URL(clean, 'http://x')
+  const [, head, rawEngine, rawShell, extra] = url.pathname.split('/')
+  if (head !== 'terminal' || !rawEngine || !rawShell || extra !== undefined) return null
+  const decodeSeg = (raw: string) => {
+    try {
+      return decodeURIComponent(raw)
+    } catch {
+      return raw
+    }
+  }
+  const engine = decodeSeg(rawEngine)
+  const shell = decodeSeg(rawShell)
+  if (!engine || !shell) return null
+  const queryName = url.searchParams.get('name')?.trim() || undefined
+  const trimmedTitle = title?.trim() || undefined
+  const name = queryName ?? trimmedTitle
+  return {
+    kind: 'node-terminal',
+    engine,
+    shell,
+    ...(name ? { name } : {}),
+    ownsShell: false,
+  }
+}
+
 function tilePath(t: Extract<PopoutTarget, { kind: 'tile' }>): string {
   const json = propsJson(t.props)
   const q = json.length > INLINE_PROPS ? `stash=${stashId(json)}` : `props=${encodeURIComponent(json)}`
@@ -170,9 +202,11 @@ export function onNodeTerminalPopoutChange(cb: () => void): () => void {
   }
 }
 
-const normTerminalEngine = (engine?: string | null): string => {
+export const normTerminalEngine = (engine?: string | null, selfEngine?: string | null): string => {
   const trimmed = (engine ?? '').trim()
-  return trimmed === 'local' ? '' : trimmed
+  const self = (selfEngine ?? '').trim()
+  if (!trimmed || trimmed === 'local' || (self && trimmed === self)) return ''
+  return trimmed
 }
 
 /** Find an open `node-terminal-popout:` mark matching `shell` (and optional `engine`). */
@@ -180,9 +214,10 @@ export function findNodeTerminalPopout(
   shell: string,
   engine?: string,
   store: Storage | undefined = globalThis.localStorage,
+  selfEngine?: string | null,
 ): { label: string; engine: string; shell: string } | null {
   if (!store || !shell) return null
-  const want = normTerminalEngine(engine)
+  const want = normTerminalEngine(engine, selfEngine)
   try {
     for (let i = 0; i < store.length; i++) {
       const key = store.key(i)
@@ -191,7 +226,7 @@ export function findNodeTerminalPopout(
       if (!raw) continue
       const parsed = JSON.parse(raw) as { engine?: unknown; shell?: unknown }
       if (parsed.shell !== shell || typeof parsed.engine !== 'string') continue
-      if (normTerminalEngine(parsed.engine) === want) {
+      if (normTerminalEngine(parsed.engine, selfEngine) === want) {
         return {
           label: key.slice(NODE_TERMINAL_PREFIX.length),
           engine: parsed.engine,
@@ -205,39 +240,67 @@ export function findNodeTerminalPopout(
   return null
 }
 
-/** Record `{ engine, shell }` for a node-terminal popout label so the main window can end the remote shell on `popout-closed`. */
+/** Record `{ engine, shell, ownsShell }` for a node-terminal popout label so the main window knows whether to end the shell on `popout-closed`.
+ * When `target.ownsShell` is omitted, any existing mark's `ownsShell` is preserved (defaulting to `true` when creating a fresh mark). */
 export function registerNodeTerminalPopout(
   label: string,
-  target: { engine: string; shell: string },
+  target: { engine: string; shell: string; ownsShell?: boolean },
   store: Storage | undefined = globalThis.localStorage,
 ): void {
   if (!store) return
   try {
-    store.setItem(NODE_TERMINAL_PREFIX + label, JSON.stringify(target))
+    let ownsShell = target.ownsShell
+    if (ownsShell === undefined) {
+      const existingRaw = store.getItem(NODE_TERMINAL_PREFIX + label)
+      if (existingRaw) {
+        const existing = JSON.parse(existingRaw) as { ownsShell?: unknown }
+        if (typeof existing.ownsShell === 'boolean') ownsShell = existing.ownsShell
+      }
+    }
+    store.setItem(
+      NODE_TERMINAL_PREFIX + label,
+      JSON.stringify({ engine: target.engine, shell: target.shell, ownsShell: ownsShell ?? true }),
+    )
   } catch {
     // ignore storage errors
   }
   notifyNodeTerminalPopouts()
 }
 
-/** Consume and remove the `{ engine, shell }` recorded for a closed node-terminal popout label. */
+/** Consume and remove the `{ engine, shell, ownsShell }` recorded for a closed node-terminal popout label. */
 export function takeNodeTerminalPopout(
   label: string,
   store: Storage | undefined = globalThis.localStorage,
-): { engine: string; shell: string } | null {
+): { engine: string; shell: string; ownsShell: boolean } | null {
   if (!store) return null
   try {
     const raw = store.getItem(NODE_TERMINAL_PREFIX + label)
     if (!raw) return null
     store.removeItem(NODE_TERMINAL_PREFIX + label)
     notifyNodeTerminalPopouts()
-    const parsed = JSON.parse(raw) as { engine?: unknown; shell?: unknown }
+    const parsed = JSON.parse(raw) as { engine?: unknown; shell?: unknown; ownsShell?: unknown }
     return typeof parsed.engine === 'string' && typeof parsed.shell === 'string'
-      ? { engine: parsed.engine, shell: parsed.shell }
+      ? {
+          engine: parsed.engine,
+          shell: parsed.shell,
+          ownsShell: typeof parsed.ownsShell === 'boolean' ? parsed.ownsShell : true,
+        }
       : null
   } catch {
     return null
   }
+}
+
+/** Handle a closed node-terminal popout: clear its mark and invoke `shellClose` only when the popout owned the shell. */
+export function cleanupNodeTerminalPopout(
+  label: string,
+  shellClose?: (shell: string, engine: string) => Promise<unknown>,
+  store: Storage | undefined = globalThis.localStorage,
+): boolean {
+  const target = takeNodeTerminalPopout(label, store)
+  if (!target || !target.ownsShell) return false
+  void shellClose?.(target.shell, target.engine).catch(() => undefined)
+  return true
 }
 
 /** A popped tile's props: its `props` search value (JSON, or the object the router already parsed it into), else the
@@ -414,8 +477,8 @@ export function routeWindow(href: string): PopoutTarget {
   if (id && head === 'artifacts') return { kind: 'artifact', callId: id }
   if (id && head === 'vm') return { kind: 'vm', name: id }
   if (id && head === 'terminal' && sub) {
-    const name = new URL(path, 'http://x').searchParams.get('name') || undefined
-    return { kind: 'node-terminal', engine: id, shell: decodeURIComponent(sub), ...(name ? { name } : {}) }
+    const terminalTarget = nodeTerminalPopoutTarget(path)
+    if (terminalTarget) return terminalTarget
   }
   return { kind: 'page', path }
 }
@@ -488,7 +551,13 @@ export function popoutTitle(t: PopoutTarget): string {
 /** Open `t` in its own window (or focus it); a browser gets a named `window.open`. */
 export function openPopout(t: PopoutTarget): Promise<void> {
   stashTileProps(t)
-  if (t.kind === 'node-terminal') registerNodeTerminalPopout(popoutLabel(t), { engine: t.engine, shell: t.shell })
+  if (t.kind === 'node-terminal') {
+    registerNodeTerminalPopout(popoutLabel(t), {
+      engine: t.engine,
+      shell: t.shell,
+      ...(t.ownsShell !== undefined ? { ownsShell: t.ownsShell } : {}),
+    })
+  }
   if (isTauri()) return invoke<void>('open_window', { label: popoutLabel(t), url: popoutUrl(t), title: popoutTitle(t) })
   const size = popoutSize(t, window.screen)
   if (size) window.open(popoutUrl(t), popoutLabel(t), `width=${size.width},height=${size.height}`)

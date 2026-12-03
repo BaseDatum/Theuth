@@ -1,5 +1,6 @@
 import { Square } from 'lucide-react'
 import { useContext, useState } from 'react'
+import { NodeTerminalPoppedStub } from '@/components/chat/PoppedTerminalStub'
 import {
   FocusWindowButton,
   Terminal,
@@ -108,7 +109,7 @@ function JobTerminal({ tile, first, close }: TileRender) {
     ? ({ kind: 'shell', shell: job, engine } as const)
     : ({ kind: 'pty', session, job } as const)
   const popOutTarget = unified
-    ? ({ kind: 'node-terminal', engine: engine || 'local', shell: job, name: label } as const)
+    ? ({ kind: 'node-terminal', engine: engine || 'local', shell: job, name: label, ownsShell: false } as const)
     : ({ kind: 'pty', session, job } as const)
   return (
     <TileFrame
@@ -134,20 +135,14 @@ function JobTerminal({ tile, first, close }: TileRender) {
       className="gap-2 p-2"
     >
       {elsewhere ? (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-md p-4 text-sm" style={{ backgroundColor: '#12100e', color: '#e8dcc8' }}>
-          <p>{label} · opened in its own window</p>
-          {nodeElsewhere ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void openPopout({ kind: 'node-terminal', engine: nodeElsewhere.engine, shell: nodeElsewhere.shell, name: label })}
-            >
-              Focus window
-            </Button>
-          ) : (
+        nodeElsewhere ? (
+          <NodeTerminalPoppedStub label={label} engine={nodeElsewhere.engine} shell={nodeElsewhere.shell} />
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-md p-4 text-sm" style={{ backgroundColor: '#12100e', color: '#e8dcc8' }}>
+            <p>{label} · opened in its own window</p>
             <FocusWindowButton session={session} job={job} />
-          )}
-        </div>
+          </div>
+        )
       ) : (
         <Terminal source={source} label={label} />
       )}

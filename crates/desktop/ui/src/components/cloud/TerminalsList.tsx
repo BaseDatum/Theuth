@@ -113,6 +113,7 @@ function SessionTerminalRow({
               engine: terminal.engine,
               shell: terminal.shell,
               name: terminal.name,
+              ownsShell: false,
             })
           }
         >

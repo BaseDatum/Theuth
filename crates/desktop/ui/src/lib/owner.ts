@@ -20,6 +20,12 @@ export function useEngineLabel(owner: string): string {
   return engineLabel(owner, data?.peers)
 }
 
+/** The connected engine's own mesh id (`mesh_status.self_id`), when known. */
+export function useSelfEngine(): string | undefined {
+  const { data } = useMesh()
+  return data?.self_id || undefined
+}
+
 export type OwnerUnreachable = { owner: string; lastSeen: string | number | null }
 
 /**

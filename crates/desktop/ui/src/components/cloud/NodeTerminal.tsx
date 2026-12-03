@@ -1,8 +1,9 @@
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { RotateCcw, WifiOff, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { NodeTerminalPoppedStub } from '@/components/chat/PoppedTerminalStub'
 import { SidebarToggle } from '@/components/chat/SidebarToggle'
-import { Terminal } from '@/components/chat/TerminalViewer'
+import { Terminal, useNodeTerminalPoppedElsewhere } from '@/components/chat/TerminalViewer'
 import { useInsideTile, useTileClose } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
 import { useOptionalSidebar } from '@/components/ui/sidebar'
@@ -30,6 +31,7 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
   const engineLabel = useEngineLabel(engine)
   const title = name?.trim() || engineLabel || engine
   const popped = isPopout()
+  const elsewhere = useNodeTerminalPoppedElsewhere(popped ? null : { shell, engine })
   const inTile = useInsideTile()
   const tileClose = useTileClose()
   const sidebar = useOptionalSidebar()
@@ -57,8 +59,10 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
     const end = () => {
       if (closedRef.current) return
       closedRef.current = true
-      takeNodeTerminalPopout(label)
-      void api.shell_close(shell, engine).catch(() => undefined)
+      const target = takeNodeTerminalPopout(label)
+      if (target?.ownsShell) {
+        void api.shell_close(shell, engine).catch(() => undefined)
+      }
     }
     window.addEventListener('pagehide', end)
     window.addEventListener('beforeunload', end)
@@ -139,16 +143,22 @@ export function NodeTerminal({ engine, shell, name }: { engine: string; shell: s
         </div>
       )}
       <div className="relative flex min-h-0 flex-1 flex-col gap-1 p-1">
-        <Terminal
-          key={attempt}
-          source={{ kind: 'shell', shell, engine }}
-          label={title}
-          popped={popped}
-          onExit={() => setExited(true)}
-          onDisconnect={(reason) => setDisconnected(reason)}
-          className="rounded-none"
-        />
-        <TerminalComposer engine={engine} shell={shell} title={title} popped={popped} inTile={inTile} />
+        {elsewhere ? (
+          <NodeTerminalPoppedStub label={title} engine={elsewhere.engine} shell={elsewhere.shell} />
+        ) : (
+          <>
+            <Terminal
+              key={attempt}
+              source={{ kind: 'shell', shell, engine }}
+              label={title}
+              popped={popped}
+              onExit={() => setExited(true)}
+              onDisconnect={(reason) => setDisconnected(reason)}
+              className="rounded-none"
+            />
+            <TerminalComposer engine={engine} shell={shell} title={title} popped={popped} inTile={inTile} />
+          </>
+        )}
       </div>
     </div>
   )

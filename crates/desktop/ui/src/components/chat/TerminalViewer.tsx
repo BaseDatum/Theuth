@@ -16,7 +16,7 @@ import { decode, utf8ToB64 } from '@/lib/base64'
 import { isApple } from '@/lib/chord'
 import { runsElsewhere } from '@/lib/front-door'
 import { useNeedsTerminalKeys } from '@/lib/mobile'
-import { useEngineLabel } from '@/lib/owner'
+import { useEngineLabel, useSelfEngine } from '@/lib/owner'
 import {
   canPopout,
   findNodeTerminalPopout,
@@ -43,12 +43,60 @@ import type { TerminalSummary } from "@/rpc/bindings/method.agent.output"
 import { useConnection } from '@/store/connection'
 import { useSessionField } from '@/store/sessions'
 import { CELL_MIN_ROWS, CELL_ROWS, estimateCellCols } from './cell-size'
+import { NodeTerminalPoppedStub } from './PoppedTerminalStub'
 
-export { estimateCellCols }
+export { estimateCellCols, NodeTerminalPoppedStub }
 
 // Fixed soot canvas so the 16-colour palette reads on either app theme.
 const BG = '#12100e'
 const FG = '#e8dcc8'
+
+/** Full 16-colour xterm theme grounded in the app's dark mineral/ANSI palette (`src/styles.css`), with lifted blacks so ANSI black never disappears on the soot canvas. */
+export const XTERM_THEME = {
+  background: BG,
+  foreground: FG,
+  cursor: FG,
+  cursorAccent: BG,
+  selectionBackground: '#e8dcc855',
+  black: '#4a4136',
+  red: '#d95038',
+  green: '#4f9c7c',
+  yellow: '#d99a2b',
+  blue: '#6f8fc0',
+  magenta: '#b0708f',
+  cyan: '#5b8f8a',
+  white: '#c9b89a',
+  brightBlack: '#8c7e6a',
+  brightRed: '#e8735e',
+  brightGreen: '#6ec49f',
+  brightYellow: '#e5b869',
+  brightBlue: '#8eb0e0',
+  brightMagenta: '#cc8eab',
+  brightCyan: '#7ab8b2',
+  brightWhite: '#e8dcc8',
+} as const
+
+/**
+ * True only when `el` is actually visible to the user (non-zero layout box, document not hidden,
+ * not inside an `[inert]` Trellis inactive pane, and not hidden via CSS `visibility: hidden` or
+ * `display: none`). Inactive Trellis panes keep non-zero width/height while marked `inert` +
+ * `visibility: hidden`, so checking only `clientWidth`/`clientHeight` is insufficient.
+ */
+export function isVisibleHost(el: HTMLElement | null | undefined): boolean {
+  if (!el) return false
+  if (el.clientWidth === 0 || el.clientHeight === 0) return false
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
+  if (typeof el.closest === 'function' && el.closest('[inert]') !== null) return false
+  if (typeof getComputedStyle === 'function') {
+    try {
+      const style = getComputedStyle(el)
+      if (style.visibility === 'hidden' || style.visibility === 'collapse' || style.display === 'none') return false
+    } catch {
+      // ignore non-DOM test doubles
+    }
+  }
+  return true
+}
 /**
  * Two viewers on one PTY would fight over it, so while a job's popped window is open (its
  * `mark` in the shared localStorage) the panel shows a stub instead of an xterm; the terminal
@@ -110,6 +158,11 @@ export function attachSource(
   onReset?: (rows: number, cols: number) => void,
   /** Called if a standalone shell stream drops or fails to attach. */
   onDisconnect?: (reason: string) => void,
+  /** Optional hooks for initial subscribe dims (null when mounted hidden) and suppressing `onResize` echo during reset replay. */
+  opts?: {
+    initialSize?: { rows: number | null; cols: number | null }
+    onResetResize?: (applying: boolean) => void
+  },
 ) {
   let ended = false
   let lane: Promise<unknown> = Promise.resolve()
@@ -139,7 +192,14 @@ export function attachSource(
     switch (c.type) {
       case 'reset':
         term.reset()
-        if (term.rows !== c.rows || term.cols !== c.cols) term.resize(c.cols, c.rows)
+        if (term.rows !== c.rows || term.cols !== c.cols) {
+          opts?.onResetResize?.(true)
+          try {
+            term.resize(c.cols, c.rows)
+          } finally {
+            opts?.onResetResize?.(false)
+          }
+        }
         if (onReset) term.write(decode(c.data), () => onReset(c.rows, c.cols))
         else term.write(decode(c.data))
         break
@@ -159,11 +219,13 @@ export function attachSource(
         break
     }
   }
+  const initRows = opts?.initialSize ? opts.initialSize.rows : term.rows
+  const initCols = opts?.initialSize ? opts.initialSize.cols : term.cols
   const off = (
     src.kind === 'pty'
-      ? client.stream<PtyChunk>('subscribe_pty', [src.session, src.job, term.rows, term.cols, ...onEngine(src.engine)], 'unsubscribe_pty', chunk)
+      ? client.stream<PtyChunk>('subscribe_pty', [src.session, src.job, initRows, initCols, ...onEngine(src.engine)], 'unsubscribe_pty', chunk)
       : src.kind === 'shell'
-        ? client.stream<StreamChunk>('subscribe_shell', [src.shell, term.rows, term.cols, ...onEngine(src.engine)], 'unsubscribe_shell', chunk)
+        ? client.stream<StreamChunk>('subscribe_shell', [src.shell, initRows, initCols, ...onEngine(src.engine)], 'unsubscribe_shell', chunk)
         : client.stream<PtyChunk>('cell_attach', [src.run, term.rows, term.cols], 'cell_detach', chunk)
   ).catch((e: unknown) => {
     const r = runsElsewhere(e)
@@ -282,15 +344,17 @@ export function usePoppedElsewhere(job: JobRef | null): boolean {
  * instead of mounting a competing `<Terminal>` that would steal focus and resize the owner's window.
  */
 export function useNodeTerminalPoppedElsewhere(
-  target: { shell: string; engine?: string } | null,
+  target: { shell: string; engine?: string; selfEngine?: string } | null,
 ): { engine: string; shell: string } | null {
+  const meshSelfEngine = useSelfEngine()
+  const selfEngine = target?.selfEngine ?? meshSelfEngine
   const shell = target?.shell ?? null
   const engine = target?.engine
   const foundKey = useSyncExternalStore(
     subscribeMarks,
     () => {
       if (!shell) return ''
-      const found = findNodeTerminalPopout(shell, engine)
+      const found = findNodeTerminalPopout(shell, engine, undefined, selfEngine)
       return found ? `${found.label}\0${found.engine}\0${found.shell}` : ''
     },
     () => '',
@@ -422,7 +486,8 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
     setDisconnected(null)
     setRows(CELL_MIN_ROWS)
     const term = new Xterm({
-      theme: { background: BG, foreground: FG, cursor: FG, selectionBackground: '#e8dcc855' },
+      theme: XTERM_THEME,
+      minimumContrastRatio: 4.5,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
       fontSize: 12,
       scrollback: 5000,
@@ -433,14 +498,41 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
     term.loadAddon(fit)
     term.open(el)
     termRef.current = term
+    let applyingReset = false
+    let resizeSend: ReturnType<typeof setTimeout> | undefined
+    let lastSentRows: number | null = null
+    let lastSentCols: number | null = null
+    let wire: ReturnType<typeof attachSource> | null = null
+    const sendResize = (nextRows: number, nextCols: number, force = false) => {
+      if (!wire || wire.ended() || !isVisibleHost(el) || nextRows < 2 || nextCols < 10) return
+      const r = Math.min(200, nextRows)
+      const c = Math.min(400, nextCols)
+      if (!force && r === lastSentRows && c === lastSentCols) return
+      lastSentRows = r
+      lastSentCols = c
+      if (cellRef) {
+        void api.cell_resize?.(cellRef.run, r, c)?.catch(() => undefined)
+      } else if (ptyRef) {
+        void api.pty_resize(ptyRef.session, ptyRef.job, r, c, ...onEngine(ptyRef.engine)).catch(() => undefined)
+      } else if (shellRef) {
+        void api.shell_resize(shellRef.shell, r, c, ...onEngine(shellRef.engine)).catch(() => undefined)
+      }
+    }
     const fitNow = () => {
-      if (el.clientWidth === 0) return
+      if (!isVisibleHost(el)) return
       if (fullBox) {
-        if (el.clientHeight === 0) return
+        const prevRows = term.rows
+        const prevCols = term.cols
         try {
           fit.fit()
         } catch {
           // xterm throws if fit runs before renderer metrics are ready
+          return
+        }
+        // If mounted hidden (subscribe sent null/null) and the first visible fit keeps xterm's
+        // existing dimensions, onResize won't fire — send the real size now.
+        if (wire && lastSentRows === null && !applyingReset && term.rows === prevRows && term.cols === prevCols) {
+          sendResize(term.rows, term.cols, false)
         }
         return
       }
@@ -459,14 +551,42 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
         // xterm throws if fit runs before renderer metrics are ready
       }
     }
+    const pushSize = (force = false) => {
+      if (!isVisibleHost(el)) return
+      const prevRows = term.rows
+      const prevCols = term.cols
+      fitNow()
+      if (fullBox && (term.rows !== prevRows || term.cols !== prevCols)) {
+        setSize(`${term.cols}×${term.rows}`)
+      }
+      if (!fullBox) return
+      if (force || term.rows !== lastSentRows || term.cols !== lastSentCols) {
+        clearTimeout(resizeSend)
+        sendResize(term.rows, term.cols, force)
+      }
+    }
+    const visibleOnMount = isVisibleHost(el)
     fitNow()
     // A touch/software keyboard covers half the terminal: tap (or the keyboard button) asks for it.
     if (!keysRef.current) term.focus()
     const ta = term.textarea!
-    const focused = () => setKeyboard(true)
+    const focused = () => {
+      setKeyboard(true)
+      pushSize(true)
+    }
     const blurred = () => setKeyboard(false)
+    const onWindowFocus = () => pushSize(true)
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') pushSize(true)
+    }
+    const onPointerDown = () => pushSize(true)
     ta.addEventListener('focus', focused)
     ta.addEventListener('blur', blurred)
+    window.addEventListener('focus', onWindowFocus)
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+    el.addEventListener('pointerdown', onPointerDown)
     // ponytail: xterm 6.0 lost touch scrolling (xtermjs/xterm.js#5489, fixed in 7); drag → scrollLines until then.
     let touchY: number | null = null
     const drag = (e: TouchEvent) => {
@@ -491,9 +611,24 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
       cancelAnimationFrame(fitFrame)
       fitFrame = requestAnimationFrame(fitNow)
     }
-    let lastSentRows = term.rows
-    let lastSentCols = term.cols
-    const wire = attachSource(
+    if (visibleOnMount || cellRef) {
+      lastSentRows = term.rows
+      lastSentCols = term.cols
+    }
+    // Refit xterm smoothly on every frame during a resize, while debouncing resize RPC (SIGWINCH)
+    // until the drag settles; pty and shell keep their real current size when the viewer closes.
+    const resized = term.onResize(({ rows: nextRows, cols: nextCols }) => {
+      if (fullBox) setSize(`${nextCols}×${nextRows}`)
+      if (applyingReset) return
+      clearTimeout(resizeSend)
+      if (!wire || wire.ended() || !isVisibleHost(el) || nextRows < 2 || nextCols < 10) return
+      const r = Math.min(200, nextRows)
+      const c = Math.min(400, nextCols)
+      resizeSend = setTimeout(() => {
+        sendResize(r, c, false)
+      }, REFIT_MS)
+    })
+    wire = attachSource(
       src,
       term,
       api,
@@ -509,37 +644,35 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
       (r, c) => {
         lastSentRows = r
         lastSentCols = c
-        scheduleFit()
+        if (!isVisibleHost(el)) return
+        applyingReset = true
+        try {
+          fitNow()
+        } finally {
+          applyingReset = false
+        }
+        if (fullBox) setSize(`${term.cols}×${term.rows}`)
+        if (term.rows !== r || term.cols !== c) {
+          clearTimeout(resizeSend)
+          sendResize(term.rows, term.cols, true)
+        }
       },
       (reason) => {
         setDisconnected(reason)
         onDisconnectRef.current?.(reason)
       },
+      {
+        initialSize: fullBox
+          ? visibleOnMount
+            ? { rows: term.rows, cols: term.cols }
+            : { rows: null, cols: null }
+          : undefined,
+        onResetResize: (applying) => {
+          applyingReset = applying
+        },
+      },
     )
     sendRef.current = wire.send
-    // Refit xterm smoothly on every frame during a resize, while debouncing resize RPC (SIGWINCH)
-    // until the drag settles; pty and shell keep their real current size when the viewer closes.
-    let resizeSend: ReturnType<typeof setTimeout> | undefined
-    const resized = term.onResize(({ rows: nextRows, cols: nextCols }) => {
-      if (fullBox) setSize(`${nextCols}×${nextRows}`)
-      clearTimeout(resizeSend)
-      if (wire.ended() || nextRows < 2 || nextCols < 10) return
-      const r = Math.min(200, nextRows)
-      const c = Math.min(400, nextCols)
-      resizeSend = setTimeout(() => {
-        if (wire.ended()) return
-        if (cellRef) {
-          if (r === lastSentRows && c === lastSentCols) return
-          lastSentRows = r
-          lastSentCols = c
-          void api.cell_resize?.(cellRef.run, r, c)?.catch(() => undefined)
-        } else if (ptyRef) {
-          void api.pty_resize(ptyRef.session, ptyRef.job, r, c, ...onEngine(ptyRef.engine)).catch(() => undefined)
-        } else if (shellRef) {
-          void api.shell_resize(shellRef.shell, r, c, ...onEngine(shellRef.engine)).catch(() => undefined)
-        }
-      }, REFIT_MS)
-    })
     if (fullBox) setSize(`${term.cols}×${term.rows}`)
     let disposed = false
     const ro = new ResizeObserver(scheduleFit)
@@ -569,7 +702,7 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
     window.addEventListener('beforeunload', leave)
     return () => {
       disposed = true
-      wire.dispose()
+      wire?.dispose()
       ro?.disconnect()
       clearTimeout(resizeSend)
       cancelAnimationFrame(fitFrame)
@@ -577,6 +710,11 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
       resized?.dispose()
       ta.removeEventListener('focus', focused)
       ta.removeEventListener('blur', blurred)
+      window.removeEventListener('focus', onWindowFocus)
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+      el.removeEventListener('pointerdown', onPointerDown)
       el.removeEventListener('touchstart', drag)
       el.removeEventListener('touchmove', drag)
       window.removeEventListener('pagehide', leave)
@@ -612,7 +750,7 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
           className,
         )}
         // `colorScheme`: the box's scrollbars match the soot canvas on a light app theme too.
-        style={{ backgroundColor: BG, colorScheme: 'dark' }}
+        style={{ backgroundColor: BG, color: FG, colorScheme: 'dark' }}
       >
         <div
           ref={host}

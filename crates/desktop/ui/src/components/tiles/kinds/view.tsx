@@ -4,7 +4,7 @@ import { TileFrame } from '@/components/tiles/TileFrame'
 import type { ViewProps } from '@/components/tiles/open'
 import type { TileKind, TileRender } from '@/components/tiles/types'
 import { usePanes } from '@/lib/panes'
-import { deckPopoutTarget, openPopout } from '@/lib/popout'
+import { deckPopoutTarget, nodeTerminalPopoutTarget, openPopout } from '@/lib/popout'
 import { setTileProps } from '@/lib/tiles'
 import { normalizeViewPath, viewTitle } from '@/lib/view-title'
 import { routeTree } from '@/routeTree.gen'
@@ -125,7 +125,8 @@ function ViewTile({ tile, first, close }: TileRender) {
       tab={title}
       popOut={() => {
         const deckTarget = deckPopoutTarget(currentPath, title !== 'Decks' ? title : undefined)
-        return openPopout(deckTarget ?? { kind: 'page', path: currentPath })
+        const terminalTarget = nodeTerminalPopoutTarget(currentPath, title !== 'Terminal' ? title : undefined)
+        return openPopout(deckTarget ?? terminalTarget ?? { kind: 'page', path: currentPath })
       }}
       className="bg-background"
     >

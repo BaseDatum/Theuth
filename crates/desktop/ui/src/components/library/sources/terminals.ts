@@ -82,6 +82,7 @@ export const terminalsSource: LibrarySource = {
                   engine: t.engine,
                   shell: t.shell,
                   name: t.name,
+                  ownsShell: false,
                 })
             : undefined,
           attachRef: toRef({ kind: 'terminal', terminal: t }),

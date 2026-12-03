@@ -720,6 +720,7 @@ export function LibraryPopoverBody({
           engine: item.terminal.engine,
           shell: item.terminal.shell,
           name: item.terminal.name,
+          ownsShell: false,
         },
         mode,
         navigate,

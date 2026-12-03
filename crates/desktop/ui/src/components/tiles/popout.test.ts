@@ -224,3 +224,43 @@ test('the popped tile window draws the kind over the props; gone props or an unk
   expect(await renderAsync(createElement(PoppedTile, { kind: 'media', session: 's1', props: undefined }))).toContain('data-title="Closed"')
   expect(await renderAsync(createElement(PoppedTile, { kind: 'nope', session: 's1', props: {} }))).toContain('data-title="Closed"')
 })
+
+test('a view tile on /terminal/$engine/$shell pops out as a node-terminal target with ownsShell=false', async () => {
+  const tile: Tile = {
+    id: 'view:s1:term',
+    kind: 'view',
+    session: 's1',
+    props: { path: '/terminal/eng-1/sh-1?name=Shell' },
+  }
+  const html = await renderAsync(createElement('div', null, TILE_KINDS.view!.render({ tile, first: false, close() {} })))
+  expect(html).toContain('data-popout="yes"')
+  await probe.popOut?.()
+  expect(probe.opened[0]).toEqual({
+    kind: 'node-terminal',
+    engine: 'eng-1',
+    shell: 'sh-1',
+    name: 'Shell',
+    ownsShell: false,
+  })
+  const { popoutLabel } = await import('@/lib/popout')
+  expect(popoutLabel(probe.opened[0] as Popout.PopoutTarget)).toBe('popout-terminal-eng-1-sh-1')
+})
+
+test('a unified job-terminal tile pops out as node-terminal with ownsShell=false', async () => {
+  const tile: Tile = {
+    id: 'job-terminal:s1:sh-2',
+    kind: 'job-terminal',
+    session: 's1',
+    props: { session: 's1', job: 'sh-2', label: 'Dev shell', engine: 'eng-1', ownerTerminal: true },
+  }
+  const html = await renderAsync(createElement('div', null, TILE_KINDS['job-terminal']!.render({ tile, first: false, close() {} })))
+  expect(html).toContain('data-popout="yes"')
+  await probe.popOut?.()
+  expect(probe.opened[0]).toEqual({
+    kind: 'node-terminal',
+    engine: 'eng-1',
+    shell: 'sh-2',
+    name: 'Dev shell',
+    ownsShell: false,
+  })
+})

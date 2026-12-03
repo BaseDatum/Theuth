@@ -39,7 +39,7 @@ import { startWebProfileSync } from '@/lib/web-profile'
 import { startWebViewAgent } from '@/lib/web-view-agent'
 import { startElementForms } from '@/lib/element-form'
 import { isAndroid, isDesktop, isIos, isMobile } from '@/lib/platform'
-import { POPOUT, closePopout, popoutMeeting, popoutSession, takeNodeTerminalPopout } from '@/lib/popout'
+import { POPOUT, cleanupNodeTerminalPopout, closePopout, popoutMeeting, popoutSession } from '@/lib/popout'
 import { hydratePushPrefs, installPushForegroundWatcher, primePush, syncEnginePush, usePush } from '@/lib/push'
 import { onOwnerChanged, onPeerChange, remoteAmong, settleAfterFollowLoss, withdrawRelayed } from '@/lib/owner'
 import { usePrivateOwner } from '@/lib/private'
@@ -743,14 +743,13 @@ function useEventFocus(st: Stores): void {
  * `refused` needs the user (re-pair or forget), so that still gets the screen. The local engine stays
  * for `ROUTER_GRACE_MS` (176 U3): a short drop shows only the chat's "Reconnecting…" strip.
  */
-/** When a standalone node-terminal popout OS window closes, end the remote shell (`shell_close`) from the live main window. */
+/** When a standalone node-terminal popout OS window closes, end the remote shell (`shell_close`) from the live main window only if that popout owned the shell. */
 function useNodeTerminalPopoutCleanup(st: Stores): void {
   useEffect(() => {
     if (AUX || !isDesktop()) return
     const off = onPopoutClosed((label) => {
-      const target = takeNodeTerminalPopout(label)
-      if (!target) return
-      void st.connection.getState().api?.shell_close(target.shell, target.engine).catch(() => undefined)
+      const api = st.connection.getState().api
+      cleanupNodeTerminalPopout(label, api ? (shell, engine) => api.shell_close(shell, engine) : undefined)
     })
     return () => {
       void off.then((u) => u())

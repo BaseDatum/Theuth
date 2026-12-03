@@ -8,7 +8,10 @@ const {
   navigateMock,
   isPopoutMock,
   closePopoutMock,
+  openPopoutMock,
   registerNodeTerminalPopoutMock,
+  takeNodeTerminalPopoutMock,
+  poppedElsewhereMock,
   terminalSpy,
   composerSpy,
 } = vi.hoisted(() => ({
@@ -16,7 +19,10 @@ const {
   navigateMock: vi.fn(),
   isPopoutMock: vi.fn(() => false),
   closePopoutMock: vi.fn(),
+  openPopoutMock: vi.fn(() => Promise.resolve()),
   registerNodeTerminalPopoutMock: vi.fn(),
+  takeNodeTerminalPopoutMock: vi.fn(() => ({ engine: 'eng-1', shell: 'sh-1', ownsShell: true })),
+  poppedElsewhereMock: vi.fn(() => null as { engine: string; shell: string } | null),
   terminalSpy: vi.fn(),
   composerSpy: vi.fn(),
 }))
@@ -31,6 +37,7 @@ vi.mock('@/components/chat/TerminalViewer', () => ({
     terminalSpy(props)
     return h('div', { 'data-testid': 'terminal-stub', 'data-popped': String(Boolean(props.popped)) })
   },
+  useNodeTerminalPoppedElsewhere: poppedElsewhereMock,
 }))
 
 vi.mock('./TerminalComposer', () => ({
@@ -42,13 +49,16 @@ vi.mock('./TerminalComposer', () => ({
 
 vi.mock('@/lib/owner', () => ({
   useEngineLabel: () => 'mac-studio',
+  useSelfEngine: () => undefined,
 }))
 
 vi.mock('@/lib/popout', () => ({
   isPopout: isPopoutMock,
   closePopout: closePopoutMock,
+  openPopout: openPopoutMock,
   popoutLabel: ({ engine, shell }: { engine: string; shell: string }) => `node-terminal:${engine}:${shell}`,
   registerNodeTerminalPopout: registerNodeTerminalPopoutMock,
+  takeNodeTerminalPopout: takeNodeTerminalPopoutMock,
 }))
 
 vi.mock('@/lib/rpc', () => ({
@@ -90,6 +100,7 @@ async function mount(el: ReactElement) {
 beforeEach(() => {
   vi.clearAllMocks()
   isPopoutMock.mockReturnValue(false)
+  poppedElsewhereMock.mockReturnValue(null)
   document.title = 'Initial Title'
   setHistoryLength(2)
 })
@@ -185,6 +196,36 @@ describe('NodeTerminal', () => {
     expect(closePopoutMock).toHaveBeenCalledTimes(1)
     expect(backMock).not.toHaveBeenCalled()
     expect(navigateMock).not.toHaveBeenCalled()
+
+    await view.unmount()
+  })
+
+  test('when popped elsewhere, renders the stub with Focus window and does not mount Terminal', async () => {
+    poppedElsewhereMock.mockReturnValue({ engine: 'eng-1', shell: 'sh-1' })
+    const view = await mount(
+      h(InsideTileProvider, {
+        onClose: vi.fn(),
+        children: h(NodeTerminal, { engine: 'eng-1', shell: 'sh-1', name: 'Tile Shell' }),
+      }),
+    )
+
+    expect(poppedElsewhereMock).toHaveBeenCalledWith({ shell: 'sh-1', engine: 'eng-1' })
+    expect(terminalSpy).not.toHaveBeenCalled()
+    expect(composerSpy).not.toHaveBeenCalled()
+    expect(view.host.querySelector('[data-testid="terminal-stub"]')).toBeNull()
+    expect(view.host.textContent).toContain('Tile Shell · opened in its own window')
+
+    const focusBtn = Array.from(view.host.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Focus window')
+    expect(focusBtn).toBeDefined()
+    await act(async () => {
+      focusBtn!.click()
+    })
+    expect(openPopoutMock).toHaveBeenCalledWith({
+      kind: 'node-terminal',
+      engine: 'eng-1',
+      shell: 'sh-1',
+      name: 'Tile Shell',
+    })
 
     await view.unmount()
   })

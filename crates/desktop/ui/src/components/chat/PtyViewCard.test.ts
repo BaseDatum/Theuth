@@ -117,6 +117,7 @@ test('owner and remote PTY receipts preserve engine and ownerTerminal for Open a
     engine: 'peer-1',
     shell: 'main',
     name: 'Build shell',
+    ownsShell: false,
   })
   await act(async () => root.unmount())
 })

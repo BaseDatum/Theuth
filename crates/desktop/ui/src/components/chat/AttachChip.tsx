@@ -157,7 +157,7 @@ export function popoutOf(ref: AttachRef): PopoutTarget | null {
       return { kind: 'meeting', meeting: ref.id }
     case 'terminal': {
       const parsed = parseTerminalId(ref.id)
-      return parsed ? { kind: 'node-terminal', engine: parsed.engine, shell: parsed.shell, name: ref.title } : null
+      return parsed ? { kind: 'node-terminal', engine: parsed.engine, shell: parsed.shell, name: ref.title, ownsShell: false } : null
     }
     case 'whiteboard':
     case 'knowledge':

@@ -70,6 +70,7 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({
 }))
 vi.mock('@/components/chat/TerminalViewer', () => ({
   Terminal: () => h('div', { className: 'xterm', tabIndex: 0, 'data-testid': 'terminal-view' }),
+  useNodeTerminalPoppedElsewhere: () => null,
 }))
 vi.mock('@/lib/owner', async (original) => ({
   ...(await original<object>()),

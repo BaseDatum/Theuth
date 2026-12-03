@@ -537,7 +537,16 @@ mod tests {
             })
             .await
             .expect("attach");
-        assert_eq!((at.rows, at.cols), (30, 100));
+        // Replay carries the pre-resize (24, 80) grid; the live PTY is resized to (30, 100) right after.
+        assert_eq!((at.rows, at.cols), (24, 80));
+        let post_resize = jobs
+            .ask(OwnerTerminalAttach {
+                id: DEFAULT_SHELL_ID.to_owned(),
+                size: None,
+            })
+            .await
+            .expect("attach after resize");
+        assert_eq!((post_resize.rows, post_resize.cols), (30, 100));
 
         // Verify input/output and that THEUTH_AGENT_PTY is NOT set.
         jobs.ask(OwnerTerminalInput {

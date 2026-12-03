@@ -61,7 +61,7 @@ export function ptyCall(tool: Pick<Tool, 'args' | 'result'>): PtyCall {
 const popOut = (job: JobRef, call: Pick<PtyCall, 'title' | 'engine' | 'ownerTerminal'>) =>
   void openPopout(
     call.ownerTerminal || call.engine
-      ? { kind: 'node-terminal', engine: call.engine || 'local', shell: job.job, ...(call.title ? { name: call.title } : {}) }
+      ? { kind: 'node-terminal', engine: call.engine || 'local', shell: job.job, ...(call.title ? { name: call.title } : {}), ownsShell: false }
       : { kind: 'pty', ...job },
   ).catch((e: unknown) => toast.error(String(e)))
 

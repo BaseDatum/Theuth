@@ -115,13 +115,40 @@ const { xtermSpies, MockXterm, MockFitAddon } = vi.hoisted(() => {
     dispose: vi.fn(),
     loadAddon: vi.fn(),
     resize: vi.fn(),
-    lastTerm: null as null | { rows: number; cols: number; triggerResize: (cols: number, rows: number) => void },
+    lastTerm: null as null | {
+      rows: number
+      cols: number
+      textarea: {
+        addEventListener: ReturnType<typeof vi.fn>
+        removeEventListener: ReturnType<typeof vi.fn>
+        dispatch: (event: string) => void
+        listenerCount: (event: string) => number
+      }
+      triggerResize: (cols: number, rows: number) => void
+    },
     proposed: { cols: 100, rows: 30 } as { cols: number; rows: number } | undefined,
   }
   class MockXterm {
     rows: number
     cols: number
-    textarea = { addEventListener: vi.fn(), removeEventListener: vi.fn() }
+    private taListeners = new Map<string, Set<() => void>>()
+    textarea = {
+      addEventListener: vi.fn((event: string, cb: () => void) => {
+        let set = this.taListeners.get(event)
+        if (!set) {
+          set = new Set()
+          this.taListeners.set(event, set)
+        }
+        set.add(cb)
+      }),
+      removeEventListener: vi.fn((event: string, cb: () => void) => {
+        this.taListeners.get(event)?.delete(cb)
+      }),
+      dispatch: (event: string) => {
+        for (const cb of [...(this.taListeners.get(event) ?? [])]) cb()
+      },
+      listenerCount: (event: string) => this.taListeners.get(event)?.size ?? 0,
+    }
     modes = { applicationCursorKeysMode: false }
     buffer = { active: { type: 'normal', baseY: 0, cursorY: 0 } }
     parser = { registerCsiHandler: vi.fn(), registerOscHandler: vi.fn() }
@@ -176,7 +203,13 @@ const { xtermSpies, MockXterm, MockFitAddon } = vi.hoisted(() => {
     }
   }
   class MockFitAddon {
-    fit() {}
+    fit() {
+      const term = xtermSpies.lastTerm
+      const next = xtermSpies.proposed
+      if (term && next && (term.cols !== next.cols || term.rows !== next.rows)) {
+        term.triggerResize(next.cols, next.rows)
+      }
+    }
     proposeDimensions() {
       return xtermSpies.proposed
     }
@@ -196,7 +229,7 @@ vi.mock('@/lib/platform', async (original) => ({
   isIos: () => mockIos(),
 }))
 vi.mock('@/lib/chord', () => ({ isApple: () => true }))
-vi.mock('@/lib/owner', () => ({ useEngineLabel: (owner: string) => owner }))
+vi.mock('@/lib/owner', () => ({ useEngineLabel: (owner: string) => owner, useSelfEngine: () => undefined }))
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
 vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({ data: [{ id: 'j1', session: 's1', name: 'dev', command: 'bash', state: 'running' }] }) }))
 const mockPopoutOpen = vi.fn(async (_t?: unknown) => false)
@@ -204,10 +237,13 @@ const mockOpenPopout = vi.fn(async (_t?: unknown) => undefined)
 vi.mock('@/lib/popout', () => ({
   POPOUT: null,
   canPopout: () => false,
+  findNodeTerminalPopout: () => null,
   isPopout: () => popped(),
+  onNodeTerminalPopoutChange: () => () => {},
   openPopout: (t: unknown) => mockOpenPopout(t),
   popoutLabel: (t: { session: string; job: string }) => `popout-pty-${t.session}-${t.job}`,
   popoutOpen: (t: unknown) => mockPopoutOpen(t),
+  takeNodeTerminalPopout: () => null,
 }))
 vi.mock('@/lib/tauri', () => ({
   isTauri: () => false,
@@ -218,7 +254,7 @@ vi.mock('@/lib/tauri', () => ({
 vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => mockMobile() }))
 
 import { _resetHardwareKeyboardForTest, initHardwareKeyboard } from '@/lib/mobile'
-import { attachSource, CELL_KEYS, clearPopoutMark, estimateCellCols, liveRows, PoppedTerminal, setPopoutMark, Terminal, type TerminalProps } from './TerminalViewer'
+import { attachSource, CELL_KEYS, clearPopoutMark, estimateCellCols, isVisibleHost, liveRows, PoppedTerminal, setPopoutMark, Terminal, type TerminalProps, XTERM_THEME } from './TerminalViewer'
 
 /** The slice of xterm `attachSource` touches. */
 const fakeTerm = () => {
@@ -254,10 +290,18 @@ const onItem = () => client.stream.mock.calls[0]![3] as (c: PtyChunk) => void
 
 let roCallback: (() => void) | null = null
 let rafQueue: Array<() => void> = []
+let windowListeners = new Map<string, Set<() => void>>()
+let documentListeners = new Map<string, Set<() => void>>()
+let mockDocVisibilityState: DocumentVisibilityState = 'visible'
+let mockComputedStyle: { visibility: string; display: string } = { visibility: 'visible', display: 'block' }
 
 function installClientGlobals() {
   roCallback = null
   rafQueue = []
+  windowListeners = new Map()
+  documentListeners = new Map()
+  mockDocVisibilityState = 'visible'
+  mockComputedStyle = { visibility: 'visible', display: 'block' }
   const mql = () => ({
     get matches() {
       return touch()
@@ -271,9 +315,43 @@ function installClientGlobals() {
     writable: true,
     value: {
       matchMedia: mql,
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(event: string, cb: () => void) {
+        let set = windowListeners.get(event)
+        if (!set) {
+          set = new Set()
+          windowListeners.set(event, set)
+        }
+        set.add(cb)
+      },
+      removeEventListener(event: string, cb: () => void) {
+        windowListeners.get(event)?.delete(cb)
+      },
     },
+  })
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    writable: true,
+    value: {
+      get visibilityState() {
+        return mockDocVisibilityState
+      },
+      addEventListener(event: string, cb: () => void) {
+        let set = documentListeners.get(event)
+        if (!set) {
+          set = new Set()
+          documentListeners.set(event, set)
+        }
+        set.add(cb)
+      },
+      removeEventListener(event: string, cb: () => void) {
+        documentListeners.get(event)?.delete(cb)
+      },
+    },
+  })
+  Object.defineProperty(globalThis, 'getComputedStyle', {
+    configurable: true,
+    writable: true,
+    value: () => mockComputedStyle,
   })
   Object.defineProperty(globalThis, 'ResizeObserver', {
     configurable: true,
@@ -307,6 +385,10 @@ function clearClientGlobals() {
   // @ts-expect-error clean up Node test globals
   delete globalThis.window
   // @ts-expect-error clean up Node test globals
+  delete globalThis.document
+  // @ts-expect-error clean up Node test globals
+  delete globalThis.getComputedStyle
+  // @ts-expect-error clean up Node test globals
   delete globalThis.ResizeObserver
   // @ts-expect-error clean up Node test globals
   delete globalThis.requestAnimationFrame
@@ -315,13 +397,31 @@ function clearClientGlobals() {
 }
 
 /** Mounts `Terminal` with live client hooks + effect tracking, returning HTML and rerender/unmount helpers. */
-function mountTerminal(props: TerminalProps) {
+function mountTerminal(
+  props: TerminalProps,
+  hostOpts?: { clientWidth?: number; clientHeight?: number; inert?: boolean; visibility?: string; display?: string; visibilityState?: DocumentVisibilityState },
+) {
   installClientGlobals()
+  if (hostOpts?.visibilityState) mockDocVisibilityState = hostOpts.visibilityState
+  if (hostOpts?.visibility) mockComputedStyle.visibility = hostOpts.visibility
+  if (hostOpts?.display) mockComputedStyle.display = hostOpts.display
+  const hostListeners = new Map<string, Set<() => void>>()
+  let inert = hostOpts?.inert ?? false
   const hostEl = {
-    clientWidth: 800,
-    clientHeight: 600,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
+    clientWidth: hostOpts?.clientWidth ?? 800,
+    clientHeight: hostOpts?.clientHeight ?? 600,
+    closest: (selector: string) => (selector === '[inert]' && inert ? {} : null),
+    addEventListener: vi.fn((event: string, cb: () => void) => {
+      let set = hostListeners.get(event)
+      if (!set) {
+        set = new Set()
+        hostListeners.set(event, set)
+      }
+      set.add(cb)
+    }),
+    removeEventListener: vi.fn((event: string, cb: () => void) => {
+      hostListeners.get(event)?.delete(cb)
+    }),
     querySelector: () => null,
   }
   let currentProps = props
@@ -369,6 +469,14 @@ function mountTerminal(props: TerminalProps) {
   render(props)
   return {
     html: () => lastHtml,
+    hostEl,
+    setInert: (v: boolean) => {
+      inert = v
+    },
+    dispatchHost: (event: string) => {
+      for (const cb of [...(hostListeners.get(event) ?? [])]) cb()
+    },
+    hostListenerCount: (event: string) => hostListeners.get(event)?.size ?? 0,
     rerender: (nextProps?: TerminalProps) => render(nextProps),
     unmount,
   }
@@ -752,4 +860,183 @@ test('a standalone shell source uses subscribe_shell and shell_input, never pty_
   wire.dispose()
   await flush()
   expect(unsub).toHaveBeenCalledTimes(1)
+})
+
+test('hidden or inert host (Trellis inactive pane) sends no resize RPCs', async () => {
+  vi.useFakeTimers()
+  try {
+    // 1. Inert host with non-zero layout box (how Trellis hides inactive panes).
+    const mounted = mountTerminal({ source: { kind: 'shell', shell: 'sh-1', engine: 'eng-1' }, label: 'sh' }, { inert: true })
+    expect(isVisibleHost(mounted.hostEl as unknown as HTMLElement)).toBe(false)
+    xtermSpies.proposed = { cols: 190, rows: 50 }
+    roCallback?.()
+    for (const fn of rafQueue.splice(0)) fn()
+    xtermSpies.lastTerm!.triggerResize(190, 50)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(api.shell_resize).not.toHaveBeenCalled()
+    expect(api.pty_resize).not.toHaveBeenCalled()
+
+    // 2. Host becomes visible, schedules a debounced resize, then becomes visibility:hidden before REFIT_MS fires.
+    mounted.setInert(false)
+    expect(isVisibleHost(mounted.hostEl as unknown as HTMLElement)).toBe(true)
+    xtermSpies.lastTerm!.triggerResize(140, 40)
+    mockComputedStyle.visibility = 'hidden'
+    expect(isVisibleHost(mounted.hostEl as unknown as HTMLElement)).toBe(false)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(api.shell_resize).not.toHaveBeenCalled()
+
+    // 3. display:none and document.visibilityState==='hidden' are also non-visible.
+    mockComputedStyle.visibility = 'visible'
+    mockComputedStyle.display = 'none'
+    expect(isVisibleHost(mounted.hostEl as unknown as HTMLElement)).toBe(false)
+    mockComputedStyle.display = 'block'
+    mockDocVisibilityState = 'hidden'
+    expect(isVisibleHost(mounted.hostEl as unknown as HTMLElement)).toBe(false)
+
+    mounted.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('reset chunk does not echo server size back as resize RPC, and pushes immediately only when fitted dims differ', async () => {
+  vi.useFakeTimers()
+  try {
+    xtermSpies.proposed = { cols: 100, rows: 30 }
+    const mounted = mountTerminal({ session: 's1', job: 'j1', label: 'sh' })
+    for (const fn of rafQueue.splice(0)) fn()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(api.pty_resize).not.toHaveBeenCalled()
+
+    // Server sends reset at 190x40 while our fitted box is 100x30:
+    // - applyingReset suppresses echoing (40, 190) back
+    // - post-reset fit immediately resizes xterm to 100x30 and pushes (30, 100) right away (without waiting REFIT_MS).
+    onItem()({ type: 'reset', data: btoa('prompt'), rows: 40, cols: 190 })
+    expect(api.pty_resize).toHaveBeenCalledTimes(1)
+    expect(api.pty_resize).toHaveBeenCalledWith('s1', 'j1', 30, 100)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(api.pty_resize).toHaveBeenCalledTimes(1)
+
+    // Server sends reset matching our fitted box (30, 100): no resize RPC echoed at all.
+    api.pty_resize.mockClear()
+    onItem()({ type: 'reset', data: btoa('prompt'), rows: 30, cols: 100 })
+    await vi.advanceTimersByTimeAsync(150)
+    expect(api.pty_resize).not.toHaveBeenCalled()
+
+    mounted.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('focus, visibilitychange to visible, textarea focus, and pointerdown re-send size even when local size is unchanged, and clean up on unmount', async () => {
+  vi.useFakeTimers()
+  try {
+    xtermSpies.proposed = { cols: 90, rows: 28 }
+    const mounted = mountTerminal({ source: { kind: 'shell', shell: 'sh-focus', engine: 'eng-1' }, label: 'sh' })
+    for (const fn of rafQueue.splice(0)) fn()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(api.shell_resize).not.toHaveBeenCalled()
+
+    // 1. window focus pushes size even though local xterm size is unchanged (90x28).
+    for (const cb of [...(windowListeners.get('focus') ?? [])]) cb()
+    expect(api.shell_resize).toHaveBeenCalledTimes(1)
+    expect(api.shell_resize).toHaveBeenLastCalledWith('sh-focus', 28, 90, 'eng-1')
+
+    // 2. document visibilitychange to hidden does nothing; to visible pushes size.
+    mockDocVisibilityState = 'hidden'
+    for (const cb of [...(documentListeners.get('visibilitychange') ?? [])]) cb()
+    expect(api.shell_resize).toHaveBeenCalledTimes(1)
+    mockDocVisibilityState = 'visible'
+    for (const cb of [...(documentListeners.get('visibilitychange') ?? [])]) cb()
+    expect(api.shell_resize).toHaveBeenCalledTimes(2)
+
+    // 3. textarea focus pushes size.
+    xtermSpies.lastTerm!.textarea.dispatch('focus')
+    expect(api.shell_resize).toHaveBeenCalledTimes(3)
+
+    // 4. pointerdown inside host pushes size.
+    mounted.dispatchHost('pointerdown')
+    expect(api.shell_resize).toHaveBeenCalledTimes(4)
+
+    // Listeners are cleaned up on unmount.
+    mounted.unmount()
+    expect(windowListeners.get('focus')?.size ?? 0).toBe(0)
+    expect(documentListeners.get('visibilitychange')?.size ?? 0).toBe(0)
+    expect(mounted.hostListenerCount('pointerdown')).toBe(0)
+    expect(xtermSpies.lastTerm!.textarea.listenerCount('focus')).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('unmeasured or hidden mount passes null rows/cols to subscribe_pty and subscribe_shell, and first visible fit sends real size', async () => {
+  vi.useFakeTimers()
+  try {
+    // subscribe_pty with 0x0 unmeasured host
+    const ptyMounted = mountTerminal({ session: 's1', job: 'j1', label: 'sh' }, { clientWidth: 0, clientHeight: 0 })
+    expect(client.stream.mock.calls[0]!.slice(0, 3)).toEqual(['subscribe_pty', ['s1', 'j1', null, null], 'unsubscribe_pty'])
+    ptyMounted.hostEl.clientWidth = 800
+    ptyMounted.hostEl.clientHeight = 600
+    xtermSpies.proposed = { cols: 100, rows: 30 }
+    roCallback?.()
+    for (const fn of rafQueue.splice(0)) fn()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(api.pty_resize).toHaveBeenCalledWith('s1', 'j1', 30, 100)
+    ptyMounted.unmount()
+
+    // subscribe_shell with inert host
+    client.stream.mockClear()
+    api.shell_resize.mockClear()
+    const shellMounted = mountTerminal({ source: { kind: 'shell', shell: 'sh-1', engine: 'eng-1' }, label: 'sh' }, { inert: true })
+    expect(client.stream.mock.calls[0]!.slice(0, 3)).toEqual(['subscribe_shell', ['sh-1', null, null, 'eng-1'], 'unsubscribe_shell'])
+    shellMounted.setInert(false)
+    xtermSpies.proposed = { cols: 88, rows: 26 }
+    roCallback?.()
+    for (const fn of rafQueue.splice(0)) fn()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(api.shell_resize).toHaveBeenCalledWith('sh-1', 26, 88, 'eng-1')
+    shellMounted.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('XTERM_THEME defines all 16 ANSI colours with lifted blacks, cursorAccent, minimumContrastRatio>=4.5, and wrapper color', () => {
+  const ansiKeys = [
+    'black',
+    'red',
+    'green',
+    'yellow',
+    'blue',
+    'magenta',
+    'cyan',
+    'white',
+    'brightBlack',
+    'brightRed',
+    'brightGreen',
+    'brightYellow',
+    'brightBlue',
+    'brightMagenta',
+    'brightCyan',
+    'brightWhite',
+  ] as const
+  for (const k of ansiKeys) {
+    expect(XTERM_THEME[k]).toMatch(/^#[0-9a-f]{6}$/i)
+  }
+  expect(XTERM_THEME.black.toLowerCase()).not.toBe('#000000')
+  expect(XTERM_THEME.brightBlack.toLowerCase()).not.toBe('#000000')
+  expect(XTERM_THEME.cursorAccent).toBe('#12100e')
+  expect(XTERM_THEME.background).toBe('#12100e')
+  expect(XTERM_THEME.foreground).toBe('#e8dcc8')
+
+  const mounted = mountTerminal({ session: 's1', job: 'j1', label: 'sh' })
+  const ctorOpts = xtermSpies.constructed.mock.calls[0]?.[0] as {
+    theme?: typeof XTERM_THEME
+    minimumContrastRatio?: number
+  }
+  expect(ctorOpts.theme).toEqual(XTERM_THEME)
+  expect(ctorOpts.minimumContrastRatio).toBeGreaterThanOrEqual(4.5)
+  expect(mounted.html()).toContain('color:#e8dcc8')
+  mounted.unmount()
 })

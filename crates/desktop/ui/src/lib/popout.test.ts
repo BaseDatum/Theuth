@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { type PopoutTarget, TILE_STASH, artifactsRail, canPopout, findNodeTerminalPopout, noteOpenMode, popoutLabel, popoutTitle, popoutMeeting, popoutSession, popoutSize, popoutTarget, popoutUrl, registerNodeTerminalPopout, soloPopout, stashTileProps, takeNodeTerminalPopout, tileProps, newChatPopout } from './popout'
+import { type PopoutTarget, TILE_STASH, artifactsRail, canPopout, cleanupNodeTerminalPopout, findNodeTerminalPopout, nodeTerminalPopoutTarget, normTerminalEngine, noteOpenMode, popoutLabel, popoutTitle, popoutMeeting, popoutSession, popoutSize, popoutTarget, popoutUrl, registerNodeTerminalPopout, routeWindow, soloPopout, stashTileProps, takeNodeTerminalPopout, tileProps, newChatPopout } from './popout'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -360,10 +360,10 @@ test('a standalone node terminal pops out at /terminal/$engine/$shell with label
     shell: 'main',
   })
   expect(findNodeTerminalPopout('main', 'other-node', store)).toBeNull()
-  expect(takeNodeTerminalPopout(popoutLabel(t), store)).toEqual({ engine: 'node-1', shell: 'main' })
+  expect(takeNodeTerminalPopout(popoutLabel(t), store)).toEqual({ engine: 'node-1', shell: 'main', ownsShell: true })
   expect(findNodeTerminalPopout('main', 'node-1', store)).toBeNull()
   expect(takeNodeTerminalPopout(popoutLabel(t), store)).toBeNull()
-  // Local/unmeshed marks match both undefined and 'local'.
+  // Local/unmeshed marks match undefined, '', 'local', and the local engine's self id.
   const localTarget: PopoutTarget = { kind: 'node-terminal', engine: 'local', shell: 'main' }
   registerNodeTerminalPopout(popoutLabel(localTarget), { engine: 'local', shell: 'main' }, store)
   expect(findNodeTerminalPopout('main', undefined, store)).toEqual({
@@ -371,7 +371,68 @@ test('a standalone node terminal pops out at /terminal/$engine/$shell with label
     engine: 'local',
     shell: 'main',
   })
-  expect(takeNodeTerminalPopout(popoutLabel(localTarget), store)).toEqual({ engine: 'local', shell: 'main' })
+  expect(findNodeTerminalPopout('main', 'mac-self-1', store, 'mac-self-1')).toEqual({
+    label: popoutLabel(localTarget),
+    engine: 'local',
+    shell: 'main',
+  })
+  expect(takeNodeTerminalPopout(popoutLabel(localTarget), store)).toEqual({ engine: 'local', shell: 'main', ownsShell: true })
+})
+
+test('nodeTerminalPopoutTarget parses /terminal/$engine/$shell, normalizes self engine ids, and respects ownsShell on cleanup', async () => {
+  expect(nodeTerminalPopoutTarget('/terminal/eng-1/sh-1?name=Shell')).toEqual({
+    kind: 'node-terminal',
+    engine: 'eng-1',
+    shell: 'sh-1',
+    name: 'Shell',
+    ownsShell: false,
+  })
+  expect(nodeTerminalPopoutTarget('/terminal/eng-1/sh-1', 'Custom Title')).toEqual({
+    kind: 'node-terminal',
+    engine: 'eng-1',
+    shell: 'sh-1',
+    name: 'Custom Title',
+    ownsShell: false,
+  })
+  expect(routeWindow('/terminal/eng-1/sh-1?name=Shell#top')).toEqual({
+    kind: 'node-terminal',
+    engine: 'eng-1',
+    shell: 'sh-1',
+    name: 'Shell',
+    ownsShell: false,
+  })
+  expect(nodeTerminalPopoutTarget('/terminal/eng-1')).toBeNull()
+  expect(nodeTerminalPopoutTarget('/tasks')).toBeNull()
+
+  // Engine normalization treats undefined, '', 'local', and selfEngine identically, while keeping remote peers distinct.
+  expect(normTerminalEngine(undefined, 'self-1')).toBe('')
+  expect(normTerminalEngine('', 'self-1')).toBe('')
+  expect(normTerminalEngine('local', 'self-1')).toBe('')
+  expect(normTerminalEngine('self-1', 'self-1')).toBe('')
+  expect(normTerminalEngine('peer-2', 'self-1')).toBe('peer-2')
+
+  const store = memoryStorage()
+  registerNodeTerminalPopout('popout-terminal-self-1-sh-1', { engine: 'self-1', shell: 'sh-1', ownsShell: false }, store)
+  for (const queryEngine of [undefined, '', 'local', 'self-1']) {
+    expect(findNodeTerminalPopout('sh-1', queryEngine, store, 'self-1')).toEqual({
+      label: 'popout-terminal-self-1-sh-1',
+      engine: 'self-1',
+      shell: 'sh-1',
+    })
+  }
+  expect(findNodeTerminalPopout('sh-1', 'peer-2', store, 'self-1')).toBeNull()
+
+  // Re-registering from inside the popped NodeTerminal without ownsShell preserves ownsShell=false.
+  registerNodeTerminalPopout('popout-terminal-self-1-sh-1', { engine: 'self-1', shell: 'sh-1' }, store)
+  const shellClose = vi.fn(async () => undefined)
+  expect(cleanupNodeTerminalPopout('popout-terminal-self-1-sh-1', shellClose, store)).toBe(false)
+  expect(shellClose).not.toHaveBeenCalled()
+  expect(findNodeTerminalPopout('sh-1', 'self-1', store, 'self-1')).toBeNull()
+
+  // Direct standalone popouts default ownsShell=true and do invoke shell_close on cleanup.
+  registerNodeTerminalPopout('popout-terminal-peer-2-main', { engine: 'peer-2', shell: 'main' }, store)
+  expect(cleanupNodeTerminalPopout('popout-terminal-peer-2-main', shellClose, store)).toBe(true)
+  expect(shellClose).toHaveBeenCalledWith('main', 'peer-2')
 })
 
 test('a Deck pops out with kind deck preserving section, snapshot, and title across URL roundtrip', async () => {
