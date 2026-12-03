@@ -2480,7 +2480,7 @@ mod tests {
         });
         assert_eq!(
             messages("Scene3D", json!({ "spec": bad_hex })),
-            ["/elements/x/props/spec/layers/0/color: invalid hex colour \"#fff\" (expected #rrggbb)"]
+            ["/elements/x/props/spec/layers/0/color: invalid hex colour '#fff' (expected #rrggbb)"]
         );
 
         let bad_ortho_fov = json!({
