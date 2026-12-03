@@ -1,5 +1,7 @@
+import { ToggleGroup as ToggleGroupPrimitive } from 'radix-ui'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { MEMORY_MODE_LABELS } from '@/lib/memoryDefaults'
+import { cn } from '@/lib/utils'
 import type { MemoryMode } from '@/rpc/bindings/method.agent.output'
 
 export { MEMORY_MODE_LABELS }
@@ -11,6 +13,8 @@ const DEFAULT_TITLES: Record<MemoryMode, string> = {
   log: 'Log: older turns kept verbatim in a searchable local log',
 }
 
+export type ModePickerVariant = 'flat' | 'segmented'
+
 export type ModePickerProps = {
   value: MemoryMode
   onChange(mode: MemoryMode): void
@@ -20,11 +24,13 @@ export type ModePickerProps = {
   /** Optional per-mode tooltip overrides when enabled. */
   titles?: Partial<Record<MemoryMode, string>>
   'aria-label'?: string
+  /** Visual presentation: `'flat'` (plain underlined text tabs, default) or `'segmented'` (bordered 3-way group). */
+  variant?: ModePickerVariant
   size?: 'sm' | 'default' | 'lg'
   className?: string
 }
 
-/** Segmented 3-way context mode picker (`Epochs | Fractal | Log`), sized to sit flush with `Button size="sm"` bars. */
+/** 3-way context mode picker (`Epochs | Fractal | Log`): flat text tabs by default, or `variant="segmented"` for bordered controls. */
 export function ModePicker({
   value,
   onChange,
@@ -32,32 +38,71 @@ export function ModePicker({
   disabledModes,
   titles,
   'aria-label': ariaLabel = 'Context mode',
+  variant = 'flat',
   size = 'sm',
   className,
 }: ModePickerProps) {
+  const handleValueChange = (v: string) => {
+    if (v === 'epochs' || v === 'endless' || v === 'log') onChange(v)
+  }
+
+  if (variant === 'segmented') {
+    return (
+      <ToggleGroup
+        type="single"
+        variant="outline"
+        size={size}
+        value={value}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        className={className}
+        onValueChange={handleValueChange}
+      >
+        {MEMORY_MODES.map((mode) => {
+          const block = disabledModes?.[mode]
+          const itemDisabled = disabled || Boolean(block)
+          const title = typeof block === 'string' && block ? block : (titles?.[mode] ?? DEFAULT_TITLES[mode])
+          return (
+            <ToggleGroupItem key={mode} value={mode} disabled={itemDisabled} title={title}>
+              {MEMORY_MODE_LABELS[mode]}
+            </ToggleGroupItem>
+          )
+        })}
+      </ToggleGroup>
+    )
+  }
+
   return (
-    <ToggleGroup
+    <ToggleGroupPrimitive.Root
       type="single"
-      variant="outline"
-      size={size}
+      data-slot="toggle-group"
+      data-variant="flat"
+      data-size={size}
       value={value}
       disabled={disabled}
       aria-label={ariaLabel}
-      className={className}
-      onValueChange={(v) => {
-        if (v === 'epochs' || v === 'endless' || v === 'log') onChange(v)
-      }}
+      className={cn('inline-flex w-fit items-center gap-3.5 px-1', className)}
+      onValueChange={handleValueChange}
     >
       {MEMORY_MODES.map((mode) => {
         const block = disabledModes?.[mode]
         const itemDisabled = disabled || Boolean(block)
         const title = typeof block === 'string' && block ? block : (titles?.[mode] ?? DEFAULT_TITLES[mode])
         return (
-          <ToggleGroupItem key={mode} value={mode} disabled={itemDisabled} title={title}>
+          <ToggleGroupPrimitive.Item
+            key={mode}
+            value={mode}
+            disabled={itemDisabled}
+            title={title}
+            data-slot="toggle-group-item"
+            data-variant="flat"
+            data-size={size}
+            className="cursor-pointer border-b-[1.5px] border-transparent bg-transparent py-1 text-[13px] leading-none font-medium text-fg-tertiary transition-colors outline-none hover:text-fg-secondary focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-45 data-[state=on]:border-foreground data-[state=on]:text-foreground"
+          >
             {MEMORY_MODE_LABELS[mode]}
-          </ToggleGroupItem>
+          </ToggleGroupPrimitive.Item>
         )
       })}
-    </ToggleGroup>
+    </ToggleGroupPrimitive.Root>
   )
 }
