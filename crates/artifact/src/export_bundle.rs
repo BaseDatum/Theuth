@@ -276,6 +276,8 @@ impl State {
                                 caption: Some(caption),
                             },
                         ));
+                        self.collect_model_sidecars(name, &rel, idx, &mut file_entries)
+                            .await;
                         file_map.insert(name.to_owned(), Some(rel.clone()));
                         Some(rel)
                     }
@@ -320,6 +322,8 @@ impl State {
                                 caption: Some(caption),
                             },
                         ));
+                        self.collect_model_sidecars(name, &rel, idx, &mut file_entries)
+                            .await;
                         file_map.insert(name.to_owned(), Some(rel.clone()));
                         Some(rel)
                     }
@@ -643,6 +647,63 @@ impl State {
         })
     }
 
+    /// When an attached file is a 3D model, bundle any sibling `.preview.png` and
+    /// `.source.forma` sidecars stored beside it in `attachments/` (236 §8.1, §13 P1).
+    async fn collect_model_sidecars(
+        &self,
+        attachment_name: &str,
+        rel_path: &str,
+        index: u32,
+        out: &mut Vec<(ZipEntry, ManifestFile)>,
+    ) {
+        if crate::kind::of(attachment_name) != crate::Kind::Model {
+            return;
+        }
+        let stem = Path::new(attachment_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(attachment_name);
+        for (candidates, suffix, role) in [
+            (
+                vec![
+                    format!("{attachment_name}.preview.png"),
+                    format!("{stem}.preview.png"),
+                ],
+                ".preview.png",
+                ManifestRole::Render,
+            ),
+            (
+                vec![
+                    format!("{attachment_name}.source.forma"),
+                    format!("{stem}.source.forma"),
+                    format!("{stem}.forma"),
+                ],
+                ".source.forma",
+                ManifestRole::Source,
+            ),
+        ] {
+            for cand in candidates {
+                if let Ok(bytes) = self.read_attachment_bytes(&cand).await {
+                    let sidecar_rel = format!("{rel_path}{suffix}");
+                    out.push((
+                        ZipEntry {
+                            rel_path: sidecar_rel.clone(),
+                            bytes,
+                        },
+                        ManifestFile {
+                            path: sidecar_rel,
+                            kind: ManifestKind::File,
+                            role,
+                            index,
+                            caption: None,
+                        },
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+
     /// Resolve a validated attachment filename under `<data_dir>/attachments/` and return its
     /// original bytes.
     async fn read_attachment_bytes(&self, name: &str) -> Result<Vec<u8>, String> {
@@ -683,6 +744,7 @@ fn diagram_source_ext(lang: PictureLang) -> &'static str {
         PictureLang::Mermaid => "mmd",
         PictureLang::JsonRender => "json",
         PictureLang::Openui => "openui",
+        PictureLang::Model3d => "scene3d",
     }
 }
 
@@ -1223,14 +1285,17 @@ fn compression_for(rel_path: &str) -> CompressionMethod {
         .map(str::to_ascii_lowercase);
     if rel_path.starts_with("files/") {
         return match ext.as_deref() {
-            Some("txt" | "md" | "csv" | "json" | "svg" | "html" | "xml" | "log") => {
-                CompressionMethod::Deflated
-            }
+            Some(
+                "txt" | "md" | "csv" | "json" | "svg" | "html" | "xml" | "log" | "obj" | "step"
+                | "scene3d" | "forma",
+            ) => CompressionMethod::Deflated,
             _ => CompressionMethod::Stored,
         };
     }
     match ext.as_deref() {
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "pdf") => CompressionMethod::Stored,
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "pdf" | "glb" | "3mf" | "stl") => {
+            CompressionMethod::Stored
+        }
         _ => CompressionMethod::Deflated,
     }
 }
@@ -2320,5 +2385,76 @@ mod tests {
         );
         let csv = String::from_utf8(files["Rich Bundle/tables/01.csv"].0.clone()).unwrap();
         assert!(csv.contains("Item,Count") && csv.contains("Widgets,42"), "{csv}");
+    }
+
+    #[test]
+    fn compression_for_3d_formats() {
+        for stored in ["files/01-part.glb", "files/02-part.3mf", "files/03-part.stl", "part.glb", "part.3mf", "part.stl"] {
+            assert_eq!(compression_for(stored), CompressionMethod::Stored, "{stored}");
+        }
+        for deflated in [
+            "files/01-part.obj",
+            "files/02-part.step",
+            "files/03-plot.scene3d",
+            "files/04-part.forma",
+            "part.obj",
+            "part.step",
+            "plot.scene3d",
+        ] {
+            assert_eq!(
+                compression_for(deflated),
+                CompressionMethod::Deflated,
+                "{deflated}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bundle_export_round_trips_model_sidecars() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+
+        let mut glb_bytes = b"glTF".to_vec();
+        glb_bytes.extend_from_slice(&[2, 0, 0, 0, 12, 0, 0, 0]);
+        let preview_bytes = sample_png();
+        let forma_bytes = b"flange = box(4, 2, 0.4)\n";
+
+        std::fs::write(att_dir.join("flange.glb"), &glb_bytes).unwrap();
+        std::fs::write(att_dir.join("flange.preview.png"), &preview_bytes).unwrap();
+        std::fs::write(att_dir.join("flange.source.forma"), forma_bytes).unwrap();
+
+        let md = "# Part\n\n[Flange](attachments/flange.glb)\n";
+        let dest = dir.path().join("model-bundle.zip");
+        let r = state
+            .export_doc_gated(
+                ExportDoc {
+                    title: "Model Bundle".into(),
+                    format: ExportFormat::Bundle,
+                    markdown: md.into(),
+                    dest: Some(dest.clone()),
+                    assets: Vec::new(),
+                    record: None,
+                    doc: None,
+                    clean_markdown: None,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+
+        let files = read_zip_entries(&std::fs::read(&dest).unwrap());
+        let glb_entry = &files["Model Bundle/files/01-Flange.glb"];
+        assert_eq!(glb_entry.0, glb_bytes);
+        assert_eq!(glb_entry.1, CompressionMethod::Stored);
+
+        let preview_entry = &files["Model Bundle/files/01-Flange.glb.preview.png"];
+        assert_eq!(preview_entry.0, preview_bytes);
+        assert_eq!(preview_entry.1, CompressionMethod::Stored);
+
+        let src_entry = &files["Model Bundle/files/01-Flange.glb.source.forma"];
+        assert_eq!(src_entry.0, forma_bytes);
+        assert_eq!(src_entry.1, CompressionMethod::Deflated);
     }
 }

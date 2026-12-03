@@ -15,6 +15,7 @@ import { useScopedDisclosure } from './disclosure'
 import { useTranscriptJump } from './jump'
 import { NIL, type SentReceipt, type Track, isOutside, isTerminal, parseReceipts, recipientLabel, trackOf, useDirectory } from './peer-identity'
 import { SentFiles, sentFiles } from './ContactFiles'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 type Peer = Extract<Entry, { kind: 'peer' }>
@@ -187,7 +188,7 @@ export function SendCard({ tool, session, at, readOnly }: { tool: Tool; session:
     <div
       className={cn(
         'my-2 min-w-0 rounded-xl border px-4 py-2.5 text-sm',
-        tone === 'danger' ? 'border-danger-border bg-layer-1' : tone === 'warning' ? 'border-warning-border bg-warning-bg' : 'border-border-subtle bg-layer-2/40',
+        tone === 'danger' ? ['border-danger-border', toolCardFill] : tone === 'warning' ? 'border-warning-border bg-warning-bg' : ['border-border-subtle', toolCardFill],
       )}
     >
       <div className="flex min-w-0 items-center gap-2 text-[13px]">

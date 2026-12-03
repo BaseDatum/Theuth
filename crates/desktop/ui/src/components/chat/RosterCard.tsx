@@ -14,6 +14,7 @@ import type { Entry } from '@/store/sessions'
 import { k } from './CostPill'
 import { EyeMark, WatchDot } from './ObservedBar'
 import { toolKey } from './disclosure'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -108,7 +109,7 @@ export function RosterCard({ tool, rows }: { tool: Tool; rows: readonly AgentInf
   const live = rows.some((r) => r.observed?.state === 'running' || r.observed?.state === 'requires_action')
   const Chevron = raw ? ChevronDown : ChevronRight
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-3 py-2 text-sm">
+    <div className={cn('my-2 min-w-0 rounded-xl border border-border-subtle px-3 py-2 text-sm', toolCardFill)}>
       <div className="flex items-center gap-2 px-1 pb-1.5 font-medium">
         <span className={cn('size-2 shrink-0 rounded-full', live ? 'bg-success subagent-dot animate-pulse' : 'bg-fg-tertiary opacity-40')} aria-hidden />
         <EyeMark />

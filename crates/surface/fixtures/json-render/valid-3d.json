@@ -1,0 +1,49 @@
+{
+  "root": "root",
+  "elements": {
+    "root": {
+      "type": "Stack",
+      "props": {
+        "direction": "vertical",
+        "gap": "sm"
+      },
+      "children": ["model", "scene"]
+    },
+    "model": {
+      "type": "Model3D",
+      "props": {
+        "artifact": "artifacts/flange.glb",
+        "view": "iso",
+        "height": 420,
+        "caption": "40x30x4 mm mounting flange"
+      }
+    },
+    "scene": {
+      "type": "Scene3D",
+      "props": {
+        "spec": {
+          "v": 1,
+          "title": "Station residuals",
+          "camera": {
+            "mode": "perspective",
+            "target": [0.0, 0.0, 0.0],
+            "distance": 4.2,
+            "yaw": 35.0,
+            "pitch": 18.0,
+            "fov": 42.0
+          },
+          "layers": [
+            {
+              "kind": "points",
+              "points": [[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]],
+              "color": "#7fb2ff",
+              "size": 3.0
+            }
+          ]
+        },
+        "height": 380,
+        "caption": "Residuals by station"
+      }
+    }
+  }
+}

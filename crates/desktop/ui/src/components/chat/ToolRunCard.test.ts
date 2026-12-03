@@ -161,24 +161,63 @@ test('summarize: red only when more completed calls failed than succeeded; the h
   expect(summarize([...finished(3, 1), pending])).toMatchObject({ running: true, failed: false })
 })
 
-test('ToolRunCard: the red border follows the majority, not any failure', () => {
+test('ToolRunCard: collapsed renders flat like a thought; expanded, the red border follows the majority, not any failure', () => {
   const render = (run: Tool[]) => renderToStaticMarkup(createElement(ToolRunCard, { run, prompts: null, session: 's' }))
-  const few = render(finished(34, 2, 101))
-  expect(few).toContain('2 failed (t101, t102)')
-  expect(few).not.toContain('border-danger-border')
-  expect(render(finished(3, 2, 201))).toContain('border-danger-border')
+  useToolRuns.setState({ disclosed: {} })
+  const fewCollapsed = render(finished(34, 2, 101))
+  expect(fewCollapsed).toContain('2 failed (t101, t102)')
+  expect(fewCollapsed).not.toContain('border-danger-border')
+  expect(fewCollapsed).not.toContain('border-border-subtle')
+  expect(fewCollapsed).not.toContain('bg-background')
+  expect(fewCollapsed).not.toContain('bg-layer-1')
+  expect(fewCollapsed).not.toContain('lucide-wrench')
+
+  // Majority failed (last call also failed): collapsed stays flat with muted header; only the ✗ glyph is red.
+  const failedRun = [tool(201), fail(202), fail(203)]
+  const failedCollapsed = render(failedRun)
+  expect(failedCollapsed).not.toContain('border-danger-border')
+  expect(failedCollapsed).not.toContain('border-border-subtle')
+  expect(failedCollapsed).not.toContain('lucide-wrench')
+  expect(failedCollapsed).not.toContain('destructive')
+  expect(failedCollapsed).toContain('<span class="text-danger">✗</span> boom')
+  // Only the ✗ glyph carries text-danger, never the header row.
+  expect(failedCollapsed.match(/text-danger/g)).toHaveLength(1)
+
+  // Expanded: card + wrench return, and the red border follows the majority.
+  useToolRuns.setState({ disclosed: { [disclosureKey('run', 'c101')]: true, [disclosureKey('run', 'c201')]: true } })
+  const fewExpanded = render(finished(34, 2, 101))
+  expect(fewExpanded).toContain('lucide-wrench')
+  expect(fewExpanded).toContain('border-border-subtle')
+  expect(fewExpanded).not.toContain('border-danger-border')
+  const failedExpanded = render(failedRun)
+  expect(failedExpanded).toContain('lucide-wrench')
+  expect(failedExpanded).toContain('border-danger-border')
+  useToolRuns.setState({ disclosed: {} })
 })
 
-test('ToolRunCard: collapsed shows one header and no cards; expanded shows all three', () => {
+test('ToolRunCard: collapsed shows one flat header and no cards; expanded shows the card and all three', () => {
+  useToolRuns.setState({ disclosed: {} })
   const run = [tool(1), tool(2), tool(3)]
   const render = () => renderToStaticMarkup(createElement(ToolRunCard, { run, prompts: null, session: 's' }))
   const collapsed = render()
   expect(collapsed).toContain('3 tools')
   expect(collapsed).toContain('aria-expanded="false"')
   expect(collapsed).not.toContain('>t1<')
+  expect(collapsed).not.toContain('lucide-wrench')
+  expect(collapsed).not.toContain('border-border-subtle')
+  expect(collapsed).not.toContain('bg-background')
+  expect(collapsed).not.toContain('bg-layer-1')
+  expect(collapsed).not.toContain('rounded-xl')
+  expect(collapsed).toContain('text-fg-secondary')
+  expect(collapsed).toContain('<span class="text-success">✓</span> out 3')
   useToolRuns.setState({ disclosed: { [disclosureKey('run', 'c1')]: true } })
   const expanded = render()
   expect(expanded).toContain('aria-expanded="true"')
+  expect(expanded).toContain('lucide-wrench')
+  expect(expanded).toContain('border-border-subtle')
+  expect(expanded).toContain('bg-background')
+  expect(expanded).not.toContain('bg-layer-1')
+  expect(expanded).toContain('rounded-xl')
   for (const name of ['t1', 't2', 't3']) expect(expanded).toContain(`>${name}<`)
 })
 
@@ -202,6 +241,8 @@ test('ToolRunCard: a run that starts with a job is a tool run; expanded, the job
   const expanded = render()
   expect(expanded).toContain('raw *output*')
   expect(expanded).toContain('>t1<')
+  expect(expanded).toContain('bg-background')
+  expect(expanded).not.toContain('bg-layer-1')
 })
 
 const py = (extra: Partial<Tool> = {}): Tool => tool(50, { name: 'python', callId: 'p1', args: { code: 'x = read_file("a")\nprint(x)' }, ...extra })
@@ -293,11 +334,31 @@ test('PythonGroup: collapsed `N tools`; expanded a collapsed `code` row and the 
   for (const html of [collapsed, expanded]) expect(html).not.toMatch(/python/i)
 })
 
-test('PythonGroup: a cell error stays visible collapsed', () => {
+test('PythonGroup: a cell error stays visible collapsed without card border or red header; expanded keeps the red card and wrench', () => {
   useToolRuns.setState({ disclosed: {} })
-  const html = renderToStaticMarkup(createElement(ToolRunCard, { run: [py({ result: { output: 'NameError: x', isError: true, files: [] } })], prompts: null, session: 's' }))
-  expect(html).toContain('✗ NameError: x')
-  expect(html).toContain('border-danger-border')
+  const group = [py({ result: { output: 'NameError: x', isError: true, files: [] } })]
+  const render = () => renderToStaticMarkup(createElement(ToolRunCard, { run: group, prompts: null, session: 's' }))
+  const collapsed = render()
+  expect(collapsed).toContain('ran code · code failed')
+  expect(collapsed).toContain('<span class="text-danger">✗</span> NameError: x')
+  expect(collapsed).not.toContain('lucide-wrench')
+  expect(collapsed).not.toContain('border-danger-border')
+  expect(collapsed).not.toContain('border-border-subtle')
+  expect(collapsed).not.toContain('bg-background')
+  expect(collapsed).not.toContain('bg-layer-1')
+  expect(collapsed).not.toContain('rounded-xl')
+  expect(collapsed).not.toContain('destructive')
+  // Only the leading ✗ glyph carries text-danger; the header itself stays muted.
+  expect(collapsed.match(/text-danger/g)).toHaveLength(1)
+
+  useToolRuns.setState({ disclosed: { [disclosureKey('run', 'p1')]: true } })
+  const expanded = render()
+  expect(expanded).toContain('lucide-wrench')
+  expect(expanded).toContain('border-danger-border')
+  expect(expanded).toContain('bg-background')
+  expect(expanded).not.toContain('bg-layer-1')
+  expect(expanded).toContain('text-danger')
+  useToolRuns.setState({ disclosed: {} })
 })
 
 test('foldRuns: a direct set_status call draws nothing and no longer splits a run; a failed one keeps its card (212 §12)', () => {

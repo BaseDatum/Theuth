@@ -531,13 +531,20 @@ pub(crate) async fn picture_file(
         tracing::info!(lang = f.lang.as_str(), ?outcome, "fence sent as text");
         return None;
     };
-    let title = f.title().unwrap_or_else(|| "diagram".to_owned());
-    Some(UploadFile {
-        name: if f.lang == PictureLang::Openui {
-            "panel.png".to_owned()
+    let title = f.title().unwrap_or_else(|| {
+        if f.lang == PictureLang::Model3d {
+            "3D scene".to_owned()
         } else {
-            "diagram.png".to_owned()
-        },
+            "diagram".to_owned()
+        }
+    });
+    let name = match f.lang {
+        PictureLang::Openui => "panel.png".to_owned(),
+        PictureLang::Model3d => "scene.png".to_owned(),
+        PictureLang::JsonRender | PictureLang::Mermaid => "diagram.png".to_owned(),
+    };
+    Some(UploadFile {
+        name,
         mime: "image/png".to_owned(),
         bytes: png,
         alt: Some(f.alt()),

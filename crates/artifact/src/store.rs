@@ -23,8 +23,8 @@ use crate::pdf::{self, Source};
 use crate::search;
 use crate::tools::ShowArgs;
 use crate::{
-    Artifact, ArtifactShown, ClaimInvocation, Commit, CompleteInvocation, Kind, MAX_BYTES,
-    MarkInvocationUnknown, svg,
+    Artifact, ArtifactShown, ClaimInvocation, Commit, CommitWithSidecars, CompleteInvocation, Kind,
+    MAX_BYTES, MAX_MODEL_BYTES, MAX_PNG_BYTES, MarkInvocationUnknown, svg,
 };
 use crate::{inline, sniff};
 
@@ -394,6 +394,53 @@ fn blob_name(id: &str, name: &str) -> String {
         Some(e) => format!("{id}.{e}"),
         None => id.to_owned(),
     }
+}
+
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_os_string();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+async fn read_model_preview_sidecar(origin: &Path) -> Option<Vec<u8>> {
+    let candidates = [
+        append_suffix(origin, ".preview.png"),
+        origin.with_extension("preview.png"),
+    ];
+    for candidate in candidates {
+        let Ok(meta) = tokio::fs::metadata(&candidate).await else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_PNG_BYTES {
+            continue;
+        }
+        if let Ok(bytes) = tokio::fs::read(&candidate).await
+            && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+async fn read_model_source_sidecar(origin: &Path) -> Option<Vec<u8>> {
+    let candidates = [
+        append_suffix(origin, ".source.forma"),
+        origin.with_extension("source.forma"),
+        origin.with_extension("forma"),
+    ];
+    for candidate in candidates {
+        let Ok(meta) = tokio::fs::metadata(&candidate).await else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_BYTES {
+            continue;
+        }
+        if let Ok(bytes) = tokio::fs::read(&candidate).await {
+            return Some(bytes);
+        }
+    }
+    None
 }
 
 /// One `show` after its arguments are resolved and its draft saved (150 §D1).
@@ -1145,6 +1192,14 @@ impl State {
             (Kind::Pdf, Some(_)) => (Kind::Pdf, None),
             (k, _) => sniff::demote(k, &bytes),
         };
+        if kind == Kind::Model && u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_MODEL_BYTES {
+            return Err(format!(
+                "{name}: reduce faces: {} > {}",
+                platform::fmt::bytes(bytes.len() as u64),
+                platform::fmt::bytes(MAX_MODEL_BYTES)
+            )
+            .into());
+        }
         let text_kind = matches!(
             kind,
             Kind::Html | Kind::Markdown | Kind::Text | Kind::Mermaid | Kind::Csv | Kind::Svg
@@ -1258,6 +1313,42 @@ impl State {
                 let tsv = kind::ext(&name).as_deref() == Some("tsv");
                 if let Ok((h, _, rows)) = kind::csv_table(&bytes, tsv, 0) {
                     receipt.table = Some((rows, h.len()));
+                }
+                bytes
+            }
+            (Kind::Model, _) => {
+                let blob_id = sha16(&bytes);
+                if let Some(orig) = &origin {
+                    if let Some(png) = read_model_preview_sidecar(orig).await {
+                        preview_png = Some(png);
+                    }
+                    if let Some(src) = read_model_source_sidecar(orig).await {
+                        let src_name = format!("{blob_id}.source.forma");
+                        self.put_blob(&src_name, &src)
+                            .await
+                            .map_err(|e| format!("{name}: {e:#}"))?;
+                        source_file = Some(src_name);
+                    }
+                }
+                if preview_png.is_none()
+                    && let Some(hook) = crate::model_preview_hook()
+                {
+                    let ext = kind::ext(&name).unwrap_or_else(|| "glb".to_owned());
+                    let raw = bytes.clone();
+                    match tokio::task::spawn_blocking(move || hook(&raw, &ext)).await {
+                        Ok(Ok(png)) if png.len() as u64 <= MAX_PNG_BYTES => {
+                            preview_png = Some(png);
+                        }
+                        Ok(Ok(_)) => {
+                            tracing::warn!(target: "artifact", name, "model preview exceeded PNG cap");
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!(target: "artifact", name, "model preview render: {e}");
+                        }
+                        Err(e) => {
+                            tracing::warn!(target: "artifact", name, "model preview join: {e}");
+                        }
+                    }
                 }
                 bytes
             }
@@ -1560,6 +1651,162 @@ impl State {
             version = artifact.version,
             ok = true,
             "commit"
+        );
+        self.rt
+            .publish(ArtifactShown {
+                session: artifact.session,
+                call_id: artifact.call_id.clone(),
+                artifact: artifact.clone(),
+            })
+            .await;
+        Ok(artifact)
+    }
+
+    /// Publish an already-validated artifact with optional `<id>.<suffix>` source
+    /// and `<id>.preview.png` sidecars sharing the blob stem (236 contract §6).
+    pub async fn commit_with_sidecars(&self, m: CommitWithSidecars) -> Result<Artifact, CommitError> {
+        let name = m.name;
+        let invalid = |e: String| CommitError::Other(format!("{name}: {e}"));
+        if kind::ext(&name).is_none() {
+            return Err(invalid("name needs an extension".into()));
+        }
+        let max_bytes = if m.kind == Kind::Model {
+            MAX_MODEL_BYTES
+        } else {
+            MAX_BYTES
+        };
+        if m.bytes.len() as u64 > max_bytes {
+            return Err(invalid(if m.kind == Kind::Model {
+                format!(
+                    "reduce faces: {} > {}",
+                    platform::fmt::bytes(m.bytes.len() as u64),
+                    platform::fmt::bytes(max_bytes)
+                )
+            } else {
+                format!(
+                    "{} exceeds {}",
+                    platform::fmt::bytes(m.bytes.len() as u64),
+                    platform::fmt::bytes(max_bytes)
+                )
+            }));
+        }
+        if let Some((suffix, src)) = &m.source {
+            if suffix.is_empty() || suffix.contains(['/', '\\']) || suffix.contains("..") {
+                return Err(invalid(format!(
+                    "source suffix {suffix:?} is not a file suffix"
+                )));
+            }
+            if src.len() as u64 > MAX_BYTES {
+                return Err(invalid(format!(
+                    "source {} exceeds {}",
+                    platform::fmt::bytes(src.len() as u64),
+                    platform::fmt::bytes(MAX_BYTES)
+                )));
+            }
+        }
+        if let Some(png) = &m.preview
+            && png.len() as u64 > MAX_PNG_BYTES
+        {
+            return Err(invalid(format!(
+                "preview {} exceeds {}",
+                platform::fmt::bytes(png.len() as u64),
+                platform::fmt::bytes(MAX_PNG_BYTES)
+            )));
+        }
+
+        let id = sha16(&m.bytes);
+        let source_file = m
+            .source
+            .as_ref()
+            .map(|(suffix, _)| format!("{id}.{suffix}"));
+        let preview_file = m.preview.as_ref().map(|_| format!("{id}.preview.png"));
+        let mut artifact = Artifact {
+            mime: kind::mime(m.kind, &name),
+            path: self.dir.join(blob_name(&id, &name)),
+            source: source_file.as_deref().map(|s| self.dir.join(s)),
+            preview: preview_file.as_deref().map(|p| self.dir.join(p)),
+            id,
+            session: m.session,
+            call_id: m.call_id,
+            name,
+            title: m.title,
+            kind: m.kind,
+            bytes: m.bytes.len() as u64,
+            version: 0,
+            pages: None,
+            origin: None,
+            created_at: chrono::Utc::now().timestamp(),
+        };
+        if let Some(recorded) = self.recorded(&artifact).await {
+            return recorded;
+        }
+
+        let _writing = self.gate.read().await;
+        self.admit()
+            .map_err(|e| CommitError::Other(format!("{}: {e}", artifact.name)))?;
+        if let (Some(f), Some((_, src))) = (&source_file, &m.source) {
+            self.put_blob(f, src)
+                .await
+                .map_err(|e| CommitError::Other(format!("{}: {e:#}", artifact.name)))?;
+        }
+        if let (Some(f), Some(png)) = (&preview_file, &m.preview) {
+            self.put_blob(f, png)
+                .await
+                .map_err(|e| CommitError::Other(format!("{}: {e:#}", artifact.name)))?;
+        }
+        self.put_blob(&blob_name(&artifact.id, &artifact.name), &m.bytes)
+            .await
+            .map_err(|e| CommitError::Other(format!("{}: {e:#}", artifact.name)))?;
+
+        let session = artifact.session.to_string();
+        let inserted = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO artifacts ({COLS}) VALUES (?,?,?,?,?,?,?,?,\
+             (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
+             ?,?,NULL,NULL,?) RETURNING version"
+        )))
+        .bind(&artifact.call_id)
+        .bind(&artifact.id)
+        .bind(&session)
+        .bind(&artifact.name)
+        .bind(&artifact.title)
+        .bind(artifact.kind.as_str())
+        .bind(&artifact.mime)
+        .bind(i64::try_from(artifact.bytes).unwrap_or(i64::MAX))
+        .bind(&session)
+        .bind(&artifact.name)
+        .bind(source_file)
+        .bind(preview_file)
+        .bind(artifact.created_at)
+        .fetch_one(&self.pool)
+        .await;
+        let (version,) = match inserted {
+            Ok(v) => v,
+            Err(e)
+                if e.as_database_error()
+                    .is_some_and(|d| d.is_unique_violation()) =>
+            {
+                return self.recorded(&artifact).await.unwrap_or_else(|| {
+                    Err(CommitError::Other(format!(
+                        "{}: {} already records a different artifact",
+                        artifact.name, artifact.call_id
+                    )))
+                });
+            }
+            Err(e) => {
+                return Err(CommitError::Other(format!("{}: index: {e}", artifact.name)));
+            }
+        };
+        artifact.version = u32::try_from(version).unwrap_or_default();
+        self.search.invalidate();
+        drop(_writing);
+
+        tracing::info!(
+            target: "artifact",
+            kind = artifact.kind.as_str(),
+            bytes = artifact.bytes,
+            version = artifact.version,
+            ok = true,
+            "commit_with_sidecars"
         );
         self.rt
             .publish(ArtifactShown {
@@ -3825,5 +4072,130 @@ mod tests {
         closing.await.unwrap().unwrap();
         assert!(late.await.unwrap().is_err());
         assert!(!artifacts.exists());
+    }
+
+    #[tokio::test]
+    async fn show_model_with_sidecars_and_sniff_demotion() {
+        let (state, dir) = open().await;
+        let session = SessionId::new();
+
+        // Valid GLB with sibling preview.png and source.forma sidecars.
+        let mut glb_bytes = b"glTF".to_vec();
+        glb_bytes.extend_from_slice(&[2, 0, 0, 0, 12, 0, 0, 0]);
+        let glb_path = dir.path().join("bracket.glb");
+        tokio::fs::write(&glb_path, &glb_bytes).await.unwrap();
+        let preview_bytes = b"\x89PNG\r\n\x1a\nfake-preview-bytes";
+        tokio::fs::write(dir.path().join("bracket.preview.png"), preview_bytes)
+            .await
+            .unwrap();
+        let src_bytes = b"bracket = box(40, 30, 4)\n";
+        tokio::fs::write(dir.path().join("bracket.source.forma"), src_bytes)
+            .await
+            .unwrap();
+
+        let shown = state
+            .show(
+                session,
+                "call-model-1".into(),
+                ShowArgs {
+                    path: Some(glb_path),
+                    content: None,
+                    name: None,
+                    title: None,
+                    source: None,
+                    height: None,
+                    edits: None,
+                    check: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(shown.artifact.kind, Kind::Model);
+        assert_eq!(shown.artifact.mime, "model/gltf-binary");
+        let preview = shown.artifact.preview.as_ref().expect("preview sidecar");
+        assert!(preview.ends_with(format!("{}.preview.png", shown.artifact.id)));
+        assert_eq!(tokio::fs::read(preview).await.unwrap(), preview_bytes);
+        let source = shown.artifact.source.as_ref().expect("source sidecar");
+        assert!(source.ends_with(format!("{}.source.forma", shown.artifact.id)));
+        assert_eq!(tokio::fs::read(source).await.unwrap(), src_bytes);
+
+        // A .glb whose bytes are really a PNG demotes to Kind::File.
+        let fake_glb = dir.path().join("impostor.glb");
+        tokio::fs::write(&fake_glb, preview_bytes).await.unwrap();
+        let demoted = state
+            .show(
+                session,
+                "call-model-2".into(),
+                ShowArgs {
+                    path: Some(fake_glb),
+                    content: None,
+                    name: None,
+                    title: None,
+                    source: None,
+                    height: None,
+                    edits: None,
+                    check: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(demoted.artifact.kind, Kind::File);
+        assert!(demoted.receipt.demoted.is_some());
+
+        // Oversized model (> 16 MiB) refuses with the reduce-faces message.
+        let mut huge = b"glTF".to_vec();
+        huge.resize((MAX_MODEL_BYTES as usize) + 1024, 0);
+        let huge_path = dir.path().join("huge.glb");
+        tokio::fs::write(&huge_path, &huge).await.unwrap();
+        let err = state
+            .show(
+                session,
+                "call-model-3".into(),
+                ShowArgs {
+                    path: Some(huge_path),
+                    content: None,
+                    name: None,
+                    title: None,
+                    source: None,
+                    height: None,
+                    edits: None,
+                    check: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("reduce faces"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn commit_with_sidecars_persists_preview_and_source() {
+        let (state, _dir) = open().await;
+        let session = SessionId::new();
+        let mut glb = b"glTF".to_vec();
+        glb.extend_from_slice(&[2, 0, 0, 0, 12, 0, 0, 0]);
+        let preview = b"\x89PNG\r\n\x1a\npreview".to_vec();
+        let script = b"p = box(1,1,1)\n".to_vec();
+
+        let art = state
+            .commit_with_sidecars(CommitWithSidecars {
+                session,
+                call_id: "commit-model-1".into(),
+                name: "flange.glb".into(),
+                title: "Flange".into(),
+                kind: Kind::Model,
+                bytes: glb,
+                source: Some(("source.forma".into(), script.clone())),
+                preview: Some(preview.clone()),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(art.kind, Kind::Model);
+        assert_eq!(art.version, 1);
+        let p = art.preview.as_ref().expect("preview path");
+        let s = art.source.as_ref().expect("source path");
+        assert_eq!(tokio::fs::read(p).await.unwrap(), preview);
+        assert_eq!(tokio::fs::read(s).await.unwrap(), script);
+        assert_eq!(state.sweep().await.unwrap(), 0, "sweep must keep sidecars");
     }
 }

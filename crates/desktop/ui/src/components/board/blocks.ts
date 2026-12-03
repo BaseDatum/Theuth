@@ -9,6 +9,7 @@ import { get, parseHeader } from '@theuth/documents/yaml'
 import { useEffect, useState } from 'react'
 import type * as Y from 'yjs'
 import { type Anchor, parseAnchor } from '@/components/chat/surface/anchor'
+import { parseScene3dJson } from '@/components/chat/Model3dFence'
 import type { ExcerptProps } from '@/components/chat/surface/Excerpt'
 import { excerptLines, parseSpec } from '@/components/chat/surface/parse'
 import type { EntitiesData } from '@/components/chat/surface/diagrams/Entities'
@@ -89,7 +90,7 @@ const DIAGRAM_TYPES: Record<string, true> = { Graph: true, Sequence: true, State
 export type CodeKind =
   | { kind: 'excerpt'; props: ExcerptProps }
   | { kind: 'diagram'; diagram: Diagram } // a `Diagram` root: full column width, units wired
-  | { kind: 'surface'; code: string } // any other catalog root: prose width
+  | { kind: 'surface'; code: string; lang?: 'model3d' } // any other catalog root or `model3d` fence: prose width
   | { kind: 'invalid'; code: string; error: string }
   | { kind: 'mermaid'; code: string }
   | { kind: 'code'; lang: string; text: string }
@@ -98,6 +99,14 @@ export function classifyCode(block: Extract<DocBlock, { type: 'codeBlock' }>): C
   const text = plainText(block.content)
   const lang = block.props.language
   if (lang === 'mermaid' || lang === 'mmd') return { kind: 'mermaid', code: text }
+  if (lang === 'model3d') {
+    const parsed = parseScene3dJson(text)
+    if (!parsed.ok) {
+      const detail = parsed.at ? `${parsed.at}: ${parsed.msg}` : parsed.msg
+      return { kind: 'invalid', code: text, error: detail }
+    }
+    return { kind: 'surface', code: text, lang: 'model3d' }
+  }
   if (lang !== 'json-render' && lang !== 'jsonrender') return { kind: 'code', lang, text }
   const parsed = parseSpec(text)
   if ('error' in parsed) return { kind: 'invalid', code: text, error: parsed.error }

@@ -14,6 +14,7 @@ import { Terminal } from '@/components/chat/TerminalViewer'
 import { DiffBody } from '@/components/code/DiffBody'
 import { NoteView } from '@/components/notes/NotePage'
 import { PinchZoom } from '@/components/ui/pinch-zoom'
+import type { ViewPreset } from '@/components/model3d/camera'
 import { useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { DiffSpec } from '@/rpc/bindings/method.artifact.input'
@@ -27,6 +28,7 @@ import { taskPath } from './task-cards'
 // Lazy: it pulls the route tree, which holds the whiteboard route itself.
 const ViewCard = lazy(() => import('./canvas/cards/ViewCard'))
 const DeckSheetView = lazy(() => import('@/components/decks/DeckView').then((m) => ({ default: m.DeckView })))
+const Model3DView = lazy(() => import('@/components/model3d/Model3DView').then((m) => ({ default: m.Model3DView })))
 
 function PageBody({ session, callId, title }: { session: string; callId: string; title: string }) {
   const api = useApi()
@@ -130,6 +132,19 @@ function Body({ card, source, blobUrl, onSession }: { card: Card; source: Source
         <div className="relative h-full">
           <Suspense fallback={null}>
             <DeckSheetView deckId={source.deck} section={source.section} snapshotId={source.snapshot_id} hideHeader />
+          </Suspense>
+        </div>
+      )
+    case 'model':
+      return (
+        <div className="relative h-full p-4" data-model-card-sheet>
+          <Suspense fallback={null}>
+            <Model3DView
+              artifact={source.artifact}
+              view={(source.view as ViewPreset | undefined) ?? 'iso'}
+              height={source.height ?? 480}
+              name={card.title || undefined}
+            />
           </Suspense>
         </div>
       )

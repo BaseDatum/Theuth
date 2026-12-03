@@ -1,0 +1,154 @@
+{
+  "v": 1,
+  "title": "Service Topology",
+  "camera": {
+    "mode": "perspective",
+    "target": [
+      0,
+      0,
+      0
+    ],
+    "distance": 4.4,
+    "yaw": 32,
+    "pitch": 22,
+    "fov": 42
+  },
+  "axes": {
+    "x": {
+      "label": "X"
+    },
+    "y": {
+      "label": "Y"
+    },
+    "z": {
+      "label": "Z"
+    },
+    "grid": true,
+    "ticks": 4
+  },
+  "layers": [
+    {
+      "kind": "graph",
+      "nodes": [
+        {
+          "id": "gw",
+          "label": "gateway",
+          "pos": [
+            0,
+            0.9,
+            0
+          ],
+          "size": 1.5,
+          "color": "#52a2cc"
+        },
+        {
+          "id": "auth",
+          "label": "auth",
+          "pos": [
+            -1,
+            0.1,
+            0.6
+          ],
+          "size": 1.1,
+          "color": "#98c379"
+        },
+        {
+          "id": "api",
+          "label": "api",
+          "pos": [
+            0.95,
+            0.15,
+            0.55
+          ],
+          "size": 1.25,
+          "color": "#e5c07b"
+        },
+        {
+          "id": "db",
+          "label": "postgres",
+          "pos": [
+            0.2,
+            -0.85,
+            -0.75
+          ],
+          "size": 1.4,
+          "color": "#e06c75"
+        },
+        {
+          "id": "cache",
+          "label": "redis",
+          "pos": [
+            -0.85,
+            -0.5,
+            -0.6
+          ],
+          "size": 1,
+          "color": "#c678dd"
+        },
+        {
+          "id": "worker",
+          "label": "worker",
+          "pos": [
+            1.05,
+            -0.55,
+            -0.45
+          ],
+          "size": 1.05,
+          "color": "#56b6c2"
+        }
+      ],
+      "edges": [
+        {
+          "from": "gw",
+          "to": "auth",
+          "arrow": true,
+          "width": 2
+        },
+        {
+          "from": "gw",
+          "to": "api",
+          "arrow": true,
+          "width": 2.5
+        },
+        {
+          "from": "api",
+          "to": "db",
+          "arrow": true,
+          "width": 2,
+          "color": "#e06c75"
+        },
+        {
+          "from": "api",
+          "to": "cache",
+          "arrow": true,
+          "width": 1.5
+        },
+        {
+          "from": "api",
+          "to": "worker",
+          "arrow": true,
+          "width": 1.5
+        },
+        {
+          "from": "worker",
+          "to": "db",
+          "arrow": true,
+          "width": 1.5
+        }
+      ]
+    }
+  ],
+  "legend": {
+    "items": [
+      {
+        "label": "edge",
+        "color": "#52a2cc"
+      },
+      {
+        "label": "storage",
+        "color": "#e06c75"
+      }
+    ]
+  },
+  "caption": "Directed 3D service graph with explicit node coordinates."
+}

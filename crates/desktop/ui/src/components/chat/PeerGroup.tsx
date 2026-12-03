@@ -8,6 +8,7 @@ import { Message } from './Message'
 import { SenderHead, capLabel, useAwaitingAnswer } from './MessagePeer'
 import { useDisclosed } from './disclosure'
 import { type Sender, firstLine, isOutside, resolveSender, sameText, useDirectory } from './peer-identity'
+import { toolCardFill } from './tool-card'
 
 type Peer = Extract<Entry, { kind: 'peer' }>
 
@@ -39,7 +40,7 @@ function Folded({ lines, sender, session }: { lines: { entry: Peer; repeat: bool
   const setAll = (next: boolean) =>
     useToolRuns.setState((s) => ({ disclosed: { ...s.disclosed, ...Object.fromEntries(lines.map((l) => [lineKey(l.entry.id), next])) } }))
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-2.5 text-sm">
+    <div className={cn('my-2 min-w-0 rounded-xl border border-border-subtle px-4 py-2.5 text-sm', toolCardFill)}>
       <SenderHead sender={sender} count={`${lines.length} messages`} tag={lines[0]?.entry.contact && capLabel(lines[0].entry.contact.cap)}>
         <Button type="button" variant="ghost" size="xs" className="pointer-coarse:min-h-11" aria-expanded={all} onClick={() => setAll(!all)}>
           {all ? 'Collapse all' : 'Expand all'}

@@ -1652,7 +1652,7 @@ const HARNESS_SKILL: &str = include_str!("../harness.md");
 /// overwritten, except `skills/harness.md`, `skills/visualize.md`,
 /// `skills/pdf.md`, `skills/loops.md`, `skills/routines.md`, `skills/apps.md`,
 /// `skills/notes.md`, `skills/board.md`, `skills/whiteboard.md`, `skills/decks.md`, `skills/decide.md`,
-/// `skills/double.md`, `skills/native-apps.md` and `skills/cells.md`, which the binary owns and rewrites so
+/// `skills/double.md`, `skills/native-apps.md`, `skills/cells.md` and `skills/forma.md`, which the binary owns and rewrites so
 /// they always describe the running version. 136: `skills/dreaming.md`,
 /// `sensors/dreaming.py` (binary-owned) and `schedules/dreaming.md` (once)
 /// are written by `dreaming::DreamingPlugin::start`, which reads
@@ -1680,6 +1680,7 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
         ("double.md", double::tool::DOUBLE_SKILL.to_owned()),
         ("native-apps.md", computer::NATIVE_APPS_SKILL.to_owned()),
         ("cells.md", cells::prompt::SKILL.to_owned()), // 171:A1
+        ("forma.md", theuth_3d::FORMA_SKILL.to_owned()), // 236
     ] {
         let path = skills.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
@@ -2262,6 +2263,7 @@ async fn run() -> anyhow::Result<()> {
             Box::new(routes::RoutesPlugin),
             Box::new(computer::ComputerPlugin),
             Box::new(artifact::ArtifactPlugin),
+            Box::new(theuth_3d::ThreeDPlugin),
             Box::new(app::AppPlugin),
             Box::new(search_providers::SearchProvidersPlugin),
             Box::new(agent::AgentPlugin),
@@ -2624,6 +2626,7 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(routes::RoutesPlugin),
         Box::new(computer::ComputerPlugin),
         Box::new(artifact::ArtifactPlugin),
+        Box::new(theuth_3d::ThreeDPlugin),
         Box::new(app::AppPlugin),
         Box::new(search_providers::SearchProvidersPlugin),
         Box::new(agent::AgentPlugin),
@@ -3033,6 +3036,58 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&decks_path).unwrap(),
             decks::DECKS_SKILL
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_run_installs_and_registers_forma_builtin_skill() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "theuth-forma-skill-smoke-{}-{unique}",
+            std::process::id(),
+        ));
+        let cfg = dir.join("config.yaml");
+        first_run(&dir, &cfg).expect("first_run installs built-in skills");
+
+        let skills_dir = agent::skills::dir(&dir);
+        let forma_path = skills_dir.join("forma.md");
+        assert!(forma_path.is_file(), "skills/forma.md must be installed");
+        assert_eq!(
+            std::fs::read_to_string(&forma_path).unwrap(),
+            theuth_3d::FORMA_SKILL
+        );
+
+        let indexed = agent::skills::index(&skills_dir);
+        let meta = indexed
+            .iter()
+            .find(|s| s.name == "forma")
+            .expect("forma skill must be discoverable in agent::skills::index");
+        assert!(
+            meta.path.ends_with("skills/forma.md") || meta.path.ends_with("skills\\forma.md"),
+            "unexpected forma skill path: {}",
+            meta.path
+        );
+        assert!(
+            !meta.description.trim().is_empty(),
+            "forma skill description must be populated from front matter"
+        );
+
+        let loaded = agent::skills::body(&skills_dir, meta).expect("load forma skill body");
+        assert_eq!(loaded.name, "forma");
+        assert!(loaded.body.contains("model_eval"));
+        assert!(loaded.body.contains("scene3d_build"));
+
+        // Binary-owned overwrite semantics: stale skills/forma.md is refreshed on startup.
+        std::fs::write(&forma_path, "---\nname: forma\n---\nstale copy\n").unwrap();
+        first_run(&dir, &cfg).expect("second first_run refreshes stale forma.md");
+        assert_eq!(
+            std::fs::read_to_string(&forma_path).unwrap(),
+            theuth_3d::FORMA_SKILL
         );
 
         let _ = std::fs::remove_dir_all(&dir);

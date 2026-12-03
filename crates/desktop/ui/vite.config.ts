@@ -113,6 +113,7 @@ export default defineConfig({
           if (id.includes('/@codemirror/') || id.includes('/@uiw/react-codemirror') || id.includes('/@lezer/')) return 'vendor-codemirror'
           if (id.includes('/@xterm/')) return 'vendor-xterm'
           if (id.includes('/mermaid/') || id.includes('/elkjs/')) return 'vendor-mermaid'
+          if (id.includes('/three/') || id.includes('/@react-three/') || id.includes('/three-stdlib/') || id.includes('/d3-force-3d/')) return 'vendor-three'
           if (id.includes('/recharts/') || id.includes('/d3-')) return 'vendor-recharts'
           if (id.includes('/@xyflow/')) return 'vendor-xyflow'
           if (id.includes('/pdfjs-dist/')) return 'vendor-pdf'

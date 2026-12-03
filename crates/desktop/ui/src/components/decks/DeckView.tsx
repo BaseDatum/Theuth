@@ -69,7 +69,7 @@ import { DeckIntervalPicker } from './DeckIntervalPicker'
 import { DeckPinDialog } from './DeckPinDialog'
 import { DeckNoteSection } from './deck-markdown'
 import { DeckOpenUISection } from './DeckOpenUISection'
-import { DeckSurfaceSection, lookupPath } from './DeckSurfaceSection'
+import { DeckModel3dSection, DeckSurfaceSection, lookupPath } from './DeckSurfaceSection'
 import {
   deckControlAvailability,
   type DeckMeshStatus,
@@ -622,6 +622,15 @@ function SectionItem({
           pinned={pinned}
           interactive={interactive}
           invokeAction={state.invokeAction}
+        />
+      ) : section.kind === 'model_3d' ? (
+        <DeckModel3dSection
+          sectionId={section.id}
+          template={section.content}
+          data={sectionData}
+          dataKey={section.data_key}
+          height={section.height}
+          bare={embedded}
         />
       ) : section.kind === 'json_render' ? (
         <DeckSurfaceSection

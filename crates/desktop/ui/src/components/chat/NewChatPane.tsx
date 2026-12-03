@@ -2,7 +2,7 @@ import { Capability, Unavailable, useSupported, useQuerySupport } from '@/rpc/ca
 import { privateRequirements, endlessRequirements, logRequirements } from './requirements'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type UseNavigateResult, useNavigate } from '@tanstack/react-router'
-import { Box, Check, ChevronDown, ChevronRight, Folder, HatGlasses, Loader2, Plug, Plus, Pyramid } from 'lucide-react'
+import { Box, Check, ChevronDown, ChevronRight, Cpu, Folder, HatGlasses, Loader2, Plus, Pyramid } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Composer, type DraftCreate } from '@/components/chat/Composer'
 import { ModePicker } from '@/components/chat/ModePicker'
@@ -421,7 +421,7 @@ export function HarnessBar({
       contentClassName="w-[min(22rem,calc(100vw-2rem))]"
       trigger={
         <>
-          <Plug className="size-4 shrink-0" aria-hidden="true" />
+          <Cpu className="size-4 shrink-0" aria-hidden="true" />
           <HarnessGlyph agent={chosen.id} className="size-3 shrink-0" />
         </>
       }

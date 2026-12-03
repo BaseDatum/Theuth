@@ -291,6 +291,8 @@ pub(crate) fn validate(v: &Value) -> Result<Spec, Vec<SpecError>> {
                     }
                 }
             }
+            Component::Model3D(m) => model3d(m, &format!("{p}/props"), &mut errs),
+            Component::Scene3D(s) => scene3d_props(s, &format!("{p}/props"), &mut errs),
             _ => {}
         }
         elements.insert(
@@ -1634,6 +1636,107 @@ fn reach<'a>(
     stack.pop();
 }
 
+// ---- 236 Native 3D layer validation (Model3D, Scene3D) ----
+
+const MODEL3D_VIEWS: [&str; 7] = ["iso", "front", "back", "left", "right", "top", "hero"];
+const MAX_MODEL3D_ARTIFACT_CHARS: usize = 512;
+const MAX_3D_CAPTION_CHARS: usize = 400;
+const MIN_3D_HEIGHT: u32 = 160;
+const MAX_3D_HEIGHT: u32 = 1200;
+
+fn model3d(m: &Model3DProps, p: &str, errs: &mut Vec<SpecError>) {
+    let trimmed = m.artifact.trim();
+    if trimmed.is_empty() {
+        errs.push(err(&format!("{p}/artifact"), "artifact must not be empty"));
+    } else if m.artifact.chars().count() > MAX_MODEL3D_ARTIFACT_CHARS {
+        errs.push(err(
+            &format!("{p}/artifact"),
+            format!(
+                "{} characters, limit {MAX_MODEL3D_ARTIFACT_CHARS}",
+                m.artifact.chars().count()
+            ),
+        ));
+    }
+    if let Some(view) = &m.view
+        && !MODEL3D_VIEWS.contains(&view.as_str())
+    {
+        errs.push(err(
+            &format!("{p}/view"),
+            format!("expected one of {}", MODEL3D_VIEWS.join(", ")),
+        ));
+    }
+    if let Some(h) = m.height
+        && !(MIN_3D_HEIGHT..=MAX_3D_HEIGHT).contains(&h)
+    {
+        errs.push(err(
+            &format!("{p}/height"),
+            format!("expected {MIN_3D_HEIGHT}..={MAX_3D_HEIGHT}"),
+        ));
+    }
+    if let Some(c) = &m.caption
+        && c.chars().count() > MAX_3D_CAPTION_CHARS
+    {
+        errs.push(err(
+            &format!("{p}/caption"),
+            format!(
+                "{} characters, limit {MAX_3D_CAPTION_CHARS}",
+                c.chars().count()
+            ),
+        ));
+    }
+}
+
+fn scene3d_props(s: &Scene3DProps, p: &str, errs: &mut Vec<SpecError>) {
+    if let Some(h) = s.height
+        && !(MIN_3D_HEIGHT..=MAX_3D_HEIGHT).contains(&h)
+    {
+        errs.push(err(
+            &format!("{p}/height"),
+            format!("expected {MIN_3D_HEIGHT}..={MAX_3D_HEIGHT}"),
+        ));
+    }
+    if let Some(c) = &s.caption
+        && c.chars().count() > MAX_3D_CAPTION_CHARS
+    {
+        errs.push(err(
+            &format!("{p}/caption"),
+            format!(
+                "{} characters, limit {MAX_3D_CAPTION_CHARS}",
+                c.chars().count()
+            ),
+        ));
+    }
+    if let Ok(bytes) = serde_json::to_vec(&s.spec)
+        && bytes.len() > MAX_SCENE3D_BYTES
+    {
+        errs.push(err(
+            &format!("{p}/spec"),
+            format!(
+                "spec is {} bytes, exceeding cap of {MAX_SCENE3D_BYTES} bytes",
+                bytes.len()
+            ),
+        ));
+    }
+    if let Err(e) = validate_scene3d(&s.spec) {
+        let at = if e.path.is_empty() {
+            format!("{p}/spec")
+        } else {
+            format!("{p}/spec{}", e.path)
+        };
+        errs.push(err(&at, e.message));
+    }
+}
+
+/// Parse and validate an inline `.scene3d` JSON string (≤ 256 KiB, contract §2).
+pub(crate) fn parse_and_validate_scene3d(raw: &str) -> Result<Scene3d, SpecError> {
+    theuth_3d_spec::spec::parse(raw.as_bytes()).map_err(|e| err(&e.at, e.msg))
+}
+
+/// Validate a [`Scene3d`] against contract §2 caps and legality rules.
+pub(crate) fn validate_scene3d(scene: &Scene3d) -> Result<(), SpecError> {
+    theuth_3d_spec::spec::validate(scene).map_err(|e| err(&e.at, e.msg))
+}
+
 /// Check `v` against the subset of JSON Schema schemars emits for the props structs:
 /// `type` (string or list), `const`/`enum`, `anyOf`/`oneOf` (how it spells a nullable
 /// or documented enum), `minimum`/`maximum`, `items`, `properties` + `required` +
@@ -2299,6 +2402,105 @@ mod tests {
                 "/elements/x/props/items/0/when: \"Q1\" is not an ISO date (YYYY-MM-DD) or datetime (RFC 3339)",
                 "/elements/x/props/items/1/until: until \"2026-10-01\" is before when \"2026-10-02\"",
             ]
+        );
+    }
+
+    #[test]
+    fn model3d_and_scene3d_validate_props_and_caps() {
+        assert!(
+            crate::parse(&body(
+                "Model3D",
+                json!({
+                    "artifact": "artifacts/flange.glb",
+                    "view": "iso",
+                    "height": 420,
+                    "caption": "40x30x4 mm flange",
+                    "wireframe": false,
+                    "measure": true
+                })
+            ))
+            .is_ok()
+        );
+        assert_eq!(
+            messages(
+                "Model3D",
+                json!({ "artifact": "   ", "view": "spin", "caption": "x".repeat(401) })
+            ),
+            [
+                "/elements/x/props/artifact: artifact must not be empty",
+                "/elements/x/props/caption: 401 characters, limit 400",
+                "/elements/x/props/view: expected one of iso, front, back, left, right, top, hero",
+            ]
+        );
+        assert_eq!(
+            paths(&body(
+                "Model3D",
+                json!({ "artifact": "a.glb", "height": 100 })
+            )),
+            ["/elements/x/props/height"]
+        );
+        assert_eq!(
+            paths(&body(
+                "Model3D",
+                json!({ "artifact": "a".repeat(513) })
+            )),
+            ["/elements/x/props/artifact"]
+        );
+
+        let valid_scene = json!({
+            "v": 1,
+            "title": "Residuals",
+            "camera": { "mode": "perspective", "target": [0, 0, 0], "distance": 4.2, "yaw": 35, "pitch": 18, "fov": 42 },
+            "layers": [
+                { "kind": "points", "points": [[0.1, 0.2, 0.3], [1.0, 2.0, 3.0]], "color": "#7fb2ff", "size": 3 }
+            ]
+        });
+        assert!(
+            crate::parse(&body(
+                "Scene3D",
+                json!({ "spec": valid_scene, "height": 380, "caption": "Station residuals" })
+            ))
+            .is_ok()
+        );
+
+        let bad_version = json!({
+            "v": 2,
+            "camera": { "mode": "perspective", "target": [0, 0, 0], "distance": 4.2, "yaw": 35, "pitch": 18 },
+            "layers": [{ "kind": "points", "points": [[0, 0, 0]], "color": "#7fb2ff" }]
+        });
+        assert_eq!(
+            messages("Scene3D", json!({ "spec": bad_version })),
+            ["/elements/x/props/spec/v: unsupported scene version 2 (expected 1)"]
+        );
+
+        let bad_hex = json!({
+            "v": 1,
+            "camera": { "mode": "ortho", "target": [0, 0, 0], "distance": 4.2, "yaw": 35, "pitch": 18 },
+            "layers": [{ "kind": "points", "points": [[0, 0, 0]], "color": "#fff" }]
+        });
+        assert_eq!(
+            messages("Scene3D", json!({ "spec": bad_hex })),
+            ["/elements/x/props/spec/layers/0/color: invalid hex colour '#fff' (expected #rrggbb)"]
+        );
+
+        let bad_ortho_fov = json!({
+            "v": 1,
+            "camera": { "mode": "ortho", "target": [0, 0, 0], "distance": 4.2, "yaw": 35, "pitch": 18, "fov": 45 },
+            "layers": [{ "kind": "points", "points": [[0, 0, 0]], "color": "#7fb2ff" }]
+        });
+        assert_eq!(
+            messages("Scene3D", json!({ "spec": bad_ortho_fov })),
+            ["/elements/x/props/spec/camera/fov: fov is only valid for perspective cameras"]
+        );
+
+        let bad_graph_edge = json!({
+            "v": 1,
+            "camera": { "mode": "perspective", "target": [0, 0, 0], "distance": 4.2, "yaw": 0, "pitch": 10 },
+            "layers": [{ "kind": "graph", "nodes": [{ "id": "a" }], "edges": [{ "from": "a", "to": "missing" }] }]
+        });
+        assert_eq!(
+            messages("Scene3D", json!({ "spec": bad_graph_edge })),
+            ["/elements/x/props/spec/layers/0/edges/0/to: edge references unknown node 'missing'"]
         );
     }
 }

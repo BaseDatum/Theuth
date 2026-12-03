@@ -1,0 +1,42 @@
+[package]
+name = "theuth-3d"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Native 3D layer facade: scene interchange, bounded forma kernel, CPU/GPU picture paths, and runtime tools (design doc 236)"
+
+[dependencies]
+forma-core = { workspace = true }
+forma-lang = { workspace = true }
+theuth-3d-spec = { workspace = true }
+artifact = { workspace = true }
+platform = { workspace = true }
+runtime = { workspace = true }
+tools = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+bytemuck = { workspace = true }
+futures = { workspace = true }
+kameo = { workspace = true }
+parking_lot = { workspace = true }
+png = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+ts-rs = { workspace = true, optional = true }
+wgpu = { workspace = true }
+
+[dev-dependencies]
+figment = { workspace = true }
+tempfile = "3"
+tokio-util = { workspace = true }
+
+[features]
+ts = ["dep:ts-rs", "theuth-3d-spec/ts"]
+
+[lints]
+workspace = true

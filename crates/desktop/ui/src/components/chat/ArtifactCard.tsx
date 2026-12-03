@@ -7,6 +7,7 @@ import { queryKeys } from "@/lib/rpc";
 import { SendDialog } from "@/components/library/secrets/SendDialog";
 import {
   AppWindow,
+  Box,
   File,
   FileArchive,
   FileX,
@@ -62,10 +63,12 @@ import { ChatPicker } from "@/components/notes/ChatPicker";
 import { AddToWhiteboard } from "@/components/whiteboard/AddToWhiteboard";
 import { cardFromArtifact } from "@/components/whiteboard/place-elsewhere";
 import { attachTo, toRef } from "@/lib/attach";
-import { Img } from "./Attachments";
+import { Img, useFileUrl } from "./Attachments";
+import { isModelKind, modelPreviewSidecar } from "@/components/model3d/rpc";
 import { RemoveButton } from "./MessageAssistant";
 import { HtmlPage, capFromArgs } from "./HtmlPage";
 import { showArtifact } from "@/components/tiles/open";
+import { toolCardFill } from "./tool-card";
 
 type Tool = Extract<Entry, { kind: "tool" }>;
 
@@ -82,6 +85,8 @@ export const TEXT_KINDS: Record<Kind, boolean> = {
   app: true,
   archive: false,
   mermaid: true,
+  model: false,
+  scene: false,
 };
 
 /** One lucide glyph per kind; the card slot, the explorer's thumbs and its kind chips share it. */
@@ -97,6 +102,8 @@ export const GLYPH: Record<Kind, typeof File> = {
   app: LayoutGrid,
   archive: FileArchive,
   mermaid: Workflow,
+  model: Box,
+  scene: Box,
 };
 
 const fail = (e: unknown) =>
@@ -389,10 +396,36 @@ export function Progress({
   );
 }
 
+/** Preview thumbnail for a 3D model card: renders `preview.png` sidecar, falling back to the Box glyph if absent. */
+function ModelThumb({ path, session, box }: { path: string; session?: string; box: string }) {
+  const src = useFileUrl(path, session);
+  const [broken, setBroken] = useState(false);
+  if (src === null) return <div className={cn(box, "animate-pulse")} />;
+  if (src === "" || broken) {
+    return (
+      <div className={cn(box, "flex items-center justify-center text-fg-tertiary")}>
+        <Box className="size-6" />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      onError={() => setBroken(true)}
+      className={cn(box, "object-contain")}
+    />
+  );
+}
+
 /** The 56×72 slot: preview PNG, the image itself, the first 6 lines, or a kind glyph. */
 function Preview({ a, text }: { a: Artifact; text: string | null }) {
   const box = "h-[72px] w-14 shrink-0 overflow-hidden rounded-lg bg-layer-2";
   const owner = privateOwner(a.session);
+  if (isModelKind(a.kind)) {
+    const thumb = a.preview ?? modelPreviewSidecar(a.path);
+    if (thumb) return <ModelThumb path={thumb} session={owner} box={box} />;
+  }
   if (a.preview)
     return (
       <Img path={a.preview} session={owner} className={cn(box, "object-cover object-top")} />
@@ -411,7 +444,7 @@ function Preview({ a, text }: { a: Artifact; text: string | null }) {
       </pre>
     );
   }
-  const Glyph = GLYPH[a.kind];
+  const Glyph = GLYPH[a.kind] ?? File;
   return (
     <div
       className={cn(box, "flex items-center justify-center text-fg-tertiary")}
@@ -506,7 +539,8 @@ function Frame({
     <div
       role={onClick ? "button" : undefined}
       className={cn(
-        "my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm",
+        "my-2 min-w-0 rounded-xl border border-border-subtle px-4 py-3 text-sm",
+        toolCardFill,
         onClick && "cursor-pointer hover:border-border-strong",
       )}
       onClick={click}

@@ -563,6 +563,38 @@ export function computeSectionBindReport(
       : { ...base, status: 'bound' }
   }
 
+  if (section.kind === 'model_3d') {
+    const placeholders = extractPlaceholderPaths(section.content)
+    if (!bind && placeholders.length === 0) {
+      return { ...base, status: 'static' }
+    }
+    const sliceRes = resolveBindPath(frame, bind)
+    if (!sliceRes.hasFrame) {
+      return { ...base, status: 'no_frame', detail: 'Waiting for first live frame' }
+    }
+    if (bind && !sliceRes.found) {
+      return { ...base, status: 'missing_key', detail: `Key "${bind}" not found in frame` }
+    }
+    const target = bind ? sliceRes.value : frame
+    if (placeholders.length > 0) {
+      const missing = placeholders.filter((p) => {
+        if (resolveBindPath(target, p).found) return false
+        if (p.startsWith('data.') && target && typeof target === 'object' && !Array.isArray(target) && !Object.hasOwn(target, 'data')) {
+          return !resolveBindPath(target, p.slice('data.'.length)).found
+        }
+        return true
+      })
+      if (missing.length > 0) {
+        return {
+          ...base,
+          status: 'missing_key',
+          detail: `Missing placeholder path: ${missing.join(', ')}`,
+        }
+      }
+    }
+    return { ...base, status: 'bound' }
+  }
+
   if (section.kind === 'note') {
     const placeholders = extractPlaceholderPaths(section.content)
     if (bind) {

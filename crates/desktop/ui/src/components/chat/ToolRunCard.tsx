@@ -14,6 +14,7 @@ import { Source } from './MessageTool'
 import { PeerGroup } from './PeerGroup'
 import { toolKey, useDisclosed } from './disclosure'
 import { labelKind } from './peer-identity'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -300,9 +301,65 @@ export const ToolRunCard = memo(function ToolRunCard({ run, prompts, session }: 
   return run[0]?.kind === 'peer' && !isJob(run[0]) ? <PeerGroup run={run as Peer[]} session={session} /> : <ToolRun run={run} prompts={prompts} session={session} />
 })
 
+/** Status line under a collapsed run header: muted like a collapsed Thought row, except the leading ✓/✗ keeps its tone. */
+function RunHint({ hint, tick }: { hint: string; tick: boolean }) {
+  const glyph = hint[0] === '✗' || hint[0] === '✓' ? hint[0] : null
+  return (
+    <div data-tool-hint="" className={cn('w-full truncate pl-6 font-mono text-xs text-fg-secondary', tick && 'tool-hint-tick')}>
+      {glyph ? (
+        <>
+          <span className={glyph === '✗' ? 'text-danger' : 'text-success'}>{glyph}</span>
+          {hint.slice(1)}
+        </>
+      ) : (
+        hint
+      )}
+    </div>
+  )
+}
+
+function runShellClass(open: boolean, failed: boolean, foldIn: boolean) {
+  return cn(
+    open
+      ? ['my-2 min-w-0 rounded-xl border px-4 py-3 text-sm', toolCardFill, failed ? 'border-danger-border' : 'border-border-subtle']
+      : 'min-w-0 py-1 text-sm',
+    foldIn && 'tool-run-fold-in',
+  )
+}
+
+function RunToggle({
+  open,
+  onToggle,
+  text,
+  running,
+  failed,
+  hint,
+  hintTick,
+}: {
+  open: boolean
+  onToggle: () => void
+  text: string
+  running: boolean
+  failed: boolean
+  hint: string | null
+  hintTick: boolean
+}) {
+  return (
+    <button type="button" className="group flex w-full min-w-0 flex-col gap-1 text-left" aria-expanded={open} onClick={onToggle}>
+      <div className={cn('flex items-center gap-2', open ? ['font-medium', failed && 'text-danger'] : 'text-fg-secondary group-hover:text-foreground')}>
+        <ChevronRight className={cn('size-4 shrink-0 transition-transform duration-200', open && 'rotate-90')} />
+        {open && <Wrench className="size-3.5 shrink-0 text-fg-secondary" />}
+        <span className="min-w-0 truncate">{text}</span>
+        {running && <ToolSpinner />}
+      </div>
+      {hint && !open && <RunHint key={hintTick ? hint : undefined} hint={hint} tick={hintTick} />}
+    </button>
+  )
+}
+
 /** One card for a run of consecutive tool calls (70 TOOL-COLLAPSE), or a fold of python cells and tool rows
- * (`foldTools`): collapsed by default to a live status line, expanded to the same cards the transcript shows
- * ungrouped, each cell as its `> code` row followed by its calls. Open state lives in the disclosure store keyed by the
+ * (`foldTools`): collapsed by default to a flat row matching a collapsed Thought, expanded to the card and the same
+ * cards the transcript shows ungrouped, each cell as its `> code` row followed by its calls. Open state lives in the disclosure store keyed by the
  * first call id (a job result's entry id when the run starts with one), so it survives the settled reload (new entry
  * ids, same call ids) and a group that becomes the head of a fold keeps its state; until the user toggles the run it is
  * open whenever a member's own card is (`toolKey`, a job card's `peer`, a later cell's group `run|<call id>`), so the
@@ -325,31 +382,8 @@ function ToolRun({ run, prompts, session }: { run: Run; prompts: Prompt[] | null
   const fold = useToolFold(open, pulseAbsorb)
   return (
     <>
-      <div
-        ref={headerRef}
-        className={cn(
-          'my-2 min-w-0 rounded-xl border bg-layer-1 px-4 py-3 text-sm',
-          failed ? 'border-danger-border' : 'border-border-subtle',
-          foldIn && 'tool-run-fold-in',
-        )}
-      >
-        <button type="button" className="flex w-full min-w-0 flex-col gap-1 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <div className={cn('flex items-center gap-2 font-medium', failed && 'text-danger')}>
-            <ChevronRight className={cn('size-4 shrink-0 transition-transform duration-200', open && 'rotate-90')} />
-            <Wrench className="size-3.5 shrink-0 text-fg-secondary" />
-            <span className="min-w-0 truncate">{text}</span>
-            {running && <ToolSpinner />}
-          </div>
-          {hint && !open && (
-            <div
-              key={hintTick ? hint : undefined}
-              data-tool-hint=""
-              className={cn('w-full truncate pl-6 font-mono text-xs', hint.startsWith('✗') ? 'text-danger' : 'text-success', hintTick && 'tool-hint-tick')}
-            >
-              {hint}
-            </div>
-          )}
-        </button>
+      <div ref={headerRef} className={runShellClass(open, failed, foldIn)}>
+        <RunToggle open={open} onToggle={() => setOpen(!open)} text={text} running={running} failed={failed} hint={hint} hintTick={hintTick} />
         {run.map(
           (e) =>
             isPythonCall(e) &&
@@ -373,7 +407,7 @@ function ToolRun({ run, prompts, session }: { run: Run; prompts: Prompt[] | null
           >
             {run.map((e) =>
               isPythonCall(e) ? (
-                <div key={e.id} className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 pb-3 text-sm">
+                <div key={e.id} className={cn('my-2 min-w-0 rounded-xl border border-border-subtle px-4 pb-3 text-sm', toolCardFill)}>
                   <CellCode call={e} />
                 </div>
               ) : (
@@ -433,31 +467,8 @@ function PythonGroup({ group, prompts, session }: { group: Run; prompts: Prompt[
   const fold = useToolFold(open, pulseAbsorb)
   return (
     <>
-      <div
-        ref={headerRef}
-        className={cn(
-          'my-2 min-w-0 rounded-xl border bg-layer-1 px-4 py-3 text-sm',
-          failed ? 'border-danger-border' : 'border-border-subtle',
-          foldIn && 'tool-run-fold-in',
-        )}
-      >
-        <button type="button" className="flex w-full min-w-0 flex-col gap-1 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <div className={cn('flex items-center gap-2 font-medium', failed && 'text-danger')}>
-            <ChevronRight className={cn('size-4 shrink-0 transition-transform duration-200', open && 'rotate-90')} />
-            <Wrench className="size-3.5 shrink-0 text-fg-secondary" />
-            <span className="min-w-0 truncate">{text}</span>
-            {running && <ToolSpinner />}
-          </div>
-          {hint && !open && (
-            <div
-              key={hintTick ? hint : undefined}
-              data-tool-hint=""
-              className={cn('w-full truncate pl-6 font-mono text-xs', hint.startsWith('✗') ? 'text-danger' : 'text-success', hintTick && 'tool-hint-tick')}
-            >
-              {hint}
-            </div>
-          )}
-        </button>
+      <div ref={headerRef} className={runShellClass(open, failed, foldIn)}>
+        <RunToggle open={open} onToggle={() => setOpen(!open)} text={text} running={running} failed={failed} hint={hint} hintTick={hintTick} />
         {open && (
           <div className="tool-code-reveal">
             <CellCode call={call} />

@@ -8,13 +8,20 @@ description = "Helpers the Signal, Slack and Telegram adapters share: command fo
 
 [dependencies]
 agent = { workspace = true }
+artifact = { workspace = true }
 runtime = { workspace = true }
 platform = { workspace = true }
+theuth-3d = { workspace = true }
 tools = { workspace = true }
 kameo = { workspace = true }
 anyhow = { workspace = true }
+image = { workspace = true }
 serde_json = { workspace = true }
+tokio = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

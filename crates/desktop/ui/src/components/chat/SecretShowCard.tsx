@@ -26,6 +26,7 @@ import { cn } from '@/lib/utils'
 import type { Entry } from '@/store/sessions'
 import { ToolSpinner } from './Indicators'
 import { useNextPick } from './NextSteps'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -401,7 +402,8 @@ export function SecretShowCardBody({
       data-secret-show-card={card.id}
       aria-label={`Secret card for ${card.title}`}
       className={cn(
-        'my-2 min-w-0 max-w-[520px] rounded-xl border border-border-subtle bg-layer-1 px-4 py-3.5 text-sm',
+        'my-2 min-w-0 max-w-[520px] rounded-xl border border-border-subtle px-4 py-3.5 text-sm',
+        toolCardFill,
         expired && 'opacity-55',
       )}
     >
@@ -519,7 +521,7 @@ export const SecretShowCard = memo(function SecretShowCard({ tool, session }: { 
 
   if (running) {
     return (
-      <div className="my-2 flex max-w-[520px] items-center gap-2 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm text-fg-secondary">
+      <div className={cn('my-2 flex max-w-[520px] items-center gap-2 rounded-xl border border-border-subtle px-4 py-3 text-sm text-fg-secondary', toolCardFill)}>
         <KeyRound className="size-4 shrink-0" aria-hidden="true" />
         <span>Preparing secret card…</span>
         <ToolSpinner />
@@ -529,7 +531,7 @@ export const SecretShowCard = memo(function SecretShowCard({ tool, session }: { 
 
   if (tool.result?.isError) {
     return (
-      <div className="my-2 max-w-[520px] rounded-xl border border-danger-border bg-layer-1 px-4 py-3 text-sm">
+      <div className={cn('my-2 max-w-[520px] rounded-xl border border-danger-border px-4 py-3 text-sm', toolCardFill)}>
         <div className="flex items-center gap-2 font-medium text-danger">
           <KeyRound className="size-4 shrink-0" aria-hidden="true" />
           <span>Could not show secret</span>
@@ -541,7 +543,7 @@ export const SecretShowCard = memo(function SecretShowCard({ tool, session }: { 
 
   if (!loaded && cardId && api) {
     return (
-      <div className="my-2 flex max-w-[520px] items-center gap-2 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm text-fg-secondary">
+      <div className={cn('my-2 flex max-w-[520px] items-center gap-2 rounded-xl border border-border-subtle px-4 py-3 text-sm text-fg-secondary', toolCardFill)}>
         <KeyRound className="size-4 shrink-0" aria-hidden="true" />
         <span>Loading secret card…</span>
         <ToolSpinner />

@@ -1,12 +1,13 @@
 // §8.5 renderers by kind (live LOD). Each fills the card's body; the chrome (title bar, shield, ink, scrubber) is
 // CardNode's. Heavy live views (pages) are budgeted by lod.ts; terminals never run live on the canvas, and a web card
 // only while entered (a native view over it, WebCard.tsx); otherwise it shows its stored snapshot.
-import { AppWindow, FileCode2, FileDiff, FileText, Globe, Image as ImageIcon, Layers, LayoutDashboard, ListTodo, MessageSquare, Shapes, StickyNote, Terminal as TerminalIcon, type LucideIcon } from 'lucide-react'
+import { AppWindow, Box, FileCode2, FileDiff, FileText, Globe, Image as ImageIcon, Layers, LayoutDashboard, ListTodo, MessageSquare, Shapes, StickyNote, Terminal as TerminalIcon, type LucideIcon } from 'lucide-react'
 import { Component, lazy, memo, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { CustomRendererProps } from 'streamdown'
 import { useFileUrl } from '@/components/chat/Attachments'
 import { BareSurface } from '@/components/chat/surface/bare'
+import type { ViewPreset } from '@/components/model3d/camera'
 import { privateOwner } from '@/lib/private'
 import { useApi } from '@/lib/rpc'
 import type { DiffSpec } from '@/rpc/bindings/method.artifact.input'
@@ -31,14 +32,16 @@ const ViewCard = lazy(() => import('./ViewCard'))
 const TaskCardBody = lazy(() => import('./TaskCard'))
 // Lazy: shares the live DeckView + per-Deck subscription with `/decks/$id`, never mutating the whiteboard Y.Doc.
 const DeckCardBody = lazy(() => import('@/components/decks/DeckCardBody'))
+// Lazy: keeps three.js / r3f / drei out of the main whiteboard chunk (design 236 §6.3, §8.4).
+const Model3DView = lazy(() => import('@/components/model3d/Model3DView').then((m) => ({ default: m.Model3DView })))
 
 export const KIND_ICON: Record<CardKind, LucideIcon> = {
   page: AppWindow, diagram: Shapes, note: FileText, excerpt: FileCode2, diff: FileDiff, terminal: TerminalIcon,
-  web: Globe, image: ImageIcon, sticky: StickyNote, session: MessageSquare, view: LayoutDashboard, task: ListTodo, deck: Layers,
+  web: Globe, image: ImageIcon, sticky: StickyNote, session: MessageSquare, view: LayoutDashboard, task: ListTodo, deck: Layers, model: Box,
 }
 export const KIND_NAME: Record<CardKind, string> = {
   page: 'page', diagram: 'diagram', note: 'note', excerpt: 'excerpt', diff: 'diff', terminal: 'terminal',
-  web: 'web', image: 'image', sticky: 'sticky', session: 'session', view: 'app view', task: 'task', deck: 'deck',
+  web: 'web', image: 'image', sticky: 'sticky', session: 'session', view: 'app view', task: 'task', deck: 'deck', model: '3D model',
 }
 
 const fence = (code: string, language: string) => ({ code, isIncomplete: false, language }) as unknown as CustomRendererProps
@@ -295,6 +298,23 @@ export const LiveBody = memo(function LiveBody({ card, source, editing }: { card
         <Suspense fallback={<Pending />}>
           <DeckCardBody deckId={source.deck} section={source.section} snapshotId={source.snapshot_id} interactive={editing} />
         </Suspense>
+      )
+    case 'model':
+      // 236 §8.4: 3D model card orbits via the same Model3DView inside BareSurface (no inner card chrome).
+      return (
+        <div className="absolute inset-0 overflow-hidden" data-model-card-body>
+          <BareSurface.Provider value>
+            <Suspense fallback={<Pending />}>
+              <Model3DView
+                artifact={source.artifact}
+                view={(source.view as ViewPreset | undefined) ?? 'iso'}
+                height={source.height}
+                name={card.title || undefined}
+                bare
+              />
+            </Suspense>
+          </BareSurface.Provider>
+        </div>
       )
   }
 })

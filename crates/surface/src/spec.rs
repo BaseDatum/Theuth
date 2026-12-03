@@ -30,7 +30,7 @@ pub struct Element {
     pub children: Vec<String>,
 }
 
-/// Catalog v1: sixty components, adjacently tagged as `{"type": Name, "props": {...}}`.
+/// Catalog v1: sixty-two components, adjacently tagged as `{"type": Name, "props": {...}}`.
 ///
 /// Declaration order is the catalog order shown to the model.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -105,6 +105,10 @@ pub enum Component {
     Sparkline(SparklineProps),
     /// Rows × columns of cells shaded by value.
     Heatmap(HeatmapProps),
+    /// A 3D model artifact, turned by the reader (design 236 §8.2).
+    Model3D(Model3DProps),
+    /// A 3D data scene: points, lines, surfaces, graphs (design 236 §8.2).
+    Scene3D(Scene3DProps),
     /// A person: name, role, contact, initials avatar.
     Person(PersonProps),
     /// Files with kind and size.
@@ -2241,4 +2245,70 @@ pub struct ResultBannerProps {
     pub empty_text: Option<String>,
     /// Optional declared action name to filter displayed results.
     pub action_filter: Option<String>,
+}
+
+// ---- 236 Native 3D layer (Model3D, Scene3D) ----
+
+/// `Model3D` props (design 236 §8.2, contract §7): references a model artifact, never raw bytes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct Model3DProps {
+    /// Artifact id or path; never raw bytes.
+    pub artifact: String,
+    /// Camera preset (`iso`, `front`, `back`, `left`, `right`, `top`, `hero`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    /// Viewer height in CSS px (`160..=1200`, default 420).
+    #[schemars(range(min = 160, max = 1200))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Caption shown beneath the viewer (≤ 400 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    /// Render meshes in wireframe mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wireframe: Option<bool>,
+    /// Enable surface measurement tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure: Option<bool>,
+}
+
+/// `Scene3D` props (design 236 §8.2, contract §7): inline `.scene3d` specification.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct Scene3DProps {
+    /// Inline `.scene3d` specification (≤ 256 KiB).
+    pub spec: Scene3d,
+    /// Viewer height in CSS px (`160..=1200`, default 420).
+    #[schemars(range(min = 160, max = 1200))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Caption shown beneath the viewer (≤ 400 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+}
+
+/// Canonical `.scene3d` types re-exported from leaf crate [`theuth_3d_spec`] (contract §2).
+pub use theuth_3d_spec::{
+    Axes as SceneAxes, AxisLabel as SceneAxisLabel, BarItem as SceneBarItem,
+    BarsLayer as SceneBarsLayer, Camera as SceneCamera, CameraMode as SceneCameraMode,
+    Color as SceneColor, GraphEdge as SceneGraphEdge, GraphLayer as SceneGraphLayer,
+    GraphNode as SceneGraphNode, Grid as SceneGrid, LabelItem as SceneLabelItem,
+    LabelsLayer as SceneLabelsLayer, Layer as SceneLayer, Legend as SceneLegend,
+    LegendItem as SceneLegendItem, LinesLayer as SceneLinesLayer,
+    MAX_SPEC_BYTES as MAX_SCENE3D_BYTES, MeshLayer as SceneMeshLayer,
+    PointsLayer as ScenePointsLayer, Ramp as SceneRamp, SCENE_VERSION as SCENE3D_VERSION,
+    Scene3d, SurfaceLayer as SceneSurfaceLayer, ValueField as SceneValueField,
+};
+
+/// Validate a [`Scene3d`] against contract §2 caps and legality rules.
+pub fn validate_scene3d(scene: &Scene3d) -> Result<(), crate::SpecError> {
+    crate::validate::validate_scene3d(scene)
+}
+
+/// Parse and validate inline `.scene3d` JSON bytes (≤ 256 KiB, contract §2).
+pub fn parse_and_validate_scene3d(raw: &str) -> Result<Scene3d, crate::SpecError> {
+    crate::validate::parse_and_validate_scene3d(raw)
 }

@@ -1361,6 +1361,48 @@ pub(crate) fn check_source(
                 }
             }
         }
+        Source::Model {
+            artifact,
+            view,
+            height,
+        } => {
+            if artifact.chars().any(|c| c.is_control()) {
+                return Err(format!(
+                    "model card artifact {} contains invalid control characters",
+                    outline::quote(artifact, 80)
+                ));
+            }
+            let a = artifact.trim();
+            if a.is_empty() || a.chars().count() > 512 {
+                return Err(format!(
+                    "model card artifact must be 1..=512 characters, got {}",
+                    a.chars().count()
+                ));
+            }
+            *artifact = a.to_owned();
+            if let Some(v) = view {
+                let vw = v.trim();
+                const VIEWS: [&str; 7] = ["iso", "front", "back", "left", "right", "top", "hero"];
+                if vw.is_empty() {
+                    *view = None;
+                } else if VIEWS.contains(&vw) {
+                    *v = vw.to_owned();
+                } else {
+                    return Err(format!(
+                        "model card view {} must be one of {}",
+                        outline::quote(vw, 40),
+                        VIEWS.join(", ")
+                    ));
+                }
+            }
+            if let Some(h) = *height
+                && !(160..=1200).contains(&h)
+            {
+                return Err(format!(
+                    "model card height {h} must be in 160..=1200 px"
+                ));
+            }
+        }
         _ => {}
     }
     Ok(s)

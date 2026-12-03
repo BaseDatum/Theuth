@@ -14,6 +14,7 @@ type Shape =
   | { kind: 'enum'; values: unknown[] }
   | { kind: 'array'; items: Shape }
   | { kind: 'object'; required: Record<string, Shape>; optional: Record<string, Shape> }
+  | { kind: 'unknown' }
 
 interface Node {
   $ref?: string
@@ -94,6 +95,8 @@ function fromZod(s: z.ZodType): Shape {
       }
       return { kind: 'object', required, optional }
     }
+    case 'unknown':
+      return { kind: 'unknown' }
     default:
       throw new Error(`unsupported zod type: ${s.def.type}`)
   }
@@ -110,7 +113,22 @@ function rustComponents(): Record<string, Shape> {
     const name = (tag?.const ?? tag?.enum?.[0]) as string | undefined
     const props = v.properties?.props
     if (!name || !props) throw new Error(`malformed variant: ${JSON.stringify(v)}`)
-    out[name] = fromJson(props)
+    // Contract 236 §7: `Scene3D.props.spec` is `z.unknown()` in `catalog.ts` and validated at
+    // runtime via `validateScene3dSpec` so `parse.ts` stays free of the 7-layer `.scene3d` union.
+    if (name === 'Scene3D' && props.$ref) {
+      const target = defs[props.$ref.replace(/^#\/(\$defs|definitions)\//, '')]
+      if (!target) throw new Error(`unresolved ${props.$ref}`)
+      const required: Record<string, Shape> = {}
+      const optional: Record<string, Shape> = {}
+      const req = target.required ?? []
+      for (const [k, propNode] of Object.entries(target.properties ?? {})) {
+        const shape: Shape = k === 'spec' ? { kind: 'unknown' } : fromJson(propNode)
+        ;(req.includes(k) ? required : optional)[k] = shape
+      }
+      out[name] = { kind: 'object', required, optional }
+    } else {
+      out[name] = fromJson(props)
+    }
   }
   return out
 }
@@ -119,7 +137,7 @@ const rust = rustComponents()
 
 test('same component names as the Rust catalog', () => {
   expect([...COMPONENT_NAMES].sort()).toEqual(Object.keys(rust).sort())
-  expect(COMPONENT_NAMES).toHaveLength(60)
+  expect(COMPONENT_NAMES).toHaveLength(62)
 })
 
 test.each(Object.keys(rust))('%s props match the Rust catalog', (name) => {

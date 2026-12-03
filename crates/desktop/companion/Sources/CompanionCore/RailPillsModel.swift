@@ -2,12 +2,13 @@ import Foundation
 import TheuthKit
 
 /// Single-capsule companion rail mirroring the main app's collapsed sidebar rail (`Rail.tsx` / `AppSidebar.tsx`).
-/// Order: Broadcast · Inbox · New chat | Active · Pinned (when non-empty) · Projects (≤ 3, by recency) | Settings.
+/// Order: Broadcast · Inbox · New chat · Agents | Active · Pinned (when non-empty) · Projects (≤ 3, by recency) | Settings.
 public struct RailPills: Equatable, Sendable {
     public enum ItemKind: Equatable, Hashable, Sendable {
         case broadcast
         case inbox
         case newChat
+        case agents
         case active
         case pinned
         case project(String)
@@ -109,7 +110,7 @@ public struct RailPills: Equatable, Sendable {
         public var tooltip: String
         /// Inbox accent badge count; 0 means hidden.
         public var badge: Int
-        /// Active green dot bottom-right while any session runs.
+        /// Top-right green dot while something under this section runs (matches `Rail.tsx` `SectionDot`).
         public var runningDot: Bool
         /// Project Lucide icon name (from `ProjectStyle.icon`; nil defaults to `Folder`).
         public var iconName: String?
@@ -118,11 +119,30 @@ public struct RailPills: Equatable, Sendable {
         /// Non-nil for sections that open a hover popover (Active, Pinned, Projects).
         public var popover: PopoverSection?
 
+        /// Canonical Lucide icon name mirroring `AppSidebar.tsx` / `Rail.tsx`.
+        public var lucideIconName: String {
+            switch kind {
+            case .broadcast: return "Megaphone"
+            case .inbox: return "Bird"
+            case .newChat: return "MessageCircle"
+            case .agents: return "Feather"
+            case .active: return "Zap"
+            case .pinned: return "Pin"
+            case .project:
+                if let raw = iconName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                    return raw
+                }
+                return "Folder"
+            case .settings: return "Settings"
+            }
+        }
+
         public var id: String {
             switch kind {
             case .broadcast: return "broadcast"
             case .inbox: return "inbox"
             case .newChat: return "newChat"
+            case .agents: return "agents"
             case .active: return "active"
             case .pinned: return "pinned"
             case .project(let name): return "project:\(name)"
@@ -393,6 +413,7 @@ public struct RailPills: Equatable, Sendable {
                 badge: needsYouCount
             ),
             Item(kind: .newChat, group: .top, label: "New chat", tooltip: "New chat"),
+            Item(kind: .agents, group: .top, label: "Agents", tooltip: "Agents"),
             Item(
                 kind: .active,
                 group: .middle,
@@ -416,6 +437,7 @@ public struct RailPills: Equatable, Sendable {
                     group: .middle,
                     label: "Pinned",
                     tooltip: chatCountTip("Pinned", pinnedRows.count),
+                    runningDot: pinnedRows.contains { $0.runningSubagentCount > 0 },
                     popover: PopoverSection(
                         kind: .pinned,
                         title: "Pinned",
@@ -435,6 +457,7 @@ public struct RailPills: Equatable, Sendable {
                     group: .middle,
                     label: proj.name,
                     tooltip: chatCountTip(proj.name, proj.rows.count),
+                    runningDot: proj.rows.contains { $0.runningSubagentCount > 0 },
                     iconName: style?.icon,
                     colorKey: style?.color,
                     popover: PopoverSection(

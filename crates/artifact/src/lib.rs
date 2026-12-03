@@ -48,7 +48,7 @@ pub mod tools;
 pub mod webview;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use kameo::actor::Spawn;
 use kameo::message::{Context, Message};
@@ -87,6 +87,26 @@ pub use webview::{
 pub const ARTIFACT_ACTOR: &str = "artifact";
 /// Largest artifact, any kind (35 §9).
 pub const MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// Largest 3D model artifact (236 contract §6).
+pub const MAX_MODEL_BYTES: u64 = 16 * 1024 * 1024;
+/// Largest preview PNG sidecar (236 contract §6).
+pub const MAX_PNG_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Optional preview renderer hook registered by `theuth-3d` so `show{path: "*.glb"}`
+/// can synthesize `<id>.preview.png` without creating a crate cycle.
+pub type ModelPreviewFn =
+    Arc<dyn Fn(&[u8], &str) -> Result<Vec<u8>, String> + Send + Sync>;
+
+static MODEL_PREVIEW: OnceLock<ModelPreviewFn> = OnceLock::new();
+
+/// Install the process-wide 3D model preview callback (idempotent; first wins).
+pub fn install_model_preview(f: ModelPreviewFn) {
+    let _ = MODEL_PREVIEW.set(f);
+}
+
+pub(crate) fn model_preview_hook() -> Option<ModelPreviewFn> {
+    MODEL_PREVIEW.get().cloned()
+}
 
 /// `artifact:` config section (35 §10).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -134,6 +154,10 @@ pub enum Kind {
     Archive,
     /// `mmd`, `mermaid`: a standalone diagram source.
     Mermaid,
+    /// `glb`, `gltf`, `stl`, `3mf`: a 3D model artifact (design doc 236 §8.1).
+    Model,
+    /// `scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).
+    Scene,
     /// Anything else: download only.
     File,
 }
@@ -152,6 +176,8 @@ impl Kind {
             Self::App => "app",
             Self::Archive => "archive",
             Self::Mermaid => "mermaid",
+            Self::Model => "model",
+            Self::Scene => "scene",
             Self::File => "file",
         }
     }
@@ -169,6 +195,8 @@ impl Kind {
             Self::App,
             Self::Archive,
             Self::Mermaid,
+            Self::Model,
+            Self::Scene,
             Self::File,
         ]
         .into_iter()
@@ -294,6 +322,29 @@ pub struct Commit {
     /// Compare-and-swap: insert only while this `call_id` is the latest
     /// version of `(session, name)`; `None` inserts unconditionally.
     pub expected_base: Option<String>,
+}
+
+/// `ask` → `Result<Artifact, CommitError>`: sibling of [`Commit`] for artifacts
+/// that also carry a `<id>.preview.png` sidecar and a stem-matched source sidecar
+/// such as `<id>.source.forma` (design doc 236 §4.1, contract §6).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CommitWithSidecars {
+    /// Owning session.
+    pub session: SessionId,
+    /// Record key: the publishing tool call.
+    pub call_id: String,
+    /// Artifact filename with extension (e.g. `flange.glb`).
+    pub name: String,
+    /// Card title.
+    pub title: String,
+    /// Rendering kind; the caller vouches for validation.
+    pub kind: Kind,
+    /// The artifact bytes.
+    pub bytes: Vec<u8>,
+    /// Optional `(suffix, bytes)` stored as `<id>.<suffix>` (e.g. `("source.forma", script)`).
+    pub source: Option<(String, Vec<u8>)>,
+    /// Optional PNG preview bytes stored as `<id>.preview.png`.
+    pub preview: Option<Vec<u8>>,
 }
 
 /// `ask` → `Result<Artifact, String>`: the record of one tool call.
@@ -505,6 +556,30 @@ impl Message<Commit> for ArtifactActor {
         };
         tokio::spawn(async move {
             tx.send(state.commit(m).await);
+        });
+        reply
+    }
+}
+
+impl Message<CommitWithSidecars> for ArtifactActor {
+    type Reply = DelegatedReply<Result<Artifact, CommitError>>;
+
+    async fn handle(
+        &mut self,
+        m: CommitWithSidecars,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let state = match self.stores.state_for(m.session) {
+            Ok(s) => s,
+            Err(e) => {
+                tx.send(Err(CommitError::Other(e)));
+                return reply;
+            }
+        };
+        tokio::spawn(async move {
+            tx.send(state.commit_with_sidecars(m).await);
         });
         reply
     }

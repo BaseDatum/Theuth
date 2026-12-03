@@ -11,10 +11,11 @@ DEFAULT_LUCIDE_DIR = "/Users/sky/Develop/skymoore/theuth/crates/desktop/ui/node_
 
 # (Swift case name, lucide-react ESM filename stem, optional project-style.ts key)
 ICONS = [
-    # Chrome & UI glyphs
+    # Chrome & UI glyphs (matches AppSidebar.tsx / Rail.tsx)
     ("megaphone", "megaphone", None),
-    ("inbox", "inbox", None),
-    ("squarePen", "square-pen", None),
+    ("bird", "bird", None),
+    ("messageCircle", "message-circle", None),
+    ("feather", "feather", None),
     ("zap", "zap", "Zap"),
     ("pin", "pin", None),
     ("settings", "settings", None),

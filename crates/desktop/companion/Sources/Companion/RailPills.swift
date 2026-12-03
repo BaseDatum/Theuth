@@ -18,7 +18,7 @@ struct RailAnchorKey: PreferenceKey {
 }
 
 /// Single-capsule rail mirroring the main app's collapsed sidebar rail:
-/// Broadcast · Inbox · New chat | Active · Pinned · Projects (≤ 3) | Settings.
+/// Broadcast · Inbox · New chat · Agents | Active · Pinned · Projects (≤ 3) | Settings.
 struct RailPillsView: View {
     var model: RailPills
     var collapsed: Bool
@@ -98,12 +98,12 @@ struct RailPillsView: View {
                     .allowsHitTesting(false)
             }
 
-            if item.kind == .active, item.runningDot {
+            if item.runningDot {
                 Circle()
                     .fill(Color.done)
                     .frame(width: 6, height: 6)
                     .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor).opacity(0.85), lineWidth: 1.5))
-                    .offset(x: 7.5, y: 7.5)
+                    .offset(x: 7.5, y: -7.5)
                     .allowsHitTesting(false)
             }
 
@@ -145,10 +145,13 @@ struct RailPillsView: View {
             LucideGlyph(icon: .megaphone, size: 17)
                 .foregroundColor(highlighted ? .primary : .secondary)
         case .inbox:
-            LucideGlyph(icon: .inbox, size: 17)
+            LucideGlyph(icon: .bird, size: 17)
                 .foregroundColor(highlighted ? .primary : .secondary)
         case .newChat:
-            LucideGlyph(icon: .squarePen, size: 17)
+            LucideGlyph(icon: .messageCircle, size: 17)
+                .foregroundColor(highlighted ? .primary : .secondary)
+        case .agents:
+            LucideGlyph(icon: .feather, size: 17)
                 .foregroundColor(highlighted ? .primary : .secondary)
         case .active:
             LucideGlyph(icon: .zap, size: 17)

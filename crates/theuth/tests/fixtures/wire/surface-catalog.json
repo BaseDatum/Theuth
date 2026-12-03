@@ -608,6 +608,40 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "Model3D"
+            },
+            "props": {
+              "$ref": "#/$defs/Model3DProps"
+            }
+          },
+          "required": [
+            "type",
+            "props"
+          ],
+          "description": "A 3D model artifact, turned by the reader (design 236 §8.2)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "Scene3D"
+            },
+            "props": {
+              "$ref": "#/$defs/Scene3DProps"
+            }
+          },
+          "required": [
+            "type",
+            "props"
+          ],
+          "description": "A 3D data scene: points, lines, surfaces, graphs (design 236 §8.2)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "Person"
             },
             "props": {
@@ -3205,6 +3239,901 @@
       ],
       "description": "`Heatmap.palette`."
     },
+    "Model3DProps": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "type": "string",
+          "description": "Artifact id or path; never raw bytes."
+        },
+        "view": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Camera preset (`iso`, `front`, `back`, `left`, `right`, `top`, `hero`)."
+        },
+        "height": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 160,
+          "description": "Viewer height in CSS px (`160..=1200`, default 420).",
+          "maximum": 1200
+        },
+        "caption": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Caption shown beneath the viewer (≤ 400 chars)."
+        },
+        "wireframe": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Render meshes in wireframe mode."
+        },
+        "measure": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Enable surface measurement tool."
+        }
+      },
+      "required": [
+        "artifact"
+      ],
+      "description": "`Model3D` props (design 236 §8.2, contract §7): references a model artifact, never raw bytes."
+    },
+    "Scene3DProps": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "spec": {
+          "$ref": "#/$defs/Scene3d",
+          "description": "Inline `.scene3d` specification (≤ 256 KiB)."
+        },
+        "height": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 160,
+          "description": "Viewer height in CSS px (`160..=1200`, default 420).",
+          "maximum": 1200
+        },
+        "caption": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Caption shown beneath the viewer (≤ 400 chars)."
+        }
+      },
+      "required": [
+        "spec"
+      ],
+      "description": "`Scene3D` props (design 236 §8.2, contract §7): inline `.scene3d` specification."
+    },
+    "Scene3d": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Schema version; must equal [`SCENE_VERSION`]."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional title (at most 120 characters)."
+        },
+        "camera": {
+          "$ref": "#/$defs/Camera",
+          "description": "Camera specification shared by the interactive viewer and offscreen renderers."
+        },
+        "axes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Axes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional 3-axis coordinate frame and grid."
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Layer"
+          },
+          "description": "Ordered data layers (`1..=8`)."
+        },
+        "legend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Legend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional legend."
+        },
+        "caption": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional caption (at most 400 characters)."
+        }
+      },
+      "required": [
+        "v",
+        "camera",
+        "layers"
+      ],
+      "description": "A self-contained 3D data visualization scene (`.scene3d`)."
+    },
+    "Camera": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/CameraMode",
+          "description": "Projection mode (`\"perspective\"` or `\"ortho\"`)."
+        },
+        "target": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "World-space orbit target; each coordinate finite with `|x| <= 1e6`."
+        },
+        "distance": {
+          "type": "number",
+          "format": "double",
+          "description": "Orbit distance from `target` (`0.01..=1e5`)."
+        },
+        "yaw": {
+          "type": "number",
+          "format": "double",
+          "description": "Azimuth angle in degrees (`-360..=360`)."
+        },
+        "pitch": {
+          "type": "number",
+          "format": "double",
+          "description": "Elevation angle in degrees (`-89..=89`)."
+        },
+        "fov": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "Vertical field of view in degrees (`10..=100`); perspective mode only."
+        }
+      },
+      "required": [
+        "mode",
+        "target",
+        "distance",
+        "yaw",
+        "pitch"
+      ],
+      "description": "Orbit camera shared identically between the Rust and TypeScript renderers."
+    },
+    "CameraMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "perspective",
+          "description": "Perspective projection."
+        },
+        {
+          "type": "string",
+          "const": "ortho",
+          "description": "Orthographic projection."
+        }
+      ],
+      "description": "Camera projection mode."
+    },
+    "Axes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AxisLabel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "X-axis label."
+        },
+        "y": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AxisLabel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Y-axis label."
+        },
+        "z": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AxisLabel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Z-axis label."
+        },
+        "grid": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Draw reference grid on the ground plane (default `true`)."
+        },
+        "ticks": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Approximate tick count per axis (default `5`, max `20`)."
+        }
+      },
+      "description": "Optional 3-axis frame configuration."
+    },
+    "AxisLabel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Display text for the axis."
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "description": "Axis title (at most 40 characters)."
+    },
+    "Layer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "points"
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "description": "3D coordinates (at most [`crate::limits::MAX_POINTS`])."
+            },
+            "color": {
+              "$ref": "#/$defs/Color",
+              "description": "Solid hex colour or ramp mapped by a value field."
+            },
+            "size": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "Point size in pixels (`1..=24`, default `3`)."
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional layer label."
+            },
+            "opacity": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "Optional opacity (`0.05..=1.0`)."
+            }
+          },
+          "required": [
+            "kind",
+            "points",
+            "color"
+          ],
+          "description": "3D point cloud / scatter plot."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "lines"
+            },
+            "segments": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "format": "double"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "description": "Pairs of endpoints `[[x0, y0, z0], [x1, y1, z1]]` (at most [`crate::limits::MAX_SEGMENTS`])."
+            },
+            "color": {
+              "$ref": "#/$defs/Color",
+              "description": "Solid hex colour or value-mapped colour."
+            },
+            "width": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "Line width in pixels (`1..=8`)."
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional layer label."
+            },
+            "opacity": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "Optional opacity (`0.05..=1.0`)."
+            }
+          },
+          "required": [
+            "kind",
+            "segments",
+            "color"
+          ],
+          "description": "3D line segments."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "mesh"
+            },
+            "vertices": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "description": "Vertex positions."
+            },
+            "indices": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "description": "Triangle indices (length multiple of 3, at most `MAX_TRIANGLES * 3`)."
+            },
+            "color": {
+              "$ref": "#/$defs/Color",
+              "description": "Surface colour."
+            },
+            "opacity": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "Optional opacity (`0.05..=1.0`)."
+            },
+            "wireframe": {
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "description": "Render as wireframe when `true`."
+            }
+          },
+          "required": [
+            "kind",
+            "vertices",
+            "indices",
+            "color"
+          ],
+          "description": "Indexed triangle mesh."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "surface"
+            },
+            "grid": {
+              "$ref": "#/$defs/Grid",
+              "description": "Grid dimensions (`nx` × `ny`)."
+            },
+            "heights": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                }
+              },
+              "description": "Height matrix (`nx` rows of length `ny`)."
+            },
+            "color": {
+              "$ref": "#/$defs/Color",
+              "description": "Base or mapped surface colour."
+            },
+            "opacity": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "description": "Optional opacity (`0.05..=1.0`)."
+            },
+            "ramp": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Ramp"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional height colour ramp override."
+            }
+          },
+          "required": [
+            "kind",
+            "grid",
+            "heights",
+            "color"
+          ],
+          "description": "Regular heightfield surface."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "graph"
+            },
+            "nodes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GraphNode2"
+              },
+              "description": "Graph nodes (at most [`crate::limits::MAX_NODES`])."
+            },
+            "edges": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GraphEdge2"
+              },
+              "description": "Graph edges (at most [`crate::limits::MAX_EDGES`])."
+            }
+          },
+          "required": [
+            "kind",
+            "nodes",
+            "edges"
+          ],
+          "description": "3D node-link graph."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bars"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/BarItem"
+              },
+              "description": "Bar entries (at most [`crate::limits::MAX_BARS`])."
+            }
+          },
+          "required": [
+            "kind",
+            "items"
+          ],
+          "description": "3D vertical bars on the XZ plane."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "labels"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LabelItem"
+              },
+              "description": "Label items (at most [`crate::limits::MAX_LABELS`])."
+            }
+          },
+          "required": [
+            "kind",
+            "items"
+          ],
+          "description": "Anchored text labels."
+        }
+      ],
+      "description": "One layer in a [`Scene3d`]."
+    },
+    "Color": {
+      "anyOf": [
+        {
+          "type": "string",
+          "description": "Six-digit sRGB hex string (`#rrggbb`)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "by": {
+              "$ref": "#/$defs/ValueField",
+              "description": "Field used to index the ramp."
+            },
+            "ramp": {
+              "$ref": "#/$defs/Ramp",
+              "description": "Named colour ramp."
+            }
+          },
+          "required": [
+            "by",
+            "ramp"
+          ],
+          "description": "Colour mapped by a scalar field through a named [`Ramp`]."
+        }
+      ],
+      "description": "Solid hex colour or a continuous ramp driven by a scalar field."
+    },
+    "ValueField": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "x",
+          "description": "X coordinate."
+        },
+        {
+          "type": "string",
+          "const": "y",
+          "description": "Y coordinate."
+        },
+        {
+          "type": "string",
+          "const": "z",
+          "description": "Z coordinate."
+        },
+        {
+          "type": "string",
+          "const": "height",
+          "description": "Surface or bar height."
+        },
+        {
+          "type": "string",
+          "const": "residual",
+          "description": "Residual value."
+        }
+      ],
+      "description": "Scalar field used to colour data points or surfaces."
+    },
+    "Ramp": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "viridis",
+          "description": "Perceptually uniform Viridis ramp."
+        },
+        {
+          "type": "string",
+          "const": "magma",
+          "description": "Perceptually uniform Magma ramp."
+        },
+        {
+          "type": "string",
+          "const": "coolwarm",
+          "description": "Diverging blue-white-red Coolwarm ramp."
+        },
+        {
+          "type": "string",
+          "const": "blues",
+          "description": "Sequential Blues ramp."
+        },
+        {
+          "type": "string",
+          "const": "greys",
+          "description": "Sequential Greys ramp."
+        }
+      ],
+      "description": "Named colour ramp shared identically between Rust and TypeScript."
+    },
+    "Grid": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nx": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Samples along X (`1..=256`)."
+        },
+        "ny": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Samples along Y (`1..=256`)."
+        }
+      },
+      "required": [
+        "nx",
+        "ny"
+      ],
+      "description": "Regular grid dimensions for [`SurfaceLayer`]."
+    },
+    "GraphNode2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique node identifier referenced by edges."
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional display label."
+        },
+        "pos": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Optional explicit 3D position; required for server-side PNG rendering."
+        },
+        "size": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "Optional radius/size scalar."
+        },
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional hex colour (`#rrggbb`)."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "One node in a [`GraphLayer`]."
+    },
+    "GraphEdge2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "Source node id."
+        },
+        "to": {
+          "type": "string",
+          "description": "Target node id."
+        },
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional hex colour (`#rrggbb`)."
+        },
+        "width": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "Optional edge width in pixels (`1..=8`)."
+        },
+        "arrow": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Draw a directional arrow towards `to` when `true`."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "description": "One edge in a [`GraphLayer`]."
+    },
+    "BarItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "type": "number",
+          "format": "double",
+          "description": "X coordinate of the bar base."
+        },
+        "z": {
+          "type": "number",
+          "format": "double",
+          "description": "Z coordinate of the bar base."
+        },
+        "height": {
+          "type": "number",
+          "format": "double",
+          "description": "Bar height along Y."
+        },
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional hex colour (`#rrggbb`)."
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional bar label."
+        }
+      },
+      "required": [
+        "x",
+        "z",
+        "height"
+      ],
+      "description": "One bar in a [`BarsLayer`]."
+    },
+    "LabelItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Text to render."
+        },
+        "at": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "World-space anchor point."
+        }
+      },
+      "required": [
+        "text",
+        "at"
+      ],
+      "description": "One text label anchored at a world-space point."
+    },
+    "Legend": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LegendItem"
+          },
+          "description": "Legend entries."
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "description": "Legend displayed alongside the scene."
+    },
+    "LegendItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Human-readable label."
+        },
+        "color": {
+          "type": "string",
+          "description": "Swatch colour (`#rrggbb`)."
+        }
+      },
+      "required": [
+        "label",
+        "color"
+      ],
+      "description": "One entry in a scene legend."
+    },
     "PersonProps": {
       "type": "object",
       "additionalProperties": false,
@@ -5488,7 +6417,7 @@
         "layers": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/Layer"
+            "$ref": "#/$defs/Layer2"
           },
           "description": "Layers in reading order; ≤ 12, each ≤ 12 items."
         },
@@ -5516,7 +6445,7 @@
       ],
       "description": "`Layers` props (design doc 123 §4.2)."
     },
-    "Layer": {
+    "Layer2": {
       "type": "object",
       "additionalProperties": false,
       "properties": {

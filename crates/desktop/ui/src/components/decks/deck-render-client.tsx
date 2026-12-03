@@ -14,6 +14,7 @@
 import { Component, createRef, type ReactNode, type RefObject } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { themeVariables } from '@/components/chat/FenceSnapshot'
+import { parseScene3dJson } from '@/components/chat/Model3dFence'
 import type { DeckInteractContextValue } from '@/components/chat/surface/deck-context'
 import { parseSpec } from '@/components/chat/surface/parse'
 import { encode as encodeBase64 } from '@/lib/base64'
@@ -32,7 +33,13 @@ import {
   type DeckHtmlStatusPayload,
 } from './DeckHtmlSection'
 import { DeckOpenUISection } from './DeckOpenUISection'
-import { DeckSurfaceSection, interpolateDeckJsonTemplate, lookupPath } from './DeckSurfaceSection'
+import {
+  DeckModel3dSection,
+  DeckSurfaceSection,
+  interpolateDeckJsonTemplate,
+  interpolateDeckModel3dTemplate,
+  lookupPath,
+} from './DeckSurfaceSection'
 import {
   clampDeckHtmlHeight,
   DECK_BRIDGE_CHANNEL,
@@ -292,6 +299,12 @@ export function collectStaticSectionErrors(
     const parsed = parseSpec(code)
     if ('error' in parsed && parsed.error) {
       pushUniqueError(out, parsed.error)
+    }
+  } else if (section.kind === 'model_3d') {
+    const code = interpolateDeckModel3dTemplate(section.content, frame, section.data_key)
+    const parsed = parseScene3dJson(code)
+    if (!parsed.ok) {
+      pushUniqueError(out, parsed.at ? `${parsed.at}: ${parsed.msg}` : parsed.msg)
     }
   } else if (section.kind === 'openui') {
     const approved = activeScript?.status === 'approved' ? activeScript : null
@@ -553,6 +566,16 @@ function renderSectionNode(
         data={frame}
         dataKey={section.data_key}
         context={ctx}
+      />
+    )
+  } else if (section.kind === 'model_3d') {
+    inner = (
+      <DeckModel3dSection
+        sectionId={section.section_id}
+        template={section.content}
+        data={frame}
+        dataKey={section.data_key}
+        height={section.height}
       />
     )
   } else if (section.kind === 'openui') {

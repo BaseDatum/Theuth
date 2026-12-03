@@ -47,7 +47,11 @@ struct RailPillsModelTests {
             projectStyles: [ProjectStyle(name: "Theuth", icon: "Rocket", color: "carnelian")],
             now: now
         )
-        #expect(model.items.map(\.kind) == [.broadcast, .inbox, .newChat, .active, .project("Theuth"), .settings])
+        #expect(model.items.map(\.kind) == [.broadcast, .inbox, .newChat, .agents, .active, .project("Theuth"), .settings])
+        #expect(model.items.map(\.lucideIconName) == ["Megaphone", "Bird", "MessageCircle", "Feather", "Zap", "Rocket", "Settings"])
+        #expect(model.topItems.map(\.kind) == [.broadcast, .inbox, .newChat, .agents])
+        #expect(model.middleItems.map(\.kind) == [.active, .project("Theuth")])
+        #expect(model.bottomItems.map(\.kind) == [.settings])
         #expect(model.item(for: .inbox)?.badge == 0, "badge hidden at 0")
         #expect(model.item(for: .active)?.runningDot == false, "no green dot when nothing runs")
         #expect(model.item(for: .pinned) == nil, "pinned hidden when no pinned chats")
@@ -60,6 +64,7 @@ struct RailPillsModelTests {
         let sessions = [
             session("s-run", title: "Active build", project: "Beta", running: true, ageSeconds: 180),
             session("s-pin", title: "Roadmap", project: "Alpha", pinned: true, ageSeconds: 60),
+            session("s-pin-sub", title: "Pin worker", project: "Alpha", running: true, parent: "s-pin", ageSeconds: 15),
             session("s-gamma", title: "Gamma task", project: "Gamma", ageSeconds: 300),
             session("s-delta", title: "Oldest project", project: "Delta", ageSeconds: 900),
             session("s-arch", title: "Archived only", project: "ArchivedProj", archived: true, ageSeconds: 10),
@@ -79,6 +84,7 @@ struct RailPillsModelTests {
             .broadcast,
             .inbox,
             .newChat,
+            .agents,
             .active,
             .pinned,
             .project("Alpha"),
@@ -86,8 +92,23 @@ struct RailPillsModelTests {
             .project("Gamma"),
             .settings,
         ])
+        #expect(model.items.map(\.lucideIconName) == [
+            "Megaphone",
+            "Bird",
+            "MessageCircle",
+            "Feather",
+            "Zap",
+            "Pin",
+            "Code",
+            "Rocket",
+            "Folder",
+            "Settings",
+        ])
         #expect(model.item(for: .inbox)?.badge == 3)
         #expect(model.item(for: .active)?.runningDot == true)
+        #expect(model.item(for: .pinned)?.runningDot == true, "pinned gets green dot when a pinned chat has a running subagent")
+        #expect(model.item(for: .project("Alpha"))?.runningDot == true, "project gets green dot when a chat under it has a running subagent")
+        #expect(model.item(for: .project("Gamma"))?.runningDot == false, "quiet project has no green dot")
         #expect(model.item(for: .pinned)?.popover?.rows.map(\.id) == ["s-pin"])
         #expect(model.item(for: .project("Gamma"))?.iconName == nil, "unstyled project falls back to default Folder")
         #expect(model.item(for: .project("Gamma"))?.colorKey == nil, "unstyled project falls back to tertiary colour")

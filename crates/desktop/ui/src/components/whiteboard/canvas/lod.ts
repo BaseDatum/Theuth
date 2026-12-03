@@ -11,7 +11,7 @@ export const LIVE_PX = 240
 export const CHIP_PX = 60
 export const IDLE_MS = 30_000
 /** Kinds whose live view is costly (iframe, terminal, app route, deck, editor, diagram, diff, session) and budgeted. */
-export const BUDGETED: readonly CardKind[] = ['page', 'terminal', 'view', 'deck', 'note', 'diagram', 'diff', 'session']
+export const BUDGETED: readonly CardKind[] = ['page', 'terminal', 'view', 'deck', 'note', 'diagram', 'diff', 'session', 'model']
 /**
  * Kinds whose live view is plain DOM (or SVG) that should remain legible from the chip threshold up (60 px),
  * so a sticky or diagram reads at zoom 1 instead of collapsing to a chip below 240 px.

@@ -29,6 +29,8 @@ pub fn of(name: &str) -> Kind {
         Some("pdf") => Kind::Pdf,
         Some("html" | "htm") => Kind::Html,
         Some("mmd" | "mermaid") => Kind::Mermaid,
+        Some("glb" | "gltf" | "stl" | "3mf") => Kind::Model,
+        Some("scene3d") => Kind::Scene,
         Some(
             "txt" | "log" | "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "json" | "yaml" | "yml"
             | "toml" | "sh" | "bash" | "zsh" | "go" | "c" | "h" | "cpp" | "hpp" | "java" | "kt"
@@ -59,6 +61,17 @@ pub fn mime(kind: Kind, name: &str) -> String {
             _ => "application/gzip",
         },
         Kind::App => return "text/x-openui".to_owned(),
+        Kind::Model => {
+            return match ext(name).as_deref() {
+                Some("glb") => "model/gltf-binary",
+                Some("gltf") => "model/gltf+json",
+                Some("stl") => "model/stl",
+                Some("3mf") => "application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
+                _ => "application/octet-stream",
+            }
+            .to_owned();
+        }
+        Kind::Scene => return "application/x-theuth-scene3d".to_owned(),
         Kind::File => match ext(name).as_deref() {
             Some("eml") => return "message/rfc822".to_owned(),
             Some("mbox") => return "application/mbox".to_owned(),
@@ -241,6 +254,13 @@ mod tests {
         assert_eq!(of("site.tgz"), Kind::Archive);
         assert_eq!(of("x.mmd"), Kind::Mermaid);
         assert_eq!(of("x.mermaid"), Kind::Mermaid);
+        assert_eq!(of("part.glb"), Kind::Model);
+        assert_eq!(of("part.gltf"), Kind::Model);
+        assert_eq!(of("part.stl"), Kind::Model);
+        assert_eq!(of("part.3mf"), Kind::Model);
+        assert_eq!(of("plot.scene3d"), Kind::Scene);
+        assert_eq!(of("part.step"), Kind::File);
+        assert_eq!(of("part.obj"), Kind::File);
         assert_eq!(of("Chart.SVG"), Kind::Svg);
         assert_eq!(of("main.rs"), Kind::Text);
         assert_eq!(of("noext"), Kind::File);
@@ -248,6 +268,17 @@ mod tests {
         assert_eq!(mime(Kind::Text, "panel.openui"), "text/plain");
         assert_eq!(mime(Kind::App, "panel.openui"), "text/x-openui");
         assert_eq!(mime(Kind::Mermaid, "x.mmd"), "text/vnd.mermaid");
+        assert_eq!(mime(Kind::Model, "part.glb"), "model/gltf-binary");
+        assert_eq!(mime(Kind::Model, "part.gltf"), "model/gltf+json");
+        assert_eq!(mime(Kind::Model, "part.stl"), "model/stl");
+        assert_eq!(
+            mime(Kind::Model, "part.3mf"),
+            "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
+        );
+        assert_eq!(
+            mime(Kind::Scene, "plot.scene3d"),
+            "application/x-theuth-scene3d"
+        );
         assert_eq!(mime(Kind::Archive, "a.zip"), "application/zip");
         assert_eq!(mime(Kind::Archive, "a.tar"), "application/x-tar");
         assert_eq!(mime(Kind::Archive, "a.tar.gz"), "application/gzip");
@@ -275,6 +306,8 @@ mod tests {
             Kind::App,
             Kind::Archive,
             Kind::Mermaid,
+            Kind::Model,
+            Kind::Scene,
             Kind::File,
         ] {
             assert_eq!(Kind::parse(k.as_str()), Some(k));

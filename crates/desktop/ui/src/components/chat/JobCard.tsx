@@ -22,6 +22,7 @@ import { useTranscriptJump } from './jump'
 import { PopoutTerminalButton, Terminal } from './TerminalViewer'
 import { useTileHost } from '@/components/tiles/host'
 import { openJobTerminalTile } from '@/components/tiles/open'
+import { toolCardFill } from './tool-card'
 
 const PAGE = 32 * 1024
 const EMPTY: Entry[] = []
@@ -198,7 +199,7 @@ export function JobCard({
     useTranscriptJump.getState().request(job.session, origin.entry.id)
   }
   const expanded = bodyOnly || open
-  return <section aria-label={`Job ${job.id}`} className={cn('min-w-0 overflow-hidden rounded-xl border border-border-subtle bg-layer-1', bodyOnly && 'mt-2')}>
+  return <section aria-label={`Job ${job.id}`} className={cn('min-w-0 overflow-hidden rounded-xl border border-border-subtle', toolCardFill, bodyOnly && 'mt-2')}>
     <div className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-2 px-3 py-2">
       <div className="flex min-w-0 items-center gap-2">
         {!bodyOnly && <button aria-label={`${open ? 'Collapse' : 'Expand'} ${job.id}`} aria-expanded={open} onClick={() => setOpen(!open)} className="flex items-center gap-2"><ChevronRight className={cn('size-3.5 text-fg-tertiary', open && 'rotate-90')} /><JobState job={job} /></button>}

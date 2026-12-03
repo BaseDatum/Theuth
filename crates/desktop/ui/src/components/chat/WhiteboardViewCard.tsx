@@ -9,6 +9,7 @@ import { canPopout, openPopout } from '@/lib/popout'
 import type { Entry } from '@/store/sessions'
 import { ToolSpinner } from './Indicators'
 import { OpenLabel, openLabel, useHostTileOpen } from './ViewOpenedCard'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 /** `cards`: the count the receipt carried when the call ran (a summary, not live). */
@@ -75,7 +76,7 @@ export function WhiteboardViewCard({ tool, session }: { tool: Tool; session: str
   const doc = call.doc
   const props = (doc: string): WhiteboardProps => ({ doc, ...(call.title ? { title: call.title } : {}) })
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm" data-whiteboard-card={doc ?? undefined}>
+    <div className={`my-2 min-w-0 rounded-xl border border-border-subtle ${toolCardFill} px-4 py-3 text-sm`} data-whiteboard-card={doc ?? undefined}>
       <div className="flex min-w-0 items-center gap-3">
         <Presentation className="size-5 shrink-0 text-fg-secondary" />
         <div className="flex min-w-0 flex-1 flex-col">

@@ -17,17 +17,23 @@ extension AppDelegate {
                 agents.open(anchor: .rail(rail.frame(of: mark)), scrollTo: mark.session)
             }
         }
-        // Single-capsule rail mirror: Broadcast · Inbox · New chat | Active · Pinned · Projects | Settings.
-        rail.onItem = { [weak self] kind, _ in
+        // Single-capsule rail mirror: Broadcast · Inbox · New chat · Agents | Active · Pinned · Projects | Settings.
+        rail.onItem = { [weak self, weak agents] kind, frame in
             guard let self, !AskFlags.automated else { return }
             switch kind {
             case .broadcast:
+                agents?.close(returnKey: false)
                 attention.openBroadcast()
             case .inbox:
+                agents?.close(returnKey: false)
                 if let oldest = self.store.rail.needsYou.first?.itemId { self.store.focus(id: oldest) }
                 attention.openInbox(anchor: .mouse)
             case .newChat:
+                agents?.close(returnKey: false)
                 attention.openNewChat(project: nil)
+            case .agents:
+                attention.close(returnKey: false)
+                agents?.toggle(anchor: .rail(frame))
             case .settings:
                 self.store.onSettings?()
             case .active, .pinned, .project:

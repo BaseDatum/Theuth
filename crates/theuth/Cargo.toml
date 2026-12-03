@@ -47,6 +47,7 @@ async-trait = { workspace = true }
 a2a = { workspace = true }
 update = { workspace = true }
 artifact = { workspace = true }
+theuth-3d = { workspace = true }
 app = { workspace = true }
 js-runtime = { workspace = true }  # V8 platform init on the main thread for the in-process JS bundles
 voice = { workspace = true }

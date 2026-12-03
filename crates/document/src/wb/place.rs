@@ -33,6 +33,7 @@ pub fn default_size(kind: CardKind, device: Option<&str>) -> (f64, f64) {
         CardKind::View => (560.0, 400.0),
         CardKind::Task => (280.0, 168.0),
         CardKind::Deck => (460.0, 320.0),
+        CardKind::Model => (360.0, 320.0),
     }
 }
 
@@ -246,7 +247,7 @@ mod tests {
         }
     }
 
-    const KINDS: [CardKind; 13] = [
+    const KINDS: [CardKind; 14] = [
         CardKind::Page,
         CardKind::Diagram,
         CardKind::Note,
@@ -260,6 +261,7 @@ mod tests {
         CardKind::View,
         CardKind::Task,
         CardKind::Deck,
+        CardKind::Model,
     ];
 
     #[test]

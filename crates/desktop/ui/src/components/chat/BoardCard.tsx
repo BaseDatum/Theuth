@@ -12,6 +12,7 @@ import { useNoteChat } from '@/lib/note-chat'
 import { canPopout, openPopout } from '@/lib/popout'
 import { useScope } from '@/store/engine-scope'
 import { type Entry, useSessionField } from '@/store/sessions'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -55,7 +56,7 @@ export const BoardCard = memo(function BoardCard({ tool, session, readOnly }: { 
     if (!chat.notes[id]) chat.set(id, { session })
   }, [id, session, readOnly])
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm" data-board-card={id ?? undefined} data-drawing={drawing || undefined}>
+    <div className={`my-2 min-w-0 rounded-xl border border-border-subtle ${toolCardFill} px-4 py-3 text-sm`} data-board-card={id ?? undefined} data-drawing={drawing || undefined}>
       <div className="flex items-center gap-2 font-medium">
         <LayoutPanelTop className="size-3.5 shrink-0 text-fg-secondary" />
         <span className="wrap-anywhere">{title}</span>

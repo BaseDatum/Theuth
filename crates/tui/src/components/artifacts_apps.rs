@@ -153,7 +153,12 @@ impl Component for ArtifactsApps {
             Input::Message(Msg::Shown(event)) => {
                 Self::fence(cx);
                 let a = &event.artifact;
-                cx.plain(Plain::Line(if a.kind == artifact::Kind::App { format!("[app: {} · {APP_WHERE} → source {}]", a.name, a.path.display()) } else { format!("[artifact: {} → {}]", a.name, a.path.display()) }));
+                let line = match (a.kind, &a.preview) {
+                    (artifact::Kind::App, _) => format!("[app: {} · {APP_WHERE} → source {}]", a.name, a.path.display()),
+                    (artifact::Kind::Model | artifact::Kind::Scene, Some(preview)) => format!("[artifact: {} · {} → {} (preview: {})]", a.name, artifact_size(a), a.path.display(), preview.display()),
+                    _ => format!("[artifact: {} → {}]", a.name, a.path.display()),
+                };
+                cx.plain(Plain::Line(line));
                 if cx.core.session == Some(event.session) { self.attach(event.artifact, cx.core); }
             }
             Input::Message(Msg::Listed { session, generation, pick, apps, result }) => match result {
@@ -192,14 +197,14 @@ impl Component for ArtifactsApps {
             Input::Message(Msg::Metadata) => self.refresh |= self.menu.is_some(),
             Input::Lifecycle(Lifecycle::SessionReset | Lifecycle::TranscriptReplaced) => { self.generation = self.generation.wrapping_add(1); self.cards.clear(); self.progress.clear(); self.refresh = false; if matches!(input, Input::Lifecycle(Lifecycle::SessionReset)) { self.menu = None; } }
             Input::Lifecycle(Lifecycle::FocusLost) => self.menu = None,
-            Input::Lifecycle(Lifecycle::History(loaded)) => self.refresh |= loaded.history.iter().any(|entry| matches!(entry, HistoryEntry::Tool { name, .. } if name == "show" || name == "app")),
+            Input::Lifecycle(Lifecycle::History(loaded)) => self.refresh |= loaded.history.iter().any(|entry| matches!(entry, HistoryEntry::Tool { name, .. } if matches!(name.as_str(), "show" | "app" | "model_eval" | "model_render" | "model_export" | "scene3d_build"))),
             Input::Lifecycle(Lifecycle::Resync) => self.refresh = cx.core.session.is_some(),
             Input::Tick { .. } if std::mem::take(&mut self.refresh) => {
                 if cx.core.interactive && let Some(session) = cx.core.session { self.request(Request::ListArtifacts { session, pick: self.menu.is_some(), apps: self.menu.as_ref().is_some_and(|menu| menu.apps) }, cx); }
             }
             Input::EntryAction { key, operation } if self.cards.contains_key(key) => {
                 match operation {
-                    EntryOperation::Open => self.request(Request::OpenPath(self.cards[key].artifact.path.clone()), cx),
+                    EntryOperation::Open => self.request(Request::OpenPath(artifact_open_path(&self.cards[key].artifact)), cx),
                     EntryOperation::Toggle => {
                         let result = cx.core.entries.iter().find_map(|entry| match entry { Entry::Tool { call_id, result: Some(result), .. } if call_id == key => Some(result), _ => None });
                         let Some((output, error)) = result else { return };
@@ -221,7 +226,7 @@ impl Component for ArtifactsApps {
                     KeyCode::Enter | KeyCode::Char('e' | 's') => {
                         let picked = menu.items.get(menu.cursor).and_then(Grouped::item).cloned(); self.menu = None; cx.close();
                         if let Some(a) = picked { let request = match key.code {
-                            KeyCode::Enter => Request::OpenPath(a.path),
+                            KeyCode::Enter => Request::OpenPath(artifact_open_path(&a)),
                             KeyCode::Char('e') => Request::ExportArtifact { id: a.id, name: a.name, session: cx.core.private_member(a.session).then_some(a.session) },
                             _ => Request::Read { artifact: a, call: None, generation: self.generation, epoch: 0 },
                         }; self.request(request, cx); }
@@ -256,11 +261,7 @@ impl Component for ArtifactsApps {
                 use iocraft::prelude::{View as BoxView, *};
                 let card = self.cards.get(key)?; let a = &card.artifact; let expanded = &card.expanded;
                 let result = cx.core.entries.iter().find_map(|entry| match entry { Entry::Tool { call_id, result, .. } if call_id == key => Some(result), _ => None })?;
-                let mut header = format!("▣ {}", a.name);
-                if a.version > 1 { header.push_str(&format!(" · v{}", a.version)); }
-                if a.kind == artifact::Kind::Archive && let Some((output, false)) = result && let Some(files) = output.split(" · ").map(|part| part.trim_end_matches(')')).find(|part| part.ends_with(" files")) { header.push_str(&format!(" · {files}")); }
-                header.push_str(&format!(" · {}", artifact_size(a)));
-                if a.kind == artifact::Kind::App { header.push_str(&format!(" · {APP_WHERE}")); }
+                let header = artifact_card_header(a, result.as_ref());
                 let error = match result { Some((output, true)) => Some(format!("✗ {}", result_line(output))), _ => None };
                 let hint = if expanded.is_some() || card.opening { "ctrl+o collapses" } else { "o open · ctrl+o" };
                 let path = a.path.display().to_string();
@@ -425,15 +426,88 @@ fn md_cell(s: &str) -> String {
 }
 
 
-/// The file an expanded card reads (35 §6.1): the blob for text-like kinds,
-/// the listing sidecar for an archive, nothing for pictures and downloads.
+/// Build the one-line card header for an artifact (35 §6.1, 236 §7.3–§7.4).
+pub(crate) fn artifact_card_header(
+    a: &artifact::Artifact,
+    result: Option<&(String, bool)>,
+) -> String {
+    let mut header = format!("▣ {}", a.name);
+    if a.version > 1 {
+        header.push_str(&format!(" · v{}", a.version));
+    }
+    if let Some((output, false)) = result {
+        let segs = || {
+            output
+                .split(" · ")
+                .map(|part| part.trim_end_matches(')').trim())
+        };
+        match a.kind {
+            artifact::Kind::Archive => {
+                if let Some(files) = segs().find(|part| part.ends_with(" files")) {
+                    header.push_str(&format!(" · {files}"));
+                }
+            }
+            artifact::Kind::Model => {
+                if let Some(parts) =
+                    segs().find(|part| part.ends_with(" part") || part.ends_with(" parts"))
+                {
+                    header.push_str(&format!(" · {parts}"));
+                }
+                if let Some(faces) = segs().find(|part| part.ends_with(" faces")) {
+                    header.push_str(&format!(" · {faces}"));
+                }
+            }
+            artifact::Kind::Scene => {
+                if let Some(layers) = segs().find(|part| {
+                    part.ends_with(" layer")
+                        || part.ends_with(" layers")
+                        || part.contains(" layer (")
+                        || part.contains(" layers (")
+                }) {
+                    let count = layers.split(" (").next().unwrap_or(layers);
+                    header.push_str(&format!(" · {count}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    header.push_str(&format!(" · {}", artifact_size(a)));
+    if matches!(a.kind, artifact::Kind::Model | artifact::Kind::Scene) && a.preview.is_some() {
+        header.push_str(" · preview: artifact");
+    }
+    if a.kind == artifact::Kind::App {
+        header.push_str(&format!(" · {APP_WHERE}"));
+    }
+    header
+}
+
+/// The path opened by `o` / Enter on an artifact (236 §7.3, §13 P5): for 3D models
+/// and scenes, opens the rendered preview PNG sidecar when present so the OS viewer
+/// shows the picture rather than raw binary/JSON; otherwise opens the artifact blob.
+pub(crate) fn artifact_open_path(a: &artifact::Artifact) -> std::path::PathBuf {
+    match a.kind {
+        artifact::Kind::Model | artifact::Kind::Scene => {
+            a.preview.clone().unwrap_or_else(|| a.path.clone())
+        }
+        _ => a.path.clone(),
+    }
+}
+
+/// The file an expanded card reads (35 §6.1, 236 §7.4): the blob for text-like kinds
+/// and `.scene3d` specs, the preview sidecar for 3D models, the listing sidecar for
+/// an archive, nothing for pictures and downloads.
 pub(crate) fn artifact_read_path(a: &artifact::Artifact) -> Option<std::path::PathBuf> {
     use artifact::Kind;
     match a.kind {
-        Kind::Markdown | Kind::Text | Kind::Html | Kind::Csv | Kind::App | Kind::Mermaid => {
-            Some(a.path.clone())
-        }
+        Kind::Markdown
+        | Kind::Text
+        | Kind::Html
+        | Kind::Csv
+        | Kind::App
+        | Kind::Mermaid
+        | Kind::Scene => Some(a.path.clone()),
         Kind::Archive => Some(artifact::archive::sidecar(&a.path)),
+        Kind::Model => a.preview.clone(),
         Kind::Image | Kind::Svg | Kind::Pdf | Kind::File => None,
     }
 }
@@ -539,6 +613,43 @@ pub(crate) fn artifact_text(
                 out
             }
         },
+        Kind::Model => match &a.preview {
+            Some(preview) => format!(
+                "[3d model] {} · preview: {}",
+                artifact_size(a),
+                preview.display()
+            ),
+            None => format!("[3d model] {} · {path}", artifact_size(a)),
+        },
+        Kind::Scene => match bytes {
+            Err(e) => unreadable(&e),
+            Ok(b) => {
+                let s = String::from_utf8_lossy(b);
+                let layers = serde_json::from_slice::<serde_json::Value>(b)
+                    .ok()
+                    .and_then(|v| v.get("layers")?.as_array().map(Vec::len));
+                let (body, cut) = cap_lines(&s);
+                let preview_note = a
+                    .preview
+                    .as_ref()
+                    .map(|p| format!(" · preview: {}", p.display()))
+                    .unwrap_or_default();
+                let mut out = match layers {
+                    Some(n) => {
+                        let noun = if n == 1 { "layer" } else { "layers" };
+                        format!("▦ scene · {n} {noun}{preview_note}\n\n{}", fenced("json", &body))
+                    }
+                    None if !preview_note.is_empty() => {
+                        format!("▦ scene{preview_note}\n\n{}", fenced("json", &body))
+                    }
+                    None => fenced("json", &body),
+                };
+                if cut > 0 {
+                    out.push_str(&format!("\n\n… (+{cut} lines, o opens)"));
+                }
+                out
+            }
+        },
         Kind::Image => format!("[image] {path}"),
         Kind::Svg => format!("[svg] {path}"),
         Kind::Pdf => format!("{} · {path}", artifact_size(a)),
@@ -562,4 +673,71 @@ pub(crate) async fn export_artifact(api: &rpc::client::Engine, id: String, name:
     let dest = std::env::home_dir().ok_or_else(|| "no home directory".to_owned())?.join("Downloads").join(name);
     let path = api.export_artifact(id, dest, session).await.map_err(crate::reason)?;
     Ok(format!("exported → {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn sample_artifact(kind: artifact::Kind, name: &str, preview: Option<PathBuf>) -> artifact::Artifact {
+        artifact::Artifact {
+            id: "0123456789abcdef".into(),
+            session: runtime::SessionId::new(),
+            call_id: "c1".into(),
+            name: name.into(),
+            title: name.into(),
+            kind,
+            mime: artifact::kind::mime(kind, name),
+            bytes: 36_700,
+            version: 1,
+            path: PathBuf::from(format!("/tmp/{name}")),
+            source: None,
+            preview,
+            pages: None,
+            origin: None,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn model_and_scene_tui_card_and_read_path() {
+        let preview = PathBuf::from("/tmp/0123456789abcdef.preview.png");
+        let model = sample_artifact(artifact::Kind::Model, "flange.glb", Some(preview.clone()));
+        assert_eq!(artifact_read_path(&model), Some(preview));
+        let receipt = (
+            "model_eval ok · flange.glb · 4 parts · 36.7 kB · 3.4 ms · preview attached".to_owned(),
+            false,
+        );
+        let header = artifact_card_header(&model, Some(&receipt));
+        assert!(header.contains("flange.glb"), "{header}");
+        assert!(header.contains("4 parts"), "{header}");
+        assert!(header.contains("36.7 kB"), "{header}");
+        assert!(header.contains("preview: artifact"), "{header}");
+
+        let scene = sample_artifact(artifact::Kind::Scene, "plot.scene3d", None);
+        assert_eq!(artifact_read_path(&scene), Some(PathBuf::from("/tmp/plot.scene3d")));
+        assert_eq!(artifact_open_path(&scene), PathBuf::from("/tmp/plot.scene3d"));
+    }
+
+    #[test]
+    fn scene_with_preview_shows_summary_line_and_opens_preview() {
+        let preview = PathBuf::from("/tmp/scene123.preview.png");
+        let scene = sample_artifact(artifact::Kind::Scene, "plot.scene3d", Some(preview.clone()));
+        assert_eq!(artifact_read_path(&scene), Some(PathBuf::from("/tmp/plot.scene3d")));
+        assert_eq!(artifact_open_path(&scene), preview);
+
+        let receipt = (
+            "scene3d_build ok · plot.scene3d · 3 layers (points: 120) · 36.7 kB · 42 ms · preview attached".to_owned(),
+            false,
+        );
+        let header = artifact_card_header(&scene, Some(&receipt));
+        assert!(header.contains("plot.scene3d"), "{header}");
+        assert!(header.contains("3 layers"), "{header}");
+        assert!(header.contains("36.7 kB"), "{header}");
+        assert!(header.contains("preview: artifact"), "{header}");
+
+        let model = sample_artifact(artifact::Kind::Model, "flange.glb", Some(preview.clone()));
+        assert_eq!(artifact_open_path(&model), preview);
+    }
 }

@@ -10,6 +10,7 @@ import { parseSessionViewPath } from '@/lib/view-catalog'
 import type { Entry } from '@/store/sessions'
 import { ToolSpinner } from './Indicators'
 import { PopoutButton } from './PopoutButton'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 /** `leaf`: the pane the receipt named, `null` while pending, failed or unparsable. */
@@ -98,7 +99,7 @@ export function ViewOpenedCard({ tool, session }: { tool: Tool; session: string 
     deckPopoutTarget(call.path, call.title !== 'Decks' ? call.title : undefined) ??
     (chatSession ? { kind: 'chat' as const, session: chatSession } : { kind: 'page' as const, path: call.path })
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm" data-view-card={call.leaf ?? undefined}>
+    <div className={`my-2 min-w-0 rounded-xl border border-border-subtle ${toolCardFill} px-4 py-3 text-sm`} data-view-card={call.leaf ?? undefined}>
       <div className="flex min-w-0 items-center gap-3">
         <LayoutPanelLeft className="size-5 shrink-0 text-fg-secondary" />
         <div className="flex min-w-0 flex-1 flex-col">

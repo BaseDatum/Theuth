@@ -119,8 +119,8 @@ fn fields(schema: &Value) -> String {
 mod tests {
     use super::*;
 
-    /// The contract's sixty names, in catalog order.
-    const NAMES: [&str; 60] = [
+    /// The contract's sixty-two names, in catalog order.
+    const NAMES: [&str; 62] = [
         "Card",
         "Stack",
         "Grid",
@@ -155,6 +155,8 @@ mod tests {
         "Gauge",
         "Sparkline",
         "Heatmap",
+        "Model3D",
+        "Scene3D",
         "Person",
         "FileList",
         "Kanban",
@@ -202,7 +204,7 @@ mod tests {
     fn compact_lists_every_component_with_props() {
         let compact = catalog_compact();
         let parts: Vec<&str> = compact.split(" · ").collect();
-        assert_eq!(parts.len(), 60, "{compact}");
+        assert_eq!(parts.len(), 62, "{compact}");
         assert!(compact.starts_with("Card(description?, title?) · Stack(direction?, gap?) · Grid(columns) · Separator() · Heading(text, level?)"), "{compact}");
         assert!(
             compact.contains("KeyValueList(items[{key, value}])"),
