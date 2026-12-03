@@ -5057,11 +5057,6 @@ impl runtime::Plugin for AgentPlugin {
         let agents = kameo::actor::ActorRef::<Agents>::lookup(AGENT_ACTOR)?
             .ok_or_else(|| anyhow::anyhow!("graph: no agents actor"))?;
         let store = agents.ask(DurableStore).await?;
-        // 232: register `terminal_read` tool and start terminal history startup recovery + retention GC.
-        let terminal_backend = rpc_terminals::backend_for(store.clone());
-        let terminal_fetcher = rpc_terminals::remote_fetcher();
-        terminal_read::register(rt, terminal_backend.clone(), terminal_fetcher);
-        rpc_terminals::start_gc_task(rt.clone(), terminal_backend);
         graph::Graph::start(rt, store, agents).await?;
         Ok(())
     }
