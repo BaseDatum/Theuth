@@ -598,8 +598,9 @@ pub async fn register_on(reg: &ActorRef<ToolRegistry>, three_d: Arc<ThreeD>) {
         .ask(RegisterTool(Arc::new(ModelRenderTool(Arc::clone(&three_d)))))
         .await;
     let _ = reg
-        .ask(RegisterTool(Arc::new(ModelExportTool(three_d))))
+        .ask(RegisterTool(Arc::new(ModelExportTool(Arc::clone(&three_d)))))
         .await;
+    crate::tools_scene::register_scene(reg, three_d).await;
 }
 
 fn resolve_artifact_actor(three_d: &ThreeD) -> Result<ActorRef<ArtifactActor>, String> {

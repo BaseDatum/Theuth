@@ -12,6 +12,7 @@ pub mod render;
 pub mod scene;
 pub mod spec;
 pub mod tools;
+pub mod tools_scene;
 
 use std::sync::Arc;
 
