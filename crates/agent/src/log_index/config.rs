@@ -3,13 +3,21 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Allowed inclusive range for [`LogConfig::index_cap_chars`].
 pub const INDEX_CAP_CHARS_RANGE: (u32, u32) = (4_096, 1_048_576);
+/// Allowed inclusive range for [`LogConfig::marker_turns`].
 pub const MARKER_TURNS_RANGE: (u32, u32) = (1, 64);
+/// Allowed inclusive range for [`LogConfig::marker_bytes`].
 pub const MARKER_BYTES_RANGE: (u32, u32) = (120, 1_000);
+/// Allowed inclusive range for [`LogConfig::view_bytes`].
 pub const VIEW_BYTES_RANGE: (u32, u32) = (4_000, 64_000);
+/// Allowed inclusive range for [`LogConfig::prefetch_bytes`].
 pub const PREFETCH_BYTES_RANGE: (u32, u32) = (0, 8_000);
+/// Allowed inclusive range for [`LogConfig::query_ms`].
 pub const QUERY_MS_RANGE: (u32, u32) = (200, 10_000);
+/// Allowed inclusive range for [`LogConfig::query_rows`].
 pub const QUERY_ROWS_RANGE: (u32, u32) = (10, 2_000);
+/// Allowed inclusive range for [`LogConfig::query_bytes`].
 pub const QUERY_BYTES_RANGE: (u32, u32) = (2_000, 64_000);
 
 /// Settings under `agent.log` (232 §8). All optional in `config.yaml`, applied live.

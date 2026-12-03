@@ -7,14 +7,22 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
+/// Current `log.sqlite` schema version stored in `meta.schema_version`.
 pub const SCHEMA_VERSION: u32 = 1;
+/// Current message extractor version stored in `meta.extractor_version`.
 pub const EXTRACTOR_VERSION: u32 = 1;
 
+/// Meta key for the schema version integer.
 pub const META_SCHEMA_VERSION: &str = "schema_version";
+/// Meta key for the extractor version integer.
 pub const META_EXTRACTOR_VERSION: &str = "extractor_version";
+/// Meta key for the last indexed `messages.rowid` in `sessions.sqlite`.
 pub const META_CURSOR: &str = "cursor";
+/// Meta key for the RFC 3339 timestamp of the last FTS optimize/rebuild.
 pub const META_LAST_OPTIMIZE: &str = "last_optimize";
+/// Meta key indicating whether a bulk FTS rebuild is still pending (`"1"` or `"0"`).
 pub const META_FTS_PENDING: &str = "fts_pending";
+/// Meta key recording the source `sessions.sqlite` path.
 pub const META_SOURCE_PATH: &str = "source_path";
 
 const BASE_DDL: &str = r#"
@@ -253,12 +261,14 @@ pub fn versions_match(conn: &Connection) -> Result<bool> {
         && ev.as_deref() == Some(EXTRACTOR_VERSION.to_string().as_str()))
 }
 
+/// Read one key from the `meta` table.
 pub fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>> {
     conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
         .optional()
         .with_context(|| format!("read meta key {key}"))
 }
 
+/// Upsert one key/value pair into the `meta` table.
 pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",

@@ -29,10 +29,15 @@ use writer::{MarkerRow, SharedState, Signal, WriterCmd};
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum LogIndexState {
+    /// Index is disabled or deleted.
     Off,
+    /// Initial backfill or incremental catch-up is running.
     Building,
+    /// Index is caught up and ready for queries.
     Ready,
+    /// A full rebuild is in progress into a sidecar file.
     Rebuilding,
+    /// Last writer operation encountered an error (see [`LogIndexStatus::error`]).
     Error,
 }
 
@@ -40,6 +45,7 @@ pub enum LogIndexState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct LogIndexStatus {
+    /// Current lifecycle state of the index.
     pub state: LogIndexState,
     /// Backfill progress over `messages` rowids (0..=100).
     pub percent: u8,
@@ -60,7 +66,9 @@ pub struct LogIndexStatus {
 /// Notifications emitted by [`crate::store::Store`] after durable commits.
 #[derive(Clone, Debug)]
 pub enum LogNotice {
+    /// One or more rows were committed to `sessions.sqlite`; wake the follower.
     Wake,
+    /// These sessions were deleted from `sessions.sqlite`; purge their indexed data.
     SessionsDeleted(Vec<runtime::SessionId>),
 }
 

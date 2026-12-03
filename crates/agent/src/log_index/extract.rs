@@ -8,29 +8,42 @@ use serde_json::Value;
 /// Ceiling (in characters) for individual string values inside `ToolCall.fn_arguments`.
 const TOOL_ARG_VALUE_CAP_CHARS: usize = 4_000;
 
-/// Role codes stored in `events.role` (232 contract).
+/// Role code for `user` messages (`events.role`).
 pub const ROLE_USER: i64 = 0;
+/// Role code for `assistant` messages (`events.role`).
 pub const ROLE_ASSISTANT: i64 = 1;
+/// Role code for `tool` messages (`events.role`).
 pub const ROLE_TOOL: i64 = 2;
+/// Role code for `system` messages (`events.role`).
 pub const ROLE_SYSTEM: i64 = 3;
 
 /// One extracted row ready to insert into `events`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtractedEvent {
+    /// Zero-based index into `ChatMessage.content`.
     pub part: i64,
+    /// Encoded role (`0` user, `1` assistant, `2` tool, `3` system).
     pub role: i64,
+    /// Event kind (`text`, `call`, `result`, `thinking`, or `binary`).
     pub kind: &'static str,
+    /// Tool name on `call` and resolved `result` parts.
     pub tool: Option<String>,
+    /// Tool call identifier on `call` and `result` parts.
     pub call_id: Option<String>,
+    /// Error flag (`0`/`1`) on `result` parts when known from `tool_calls`.
     pub is_error: Option<i64>,
+    /// Original byte size of the part in `messages.body`.
     pub bytes: i64,
+    /// Extracted plain text indexed into `events` and FTS5.
     pub text: String,
 }
 
 /// Metadata resolved for a `ToolResponse` part (contract B2).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolResultMeta {
+    /// Tool name resolved from `tool_calls` or a prior `ToolCall` part.
     pub tool: Option<String>,
+    /// Whether the tool call errored (`tool_calls.is_error`), if known.
     pub is_error: Option<bool>,
 }
 
