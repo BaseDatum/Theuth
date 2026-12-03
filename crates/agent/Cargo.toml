@@ -70,6 +70,7 @@ a2a-types = { workspace = true }
 # registry, no approval); `url` parses the POST host rule.
 web = { workspace = true }
 url = { workspace = true }
+zstd = { workspace = true }  # 232: terminal history raw.log.zst decompression on read
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 codeindex = { workspace = true }

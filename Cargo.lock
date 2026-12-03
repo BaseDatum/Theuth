@@ -389,6 +389,7 @@ dependencies = [
  "web",
  "wire",
  "wiremock",
+ "zstd 0.13.4",
 ]
 
 [[package]]

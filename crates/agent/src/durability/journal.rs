@@ -3,10 +3,15 @@
 //! (`// 109: journal seam`). Every method is one store write; a failure is
 //! logged, never surfaced to the tool that triggered it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use runtime::SessionId;
+// 232-MIRROR(L1): import from tools::journal::terminal_history until L2 exposes `pub mod terminal_history` in crates/tools/src/lib.rs.
+use tools::journal::terminal_history::{
+    TerminalCommand, TerminalFinalize, TerminalRecord, TerminalRecordId,
+};
 use tools::{JobRow, Journal, PtyScreenRow, QuestionRow, ToolOutput, WaitRow};
 
 use crate::store::Store;
@@ -92,5 +97,62 @@ impl Journal for StoreJournal {
                 .await
                 .map_err(|e| format!("{e:#}"))
         })
+    }
+
+    fn terminal_upsert(&self, mut record: TerminalRecord) -> BoxFuture<'_, ()> {
+        record.engine = self.0.engine().to_owned();
+        Box::pin(async move { log("terminal_upsert", self.0.terminal_insert(&record).await) })
+    }
+
+    fn terminal_mark_visible(
+        &self,
+        id: TerminalRecordId,
+        session: SessionId,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            log(
+                "terminal_mark_visible",
+                self.0.terminal_mark_visible(&id, session).await,
+            )
+        })
+    }
+
+    fn terminal_command(&self, cmd: TerminalCommand) -> BoxFuture<'_, ()> {
+        Box::pin(async move { log("terminal_command", self.0.terminal_command_put(&cmd).await) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn terminal_checkpoint(
+        &self,
+        id: TerminalRecordId,
+        plain_summary: String,
+        total_raw_bytes: u64,
+        total_plain_bytes: u64,
+        raw_truncated_bytes: u64,
+        raw_head_bytes: u64,
+        last_cwd: Option<String>,
+        plain_path: PathBuf,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            log(
+                "terminal_checkpoint",
+                self.0
+                    .terminal_checkpoint(
+                        &id,
+                        &plain_summary,
+                        total_raw_bytes,
+                        total_plain_bytes,
+                        raw_truncated_bytes,
+                        raw_head_bytes,
+                        last_cwd.as_deref(),
+                        &plain_path,
+                    )
+                    .await,
+            )
+        })
+    }
+
+    fn terminal_finalize(&self, fin: TerminalFinalize) -> BoxFuture<'_, ()> {
+        Box::pin(async move { log("terminal_finalize", self.0.terminal_finalize(&fin).await) })
     }
 }
