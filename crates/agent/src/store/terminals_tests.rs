@@ -1188,3 +1188,200 @@ async fn gc_evict_candidate_rechecks_pinned_and_running_inside_txn_before_removi
     );
     assert!(!tdir.exists());
 }
+
+#[tokio::test]
+async fn reconcile_command_fts_clears_stale_deleted_command_text_and_preserves_local_body() {
+    let (store, _dir) = open_store("terminals-reconcile-cmd-fts", Some("eng-1")).await;
+    let sess = SessionId::new();
+
+    let mut rec = sample_record(TerminalKind::AgentPty, "eng-1", Some(sess), 1_000);
+    rec.plain_summary = "short summary".to_owned();
+    store.terminal_insert(&rec).await.unwrap();
+
+    // Give the terminal a longer local plain.txt body in FTS.
+    let long_body = format!("{} preserved_local_transcript_token", "x".repeat(256));
+    store
+        .terminal_reindex_fts(&rec.id, Some(&long_body))
+        .await
+        .unwrap();
+
+    let cmd1 = TerminalCommand {
+        id: generate_ulid(),
+        terminal_id: rec.id.clone(),
+        seq: 1,
+        command_text: Some("alpha_ephemeral_cmd_token".to_owned()),
+        cwd: None,
+        exit_code: Some(0),
+        started_ms: 1_100,
+        ended_ms: Some(1_200),
+        raw_start: 0,
+        raw_end: Some(10),
+        plain_start: 0,
+        plain_end: Some(10),
+        output_preview: "alpha_ephemeral_preview_token".to_owned(),
+    };
+    let cmd2 = TerminalCommand {
+        id: generate_ulid(),
+        terminal_id: rec.id.clone(),
+        seq: 2,
+        command_text: Some("beta_kept_cmd_token".to_owned()),
+        cwd: None,
+        exit_code: Some(0),
+        started_ms: 1_300,
+        ended_ms: Some(1_400),
+        raw_start: 10,
+        raw_end: Some(20),
+        plain_start: 10,
+        plain_end: Some(20),
+        output_preview: String::new(),
+    };
+    store.terminal_command_put(&cmd1).await.unwrap();
+    store.terminal_command_put(&cmd2).await.unwrap();
+
+    assert_eq!(
+        store
+            .terminal_search("alpha_ephemeral_cmd_token", 10, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+
+    // Simulate a replicated standalone command delete bypassing local FTS maintenance.
+    sqlx::query("DELETE FROM terminal_commands WHERE id = ?")
+        .bind(&cmd1.id)
+        .execute(&store.write)
+        .await
+        .unwrap();
+
+    let reconciled = store.terminal_reconcile_command_fts().await.unwrap();
+    assert_eq!(reconciled, 1);
+
+    assert!(
+        store
+            .terminal_search("alpha_ephemeral_cmd_token", 10, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .hits
+            .is_empty(),
+        "deleted command text must be purged from FTS"
+    );
+    assert!(
+        store
+            .terminal_search("alpha_ephemeral_preview_token", 10, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .hits
+            .is_empty(),
+        "deleted command preview must be purged from FTS"
+    );
+    assert_eq!(
+        store
+            .terminal_search("beta_kept_cmd_token", 10, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .terminal_search("preserved_local_transcript_token", 10, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .hits
+            .len(),
+        1,
+        "longer local plain.txt body must be preserved on command reconcile"
+    );
+
+    // Second pass is a no-op.
+    assert_eq!(store.terminal_reconcile_command_fts().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn reconcile_replicated_fts_recovers_missing_stale_and_orphaned_rows_after_lag() {
+    let (store, _dir) = open_store("terminals-reconcile-lag-fts", Some("eng-1")).await;
+    let sess = SessionId::new();
+
+    let mut rec_missing = sample_record(TerminalKind::AgentPty, "eng-remote", Some(sess), 1_000);
+    rec_missing.plain_summary = "lag_missing_fts_token".to_owned();
+    store.terminal_insert(&rec_missing).await.unwrap();
+
+    let mut rec_stale = sample_record(TerminalKind::AgentPty, "eng-1", Some(sess), 2_000);
+    rec_stale.plain_summary = "initial summary".to_owned();
+    store.terminal_insert(&rec_stale).await.unwrap();
+    let long_body = format!("{} lag_preserved_local_body_token", "y".repeat(256));
+    store
+        .terminal_reindex_fts(&rec_stale.id, Some(&long_body))
+        .await
+        .unwrap();
+
+    let mut rec_orphan = sample_record(TerminalKind::AgentPty, "eng-remote", Some(sess), 3_000);
+    rec_orphan.plain_summary = "lag_orphan_fts_token".to_owned();
+    store.terminal_insert(&rec_orphan).await.unwrap();
+
+    // Simulate missed replica batches during RecvError::Lagged:
+    // 1. Missing FTS row for rec_missing
+    sqlx::query("DELETE FROM terminal_history_fts WHERE terminal_id = ?")
+        .bind(rec_missing.id.as_str())
+        .execute(&store.write)
+        .await
+        .unwrap();
+    // 2. Stale metadata/command on rec_stale
+    sqlx::query("UPDATE terminal_records SET name = ? WHERE id = ?")
+        .bind("lag_updated_title_token")
+        .bind(rec_stale.id.as_str())
+        .execute(&store.write)
+        .await
+        .unwrap();
+    // 3. Orphaned FTS row after rec_orphan was deleted from terminal_records
+    sqlx::query("DELETE FROM terminal_records WHERE id = ?")
+        .bind(rec_orphan.id.as_str())
+        .execute(&store.write)
+        .await
+        .unwrap();
+
+    let reconciled = store.terminal_reconcile_replicated_fts().await.unwrap();
+    assert_eq!(reconciled, 3);
+
+    assert_eq!(
+        store
+            .terminal_search("lag_missing_fts_token", 10, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .terminal_search("lag_updated_title_token", 10, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .terminal_search("lag_preserved_local_body_token", 10, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    let orphan_fts_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM terminal_history_fts WHERE terminal_id = ?",
+    )
+    .bind(rec_orphan.id.as_str())
+    .fetch_one(&store.read)
+    .await
+    .unwrap();
+    assert_eq!(orphan_fts_count, 0, "orphaned FTS row must be deleted");
+
+    // Idempotent second sweep.
+    assert_eq!(store.terminal_reconcile_replicated_fts().await.unwrap(), 0);
+}

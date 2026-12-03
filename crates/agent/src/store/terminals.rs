@@ -9,7 +9,7 @@
 //! strictly engine-local and rebuilt on local writes and peer replica batches.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::Path;
@@ -539,46 +539,9 @@ async fn reindex_fts_in(
     .fetch_all(&mut *tx)
     .await?;
 
-    let mut title_and_command = String::new();
-    if let Some(name) = rec.name.as_deref()
-        && !name.is_empty()
-    {
-        title_and_command.push_str(name);
-        title_and_command.push(' ');
-    }
-    title_and_command.push_str(&rec.command);
-    let title_and_command = tools::secrets::redact(&title_and_command).into_owned();
-
-    let mut cwd_text = rec.cwd.clone();
-    if let Some(last) = rec.last_cwd.as_deref()
-        && !last.is_empty()
-        && last != rec.cwd
-    {
-        if !cwd_text.is_empty() {
-            cwd_text.push(' ');
-        }
-        cwd_text.push_str(last);
-    }
-    let cwd_text = tools::secrets::redact(&cwd_text).into_owned();
-
-    let mut commands_text = String::new();
-    for (cmd_text, preview) in cmds {
-        if let Some(ct) = cmd_text
-            && !ct.is_empty()
-        {
-            if !commands_text.is_empty() {
-                commands_text.push('\n');
-            }
-            commands_text.push_str(&ct);
-        }
-        if !preview.is_empty() {
-            if !commands_text.is_empty() {
-                commands_text.push('\n');
-            }
-            commands_text.push_str(&preview);
-        }
-    }
-    let commands_text = tools::secrets::redact(&commands_text).into_owned();
+    let title_and_command = build_title_and_command_fts(&rec);
+    let cwd_text = build_cwd_fts(&rec);
+    let commands_text = build_commands_fts(&cmds);
 
     let raw_body = match full_plain_text {
         Some(full) => cap_fts_body(full),
@@ -603,6 +566,53 @@ async fn reindex_fts_in(
     .await?;
 
     Ok(())
+}
+
+fn build_title_and_command_fts(rec: &RecordRow) -> String {
+    let mut title_and_command = String::new();
+    if let Some(name) = rec.name.as_deref()
+        && !name.is_empty()
+    {
+        title_and_command.push_str(name);
+        title_and_command.push(' ');
+    }
+    title_and_command.push_str(&rec.command);
+    tools::secrets::redact(&title_and_command).into_owned()
+}
+
+fn build_cwd_fts(rec: &RecordRow) -> String {
+    let mut cwd_text = rec.cwd.clone();
+    if let Some(last) = rec.last_cwd.as_deref()
+        && !last.is_empty()
+        && last != rec.cwd
+    {
+        if !cwd_text.is_empty() {
+            cwd_text.push(' ');
+        }
+        cwd_text.push_str(last);
+    }
+    tools::secrets::redact(&cwd_text).into_owned()
+}
+
+fn build_commands_fts(cmds: &[(Option<String>, String)]) -> String {
+    let mut commands_text = String::new();
+    for (cmd_text, preview) in cmds {
+        if let Some(ct) = cmd_text
+            && !ct.is_empty()
+        {
+            if !commands_text.is_empty() {
+                commands_text.push('\n');
+            }
+            commands_text.push_str(ct);
+        }
+        if !preview.is_empty() {
+            if !commands_text.is_empty() {
+                commands_text.push('\n');
+            }
+            commands_text.push_str(preview);
+        }
+    }
+    tools::secrets::redact(&commands_text).into_owned()
 }
 
 pub(crate) enum GrepMatcher {
@@ -2256,6 +2266,152 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// Reconcile `terminal_history_fts` after a replicated `terminal_commands` delete whose
+    /// parent `terminal_id` can no longer be resolved from `terminal_commands`.
+    ///
+    /// Scans FTS rows that currently carry non-empty `commands_text`, compares them against
+    /// the current `terminal_commands` rows, and reindexes only the affected terminals
+    /// (preserving any longer local `plain.txt` `body_text`).
+    pub async fn terminal_reconcile_command_fts(&self) -> anyhow::Result<usize> {
+        let fts_rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT terminal_id, commands_text FROM terminal_history_fts \
+             WHERE commands_text != ''",
+        )
+        .fetch_all(&self.read)
+        .await?;
+        if fts_rows.is_empty() {
+            return Ok(0);
+        }
+
+        let all_cmds: Vec<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT terminal_id, command_text, output_preview \
+             FROM terminal_commands ORDER BY terminal_id ASC, seq ASC",
+        )
+        .fetch_all(&self.read)
+        .await?;
+        let mut cmds_by_tid: HashMap<String, Vec<(Option<String>, String)>> = HashMap::new();
+        for (tid, cmd_text, preview) in all_cmds {
+            cmds_by_tid.entry(tid).or_default().push((cmd_text, preview));
+        }
+
+        let mut stale_ids: Vec<String> = Vec::new();
+        for (tid, current_fts_cmds) in fts_rows {
+            let expected = cmds_by_tid
+                .get(&tid)
+                .map(|rows| build_commands_fts(rows))
+                .unwrap_or_default();
+            if expected != current_fts_cmds {
+                stale_ids.push(tid);
+            }
+        }
+
+        if stale_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let mut tx = self.begin_write().await?;
+        for tid in &stale_ids {
+            reindex_fts_in(&mut tx, tid, None, true).await?;
+        }
+        tx.commit().await?;
+        Ok(stale_ids.len())
+    }
+
+    /// Full reconciliation sweep for `terminal_history_fts` (used after a replica broadcast
+    /// `RecvError::Lagged` where intermediate `terminal_records`/`terminal_commands` batches
+    /// were skipped).
+    ///
+    /// Removes orphaned FTS rows whose `terminal_records` row was deleted, inserts missing FTS
+    /// rows, and reindexes any record whose replicated metadata, commands, or summary drifted
+    /// while preserving longer local `plain.txt` `body_text`.
+    pub async fn terminal_reconcile_replicated_fts(&self) -> anyhow::Result<usize> {
+        let records: Vec<RecordRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {RECORD_COLS} FROM terminal_records"
+        )))
+        .fetch_all(&self.read)
+        .await?;
+
+        let fts_rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
+            "SELECT terminal_id, title_and_command, cwd, commands_text, body_text \
+             FROM terminal_history_fts",
+        )
+        .fetch_all(&self.read)
+        .await?;
+
+        let all_cmds: Vec<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT terminal_id, command_text, output_preview \
+             FROM terminal_commands ORDER BY terminal_id ASC, seq ASC",
+        )
+        .fetch_all(&self.read)
+        .await?;
+
+        let mut cmds_by_tid: HashMap<String, Vec<(Option<String>, String)>> = HashMap::new();
+        for (tid, cmd_text, preview) in all_cmds {
+            cmds_by_tid.entry(tid).or_default().push((cmd_text, preview));
+        }
+
+        let record_ids: BTreeSet<&str> = records.iter().map(|r| r.id.as_str()).collect();
+        let mut fts_by_tid: HashMap<String, (String, String, String, String)> =
+            HashMap::with_capacity(fts_rows.len());
+        let mut orphans: Vec<String> = Vec::new();
+        for (tid, title, cwd, cmds, body) in fts_rows {
+            if !record_ids.contains(tid.as_str()) {
+                orphans.push(tid);
+            } else {
+                fts_by_tid.insert(tid, (title, cwd, cmds, body));
+            }
+        }
+
+        let mut to_reindex: Vec<String> = Vec::new();
+        for rec in &records {
+            let expected_title = build_title_and_command_fts(rec);
+            let expected_cwd = build_cwd_fts(rec);
+            let expected_cmds = cmds_by_tid
+                .get(&rec.id)
+                .map(|rows| build_commands_fts(rows))
+                .unwrap_or_default();
+            let needs_reindex = match fts_by_tid.get(&rec.id) {
+                None => true,
+                Some((cur_title, cur_cwd, cur_cmds, cur_body)) => {
+                    let expected_body = if cur_body.len() > rec.plain_summary.len() {
+                        cur_body.clone()
+                    } else {
+                        tools::secrets::redact(&cap_fts_body(&rec.plain_summary)).into_owned()
+                    };
+                    *cur_title != expected_title
+                        || *cur_cwd != expected_cwd
+                        || *cur_cmds != expected_cmds
+                        || *cur_body != expected_body
+                }
+            };
+            if needs_reindex {
+                to_reindex.push(rec.id.clone());
+            }
+        }
+
+        if orphans.is_empty() && to_reindex.is_empty() {
+            return Ok(0);
+        }
+
+        let mut tx = self.begin_write().await?;
+        for tid in &orphans {
+            sqlx::query(
+                "DELETE FROM terminal_history_fts \
+                 WHERE terminal_id = ? \
+                   AND NOT EXISTS (SELECT 1 FROM terminal_records WHERE id = ?)",
+            )
+            .bind(tid)
+            .bind(tid)
+            .execute(&mut *tx)
+            .await?;
+        }
+        for tid in &to_reindex {
+            reindex_fts_in(&mut tx, tid, None, true).await?;
+        }
+        tx.commit().await?;
+        Ok(orphans.len() + to_reindex.len())
     }
 }
 

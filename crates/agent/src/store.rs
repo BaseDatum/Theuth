@@ -1254,6 +1254,8 @@ impl Store {
         let mut rx = handle.subscribe();
         let cost_gen = self.cost_gen.clone();
         let store = self.clone();
+        let sweep_in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sweep_rerun = Arc::new(std::sync::atomic::AtomicBool::new(false));
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
@@ -1262,17 +1264,29 @@ impl Store {
                             cost_gen.fetch_add(1, Ordering::Release);
                         }
                         let mut affected_ids: Vec<String> = Vec::new();
-                        let mut cmd_pks: Vec<String> = Vec::new();
+                        let mut cmd_pks: std::collections::BTreeSet<String> =
+                            std::collections::BTreeSet::new();
+                        let mut has_cmd_delete = false;
                         for c in &batch.changes {
                             if c.table == "terminal_records" {
                                 affected_ids.push(c.pk.clone());
                             } else if c.table == "terminal_commands" {
-                                cmd_pks.push(c.pk.clone());
+                                if c.deleted {
+                                    has_cmd_delete = true;
+                                } else {
+                                    cmd_pks.insert(c.pk.clone());
+                                }
                             }
                         }
                         if !cmd_pks.is_empty() {
-                            match store.terminal_ids_for_command_pks(&cmd_pks).await {
-                                Ok(tids) => affected_ids.extend(tids),
+                            let unique_pks: Vec<String> = cmd_pks.into_iter().collect();
+                            match store.terminal_ids_for_command_pks(&unique_pks).await {
+                                Ok(tids) => {
+                                    if tids.len() < unique_pks.len() {
+                                        has_cmd_delete = true;
+                                    }
+                                    affected_ids.extend(tids);
+                                }
                                 Err(e) => {
                                     tracing::warn!(
                                         "234 replica: resolve terminal_commands parents: {e:#}"
@@ -1288,9 +1302,46 @@ impl Store {
                                 "234 replica: terminal_reindex_from_replicated: {e:#}"
                             );
                         }
+                        if has_cmd_delete
+                            && let Err(e) = store.terminal_reconcile_command_fts().await
+                        {
+                            tracing::warn!(
+                                "234 replica: terminal_reconcile_command_fts: {e:#}"
+                            );
+                        }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                         cost_gen.fetch_add(1, Ordering::Release);
+                        tracing::warn!(
+                            skipped,
+                            "234 replica: listener lagged; scheduling terminal FTS reconcile sweep"
+                        );
+                        sweep_rerun.store(true, Ordering::Release);
+                        if !sweep_in_flight.swap(true, Ordering::AcqRel) {
+                            let sweep_store = store.clone();
+                            let in_flight = sweep_in_flight.clone();
+                            let rerun = sweep_rerun.clone();
+                            tokio::spawn(async move {
+                                loop {
+                                    rerun.store(false, Ordering::Release);
+                                    if let Err(e) =
+                                        sweep_store.terminal_reconcile_replicated_fts().await
+                                    {
+                                        tracing::warn!(
+                                            "234 replica: terminal_reconcile_replicated_fts: {e:#}"
+                                        );
+                                    }
+                                    if !rerun.load(Ordering::Acquire) {
+                                        in_flight.store(false, Ordering::Release);
+                                        if !rerun.load(Ordering::Acquire)
+                                            || in_flight.swap(true, Ordering::AcqRel)
+                                        {
+                                            break;
+                                        }
+                                    }
+                                }
+                            });
+                        }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
