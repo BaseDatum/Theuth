@@ -1,0 +1,248 @@
+{
+  "v": 1,
+  "title": "All Seven Layers (Max 8 Layers · Ortho)",
+  "camera": {
+    "mode": "ortho",
+    "target": [
+      0,
+      0.1,
+      0
+    ],
+    "distance": 4.8,
+    "yaw": 40,
+    "pitch": 24
+  },
+  "axes": {
+    "x": {
+      "label": "X"
+    },
+    "y": {
+      "label": "Y"
+    },
+    "z": {
+      "label": "Z"
+    },
+    "grid": true,
+    "ticks": 5
+  },
+  "layers": [
+    {
+      "kind": "surface",
+      "grid": {
+        "nx": 4,
+        "ny": 4
+      },
+      "heights": [
+        [
+          -0.2,
+          -0.1,
+          0,
+          -0.1
+        ],
+        [
+          -0.1,
+          0.2,
+          0.25,
+          0
+        ],
+        [
+          0,
+          0.25,
+          0.35,
+          0.1
+        ],
+        [
+          -0.1,
+          0,
+          0.1,
+          -0.05
+        ]
+      ],
+      "color": "#3b82f6",
+      "ramp": "blues",
+      "opacity": 0.75
+    },
+    {
+      "kind": "points",
+      "points": [
+        [
+          -0.8,
+          0.6,
+          0.8
+        ],
+        [
+          0,
+          0.9,
+          0
+        ],
+        [
+          0.8,
+          0.5,
+          -0.7
+        ]
+      ],
+      "color": {
+        "by": "y",
+        "ramp": "viridis"
+      },
+      "size": 6,
+      "label": "probes"
+    },
+    {
+      "kind": "lines",
+      "segments": [
+        [
+          [
+            -0.8,
+            0.6,
+            0.8
+          ],
+          [
+            0,
+            0.9,
+            0
+          ]
+        ],
+        [
+          [
+            0,
+            0.9,
+            0
+          ],
+          [
+            0.8,
+            0.5,
+            -0.7
+          ]
+        ]
+      ],
+      "color": "#e5c07b",
+      "width": 2,
+      "label": "links"
+    },
+    {
+      "kind": "mesh",
+      "vertices": [
+        [
+          -0.3,
+          0.3,
+          -0.3
+        ],
+        [
+          0.3,
+          0.3,
+          -0.3
+        ],
+        [
+          0,
+          0.85,
+          0.2
+        ]
+      ],
+      "indices": [
+        0,
+        1,
+        2
+      ],
+      "color": "#c678dd",
+      "opacity": 0.85
+    },
+    {
+      "kind": "graph",
+      "nodes": [
+        {
+          "id": "n1",
+          "label": "n1",
+          "pos": [
+            -0.9,
+            0.2,
+            -0.8
+          ],
+          "color": "#98c379"
+        },
+        {
+          "id": "n2",
+          "label": "n2",
+          "pos": [
+            0.9,
+            0.3,
+            0.8
+          ],
+          "color": "#e06c75"
+        }
+      ],
+      "edges": [
+        {
+          "from": "n1",
+          "to": "n2",
+          "arrow": true
+        }
+      ]
+    },
+    {
+      "kind": "bars",
+      "items": [
+        {
+          "x": -1.1,
+          "z": 0,
+          "height": 0.7,
+          "color": "#52a2cc",
+          "label": "B1"
+        },
+        {
+          "x": 1.1,
+          "z": 0,
+          "height": 0.95,
+          "color": "#d19a66",
+          "label": "B2"
+        }
+      ]
+    },
+    {
+      "kind": "labels",
+      "items": [
+        {
+          "text": "Apex",
+          "at": [
+            0,
+            0.95,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "lines",
+      "segments": [
+        [
+          [
+            -1.1,
+            0.7,
+            0
+          ],
+          [
+            1.1,
+            0.95,
+            0
+          ]
+        ]
+      ],
+      "color": "#56b6c2",
+      "width": 1.5,
+      "label": "span"
+    }
+  ],
+  "legend": {
+    "items": [
+      {
+        "label": "probes",
+        "color": "#35b779"
+      },
+      {
+        "label": "bars",
+        "color": "#52a2cc"
+      }
+    ]
+  },
+  "caption": "Maximal 8-layer scene rendered in orthographic mode."
+}

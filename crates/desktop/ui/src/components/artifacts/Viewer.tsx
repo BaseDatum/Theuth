@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, getRouteApi, useNavigate } from '@tanstack/react-router'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { ChevronLeft, Copy, Download, MessageSquare, PanelRight, RefreshCw } from 'lucide-react'
-import { type MouseEvent, type ReactNode, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, Suspense, lazy, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Streamdown } from 'streamdown'
 import { AppView } from '@/components/apps/AppView'
@@ -12,6 +12,9 @@ import { sessionLabel, useArtifactList } from '@/components/artifacts/List'
 import { MermaidView } from '@/components/artifacts/MermaidView'
 import { Model3DView } from '@/components/model3d/Model3DView'
 import { classifyArtifactRoute } from '@/components/model3d/rpc'
+import type { Scene3d } from '@/components/model3d/useScene'
+
+const LazyScene3DView = lazy(() => import('@/components/model3d/Scene3DView'))
 import { ArtifactMenu, PopoutButton, RevealButton, TEXT_KINDS, metaLine, saveAs, useText } from '@/components/chat/ArtifactCard'
 import { Img, useDocumentUrl, useFileUrl } from '@/components/chat/Attachments'
 import { HtmlPage } from '@/components/chat/HtmlPage'
@@ -468,6 +471,80 @@ function ModelBody({ a, fill, owner }: { a: Artifact; fill: boolean; owner?: str
   )
 }
 
+/** 236 §6.2: interactive `.scene3d` data-visualization stage with a `Scene | Source` toggle. */
+function SceneBody({ a, fill, owner }: { a: Artifact; fill: boolean; owner?: string }) {
+  const [tab, setTab] = useState<'scene' | 'source'>('scene')
+  const rawText = useText(a.path, owner)
+
+  const parsed = useMemo((): { ok: true; spec: Scene3d } | { ok: false; error: string } | null => {
+    if (rawText === null) return null
+    if (rawText === '') return { ok: false, error: `could not load ${a.name}` }
+    try {
+      const json = JSON.parse(rawText) as unknown
+      if (typeof json !== 'object' || json === null || (json as { v?: unknown }).v !== 1) {
+        return { ok: false, error: 'invalid .scene3d spec (expected JSON object with v: 1)' }
+      }
+      return { ok: true, spec: json as Scene3d }
+    } catch (e) {
+      return { ok: false, error: `invalid .scene3d JSON: ${e instanceof Error ? e.message : String(e)}` }
+    }
+  }, [rawText, a.name])
+
+  return (
+    <div className={cn('flex flex-col', fill && 'h-full min-h-0')}>
+      <ToggleGroup
+        type="single"
+        size="sm"
+        variant="outline"
+        value={tab}
+        onValueChange={(v) => v && setTab(v as 'scene' | 'source')}
+        className="m-2 self-end"
+        aria-label="View"
+      >
+        <ToggleGroupItem value="scene" className="h-7 text-xs">
+          Scene
+        </ToggleGroupItem>
+        <ToggleGroupItem value="source" className="h-7 text-xs">
+          Source
+        </ToggleGroupItem>
+      </ToggleGroup>
+      {tab === 'scene' ? (
+        parsed === null ? (
+          <div className="m-6 h-64 animate-pulse rounded-xl bg-layer-2" />
+        ) : !parsed.ok ? (
+          <div className="p-6 text-sm text-danger">{parsed.error}</div>
+        ) : (
+          <div className={cn(fill ? 'min-h-0 flex-1' : 'p-4')}>
+            <Suspense
+              fallback={
+                <div className="flex min-h-[240px] h-full w-full animate-pulse items-center justify-center rounded-xl bg-layer-1 text-xs text-fg-tertiary">
+                  Loading 3D scene…
+                </div>
+              }
+            >
+              <LazyScene3DView
+                spec={parsed.spec}
+                preview={a.preview}
+                session={owner}
+                name={a.title || a.name}
+                bare={fill}
+                height={fill ? undefined : 460}
+                className={fill ? 'h-full' : undefined}
+              />
+            </Suspense>
+          </div>
+        )
+      ) : rawText === null ? (
+        <div className="m-6 h-64 animate-pulse rounded-xl bg-layer-2" />
+      ) : rawText === '' ? (
+        <div className="p-6 text-sm text-danger">could not load {a.name}</div>
+      ) : (
+        <Fenced text={rawText} lang="json" fill={fill} />
+      )}
+    </div>
+  )
+}
+
 function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean }) {
   const api = useApi()
   const active = useEngines((s) => s.active)
@@ -502,6 +579,7 @@ function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean
   if (a.kind === 'html') return <HtmlBody a={a} text={text} />
   if (a.kind === 'archive') return <ArchiveView a={a} />
   if (classifyArtifactRoute(a.kind) === 'model') return <ModelBody a={a} fill={fill} owner={owner} />
+  if (classifyArtifactRoute(a.kind) === 'scene') return <SceneBody a={a} fill={fill} owner={owner} />
   // 144 §10: an audio overview (`overview.mp3`, `audio/mpeg`) is a `file` with an audio mime — a player, not a download button.
   if (a.kind === 'file' && a.mime.startsWith('audio/')) return <AudioBody a={a} />
   if (a.kind === 'file') {
