@@ -12317,9 +12317,10 @@ fn format_converted_doc(path: &Path, md: &str) -> String {
 fn conversion_error_line(path: &Path, err: &dyn std::fmt::Display) -> String {
     let msg = err.to_string().replace(['\r', '\n'], " ");
     format!(
-        "{}{} (could not convert: {msg})",
+        "{}{}{}{msg})",
         crate::context::ATTACHMENT_PREFIX,
-        path.display()
+        path.display(),
+        crate::context::CONVERSION_ERROR_SEP,
     )
 }
 
@@ -17053,8 +17054,68 @@ mod tests {
                 assert!(s.starts_with(&prefix), "expected error note, got: {s}");
                 assert!(s.ends_with(')'), "{s}");
                 assert_ne!(s, format!("the user attached: {}", bad_docx.display()));
+                let parsed = crate::context::parse_text_attachment(&s)
+                    .expect("conversion error line must parse as TextAttachment");
+                assert_eq!(parsed.path, bad_docx.display().to_string());
+                assert_eq!(parsed.file_name(), "corrupt.docx");
+                assert_eq!(
+                    parsed.mime(),
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                );
             }
             other => panic!("expected error text part for corrupt .docx, got {other:?}"),
         }
+
+        // 4. Round-trip conversion_error_line, format_converted_doc, and pointer_line with
+        //    parse_text_attachment + context::attachments on paths containing "(".
+        let paren_docx = dir.join("Q4 (final) report.docx");
+        let err_text = conversion_error_line(&paren_docx, &tools::doc::DocError::Encrypted);
+        let parsed_err = crate::context::parse_text_attachment(&err_text)
+            .expect("error line with parens in path and message must parse");
+        assert_eq!(parsed_err.path, paren_docx.display().to_string());
+        assert!(!parsed_err.inlined);
+        assert_eq!(parsed_err.file_name(), "Q4 (final) report.docx");
+        assert_eq!(
+            parsed_err.mime(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+
+        let paren_eml = dir.join("thread (copy).eml");
+        let trunc_md = "a".repeat(tools::doc::MAX_INLINE_MARKDOWN + 128);
+        let trunc_text = format_converted_doc(&paren_eml, &trunc_md);
+        let parsed_trunc = crate::context::parse_text_attachment(&trunc_text)
+            .expect("truncated doc with parens in path must parse");
+        assert_eq!(parsed_trunc.path, paren_eml.display().to_string());
+        assert!(parsed_trunc.inlined);
+        assert_eq!(parsed_trunc.file_name(), "thread (copy).eml");
+        assert_eq!(parsed_trunc.mime(), "message/rfc822");
+
+        let bare_paren = dir.join("bundle (1).zip");
+        let bare_text = pointer_line(&bare_paren);
+        let parsed_bare = crate::context::parse_text_attachment(&bare_text)
+            .expect("bare pointer with parens must parse");
+        assert_eq!(parsed_bare.path, bare_paren.display().to_string());
+        assert!(!parsed_bare.inlined);
+        assert_eq!(parsed_bare.file_name(), "bundle (1).zip");
+        assert_eq!(parsed_bare.mime(), "application/zip");
+
+        let msg = ChatMessage::user(MessageContent::from_parts(vec![
+            ContentPart::Text("review".into()),
+            ContentPart::Text(err_text),
+            ContentPart::Text(trunc_text),
+            ContentPart::Text(bare_text),
+        ]));
+        let chips = crate::context::attachments(
+            crate::context::ContextOwner::Message { seq: 1 },
+            &msg,
+            &crate::context::Mask::default(),
+        );
+        assert_eq!(chips.len(), 3);
+        assert_eq!(chips[0].name, "Q4 (final) report.docx");
+        assert_eq!(chips[0].path, Some(paren_docx));
+        assert_eq!(chips[1].name, "thread (copy).eml");
+        assert_eq!(chips[1].path, Some(paren_eml));
+        assert_eq!(chips[2].name, "bundle (1).zip");
+        assert_eq!(chips[2].path, Some(bare_paren));
     }
 }

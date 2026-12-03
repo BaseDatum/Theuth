@@ -1428,6 +1428,29 @@ impl Active {
 /// Leading line of every non-binary user attachment part (inlined text or path pointer).
 pub const ATTACHMENT_PREFIX: &str = "the user attached: ";
 
+/// Separator appended after `<path>` on a single-line conversion-error attachment part:
+/// `the user attached: <path> (could not convert: <msg>)`.
+pub(crate) const CONVERSION_ERROR_SEP: &str = " (could not convert: ";
+
+/// Leading marker of a converted-document truncation note when it shares the first line.
+const TRUNCATION_NOTE_SEP: &str = " [converted document truncated: ";
+
+/// Strip a trailing ` (could not convert: …)` or ` [converted document truncated: …]`
+/// suffix from the first line of a text-attachment part, preserving parentheses in the path.
+fn strip_attachment_note(line: &str) -> &str {
+    if line.ends_with(')')
+        && let Some(idx) = line.rfind(CONVERSION_ERROR_SEP)
+    {
+        return &line[..idx];
+    }
+    if line.ends_with(']')
+        && let Some(idx) = line.rfind(TRUNCATION_NOTE_SEP)
+    {
+        return &line[..idx];
+    }
+    line
+}
+
 /// Parsed non-binary user attachment part (inlined fenced body or bare path pointer).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TextAttachment<'a> {
@@ -1472,22 +1495,31 @@ impl TextAttachment<'_> {
 }
 
 /// Parse a user message text part produced by `attachment_part`: either a bare
-/// pointer line `the user attached: <path>` or a fenced inline body
-/// `the user attached: <path>\n\n<fence><info>\n<body><fence>`.
+/// pointer line `the user attached: <path>`, a conversion error line
+/// `the user attached: <path> (could not convert: <msg>)`, or a fenced inline
+/// body `the user attached: <path>\n\n<fence><info>\n<body><fence>`.
 pub(crate) fn parse_text_attachment(s: &str) -> Option<TextAttachment<'_>> {
     let rest = s.strip_prefix(ATTACHMENT_PREFIX)?;
     match rest.split_once('\n') {
         None => {
-            if rest.is_empty() || rest.contains('\r') {
+            if rest.contains('\r') {
+                return None;
+            }
+            let path = strip_attachment_note(rest);
+            if path.is_empty() {
                 return None;
             }
             Some(TextAttachment {
-                path: rest,
+                path,
                 inlined: false,
             })
         }
-        Some((path, after_first_nl)) => {
-            if path.is_empty() || path.contains('\r') {
+        Some((first_line, after_first_nl)) => {
+            if first_line.contains('\r') {
+                return None;
+            }
+            let path = strip_attachment_note(first_line);
+            if path.is_empty() {
                 return None;
             }
             let after_blank = after_first_nl.strip_prefix('\n')?;
@@ -3463,6 +3495,55 @@ mod tests {
                 .texts()
                 .iter()
                 .any(|t| t.contains("diagram.svg"))
+        );
+    }
+
+    #[test]
+    fn parse_text_attachment_recovers_path_from_error_truncated_and_parens() {
+        // Conversion error line with parentheses in both the path and the error message.
+        let err_line = "the user attached: /work/Q4 (final) report.docx (could not convert: document is password-protected (encrypted); theuth cannot read it)";
+        let parsed = parse_text_attachment(err_line).expect("conversion error line parses");
+        assert_eq!(parsed.path, "/work/Q4 (final) report.docx");
+        assert!(!parsed.inlined);
+        assert_eq!(parsed.file_name(), "Q4 (final) report.docx");
+        assert_eq!(
+            parsed.mime(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+
+        // First-line truncation-note form also strips the note while keeping path parens.
+        let trunc_line = "the user attached: /work/spec (v2).pdf [converted document truncated: 100 of 500 bytes shown]";
+        let parsed_trunc = parse_text_attachment(trunc_line).expect("first-line truncation parses");
+        assert_eq!(parsed_trunc.path, "/work/spec (v2).pdf");
+        assert!(!parsed_trunc.inlined);
+        assert_eq!(parsed_trunc.file_name(), "spec (v2).pdf");
+        assert_eq!(parsed_trunc.mime(), "application/pdf");
+
+        // Bare path containing parentheses without any suffix stays untouched.
+        let bare_parens = "the user attached: /work/archive (copy)";
+        let parsed_bare = parse_text_attachment(bare_parens).expect("bare parens path parses");
+        assert_eq!(parsed_bare.path, "/work/archive (copy)");
+        assert!(!parsed_bare.inlined);
+        assert_eq!(parsed_bare.file_name(), "archive (copy)");
+
+        // Empty path before suffix is rejected.
+        assert_eq!(
+            parse_text_attachment("the user attached:  (could not convert: bad)"),
+            None
+        );
+
+        // End-to-end ContextAttachment projection carries clean name/path/mime.
+        let msg = ChatMessage::user(MessageContent::from_parts(vec![
+            ContentPart::Text("please inspect".into()),
+            ContentPart::Text(err_line.into()),
+        ]));
+        let atts = attachments(ContextOwner::Message { seq: 1 }, &msg, &Mask::default());
+        assert_eq!(atts.len(), 1);
+        assert_eq!(atts[0].name, "Q4 (final) report.docx");
+        assert_eq!(atts[0].path, Some(PathBuf::from("/work/Q4 (final) report.docx")));
+        assert_eq!(
+            atts[0].mime,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         );
     }
 }
