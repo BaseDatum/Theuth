@@ -43,8 +43,9 @@ pub trait SpeechApi {
     /// pass sample_rate to stream audio". `Some(rate)` (a multiple of 50)
     /// means the caller streams its own mono i16 PCM at `rate` Hz with
     /// `dictation_audio`; the dictation stops when that connection closes.
-    /// Other error strings: `already dictating`, `voice is disabled`, a
-    /// missing/failed model (with the expected path), a mic open failure.
+    /// If another dictation is already running, it is stopped cleanly first and
+    /// this call takes over. Other error strings: `talking`, `voice is disabled`,
+    /// a missing/failed model (with the expected path), a mic open failure.
     /// `opts` (153 §14.1): surface, destination, app profile, slash commands, press offset;
     /// `None` = today's Composer dictation.
     #[method(name = "dictation_start", with_extensions)]

@@ -106,10 +106,12 @@ pub enum AudioSource {
     },
 }
 
-/// Start dictating from `source`. Errors: "already dictating", a bad remote
-/// `sample_rate`, a model load failure, a mic open failure. Waits for a load in
-/// flight (or starts one) rather than failing. `opts` default = today's
-/// behaviour: `Surface::Composer`, `Destination::AgentPrompt`, the surface's preset.
+/// Start dictating from `source`. If another dictation is already running, it
+/// is stopped cleanly first and the new dictation takes over. Errors: "talking"
+/// while leased to a talk, a bad remote `sample_rate`, a model load failure, a
+/// mic open failure. Waits for a load in flight (or starts one) rather than
+/// failing. `opts` default = today's behaviour: `Surface::Composer`,
+/// `Destination::AgentPrompt`, the surface's preset.
 #[derive(Clone, Debug)]
 pub struct StartDictation {
     /// Where the audio comes from.
@@ -423,6 +425,12 @@ pub struct Dictation {
     /// Askers parked until the load finishes.
     waiters: Vec<Waiter>,
     active: Option<Running>,
+    /// A takeover `StartDictation` waiting for the active dictation's task to finish.
+    pending_start: Option<(
+        AudioSource,
+        DictationOpts,
+        ReplySender<Result<DictationId, String>>,
+    )>,
     cfg: Settings,
     opener: Opener,
     /// The history store and the dictionary were opened (once, on first use).
@@ -450,6 +458,7 @@ impl Dictation {
             leased: false,
             waiters: Vec::new(),
             active: None,
+            pending_start: None,
             cfg: Settings {
                 shape: cfg.shape,
                 phrases: cfg.end_commands,
@@ -750,6 +759,22 @@ impl Dictation {
         }
     }
 
+    /// Flush any partial remote chunk and cancel the active dictation's task.
+    fn cancel_active(&mut self) {
+        if let Some(r) = self.active.as_mut() {
+            // The sub-chunk remainder, zero-padded, goes ahead of the cancel: the
+            // task drains what is queued before it closes (153-F2).
+            if let Some(remote) = r.remote.as_mut()
+                && !remote.pending.is_empty()
+            {
+                let mut chunk = std::mem::take(&mut remote.pending);
+                chunk.resize(remote.chunk, 0.0);
+                let _ = remote.tx.send(Ok(chunk));
+            }
+            r.cancel.cancel();
+        }
+    }
+
     /// §8.4: keep `opened` warm for `cfg.standby`, then drop it.
     fn keep_warm(&mut self, me: ActorRef<Self>, opened: Opened) {
         if self.cfg.standby.is_zero() {
@@ -795,22 +820,21 @@ impl Message<StartDictation> for Dictation {
             && let Err(e) = check_rate(sample_rate)
         {
             tx.send(Err(e));
-        } else if self.active.is_some() {
-            tracing::info!(
-                "voice: dictation refused source={:?} reason=already dictating active={}",
-                m.source,
-                self.active
-                    .as_ref()
-                    .map(|r| r.id.to_string())
-                    .unwrap_or_default()
-            );
-            tx.send(Err("already dictating".into()));
         } else if self.leased {
             tracing::info!(
                 "voice: dictation refused source={:?} reason=talking",
                 m.source
             );
             tx.send(Err("talking".into()));
+        } else if let Some(prev_id) = self.active.as_ref().map(|r| r.id) {
+            tracing::info!(
+                "voice: dictation takeover source={:?} stopping={prev_id}",
+                m.source
+            );
+            self.cancel_active();
+            if let Some((_, _, prev_tx)) = self.pending_start.replace((m.source, m.opts, tx)) {
+                prev_tx.send(Err("dictation superseded".into()));
+            }
         } else if self.model == ModelState::Ready {
             self.open_stores(me.clone()).await;
             tx.send(self.start(me, m.source, m.opts));
@@ -897,17 +921,8 @@ impl Message<StopDictation> for Dictation {
     ) -> Self::Reply {
         let known = self.active.as_ref().is_some_and(|r| r.id == m.id);
         tracing::info!("voice: dictation stop id={} known={known}", m.id);
-        if let Some(r) = self.active.as_mut().filter(|r| r.id == m.id) {
-            // The sub-chunk remainder, zero-padded, goes ahead of the cancel: the
-            // task drains what is queued before it closes (153-F2).
-            if let Some(remote) = r.remote.as_mut()
-                && !remote.pending.is_empty()
-            {
-                let mut chunk = std::mem::take(&mut remote.pending);
-                chunk.resize(remote.chunk, 0.0);
-                let _ = remote.tx.send(Ok(chunk));
-            }
-            r.cancel.cancel();
+        if known {
+            self.cancel_active();
         }
         Ok(())
     }
@@ -1214,10 +1229,26 @@ impl Message<Report> for Dictation {
                     });
                 }
                 self.last = Some(timings);
-                VoiceEvent::DictationFinished {
-                    id,
-                    reason: done.reason,
+                self.rt
+                    .publish(VoiceEvent::DictationFinished {
+                        id,
+                        reason: done.reason,
+                    })
+                    .await;
+                if let Some((source, opts, tx)) = self.pending_start.take() {
+                    let me = ctx.actor_ref().clone();
+                    if self.leased {
+                        tx.send(Err("talking".into()));
+                    } else if self.model == ModelState::Ready {
+                        self.open_stores(me.clone()).await;
+                        tx.send(self.start(me, source, opts));
+                    } else {
+                        self.open_stores(me.clone()).await;
+                        self.load(me).await;
+                        self.waiters.push(Waiter::Start(source, opts, tx));
+                    }
                 }
+                return;
             }
         };
         self.rt.publish(event).await;
@@ -2395,5 +2426,125 @@ mod tests {
             actor.ask(DictationStatus).await.expect("ask").model,
             ModelState::Missing
         );
+    }
+
+    /// Starting a second dictation while one is active stops the first cleanly
+    /// (`FinishReason::Done` published before the new `DictationStarted`) and
+    /// hands ownership to the new dictation.
+    #[tokio::test]
+    async fn takeover_stops_active_and_starts_new() {
+        let (actor, mut rx) = ready(
+            vec![
+                (2, text(0, "first holder", true)),
+                (4, text(0, "second holder", true)),
+            ],
+            vec![],
+        )
+        .await;
+        let id1 = actor.ask(remote_16k()).await.expect("start first");
+        until(&mut rx, Duration::from_secs(3), |e| {
+            matches!(e, VoiceEvent::DictationStarted { id } if *id == id1)
+        })
+        .await
+        .expect("first started");
+        push(&actor, id1, 2, true).await;
+        until(&mut rx, Duration::from_secs(3), |e| {
+            matches!(e, VoiceEvent::DictationText { id, is_final: true, .. } if *id == id1)
+        })
+        .await
+        .expect("first final");
+
+        // Second start takes over without error.
+        let id2 = actor.ask(remote_16k()).await.expect("takeover start");
+        assert_ne!(id1, id2);
+
+        // Verify `DictationFinished(id1, Done)` arrives before `DictationStarted(id2)`.
+        let mut saw_finished_1 = false;
+        let mut saw_started_2 = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !(saw_finished_1 && saw_started_2) {
+            let e = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("event in time")
+                .expect("event stream");
+            match e {
+                VoiceEvent::DictationFinished { id, reason } if id == id1 => {
+                    assert_eq!(reason, FinishReason::Done);
+                    assert!(
+                        !saw_started_2,
+                        "first dictation must finish before second starts"
+                    );
+                    saw_finished_1 = true;
+                }
+                VoiceEvent::DictationStarted { id } if id == id2 => {
+                    assert!(
+                        saw_finished_1,
+                        "first dictation must finish before second starts"
+                    );
+                    saw_started_2 = true;
+                }
+                _ => {}
+            }
+        }
+
+        assert_eq!(
+            actor.ask(DictationStatus).await.expect("status").active,
+            Some(id2)
+        );
+        push(&actor, id2, 2, true).await;
+        let e = until(&mut rx, Duration::from_secs(3), |e| {
+            matches!(e, VoiceEvent::DictationText { id, is_final: true, .. } if *id == id2)
+        })
+        .await
+        .expect("second final");
+        let VoiceEvent::DictationText { text, .. } = e else {
+            unreachable!()
+        };
+        assert_eq!(text, "second holder");
+
+        actor.ask(StopDictation { id: id2 }).await.expect("stop");
+        until(&mut rx, Duration::from_secs(3), |e| {
+            matches!(
+                e,
+                VoiceEvent::DictationFinished {
+                    id,
+                    reason: FinishReason::Done,
+                } if *id == id2
+            )
+        })
+        .await
+        .expect("second finished");
+        assert_eq!(
+            actor.ask(DictationStatus).await.expect("status").active,
+            None
+        );
+    }
+
+    /// An invalid remote `sample_rate` is rejected before disturbing an active dictation.
+    #[tokio::test]
+    async fn takeover_invalid_rate_preserves_active() {
+        let (actor, mut rx) = ready(vec![], vec![]).await;
+        let id1 = actor.ask(remote_16k()).await.expect("start first");
+        let err = handler_err(
+            actor
+                .ask(StartDictation {
+                    source: AudioSource::Remote {
+                        sample_rate: 22_051,
+                    },
+                    opts: DictationOpts::default(),
+                })
+                .await,
+        );
+        assert!(err.contains("multiple of 50"), "{err}");
+        assert_eq!(
+            actor.ask(DictationStatus).await.expect("status").active,
+            Some(id1)
+        );
+        actor.ask(StopDictation { id: id1 }).await.expect("stop");
+        until(&mut rx, Duration::from_secs(3), |e| {
+            matches!(e, VoiceEvent::DictationFinished { id, .. } if *id == id1)
+        })
+        .await
+        .expect("finished");
     }
 }

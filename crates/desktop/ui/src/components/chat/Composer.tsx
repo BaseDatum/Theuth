@@ -650,8 +650,7 @@ export function Composer({
   const composerId = useRef(Symbol('composer')).current
   /** Ours is running: the store binds `active.owner` to this composer's token so no other mounted composer mirrors it. */
   const dictating = dict.active !== null && dict.active.owner === composerId
-  const dictReason =
-    dictation.reason(dict) ?? (dict.active !== null && !dictating ? 'Dictating in another pane' : null)
+  const dictReason = dictation.reason(dict)
   // 82 §B: the pill's wave — the dictation tap's analyser (remote engine) or frames from the engine's level packets.
   const dictSource = useVoiceSource(dictating && dict.phase === 'dictating', () => tapOrLevels(dictation.tap(), dictation.onLevels))
   /** Caret to place once a dictation has landed — with the dictated `text` to land first when it could not be followed live. */
@@ -738,12 +737,11 @@ export function Composer({
       if (cur.phase === 'dictating') void dictation.stop(api)
       return
     }
-    const why = dictation.reason(cur) ?? (cur.active !== null ? 'Dictating in another pane' : null)
+    const why = dictation.reason(cur)
     if (why) {
       toast(why)
       return
     }
-    if (cur.phase !== 'idle' || cur.active !== null) return
     const ta = ref.current
     const at = ta?.selectionStart ?? text.length
     const b = dictationBuffer.begin(text, at, ta?.selectionEnd ?? at)
@@ -785,7 +783,7 @@ export function Composer({
   const suggestion = dictation.useSuggestion()
   useEffect(
     () =>
-      dictation.onFinish(({ value, caret, id, send }, owner) => {
+      dictation.onFinish(({ value, caret, id, send, takenOver }, owner) => {
         if (owner !== composerId) return
         // Taken before the box is written: `replayInto`'s input events render synchronously, and that render's
         // idle-phase effect clears `sendAfterDictate`.
@@ -799,13 +797,19 @@ export function Composer({
           setBuf(null)
           value = f.value
           caret = f.sel.end
-          // One native undo step per landed utterance and per edit, replayed from the box before the dictation.
-          const ta = ref.current
-          if (!ta || (touch() && document.activeElement !== ta) || !dictationBuffer.replayInto(ta, f.origin, f.steps)) writeRef.current(value)
-          setPending({ caret })
+          if (takenOver) {
+            writeRef.current(value)
+          } else {
+            // One native undo step per landed utterance and per edit, replayed from the box before the dictation.
+            const ta = ref.current
+            if (!ta || (touch() && document.activeElement !== ta) || !dictationBuffer.replayInto(ta, f.origin, f.steps)) writeRef.current(value)
+            setPending({ caret })
+          }
+        } else if (takenOver) {
+          writeRef.current(value)
         } else setPending({ text: value, caret })
         lastDictation.current = id || null
-        if (send || pressed) {
+        if (!takenOver && (send || pressed)) {
           autoGesture.current = pressed ?? 'press'
           setAutoSend(value)
         }
