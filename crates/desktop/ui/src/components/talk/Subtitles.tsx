@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils'
  * bisection on the live element (≤ log₂ n relayouts per change; partials arrive every ~560 ms). The element owns
  * its text node (no React children): an empty `text` leaves the last words in place while the line fades out.
  */
-function Line({ text, className }: { text: string; className: string }) {
+function Line({ text, className, compact }: { text: string; className: string; compact?: boolean }) {
   const ref = useRef<HTMLParagraphElement>(null)
   useLayoutEffect(() => {
     const el = ref.current
@@ -28,13 +28,14 @@ function Line({ text, className }: { text: string; className: string }) {
       else lo = mid + 1
     }
     fits(lo)
-  }, [text])
+  }, [text, compact])
   return (
     <p
       ref={ref}
       aria-live="polite"
       className={cn(
-        'h-[2lh] w-full overflow-hidden text-center text-lg leading-snug transition-opacity duration-150 motion-reduce:transition-none',
+        'h-[2lh] w-full overflow-hidden text-center leading-snug transition-opacity duration-150 motion-reduce:transition-none',
+        compact ? 'text-[15px]' : 'text-lg',
         text ? 'opacity-100' : 'opacity-0',
         className,
       )}
@@ -42,19 +43,22 @@ function Line({ text, className }: { text: string; className: string }) {
   )
 }
 
-export function Subtitles({ agent, user, caption }: { agent: string; user: string; caption: string | null }) {
+export function Subtitles({ agent, user, caption, compact = false }: { agent: string; user: string; caption: string | null; compact?: boolean }) {
   return (
-    <div className="flex w-full max-w-[42rem] flex-col items-center gap-1 px-6">
-      <Line text={agent} className="" />
-      <Line text={user} className="text-fg-secondary" />
-      <p
-        className={cn(
-          'mt-3 h-[1lh] text-center text-xs text-fg-tertiary transition-opacity duration-150 motion-reduce:transition-none',
-          caption ? 'opacity-100' : 'opacity-0',
-        )}
-      >
-        {caption}
-      </p>
+    <div className={cn('flex w-full flex-col items-center gap-1', compact ? 'max-w-[32rem] px-2' : 'max-w-[42rem] px-6')}>
+      <Line text={agent} className="" compact={compact} />
+      <Line text={user} className="text-fg-secondary" compact={compact} />
+      {(!compact || caption) && (
+        <p
+          className={cn(
+            'h-[1lh] text-center text-xs text-fg-tertiary transition-opacity duration-150 motion-reduce:transition-none',
+            compact ? 'mt-1' : 'mt-3',
+            caption ? 'opacity-100' : 'opacity-0',
+          )}
+        >
+          {caption}
+        </p>
+      )}
     </div>
   )
 }
