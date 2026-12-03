@@ -83,11 +83,281 @@ fn open_private(path: &Path, create_new: bool, append: bool) -> std::io::Result<
     opts.open(path)
 }
 
-/// Streaming overlap-window scrubber for durable `raw.log` writes (232 §2.4).
+/// Mapping between raw terminal bytes (which may contain ANSI CSI/OSC/ESC sequences
+/// and invalid UTF-8 bytes) and their ANSI-stripped UTF-8 plain-text view.
+struct AnsiPlainMap {
+    plain: String,
+    /// For each byte index in `plain`, the inclusive start byte offset in `raw`.
+    raw_starts: Vec<usize>,
+    /// For each byte index in `plain`, the exclusive end byte offset in `raw`.
+    raw_ends: Vec<usize>,
+    /// Complete ANSI escape ranges `[start..end)` in `raw`, in ascending order.
+    ansi_ranges: Vec<Range<usize>>,
+    /// Raw offset where any trailing incomplete ANSI/UTF-8 sequence begins (`raw.len()` if none).
+    complete_raw_end: usize,
+}
+
+/// Build an [`AnsiPlainMap`] over `raw`. When `keep_trailing_incomplete` is true
+/// (streaming `push`), an incomplete ESC/CSI/OSC or UTF-8 sequence at the very end
+/// of `raw` stops the scan so it stays in the carry buffer until completed or flushed.
+fn build_ansi_plain_map(raw: &[u8], keep_trailing_incomplete: bool) -> AnsiPlainMap {
+    const MAX_CSI_LEN: usize = 256;
+    const MAX_OSC_LEN: usize = 4096;
+
+    let mut plain = String::with_capacity(raw.len());
+    let mut raw_starts = Vec::with_capacity(raw.len());
+    let mut raw_ends = Vec::with_capacity(raw.len());
+    let mut ansi_ranges = Vec::new();
+    let mut complete_raw_end = raw.len();
+    let mut i = 0usize;
+
+    while i < raw.len() {
+        let b = raw[i];
+        if b == 0x1b {
+            if i + 1 >= raw.len() {
+                if keep_trailing_incomplete {
+                    complete_raw_end = i;
+                    break;
+                }
+                ansi_ranges.push(i..raw.len());
+                i = raw.len();
+                continue;
+            }
+            match raw[i + 1] {
+                b'[' => {
+                    // CSI: ESC [ <param/intermediate 0x20..=0x3f>* <final 0x40..=0x7e>
+                    let mut j = i + 2;
+                    let limit = raw.len().min(i + MAX_CSI_LEN);
+                    while j < limit && (0x20..=0x3f).contains(&raw[j]) {
+                        j += 1;
+                    }
+                    if j < raw.len() && (0x40..=0x7e).contains(&raw[j]) {
+                        let end = j + 1;
+                        ansi_ranges.push(i..end);
+                        i = end;
+                    } else if j == raw.len()
+                        && keep_trailing_incomplete
+                        && (raw.len() - i) < MAX_CSI_LEN
+                    {
+                        complete_raw_end = i;
+                        break;
+                    } else {
+                        let end = (i + 2).min(raw.len());
+                        ansi_ranges.push(i..end);
+                        i = end;
+                    }
+                }
+                b']' => {
+                    // OSC: ESC ] <payload> (BEL | ESC \)
+                    let mut j = i + 2;
+                    let limit = raw.len().min(i + MAX_OSC_LEN);
+                    let mut found_end = None;
+                    let mut incomplete = false;
+                    while j < limit {
+                        if raw[j] == 0x07 {
+                            found_end = Some(j + 1);
+                            break;
+                        }
+                        if raw[j] == 0x1b {
+                            if j + 1 >= raw.len() {
+                                incomplete = true;
+                                break;
+                            }
+                            if raw[j + 1] == b'\\' {
+                                found_end = Some(j + 2);
+                                break;
+                            }
+                            // Aborted OSC by another ESC: consume up to `j`.
+                            found_end = Some(j);
+                            break;
+                        }
+                        j += 1;
+                    }
+                    if let Some(end) = found_end {
+                        ansi_ranges.push(i..end);
+                        i = end;
+                    } else if (incomplete || j == raw.len())
+                        && keep_trailing_incomplete
+                        && (raw.len() - i) < MAX_OSC_LEN
+                    {
+                        complete_raw_end = i;
+                        break;
+                    } else {
+                        ansi_ranges.push(i..j);
+                        i = j;
+                    }
+                }
+                b'P' | b'X' | b'^' | b'_' => {
+                    // DCS / SOS / PM / APC: terminated by ST (ESC \)
+                    let mut j = i + 2;
+                    let limit = raw.len().min(i + MAX_OSC_LEN);
+                    let mut found_end = None;
+                    let mut incomplete = false;
+                    while j < limit {
+                        if raw[j] == 0x1b {
+                            if j + 1 >= raw.len() {
+                                incomplete = true;
+                                break;
+                            }
+                            if raw[j + 1] == b'\\' {
+                                found_end = Some(j + 2);
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    if let Some(end) = found_end {
+                        ansi_ranges.push(i..end);
+                        i = end;
+                    } else if (incomplete || j == raw.len())
+                        && keep_trailing_incomplete
+                        && (raw.len() - i) < MAX_OSC_LEN
+                    {
+                        complete_raw_end = i;
+                        break;
+                    } else {
+                        ansi_ranges.push(i..j);
+                        i = j;
+                    }
+                }
+                b'(' | b')' | b'*' | b'+' => {
+                    // Charset designation (3 bytes, e.g. ESC ( B).
+                    if i + 2 < raw.len() {
+                        ansi_ranges.push(i..i + 3);
+                        i += 3;
+                    } else if keep_trailing_incomplete {
+                        complete_raw_end = i;
+                        break;
+                    } else {
+                        ansi_ranges.push(i..raw.len());
+                        i = raw.len();
+                    }
+                }
+                _ => {
+                    ansi_ranges.push(i..i + 2);
+                    i += 2;
+                }
+            }
+            continue;
+        }
+
+        if b < 0x80 {
+            plain.push(char::from(b));
+            raw_starts.push(i);
+            raw_ends.push(i + 1);
+            i += 1;
+            continue;
+        }
+
+        let probe_end = raw.len().min(i + 4);
+        match std::str::from_utf8(&raw[i..probe_end]) {
+            Ok(s) => {
+                let ch = s.chars().next().expect("non-empty probe");
+                let len = ch.len_utf8();
+                plain.push(ch);
+                for _ in 0..len {
+                    raw_starts.push(i);
+                    raw_ends.push(i + len);
+                }
+                i += len;
+            }
+            Err(e) => {
+                if e.valid_up_to() > 0 {
+                    let s = std::str::from_utf8(&raw[i..i + e.valid_up_to()])
+                        .expect("valid UTF-8 prefix");
+                    let ch = s.chars().next().expect("non-empty valid prefix");
+                    let len = ch.len_utf8();
+                    plain.push(ch);
+                    for _ in 0..len {
+                        raw_starts.push(i);
+                        raw_ends.push(i + len);
+                    }
+                    i += len;
+                } else if e.error_len().is_none()
+                    && keep_trailing_incomplete
+                    && raw.len() - i < 4
+                {
+                    complete_raw_end = i;
+                    break;
+                } else {
+                    let bad_len = e.error_len().unwrap_or(1);
+                    let repl = '\u{FFFD}';
+                    plain.push(repl);
+                    for _ in 0..repl.len_utf8() {
+                        raw_starts.push(i);
+                        raw_ends.push(i + bad_len);
+                    }
+                    i += bad_len;
+                }
+            }
+        }
+    }
+
+    AnsiPlainMap {
+        plain,
+        raw_starts,
+        raw_ends,
+        ansi_ranges,
+        complete_raw_end,
+    }
+}
+
+/// Scrub `raw[..raw_limit]` using plain-text secret `spans` (all lying within `raw_limit`),
+/// preserving ANSI escape sequences inside redacted spans so terminal state/color is intact
+/// while zero secret bytes reach `raw.log`.
+fn scrub_raw_prefix(
+    raw: &[u8],
+    raw_limit: usize,
+    map: &AnsiPlainMap,
+    spans: &[Range<usize>],
+    redact: &dyn Fn(&str) -> Cow<'_, str>,
+) -> Vec<u8> {
+    if spans.is_empty() {
+        return raw[..raw_limit].to_vec();
+    }
+    let mut out = Vec::with_capacity(raw_limit);
+    let mut cursor = 0usize;
+    for span in spans {
+        if span.is_empty() || span.end > map.plain.len() {
+            continue;
+        }
+        let rs = map.raw_starts[span.start];
+        let re = map.raw_ends[span.end - 1].min(raw_limit);
+        if rs < cursor || rs >= raw_limit {
+            continue;
+        }
+        out.extend_from_slice(&raw[cursor..rs]);
+        let matched_plain = &map.plain[span.clone()];
+        let replacement = match redact(matched_plain) {
+            Cow::Owned(clean) => clean,
+            Cow::Borrowed(_) => "*".repeat(matched_plain.len()),
+        };
+        out.extend_from_slice(replacement.as_bytes());
+        // Preserve any complete ANSI escape sequences that sat inside `[rs..re]`
+        // (e.g. `\x1b[32m` splitting a token) without leaking any secret bytes.
+        let start_idx = map.ansi_ranges.partition_point(|r| r.end <= rs);
+        for ansi in &map.ansi_ranges[start_idx..] {
+            if ansi.start >= re {
+                break;
+            }
+            if ansi.start >= rs && ansi.end <= re {
+                out.extend_from_slice(&raw[ansi.start..ansi.end]);
+            }
+        }
+        cursor = re;
+    }
+    if cursor < raw_limit {
+        out.extend_from_slice(&raw[cursor..raw_limit]);
+    }
+    out
+}
+
+/// Streaming overlap-window scrubber for durable `raw.log` writes (234 §2.4).
 ///
-/// Holds up to `min(max_literal_len + 3, 4096)` trailing bytes so a vault secret
-/// split across two PTY read chunks is still detected and replaced before hitting
-/// disk. Flushes on idle timeout ([`CARRY_IDLE_FLUSH`]) or EOF/close.
+/// Holds up to `min(max_literal_len + 3, 4096)` trailing plain-text bytes so a vault
+/// secret split across two PTY read chunks — or split across ANSI escape codes or
+/// adjacent to invalid UTF-8 bytes — is still detected and replaced before hitting
+/// disk. Flushes on idle timeout ([`CARRY_IDLE_FLUSH`]), mark boundary, or EOF/close.
 #[derive(Default)]
 pub(crate) struct OverlapScrubber {
     carry: Vec<u8>,
@@ -119,7 +389,7 @@ impl OverlapScrubber {
 
     /// Flush all buffered bytes using the globally installed [`crate::secrets`] vault.
     pub(crate) fn flush(&mut self) -> Vec<u8> {
-        self.flush_with(&crate::secrets::redact)
+        self.flush_with_spans(&crate::secrets::redact_spans, &crate::secrets::redact)
     }
 
     /// Injectable version of [`Self::push`] for deterministic unit tests.
@@ -148,80 +418,96 @@ impl OverlapScrubber {
                 };
             }
             self.carry.extend_from_slice(chunk);
-            return self.flush_with(redact);
+            return self.flush_with_spans(redact_spans, redact);
         }
 
         self.carry.extend_from_slice(chunk);
-        if self.carry.len() <= carry_cap {
-            return Vec::new();
-        }
-        let mut cut = self.carry.len() - carry_cap;
-        // Align `cut` to a UTF-8 char boundary so we never split a multi-byte char.
-        while cut > 0 && (self.carry[cut] & 0xC0) == 0x80 {
-            cut -= 1;
-        }
-        if cut == 0 {
+        let raw_hard_cap = (carry_cap.saturating_mul(4)).clamp(MAX_CARRY_BYTES, MAX_CARRY_BYTES * 4);
+        let map = build_ansi_plain_map(&self.carry, true);
+
+        if map.plain.len() <= carry_cap {
+            // Pure-ANSI flood safeguard: bound raw carry even if no plain bytes arrive.
+            if self.carry.len() > raw_hard_cap && map.complete_raw_end > 0 {
+                let drain_end = if map.plain.is_empty() {
+                    map.complete_raw_end
+                } else {
+                    map.raw_starts[0]
+                };
+                if drain_end > 0 {
+                    let out = self.carry[..drain_end].to_vec();
+                    self.carry.drain(..drain_end);
+                    return out;
+                }
+            }
             return Vec::new();
         }
 
-        let text = String::from_utf8_lossy(&self.carry);
-        match text {
-            Cow::Borrowed(s) => {
-                // Adjust `cut` if a match straddles the cut boundary. Because
-                // `carry_cap >= max_literal_len + 3`, any secret starting before
-                // `cut` is already completely contained within `s`.
-                for span in redact_spans(s) {
-                    if span.start < cut && span.end > cut {
-                        if span.start > 0 {
-                            cut = span.start;
-                        } else {
-                            cut = span.end.min(self.carry.len());
-                        }
-                        break;
-                    }
+        let mut plain_cut = map.plain.floor_char_boundary(map.plain.len() - carry_cap);
+        let spans = redact_spans(&map.plain);
+        // Never split a secret span across `plain_cut` — even when invalid UTF-8 or
+        // ANSI escapes are present in `self.carry`. Because `plain.len() - plain_cut >= carry_cap >= max_literal_len + 3`,
+        // any secret starting before `plain_cut` is already completely contained within `map.plain`.
+        for span in &spans {
+            if span.start < plain_cut && span.end > plain_cut {
+                if span.start > 0 {
+                    plain_cut = span.start;
+                } else {
+                    plain_cut = span.end.min(map.plain.len());
                 }
-                if cut == 0 {
-                    return Vec::new();
-                }
-                let out = match redact(&s[..cut]) {
-                    Cow::Owned(clean) => clean.into_bytes(),
-                    Cow::Borrowed(orig) => orig.as_bytes().to_vec(),
-                };
-                self.carry.drain(..cut);
-                out
-            }
-            Cow::Owned(lossy) => {
-                let lossy_cut = String::from_utf8_lossy(&self.carry[..cut]).len();
-                let crosses = redact_spans(&lossy)
-                    .into_iter()
-                    .any(|span| span.start < lossy_cut && span.end > lossy_cut);
-                if crosses && self.carry.len() <= carry_cap.saturating_mul(2) {
-                    return Vec::new();
-                }
-                let prefix_lossy = String::from_utf8_lossy(&self.carry[..cut]);
-                let out = match redact(&prefix_lossy) {
-                    Cow::Owned(clean) => clean.into_bytes(),
-                    Cow::Borrowed(_) => self.carry[..cut].to_vec(),
-                };
-                self.carry.drain(..cut);
-                out
+                break;
             }
         }
+        if plain_cut == 0 {
+            return Vec::new();
+        }
+
+        let raw_cut = if plain_cut < map.plain.len() {
+            map.raw_starts[plain_cut]
+        } else {
+            map.complete_raw_end
+        };
+        if raw_cut == 0 {
+            return Vec::new();
+        }
+
+        let prefix_spans: Vec<Range<usize>> = spans
+            .into_iter()
+            .filter(|s| s.end <= plain_cut)
+            .collect();
+        let out = scrub_raw_prefix(&self.carry, raw_cut, &map, &prefix_spans, redact);
+        self.carry.drain(..raw_cut);
+        out
     }
 
-    /// Injectable version of [`Self::flush`].
-    pub(crate) fn flush_with(&mut self, redact: &dyn Fn(&str) -> Cow<'_, str>) -> Vec<u8> {
+    /// Injectable version of [`Self::flush`] using both span detection (ANSI/UTF-8 aware)
+    /// and replacement redaction.
+    pub(crate) fn flush_with_spans(
+        &mut self,
+        redact_spans: &dyn Fn(&str) -> Vec<Range<usize>>,
+        redact: &dyn Fn(&str) -> Cow<'_, str>,
+    ) -> Vec<u8> {
         if self.carry.is_empty() {
             self.last_push = None;
             return Vec::new();
         }
         let buf = std::mem::take(&mut self.carry);
         self.last_push = None;
+        let map = build_ansi_plain_map(&buf, false);
+        let spans = redact_spans(&map.plain);
+        if !spans.is_empty() {
+            return scrub_raw_prefix(&buf, buf.len(), &map, &spans, redact);
+        }
         let text = String::from_utf8_lossy(&buf);
         match redact(&text) {
             Cow::Owned(clean) => clean.into_bytes(),
             Cow::Borrowed(_) => buf,
         }
+    }
+
+    /// Injectable version of [`Self::flush`] for callers supplying only `redact`.
+    #[cfg(test)]
+    pub(crate) fn flush_with(&mut self, redact: &dyn Fn(&str) -> Cow<'_, str>) -> Vec<u8> {
+        self.flush_with_spans(&|_| Vec::new(), redact)
     }
 }
 
@@ -2064,11 +2350,21 @@ mod tests {
         assert!(!plain.contains(secret), "{plain:?}");
         assert!(plain.contains("token: {{secret:TEST}}"), "{plain:?}");
 
-        // zstd round-trip succeeds.
+        // zstd round-trip succeeds, ANSI stream is preserved, and raw.log.zst itself
+        // does NOT contain the ANSI-split secret (SHOULD-FIX 2).
         let decompressed = decompress_zst(rec.zst_path()).unwrap();
+        let raw_text = String::from_utf8_lossy(&decompressed);
         assert!(
-            String::from_utf8_lossy(&decompressed).contains("\x1b[32m"),
-            "raw.log.zst preserves ANSI stream"
+            raw_text.contains("\x1b[32m"),
+            "raw.log.zst preserves ANSI stream: {raw_text:?}"
+        );
+        assert!(
+            !raw_text.contains("sk-live-") && !raw_text.contains("9876543210"),
+            "ANSI-split secret leaked into raw.log.zst: {raw_text:?}"
+        );
+        assert!(
+            raw_text.contains("{{secret:TEST}}"),
+            "expected placeholder in raw.log.zst: {raw_text:?}"
         );
 
         // Journal finalize carried scrubbed plain_summary and raw_compressed = true.
@@ -2875,5 +3171,87 @@ mod tests {
             .await;
         assert!(outcome.raw_compressed);
         assert!(!rec.has_open_files());
+    }
+
+    /// 234 SHOULD-FIX 1: invalid UTF-8 bytes in the carry buffer must NEVER cause a secret
+    /// straddling `cut` (even on a single large chunk > `carry_cap * 2`) to leak unredacted.
+    #[test]
+    fn overlap_scrubber_invalid_utf8_does_not_leak_straddling_secret() {
+        let secret = "sk-live-9876543210";
+        let vault = FakeVault {
+            secret: secret.into(),
+        };
+        let carry_cap = secret.len() + 3;
+        // Construct a single chunk > carry_cap * 2 with leading invalid UTF-8 bytes and
+        // a secret positioned to straddle `plain.len() - carry_cap`.
+        let mut chunk = vec![0xff, 0xfe, b' '];
+        chunk.extend_from_slice(&vec![b'a'; carry_cap * 2]);
+        chunk.extend_from_slice(secret.as_bytes());
+        // Tail of length `carry_cap - 6` puts the secret squarely across `plain.len() - carry_cap`.
+        chunk.extend_from_slice(&vec![b'z'; carry_cap - 6]);
+
+        let mut sc = OverlapScrubber::new();
+        let mut out = Vec::new();
+        out.extend(sc.push_with(
+            &chunk,
+            vault.max_literal_len(),
+            &|s| vault.redact_spans(s),
+            &|s| vault.redact(s),
+        ));
+        out.extend(sc.flush_with_spans(&|s| vault.redact_spans(s), &|s| vault.redact(s)));
+
+        let lossy = String::from_utf8_lossy(&out);
+        assert!(
+            !lossy.contains("sk-live-") && !lossy.contains("9876543210"),
+            "straddling secret leaked with invalid UTF-8: {lossy:?}"
+        );
+        assert!(
+            lossy.contains("{{secret:TEST}}"),
+            "expected redacted placeholder: {lossy:?}"
+        );
+        // Untouched raw invalid UTF-8 prefix bytes outside the secret stay intact.
+        assert_eq!(&out[..2], &[0xff, 0xfe]);
+    }
+
+    /// 234 SHOULD-FIX 2: ANSI-split secrets (SGR/CSI or OSC injected mid-token, even split
+    /// across multiple PTY read chunks) must be scrubbed in `raw.log` while preserving ANSI codes.
+    #[test]
+    fn overlap_scrubber_scrubs_ansi_split_secrets_across_chunks() {
+        let secret = "sk-live-9876543210";
+        let vault = FakeVault {
+            secret: secret.into(),
+        };
+        let mut sc = OverlapScrubber::new();
+        let mut out = Vec::new();
+
+        // Split across both chunks AND SGR color codes + OSC sequence.
+        let chunks: &[&[u8]] = &[
+            b"begin sk-li",
+            b"\x1b[32mve-9876",
+            b"\x1b[1;31m543210\x1b[0m middle ",
+            b"sk-live-\x1b]0;title\x079876543210 trailing padding bytes beyond carry window",
+        ];
+        for c in chunks {
+            out.extend(sc.push_with(
+                c,
+                vault.max_literal_len(),
+                &|s| vault.redact_spans(s),
+                &|s| vault.redact(s),
+            ));
+        }
+        out.extend(sc.flush_with_spans(&|s| vault.redact_spans(s), &|s| vault.redact(s)));
+
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            !text.contains("sk-li") && !text.contains("9876") && !text.contains("543210"),
+            "ANSI-split secret leaked into raw output: {text:?}"
+        );
+        assert_eq!(
+            text.matches("{{secret:TEST}}").count(),
+            2,
+            "expected both ANSI-split secrets redacted: {text:?}"
+        );
+        assert!(text.contains("\x1b[32m"), "SGR sequence preserved: {text:?}");
+        assert!(text.contains("\x1b[0m"), "SGR reset preserved: {text:?}");
     }
 }
