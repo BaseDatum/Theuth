@@ -80,9 +80,14 @@ internal sealed class Notifier : IDisposable
             if (IsElevated()) Log.Write("notifications: WARNING the companion is elevated — Windows drops toasts from elevated processes (C2)");
             var m = AppNotificationManager.Default;
             m.NotificationInvoked += OnInvokedStatic;
-            m.Register();
+            var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app-icon.png");
+            var hasIcon = File.Exists(iconPath);
+            if (hasIcon)
+                m.Register("theuth", new Uri(iconPath));
+            else
+                m.Register();
             registered = true;
-            Log.Write($"notifications: Register() ok Setting={m.Setting} exe={Environment.ProcessPath}");
+            Log.Write($"notifications: Register() ok Setting={m.Setting} exe={Environment.ProcessPath} icon={(hasIcon ? iconPath : "default")}");
             // A toast click that LAUNCHED this process delivers its arguments only here — never through NotificationInvoked
             // (W6 item 8). Only after Register(): read earlier, the process fail-fasts in Microsoft.WindowsAppRuntime.dll.
             try

@@ -64,6 +64,7 @@
        the assets land, which is harmless. Core.HarnessIcon maps a harness kind to a file name. -->
   <ItemGroup>
     <Content Include="..\..\..\companion-assets\harness\*.png" Link="Assets\harness\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\..\icons\icon.png" Link="Assets\app-icon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
