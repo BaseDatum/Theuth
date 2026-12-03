@@ -470,6 +470,7 @@ export const SessionItem = memo(function SessionItem({
   meshId,
   running,
   endless,
+  log = false,
   agent,
   subagents,
   active,
@@ -496,6 +497,8 @@ export const SessionItem = memo(function SessionItem({
   running: boolean
   /** 137 §11.3: `SessionSummary.memory === 'endless'`; the ∞ glyph after the title. */
   endless: boolean
+  /** 235 §9: `SessionSummary.memory === 'log'`; compact `log` marker after the title. */
+  log?: boolean
   /** External ACP harness name (`SessionSummary.agent`), or `null`/`undefined` for native theuth sessions. */
   agent?: string | null
   /** Its subtree from `list_sessions` (all depths); absent when it has none. */
@@ -539,6 +542,11 @@ export const SessionItem = memo(function SessionItem({
       {endless && (
         <span role="img" aria-label="Fractal context" className="shrink-0 text-sm leading-4 text-fg-tertiary">
           ∞
+        </span>
+      )}
+      {log && (
+        <span role="img" aria-label="Log context" className="shrink-0 font-mono text-[10px] leading-4 text-fg-tertiary">
+          log
         </span>
       )}
       <MeshChip meshId={meshId} className="ml-auto" />

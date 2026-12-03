@@ -2,6 +2,13 @@ import { THEUTH } from '@/components/tasks/helpers'
 import type { AgentInput as AgentFile } from '@/lib/agent-memory'
 import { ENDLESS_DEFAULTS, tailMark, tailPairError } from '@/lib/endless'
 import type { EndlessConfig } from '@/rpc/bindings/method.agent.output'
+import type { MemoryMode } from '@/rpc/bindings/method.roster.input'
+
+export const MEMORY_MODE_LABEL: Record<MemoryMode, string> = {
+  epochs: 'Epochs',
+  endless: 'Fractal context',
+  log: 'Log',
+}
 
 /** `/agents/new` in paperclip's order: who → where in the org → how it runs → what it may reach → what it may spend → its charter → review. */
 export const STEPS = ['identity', 'role', 'runtime', 'access', 'budget', 'charter', 'review'] as const

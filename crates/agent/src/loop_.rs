@@ -522,6 +522,8 @@ pub struct SetMemoryNow {
     pub mode: MemoryMode,
     /// R1-D6: which parts become units (`Meeting` for a meeting session); fixed at switch-on.
     pub filter: UnitFilter,
+    /// 235 B5: `/log off` — restore the session's previous mode (fallback `epochs`).
+    pub restore_previous: bool,
 }
 
 /// `ask` → `Result<HarvestResult, String>`: harvest the finished frame now
@@ -538,6 +540,11 @@ pub struct ContextItemsNow;
 /// tokens go, from the live state. `None` while a turn owns the state; the
 /// supervisor then answers from the store.
 pub struct ContextBreakdownNow;
+
+/// `ask` → `LogLiveSnapshot` (235 §9): live log-mode counters, tail bytes and
+/// per-marker coarsening levels for `SessionMemoryQuery`. Answers even while a
+/// turn runs because `Turn` mirrors updates into `Shared::log_live`.
+pub struct LogMemoryNow;
 
 /// `ask` → `Result<ContextRemoval, String>`: remove `targets` from the context
 /// (48 §4.3). Idle sessions only; no model call, no cut, no claim.
@@ -731,6 +738,10 @@ pub struct SessionState {
     /// a state rebuilt from the store): the next endless turn trims it to the
     /// generation's `first_seq`.
     pub tail_gen: Option<u32>,
+    /// 235: live log-mode state (persisted markers, append-only trim batches,
+    /// ledger snapshot, generation); `None` before the first log-mode turn or
+    /// after a frame install / mode switch.
+    pub log_state: Option<LogState>,
     /// The detached title call of the last turn (07 §15, 51 §6.1): aborted
     /// when a new one starts and when the session stops, never left to
     /// outlive the lifecycle.
@@ -795,6 +806,7 @@ impl SessionState {
             clamp_warned: false,
             last_view: None,
             tail_gen: None,
+            log_state: None,
             title_task: None,
             suggest_task: None,
             harvest_task: None,
@@ -832,8 +844,90 @@ impl SessionState {
         // R1-3: the installed frame is the store's (every row since the last
         // epoch): the next endless turn re-derives the generation's tail.
         self.tail_gen = None;
+        self.log_state = None;
         self.pressure_sent = false;
         (used, skills_changed)
+    }
+}
+
+/// 235: per-session in-memory log-mode state carried across turns.
+#[derive(Clone, Debug)]
+pub struct LogState {
+    /// Current generation number (1 before any trim; bumped on each trim / coarsen).
+    pub generation: u32,
+    /// First `messages.seq` kept in the verbatim tail.
+    pub first_seq: i64,
+    /// When the current generation started (for the cold-cache rule).
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    /// Persisted markers, oldest first (kept in sync with `log.sqlite` `markers`).
+    pub markers: Vec<crate::log_index::markers::Marker>,
+    /// Coarsening level parallel to `markers` (`0` = uncoarsened, `> 0` = coarsened).
+    pub marker_levels: Vec<u8>,
+    /// Append-only rendered marker batches: each trim pushes one `ViewBlock { mark: true }`;
+    /// coarsening replaces with one consolidated `ViewBlock { mark: true }`.
+    pub marker_blocks: Vec<crate::endless::ViewBlock>,
+    /// Frozen ledger snapshot for this generation (emitted last as `mark: false`).
+    pub ledger: Option<String>,
+    /// Trims performed so far.
+    pub trims: u32,
+    /// Coarsenings performed so far.
+    pub coarsenings: u32,
+}
+
+/// 235 §9: live snapshot of a session's log-mode counters and coarsening levels
+/// mirrored from [`LogState`] for [`LogMemoryNow`] / `SessionMemoryQuery`.
+#[derive(Clone, Debug, Default)]
+pub struct LogLiveSnapshot {
+    /// Whether log-mode state has been initialized in this process.
+    pub initialized: bool,
+    /// Trims performed so far.
+    pub trims: u32,
+    /// Coarsenings performed so far.
+    pub coarsenings: u32,
+    /// Verbatim tail size in bytes.
+    pub tail_bytes: u32,
+    /// Coarsening level per `(from_seq, to_seq)` marker range.
+    pub marker_levels: HashMap<(i64, i64), u8>,
+}
+
+impl LogLiveSnapshot {
+    fn from_state(ls: &LogState, history: &[(i64, ChatMessage)]) -> Self {
+        Self {
+            initialized: true,
+            trims: ls.trims,
+            coarsenings: ls.coarsenings,
+            tail_bytes: u32::try_from(crate::endless::tail::bytes(history)).unwrap_or(u32::MAX),
+            marker_levels: ls
+                .markers
+                .iter()
+                .zip(ls.marker_levels.iter().copied())
+                .map(|(m, lvl)| ((m.from_seq, m.to_seq), lvl))
+                .collect(),
+        }
+    }
+}
+
+impl LogState {
+    /// Render the log-mode view: append-only marker blocks (`mark: true`)
+    /// followed by the ledger snapshot (`mark: false`, below the markers).
+    fn view_render(&self) -> ViewRender {
+        let mut blocks = self.marker_blocks.clone();
+        if let Some(l) = &self.ledger {
+            blocks.push(crate::endless::ViewBlock {
+                text: l.clone(),
+                mark: false,
+            });
+        }
+        ViewRender {
+            blocks,
+            settled: true,
+            unbuilt: 0,
+            folded: 0,
+        }
+    }
+
+    fn marker_bytes(&self) -> usize {
+        self.marker_blocks.iter().map(|b| b.text.len()).sum()
     }
 }
 
@@ -1017,6 +1111,11 @@ struct Shared {
     /// 137: the endless memory service; `None` in tests built without one
     /// (the session then runs the epochs frame whatever `sessions.memory` says).
     endless: Option<Endless>,
+    /// 235: the log index service (`log.sqlite`); `None` in tests built without one
+    /// or when log indexing is disabled.
+    log: Option<crate::log_index::LogIndex>,
+    /// 235 §9: live log-mode counters/levels mirrored from `LogState` for `SessionMemoryQuery`.
+    log_live: Arc<parking_lot::RwLock<LogLiveSnapshot>>,
     /// 137 R1-D1: a theuth-native child whose parent is endless — its first
     /// message opened with the parent's view, its prompt says so.
     parent_view: bool,
@@ -1200,6 +1299,8 @@ impl Session {
                 pool,
                 knowledge: None,
                 endless: None,
+                log: None,
+                log_live: Arc::default(),
                 parent_view: false,
                 meeting_filter: Arc::default(),
                 window_noted: Arc::default(),
@@ -1229,6 +1330,12 @@ impl Session {
     /// 137: the endless service this session's turns consult (the supervisor).
     pub(crate) fn with_endless(mut self, endless: Endless) -> Self {
         self.shared.endless = Some(endless);
+        self
+    }
+
+    /// 235: the log index this session's turns consult (the supervisor).
+    pub(crate) fn with_log(mut self, log: crate::log_index::LogIndex) -> Self {
+        self.shared.log = Some(log);
         self
     }
 
@@ -1352,6 +1459,7 @@ impl Session {
             return;
         };
         let (_, skills_changed) = state.install(epoch, head, history);
+        *self.shared.log_live.write() = LogLiveSnapshot::default();
         if skills_changed {
             let skills = state.skills.iter().cloned().collect();
             self.shared
@@ -3134,16 +3242,18 @@ impl Message<SetMemoryNow> for Session {
             return reply;
         };
         // R1-D6: the filter decides whether this session may run the fresh-turn frame.
-        self.shared.meeting_filter.store(
-            m.mode == MemoryMode::Endless && m.filter == crate::endless::UnitFilter::Meeting,
-            Ordering::Relaxed,
-        );
+        if !m.restore_previous {
+            self.shared.meeting_filter.store(
+                m.mode == MemoryMode::Endless && m.filter == crate::endless::UnitFilter::Meeting,
+                Ordering::Relaxed,
+            );
+        }
         let cancel = self.shared.rt.shutdown.child_token();
         self.enter(cancel.clone(), None).await;
         let mut turn = Turn::new(self.shared.clone(), None, cancel, state);
         let me = ctx.actor_ref().clone();
         tokio::spawn(async move {
-            let result = turn.set_memory(m.mode, m.filter).await;
+            let result = turn.set_memory(m.mode, m.filter, m.restore_previous).await;
             let _ = me.tell(TurnDone(turn.state)).await;
             tx.send(result);
         });
@@ -3217,6 +3327,9 @@ impl Message<TurnDone> for Session {
                         .await;
                 }
             });
+        }
+        if let Some(ls) = state.log_state.as_ref() {
+            *self.shared.log_live.write() = LogLiveSnapshot::from_state(ls, &state.history);
         }
         self.state = Some(state);
         self.inflight = None;
@@ -3309,6 +3422,20 @@ impl Message<ContextBreakdownNow> for Session {
         );
         b.live = true;
         Some(b)
+    }
+}
+
+impl Message<LogMemoryNow> for Session {
+    type Reply = Option<LogLiveSnapshot>;
+
+    async fn handle(&mut self, _: LogMemoryNow, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if let Some(s) = self.state.as_ref()
+            && let Some(ls) = s.log_state.as_ref()
+        {
+            return Some(LogLiveSnapshot::from_state(ls, &s.history));
+        }
+        let snap = self.shared.log_live.read().clone();
+        snap.initialized.then_some(snap)
     }
 }
 
@@ -3422,6 +3549,16 @@ struct Turn {
     refusal_trimmed: bool,
     /// 201 §11 (P5): `zoom` / `recall` / `date` are in this turn's tool list.
     endless_listed: bool,
+    /// 235 §6: `log_describe` / `log_search` / `log_read` / `log_query` (+ `ledger`)
+    /// are in this turn's direct tool list.
+    log_listed: bool,
+    /// 235 §12: count and elapsed milliseconds of log tool calls this turn (for `log: turn`).
+    log_calls: u32,
+    log_ms: u64,
+    /// 235 §12: token totals reported this turn (for `log: turn`).
+    log_cache_read: u32,
+    log_cache_write: u32,
+    log_prompt: u32,
     /// 201 §11 (P6b): this rebase's fresh `## Runtime` index block (taken
     /// by `batch_tools`).
     tool_index: Option<String>,
@@ -3505,8 +3642,10 @@ struct Turn {
     cells_on: bool,
 }
 
-/// What an endless turn carries from `Turn::endless_start` (137 §7.3, §8.1).
+/// What an endless or log-mode turn carries from `Turn::endless_start` (137 §7.3, §8.1, 235 §3).
 struct EndlessView {
+    /// Which memory mode produced this view (`Endless` or `Log`).
+    mode: MemoryMode,
     render: ViewRender,
     /// Byte offset where this view first differs from the previous turn's
     /// (`== len` when identical); `None` on the session's first endless turn.
@@ -3531,8 +3670,9 @@ struct EndlessView {
     trimmed: bool,
 }
 
-/// What [`Turn::endless_view`] hands [`Turn::endless_start`] (201 §4).
+/// What [`Turn::endless_view`] hands [`Turn::endless_start`] (201 §4, 235 §3).
 struct TurnView {
+    mode: MemoryMode,
     render: ViewRender,
     max_bytes: usize,
     generation: u32,
@@ -3552,6 +3692,127 @@ fn view_note(folded: u32) -> String {
         return "context: the summary view was shrunk to fit; its older lines are coarser (zoom and recall reach them)".to_owned();
     }
     format!("context: {folded} older unsummarized lines were folded to fit (recall searches them)")
+}
+
+/// 235 §4.2: render a batch of markers into one newline-joined block.
+fn render_marker_batch(
+    ms: &[crate::log_index::markers::Marker],
+    cfg: &crate::log_index::LogConfig,
+) -> String {
+    ms.iter()
+        .map(|m| crate::log_index::markers::render(m, cfg))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 235 §9: mirror [`crate::log_index::markers::coarsen`] on the parallel
+/// coarsening-level vector (`0` = uncoarsened, `> 0` = coarsened).
+fn coarsen_levels(levels: &[u8], factor: usize) -> Vec<u8> {
+    if levels.len() < 2 || factor <= 1 {
+        return levels.to_vec();
+    }
+    let half = levels.len() / 2;
+    let (oldest, newest) = levels.split_at(half);
+    let mut out = Vec::with_capacity(oldest.len().div_ceil(factor) + newest.len());
+    for chunk in oldest.chunks(factor) {
+        let max_lvl = chunk.iter().copied().max().unwrap_or(0);
+        out.push(if chunk.len() > 1 {
+            max_lvl.saturating_add(1)
+        } else {
+            max_lvl
+        });
+    }
+    out.extend_from_slice(newest);
+    out
+}
+
+/// 235 §4.2: repeatedly coarsen the oldest half (factor 4) until the rendered
+/// markers fit `target_bytes` or no further merge is possible. Returns `Some`
+/// with the coarsened markers and their levels only when at least one merge occurred.
+fn coarsen_markers_to_fit(
+    ms: &[crate::log_index::markers::Marker],
+    levels: &[u8],
+    cfg: &crate::log_index::LogConfig,
+    target_bytes: usize,
+) -> Option<(Vec<crate::log_index::markers::Marker>, Vec<u8>)> {
+    if ms.len() <= 1 || render_marker_batch(ms, cfg).len() <= target_bytes {
+        return None;
+    }
+    let mut cur = ms.to_vec();
+    let mut cur_levels = if levels.len() == ms.len() {
+        levels.to_vec()
+    } else {
+        ms.iter()
+            .map(|m| u8::from(m.turns > cfg.marker_turns))
+            .collect()
+    };
+    while cur.len() > 1 && render_marker_batch(&cur, cfg).len() > target_bytes {
+        let next = crate::log_index::markers::coarsen(&cur, 4);
+        if next.len() >= cur.len() {
+            break;
+        }
+        cur_levels = coarsen_levels(&cur_levels, 4);
+        cur = next;
+    }
+    (cur.len() < ms.len()).then_some((cur, cur_levels))
+}
+
+/// 235 §9: populate a `MemoryMode::Log` [`crate::endless::SessionMemory`] with
+/// rendered marker [`crate::endless::ViewLine`]s (coarsened markers carry
+/// `level > 0`), `generation` (= trims), `tail_bytes` (from live state or
+/// persisted tail), and `view_bytes` (from `LogConfig`).
+pub(crate) async fn populate_log_memory(
+    out: &mut crate::endless::SessionMemory,
+    log: &crate::log_index::LogIndex,
+    store: &Store,
+    session: SessionId,
+    live: Option<&LogLiveSnapshot>,
+) {
+    let cfg = log.config();
+    out.view_bytes = cfg.view_bytes;
+    let markers = log.markers(session).await.unwrap_or_default();
+    let live_levels = live.filter(|l| l.initialized).map(|l| &l.marker_levels);
+    out.view = markers
+        .iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            let level = live_levels
+                .and_then(|map| map.get(&(m.from_seq, m.to_seq)).copied())
+                .unwrap_or_else(|| u8::from(m.turns > cfg.marker_turns));
+            crate::endless::ViewLine {
+                id: u64::try_from(m.from_seq).unwrap_or(idx as u64),
+                n: u64::from(m.turns.max(1)),
+                level,
+                text: crate::log_index::markers::render(m, &cfg),
+                built: true,
+                at: m
+                    .to_at
+                    .as_deref()
+                    .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok()),
+                mechanical: false,
+            }
+        })
+        .collect();
+    out.generation = match live {
+        Some(l) if l.initialized => l.trims,
+        _ => u32::from(!markers.is_empty()),
+    };
+    out.tail_bytes = match live {
+        Some(l) if l.initialized => l.tail_bytes,
+        _ => {
+            let first_seq = markers.last().map_or(0, |m| m.to_seq + 1);
+            match store.frame(session).await {
+                Ok((_, _, history)) => {
+                    let tail: Vec<_> = history
+                        .into_iter()
+                        .filter(|(seq, _)| *seq >= first_seq)
+                        .collect();
+                    u32::try_from(crate::endless::tail::bytes(&tail)).unwrap_or(u32::MAX)
+                }
+                Err(_) => 0,
+            }
+        }
+    };
 }
 
 /// 178 W3: the longest a resumed turn holds its `resume_parallel` slot.
@@ -4332,6 +4593,7 @@ pub(crate) fn awaitable_locals() -> impl Iterator<Item = ToolSpec> {
     [todo::spec(), status::spec()]
         .into_iter()
         .chain(endless_tools::specs())
+        .chain(log_tools::specs())
 }
 
 /// The plugins' prompt blocks for [`frame::baseline`]; a `toolset` keeps only
@@ -4382,6 +4644,12 @@ impl Turn {
             overflowed: false,
             refusal_trimmed: false,
             endless_listed: false,
+            log_listed: false,
+            log_calls: 0,
+            log_ms: 0,
+            log_cache_read: 0,
+            log_cache_write: 0,
+            log_prompt: 0,
             tool_index: None,
             window_logged: false,
             repl: None,
@@ -4904,9 +5172,15 @@ impl Turn {
 
     /// 201 §9 (P6a): append the ledger changes made since the last turn's
     /// input as one `<ledger>` note (no unit: `endless_ext::ledger_note`).
-    /// Only for a turn on the endless frame (a meeting never has one).
+    /// Only for a turn on the endless or log frame (a meeting never has one).
     async fn ledger_note(&mut self) {
-        if self.view.is_none() {
+        let Some(mode) = self.view.as_ref().map(|v| v.mode) else {
+            return;
+        };
+        if mode == MemoryMode::Log {
+            if let Some(body) = self.take_log_ledger_notes().await {
+                self.note("ledger", &body).await;
+            }
             return;
         }
         let Some(e) = self.shared.endless.clone() else {
@@ -4917,22 +5191,20 @@ impl Turn {
         }
     }
 
-    /// 201 §10/§11 (P6b): after the turn's input, beside the `<ledger>`
+    /// 201 §10/§11 (P6b) / 235 §6.6: after the turn's input, beside the `<ledger>`
     /// note: a `<tools>` note naming the tools added since the request's
     /// tool part was frozen (callable through the runtime now) and, 206,
     /// those switched off for this chat since (told once), and the
-    /// `<recall>` prefetch for the input's rare words. Only on the endless
-    /// frame (never a meeting); neither is a unit; nothing before the input
-    /// changes.
+    /// `<recall>` (endless) or `<log_hits>` (log) prefetch for the input's
+    /// rare words. Only on the endless/log frame (never a meeting); neither is
+    /// a unit; nothing before the input changes.
     async fn input_notes(&mut self, texts: &[String]) {
-        if self.view.is_none() {
-            return;
-        }
-        let Some(e) = self.shared.endless.clone() else {
+        let Some(mode) = self.view.as_ref().map(|v| v.mode) else {
             return;
         };
         let id = self.shared.id;
-        if let Some(mut pin) = e.tool_pin(id).filter(|p| self.tool_pin_holds(p))
+        if let Some(e) = self.shared.endless.clone()
+            && let Some(mut pin) = e.tool_pin(id).filter(|p| self.tool_pin_holds(p))
             && let Ok(Some(registry)) = ActorRef::<ToolRegistry>::lookup(REGISTRY_ACTOR)
             && let Ok(specs) = registry.ask(ListTools(Some(id))).await
         {
@@ -4974,7 +5246,35 @@ impl Turn {
                 self.note("tools", &parts.join("\n")).await;
             }
         }
-        if let Some(body) = e.prefetch(id, &texts.join("\n")).await {
+        if mode == MemoryMode::Log {
+            let Some(log) = self.shared.log.clone() else {
+                return;
+            };
+            let budget = log.config().prefetch_bytes as usize;
+            let query = texts.join("\n");
+            if budget == 0 || query.trim().is_empty() || log.session_ready(id).is_err() {
+                return;
+            }
+            let hits = tokio::task::spawn_blocking(move || {
+                let conn = log.reader().ok()?;
+                crate::log_index::search::prefetch(&conn, id, &query, budget)
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(body) = hits.filter(|s| !s.trim().is_empty()) {
+                let body = format!(
+                    "{}\n{}",
+                    crate::endless_ext::LOG_HITS_LEAD,
+                    crate::endless_ext::quoted(&body)
+                );
+                self.note("log_hits", &body).await;
+            }
+            return;
+        }
+        if let Some(e) = self.shared.endless.clone()
+            && let Some(body) = e.prefetch(id, &texts.join("\n")).await
+        {
             // R3-3: record data, labelled and escaped; never instructions.
             let body = format!(
                 "{}\n{}",
@@ -4989,11 +5289,7 @@ impl Turn {
     /// turn-boundary trim ([`cache_cold`]); no generation age here, so with
     /// no known call it is warm.
     fn cache_cold(&self) -> bool {
-        let secs = self
-            .shared
-            .endless
-            .as_ref()
-            .map_or(0, |e| e.config().cold_after_secs);
+        let secs = self.endless_cfg().cold_after_secs;
         let anywhere = (Transport::Plain, false);
         cache_cold(secs, self.state.last_request, None, anywhere)
     }
@@ -5561,6 +5857,7 @@ impl Turn {
             return;
         };
         let TurnView {
+            mode,
             render,
             max_bytes,
             generation,
@@ -5569,8 +5866,11 @@ impl Turn {
             trimmed,
         } = start;
         // R1-9: the G10 note once, at the trim that rendered the view small.
-        let note = (trimmed && render.folded > 0 && max_bytes < self.view_wanted())
-            .then(|| view_note(render.folded));
+        let note = (mode == MemoryMode::Endless
+            && trimmed
+            && render.folded > 0
+            && max_bytes < self.view_wanted())
+        .then(|| view_note(render.folded));
         let blocks: Vec<String> = render.blocks.iter().map(|b| b.text.clone()).collect();
         let (changed_from_byte, blocks_hit) = match &self.state.last_view {
             Some(prev) => (
@@ -5590,8 +5890,9 @@ impl Turn {
         if trimmed || rebuilt {
             self.reset_this_round = true;
         }
-        tracing::debug!(session = %self.shared.id, blocks = render.blocks.len(), generation, tail_bytes, trimmed, "endless turn start");
+        tracing::debug!(session = %self.shared.id, ?mode, blocks = render.blocks.len(), generation, tail_bytes, trimmed, "endless turn start");
         self.view = Some(EndlessView {
+            mode,
             render,
             changed_from_byte,
             blocks_hit,
@@ -5652,9 +5953,9 @@ impl Turn {
         })
     }
 
-    /// The view this turn opens with and the tail it carries (201 §4): the
-    /// generation in force, trimmed first when due; the test hook's view in
-    /// tests (no trim); `None` when the session does not run the endless
+    /// The view this turn opens with and the tail it carries (201 §4, 235 §3):
+    /// the generation in force, trimmed first when due; the test hook's view in
+    /// tests (no trim); `None` when the session does not run the endless or log
     /// frame (epochs, a meeting-filtered tree, a backfill, an error).
     async fn endless_view(&mut self) -> Option<TurnView> {
         #[cfg(test)]
@@ -5662,6 +5963,7 @@ impl Turn {
             self.state.head = None;
             let tail_bytes = crate::endless::tail::bytes(&self.state.history) as u32;
             return Some(TurnView {
+                mode: MemoryMode::Endless,
                 render: v,
                 max_bytes: usize::MAX,
                 generation: 1,
@@ -5670,8 +5972,21 @@ impl Turn {
                 trimmed: false,
             });
         }
-        let endless = self.shared.endless.clone()?;
         let id = self.shared.id;
+        // 235 §3: Log mode frame (raw event log + append-only markers + ledger below).
+        if let Some(log) = self.log_enabled()
+            && self.shared.store.session_memory(id).await.ok() == Some(MemoryMode::Log)
+        {
+            let allowance = self.view_allowance();
+            return match self.log_tail(&log, allowance, false, true).await {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    tracing::warn!(session = %id, "log frame: {e:#}; running the epochs frame this turn");
+                    None
+                }
+            };
+        }
+        let endless = self.shared.endless.clone()?;
         // R1-D6: a meeting-filtered tree enriches the meeting head, never the frame.
         if self.shared.meeting_filter.load(Ordering::Relaxed) || !endless.active(id) {
             return None;
@@ -5686,6 +6001,458 @@ impl Turn {
                 None
             }
         }
+    }
+
+    /// 235: `EndlessConfig` in force (live from the service when attached, else boot config).
+    fn endless_cfg(&self) -> crate::endless::EndlessConfig {
+        self.shared
+            .endless
+            .as_ref()
+            .map(|e| e.config())
+            .unwrap_or_else(|| self.shared.cfg.endless.clone())
+    }
+
+    /// 235: returns the `LogIndex` when this session is eligible for log mode
+    /// (on-disk, non-private, chat, not meeting-filtered).
+    fn log_enabled(&self) -> Option<crate::log_index::LogIndex> {
+        if self.shared.store.is_private()
+            || self.shared.resources.is_private()
+            || self.shared.kind != SessionKind::Chat
+            || self.shared.meeting_filter.load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        self.shared.log.clone()
+    }
+
+    /// 235 §8: tail marks `(low, high)` in bytes for a log-mode session, reusing
+    /// 201's `agent.endless.tail_*`, agent tail overrides and per-session override.
+    async fn log_tail_marks(&self, allowance: usize) -> (u32, u32) {
+        let meta_tail = self
+            .shared
+            .store
+            .endless_meta(self.shared.id)
+            .await
+            .ok()
+            .and_then(|m| m.tail);
+        let base = self
+            .shared
+            .endless
+            .as_ref()
+            .map(|e| e.tail_config(self.shared.id))
+            .unwrap_or_else(|| self.shared.cfg.endless.clone());
+        base.with_tail(meta_tail.as_ref())
+            .tail_marks(allowance as u64)
+    }
+
+    /// 235 §7: allowed session set for `log_*` tools when this session's desk has
+    /// `isolated_memory: true`; fails closed to `Some(vec![session])` on lookup error.
+    async fn log_allowed(&self) -> Option<Vec<SessionId>> {
+        match self
+            .shared
+            .store
+            .isolated_memory_sessions(self.shared.id)
+            .await
+        {
+            Ok(allowed) => allowed,
+            Err(e) => {
+                tracing::warn!(session = %self.shared.id, "isolated_memory_sessions failed (failing closed): {e:#}");
+                Some(vec![self.shared.id])
+            }
+        }
+    }
+
+    /// 235 §8 / 201 §9: update and render the ledger snapshot at a log-mode trim
+    /// (or initial generation), with `ledger_suggestions` forced off.
+    async fn log_ledger_snapshot(
+        &self,
+        cut_spans: &[&[(i64, ChatMessage)]],
+        generation: u32,
+    ) -> Option<String> {
+        let cfg = self.endless_cfg().clamped();
+        if !cfg.ledger || self.shared.meeting_filter.load(Ordering::Relaxed) {
+            return None;
+        }
+        let id = self.shared.id;
+        let mut ledger = match self.shared.store.endless_ledger(id).await {
+            Ok(Some(body)) => crate::endless::ledger::Ledger::from_json(&body),
+            Ok(None) => crate::endless::ledger::Ledger::default(),
+            Err(e) => {
+                tracing::warn!(session = %id, "log ledger load: {e:#}");
+                return None;
+            }
+        };
+        let todos: Vec<(String, bool)> = match self.shared.store.todos(id).await {
+            Ok(snap) => snap
+                .items
+                .into_iter()
+                .map(|t| {
+                    let done = matches!(
+                        t.status,
+                        crate::todo::Status::Done | crate::todo::Status::Dropped
+                    );
+                    (t.text, done)
+                })
+                .collect(),
+            Err(e) => {
+                tracing::warn!(session = %id, "log ledger todos: {e:#}");
+                Vec::new()
+            }
+        };
+        let mut scanned: Vec<(u64, String)> = Vec::new();
+        for span in cut_spans {
+            for (seq, msg) in *span {
+                for call in msg.content.tool_calls() {
+                    scanned.push((
+                        u64::try_from(*seq).unwrap_or(0),
+                        format!("{}({})", call.fn_name, call.fn_arguments),
+                    ));
+                }
+            }
+        }
+        let scans: Vec<crate::endless::ledger::Scan<'_>> = scanned
+            .iter()
+            .map(|(i, text)| crate::endless::ledger::Scan {
+                i: *i,
+                kind: crate::endless::tree::Kind::Tool,
+                text,
+            })
+            .collect();
+        // 235 §8: ledger_suggestions is always off in log mode (no summary model).
+        ledger.trim(&scans, generation, false);
+        ledger.mirror_todos(&todos, generation);
+        if let Err(e) = self
+            .shared
+            .store
+            .endless_ledger_put(id, &ledger.to_json())
+            .await
+        {
+            tracing::warn!(session = %id, "log ledger save: {e:#}");
+        }
+        Some(ledger.render(cfg.ledger_bytes as usize))
+    }
+
+    /// 235 / 201 §9: apply one `ledger` tool op directly for a log-mode session.
+    async fn log_ledger_op(&self, op: &crate::endless::ledger::Op) -> Result<String, String> {
+        let cfg = self.endless_cfg().clamped();
+        if !cfg.ledger {
+            return Err("ledger: the state ledger is off in this session".to_owned());
+        }
+        let id = self.shared.id;
+        let gen_ = self.state.log_state.as_ref().map_or(1, |s| s.generation);
+        let mut ledger = self
+            .shared
+            .store
+            .endless_ledger(id)
+            .await
+            .map_err(|e| format!("ledger: {e:#}"))?
+            .map(|b| crate::endless::ledger::Ledger::from_json(&b))
+            .unwrap_or_default();
+        let note = ledger.apply(op, gen_)?;
+        self.shared
+            .store
+            .endless_ledger_put(id, &ledger.to_json())
+            .await
+            .map_err(|e| format!("ledger: {e:#}"))?;
+        Ok(note)
+    }
+
+    /// 235 / 201 §9: take queued `<ledger>` change notes for a log-mode session.
+    async fn take_log_ledger_notes(&self) -> Option<String> {
+        let id = self.shared.id;
+        let body = self.shared.store.endless_ledger(id).await.ok()??;
+        let mut ledger = crate::endless::ledger::Ledger::from_json(&body);
+        let notes = ledger.take_notes()?;
+        if let Err(e) = self
+            .shared
+            .store
+            .endless_ledger_put(id, &ledger.to_json())
+            .await
+        {
+            tracing::warn!(session = %id, "log ledger notes save: {e:#}");
+        }
+        Some(notes)
+    }
+
+    /// 235 B4: build deterministic markers from cut `(seq, ChatMessage)` spans in memory.
+    async fn build_markers_for_cut(
+        &self,
+        cut_spans: &[&[(i64, ChatMessage)]],
+        cfg: &crate::log_index::LogConfig,
+    ) -> Vec<crate::log_index::markers::Marker> {
+        let mut min_seq = i64::MAX;
+        let mut max_seq = i64::MIN;
+        let mut total_msgs = 0usize;
+        for span in cut_spans {
+            total_msgs += span.len();
+            if let Some((first, _)) = span.first() {
+                min_seq = min_seq.min(*first);
+            }
+            if let Some((last, _)) = span.last() {
+                max_seq = max_seq.max(*last);
+            }
+        }
+        if total_msgs == 0 {
+            return Vec::new();
+        }
+        let times = self
+            .shared
+            .store
+            .message_times_range(self.shared.id, min_seq, max_seq)
+            .await
+            .unwrap_or_default();
+        let mut flat_msgs: Vec<ChatMessage> = Vec::with_capacity(total_msgs);
+        let mut ranges: Vec<(i64, i64, usize, usize)> = Vec::new();
+        for span in cut_spans {
+            if span.is_empty() {
+                continue;
+            }
+            let base = flat_msgs.len();
+            flat_msgs.extend(span.iter().map(|(_, m)| m.clone()));
+            let starts = crate::endless::tail::turn_starts(span);
+            if starts.is_empty() {
+                ranges.push((span[0].0, span[span.len() - 1].0, base, base + span.len()));
+            } else {
+                if starts[0] > 0 {
+                    ranges.push((span[0].0, span[starts[0] - 1].0, base, base + starts[0]));
+                }
+                for w in starts.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    ranges.push((span[a].0, span[b - 1].0, base + a, base + b));
+                }
+                let last = *starts.last().unwrap();
+                ranges.push((
+                    span[last].0,
+                    span[span.len() - 1].0,
+                    base + last,
+                    base + span.len(),
+                ));
+            }
+        }
+        let turns: Vec<crate::log_index::markers::MarkerTurn<'_>> = ranges
+            .into_iter()
+            .map(
+                |(from_seq, to_seq, a, b)| crate::log_index::markers::MarkerTurn {
+                    from_seq,
+                    to_seq,
+                    from_at: times.get(&from_seq).copied(),
+                    to_at: times.get(&to_seq).copied(),
+                    messages: &flat_msgs[a..b],
+                },
+            )
+            .collect();
+        crate::log_index::markers::build(&turns, cfg)
+    }
+
+    /// 235 §9: mirror current `LogState` and verbatim tail bytes into
+    /// `Shared::log_live` so `SessionMemoryQuery` stays fresh during turns.
+    fn sync_log_live(&self) {
+        if let Some(ls) = self.state.log_state.as_ref() {
+            *self.shared.log_live.write() = LogLiveSnapshot::from_state(ls, &self.state.history);
+        }
+    }
+
+    /// 235 §3/§4: load or initialize log-mode state, align `history` to the tail,
+    /// trim at this turn boundary when due, append markers (and coarsen past `view_bytes`),
+    /// and return the view with markers (`mark: true`) above the ledger snapshot (`mark: false`).
+    async fn log_tail(
+        &mut self,
+        log: &crate::log_index::LogIndex,
+        allowance: usize,
+        asked: bool,
+        allow_cold: bool,
+    ) -> anyhow::Result<TurnView> {
+        use crate::endless::tail;
+        let id = self.shared.id;
+        let (low, high) = self.log_tail_marks(allowance).await;
+        let view_max = allowance.saturating_sub(high as usize);
+        let log_cfg = log.config();
+        let endless_cfg = self.endless_cfg();
+        let mut fresh = false;
+        if self.state.log_state.is_none() {
+            let markers = log.markers(id).await?;
+            let first_seq = markers.last().map_or(0, |m| m.to_seq + 1);
+            let marker_levels: Vec<u8> = markers
+                .iter()
+                .map(|m| u8::from(m.turns > log_cfg.marker_turns))
+                .collect();
+            let trims = u32::from(!markers.is_empty());
+            let coarsenings =
+                u32::try_from(marker_levels.iter().filter(|&&l| l > 0).count()).unwrap_or(u32::MAX);
+            let marker_blocks = if markers.is_empty() {
+                Vec::new()
+            } else {
+                vec![crate::endless::ViewBlock {
+                    text: render_marker_batch(&markers, &log_cfg),
+                    mark: true,
+                }]
+            };
+            self.state.head = None;
+            self.state.history.retain(|(seq, _)| *seq >= first_seq);
+            let ledger = self.log_ledger_snapshot(&[], 1).await;
+            self.state.log_state = Some(LogState {
+                generation: 1,
+                first_seq,
+                created_at: chrono::Utc::now(),
+                markers,
+                marker_levels,
+                marker_blocks,
+                ledger,
+                trims,
+                coarsenings,
+            });
+            fresh = true;
+        }
+        let forced = !fresh && self.state.head.is_some();
+        let created_at = self.state.log_state.as_ref().unwrap().created_at;
+        let cold = if allow_cold {
+            let here = match self.state.last_request {
+                Some(_) => (Transport::Plain, false),
+                None => self.cache_here().await,
+            };
+            cache_cold(
+                endless_cfg.cold_after_secs,
+                self.state.last_request,
+                Some(created_at),
+                here,
+            )
+        } else {
+            false
+        };
+        let asked = asked
+            || self
+                .shared
+                .endless
+                .as_ref()
+                .is_some_and(|e| e.take_trim_request(id));
+        let cut = tail::trim(
+            &self.state.history,
+            u64::from(low),
+            u64::from(high),
+            cold || asked,
+        );
+        let mut trimmed = false;
+        if cut.is_some() || forced {
+            let before = tail::bytes(&self.state.history);
+            let keep_from = cut.map_or(0, |c| c.keep_from);
+            let prev_to_seq = self
+                .state
+                .log_state
+                .as_ref()
+                .and_then(|ls| ls.markers.last())
+                .map(|m| m.to_seq);
+            let unmarked_cut: Vec<(i64, ChatMessage)> = if keep_from > 0 {
+                self.state.history[..keep_from]
+                    .iter()
+                    .filter(|(seq, _)| prev_to_seq.is_none_or(|p| *seq > p))
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let new_markers = if !unmarked_cut.is_empty() {
+                self.build_markers_for_cut(&[unmarked_cut.as_slice()], &log_cfg)
+                    .await
+            } else {
+                Vec::new()
+            };
+            let next_gen = self.state.log_state.as_ref().unwrap().generation + 1;
+            let ledger = if !unmarked_cut.is_empty() {
+                self.log_ledger_snapshot(&[unmarked_cut.as_slice()], next_gen)
+                    .await
+            } else {
+                self.log_ledger_snapshot(&[], next_gen).await
+            };
+            if !new_markers.is_empty() {
+                log.append_markers(id, new_markers.clone()).await?;
+            }
+            let ls = self.state.log_state.as_mut().unwrap();
+            if !new_markers.is_empty() {
+                let added = new_markers.len();
+                ls.marker_blocks.push(crate::endless::ViewBlock {
+                    text: render_marker_batch(&new_markers, &log_cfg),
+                    mark: true,
+                });
+                ls.markers.extend(new_markers);
+                ls.marker_levels.extend(std::iter::repeat_n(0, added));
+            }
+            let view_cap = log_cfg.view_bytes as usize;
+            let before_bytes = ls.marker_bytes();
+            if before_bytes > view_cap
+                && let Some((coarsened, levels)) =
+                    coarsen_markers_to_fit(&ls.markers, &ls.marker_levels, &log_cfg, view_cap)
+            {
+                let before_count = ls.markers.len();
+                if let Err(e) = log.replace_markers(id, coarsened.clone()).await {
+                    tracing::warn!(session = %id, "log coarsen replace_markers: {e:#}");
+                } else {
+                    let rendered = render_marker_batch(&coarsened, &log_cfg);
+                    let after_bytes = rendered.len();
+                    let after_count = coarsened.len();
+                    ls.markers = coarsened;
+                    ls.marker_levels = levels;
+                    ls.marker_blocks = if rendered.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![crate::endless::ViewBlock {
+                            text: rendered,
+                            mark: true,
+                        }]
+                    };
+                    ls.coarsenings += 1;
+                    tracing::info!(
+                        session = %id,
+                        before_bytes,
+                        after_bytes,
+                        before_count,
+                        after_count,
+                        "log: coarsen"
+                    );
+                }
+            }
+            ls.ledger = ledger;
+            ls.generation = next_gen;
+            ls.created_at = chrono::Utc::now();
+            ls.trims += 1;
+            if keep_from > 0 {
+                let last_cut_seq = self.state.history[keep_from - 1].0;
+                self.state.history.drain(..keep_from);
+                ls.first_seq = self
+                    .state
+                    .history
+                    .first()
+                    .map_or(last_cut_seq + 1, |(s, _)| *s);
+            }
+            self.state.head = None;
+            let kept = tail::bytes(&self.state.history);
+            let view_bytes = ls.view_render().text().len();
+            tracing::info!(
+                session = %id,
+                cut_bytes = before.saturating_sub(kept),
+                kept_bytes = kept,
+                generation = ls.generation,
+                cold,
+                asked,
+                forced,
+                low,
+                high,
+                view_bytes,
+                "log: trim"
+            );
+            trimmed = true;
+        }
+        self.sync_log_live();
+        let ls = self.state.log_state.as_ref().unwrap();
+        let tail_bytes = u32::try_from(tail::bytes(&self.state.history)).unwrap_or(u32::MAX);
+        Ok(TurnView {
+            mode: MemoryMode::Log,
+            render: ls.view_render(),
+            max_bytes: view_max,
+            generation: ls.generation,
+            first_seq: ls.first_seq,
+            tail_bytes,
+            trimmed,
+        })
     }
 
     /// 201 §4.3: load the generation, bring `history` to its tail, trim at
@@ -5777,6 +6544,7 @@ impl Turn {
         let tail_bytes = u32::try_from(tail::bytes(&self.state.history)).unwrap_or(u32::MAX);
         endless.turn_opened(id, tail_bytes, allowance as u64);
         Ok(TurnView {
+            mode: MemoryMode::Endless,
             render: g.framed(),
             max_bytes: view_max,
             generation: g.n,
@@ -5786,12 +6554,70 @@ impl Turn {
         })
     }
 
-    /// 137G G5: the turn's request was refused as too long (`prompt` >
-    /// `window`, the provider's count or the G1 preflight's): re-render the
-    /// view at `window / prompt × 0.85` of its budget, once per turn, and
-    /// queue the G10 note. `false` when there is no view to shrink or it
-    /// already was.
+    /// 137G G5 / 235: the turn's request was refused as too long (`prompt` >
+    /// `window`, the provider's count or the G1 preflight's): in endless mode
+    /// re-render the view at `window / prompt × 0.85` of its budget; in log
+    /// mode coarsen markers once. `false` when there is no view to shrink or
+    /// it already was.
     async fn shrink_view(&mut self, n: compact::OverflowNumbers) -> bool {
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|v| v.mode == MemoryMode::Log && !v.shrunk)
+        {
+            let Some(log) = self.shared.log.clone() else {
+                return false;
+            };
+            let id = self.shared.id;
+            let log_cfg = log.config();
+            let Some(ls) = self.state.log_state.as_mut() else {
+                return false;
+            };
+            let before_bytes = ls.marker_bytes();
+            let before_count = ls.markers.len();
+            if before_count <= 1 {
+                if let Some(v) = self.view.as_mut() {
+                    v.shrunk = true;
+                }
+                return false;
+            }
+            let coarsened = crate::log_index::markers::coarsen(&ls.markers, 4);
+            let rendered = render_marker_batch(&coarsened, &log_cfg);
+            if rendered.len() >= before_bytes {
+                if let Some(v) = self.view.as_mut() {
+                    v.shrunk = true;
+                }
+                return false;
+            }
+            if let Err(e) = log.replace_markers(id, coarsened.clone()).await {
+                tracing::warn!(session = %id, "log shrink_view replace_markers: {e:#}");
+                return false;
+            }
+            let after_bytes = rendered.len();
+            let after_count = coarsened.len();
+            ls.markers = coarsened;
+            ls.marker_levels = coarsen_levels(&ls.marker_levels, 4);
+            ls.marker_blocks = vec![crate::endless::ViewBlock {
+                text: rendered,
+                mark: true,
+            }];
+            ls.coarsenings += 1;
+            let render = ls.view_render();
+            if let Some(v) = self.view.as_mut() {
+                v.render = render;
+                v.shrunk = true;
+            }
+            self.sync_log_live();
+            tracing::info!(
+                session = %id,
+                before_bytes,
+                after_bytes,
+                before_count,
+                after_count,
+                "log: coarsen"
+            );
+            return true;
+        }
         let Some(endless) = self.shared.endless.clone() else {
             return false;
         };
@@ -5847,23 +6673,29 @@ impl Turn {
         }
     }
 
-    /// 201 §4.3 "In turn" (P5): this turn may trim its tail at a round
-    /// boundary — a chat on the endless frame of the real service, not
-    /// already cut by 07 §8.5 this turn (the head is in place then).
+    /// 201 §4.3 "In turn" (P5) / 235 §4.1: this turn may trim its tail at a
+    /// round boundary — a chat on the endless or log frame of the real
+    /// service, not already cut by 07 §8.5 this turn (the head is in place then).
     fn in_turn_trim_on(&self) -> bool {
         #[cfg(test)]
         if self.shared.test_view.lock().is_some() {
             return false;
         }
-        self.shared.kind == SessionKind::Chat
-            && self.view.is_some()
-            && self.state.head.is_none()
-            && !self.shared.meeting_filter.load(Ordering::Relaxed)
-            && self
+        if self.shared.kind != SessionKind::Chat
+            || self.state.head.is_some()
+            || self.shared.meeting_filter.load(Ordering::Relaxed)
+        {
+            return false;
+        }
+        match self.view.as_ref().map(|v| v.mode) {
+            Some(MemoryMode::Endless) => self
                 .shared
                 .endless
                 .as_ref()
-                .is_some_and(|e| e.active(self.shared.id))
+                .is_some_and(|e| e.active(self.shared.id)),
+            Some(MemoryMode::Log) => self.log_enabled().is_some(),
+            _ => false,
+        }
     }
 
     /// 201 §4.3 (P5): what the frame carries beside the system prompt and
@@ -5875,16 +6707,19 @@ impl Turn {
             + crate::endless::tail::bytes(&self.state.history)
     }
 
-    /// 201 §4.3 "In turn" (P5): cut the tail's oldest whole rounds down to
-    /// the low mark ([`crate::endless::tail::trim_rounds`]: a call stays with
-    /// its results, the current round stays), then start and freeze the next
-    /// generation exactly as a turn-boundary trim does; the turn goes on
-    /// with the new view. `false` when nothing before the current round can
-    /// be cut, when `fit` is given and the kept rounds beside a view of at
-    /// most its budget would still pass it (one enormous round: the caller
-    /// cuts the classic way over the untouched tail), or when the generation
-    /// could not start (nothing changed then).
+    /// 201 §4.3 "In turn" (P5) / 235 §4.1: cut the tail's oldest whole rounds
+    /// down to the low mark ([`crate::endless::tail::trim_rounds`]: a call stays
+    /// with its results, the current round stays), then start and freeze the next
+    /// generation (or append markers in log mode) exactly as a turn-boundary trim
+    /// does; the turn goes on with the new view.
     async fn trim_in_turn(&mut self, why: &'static str, fit: Option<u64>) -> bool {
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|v| v.mode == MemoryMode::Log)
+        {
+            return self.log_trim_in_turn(why, fit).await;
+        }
         use crate::endless::tail;
         let Some(endless) = self.shared.endless.clone() else {
             return false;
@@ -5962,16 +6797,211 @@ impl Turn {
         true
     }
 
+    /// 235 §4.1: in-turn trim for log mode — cuts oldest whole rounds via
+    /// `tail::trim_rounds`, builds and persists markers from the cut spans,
+    /// coarsens if past `view_bytes`, and updates the view in place.
+    async fn log_trim_in_turn(&mut self, why: &'static str, fit: Option<u64>) -> bool {
+        use crate::endless::tail;
+        let Some(log) = self.log_enabled() else {
+            return false;
+        };
+        let id = self.shared.id;
+        let allowance = self.view_allowance();
+        let (low, high) = self.log_tail_marks(allowance).await;
+        let view_max = allowance.saturating_sub(high as usize);
+        let Some(cut) = tail::trim_rounds(&self.state.history, u64::from(low)) else {
+            tracing::info!(session = %id, why, low, high, "log: in-turn trim found nothing before the current round to cut");
+            return false;
+        };
+        let view_now = self.view.as_ref().map_or(0, |v| v.render.text().len());
+        if let Some(fit) = fit
+            && view_now.min(view_max) as u64 + cut.kept > fit
+        {
+            tracing::info!(session = %id, why, kept_bytes = cut.kept, fit, "log: in-turn trim cannot fit the frame");
+            return false;
+        }
+        let log_cfg = log.config();
+        // 235 §4.1: determine the contiguous cut boundary so markers never
+        // overlap and a retained opener is never lost across restarts.
+        // - If `opener = Some((s, e))` and `e == cut.keep_from`, only `[..s]`
+        //   was cut and the whole current turn `[s..]` remains intact in the tail.
+        // - Otherwise (including `e < cut.keep_from`), cover `[..cut.keep_from]`
+        //   contiguously so the opener is recorded in the marker rather than
+        //   dropped on restart, set `first_seq = history[cut.keep_from].0`, and
+        //   skip any already-marked opener (`seq <= prev_to_seq`) on later trims.
+        let (cut_end, first_seq) = match cut.opener {
+            Some((s, e)) if e == cut.keep_from => (s, self.state.history[s].0),
+            _ => (cut.keep_from, self.state.history[cut.keep_from].0),
+        };
+        let prev_to_seq = self
+            .state
+            .log_state
+            .as_ref()
+            .and_then(|ls| ls.markers.last())
+            .map(|m| m.to_seq);
+        let unmarked_cut: Vec<(i64, ChatMessage)> = self.state.history[..cut_end]
+            .iter()
+            .filter(|(seq, _)| prev_to_seq.is_none_or(|p| *seq > p))
+            .cloned()
+            .collect();
+        let new_markers = if !unmarked_cut.is_empty() {
+            self.build_markers_for_cut(&[unmarked_cut.as_slice()], &log_cfg)
+                .await
+        } else {
+            Vec::new()
+        };
+        let next_gen = self
+            .state
+            .log_state
+            .as_ref()
+            .map_or(2, |s| s.generation + 1);
+        let ledger = if !unmarked_cut.is_empty() {
+            self.log_ledger_snapshot(&[unmarked_cut.as_slice()], next_gen)
+                .await
+        } else {
+            self.log_ledger_snapshot(&[], next_gen).await
+        };
+        if !new_markers.is_empty()
+            && let Err(e) = log.append_markers(id, new_markers.clone()).await
+        {
+            tracing::warn!(session = %id, why, "log in-turn trim append_markers: {e:#}");
+            return false;
+        }
+        let removed = match cut.opener {
+            Some((s, e)) => {
+                self.state.history.drain(e..cut.keep_from);
+                self.state.history.drain(..s);
+                cut.keep_from - (e - s)
+            }
+            None => {
+                self.state.history.drain(..cut.keep_from);
+                cut.keep_from
+            }
+        };
+        let ls = self.state.log_state.get_or_insert_with(|| LogState {
+            generation: 1,
+            first_seq,
+            created_at: chrono::Utc::now(),
+            markers: Vec::new(),
+            marker_levels: Vec::new(),
+            marker_blocks: Vec::new(),
+            ledger: None,
+            trims: 0,
+            coarsenings: 0,
+        });
+        if !new_markers.is_empty() {
+            let added = new_markers.len();
+            ls.marker_blocks.push(crate::endless::ViewBlock {
+                text: render_marker_batch(&new_markers, &log_cfg),
+                mark: true,
+            });
+            ls.markers.extend(new_markers);
+            ls.marker_levels.extend(std::iter::repeat_n(0, added));
+        }
+        let view_cap = log_cfg.view_bytes as usize;
+        let before_bytes = ls.marker_bytes();
+        if before_bytes > view_cap
+            && let Some((coarsened, levels)) =
+                coarsen_markers_to_fit(&ls.markers, &ls.marker_levels, &log_cfg, view_cap)
+        {
+            let before_count = ls.markers.len();
+            if let Err(e) = log.replace_markers(id, coarsened.clone()).await {
+                tracing::warn!(session = %id, why, "log in-turn coarsen replace_markers: {e:#}");
+            } else {
+                let rendered = render_marker_batch(&coarsened, &log_cfg);
+                let after_bytes = rendered.len();
+                let after_count = coarsened.len();
+                ls.markers = coarsened;
+                ls.marker_levels = levels;
+                ls.marker_blocks = if rendered.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![crate::endless::ViewBlock {
+                        text: rendered,
+                        mark: true,
+                    }]
+                };
+                ls.coarsenings += 1;
+                tracing::info!(
+                    session = %id,
+                    before_bytes,
+                    after_bytes,
+                    before_count,
+                    after_count,
+                    "log: coarsen"
+                );
+            }
+        }
+        ls.ledger = ledger;
+        ls.generation = next_gen;
+        ls.first_seq = first_seq;
+        ls.created_at = chrono::Utc::now();
+        ls.trims += 1;
+        let render = ls.view_render();
+        self.sync_log_live();
+        self.since = self.state.history.len();
+        self.hint_since = self.hint_since.saturating_sub(removed);
+        self.generation_reset().await;
+        let tail_bytes = u32::try_from(cut.kept).unwrap_or(u32::MAX);
+        let blocks: Vec<String> = render.blocks.iter().map(|b| b.text.clone()).collect();
+        let (changed_from_byte, blocks_hit) = match &self.state.last_view {
+            Some(prev) => (
+                Some(common_prefix(&prev.concat(), &blocks.concat())),
+                prev.iter().zip(&blocks).take_while(|(a, b)| a == b).count(),
+            ),
+            None => (None, 0),
+        };
+        self.state.last_view = Some(blocks);
+        self.reset_this_round = true;
+        let view_bytes = render.text().len();
+        if let Some(v) = self.view.as_mut() {
+            v.render = render;
+            v.changed_from_byte = changed_from_byte;
+            v.blocks_hit = blocks_hit;
+            v.logged = false;
+            v.max_bytes = view_max;
+            v.generation = next_gen;
+            v.first_seq = first_seq;
+            v.tail_bytes = tail_bytes;
+            v.trimmed = true;
+        }
+        tracing::info!(session = %id, why, cut_bytes = cut.cut, kept_bytes = cut.kept, generation = next_gen, low, high, view_bytes, "log: in-turn trim");
+        true
+    }
+
     /// §9: this turn may run `zoom` / `recall` / `date` — the fresh-turn frame
-    /// is up (`view`), or the attached session is `endless` without it (a
+    /// is up (`view` in Endless mode), or the attached session is `endless` without it (a
     /// `UnitFilter::Meeting` session, a chat still backfilling).
     fn endless_tools_on(&self) -> bool {
-        self.view.is_some()
+        self.view
+            .as_ref()
+            .is_some_and(|v| v.mode == MemoryMode::Endless)
             || self
                 .shared
                 .endless
                 .as_ref()
                 .is_some_and(|e| e.served(self.shared.id))
+    }
+
+    /// 235 §12: per-turn summary line for log-mode turns (`log: turn`).
+    fn log_turn_summary(&self) {
+        let Some(v) = self.view.as_ref().filter(|v| v.mode == MemoryMode::Log) else {
+            return;
+        };
+        let view_bytes: usize = v.render.blocks.iter().map(|b| b.text.len()).sum();
+        let tail_bytes = crate::endless::tail::bytes(&self.state.history);
+        tracing::info!(
+            session = %self.shared.id,
+            turn = ?self.turn,
+            cache_read = self.log_cache_read,
+            cache_write = self.log_cache_write,
+            prompt = self.log_prompt,
+            tail_bytes,
+            view_bytes,
+            log_calls = self.log_calls,
+            log_ms = self.log_ms,
+            "log: turn"
+        );
     }
 
     /// 137 §7.3: the `view_rebase` line, once per endless turn, with the
@@ -6146,6 +7176,7 @@ impl Turn {
         .into_iter()
         .map(str::to_owned)
         .chain(endless_tools::specs().into_iter().map(|s| s.name))
+        .chain(log_tools::specs().into_iter().map(|s| s.name))
         .collect();
         let admitted = registry
             .ask(tools::Allowlisted(self.shared.id, locals.clone()))
@@ -6153,6 +7184,27 @@ impl Turn {
             .unwrap_or_default();
         let local_ok =
             |name: &str| !locals.iter().any(|n| n == name) || admitted.iter().any(|n| n == name);
+        // 235 §6: log-mode sessions promote the four `log_*` tools (+ `ledger`) to
+        // direct tools from session creation, never `zoom`/`recall`/`date`.
+        let stored_mode = self
+            .shared
+            .store
+            .session_memory(self.shared.id)
+            .await
+            .ok()
+            .unwrap_or_default();
+        self.log_listed = self.log_enabled().is_some()
+            && (self
+                .view
+                .as_ref()
+                .is_some_and(|v| v.mode == MemoryMode::Log)
+                || stored_mode == MemoryMode::Log);
+        self.endless_listed =
+            !self.log_listed && (self.endless_tools_on() || self.stored_endless().await);
+        if self.log_listed {
+            // Do not duplicate `log_*` in the `## Runtime` index or registry `direct_specs`.
+            specs.retain(|s| !log_tools::is_local(&s.name));
+        }
         let mut baseline = if advisor {
             let identity = identity.unwrap_or_else(|| {
                 advisor::identity::identity(
@@ -6164,9 +7216,9 @@ impl Turn {
         } else if contact {
             frame::contact_baseline(identity.as_deref(), self.view.is_none())
         } else {
-            // 137 §7.3: an endless turn's system prompt carries no date (the
-            // input's `<time …/>` stamp does) and ends with VIEW_DOC, so it is
-            // byte-identical across turns and days.
+            // 137 §7.3 / 235 §3: an endless or log turn's system prompt carries no date
+            // (the input's `<time …/>` stamp does) and ends with VIEW_DOC / LOG_DOC,
+            // so it is byte-identical across turns and days.
             let endless = self.view.is_some();
             let mut b = frame::baseline_dated(
                 &self.shared.rt.data_dir,
@@ -6233,8 +7285,15 @@ impl Turn {
                 self.runtime_names.insert(s.name.clone());
             }
         }
-        // 137 §9: VIEW_DOC closes an endless turn's system prompt (constant bytes).
-        if self.view.is_some() {
+        // 137 §9 / 235 §4.3: LOG_DOC (log mode) or VIEW_DOC (endless) closes the
+        // system prompt (constant bytes).
+        if self.log_listed {
+            let log_doc = prompt_state.resolve("core.log", frame::LOG_DOC);
+            if !log_doc.trim().is_empty() {
+                baseline.push_str("\n\n");
+                baseline.push_str(log_doc);
+            }
+        } else if self.view.is_some() {
             let view_doc = prompt_state.resolve("core.endless", Endless::view_doc());
             if !view_doc.trim().is_empty() {
                 baseline.push_str("\n\n");
@@ -6272,14 +7331,31 @@ impl Turn {
             specs.push(advisor::consult::spec());
             specs.sort_by(|a, b| a.name.cmp(&b.name));
         }
-        // 137 §9 / 201 §11 (P5): `zoom`, `recall`, `date` are defined for
-        // every endless session from its creation — tree or not, attached or
-        // not, backfilling or not (they refuse while there is nothing to
-        // search), so the list never changes mid-session. A toolset is an
-        // allowlist: each spec only when it lists it. The list stays sorted
-        // so an epochs session's tools are untouched.
-        self.endless_listed = self.endless_tools_on() || self.stored_endless().await;
-        if self.endless_listed {
+        // 235 §6: in log mode, direct tools = the four `log_*` + `ledger` (never
+        // `zoom`/`recall`/`date`), defined from session creation.
+        if self.log_listed {
+            let ledger = self.endless_cfg().ledger;
+            let listed = |name: &str| {
+                toolset
+                    .as_ref()
+                    .is_none_or(|t| t.tools.iter().any(|n| n == name))
+            };
+            specs.extend(log_tools::specs().into_iter().filter(|s| listed(&s.name)));
+            if ledger && listed(endless_tools::LEDGER) {
+                specs.extend(
+                    endless_tools::specs()
+                        .into_iter()
+                        .find(|s| s.name == endless_tools::LEDGER),
+                );
+            }
+            specs.sort_by(|a, b| a.name.cmp(&b.name));
+        } else if self.endless_listed {
+            // 137 §9 / 201 §11 (P5): `zoom`, `recall`, `date` are defined for
+            // every endless session from its creation — tree or not, attached or
+            // not, backfilling or not (they refuse while there is nothing to
+            // search), so the list never changes mid-session. A toolset is an
+            // allowlist: each spec only when it lists it. The list stays sorted
+            // so an epochs session's tools are untouched.
             // 201 §9 (P6a): `ledger` follows the generation's switch (it
             // changes only at a trim); never in a meeting.
             let ledger = !self.shared.meeting_filter.load(Ordering::Relaxed)
@@ -7298,6 +8374,7 @@ impl Turn {
             }
         };
         let mut stop_reason = stop_reason;
+        self.log_turn_summary();
         crate::durability::run_clock::stop(turn);
         if let Some(timer) = deadline {
             timer.abort();
@@ -7991,11 +9068,23 @@ impl Turn {
             } else {
                 projected
             };
-            let limit = match self.shared.endless.as_ref().filter(|_| endless) {
-                Some(e) => e.config().view_bytes / 4,
-                None => self.threshold(window).unwrap_or_else(|| {
-                    crate::notebook_context::default_limit(window, self.shared.cfg.compact_at)
-                }),
+            let limit = if self
+                .view
+                .as_ref()
+                .is_some_and(|v| v.mode == MemoryMode::Log)
+            {
+                self.shared
+                    .log
+                    .as_ref()
+                    .map_or(16_000, |l| l.config().view_bytes)
+                    / 4
+            } else {
+                match self.shared.endless.as_ref().filter(|_| endless) {
+                    Some(e) => e.config().view_bytes / 4,
+                    None => self.threshold(window).unwrap_or_else(|| {
+                        crate::notebook_context::default_limit(window, self.shared.cfg.compact_at)
+                    }),
+                }
             };
             let capacity = crate::notebook_context::capacity(limit, fixed, frame);
             // The epoch's rows: `state.history`, except under endless memory, where the frame is rebuilt
@@ -8332,6 +9421,9 @@ impl Turn {
                 .and_then(|d| d.cache_creation_tokens)
                 .unwrap_or(0)
                 .max(0) as u32;
+            self.log_cache_read = self.log_cache_read.saturating_add(cached);
+            self.log_cache_write = self.log_cache_write.saturating_add(written);
+            self.log_prompt = self.log_prompt.saturating_add(prompt);
             self.log_view_rebase(cached, written, prompt);
             // 07 §7 miss detection: the design checking itself in production.
             if transport != Transport::Plain
@@ -8587,6 +9679,7 @@ impl Turn {
         let advisor = self.shared.kind == SessionKind::Advisor;
         let consulting = self.consult.is_some();
         let endless = self.endless_listed;
+        let log_mode = self.log_listed;
         let local = |name: &str| {
             name == todo::NAME
                 || name == status::NAME
@@ -8594,6 +9687,7 @@ impl Turn {
                 || (advisor && name == advisor::advise::NAME)
                 || (consulting && name == advisor::consult::NAME)
                 || (endless && endless_tools::is_local(name))
+                || (log_mode && (log_tools::is_local(name) || name == endless_tools::LEDGER))
         };
         let mut bridged: Vec<Option<String>> = vec![None; calls.len()];
         for (i, c) in calls.iter_mut().enumerate() {
@@ -8696,6 +9790,37 @@ impl Turn {
                         continue
                     }
                     out = self.consult_advisor(&call.fn_arguments) => out,
+                }
+            } else if log_mode && log_tools::is_local(&call.fn_name) {
+                let t0 = Instant::now();
+                let out = match &self.shared.log {
+                    Some(log) => {
+                        let allowed = self.log_allowed().await;
+                        let scratch_root = self.shared.spill_dir.with_file_name("log_read");
+                        log_tools::run(
+                            log,
+                            session,
+                            allowed,
+                            &call.fn_name,
+                            call.fn_arguments.clone(),
+                            &scratch_root,
+                        )
+                        .await
+                    }
+                    None => ToolOutput::err("log index is not available in this process"),
+                };
+                self.log_calls += 1;
+                self.log_ms += t0.elapsed().as_millis() as u64;
+                out
+            } else if log_mode && call.fn_name == endless_tools::LEDGER {
+                match serde_json::from_value::<crate::endless::ledger::Op>(
+                    call.fn_arguments.clone(),
+                ) {
+                    Ok(op) => match self.log_ledger_op(&op).await {
+                        Ok(note) => ToolOutput::ok(note),
+                        Err(e) => ToolOutput::err(e),
+                    },
+                    Err(e) => ToolOutput::err(format!("ledger: bad arguments: {e}")),
                 }
             } else if endless && endless_tools::is_local(&call.fn_name) {
                 // 137 §9 / 201 §11: defined for every endless session; a
@@ -8907,8 +10032,11 @@ impl Turn {
                     }
                 }
             }
-            // R3-1: a zoomed artefact's scratch copy is now in the part.
+            // R3-1 / 235: a zoomed artefact's or log_read binary's scratch copy is now in the part.
             endless_tools::discard(&call.fn_name, &out.files).await;
+            if log_tools::is_local(&call.fn_name) {
+                log_tools::discard(out);
+            }
             responses.push(ToolResponse::new(call.call_id.clone(), content).with_images(images));
         }
         if !failed {
@@ -9104,6 +10232,11 @@ impl Turn {
                 let offered = |name: &str| self.tools.iter().any(|t| t.name.as_str() == name);
                 let local: Vec<ToolSpec> =
                     awaitable_locals().filter(|s| offered(&s.name)).collect();
+                let log_allowed = if self.log_listed {
+                    self.log_allowed().await
+                } else {
+                    None
+                };
                 let cx = RunCx {
                     session: self.shared.id,
                     turn,
@@ -9115,7 +10248,10 @@ impl Turn {
                     local,
                     endless: self.shared.endless.clone(),
                 };
-                Repl::open(pool, self.shared.id, &self.shared.resources.root, cx).await
+                let mut r = Repl::open(pool, self.shared.id, &self.shared.resources.root, cx).await;
+                r.log = self.shared.log.clone();
+                r.log_allowed = log_allowed;
+                r
             }
         };
         let status_cx = self.status_cx();
@@ -9129,6 +10265,8 @@ impl Turn {
             self.state.todo_touched_round = round;
         }
         self.state.tool_calls_since_status += std::mem::take(&mut repl.inner_calls);
+        self.log_calls += std::mem::take(&mut repl.log_calls);
+        self.log_ms += std::mem::take(&mut repl.log_ms);
         self.state
             .knowledge_read
             .extend(std::mem::take(&mut repl.knowledge_read));
@@ -9176,6 +10314,26 @@ impl Turn {
         style: Option<CompactStyle>,
         head: Option<String>,
     ) -> Result<u32, String> {
+        if let Some(log) = self.log_enabled()
+            && self.shared.store.session_memory(self.shared.id).await.ok() == Some(MemoryMode::Log)
+        {
+            let id = self.shared.id;
+            let allowance = self.view_allowance();
+            let (low, _) = self.log_tail_marks(allowance).await;
+            let v = self
+                .log_tail(&log, allowance, true, false)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            if !v.trimmed {
+                return Err(format!(
+                    "Nothing to cut: the tail ({} bytes) is already at or under the low mark ({low} bytes) or holds a single turn.",
+                    v.tail_bytes
+                ));
+            }
+            self.generation_reset().await;
+            tracing::info!(session = %id, generation = v.generation, tail_bytes = v.tail_bytes, low, "context_edit: /compact in log = trim now");
+            return Ok(self.state.epoch);
+        }
         if let Some(endless) = self.shared.endless.clone()
             && endless.mode(self.shared.id).await.ok() == Some(MemoryMode::Endless)
         {
@@ -9218,36 +10376,175 @@ impl Turn {
         .await
     }
 
-    /// `/endless on|off` between turns (137 §8.6). `off` installs the view
-    /// as the next epoch's head (`<context_summary epoch=n style="endless">`),
-    /// the tail empty — the same `epochs` row a compaction writes, no model
-    /// call — so the next epochs turn starts from it. Both directions log a
-    /// `context_edit`-class event in 07 §0's vocabulary.
+    /// `/endless on|off` and `/log on|off` between turns (137 §8.6, 235 §10).
+    /// `Epochs` installs the endless view or log markers as the next epoch's head;
+    /// `Log` stores the previous mode (B5), refuses private sessions (B3), and trims
+    /// immediately if the transcript exceeds the high mark; `restore_previous` returns
+    /// from `Log` to the stored previous mode (fallback `Epochs`).
     async fn set_memory(
         &mut self,
         mode: MemoryMode,
         filter: UnitFilter,
+        restore_previous: bool,
     ) -> Result<SetMode, String> {
         let session = self.shared.id;
+        let mode = if restore_previous {
+            match &self.shared.log {
+                Some(log) => log
+                    .previous_mode(session)
+                    .await
+                    .and_then(|s| s.parse::<MemoryMode>().ok())
+                    .filter(|&m| m != MemoryMode::Log)
+                    .unwrap_or(MemoryMode::Epochs),
+                None => MemoryMode::Epochs,
+            }
+        } else {
+            mode
+        };
+        if restore_previous {
+            self.shared.meeting_filter.store(
+                mode == MemoryMode::Endless && filter == UnitFilter::Meeting,
+                Ordering::Relaxed,
+            );
+        }
+        // 235 B3: private (:memory:) stores cannot use the on-disk log index.
+        if mode == MemoryMode::Log
+            && (self.shared.store.is_private() || self.shared.resources.is_private())
+        {
+            return Err(
+                "log mode needs the on-disk index; private sessions cannot use it".to_owned(),
+            );
+        }
+        let current = self
+            .shared
+            .store
+            .session_memory(session)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        if current == mode {
+            let mut memory = match &self.shared.endless {
+                Some(e) => e.memory(session).await.map_err(|e| format!("{e:#}"))?,
+                None => crate::endless::SessionMemory {
+                    mode,
+                    ..Default::default()
+                },
+            };
+            if mode == MemoryMode::Log
+                && let Some(log) = self.shared.log.as_ref()
+            {
+                let live = self.shared.log_live.read().clone();
+                populate_log_memory(&mut memory, log, &self.shared.store, session, Some(&live))
+                    .await;
+            }
+            return Ok(SetMode { memory, head: None });
+        }
+        if let Some(e) = &self.shared.endless {
+            e.set_tool_pin(session, None);
+        }
+        let n = self.state.epoch + 1;
+        let allowance = self.view_allowance();
+
+        // Transition into Log mode (from Epochs or Endless).
+        if mode == MemoryMode::Log {
+            let Some(log) = self.shared.log.clone() else {
+                return Err("log index is off".to_owned());
+            };
+            if log.status().state == crate::log_index::LogIndexState::Off {
+                return Err("log index is off".to_owned());
+            }
+            log.set_previous_mode(session, current.as_str())
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            let mut memory = if let Some(endless) = &self.shared.endless {
+                endless
+                    .set_mode_within(session, MemoryMode::Log, n, filter, allowance)
+                    .await
+                    .map_err(|e| format!("{e:#}"))?
+                    .memory
+            } else {
+                self.shared
+                    .store
+                    .set_session_memory(session, MemoryMode::Log)
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                crate::endless::SessionMemory {
+                    mode: MemoryMode::Log,
+                    ..Default::default()
+                }
+            };
+            self.state.head = None;
+            self.state.log_state = None;
+            self.state.last_view = None;
+            *self.shared.log_live.write() = LogLiveSnapshot::default();
+            // 235 §10: if the transcript already exceeds the high mark, trim now and write markers.
+            match self.log_tail(&log, allowance, false, false).await {
+                Ok(v) if v.trimmed => {
+                    self.generation_reset().await;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(session = %session, "log switch-on trim: {e:#}");
+                }
+            }
+            let live = self.shared.log_live.read().clone();
+            populate_log_memory(&mut memory, &log, &self.shared.store, session, Some(&live)).await;
+            tracing::info!(session = %session, from = %current, "context_edit: log on");
+            return Ok(SetMode { memory, head: None });
+        }
+
+        // Transition out of Log mode (to Epochs or Endless).
+        if current == MemoryMode::Log {
+            self.state.log_state = None;
+            self.state.last_view = None;
+            *self.shared.log_live.write() = LogLiveSnapshot::default();
+            if mode == MemoryMode::Epochs {
+                let mut head = None;
+                let mut folded = 0u32;
+                if let Some(log) = &self.shared.log {
+                    let markers = log.markers(session).await.unwrap_or_default();
+                    if !markers.is_empty() {
+                        let rendered = render_marker_batch(&markers, &log.config());
+                        let text = format!(
+                            "<context_summary epoch=\"{n}\" style=\"log\">\n{rendered}\n</context_summary>"
+                        );
+                        let tail_from = markers.last().map(|m| m.to_seq + 1);
+                        folded = self.install_view_head(n, &text, tail_from).await?;
+                        head = Some(text);
+                    }
+                }
+                let memory = if let Some(endless) = &self.shared.endless {
+                    endless
+                        .set_mode_within(session, MemoryMode::Epochs, n, filter, allowance)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?
+                        .memory
+                } else {
+                    self.shared
+                        .store
+                        .set_session_memory(session, MemoryMode::Epochs)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?;
+                    crate::endless::SessionMemory {
+                        mode: MemoryMode::Epochs,
+                        ..Default::default()
+                    }
+                };
+                tracing::info!(session = %session, epoch = n, folded, head = head.is_some(), "context_edit: log off -> epochs");
+                return Ok(SetMode { memory, head });
+            }
+            // Log -> Endless: fall through to 201's switch-on path below.
+        }
+
         let endless = self
             .shared
             .endless
             .clone()
             .ok_or("fractal context is not available in this process")?;
-        let current = endless.mode(session).await.map_err(|e| format!("{e:#}"))?;
-        if current == mode {
-            let memory = endless
-                .memory(session)
-                .await
-                .map_err(|e| format!("{e:#}"))?;
-            return Ok(SetMode { memory, head: None });
-        }
-        let n = self.state.epoch + 1;
         // 201 §12 (P2): `/endless off` writes the head from the generation's
         // frozen view and keeps its tail as the next epoch's history.
         let frozen = match mode {
             MemoryMode::Epochs => endless.generation(session).await.ok().flatten(),
-            MemoryMode::Endless => None,
+            MemoryMode::Endless | MemoryMode::Log => None,
         };
         // R1-14: the head is written before `set_mode_within` saves the
         // `epochs` mode (a crash between leaves no headless classic session);
@@ -9259,7 +10556,6 @@ impl Turn {
             early = Some((text, folded));
         }
         // R1-7: the `/endless off` head fits the session model's turn budget.
-        let allowance = self.view_allowance();
         let mut r = endless
             .set_mode_within(session, mode, n, filter, allowance)
             .await
@@ -9285,6 +10581,7 @@ impl Turn {
                 self.state.last_view = None;
                 tracing::info!(session = %session, epoch = n, folded, head = r.head.is_some(), "context_edit: endless off");
             }
+            MemoryMode::Log => {}
         }
         Ok(r)
     }
@@ -11532,6 +12829,7 @@ pub(crate) use side::RoleEfforts;
 
 /// 137 §9: `zoom`, `recall`, `date` — specs and handlers of an endless turn.
 pub(crate) mod endless_tools;
+pub(crate) mod log_tools;
 
 /// 109 §4.2: the job / question / wait resume rules (stubs; W2, W3 fill them).
 pub(crate) mod resume_calls;
@@ -11598,6 +12896,8 @@ mod fence_round_tests;
 /// 137 §14: the endless frame — fresh turns, the view before the input, D11 cut, `/endless off` head.
 #[cfg(test)]
 mod endless_tests;
+#[cfg(test)]
+mod log_mode_tests;
 
 /// 201 evaluation E2: scenario tests through the turn loop (`docs/design/201-eval-E2.md`).
 #[cfg(test)]
@@ -11702,6 +13002,7 @@ mod tests {
         ]
         .into_iter()
         .chain(endless_tools::specs())
+        .chain(log_tools::specs())
         .map(|s| s.name)
         .collect();
         let awaitable: BTreeSet<String> = awaitable_locals().map(|s| s.name).collect();

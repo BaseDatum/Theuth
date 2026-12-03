@@ -2,30 +2,30 @@
 //! synchronous model/component loop. Commands use the current RPC engine.
 //! Local kernel-job visibility is owned by the jobs component's adapter.
 
+use parking_lot::RwLock;
 use std::io::{IsTerminal, Write};
 use std::sync::Arc;
-use parking_lot::RwLock;
 use std::time::Duration;
 
 use agent::{AgentConfig, AgentEvent, CompactStyle};
 use futures::future::BoxFuture;
 use jsonrpsee::core::client::Error as ClientError;
 use jsonrpsee::ws_client::WsClient;
-use rpc_compose::api::clients::*;
 use rpc::client::{Engine, Local};
 use rpc::engine::{Host, Running};
+use rpc_compose::api::clients::*;
 use runtime::{Runtime, SessionId};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tools::Decision;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod attach;
 mod clip;
 pub mod components;
-pub mod topics;
 pub mod model;
 pub mod pathac;
+pub mod topics;
 mod ui;
 
 use model::{Command, Model, UiEvent};
@@ -74,7 +74,10 @@ impl runtime::Plugin for TuiPlugin {
         let (events_tx, events_rx) = unbounded_channel();
         let (commands_tx, commands_rx) = unbounded_channel();
         // Take the ring cursor before any asynchronous initialization.
-        let local_stream = self.attached.is_none().then(|| rpc_compose::topics::local_stream(rt));
+        let local_stream = self
+            .attached
+            .is_none()
+            .then(|| rpc_compose::topics::local_stream(rt));
         let local_jobs = Arc::new(AtomicBool::new(self.attached.is_none()));
         components::jobs::subscribe(rt, events_tx.clone(), local_jobs.clone()).await;
         if let Some(stream) = local_stream {
@@ -164,7 +167,14 @@ impl runtime::Plugin for TuiPlugin {
 /// take the lock and start the engine here, or — another client won — attach
 /// to the winner; three attempts, then a plain error. Every switch tells the
 /// UI (`Engine`), which re-selects its session on the new end.
-async fn supervise(rt: Runtime, api: Api, tx: UnboundedSender<UiEvent>, attached: Attached, module: rpc_core::ModuleFactory, local_jobs: Arc<AtomicBool>) {
+async fn supervise(
+    rt: Runtime,
+    api: Api,
+    tx: UnboundedSender<UiEvent>,
+    attached: Attached,
+    module: rpc_core::ModuleFactory,
+    local_jobs: Arc<AtomicBool>,
+) {
     // The record's listen until the implicit server binds (63 §6.4).
     let listen = rpc::configured_listen(&rt);
     let mut client = attached.client;
@@ -173,7 +183,9 @@ async fn supervise(rt: Runtime, api: Api, tx: UnboundedSender<UiEvent>, attached
         if let Err(e) = topics::remote(&rt, &client, &tx).await {
             tracing::warn!(error = %e, "engine event stream");
         }
-        if rt.shutdown.is_cancelled() || tx.is_closed() { return; }
+        if rt.shutdown.is_cancelled() || tx.is_closed() {
+            return;
+        }
         let _ = tx.send(UiEvent::Info("node process gone — starting one…".into()));
         let running = match rpc::engine::acquire(&rt.data_dir, Host::Tui, listen.clone()) {
             Ok(lease) => {
@@ -266,7 +278,11 @@ async fn run_commands(api: Api, mut rx: UnboundedReceiver<Command>, tx: Unbounde
     }
 }
 
-async fn execute_current(api: &Api, cmd: Command, tx: &UnboundedSender<UiEvent>) -> anyhow::Result<()> {
+async fn execute_current(
+    api: &Api,
+    cmd: Command,
+    tx: &UnboundedSender<UiEvent>,
+) -> anyhow::Result<()> {
     let engine = api.read().clone();
     if let Command::Component(effect) = cmd {
         let reply = components::execute(effect, engine).await;
@@ -279,11 +295,16 @@ async fn execute_current(api: &Api, cmd: Command, tx: &UnboundedSender<UiEvent>)
 
 async fn execute(api: &Engine, cmd: Command, tx: &UnboundedSender<UiEvent>) -> anyhow::Result<()> {
     let reply = match cmd {
-        Command::Component(_) | Command::ComponentInput(_) => unreachable!("component work uses the generic dispatcher"),
+        Command::Component(_) | Command::ComponentInput(_) => {
+            unreachable!("component work uses the generic dispatcher")
+        }
         Command::CreateDraft(options) => {
             return match open_draft(api, options, tx).await {
                 Ok(_) => Ok(()),
-                Err(error) => { let _ = tx.send(UiEvent::DraftFailed(error.to_string())); Ok(()) }
+                Err(error) => {
+                    let _ = tx.send(UiEvent::DraftFailed(error.to_string()));
+                    Ok(())
+                }
             };
         }
         Command::Resolve { id, decision } => {
@@ -454,10 +475,16 @@ async fn execute(api: &Engine, cmd: Command, tx: &UnboundedSender<UiEvent>) -> a
                 None => format!("context compacted (epoch {epoch})"),
             })
         }
-        Command::Memory { session, mode } => match mode {
+        Command::Memory {
+            session,
+            mode,
+            restore_previous,
+        } => match mode {
             Some(mode) => {
-                let m = msg(api.set_session_memory(session, mode).await)?;
-                UiEvent::Info(agent::endless_ext::reply(mode, &m))
+                let m = msg(api
+                    .set_session_memory(session, mode, restore_previous.then_some(true))
+                    .await)?;
+                UiEvent::Info(agent::endless_ext::reply(m.mode, &m))
             }
             None => UiEvent::Info(agent::endless_ext::status(&msg(api
                 .session_memory(session)
@@ -532,7 +559,9 @@ async fn execute(api: &Engine, cmd: Command, tx: &UnboundedSender<UiEvent>) -> a
         Command::SetAlwaysAsk { session, tool, on } => {
             UiEvent::AlwaysAsk(msg(api.set_always_ask(session, tool, on).await)?)
         }
-        Command::GetAlwaysAsk { session } => UiEvent::AlwaysAsk(msg(api.get_always_ask(session).await)?),
+        Command::GetAlwaysAsk { session } => {
+            UiEvent::AlwaysAsk(msg(api.get_always_ask(session).await)?)
+        }
     };
     let _ = tx.send(reply);
     Ok(())
@@ -551,13 +580,10 @@ async fn open_draft(
     Ok(s)
 }
 
-
-
 /// Keep only the message: the JSON-RPC code is not user-facing.
 fn msg<T>(r: Result<T, ClientError>) -> anyhow::Result<T> {
     r.map_err(|e| anyhow::anyhow!("{}", reason(e)))
 }
-
 
 /// The user-facing text of a failed call: the harness's message for a
 /// refusal, the transport's for a lost socket. An `OwnerUnreachable` refusal
@@ -571,7 +597,6 @@ fn reason(e: ClientError) -> String {
         e => e.to_string(),
     }
 }
-
 
 /// Non-TTY fallback and `-p` print mode: print what streams in, read lines
 /// from stdin. `y`/`n` answer a pending approval; anything else goes through
@@ -659,7 +684,9 @@ fn print_output(out: &mut impl Write, output: model::Output<'_>) -> bool {
         model::Output::Event(model, event) => {
             print_event(out, model, event);
             let finished = match event {
-                UiEvent::Agent(AgentEvent::TurnFinished { session, .. }) => model.session == Some(*session),
+                UiEvent::Agent(AgentEvent::TurnFinished { session, .. }) => {
+                    model.session == Some(*session)
+                }
                 UiEvent::Error(_) => true,
                 _ => false,
             };
@@ -669,7 +696,9 @@ fn print_output(out: &mut impl Write, output: model::Output<'_>) -> bool {
         model::Output::Plain(components::Plain::Text(text)) => {
             let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
         }
-        model::Output::Plain(components::Plain::Line(text) | components::Plain::TtyRequired(text)) => {
+        model::Output::Plain(
+            components::Plain::Line(text) | components::Plain::TtyRequired(text),
+        ) => {
             let _ = writeln!(out, "{text}");
         }
     }
@@ -679,7 +708,11 @@ fn print_output(out: &mut impl Write, output: model::Output<'_>) -> bool {
 /// A loaded transcript as lines. A row removed from context (48 §2.2)
 /// prints as one `⊘` marker over its first line — the archive is not
 /// replayed — and attachment occurrences print by name.
-fn print_history(out: &mut impl Write, loaded: &agent::Loaded, registry: &components::Registry) -> std::io::Result<()> {
+fn print_history(
+    out: &mut impl Write,
+    loaded: &agent::Loaded,
+    registry: &components::Registry,
+) -> std::io::Result<()> {
     let labels = |c: &Option<agent::ContextEntry>| -> String {
         c.as_ref().map_or_else(String::new, |c| {
             c.attachments
@@ -690,86 +723,97 @@ fn print_history(out: &mut impl Write, loaded: &agent::Loaded, registry: &compon
     };
     let removed = |c: &Option<agent::ContextEntry>| c.as_ref().is_some_and(|c| c.removed);
     loaded.history.iter().try_for_each(|h| {
-        if let Some(lines) = registry.history_plain(h) { return lines.iter().try_for_each(|line| writeln!(out, "{line}")); }
+        if let Some(lines) = registry.history_plain(h) {
+            return lines.iter().try_for_each(|line| writeln!(out, "{line}"));
+        }
         match h {
-        // A consultation note (52 §6) is harness-authored: one header line,
-        // never echoed as the human's `>` prompt or the assistant's reply.
-        agent::HistoryEntry::User {
-            vision: Some(note),
-            context,
-            ..
-        } => {
-            let title = model::note_title(note);
-            if removed(context) {
-                writeln!(out, "⊘ removed from context: ◉ {title}")
-            } else {
-                writeln!(out, "◉ {title}")
+            // A consultation note (52 §6) is harness-authored: one header line,
+            // never echoed as the human's `>` prompt or the assistant's reply.
+            agent::HistoryEntry::User {
+                vision: Some(note),
+                context,
+                ..
+            } => {
+                let title = model::note_title(note);
+                if removed(context) {
+                    writeln!(out, "⊘ removed from context: ◉ {title}")
+                } else {
+                    writeln!(out, "◉ {title}")
+                }
             }
-        }
-        agent::HistoryEntry::User { text, context, .. } if removed(context) => writeln!(
-            out,
-            "⊘ removed from context: > {}",
-            text.lines().next().unwrap_or_default()
-        ),
-        agent::HistoryEntry::Assistant { text, context, .. } if removed(context) => writeln!(
-            out,
-            "⊘ removed from context: {}",
-            text.lines().next().unwrap_or_default()
-        ),
-        agent::HistoryEntry::Tool { name, context, .. } if removed(context) => {
-            writeln!(out, "⊘ removed from context: ▸ {name}")
-        }
-        agent::HistoryEntry::Compacted { epoch, context, .. } if removed(context) => {
-            writeln!(out, "⊘ removed from context: summary (epoch {epoch})")
-        }
-        // 199: a notice row is its file line; a message row's placeholders are file lines.
-        agent::HistoryEntry::User { text, context, .. } => match components::files::notice_line(text) {
-            Some(line) => writeln!(out, "{line}"),
-            None => writeln!(out, "> {}{}", attach::display(&components::files::plain(text)), labels(context)),
-        },
-        agent::HistoryEntry::Assistant { text, .. } => writeln!(out, "{text}"),
-        agent::HistoryEntry::Reasoning { text, .. } => writeln!(out, "\x1b[2m┆ {text}\x1b[0m"),
-        agent::HistoryEntry::Tool {
-            name,
-            args,
-            result,
-            context,
-            ..
-        } => writeln!(
-            out,
-            "▸ {name}\n{}{}\n{}",
-            model::describe(name, args).join("\n"),
-            labels(context),
-            match result {
-                Some((output, is_error)) => format!(
-                    "{} {}",
-                    if *is_error { "✗" } else { "✓" },
-                    model::result_line(output)
-                ),
-                None => "… running".to_owned(),
-            }
-        ),
-        agent::HistoryEntry::Compacted {
-            epoch,
-            summary,
-            style,
-            ..
-        } => {
-            writeln!(
+            agent::HistoryEntry::User { text, context, .. } if removed(context) => writeln!(
                 out,
-                "── context compacted (epoch {epoch} · {style}) ──\n{summary}"
-            )
-        }
-        agent::HistoryEntry::Error { text, .. } => match components::files::ended_line(text) {
-            Some(line) => writeln!(out, "{line}"),
-            None => writeln!(out, "error: {text}"),
-        },
-        agent::HistoryEntry::Interrupted { text, .. } => {
-            writeln!(out, "── interrupted — resuming ──\n{text}")
-        }
-        // 183 §5.3: one line.
-        agent::HistoryEntry::Moved { moved, .. } => writeln!(out, "{}", model::moved_title(moved)),
-        _ => Ok(()),
+                "⊘ removed from context: > {}",
+                text.lines().next().unwrap_or_default()
+            ),
+            agent::HistoryEntry::Assistant { text, context, .. } if removed(context) => writeln!(
+                out,
+                "⊘ removed from context: {}",
+                text.lines().next().unwrap_or_default()
+            ),
+            agent::HistoryEntry::Tool { name, context, .. } if removed(context) => {
+                writeln!(out, "⊘ removed from context: ▸ {name}")
+            }
+            agent::HistoryEntry::Compacted { epoch, context, .. } if removed(context) => {
+                writeln!(out, "⊘ removed from context: summary (epoch {epoch})")
+            }
+            // 199: a notice row is its file line; a message row's placeholders are file lines.
+            agent::HistoryEntry::User { text, context, .. } => {
+                match components::files::notice_line(text) {
+                    Some(line) => writeln!(out, "{line}"),
+                    None => writeln!(
+                        out,
+                        "> {}{}",
+                        attach::display(&components::files::plain(text)),
+                        labels(context)
+                    ),
+                }
+            }
+            agent::HistoryEntry::Assistant { text, .. } => writeln!(out, "{text}"),
+            agent::HistoryEntry::Reasoning { text, .. } => writeln!(out, "\x1b[2m┆ {text}\x1b[0m"),
+            agent::HistoryEntry::Tool {
+                name,
+                args,
+                result,
+                context,
+                ..
+            } => writeln!(
+                out,
+                "▸ {name}\n{}{}\n{}",
+                model::describe(name, args).join("\n"),
+                labels(context),
+                match result {
+                    Some((output, is_error)) => format!(
+                        "{} {}",
+                        if *is_error { "✗" } else { "✓" },
+                        model::result_line(output)
+                    ),
+                    None => "… running".to_owned(),
+                }
+            ),
+            agent::HistoryEntry::Compacted {
+                epoch,
+                summary,
+                style,
+                ..
+            } => {
+                writeln!(
+                    out,
+                    "── context compacted (epoch {epoch} · {style}) ──\n{summary}"
+                )
+            }
+            agent::HistoryEntry::Error { text, .. } => match components::files::ended_line(text) {
+                Some(line) => writeln!(out, "{line}"),
+                None => writeln!(out, "error: {text}"),
+            },
+            agent::HistoryEntry::Interrupted { text, .. } => {
+                writeln!(out, "── interrupted — resuming ──\n{text}")
+            }
+            // 183 §5.3: one line.
+            agent::HistoryEntry::Moved { moved, .. } => {
+                writeln!(out, "{}", model::moved_title(moved))
+            }
+            _ => Ok(()),
         }
     })
 }
@@ -784,7 +828,9 @@ fn print_event(out: &mut impl Write, model: &Model, ev: &UiEvent) {
         let _ = writeln!(out, "\x1b[0m");
     }
     let _ = match ev {
-        UiEvent::Wire(_) | UiEvent::Component(_) | UiEvent::DraftFailed(_) => unreachable!("intake is dispatched before printing"),
+        UiEvent::Wire(_) | UiEvent::Component(_) | UiEvent::DraftFailed(_) => {
+            unreachable!("intake is dispatched before printing")
+        }
         UiEvent::Agent(AgentEvent::ReasoningDelta { text, .. }) => {
             let head = if thinking { "" } else { "\x1b[2m┆ " };
             write!(out, "{head}{text}").and_then(|()| out.flush())
@@ -877,10 +923,12 @@ fn print_event(out: &mut impl Write, model: &Model, ev: &UiEvent) {
             interrupted.len(),
             lost_jobs.len()
         ),
-        UiEvent::Agent(AgentEvent::Error { message, .. }) | UiEvent::Error(message) => match components::files::ended_line(message) {
-            Some(line) => writeln!(out, "{line}"),
-            None => writeln!(out, "error: {message}"),
-        },
+        UiEvent::Agent(AgentEvent::Error { message, .. }) | UiEvent::Error(message) => {
+            match components::files::ended_line(message) {
+                Some(line) => writeln!(out, "{line}"),
+                None => writeln!(out, "error: {message}"),
+            }
+        }
         UiEvent::Agent(AgentEvent::ContextChanged { reason, .. }) => {
             writeln!(out, "context changed ({reason})")
         }

@@ -3689,13 +3689,17 @@ async fn ledger_at_trim(
 
 /// 201 §9 (P6a): [`super::Endless::ledger_listed`].
 pub(crate) async fn ledger_listed(inner: &Inner, session: SessionId) -> bool {
+    let store = inner.store_for(session);
+    if store.session_memory(session).await.ok() == Some(MemoryMode::Log) {
+        return inner.cfg.read().ledger;
+    }
     match state_of(inner, session) {
         Some(state) if state.live.lock().filter == UnitFilter::Meeting => false,
         Some(_) => match generation(inner, session).await {
             Ok(Some(g)) => g.ledger.is_some(),
             _ => inner.cfg.read().ledger,
         },
-        None => match inner.store_for(session).endless_generation(session).await {
+        None => match store.endless_generation(session).await {
             Ok(Some(g)) => g.ledger.is_some(),
             _ => inner.cfg.read().ledger,
         },
@@ -3709,15 +3713,22 @@ pub(crate) async fn ledger_op(
     session: SessionId,
     op: &super::ledger::Op,
 ) -> Result<String, String> {
-    let g = generation(inner, session)
-        .await
-        .map_err(|e| format!("ledger: {e:#}"))?;
-    let n = match g {
-        Some(g) if g.ledger.is_some() => g.n,
-        Some(_) => return Err("ledger: the state ledger is off in this session".to_owned()),
-        None => return Err("ledger: this session's memory has no generation yet".to_owned()),
-    };
     let store = inner.store_for(session);
+    let n = if store.session_memory(session).await.ok() == Some(MemoryMode::Log) {
+        if !inner.cfg.read().ledger {
+            return Err("ledger: the state ledger is off in this session".to_owned());
+        }
+        1
+    } else {
+        let g = generation(inner, session)
+            .await
+            .map_err(|e| format!("ledger: {e:#}"))?;
+        match g {
+            Some(g) if g.ledger.is_some() => g.n,
+            Some(_) => return Err("ledger: the state ledger is off in this session".to_owned()),
+            None => return Err("ledger: this session's memory has no generation yet".to_owned()),
+        }
+    };
     let _w = LEDGER_LOCK.lock().await;
     let mut ledger = load_or_rebuild_ledger(&store, session)
         .await
@@ -3742,20 +3753,41 @@ pub(crate) async fn ledger_notes(inner: &Inner, session: SessionId) -> Option<St
     Some(notes)
 }
 
-/// 201 §9 (P6a): the status numbers (counts from the store, bytes from the
-/// frozen snapshot); `None` when the generation in force has no ledger.
+/// 201 §9 (P6a) / 235 §8: the status numbers (counts from the store, bytes from
+/// the frozen snapshot or current render in log mode); `None` when the ledger is off.
 async fn ledger_status(
     inner: &Inner,
     session: SessionId,
 ) -> anyhow::Result<Option<super::LedgerStatus>> {
-    let snapshot = match generation(inner, session).await? {
-        Some(g) => g.ledger,
-        None => return Ok(None),
+    let store = inner.store_for(session);
+    let bytes = if store.session_memory(session).await.ok() == Some(MemoryMode::Log) {
+        let cfg = inner.cfg.read().clone().clamped();
+        if !cfg.ledger {
+            return Ok(None);
+        }
+        let l = load_ledger(&store, session).await?;
+        let rendered = l.render(cfg.ledger_bytes as usize);
+        let c = l.counts();
+        return Ok(Some(super::LedgerStatus {
+            goals: c[0],
+            decisions: c[1],
+            constraints: c[2],
+            open_tasks: c[3],
+            artefacts: c[4],
+            suggested: c[5],
+            bytes: u32::try_from(rendered.len()).unwrap_or(u32::MAX),
+        }));
+    } else {
+        let snapshot = match generation(inner, session).await? {
+            Some(g) => g.ledger,
+            None => return Ok(None),
+        };
+        let Some(snapshot) = snapshot else {
+            return Ok(None);
+        };
+        u32::try_from(snapshot.len()).unwrap_or(u32::MAX)
     };
-    let Some(snapshot) = snapshot else {
-        return Ok(None);
-    };
-    let l = load_ledger(&inner.store_for(session), session).await?;
+    let l = load_ledger(&store, session).await?;
     let c = l.counts();
     Ok(Some(super::LedgerStatus {
         goals: c[0],
@@ -3764,7 +3796,7 @@ async fn ledger_status(
         open_tasks: c[3],
         artefacts: c[4],
         suggested: c[5],
-        bytes: u32::try_from(snapshot.len()).unwrap_or(u32::MAX),
+        bytes,
     }))
 }
 
@@ -4416,14 +4448,20 @@ pub(crate) async fn set_mode(
             }
             let head = match state_of(inner, session) {
                 Some(state) => {
-                    ingest(&state).await?;
-                    let mut live = state.live.lock();
-                    let cfg = live.fold_cfg(&state.cfg.read());
-                    // G9 / R1-7: the head fits the session model's turn budget too.
-                    let view = render_within(&mut live, cfg, max_bytes, session).text();
-                    live.mode = MemoryMode::Epochs;
-                    drop(live);
-                    Some(off_head(epoch, &view))
+                    let was_endless = state.live.lock().mode == MemoryMode::Endless;
+                    if was_endless {
+                        ingest(&state).await?;
+                        let mut live = state.live.lock();
+                        let cfg = live.fold_cfg(&state.cfg.read());
+                        // G9 / R1-7: the head fits the session model's turn budget too.
+                        let view = render_within(&mut live, cfg, max_bytes, session).text();
+                        live.mode = MemoryMode::Epochs;
+                        drop(live);
+                        Some(off_head(epoch, &view))
+                    } else {
+                        state.live.lock().mode = MemoryMode::Epochs;
+                        None
+                    }
                 }
                 None => None,
             };
@@ -4431,6 +4469,25 @@ pub(crate) async fn set_mode(
             Ok(SetMode {
                 memory: memory(inner, session).await?,
                 head,
+            })
+        }
+        MemoryMode::Log => {
+            // 235 B3: private (:memory:) stores never use the on-disk log index.
+            if store.is_private() {
+                anyhow::bail!("log mode needs the on-disk index; private sessions cannot use it");
+            }
+            // 235 §10: stop any endless pump without deleting the summary tree.
+            if let Some(h) = inner.sessions.lock().get_mut(&session) {
+                h.cancel.cancel();
+                h.cancel = CancellationToken::new();
+            }
+            if let Some(state) = state_of(inner, session) {
+                state.live.lock().mode = MemoryMode::Log;
+            }
+            store.set_session_memory(session, MemoryMode::Log).await?;
+            Ok(SetMode {
+                memory: memory(inner, session).await?,
+                head: None,
             })
         }
     }
@@ -4442,7 +4499,7 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
     let Some(state) = state_of(inner, session) else {
         let tail = store.endless_meta(session).await?.tail;
         let cfg = with_agent_tail(inner, session, &inner.cfg.read());
-        return Ok(tail_status(
+        let mut out = tail_status(
             SessionMemory {
                 mode,
                 view_bytes: cfg.view_bytes,
@@ -4451,7 +4508,14 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
             &cfg,
             tail,
             turn_allowance_bytes(inner, session),
-        ));
+        );
+        if mode == MemoryMode::Log {
+            out.ledger = ledger_status(inner, session).await.unwrap_or_else(|e| {
+                tracing::warn!(%session, "ledger status: {e:#}");
+                None
+            });
+        }
+        return Ok(out);
     };
     let stats = store.endless_stats(session).await?;
     let spend_today_usd = store.endless_spend_since(session, &utc_day_start()).await?;
@@ -4467,28 +4531,37 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
         };
         let unbuilt = f.unbuilt(&live.tree);
         let full_cfg = state.cfg.read().clone();
+        let endless_active = mode == MemoryMode::Endless;
         let m = SessionMemory {
             mode,
             view,
-            settling: unbuilt > 0,
-            unbuilt,
-            units: live.t(),
+            settling: endless_active && unbuilt > 0,
+            unbuilt: if endless_active { unbuilt } else { 0 },
+            units: if endless_active { live.t() } else { 0 },
             stats,
-            model: state.compactor().model_id().to_owned(),
+            model: if endless_active {
+                state.compactor().model_id().to_owned()
+            } else {
+                String::new()
+            },
             view_bytes: cfg.view_bytes,
-            backfill: live.backfill(),
-            stalled: if mode == MemoryMode::Endless {
+            backfill: if endless_active {
+                live.backfill()
+            } else {
+                None
+            },
+            stalled: if endless_active {
                 live.stalled(cfg)
             } else {
                 None
             },
-            backlog: if mode == MemoryMode::Endless {
+            backlog: if endless_active {
                 live.backlog(cfg)
             } else {
                 None
             },
             model_override: live.picks.chat.clone(),
-            model_source: if mode == MemoryMode::Endless {
+            model_source: if endless_active {
                 chosen(inner, &live.picks).1.to_owned()
             } else {
                 String::new()
@@ -4496,10 +4569,18 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
             effort: usable_effort(state.compactor().model(), chosen(inner, &live.picks).2),
             effort_override: live.picks.chat_effort.clone(),
             spend_today_usd,
-            drafts: u32::try_from(live.drafts.len()).unwrap_or(u32::MAX),
-            tail_bytes: live.tail_bytes,
-            generation: live.current_gen.as_ref().map_or(0, |g| g.n),
-            zooms: live.zoom_count(),
+            drafts: if endless_active {
+                u32::try_from(live.drafts.len()).unwrap_or(u32::MAX)
+            } else {
+                0
+            },
+            tail_bytes: if endless_active { live.tail_bytes } else { 0 },
+            generation: if endless_active {
+                live.current_gen.as_ref().map_or(0, |g| g.n)
+            } else {
+                0
+            },
+            zooms: if endless_active { live.zoom_count() } else { 0 },
             ..Default::default()
         };
         let tail = live.tail;
@@ -4514,7 +4595,7 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
     );
     out.profile = profile;
     out.profile_reason = reason.to_owned();
-    if mode == MemoryMode::Endless {
+    if matches!(mode, MemoryMode::Endless | MemoryMode::Log) {
         out.ledger = ledger_status(inner, session).await.unwrap_or_else(|e| {
             tracing::warn!(%session, "ledger status: {e:#}");
             None

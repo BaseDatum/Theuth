@@ -127,6 +127,7 @@ pub mod graph;
 pub mod harness_plugins;
 pub mod limits;
 pub mod local;
+pub mod log_index;
 pub mod loop_;
 pub mod notebook_context;
 pub mod notebooks;
@@ -275,6 +276,7 @@ pub use lifecycle::{
     CleanupStatus, CloseAck, CloseResult, CloseTree, CreateSessionOptions, PrivateOwner,
     SessionOpen,
 };
+pub use log_index::{LogConfig, LogIndex, LogIndexState, LogIndexStatus, LogNotice, LogSink};
 pub use models::LimitSource;
 pub use supervisor::{
     ActivityOf, Agents, Broadcast, Identity, IdentitySource, InboxPersona, InstallIdentitySource,
@@ -1511,11 +1513,14 @@ pub struct EndlessRecall {
     pub limit: Option<u8>,
 }
 
-/// `ask` → `Result<SessionMemory, String>` (137 §8.6 `/endless on|off`):
+/// `ask` → `Result<SessionMemory, String>` (137 §8.6 `/endless on|off`, 235 `/log on|off`):
 /// idle sessions only (`Err("busy")`). `endless` starts the backfill; `epochs`
-/// writes the view as the next epoch's head and stops the pump. `filter`
-/// (R1-D6) is fixed at switch-on: `All` for chats and desks, `Meeting` for a
-/// meeting session (transcript batches and topic/brief calls only).
+/// writes the view as the next epoch's head and stops the pump; `log` switches
+/// to raw-log mode with deterministic markers. `filter` (R1-D6) is fixed at
+/// switch-on: `All` for chats and desks, `Meeting` for a meeting session
+/// (transcript batches and topic/brief calls only). When `restore_previous` is
+/// true (`/log off`, 235 B5), the session returns to its previous mode
+/// (stored in `log.sqlite`, fallback `epochs`).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SetSessionMemory {
     /// Target session.
@@ -1525,6 +1530,9 @@ pub struct SetSessionMemory {
     /// Which parts become units.
     #[serde(default)]
     pub filter: UnitFilter,
+    /// 235 B5 (`/log off`): restore the session's previous mode instead of `mode`.
+    #[serde(default)]
+    pub restore_previous: bool,
 }
 
 /// `ask` → `Result<Vec<ViewLine>, String>` (137 R1-D6): the session's view
@@ -1593,6 +1601,36 @@ pub struct SetEndlessSettings {
 /// the roster and the meeting plugin refresh their copies.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EndlessConfigChanged(pub EndlessConfig);
+
+/// `ask` → `Result<LogConfig, String>` (235 §8): the live `agent.log` section.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct GetLogSettings;
+
+/// `ask` → `Result<LogConfig, String>` (235 §8): validate, persist every
+/// `agent.log.*` key to `config.yaml` and apply it live. Returns what was stored.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetLogSettings {
+    /// The whole section.
+    pub config: LogConfig,
+}
+
+/// Bus event: `agent.log` was changed through [`SetLogSettings`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LogConfigChanged(pub LogConfig);
+
+/// `ask` → `Result<LogIndexStatus, String>` (235 §9): current `log.sqlite` index status.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct GetLogIndexStatus;
+
+/// `ask` → `Result<LogIndexStatus, String>` (235 §5.4 / §9): rebuild `log.sqlite`
+/// atomically from `sessions.sqlite`, keeping markers and session state.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct RebuildLogIndex;
+
+/// `ask` → `Result<LogIndexStatus, String>` (235 §5.5 / §9): delete `log.sqlite`
+/// (state becomes `Off` until next open/rebuild).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct DeleteLogIndex;
 
 /// `ask` → `Result<ContextRemoval, String>`: remove `targets` from the
 /// session's effective context (design doc 48 §3.2) — masks beside the stored
@@ -4681,6 +4719,8 @@ pub struct AgentConfig {
     pub openrouter: OpenRouterConfig,
     /// Endless memory mode defaults and compactor settings (137 §11.1).
     pub endless: EndlessConfig,
+    /// Log memory mode and derived index settings (235 §8).
+    pub log: LogConfig,
     /// 155 §3.5: the ACP child stall thresholds (D3).
     pub activity: ActivityConfig,
     /// The top-level `surface:` section (design doc 30 §12), filled by
@@ -4740,6 +4780,7 @@ impl Default for AgentConfig {
             compaction: CompactionConfig::default(),
             openrouter: OpenRouterConfig::default(),
             endless: EndlessConfig::default(),
+            log: LogConfig::default(),
             activity: ActivityConfig::default(),
             surface: SurfaceConfig::default(),
             durability: durability::DurabilityConfig::default(),

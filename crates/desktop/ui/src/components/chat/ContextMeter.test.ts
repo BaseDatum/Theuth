@@ -45,7 +45,7 @@ test('Sky 2026-11-17: the meter shows for an epochs session and not for an endle
   document.body.append(host)
   const root = createRoot(host)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const meter = async (memory: 'epochs' | 'endless' | undefined, compact: boolean) => {
+  const meter = async (memory: 'epochs' | 'endless' | 'log' | undefined, compact: boolean) => {
     await act(async () => root.render(createElement(QueryClientProvider, { client, children: createElement(ContextMeter, { session: 's1', memory, compact }) })))
     return host.querySelector('span[title]')?.getAttribute('title') ?? null
   }
@@ -53,6 +53,8 @@ test('Sky 2026-11-17: the meter shows for an epochs session and not for an endle
     expect(await meter('epochs', compact)).toMatch(/^Context window used/)
     expect(await meter(undefined, compact)).toMatch(/^Context window used/)
     expect(await meter('endless', compact)).toBeNull()
+    expect(host.innerHTML).toBe('')
+    expect(await meter('log', compact)).toBeNull()
     expect(host.innerHTML).toBe('')
   }
   await act(async () => root.unmount())

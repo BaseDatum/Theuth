@@ -54,6 +54,11 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "[on|off|fold|pause|resume|model <id>|model clear]",
         "fractal context: switch it, fold the unsummarized backlog, pause/resume settling, pick this chat's compactor, or show the view state",
     ),
+    (
+        "/log",
+        "[on|off|status]",
+        "log memory mode: keep the raw event log searchable with markers (off returns to previous mode)",
+    ),
     ("/undo", "", "drop the last turn (redo restores)"),
     ("/redo", "", "restore the last undone turn"),
     (
@@ -72,7 +77,6 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "new session with the conversation through turn n (picker without n)",
     ),
     ("/quit", "", "exit"),
-
     ("/exit", "", "same as /quit"),
 ];
 
@@ -90,9 +94,7 @@ pub struct SlashRow {
     pub raw: bool,
 }
 
-
 impl Model {
-
     /// Open or close the slash popup to match what the input box holds.
     pub fn sync_slash(&mut self, input: &str) {
         if self.ask().is_some() || self.components.editor().is_some() {
@@ -109,7 +111,9 @@ impl Model {
 
     /// Builtin vocabulary in its original presentation order, before harness rows.
     pub(crate) fn command_specs(&self, word: &str) -> Vec<&'static crate::components::SlashSpec> {
-        let mut specs: Vec<_> = COMMANDS.iter().chain(self.components.slash_specs())
+        let mut specs: Vec<_> = COMMANDS
+            .iter()
+            .chain(self.components.slash_specs())
             .filter(|spec| spec.0.starts_with(word))
             .collect();
         specs.sort_unstable_by_key(|spec| (command_rank(spec.0), spec.0));
@@ -120,7 +124,8 @@ impl Model {
     /// harness's own (141 D15 c) labelled with the harness name — those are
     /// sent raw when picked (`raw`), never through `use_skill`.
     pub fn slash_rows(&self, word: &str) -> Vec<SlashRow> {
-        let mut rows: Vec<SlashRow> = self.command_specs(word)
+        let mut rows: Vec<SlashRow> = self
+            .command_specs(word)
             .into_iter()
             .map(|(name, hint, desc)| SlashRow {
                 name: (*name).to_owned(),
@@ -133,7 +138,12 @@ impl Model {
         if let Some(plugins) = self.components.get::<crate::components::plugins::Plugins>() {
             for (name, hint, desc) in plugins.commands() {
                 if name.starts_with(word) && !rows.iter().any(|r| r.name == name) {
-                    rows.push(SlashRow { name, hint, desc, raw: false });
+                    rows.push(SlashRow {
+                        name,
+                        hint,
+                        desc,
+                        raw: false,
+                    });
                 }
             }
         }
@@ -157,8 +167,12 @@ impl Model {
 }
 
 impl Model {
-
-    pub(super) fn slash_key(&mut self, code: KeyCode, input: &str, tx: &UnboundedSender<Command>) -> MenuKey {
+    pub(super) fn slash_key(
+        &mut self,
+        code: KeyCode,
+        input: &str,
+        tx: &UnboundedSender<Command>,
+    ) -> MenuKey {
         let (word, arg) = input
             .split_once(' ')
             .map_or((input, ""), |(w, a)| (w, a.trim()));
@@ -205,34 +219,92 @@ impl Model {
     }
 }
 
-
 // Presentation metadata only: routing and command declarations remain with owners.
 pub(crate) fn command_rank(name: &str) -> usize {
     match name {
-        "/model" => 0, "/title" => 1, "/vision" => 2, "/effort" => 3,
-        "/advisor" => 4, "/aws" => 5, "/mcp" => 6, "/acp" => 7,
-        "/skills" => 8, "/knowledge" => 9, "/login" => 10, "/logout" => 11,
-        "/prompt" => 12, "/agents" => 13, "/todos" => 14, "/dictate" => 15,
-        "/voice" => 16, "/talk" => 17, "/jobs" => 18, "/terminals" => 19,
-        "/cost" => 20, "/project" => 21, "/schedules" => 22, "/autoresearch" => 23,
-        "/tasks" => 24, "/roster" => 25, "/computer" => 26, "/parent" => 27,
-        "/sessions" => 28, "/take" => 29, "/broadcast" => 30, "/search" => 31,
-        "/attach" => 32, "/resume" => 33, "/new" => 34, "/clear" => 35,
-        "/approvals" => 36, "/always-ask" => 37, "/communication" => 38, "/peers" => 39,
-        "/a2a" => 40, "/double" => 41, "/cancel" => 42, "/compact" => 43,
-        "/fractal" => 44, "/shake" => 45, "/undo" => 46, "/redo" => 47,
-        "/edit" => 48, "/regen" => 49, "/fork" => 50, "/quit" => 51,
-        "/provider" => 52, "/secrets" => 53, "/link" => 54, "/mesh" => 55,
-        "/nodes" => 56, "/sandbox" => 57, "/artifacts" => 58, "/apps" => 59,
-        "/tools" => 60, "/exit" => 61, _ => usize::MAX,
+        "/model" => 0,
+        "/title" => 1,
+        "/vision" => 2,
+        "/effort" => 3,
+        "/advisor" => 4,
+        "/aws" => 5,
+        "/mcp" => 6,
+        "/acp" => 7,
+        "/skills" => 8,
+        "/knowledge" => 9,
+        "/login" => 10,
+        "/logout" => 11,
+        "/prompt" => 12,
+        "/agents" => 13,
+        "/todos" => 14,
+        "/dictate" => 15,
+        "/voice" => 16,
+        "/talk" => 17,
+        "/jobs" => 18,
+        "/terminals" => 19,
+        "/cost" => 20,
+        "/project" => 21,
+        "/schedules" => 22,
+        "/autoresearch" => 23,
+        "/tasks" => 24,
+        "/roster" => 25,
+        "/computer" => 26,
+        "/parent" => 27,
+        "/sessions" => 28,
+        "/take" => 29,
+        "/broadcast" => 30,
+        "/search" => 31,
+        "/attach" => 32,
+        "/resume" => 33,
+        "/new" => 34,
+        "/clear" => 35,
+        "/approvals" => 36,
+        "/always-ask" => 37,
+        "/communication" => 38,
+        "/peers" => 39,
+        "/a2a" => 40,
+        "/double" => 41,
+        "/cancel" => 42,
+        "/compact" => 43,
+        "/fractal" => 44,
+        "/log" => 45,
+        "/shake" => 46,
+        "/undo" => 47,
+        "/redo" => 48,
+        "/edit" => 49,
+        "/regen" => 50,
+        "/fork" => 51,
+        "/quit" => 52,
+        "/provider" => 53,
+        "/secrets" => 54,
+        "/link" => 55,
+        "/mesh" => 56,
+        "/nodes" => 57,
+        "/sandbox" => 58,
+        "/artifacts" => 59,
+        "/apps" => 60,
+        "/tools" => 61,
+        "/exit" => 62,
+        _ => usize::MAX,
     }
 }
 
 #[test]
 fn completion_preserves_builtin_order_across_component_owners() {
     let model = Model::new(String::new(), true);
-    let selected = ["/mcp", "/jobs", "/computer", "/broadcast", "/sandbox", "/tools"];
-    let names: Vec<_> = model.command_specs("/").into_iter()
-        .map(|spec| spec.0).filter(|name| selected.contains(name)).collect();
+    let selected = [
+        "/mcp",
+        "/jobs",
+        "/computer",
+        "/broadcast",
+        "/sandbox",
+        "/tools",
+    ];
+    let names: Vec<_> = model
+        .command_specs("/")
+        .into_iter()
+        .map(|spec| spec.0)
+        .filter(|name| selected.contains(name))
+        .collect();
     assert_eq!(names, selected);
 }

@@ -13,8 +13,9 @@ import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { SessionMemory } from "@/rpc/bindings/method.agent.output"
 import type { Stalled } from "@/rpc/bindings/method.agent.output"
 import type { ViewLine } from "@/rpc/bindings/method.agent.output"
-import { INITIAL, LineNode, Live, MemoryBadge, MemoryFooter, SummaryModel, TailSize, ViewNote, badgeTip, effortMutation, flatten, foldMutation, highlight, modelMutation, nextTry, pauseMutation, reduce, retryMutation, tailMutation } from './MemoryPanel'
+import { INITIAL, LineNode, Live, LogLive, LogView, MemoryBadge, MemoryFooter, SummaryModel, TailSize, ViewNote, badgeTip, effortMutation, flatten, foldMutation, highlight, modeMutation, modelMutation, nextTry, parseMarker, pauseMutation, reduce, retryMutation, tailMutation } from './MemoryPanel'
 import { isFoldedNote } from '@/lib/endless'
+import type { LogIndexStatus } from '@/lib/logIndex'
 import type { Backlog as EndlessBacklog } from "@/rpc/bindings/method.agent.output"
 import type * as Combobox from './ModelCombobox'
 
@@ -41,7 +42,7 @@ const memory: SessionMemory = receiveComponent("method.agent.output.SessionMemor
   backfill: null,
 })
 
-const summary = (memory: 'endless' | 'epochs'): SessionSummary =>
+const summary = (memory: 'endless' | 'epochs' | 'log'): SessionSummary =>
   receiveComponent('method.agent.output.SessionSummary', { id: 's1', title: 'x', memory, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z', model: 'm' })
 
 vi.mock('@/lib/rpc', async (original) => ({
@@ -426,4 +427,44 @@ test('201: an older engine without ledger, zooms or tools_pending renders none o
   expect(html).not.toContain('ledger')
   expect(html).not.toContain('zoom')
   expect(html).not.toContain('tool-list change')
+})
+
+test('235 §9: log mode badge, tooltip, markers (without log_hits), tail fill, trims/coarsenings, index readiness, and mode switch', async () => {
+  const marker1 = { ...line(0, 8, '<log seq="1-16" at="2026-12-03 08:41–09:02" turns="8">tools: read_file×4 · user: "check build"</log>\n<log_hits>secret prefetch snippet</log_hits>'), level: 0 }
+  const marker2 = { ...line(8, 32, '<log seq="17-64" turns="32">tools: edit×6 · errors: 1 (cargo test)</log>'), level: 1 }
+  const logMemory: SessionMemory = { ...memory, mode: 'log', view: [marker1, marker2], generation: 3, tail_mode: 'fixed', tail_low: 24_000, tail_high: 64_000, tail_bytes: 36_000 }
+  const ready: LogIndexStatus = { state: 'ready', percent: 100, rows: 9_500, sessions: 30, bytes: 2_097_152, last_optimize: null, error: null, path: '/tmp/log.sqlite' }
+
+  expect(badgeTip(logMemory, ready)).toBe('Log context · 2 markers · ready')
+  expect(badgeTip(logMemory, { ...ready, state: 'building', percent: 55 })).toBe('Log context · 2 markers · building (55 %)')
+
+  const badgeHtml = render(summary('log'), logMemory)
+  expect(badgeHtml).toMatch(/<button[^>]*aria-label="Log context"[^>]*>log<\/button>/)
+
+  const parsed = parseMarker(marker1.text)
+  expect(parsed).toEqual({ seq: '1-16', at: '2026-12-03 08:41–09:02', turns: '8', body: 'tools: read_file×4 · user: "check build"' })
+  expect(parsed.body).not.toContain('secret prefetch snippet')
+
+  const liveHtml = renderToStaticMarkup(createElement(LogLive, { m: logMemory, logStatus: ready }))
+  expect(liveHtml).toContain('tail 36 KB')
+  expect(liveHtml).toContain('24–64 KB')
+  expect(liveHtml).toContain('3 trims')
+  expect(liveHtml).toContain('1 coarsening')
+  expect(liveHtml).toContain('index ready · 9,500 rows')
+
+  const buildingHtml = renderToStaticMarkup(createElement(LogLive, { m: logMemory, logStatus: { ...ready, state: 'building', percent: 45 } }))
+  expect(buildingHtml).toContain('aria-valuenow="45"')
+
+  const viewHtml = renderToStaticMarkup(createElement(LogView, { session: 's1', m: logMemory }))
+  expect(viewHtml).toContain('2 markers')
+  expect(viewHtml).toContain('seq 1-16')
+  expect(viewHtml).toContain('tools: read_file×4')
+  expect(viewHtml).toContain('coarsened')
+  expect(viewHtml).not.toContain('secret prefetch snippet')
+
+  const qc = new QueryClient()
+  const set_session_memory = vi.fn(async (_s: string, mode: SessionMemory['mode']) => ({ ...memory, mode }))
+  await new MutationObserver(qc, modeMutation({ set_session_memory } as unknown as Api, qc, 's1')).mutate('log')
+  expect(set_session_memory).toHaveBeenCalledWith('s1', 'log')
+  expect(qc.getQueryData<SessionMemory>(queryKeys.sessionMemory('s1'))?.mode).toBe('log')
 })

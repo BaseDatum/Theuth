@@ -70,6 +70,11 @@ export const COMMANDS: readonly { name: string; hint: string; desc: string }[] =
     desc: 'switch this session between fractal context and epochs (idle sessions only)',
   },
   {
+    name: '/log',
+    hint: 'on|off',
+    desc: 'switch this session to or from log mode (idle sessions only)',
+  },
+  {
     name: '/mcp',
     hint: '[add <url|json>|sync]',
     desc: 'MCP servers: on/off (this session or always), risk lines',
@@ -487,6 +492,21 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
       void active().qc.invalidateQueries({ queryKey: queryKeys.sessions })
       void active().qc.invalidateQueries({ queryKey: [...notebookKeys.all, 'chats'] })
       toast(m.mode === 'endless' ? 'Fractal context on' : 'Fractal context off: back to epochs')
+      return
+    }
+    // 235 §8/§10: `/log on|off` — `off` passes `restore_previous: true` so the engine returns to the previous mode (fallback epochs).
+    case '/log': {
+      if (sub !== 'on' && sub !== 'off') throw new Error(`/log: expected on|off, got ${JSON.stringify(sub)}`)
+      requireNative(session, 'sessionMemory')
+      if (!session) return useDrafts.getState().setCreate({ memory: sub === 'on' ? 'log' : 'epochs' })
+      const m =
+        sub === 'on'
+          ? await api.set_session_memory(session, 'log')
+          : await api.set_session_memory(session, 'epochs', true)
+      active().qc.setQueryData(queryKeys.sessionMemory(session), m)
+      void active().qc.invalidateQueries({ queryKey: queryKeys.sessions })
+      void active().qc.invalidateQueries({ queryKey: [...notebookKeys.all, 'chats'] })
+      toast(m.mode === 'log' ? 'Log mode on' : `Log mode off: back to ${m.mode === 'endless' ? 'fractal context' : m.mode}`)
       return
     }
     case '/title': {

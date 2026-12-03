@@ -28,7 +28,9 @@ pub(crate) fn project_heading(project: Option<&str>) -> String {
 }
 
 /// Projects in first-seen order over `roots` (the pinned/newest list order), `None` last (51 §3).
-pub(crate) fn project_order<'a>(roots: impl Iterator<Item = Option<&'a str>>) -> Vec<Option<&'a str>> {
+pub(crate) fn project_order<'a>(
+    roots: impl Iterator<Item = Option<&'a str>>,
+) -> Vec<Option<&'a str>> {
     let mut order: Vec<Option<&str>> = Vec::new();
     let mut ungrouped = false;
     for p in roots {
@@ -100,7 +102,6 @@ pub enum TurnAction {
 pub const ESC_TAPS_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Model {
-
     /// Switch to `id`: ask for its history and its subtree (design doc 19
     /// §3.5). `/resume`, `/sessions`, `/agents` and `/parent` all land here.
     /// Pending approvals ride along (an approval `o`pened from stays up); the
@@ -160,7 +161,15 @@ impl Model {
         let n = self
             .agents
             .values()
-            .filter(|info| info.id != session && matches!(info.state, AgentState::Running | AgentState::Awaiting { .. } | AgentState::Approval { .. }))
+            .filter(|info| {
+                info.id != session
+                    && matches!(
+                        info.state,
+                        AgentState::Running
+                            | AgentState::Awaiting { .. }
+                            | AgentState::Approval { .. }
+                    )
+            })
             .count();
         self.entries.push(Entry::Info(format!(
             "stopped {n} agent{}",
@@ -322,7 +331,6 @@ impl Model {
 }
 
 impl Model {
-
     /// `/compact [summary|cut|snap|style …]`.
     pub(super) fn compact_cmd(&mut self, arg: &str, tx: &UnboundedSender<Command>) {
         let (sub, rest) = arg
@@ -374,14 +382,17 @@ impl Model {
             "" | "status" => Command::Memory {
                 session,
                 mode: None,
+                restore_previous: false,
             },
             "on" => Command::Memory {
                 session,
                 mode: Some(MemoryMode::Endless),
+                restore_previous: false,
             },
             "off" => Command::Memory {
                 session,
                 mode: Some(MemoryMode::Epochs),
+                restore_previous: false,
             },
             "fold" => Command::EndlessFold { session },
             "pause" => Command::EndlessPause {
@@ -409,10 +420,41 @@ impl Model {
         };
         send(tx, command);
     }
+
+    /// `/log [on|off|status]` (235 §8 / B5): turn log memory mode on, restore the
+    /// session's previous mode (`off`), or show the current memory state.
+    pub(super) fn log_cmd(&mut self, arg: &str, tx: &UnboundedSender<Command>) {
+        let Some(session) = self.session else {
+            self.entries.push(Entry::Info("no session".into()));
+            return;
+        };
+        let command = match arg.trim() {
+            "" | "status" => Command::Memory {
+                session,
+                mode: None,
+                restore_previous: false,
+            },
+            "on" => Command::Memory {
+                session,
+                mode: Some(MemoryMode::Log),
+                restore_previous: false,
+            },
+            "off" => Command::Memory {
+                session,
+                mode: Some(MemoryMode::Epochs),
+                restore_previous: true,
+            },
+            _ => {
+                self.entries
+                    .push(Entry::Error("usage: /log [on|off|status]".into()));
+                return;
+            }
+        };
+        send(tx, command);
+    }
 }
 
 impl Model {
-
     /// `/sessions`: Enter switches to the highlighted session. The one left
     /// behind keeps running in the agent; only what is shown changes.
     pub(super) fn sessions_key(&mut self, code: KeyCode, tx: &UnboundedSender<Command>) -> MenuKey {
@@ -594,5 +636,4 @@ impl Model {
             );
         }
     }
-
 }

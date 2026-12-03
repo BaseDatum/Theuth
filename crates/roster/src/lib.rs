@@ -1418,6 +1418,7 @@ impl Roster {
                 session,
                 mode,
                 filter: agent::UnitFilter::All,
+                restore_previous: false,
             })
             .await
         {
@@ -2660,7 +2661,13 @@ impl Message<agent::AgentEvent> for Roster {
                     if let Some(s) = d.serving.as_mut() {
                         s.turn_seen = true;
                     }
-                    (d.model.clone(), d.memory == agent::MemoryMode::Endless)
+                    (
+                        d.model.clone(),
+                        matches!(
+                            d.memory,
+                            agent::MemoryMode::Endless | agent::MemoryMode::Log
+                        ),
+                    )
                 };
                 // 70 DESK-PROTOCOL 3: the nudge point.
                 self.judge_turn(&name, &stop_reason).await;
@@ -2989,80 +2996,80 @@ impl Message<ListAgents> for Roster {
         let mut slots: Vec<Option<AgentSummary>> = Vec::new();
         let mut join_set = tokio::task::JoinSet::new();
 
-        let push_valid = |f: AgentFile,
-                              slots: &mut Vec<Option<AgentSummary>>,
-                              join_set: &mut tokio::task::JoinSet<(usize, AgentSummary)>| {
-            let idx = slots.len();
-            slots.push(None);
-            let name = f.name.as_str().to_owned();
-            let desk = self.shared.desk(&name);
-            let (open_tasks, all_blocked) = task_counts
-                .get(&name)
-                .copied()
-                .map(|(n, blk)| (n, n > 0 && blk))
-                .unwrap_or((0, false));
-            let status = if f.proposed_by.is_some() {
-                AgentStatus::Proposed
-            } else if f.paused {
-                AgentStatus::Paused
-            } else if desk.is_some_and(|d| self.working(d)) {
-                AgentStatus::Working
-            } else if all_blocked {
-                AgentStatus::Blocked
-            } else {
-                AgentStatus::Idle
+        let push_valid =
+            |f: AgentFile,
+             slots: &mut Vec<Option<AgentSummary>>,
+             join_set: &mut tokio::task::JoinSet<(usize, AgentSummary)>| {
+                let idx = slots.len();
+                slots.push(None);
+                let name = f.name.as_str().to_owned();
+                let desk = self.shared.desk(&name);
+                let (open_tasks, all_blocked) = task_counts
+                    .get(&name)
+                    .copied()
+                    .map(|(n, blk)| (n, n > 0 && blk))
+                    .unwrap_or((0, false));
+                let status = if f.proposed_by.is_some() {
+                    AgentStatus::Proposed
+                } else if f.paused {
+                    AgentStatus::Paused
+                } else if desk.is_some_and(|d| self.working(d)) {
+                    AgentStatus::Working
+                } else if all_blocked {
+                    AgentStatus::Blocked
+                } else {
+                    AgentStatus::Idle
+                };
+                let waiting_on = self
+                    .desks
+                    .get(&name)
+                    .filter(|d| d.serving.is_some() && !d.working)
+                    .and_then(|_| self.waiting.get(&name).cloned())
+                    .unwrap_or_default();
+                let store = self.store.clone();
+                let month = month.clone();
+                let tasks_ref = tasks_ref.clone();
+                let agents_ref = agents_ref.clone();
+                join_set.spawn(async move {
+                    let spend_fut = async { store.spent_month(&name, &month).await.unwrap_or(0.0) };
+                    let paused_fut = async {
+                        if status != AgentStatus::Paused {
+                            return (0u32, false);
+                        }
+                        let held_fut = async {
+                            match tasks_ref {
+                                Some(t) => t.ask(tasks::HeldWakes(name.clone())).await.unwrap_or(0),
+                                None => 0,
+                            }
+                        };
+                        let suspended_fut = async {
+                            match (desk, agents_ref) {
+                                (Some(d), Some(a)) => a
+                                    .ask(agent::supervisor::TreeSuspended(d))
+                                    .await
+                                    .unwrap_or(false),
+                                _ => false,
+                            }
+                        };
+                        tokio::join!(held_fut, suspended_fut)
+                    };
+                    let (spent_month, (held_wakes, suspended)) =
+                        tokio::join!(spend_fut, paused_fut);
+                    let summary = AgentSummary {
+                        isolated_memory: f.isolated_memory,
+                        file: f,
+                        status,
+                        desk: desk.map(|d| d.to_string()),
+                        open_tasks,
+                        spent_month,
+                        error: None,
+                        waiting_on,
+                        held_wakes,
+                        suspended,
+                    };
+                    (idx, summary)
+                });
             };
-            let waiting_on = self
-                .desks
-                .get(&name)
-                .filter(|d| d.serving.is_some() && !d.working)
-                .and_then(|_| self.waiting.get(&name).cloned())
-                .unwrap_or_default();
-            let store = self.store.clone();
-            let month = month.clone();
-            let tasks_ref = tasks_ref.clone();
-            let agents_ref = agents_ref.clone();
-            join_set.spawn(async move {
-                let spend_fut = async {
-                    store.spent_month(&name, &month).await.unwrap_or(0.0)
-                };
-                let paused_fut = async {
-                    if status != AgentStatus::Paused {
-                        return (0u32, false);
-                    }
-                    let held_fut = async {
-                        match tasks_ref {
-                            Some(t) => t.ask(tasks::HeldWakes(name.clone())).await.unwrap_or(0),
-                            None => 0,
-                        }
-                    };
-                    let suspended_fut = async {
-                        match (desk, agents_ref) {
-                            (Some(d), Some(a)) => a
-                                .ask(agent::supervisor::TreeSuspended(d))
-                                .await
-                                .unwrap_or(false),
-                            _ => false,
-                        }
-                    };
-                    tokio::join!(held_fut, suspended_fut)
-                };
-                let (spent_month, (held_wakes, suspended)) = tokio::join!(spend_fut, paused_fut);
-                let summary = AgentSummary {
-                    isolated_memory: f.isolated_memory,
-                    file: f,
-                    status,
-                    desk: desk.map(|d| d.to_string()),
-                    open_tasks,
-                    spent_month,
-                    error: None,
-                    waiting_on,
-                    held_wakes,
-                    suspended,
-                };
-                (idx, summary)
-            });
-        };
 
         if let Some(t) = self.shared.theuth() {
             push_valid(t, &mut slots, &mut join_set);

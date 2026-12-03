@@ -103,3 +103,16 @@ test('201 R3-12: a KB entry lands as whole bytes; a lone mark is checked against
   // Out of its own range: the range reason only.
   expect(validate('runtime', { ...base, tail_low_bytes: 4_000 }, []).tail_mode).toBe('Kept after a trim must be 8 KB–256 KB.')
 })
+
+test('235 §D: Context mode select keeps "Use default" unset in the saved file and writes memory: log when chosen', () => {
+  const unset: Draft = { ...emptyDraft(), name: 'ops', title: 'Ops', body: 'x' }
+  const htmlUnset = renderToStaticMarkup(createElement(RuntimeFields, { d: unset, set: () => {} }))
+  expect(htmlUnset).toContain('aria-label="Context mode"')
+  expect(JSON.parse(JSON.stringify(toFile(unset, false)))).not.toHaveProperty('memory')
+
+  const logDraft: Draft = { ...unset, memory: 'log' }
+  expect(JSON.parse(JSON.stringify(toFile(logDraft, false))).memory).toBe('log')
+
+  const cleared: Draft = { ...logDraft, memory: undefined }
+  expect(JSON.parse(JSON.stringify(toFile(cleared, false)))).not.toHaveProperty('memory')
+})

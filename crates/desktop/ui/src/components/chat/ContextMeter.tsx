@@ -64,7 +64,7 @@ export function useContextReading(session: string, memory?: SessionSummary['memo
   const observed = useSessionField(session, 'observed')
   const { data: models } = useQuery({ enabled: canQuery1, queryKey: queryKeys.models, queryFn: () => api.list_models() })
   const { used, estimated, limit: own } = meterSource(observed, context, contextEstimated, size ?? undefined)
-  if (used === undefined || memory === 'endless') return null
+  if (used === undefined || memory === 'endless' || memory === 'log') return null
   const limit = own ?? models?.find((m) => m.id === model)?.context ?? 0
   const pct = limit > 0 ? Math.round((used / limit) * 100) : null
   const cache = usage && usage.prompt > 0 ? Math.round((usage.cached / usage.prompt) * 100) : null
