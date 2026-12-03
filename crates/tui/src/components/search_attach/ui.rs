@@ -40,6 +40,16 @@ pub(super) fn search_box(s: &search::State, attach: bool, editor: Option<EditorC
                         (Preview::Changes { .. }, Some('+')) => MALACHITE,
                         (Preview::Changes { .. }, Some('-')) => CARNELIAN,
                         (Preview::Changes { .. }, Some('@')) => FAIENCE,
+                        (Preview::Terminal { .. }, _) if r.starts_with("href:") => FAIENCE,
+                        (Preview::Terminal { .. }, _)
+                            if r.starts_with("command:")
+                                || r.starts_with("cwd:")
+                                || r.starts_with("kind:")
+                                || r.starts_with("state:")
+                                || r.starts_with("started:") =>
+                        {
+                            SAND
+                        }
                         _ => BONE_DIM,
                     };
                     element!(Text(content: search::fit(&r, inner), wrap: TextWrap::NoWrap, color))
@@ -134,30 +144,45 @@ pub(super) fn search_box(s: &search::State, attach: bool, editor: Option<EditorC
             search::Row::Hit(g, i) => {
                 let Some(hit) = s.groups.get(*g).and_then(|g| g.hits.get(*i)) else { continue };
                 let (title, prov) = (hit.title(), hit.provenance());
-                let room = text_fit.saturating_sub(3);
-                let prov_room = (room / 2).min(search::cells(&prov));
-                let title = search::fit(&title, room.saturating_sub(prov_room + if prov_room > 0 { 2 } else { 0 }));
-                let prov = search::fit(&prov, room.saturating_sub(search::cells(&title) + 2));
-                body.push(
-                    element!(MixedText(contents: vec![
-                        MixedTextContent::new(format!("{mark}{title}")).color(color).weight(weight),
-                        MixedTextContent::new(format!("  {prov}")).color(dim),
-                    ], wrap: TextWrap::NoWrap))
-                    .into_any(),
+                let (label, snippet, ranges) = hit.snippet();
+                push_hit_rows(
+                    &mut body,
+                    mark,
+                    &title,
+                    &prov,
+                    label,
+                    snippet,
+                    ranges,
+                    color,
+                    dim,
+                    weight,
+                    text_fit,
+                    compact,
                 );
-                if !compact {
-                    let (label, snippet, ranges) = hit.snippet();
-                    let mut contents = vec![MixedTextContent::new(format!("    {label}")).color(dim)];
-                    let max = text_fit.saturating_sub(2 + search::cells(label));
-                    for (text, hot) in search::runs(snippet, ranges, max) {
-                        let mut c = MixedTextContent::new(text).color(if hot { HEADING } else { BONE_DIM });
-                        if hot {
-                            c = c.weight(Weight::Bold);
-                        }
-                        contents.push(c);
-                    }
-                    body.push(element!(MixedText(contents, wrap: TextWrap::NoWrap)).into_any());
-                }
+            }
+            search::Row::Terminal(g, i) => {
+                let Some(hit) = s.groups.get(*g).and_then(|g| g.terminals.get(*i)) else { continue };
+                let title = if hit.pinned {
+                    format!("★ {}", search::terminal_title(hit))
+                } else {
+                    search::terminal_title(hit)
+                };
+                let prov = search::terminal_provenance(hit);
+                let (label, snippet, ranges) = search::terminal_snippet(hit);
+                push_hit_rows(
+                    &mut body,
+                    mark,
+                    &title,
+                    &prov,
+                    label,
+                    snippet,
+                    ranges,
+                    color,
+                    dim,
+                    weight,
+                    text_fit,
+                    compact,
+                );
             }
         }
     }
@@ -210,4 +235,44 @@ pub(super) fn inspect_hint(i: &search::Inspect) -> PanelView {
     PanelView::IntrinsicElement { rows: 1, replace: false, element: element!(View(height: 1, padding_left: 1) {
         Text(content: text, color: OCHRE, wrap: TextWrap::NoWrap)
     }).into_any() }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_hit_rows(
+    body: &mut Vec<AnyElement<'static>>,
+    mark: &str,
+    title: &str,
+    prov: &str,
+    label: &str,
+    snippet: &str,
+    ranges: &[::search::MatchRange],
+    color: Color,
+    dim: Color,
+    weight: Weight,
+    text_fit: usize,
+    compact: bool,
+) {
+    let room = text_fit.saturating_sub(3);
+    let prov_room = (room / 2).min(search::cells(prov));
+    let title = search::fit(title, room.saturating_sub(prov_room + if prov_room > 0 { 2 } else { 0 }));
+    let prov = search::fit(prov, room.saturating_sub(search::cells(&title) + 2));
+    body.push(
+        element!(MixedText(contents: vec![
+            MixedTextContent::new(format!("{mark}{title}")).color(color).weight(weight),
+            MixedTextContent::new(format!("  {prov}")).color(dim),
+        ], wrap: TextWrap::NoWrap))
+        .into_any(),
+    );
+    if !compact {
+        let mut contents = vec![MixedTextContent::new(format!("    {label}")).color(dim)];
+        let max = text_fit.saturating_sub(2 + search::cells(label));
+        for (text, hot) in search::runs(snippet, ranges, max) {
+            let mut c = MixedTextContent::new(text).color(if hot { HEADING } else { BONE_DIM });
+            if hot {
+                c = c.weight(Weight::Bold);
+            }
+            contents.push(c);
+        }
+        body.push(element!(MixedText(contents, wrap: TextWrap::NoWrap)).into_any());
+    }
 }
