@@ -2574,16 +2574,22 @@ fn session_pick(
 }
 
 /// The meeting session's `create_session` options: its project, the picked `(model, effort)`
-/// ([`session_pick`], 194 D4e) and epochs memory.
+/// ([`session_pick`], 194 D4e), and its initial memory mode (`Log` passes through;
+/// `Endless` starts as `Epochs` and enables the meeting-filtered tree below).
 fn session_options(manifest: &Manifest) -> agent::CreateSessionOptions {
     agent::CreateSessionOptions {
         // 158 §9.2 W-c: the meeting's project, else the `meetings` pseudo-project.
         project: manifest.project.clone().or_else(|| Some("meetings".into())),
         model: manifest.session_model.clone(),
         effort: manifest.session_effort.clone(),
-        // 137 R1-D6: never the chat default — the meeting's mode is set below with
-        // the meeting filter, so the agent never starts an unfiltered tree here.
-        memory: Some(agent::MemoryMode::Epochs),
+        // 137 R1-D6: never the chat default — Endless is enabled below with
+        // the meeting filter so the agent never starts an unfiltered tree here;
+        // Log is passed through directly.
+        memory: Some(if manifest.memory == agent::MemoryMode::Log {
+            agent::MemoryMode::Log
+        } else {
+            agent::MemoryMode::Epochs
+        }),
         ..Default::default()
     }
 }
@@ -2618,6 +2624,26 @@ async fn start_task(store: &Store, mut manifest: Manifest, setup: &Setup) -> Beg
         .await;
     let session = match open {
         Ok(open) => open.session,
+        Err(e)
+            if manifest.memory == agent::MemoryMode::Log
+                && e.to_string().contains("log index is off") =>
+        {
+            tracing::warn!(
+                meeting = %manifest.id,
+                "meeting: log index is off; falling back to epochs"
+            );
+            manifest.memory = agent::MemoryMode::Epochs;
+            match agents
+                .ask(agent::CreateSession {
+                    options: session_options(&manifest),
+                    peer: None,
+                })
+                .await
+            {
+                Ok(open) => open.session,
+                Err(e) => return Begun::failed(manifest, format!("create session: {e}")),
+            }
+        }
         Err(e) => return Begun::failed(manifest, format!("create session: {e}")),
     };
     manifest.session = session;
@@ -2641,7 +2667,8 @@ async fn start_task(store: &Store, mut manifest: Manifest, setup: &Setup) -> Beg
                 budget: setup.view_bytes,
             }),
         ),
-        agent::MemoryMode::Epochs | agent::MemoryMode::Log => (setup.toolset.clone(), None),
+        agent::MemoryMode::Log => (endless::log_toolset(&setup.toolset), None),
+        agent::MemoryMode::Epochs => (setup.toolset.clone(), None),
     };
     if let Err(e) = agents
         .ask(agent::RenameSession {
@@ -4637,10 +4664,33 @@ impl Message<GetSummary> for Meeting {
 impl Message<agent::EndlessConfigChanged> for Meeting {
     type Reply = ();
 
-    /// 137 §11.3: Settings › Memory changed `agent.endless`; meetings started
-    /// from now on follow the new default and budget.
+    /// 137 §11.3: Settings › Context changed `agent.endless`; refresh the view
+    /// budget (per-kind mode defaults arrive via [`agent::MemoryDefaultsChanged`]).
     async fn handle(&mut self, m: agent::EndlessConfigChanged, _: &mut Context<Self, Self::Reply>) {
-        self.endless = endless::Config::from(&m.0);
+        self.endless.meeting_view_bytes = m.0.meeting_view_bytes;
+    }
+}
+
+impl Message<agent::MemoryDefaultsChanged> for Meeting {
+    type Reply = ();
+
+    /// Settings › Context changed per-kind defaults; meetings started from now
+    /// on follow the new `meeting` default.
+    async fn handle(
+        &mut self,
+        m: agent::MemoryDefaultsChanged,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        self.endless.default_meeting = m.0.meeting;
+    }
+}
+
+impl Message<agent::LogConfigChanged> for Meeting {
+    type Reply = ();
+
+    /// Settings › Context changed `agent.log`; track whether the log index is on.
+    async fn handle(&mut self, m: agent::LogConfigChanged, _: &mut Context<Self, Self::Reply>) {
+        self.endless.log_index = m.0.index;
     }
 }
 
@@ -4752,8 +4802,12 @@ impl runtime::Plugin for MeetingPlugin {
         rt.subscribe::<Meeting, AgentEvent>(&actor).await;
         rt.subscribe::<Meeting, ApprovalRequested>(&actor).await;
         rt.subscribe::<Meeting, ApprovalResolved>(&actor).await;
-        // 137 §11.3: `default_meeting` / `meeting_view_bytes` follow Settings › Memory live.
+        // 137 §11.3: `default_meeting`, `meeting_view_bytes` and `log.index` follow Settings › Context live.
         rt.subscribe::<Meeting, agent::EndlessConfigChanged>(&actor)
+            .await;
+        rt.subscribe::<Meeting, agent::MemoryDefaultsChanged>(&actor)
+            .await;
+        rt.subscribe::<Meeting, agent::LogConfigChanged>(&actor)
             .await;
         // 158 §4.6: theuth's own dictation and talk quiet the detector; §4.2: the sensor loop.
         rt.subscribe::<Meeting, voice::VoiceEvent>(&actor).await;
@@ -5970,5 +6024,16 @@ mod tests {
         );
         assert_eq!(changed, (true, false));
         assert_eq!((m.gaps[0].at_ms, m.gaps[0].dur_ms), (100_000, 40_000));
+    }
+
+    #[test]
+    fn session_options_passes_log_mode_through() {
+        let mut m = Manifest::new(MeetingId::new(), zoom(), "2026-11-02T21:02:13Z".into());
+        m.memory = agent::MemoryMode::Epochs;
+        assert_eq!(session_options(&m).memory, Some(agent::MemoryMode::Epochs));
+        m.memory = agent::MemoryMode::Endless;
+        assert_eq!(session_options(&m).memory, Some(agent::MemoryMode::Epochs));
+        m.memory = agent::MemoryMode::Log;
+        assert_eq!(session_options(&m).memory, Some(agent::MemoryMode::Log));
     }
 }

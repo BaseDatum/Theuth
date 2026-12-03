@@ -118,10 +118,12 @@ use crate::{
 };
 use crate::{
     DeleteLogIndex, EndlessConfigChanged, EndlessFold, EndlessPause, EndlessRecall, EndlessRetry,
-    EndlessZoom, GetEndlessSettings, GetLogIndexStatus, GetLogSettings, LogConfigChanged,
-    RebuildLogIndex, RenderMemoryView, SessionMemoryQuery, SetAgentCompactorModel,
-    SetEndlessSettings, SetLogSettings, SetSessionAgentTail, SetSessionCompactorModel,
-    SetSessionMemory, SetSessionTail, SetSessionViewBytes,
+    EndlessZoom, EpochsSettings, EpochsSettingsChanged, GetEndlessSettings, GetEpochsSettings,
+    GetLogIndexStatus, GetLogSettings, GetMemoryDefaults, LogConfigChanged, MemoryDefaultConfig,
+    MemoryDefaults, MemoryDefaultsChanged, RebuildLogIndex, RenderMemoryView, SessionMemoryQuery,
+    SetAgentCompactorModel, SetEndlessSettings, SetEpochsSettings, SetLogSettings,
+    SetMemoryDefaults, SetSessionAgentTail, SetSessionCompactorModel, SetSessionMemory,
+    SetSessionTail, SetSessionViewBytes,
 };
 use crate::{GetFavoriteModels, SetModelFavorite};
 use crate::{GetSubagentEffort, SetDeskEffort, SetSubagentEffort, ValidateEffort};
@@ -177,6 +179,9 @@ pub struct Agents {
     favorite_models: Vec<String>,
     /// Live default compaction style; cloned into each session so [`SetCompactStyle`] is in-process.
     compact_style: Arc<RwLock<CompactStyle>>,
+    /// Live epochs compaction settings (`agent.compact_at` and `agent.compaction.*`);
+    /// shared with every session so [`SetEpochsSettings`] applies in-process.
+    epochs_settings: Arc<parking_lot::RwLock<EpochsSettings>>,
     /// Live title model (07 §15); `None` = each session's own model. Shared with every session.
     title_model: Arc<RwLock<Option<Resolved>>>,
     /// Live polish model (153 §9.2, `voice.polish_model`); `None` = the title model, then
@@ -1245,6 +1250,7 @@ impl Agents {
         .with_knowledge_harvester_model(self.knowledge_harvester_model.clone())
         .with_role_efforts(self.role_efforts.clone())
         .with_subagent_effort(self.subagent_effort.clone())
+        .with_epochs_settings(self.epochs_settings.clone())
         .with_endless(self.endless.clone())
         .with_log(self.log_index.clone())
         .with_parent_view(parent_view);
@@ -9095,11 +9101,61 @@ impl Message<NewRootSession> for Agents {
         m: NewRootSession,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.new_root(m.cwd.as_deref(), m.scope, None, None).await
+        let id = self.new_root(m.cwd.as_deref(), m.scope, None, None).await?;
+        let memory = self.resolve_chat_memory(None, Retention::Durable);
+        self.apply_durable_memory(id, memory).await?;
+        Ok(id)
     }
 }
 
 impl Agents {
+    /// Resolved per-kind context mode defaults (`agent.memory_default.*` over
+    /// legacy `agent.endless.default_*`).
+    fn memory_defaults(&self) -> MemoryDefaults {
+        self.cfg.memory_default.resolve(&self.cfg.endless)
+    }
+
+    /// Resolve a chat session's memory mode: an explicit pick stands (callers
+    /// validate it against retention and index state); an absent pick uses
+    /// `memory_defaults().chat` and degrades `Log` → `Epochs` for private
+    /// sessions or when `agent.log.index` is off.
+    fn resolve_chat_memory(
+        &self,
+        explicit: Option<MemoryMode>,
+        retention: Retention,
+    ) -> MemoryMode {
+        match explicit {
+            Some(mode) => mode,
+            None => {
+                let mode = self.memory_defaults().chat;
+                if mode == MemoryMode::Log
+                    && (retention != Retention::Durable || !self.cfg.log.index)
+                {
+                    MemoryMode::Epochs
+                } else {
+                    mode
+                }
+            }
+        }
+    }
+
+    /// Apply a non-epochs memory mode to a newly created durable session.
+    async fn apply_durable_memory(&self, id: SessionId, memory: MemoryMode) -> Result<(), String> {
+        if memory == MemoryMode::Endless {
+            self.endless
+                .set_mode(id, memory, 0, UnitFilter::All)
+                .await
+                .map_err(|e| format!("fractal context: {e:#}"))?;
+            tracing::info!(session = %id, "endless: created in endless mode");
+        } else if memory == MemoryMode::Log {
+            self.store
+                .set_session_memory(id, MemoryMode::Log)
+                .await
+                .map_err(|e| format!("log mode: {e:#}"))?;
+            tracing::info!(session = %id, "log: created in log mode");
+        }
+        Ok(())
+    }
     /// A durable root: created, `cwd` recorded, scope declared (50 §2.1).
     /// `model`/`effort` are the root's own (`CreateSessionOptions`); `None` = the default.
     pub(crate) async fn new_root(
@@ -10984,17 +11040,173 @@ impl Message<SetEndlessSettings> for Agents {
                     .map_or_else(|| "null".to_owned(), |e| format!("\"{e}\"")),
             ),
         ];
+        let prev = self.endless.config();
         for (key, value) in &keys {
             runtime::write_nested_config_value(&path, "agent", "endless", key, value)
                 .map_err(|e| format!("config.yaml: {e}"))?;
         }
-        Arc::make_mut(&mut self.cfg).endless = c.clone();
+        // Mirror changed legacy booleans from older clients into `agent.memory_default.*`;
+        // never clobber an unchanged `Log` default when saving unrelated endless settings.
+        let mut defaults_changed = false;
+        let mut new_md = self.cfg.memory_default;
+        for (key, new_val, old_val, slot) in [
+            ("chat", c.default_chat, prev.default_chat, &mut new_md.chat),
+            ("desk", c.default_desk, prev.default_desk, &mut new_md.desk),
+            (
+                "meeting",
+                c.default_meeting,
+                prev.default_meeting,
+                &mut new_md.meeting,
+            ),
+        ] {
+            if new_val != old_val {
+                let mode = if new_val {
+                    MemoryMode::Endless
+                } else {
+                    MemoryMode::Epochs
+                };
+                runtime::write_nested_config_value(
+                    &path,
+                    "agent",
+                    "memory_default",
+                    key,
+                    mode.as_str(),
+                )
+                .map_err(|e| format!("config.yaml: {e}"))?;
+                *slot = Some(mode);
+                defaults_changed = true;
+            }
+        }
+        {
+            let cfg = Arc::make_mut(&mut self.cfg);
+            cfg.endless = c.clone();
+            if defaults_changed {
+                cfg.memory_default = new_md;
+            }
+        }
         // Live (closer): the service's shared config, then the roster and the
         // meeting plugin over the bus.
         self.endless.set_config(c.clone());
         self.rt.publish(EndlessConfigChanged(c.clone())).await;
+        if defaults_changed {
+            let resolved = self.memory_defaults();
+            self.rt.publish(MemoryDefaultsChanged(resolved)).await;
+        }
         tracing::info!(default_chat = c.default_chat, default_desk = c.default_desk, default_meeting = c.default_meeting, view_bytes = c.view_bytes, model = ?c.model, effort = ?c.effort, "endless settings written");
         Ok(c)
+    }
+}
+
+impl Message<GetMemoryDefaults> for Agents {
+    type Reply = Result<MemoryDefaults, String>;
+
+    async fn handle(
+        &mut self,
+        _: GetMemoryDefaults,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        Ok(self.memory_defaults())
+    }
+}
+
+impl Message<SetMemoryDefaults> for Agents {
+    type Reply = Result<MemoryDefaults, String>;
+
+    async fn handle(
+        &mut self,
+        m: SetMemoryDefaults,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let d = m.defaults;
+        let path = self.rt.data_dir.join("config.yaml");
+        for (key, mode) in [("chat", d.chat), ("desk", d.desk), ("meeting", d.meeting)] {
+            runtime::write_nested_config_value(
+                &path,
+                "agent",
+                "memory_default",
+                key,
+                mode.as_str(),
+            )
+            .map_err(|e| format!("config.yaml: {e}"))?;
+        }
+        // Mirror legacy booleans so older clients still read something sensible.
+        let mut endless = self.endless.config();
+        endless.default_chat = d.chat == MemoryMode::Endless;
+        endless.default_desk = d.desk == MemoryMode::Endless;
+        endless.default_meeting = d.meeting == MemoryMode::Endless;
+        for (key, value) in [
+            ("default_chat", endless.default_chat),
+            ("default_desk", endless.default_desk),
+            ("default_meeting", endless.default_meeting),
+        ] {
+            runtime::write_nested_config_value(&path, "agent", "endless", key, &value.to_string())
+                .map_err(|e| format!("config.yaml: {e}"))?;
+        }
+        {
+            let cfg = Arc::make_mut(&mut self.cfg);
+            cfg.memory_default = MemoryDefaultConfig {
+                chat: Some(d.chat),
+                desk: Some(d.desk),
+                meeting: Some(d.meeting),
+            };
+            cfg.endless = endless.clone();
+        }
+        self.endless.set_config(endless.clone());
+        self.rt.publish(EndlessConfigChanged(endless)).await;
+        self.rt.publish(MemoryDefaultsChanged(d)).await;
+        tracing::info!(chat = %d.chat, desk = %d.desk, meeting = %d.meeting, "memory defaults written");
+        Ok(d)
+    }
+}
+
+impl Message<GetEpochsSettings> for Agents {
+    type Reply = Result<EpochsSettings, String>;
+
+    async fn handle(
+        &mut self,
+        _: GetEpochsSettings,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        Ok(*self.epochs_settings.read())
+    }
+}
+
+impl Message<SetEpochsSettings> for Agents {
+    type Reply = Result<EpochsSettings, String>;
+
+    async fn handle(
+        &mut self,
+        m: SetEpochsSettings,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let s = m.settings;
+        s.validate()?;
+        let path = self.rt.data_dir.join("config.yaml");
+        runtime::write_config_value(&path, "agent", "compact_at", &s.compact_at.to_string())
+            .map_err(|e| format!("config.yaml: {e}"))?;
+        for (key, val) in [
+            ("tail_tokens", s.tail_tokens),
+            ("image_tokens", s.image_tokens),
+            ("target_tokens", s.target_tokens),
+        ] {
+            runtime::write_nested_config_value(&path, "agent", "compaction", key, &val.to_string())
+                .map_err(|e| format!("config.yaml: {e}"))?;
+        }
+        {
+            let cfg = Arc::make_mut(&mut self.cfg);
+            cfg.compact_at = s.compact_at;
+            cfg.compaction = s.compaction();
+        }
+        *self.epochs_settings.write() = s;
+        self.rt.publish(EpochsSettingsChanged(s)).await;
+        tracing::info!(
+            compact_at = s.compact_at,
+            tail_tokens = s.tail_tokens,
+            image_tokens = s.image_tokens,
+            target_tokens = s.target_tokens,
+            "epochs settings written"
+        );
+        Ok(s)
     }
 }
 
@@ -14720,6 +14932,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             default_effort: cfg.effort.clone(),
             favorite_models: cfg.favorite_models.clone(),
             compact_style: Arc::new(RwLock::new(cfg.compact_style)),
+            epochs_settings: Arc::new(parking_lot::RwLock::new(EpochsSettings::from_config(&cfg))),
             title_model: Arc::new(RwLock::new(title_model)),
             polish_model: Arc::new(RwLock::new(polish_model)),
             // 204: `voice.polish_enabled`, default on; unreadable section → on.
@@ -15569,15 +15782,9 @@ impl Message<CreateSession> for Agents {
                 None => {}
             }
         }
-        // 137 D1: the memory mode — explicit, else `agent.endless.default_chat`.
-        let memory = m
-            .options
-            .memory
-            .unwrap_or(if self.endless.config().default_chat {
-                MemoryMode::Endless
-            } else {
-                MemoryMode::Epochs
-            });
+        // 137 D1 / per-kind defaults: explicit pick, else `memory_default.chat`
+        // (with private / index-off fallback to `Epochs`).
+        let memory = self.resolve_chat_memory(m.options.memory, m.options.retention);
         if m.options.retention == Retention::Durable {
             if memory == MemoryMode::Log && !self.cfg.log.index {
                 return Err("log index is off".into());
@@ -15613,19 +15820,7 @@ impl Message<CreateSession> for Agents {
             }
             // The actor is attached by now: `set_mode` sets the column and
             // starts the (empty) tree, so the first turn is already endless.
-            if memory == MemoryMode::Endless {
-                self.endless
-                    .set_mode(id, memory, 0, UnitFilter::All)
-                    .await
-                    .map_err(|e| format!("fractal context: {e:#}"))?;
-                tracing::info!(session = %id, "endless: created in endless mode");
-            } else if memory == MemoryMode::Log {
-                self.store
-                    .set_session_memory(id, MemoryMode::Log)
-                    .await
-                    .map_err(|e| format!("log mode: {e:#}"))?;
-                tracing::info!(session = %id, "log: created in log mode");
-            }
+            self.apply_durable_memory(id, memory).await?;
             if let Some((model, effort)) = m.options.advisor {
                 self.advisor_on(id, model, effort)
                     .await
@@ -15978,6 +16173,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         default_model: cfg.model.clone(),
         default_effort: None,
         favorite_models: Vec::new(),
+        epochs_settings: Arc::new(parking_lot::RwLock::new(EpochsSettings::from_config(&cfg))),
         cfg,
         compact_style: Arc::default(),
         title_model: Arc::default(),
@@ -21983,6 +22179,445 @@ pub(crate) mod tests {
         // Status RPC returns valid status even when disabled in bare test agents.
         let status = agents.ask(GetLogIndexStatus).await.unwrap();
         assert_eq!(status.state, crate::log_index::LogIndexState::Off);
+    }
+
+    /// Per-kind `memory_defaults_get/set` round-trips, persists `agent.memory_default.*`,
+    /// mirrors legacy `agent.endless.default_*` booleans both ways, and never clobbers
+    /// a `Log` default when unrelated `endless_settings_set` keys are saved.
+    #[tokio::test]
+    async fn memory_defaults_round_trip_and_legacy_mirroring() {
+        let (_scratch, a) = agents_with(false).await;
+        let dir = a.rt.data_dir.clone();
+        let agents = Agents::spawn(a);
+
+        // Initial defaults match legacy booleans (chat=epochs, desk=endless, meeting=epochs).
+        assert_eq!(
+            agents.ask(GetMemoryDefaults).await.unwrap(),
+            MemoryDefaults {
+                chat: MemoryMode::Epochs,
+                desk: MemoryMode::Endless,
+                meeting: MemoryMode::Epochs,
+            }
+        );
+
+        // Save Log for chat & meeting, Epochs for desk.
+        let want = MemoryDefaults {
+            chat: MemoryMode::Log,
+            desk: MemoryMode::Epochs,
+            meeting: MemoryMode::Log,
+        };
+        let got = agents
+            .ask(SetMemoryDefaults { defaults: want })
+            .await
+            .unwrap();
+        assert_eq!(got, want);
+        assert_eq!(agents.ask(GetMemoryDefaults).await.unwrap(), want);
+
+        // Legacy booleans mirrored: only Endless maps to true; Log & Epochs map to false.
+        let endless = agents.ask(GetEndlessSettings).await.unwrap();
+        assert!(!endless.default_chat);
+        assert!(!endless.default_desk);
+        assert!(!endless.default_meeting);
+
+        let yaml = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        for needle in [
+            "memory_default:",
+            "chat: log",
+            "desk: epochs",
+            "meeting: log",
+            "default_chat: false",
+            "default_desk: false",
+            "default_meeting: false",
+        ] {
+            assert!(yaml.contains(needle), "{needle} in {yaml}");
+        }
+
+        // Saving an unrelated endless setting (view_bytes) must NOT clobber the Log defaults.
+        let mut updated_endless = endless.clone();
+        updated_endless.view_bytes = 96_000;
+        agents
+            .ask(SetEndlessSettings {
+                config: updated_endless.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(agents.ask(GetMemoryDefaults).await.unwrap(), want);
+
+        // An older client changing `default_chat` false -> true updates `memory_default.chat`
+        // to Endless while leaving `meeting: Log` untouched.
+        let mut old_client = updated_endless.clone();
+        old_client.default_chat = true;
+        agents
+            .ask(SetEndlessSettings {
+                config: old_client.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            agents.ask(GetMemoryDefaults).await.unwrap(),
+            MemoryDefaults {
+                chat: MemoryMode::Endless,
+                desk: MemoryMode::Epochs,
+                meeting: MemoryMode::Log,
+            }
+        );
+
+        // Toggling `default_chat` back true -> false moves `memory_default.chat` to Epochs.
+        old_client.default_chat = false;
+        agents
+            .ask(SetEndlessSettings { config: old_client })
+            .await
+            .unwrap();
+        assert_eq!(
+            agents.ask(GetMemoryDefaults).await.unwrap(),
+            MemoryDefaults {
+                chat: MemoryMode::Epochs,
+                desk: MemoryMode::Epochs,
+                meeting: MemoryMode::Log,
+            }
+        );
+
+        // Saving a Log default is allowed even when `agent.log.index` is false.
+        let mut log_cfg = agents.ask(GetLogSettings).await.unwrap();
+        log_cfg.index = false;
+        agents
+            .ask(SetLogSettings { config: log_cfg })
+            .await
+            .unwrap();
+        let saved_while_off = MemoryDefaults {
+            chat: MemoryMode::Log,
+            desk: MemoryMode::Log,
+            meeting: MemoryMode::Log,
+        };
+        assert_eq!(
+            agents
+                .ask(SetMemoryDefaults {
+                    defaults: saved_while_off,
+                })
+                .await
+                .unwrap(),
+            saved_while_off
+        );
+    }
+
+    /// Per-kind default resolution in `CreateSession` and `NewRootSession`:
+    /// - chat default `Log` creates a `Log` session;
+    /// - `NewRootSession` applies `defaults.chat` (including fallbacks);
+    /// - private + default `Log` falls back to `Epochs` (explicit private `Log` still errors);
+    /// - `log.index = false` + default `Log` falls back to `Epochs` (explicit `Log` still errors);
+    /// - external harness ignores defaults.
+    #[tokio::test]
+    async fn memory_defaults_session_resolution() {
+        let (_scratch, a) = agents_with(false).await;
+        let dir = a.rt.data_dir.clone();
+        let agents = Agents::spawn(a);
+
+        // Set default chat mode to Log (with log.index = true by default).
+        agents
+            .ask(SetMemoryDefaults {
+                defaults: MemoryDefaults {
+                    chat: MemoryMode::Log,
+                    desk: MemoryMode::Endless,
+                    meeting: MemoryMode::Epochs,
+                },
+            })
+            .await
+            .unwrap();
+
+        // 1. Durable CreateSession without explicit memory -> Log.
+        let open = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            agents
+                .ask(SessionMemoryQuery {
+                    session: open.session,
+                })
+                .await
+                .unwrap()
+                .mode,
+            MemoryMode::Log
+        );
+
+        // 2. NewRootSession applies defaults.chat -> Log.
+        let root_log = agents
+            .ask(NewRootSession {
+                cwd: None,
+                scope: PeerScope::Owner,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            agents
+                .ask(SessionMemoryQuery { session: root_log })
+                .await
+                .unwrap()
+                .mode,
+            MemoryMode::Log
+        );
+
+        // 3. Private session without explicit memory + default Log -> falls back to Epochs.
+        let priv_open = open_private(&agents, 42, CancellationToken::new()).await;
+        assert_eq!(
+            agents
+                .ask(SessionMemoryQuery {
+                    session: priv_open.session,
+                })
+                .await
+                .unwrap()
+                .mode,
+            MemoryMode::Epochs
+        );
+
+        // 4. Explicit private Log still errors (B3).
+        let priv_err = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions {
+                    retention: Retention::Private,
+                    view: Some("v1".into()),
+                    memory: Some(MemoryMode::Log),
+                    ..Default::default()
+                },
+                peer: Some((43, CancellationToken::new())),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            priv_err.contains("log mode needs the on-disk index; private sessions cannot use it"),
+            "{priv_err}"
+        );
+
+        // 5. External harness ignores the Log default (only explicit Some(Log) is refused).
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _log_path = install_py_fake_harness(&dir);
+            let ext_open = agents
+                .ask(CreateSession {
+                    options: crate::CreateSessionOptions {
+                        harness: Some("pyfake".into()),
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(ext_open.retention, Retention::Durable);
+        }
+
+        // 6. Turning log.index off makes default Log fall back to Epochs for both
+        //    CreateSession and NewRootSession, while explicit Some(Log) still errors.
+        let mut log_cfg = agents.ask(GetLogSettings).await.unwrap();
+        log_cfg.index = false;
+        agents
+            .ask(SetLogSettings { config: log_cfg })
+            .await
+            .unwrap();
+
+        let fallback_open = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            agents
+                .ask(SessionMemoryQuery {
+                    session: fallback_open.session,
+                })
+                .await
+                .unwrap()
+                .mode,
+            MemoryMode::Epochs
+        );
+
+        let fallback_root = agents
+            .ask(NewRootSession {
+                cwd: None,
+                scope: PeerScope::Owner,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            agents
+                .ask(SessionMemoryQuery {
+                    session: fallback_root,
+                })
+                .await
+                .unwrap()
+                .mode,
+            MemoryMode::Epochs
+        );
+
+        let explicit_err = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions {
+                    memory: Some(MemoryMode::Log),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(explicit_err.contains("log index is off"), "{explicit_err}");
+
+        // 7. NewRootSession also picks up Endless default.
+        agents
+            .ask(SetMemoryDefaults {
+                defaults: MemoryDefaults {
+                    chat: MemoryMode::Endless,
+                    desk: MemoryMode::Endless,
+                    meeting: MemoryMode::Epochs,
+                },
+            })
+            .await
+            .unwrap();
+        let root_endless = agents
+            .ask(NewRootSession {
+                cwd: None,
+                scope: PeerScope::Owner,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            agents
+                .ask(SessionMemoryQuery {
+                    session: root_endless,
+                })
+                .await
+                .unwrap()
+                .mode,
+            MemoryMode::Endless
+        );
+    }
+
+    /// `epochs_settings_get/set` validates bounds, persists `agent.compact_at`
+    /// and `agent.compaction.*` to `config.yaml`, and updates the live slot.
+    #[tokio::test]
+    async fn epochs_settings_round_trip_validate_and_live_apply() {
+        let (_scratch, a) = agents_with(false).await;
+        let dir = a.rt.data_dir.clone();
+        let shared_slot = a.epochs_settings.clone();
+        let agents = Agents::spawn(a);
+
+        let before = agents.ask(GetEpochsSettings).await.unwrap();
+        assert_eq!(before, EpochsSettings::default());
+        assert_eq!(*shared_slot.read(), before);
+
+        let want = EpochsSettings {
+            compact_at: 0.72,
+            tail_tokens: 24_000,
+            image_tokens: 15_000,
+            target_tokens: 90_000,
+        };
+        let got = agents
+            .ask(SetEpochsSettings { settings: want })
+            .await
+            .unwrap();
+        assert_eq!(got, want);
+        assert_eq!(agents.ask(GetEpochsSettings).await.unwrap(), want);
+        assert_eq!(*shared_slot.read(), want, "live slot updated in-process");
+
+        let yaml = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        for needle in [
+            "compact_at: 0.72",
+            "compaction:",
+            "tail_tokens: 24000",
+            "image_tokens: 15000",
+            "target_tokens: 90000",
+        ] {
+            assert!(yaml.contains(needle), "{needle} in {yaml}");
+        }
+
+        // compact_at == 0 (auto-compaction off) and image_tokens == 0 are valid.
+        let off = EpochsSettings {
+            compact_at: 0.0,
+            tail_tokens: 2_000,
+            image_tokens: 0,
+            target_tokens: 20_000,
+        };
+        assert_eq!(
+            agents
+                .ask(SetEpochsSettings { settings: off })
+                .await
+                .unwrap(),
+            off
+        );
+        assert_eq!(*shared_slot.read(), off);
+
+        // Out-of-range values are rejected with key, value and range, leaving live settings unchanged.
+        for (bad, key) in [
+            (
+                EpochsSettings {
+                    compact_at: 0.2,
+                    ..want
+                },
+                "compact_at",
+            ),
+            (
+                EpochsSettings {
+                    compact_at: 0.99,
+                    ..want
+                },
+                "compact_at",
+            ),
+            (
+                EpochsSettings {
+                    compact_at: f32::NAN,
+                    ..want
+                },
+                "compact_at",
+            ),
+            (
+                EpochsSettings {
+                    tail_tokens: 1_999,
+                    ..want
+                },
+                "tail_tokens",
+            ),
+            (
+                EpochsSettings {
+                    tail_tokens: 200_001,
+                    ..want
+                },
+                "tail_tokens",
+            ),
+            (
+                EpochsSettings {
+                    image_tokens: 200_001,
+                    ..want
+                },
+                "image_tokens",
+            ),
+            (
+                EpochsSettings {
+                    target_tokens: 19_999,
+                    ..want
+                },
+                "target_tokens",
+            ),
+            (
+                EpochsSettings {
+                    target_tokens: 1_000_001,
+                    ..want
+                },
+                "target_tokens",
+            ),
+        ] {
+            let err = agents
+                .ask(SetEpochsSettings { settings: bad })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(key), "expected {key} in {err}");
+        }
+        assert_eq!(agents.ask(GetEpochsSettings).await.unwrap(), off);
     }
 
     /// 235 review #6: opening `LogIndex` once with `index = false` stays `Off`

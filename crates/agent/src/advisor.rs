@@ -497,6 +497,8 @@ impl Advisors {
         let actor = Self::spawn_with_mailbox(me, runtime::subscriber_mailbox());
         actor.register(ADVISORS_ACTOR)?;
         rt.subscribe::<Self, AgentEvent>(&actor).await;
+        rt.subscribe::<Self, crate::EpochsSettingsChanged>(&actor)
+            .await;
         Ok(actor)
     }
 
@@ -525,6 +527,8 @@ impl Advisors {
         let _ = actor.tell(Hydrate).await;
         actor.register(ADVISORS_ACTOR)?;
         rt.subscribe::<Self, AgentEvent>(&actor).await;
+        rt.subscribe::<Self, crate::EpochsSettingsChanged>(&actor)
+            .await;
         Ok(actor)
     }
 
@@ -1731,5 +1735,17 @@ impl Message<AgentEvent> for Advisors {
             }
             _ => {}
         }
+    }
+}
+
+impl Message<crate::EpochsSettingsChanged> for Advisors {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: crate::EpochsSettingsChanged,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        self.compact_at = m.0.compact_at;
     }
 }

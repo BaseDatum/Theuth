@@ -318,9 +318,13 @@ pub struct Roster {
     costs: budget::Tracker,
     /// 70 DESK-PROTOCOL (f): wake keys whose hold was already written to the thread.
     diagnosed: HashSet<String>,
-    /// 137 D12 / R1-D7: `agent.endless` as booted — the default memory mode
-    /// of desks without a `memory:` field and the default view budget.
+    /// 137 D12 / R1-D7: `agent.endless` as booted (kept live by `EndlessConfigChanged`).
     endless: agent::EndlessConfig,
+    /// Resolved per-kind context mode defaults (`agent.memory_default.*` over
+    /// `agent.endless.default_*`), kept live by `MemoryDefaultsChanged`.
+    memory_defaults: agent::MemoryDefaults,
+    /// Live `agent.log.index` flag; a default `Log` desk degrades to `Epochs` when off.
+    log_index: bool,
     /// The `Tick`'s liveness probe (the tasks sweep's); a fake in tests.
     probe: Arc<dyn tasks::ledger::LivenessProbe>,
     /// 178: desks reopened before the tasks plugin was up; their dead turns'
@@ -334,12 +338,14 @@ pub struct Roster {
     deskless: HashSet<String>,
 }
 
-/// The `agent` config section's `endless` key alone (the roster reads
+/// The `agent` config section keys the roster reads (the roster reads
 /// another crate's section by name, as `handoff.rs` does for `sandbox`).
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
 struct AgentSection {
     endless: agent::EndlessConfig,
+    memory_default: agent::MemoryDefaultConfig,
+    log: agent::LogConfig,
 }
 
 /// 148 E3/F7: the agent's configured model as the canonical catalog id, or
@@ -503,10 +509,10 @@ impl Roster {
         store: store::Store,
         shared: Arc<Shared>,
     ) -> Self {
-        let endless = rt
-            .section::<AgentSection>("agent")
-            .map(|s| s.endless)
-            .unwrap_or_default();
+        let agent_section = rt.section::<AgentSection>("agent").unwrap_or_default();
+        let memory_defaults = agent_section.memory_default.resolve(&agent_section.endless);
+        let log_index = agent_section.log.index;
+        let endless = agent_section.endless;
         let mut me = Self {
             rt,
             cfg,
@@ -520,6 +526,8 @@ impl Roster {
             costs: budget::Tracker::default(),
             diagnosed: HashSet::new(),
             endless,
+            memory_defaults,
+            log_index,
             probe: Arc::new(tasks::AgentProbe),
             unreleased: Vec::new(),
             waiting: HashMap::new(),
@@ -1217,13 +1225,21 @@ impl Roster {
         self.apply_pending_memory(name).await;
     }
 
-    /// 137 D12: the mode a desk of `f` runs in.
+    /// 137 D12 / per-kind defaults: the mode a desk of `f` runs in.
+    /// The agent file's `memory:` wins; otherwise `memory_defaults.desk`
+    /// (falling back from `Log` to `Epochs` when `agent.log.index` is off).
     fn desk_mode(&self, f: &AgentFile) -> agent::MemoryMode {
-        f.memory.unwrap_or(if self.endless.default_desk {
-            agent::MemoryMode::Endless
-        } else {
-            agent::MemoryMode::Epochs
-        })
+        match f.memory {
+            Some(mode) => mode,
+            None => {
+                let mode = self.memory_defaults.desk;
+                if mode == agent::MemoryMode::Log && !self.log_index {
+                    agent::MemoryMode::Epochs
+                } else {
+                    mode
+                }
+            }
+        }
     }
 
     /// 148 E3: `roster.theuth_model` := `model` (a canonical id, or `None`
@@ -2327,10 +2343,33 @@ impl Roster {
 impl Message<agent::EndlessConfigChanged> for Roster {
     type Reply = ();
 
-    /// 137 §11.3: Settings › Memory changed `agent.endless`; desks opened
-    /// from now on follow the new `default_desk`.
+    /// 137 §11.3: Settings › Context changed `agent.endless`; keep our copy in
+    /// sync (per-kind mode defaults arrive via [`agent::MemoryDefaultsChanged`]).
     async fn handle(&mut self, m: agent::EndlessConfigChanged, _: &mut Context<Self, Self::Reply>) {
         self.endless = m.0;
+    }
+}
+
+impl Message<agent::MemoryDefaultsChanged> for Roster {
+    type Reply = ();
+
+    /// Settings › Context changed per-kind defaults; desks opened from now on
+    /// follow the new `desk` default.
+    async fn handle(
+        &mut self,
+        m: agent::MemoryDefaultsChanged,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        self.memory_defaults = m.0;
+    }
+}
+
+impl Message<agent::LogConfigChanged> for Roster {
+    type Reply = ();
+
+    /// Settings › Context changed `agent.log`; track whether the log index is on.
+    async fn handle(&mut self, m: agent::LogConfigChanged, _: &mut Context<Self, Self::Reply>) {
+        self.log_index = m.0.index;
     }
 }
 
@@ -4010,8 +4049,12 @@ impl runtime::Plugin for RosterPlugin {
         rt.subscribe::<Roster, mesh::MeshEvent>(&actor).await;
         // 79 §4.9: a VM that takes work again unblocks the tasks pinned to it.
         rt.subscribe::<Roster, sandbox::SandboxEvent>(&actor).await;
-        // 137 §11.3: `default_desk` follows Settings › Memory live.
+        // 137 §11.3: `default_desk` and per-kind defaults follow Settings › Context live.
         rt.subscribe::<Roster, agent::EndlessConfigChanged>(&actor)
+            .await;
+        rt.subscribe::<Roster, agent::MemoryDefaultsChanged>(&actor)
+            .await;
+        rt.subscribe::<Roster, agent::LogConfigChanged>(&actor)
             .await;
         let me = actor.clone();
         let rt2 = rt.clone();
@@ -6533,5 +6576,51 @@ mod tests {
             ]);
             let _ = std::fs::remove_dir_all(&data);
         });
+    }
+
+    #[tokio::test]
+    async fn desk_mode_uses_memory_defaults_file_override_and_log_fallback() {
+        use figment::Figment;
+        use figment::providers::{Format, Yaml};
+
+        let data = tmp("desk-memory-defaults");
+        let rt_yaml =
+            |yaml: &str| Runtime::new(Figment::new().merge(Yaml::string(yaml)), data.clone());
+
+        let plain = file::parse("ops", "Ops.\n").unwrap();
+        let pinned = file::parse("ops", "---\nmemory: epochs\n---\nOps.\n").unwrap();
+
+        // Default config: desk resolves to Endless.
+        let r_default = roster(&data).await;
+        assert_eq!(r_default.desk_mode(&plain), agent::MemoryMode::Endless);
+        assert_eq!(r_default.desk_mode(&pinned), agent::MemoryMode::Epochs);
+
+        // `agent.memory_default.desk: log` resolves to Log when index is on,
+        // while an explicit `memory:` in the agent file still wins.
+        let mut r_log =
+            roster_on(rt_yaml("agent:\n  memory_default:\n    desk: log\n"), &data).await;
+        assert_eq!(r_log.desk_mode(&plain), agent::MemoryMode::Log);
+        assert_eq!(r_log.desk_mode(&pinned), agent::MemoryMode::Epochs);
+
+        // When `agent.log.index` is false, a default `Log` desk degrades to `Epochs`.
+        let r_index_off = roster_on(
+            rt_yaml("agent:\n  memory_default:\n    desk: log\n  log:\n    index: false\n"),
+            &data,
+        )
+        .await;
+        assert_eq!(r_index_off.desk_mode(&plain), agent::MemoryMode::Epochs);
+
+        // Live `MemoryDefaultsChanged` and `LogConfigChanged` update `desk_mode`.
+        r_log.memory_defaults = agent::MemoryDefaults {
+            chat: agent::MemoryMode::Epochs,
+            desk: agent::MemoryMode::Log,
+            meeting: agent::MemoryMode::Epochs,
+        };
+        r_log.log_index = false;
+        assert_eq!(r_log.desk_mode(&plain), agent::MemoryMode::Epochs);
+        r_log.log_index = true;
+        assert_eq!(r_log.desk_mode(&plain), agent::MemoryMode::Log);
+
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

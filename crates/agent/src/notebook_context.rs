@@ -1083,10 +1083,15 @@ pub async fn estimate(
             .iter()
             .find(|m| m.id == frame.model)
             .map_or(0, |m| m.context);
-        let compact_at = rt
-            .section::<crate::AgentConfig>("agent")
-            .unwrap_or_default()
-            .compact_at;
+        let compact_at = agents
+            .ask(crate::GetEpochsSettings)
+            .await
+            .map(|s| s.compact_at)
+            .unwrap_or_else(|_| {
+                rt.section::<crate::AgentConfig>("agent")
+                    .unwrap_or_default()
+                    .compact_at
+            });
         capacity(default_limit(window, compact_at), 0, frame.tokens)
     };
     let placed = plan(&items, &pins, cap);

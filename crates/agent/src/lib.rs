@@ -262,8 +262,9 @@ pub use dreaming_ledger::{
 };
 pub use endless::{
     AgentTail, Backfill, Backlog, DescribeImages, Endless, EndlessConfig, EndlessProgress,
-    EndlessStats, GuardTrips, MemoryMode, Profile, SessionMemory, SetMode, Stalled, TailMode,
-    TailOverride, UnitFilter, ViewLine, resolved_compactor_model,
+    EndlessStats, GuardTrips, MemoryDefaultConfig, MemoryDefaults, MemoryMode, Profile,
+    SessionMemory, SetMode, Stalled, TailMode, TailOverride, UnitFilter, ViewLine,
+    resolved_compactor_model,
 };
 pub use graph::{
     AgentGraph, AgentGraphChanged, GRAPH_ACTOR, Graph, GraphCursor, GraphEdge, GraphNode,
@@ -1601,6 +1602,44 @@ pub struct SetEndlessSettings {
 /// the roster and the meeting plugin refresh their copies.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EndlessConfigChanged(pub EndlessConfig);
+
+/// `ask` → `Result<MemoryDefaults, String>`: the resolved per-kind context mode
+/// defaults (`agent.memory_default.*`, falling back to `agent.endless.default_*`).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct GetMemoryDefaults;
+
+/// `ask` → `Result<MemoryDefaults, String>`: persist `agent.memory_default.*`
+/// and mirror the legacy `agent.endless.default_*` booleans, applying live and
+/// publishing [`MemoryDefaultsChanged`] + [`EndlessConfigChanged`].
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SetMemoryDefaults {
+    /// Per-kind defaults to store.
+    pub defaults: MemoryDefaults,
+}
+
+/// Bus event: per-kind context mode defaults changed; the roster and the
+/// meeting plugin refresh their copies.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct MemoryDefaultsChanged(pub MemoryDefaults);
+
+/// `ask` → `Result<EpochsSettings, String>`: the live epochs compaction settings
+/// (`agent.compact_at` and `agent.compaction.*`).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct GetEpochsSettings;
+
+/// `ask` → `Result<EpochsSettings, String>`: validate, persist `agent.compact_at`
+/// and `agent.compaction.*` to `config.yaml`, apply live, and publish
+/// [`EpochsSettingsChanged`].
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SetEpochsSettings {
+    /// The epochs compaction settings to store.
+    pub settings: EpochsSettings,
+}
+
+/// Bus event: `agent.compact_at` / `agent.compaction.*` changed through
+/// [`SetEpochsSettings`].
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct EpochsSettingsChanged(pub EpochsSettings);
 
 /// `ask` → `Result<LogConfig, String>` (235 §8): the live `agent.log` section.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -4719,6 +4758,8 @@ pub struct AgentConfig {
     pub openrouter: OpenRouterConfig,
     /// Endless memory mode defaults and compactor settings (137 §11.1).
     pub endless: EndlessConfig,
+    /// Per-kind context mode defaults (`agent.memory_default.{chat,desk,meeting}`).
+    pub memory_default: MemoryDefaultConfig,
     /// Log memory mode and derived index settings (235 §8).
     pub log: LogConfig,
     /// 155 §3.5: the ACP child stall thresholds (D3).
@@ -4780,6 +4821,7 @@ impl Default for AgentConfig {
             compaction: CompactionConfig::default(),
             openrouter: OpenRouterConfig::default(),
             endless: EndlessConfig::default(),
+            memory_default: MemoryDefaultConfig::default(),
             log: LogConfig::default(),
             activity: ActivityConfig::default(),
             surface: SurfaceConfig::default(),
@@ -4864,6 +4906,80 @@ impl Default for CompactionConfig {
             image_tokens: 30_000,
             target_tokens: 120_000,
         }
+    }
+}
+
+/// Wire/RPC view of classic Epochs compaction settings (`agent.compact_at` and
+/// `agent.compaction.{tail_tokens,image_tokens,target_tokens}`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct EpochsSettings {
+    /// Auto-compaction threshold as a fraction of the model's context window;
+    /// `0` disables it, otherwise `0.3..=0.98`.
+    pub compact_at: f32,
+    /// Ceiling on verbatim tail tokens kept after a fold (`2_000..=200_000`).
+    pub tail_tokens: u32,
+    /// Ceiling on archive image tokens in a `snap` head (`0..=200_000`).
+    pub image_tokens: u32,
+    /// Absolute ceiling on head + tail tokens after a fold (`20_000..=1_000_000`).
+    pub target_tokens: u32,
+}
+
+impl Default for EpochsSettings {
+    fn default() -> Self {
+        Self::from_config(&AgentConfig::default())
+    }
+}
+
+impl EpochsSettings {
+    /// Snapshot the epochs compaction settings from an [`AgentConfig`].
+    pub fn from_config(cfg: &AgentConfig) -> Self {
+        Self {
+            compact_at: cfg.compact_at,
+            tail_tokens: cfg.compaction.tail_tokens,
+            image_tokens: cfg.compaction.image_tokens,
+            target_tokens: cfg.compaction.target_tokens,
+        }
+    }
+
+    /// Convert the token ceilings back into a [`CompactionConfig`].
+    pub fn compaction(&self) -> CompactionConfig {
+        CompactionConfig {
+            tail_tokens: self.tail_tokens,
+            image_tokens: self.image_tokens,
+            target_tokens: self.target_tokens,
+        }
+    }
+
+    /// Validate all fields against their documented bounds.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.compact_at.is_finite()
+            || (self.compact_at != 0.0 && !(0.3..=0.98).contains(&self.compact_at))
+        {
+            return Err(format!(
+                "compact_at {} out of range 0 or 0.3..=0.98",
+                self.compact_at
+            ));
+        }
+        if !(2_000..=200_000).contains(&self.tail_tokens) {
+            return Err(format!(
+                "tail_tokens {} out of range 2000..=200000",
+                self.tail_tokens
+            ));
+        }
+        if !(0..=200_000).contains(&self.image_tokens) {
+            return Err(format!(
+                "image_tokens {} out of range 0..=200000",
+                self.image_tokens
+            ));
+        }
+        if !(20_000..=1_000_000).contains(&self.target_tokens) {
+            return Err(format!(
+                "target_tokens {} out of range 20000..=1000000",
+                self.target_tokens
+            ));
+        }
+        Ok(())
     }
 }
 
