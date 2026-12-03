@@ -1,6 +1,17 @@
 import '../components/settings/test-dom'
 import { readFileSync } from 'node:fs'
+import { act, createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '../components/ui/dropdown-menu'
 
 const mockState = {
   container: 'web' as 'macos' | 'linux' | 'windows' | 'ios' | 'android' | 'web',
@@ -48,6 +59,7 @@ afterEach(() => {
   document.documentElement.classList.remove('dark')
   document.documentElement.removeAttribute('data-glass')
   document.documentElement.removeAttribute('data-window-glass')
+  document.body.innerHTML = ''
   useLiquidGlass.setState({ enabled: false, windowGlass: true })
 })
 
@@ -328,6 +340,55 @@ describe('liquid-glass.css guards', () => {
     }
   })
 
+  test('paints overlay blur on ::before (never directly on menu/popover/select/command/hover-card content) so fixed poppers are never clipped', () => {
+    const overlaySlots = [
+      'popover-content',
+      'dropdown-menu-content',
+      'dropdown-menu-sub-content',
+      'select-content',
+      'context-menu-content',
+      'context-menu-sub-content',
+      'menubar-content',
+      'menubar-sub-content',
+      'hover-card-content',
+      'command',
+    ] as const
+
+    const rules = extractRules(stripped)
+    const activeBlurRules = rules.filter((r) => /backdrop-filter\s*:\s*(?!none)/.test(r.body))
+    for (const rule of activeBlurRules) {
+      for (const sel of splitSelectors(rule.selector)) {
+        for (const slot of overlaySlots) {
+          if (sel.includes(`[data-slot="${slot}"]`)) {
+            expect(sel, `backdrop-filter must live on ::before, not directly on ${sel}`).toMatch(/::before$/)
+          }
+        }
+      }
+    }
+
+    for (const slot of overlaySlots) {
+      const hostSel = `html[data-glass="on"] [data-slot="${slot}"]`
+      const hostRule = rules.find((r) => splitSelectors(r.selector).includes(hostSel))
+      expect(hostRule, `Missing host glass rule for ${hostSel}`).toBeDefined()
+      expect(hostRule!.body).toMatch(/isolation\s*:\s*isolate/)
+      expect(hostRule!.body).toMatch(/background-color\s*:\s*transparent/)
+
+      const beforeSel = `${hostSel}::before`
+      const beforeRule = rules.find(
+        (r) => splitSelectors(r.selector).includes(beforeSel) && /backdrop-filter\s*:\s*(?!none)/.test(r.body),
+      )
+      expect(beforeRule, `Missing ::before blur rule for ${beforeSel}`).toBeDefined()
+      expect(beforeRule!.body).toMatch(/position\s*:\s*absolute/)
+      expect(beforeRule!.body).toMatch(/inset\s*:\s*0/)
+      expect(beforeRule!.body).toMatch(/z-index\s*:\s*-1/)
+      expect(beforeRule!.body).toMatch(/border-radius\s*:\s*inherit/)
+      expect(beforeRule!.body).toMatch(/pointer-events\s*:\s*none/)
+    }
+
+    // CSS Selectors 4 drops pseudo-elements inside `:is(...)`: verify no `::before` is nested in `:is(...)`.
+    expect(stripped).not.toMatch(/:is\([^)]*::(?:before|after)/)
+  })
+
   test('omits mesh/noise backdrops, top-edge bevels, and user-bubble restyling (gradients restricted to directional rim & ring masks)', () => {
     expect(stripped).not.toMatch(/radial-gradient|feTurbulence/)
     expect(stripped).not.toMatch(/inset\s+0\s+1px/)
@@ -340,5 +401,92 @@ describe('liquid-glass.css guards', () => {
       const isMaskedRimPseudo = splitSelectors(rule.selector).every((s) => s.endsWith('::after'))
       expect(isThemeTokenBlock || isMaskedRimPseudo, `Unexpected linear-gradient in ${rule.selector}`).toBe(true)
     }
+  })
+})
+
+describe('DropdownMenuSubContent portal', () => {
+  test('renders submenu inside its own portal outside the parent menu content node', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+
+    await act(async () => {
+      root.render(
+        h(
+          DropdownMenu,
+          { open: true },
+          h(DropdownMenuTrigger, null, 'Actions'),
+          h(
+            DropdownMenuContent,
+            null,
+            h(DropdownMenuItem, null, 'Rename'),
+            h(
+              DropdownMenuSub,
+              { open: true },
+              h(DropdownMenuSubTrigger, null, 'Move to project'),
+              h(DropdownMenuSubContent, null, h(DropdownMenuItem, null, 'Alpha')),
+            ),
+          ),
+        ),
+      )
+    })
+
+    const parentContent = document.querySelector<HTMLElement>('[data-slot="dropdown-menu-content"]')
+    const subContent = document.querySelector<HTMLElement>('[data-slot="dropdown-menu-sub-content"]')
+    expect(parentContent).not.toBeNull()
+    expect(subContent).not.toBeNull()
+    expect(parentContent!.contains(subContent!)).toBe(false)
+    expect(subContent!.textContent).toContain('Alpha')
+
+    await act(async () => root.unmount())
+  })
+
+  test('supports ArrowRight/ArrowLeft keyboard navigation across the portaled submenu', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+
+    await act(async () => {
+      root.render(
+        h(
+          DropdownMenu,
+          { open: true },
+          h(DropdownMenuTrigger, null, 'Actions'),
+          h(
+            DropdownMenuContent,
+            null,
+            h(
+              DropdownMenuSub,
+              null,
+              h(DropdownMenuSubTrigger, null, 'Move to project'),
+              h(DropdownMenuSubContent, null, h(DropdownMenuItem, null, 'Alpha')),
+            ),
+          ),
+        ),
+      )
+    })
+
+    const trigger = document.querySelector<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]')!
+    expect(trigger).not.toBeNull()
+    expect(document.querySelector('[data-slot="dropdown-menu-sub-content"]')).toBeNull()
+
+    await act(async () => {
+      trigger.focus()
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+
+    const parentContent = document.querySelector<HTMLElement>('[data-slot="dropdown-menu-content"]')!
+    const subContent = document.querySelector<HTMLElement>('[data-slot="dropdown-menu-sub-content"]')
+    expect(subContent).not.toBeNull()
+    expect(parentContent.contains(subContent!)).toBe(false)
+
+    await act(async () => {
+      subContent!.focus()
+      subContent!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+
+    expect(document.querySelector('[data-slot="dropdown-menu-sub-content"]')).toBeNull()
+
+    await act(async () => root.unmount())
   })
 })
