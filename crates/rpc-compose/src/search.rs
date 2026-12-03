@@ -864,11 +864,20 @@ fn render(query: &str, resp: &SearchResponse, stop: Option<Stop>) -> String {
                             seq.unwrap_or_default()
                         ),
                     };
+                    let lineage = match (h.parent, h.root) {
+                        (Some(p), Some(r)) if p != r => {
+                            format!(" (child of session:{p}, root session:{r})")
+                        }
+                        (Some(p), _) => format!(" (child of session:{p})"),
+                        (None, Some(r)) => format!(" (child of session:{r})"),
+                        (None, None) => String::new(),
+                    };
                     let _ = writeln!(
                         s,
-                        "- session {} {:?}{} ({where_}, {} matching messages, updated {}){}: {}",
+                        "- session {} {:?}{}{} ({where_}, {} matching messages, updated {}){}: {}",
                         h.session,
                         clean(&h.title),
+                        lineage,
                         if h.archived { " (archived)" } else { "" },
                         h.matches,
                         h.updated_at,
@@ -1562,5 +1571,65 @@ mod tests {
             [indexing("shutdown", SearchCategory::Sessions)]
         );
         assert!(out.content.contains("shutting down"), "{}", out.content);
+    }
+
+    /// R5: rendered session hits include parent/root lineage for child sessions
+    /// and omit it for root sessions.
+    #[test]
+    fn render_session_hit_shows_parent_and_root() {
+        let root = SessionId::new();
+        let child = SessionId::new();
+        let grandchild = SessionId::new();
+        let hit = |session: SessionId,
+                   title: &str,
+                   parent: Option<SessionId>,
+                   root_id: Option<SessionId>| {
+            agent::search::SearchHit {
+                session,
+                title: title.into(),
+                kind: agent::search::HitKind::Title,
+                seq: None,
+                role: None,
+                snippet: title.into(),
+                ranges: Vec::new(),
+                score: 1_000_100,
+                matches: 0,
+                created_at: "2026-09-01T00:00:00Z".into(),
+                updated_at: "2026-09-02T00:00:00Z".into(),
+                context_removed: false,
+                archived: false,
+                parent,
+                root: root_id,
+            }
+        };
+        let resp = SearchResponse {
+            groups: vec![SearchGroup::Sessions {
+                page: SearchPage::ready(
+                    vec![
+                        hit(root, "Terminal history", None, None),
+                        hit(child, "Terminal history worker", Some(root), Some(root)),
+                        hit(grandchild, "Terminal history leaf", Some(child), Some(root)),
+                    ],
+                    10,
+                ),
+            }],
+        };
+        let rendered = render("Terminal history", &resp, None);
+        assert!(
+            rendered.contains(&format!("- session {root} \"Terminal history\" (title,")),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "- session {child} \"Terminal history worker\" (child of session:{root}) (title,"
+            )),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "- session {grandchild} \"Terminal history leaf\" (child of session:{child}, root session:{root}) (title,"
+            )),
+            "{rendered}"
+        );
     }
 }

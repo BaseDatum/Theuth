@@ -353,6 +353,9 @@ pub fn session_row(contact: &str, r: &ListedRow) -> PeerInfo {
         ],
         engine: Some(r.machine.clone()),
         reachable: None,
+        project: None,
+        parent: None,
+        root: None,
     }
 }
 
