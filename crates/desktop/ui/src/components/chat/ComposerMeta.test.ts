@@ -198,13 +198,13 @@ test('mic, send and talk keep their conditions: Send holds 1.4 s after a send, a
   const src = readFileSync(new URL('./Composer.tsx', import.meta.url), 'utf8')
   // Talk: voice allowed, not dictating, no note held, an empty box.
   expect(src).toContain(") : canDictate && !dictating && stage === 'idle' && !text.trim() && (")
-  // Mic: voice allowed, unless dictation is live (its stop lives in the voice bar).
-  expect(src).toContain('{canDictate && !(dictating && dict.active) && (')
+  // Mic: voice allowed, unless dictation is live (its stop lives in the voice bar) or the inline talk column is shown.
+  expect(src).toContain('{!talkColumn && canDictate && !(dictating && dict.active) && (')
   expect(src).toContain('const canDictate = voice && !priv && !readOnly')
-  // Send (or Steer + Stop while a turn runs) whenever no voice note holds the row. After each send Send keeps the
-  // slot 1.4 s (`playing`, the eclipse) before Steer + Stop take it; reduced motion never sets `playing`.
+  // Send (or Steer + Stop while a turn runs) whenever no voice note holds the row and the inline talk column is not shown.
+  // After each send Send keeps the slot 1.4 s (`playing`, the eclipse) before Steer + Stop take it; reduced motion never sets `playing`.
   expect(src).toContain('const stopping = at !== \'idle\' && !!session && !playing')
-  expect(src).toContain("{stage === 'idle' &&\n            (stopping ? (")
+  expect(src).toContain("{!talkColumn && stage === 'idle' &&\n            (stopping ? (")
   expect(src).toContain('setTimeout(() => setPlaying(false), 1400)')
   // Send and Steer stay live while dictating (pressing either stops dictation and sends once the words land), so
   // `dictating` is not in either disabled set. An attachment still uploading holds Send: `waiting`.
