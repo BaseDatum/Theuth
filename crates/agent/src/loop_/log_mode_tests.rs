@@ -281,14 +281,16 @@ async fn scenario_switching_and_private() {
     .unwrap();
     h.store.set_log_sink(log.sink());
 
-    let mut cfg = AgentConfig::default();
-    cfg.endless = EndlessConfig {
-        tail_mode: TailMode::Fixed,
-        tail_low_bytes: 8_000,
-        tail_high_bytes: 16_000,
-        cold_after_secs: 3_600,
-        ledger: true,
-        ..EndlessConfig::default()
+    let cfg = AgentConfig {
+        endless: EndlessConfig {
+            tail_mode: TailMode::Fixed,
+            tail_low_bytes: 8_000,
+            tail_high_bytes: 16_000,
+            cold_after_secs: 3_600,
+            ledger: true,
+            ..EndlessConfig::default()
+        },
+        ..AgentConfig::default()
     };
     let (epoch, head, history) = h.store.frame(h.id).await.unwrap();
     let session = Session::new(
@@ -333,6 +335,12 @@ async fn scenario_switching_and_private() {
         .await
         .unwrap();
     assert_eq!(switched.memory.mode, MemoryMode::Log);
+    assert!(
+        !switched.memory.view.is_empty(),
+        "SetMemoryNow(Log) must return populated marker ViewLines"
+    );
+    assert_eq!(switched.memory.generation, 1);
+    assert!(switched.memory.tail_bytes > 0);
     assert_eq!(h.store.session_memory(h.id).await.unwrap(), MemoryMode::Log);
     assert_eq!(log.previous_mode(h.id).await.as_deref(), Some("epochs"));
     let ms = log.markers(h.id).await.unwrap();
@@ -399,14 +407,16 @@ async fn scenario_cache_invariant() {
         .await
         .unwrap();
 
-    let mut cfg = AgentConfig::default();
-    cfg.endless = EndlessConfig {
-        tail_mode: TailMode::Fixed,
-        tail_low_bytes: 8_000,
-        tail_high_bytes: 16_000,
-        cold_after_secs: 3_600,
-        ledger: true,
-        ..EndlessConfig::default()
+    let cfg = AgentConfig {
+        endless: EndlessConfig {
+            tail_mode: TailMode::Fixed,
+            tail_low_bytes: 8_000,
+            tail_high_bytes: 16_000,
+            cold_after_secs: 3_600,
+            ledger: true,
+            ..EndlessConfig::default()
+        },
+        ..AgentConfig::default()
     };
     let (epoch, head, history) = h.store.frame(h.id).await.unwrap();
     let session = Session::new(
@@ -536,6 +546,35 @@ async fn scenario_cache_invariant() {
     assert!(
         coarsen_events >= 1,
         "expected >= 1 coarsening, got {coarsen_events}"
+    );
+
+    // 232 review #7: live actor reports trims, coarsenings, tail_bytes, and
+    // per-marker coarsening levels (`level > 0` for coarsened markers).
+    let live = actor
+        .ask(LogMemoryNow)
+        .await
+        .unwrap()
+        .expect("log live snapshot must be initialized");
+    assert!(live.initialized);
+    assert!(live.trims >= 2, "expected >= 2 trims, got {}", live.trims);
+    assert!(
+        live.coarsenings >= 1,
+        "expected >= 1 coarsening, got {}",
+        live.coarsenings
+    );
+    assert!(live.tail_bytes > 0);
+    let mut mem = crate::endless::SessionMemory {
+        mode: MemoryMode::Log,
+        ..Default::default()
+    };
+    populate_log_memory(&mut mem, &log, &h.store, h.id, Some(&live)).await;
+    assert_eq!(mem.generation, live.trims);
+    assert_eq!(mem.tail_bytes, live.tail_bytes);
+    assert!(!mem.view.is_empty());
+    assert!(
+        mem.view.iter().any(|l| l.level > 0),
+        "expected at least one coarsened ViewLine (level > 0): {:?}",
+        mem.view
     );
 }
 
@@ -810,4 +849,443 @@ async fn scenario_endless_log_roundtrip() {
         MemoryMode::Endless
     );
     assert!(endless.served(h.id));
+}
+
+fn tool_call_msg(id: &str, name: &str, args: Value) -> ChatMessage {
+    ChatMessage::from(vec![genai::chat::ToolCall {
+        call_id: id.into(),
+        fn_name: name.into(),
+        fn_arguments: args,
+        thought_signatures: None,
+    }])
+}
+
+fn tool_resp_msg(id: &str, body: &str) -> ChatMessage {
+    ChatMessage::from(vec![genai::chat::ToolResponse::new(id, body)])
+}
+
+async fn make_log_turn(
+    h: &Harness,
+    log: LogIndex,
+    endless_cfg: EndlessConfig,
+    state: SessionState,
+) -> Turn {
+    let cfg = AgentConfig {
+        endless: endless_cfg,
+        ..AgentConfig::default()
+    };
+    let session = Session::new(
+        h.id,
+        0,
+        (h.resolve("openai/textonly"), None),
+        None,
+        state,
+        Arc::new(cfg),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+        h.store.clone(),
+        h.client.clone(),
+        Auth::stub(&h.dir),
+        h.rt.clone(),
+        h.catalog.clone(),
+        None,
+        Arc::new(Semaphore::new(1)),
+        SessionResources::durable_arc(&h.dir),
+    )
+    .with_log(log);
+    let state = session.state.unwrap();
+    Turn::new(session.shared, None, CancellationToken::new(), state)
+}
+
+/// 232 review #9: a transient `log.markers(id)` error on initialization must
+/// propagate out of `log_tail` rather than defaulting to `[]` / `first_seq = 0`,
+/// leaving `log_state` uninitialized and `history` intact for the next turn.
+#[test]
+fn log_mode_marker_read_error_does_not_reset_or_duplicate() {
+    crate::with_test_registry(async {
+        let _reg_dir = registry().await;
+        let h = Harness::new(Fake::compact_held(Duration::ZERO)).await;
+        let pad = "payload ".repeat(1_500);
+        let history = vec![
+            (0, ChatMessage::user(format!("Turn 0 {pad}"))),
+            (1, ChatMessage::assistant("ok 0")),
+            (2, ChatMessage::user(format!("Turn 1 {pad}"))),
+            (3, ChatMessage::assistant("ok 1")),
+        ];
+        let mut turn = make_log_turn(
+            &h,
+            LogIndex::disabled(),
+            EndlessConfig {
+                tail_mode: TailMode::Fixed,
+                tail_low_bytes: 4_000,
+                tail_high_bytes: 8_000,
+                cold_after_secs: 3_600,
+                ledger: false,
+                ..EndlessConfig::default()
+            },
+            SessionState::resume(0, None, history.clone()),
+        )
+        .await;
+        let err = turn
+            .log_tail(&LogIndex::disabled(), 64_000, false, false)
+            .await;
+        assert!(err.is_err(), "marker read error must propagate");
+        assert!(turn.state.log_state.is_none());
+        assert_eq!(turn.state.history.len(), history.len());
+    });
+}
+
+/// 232 review #10: `log_trim_in_turn` with `cut.opener` keeps marker seq ranges
+/// strictly monotonic and non-overlapping across subsequent in-turn and
+/// turn-boundary trims, preserves the opener across restarts, and handles the
+/// `e == cut.keep_from` boundary cleanly.
+#[test]
+fn log_mode_in_turn_trim_with_retained_opener_keeps_monotonic_markers_and_survives_restart() {
+    crate::with_test_registry(async {
+        let _reg_dir = registry().await;
+        // Part 1: `e < cut.keep_from` (early rounds of current turn are cut while opener stays).
+        {
+            let h = Harness::new(Fake::compact_held(Duration::ZERO)).await;
+            let log = LogIndex::open(
+                h.dir.join("log.sqlite"),
+                h.dir.join("sessions.sqlite"),
+                LogConfig {
+                    marker_turns: 1,
+                    prefetch_bytes: 0,
+                    ..LogConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+            h.store.set_log_sink(log.sink());
+            h.store
+                .set_session_memory(h.id, MemoryMode::Log)
+                .await
+                .unwrap();
+
+            let big = "tool_out ".repeat(1_200); // ~10.8 KB
+            let msgs = vec![
+                ChatMessage::user("prior turn question"),
+                ChatMessage::assistant("prior turn answer"),
+                ChatMessage::user("important opener question"),
+                tool_call_msg("c1", "read_file", serde_json::json!({"path": "a.rs"})),
+                tool_resp_msg("c1", &big),
+                tool_call_msg("c2", "read_file", serde_json::json!({"path": "b.rs"})),
+                tool_resp_msg("c2", &big),
+                tool_call_msg("c3", "read_file", serde_json::json!({"path": "c.rs"})),
+                tool_resp_msg("c3", "small final round"),
+            ];
+            for m in &msgs {
+                h.store.append(h.id, m).await.unwrap();
+            }
+            let (epoch, head, history) = h.store.frame(h.id).await.unwrap();
+            assert_eq!(history.len(), 9);
+
+            let endless_cfg = EndlessConfig {
+                tail_mode: TailMode::Fixed,
+                tail_low_bytes: 8_000,
+                tail_high_bytes: 16_000,
+                cold_after_secs: 3_600,
+                ledger: false,
+                ..EndlessConfig::default()
+            };
+            let mut turn = make_log_turn(
+                &h,
+                log.clone(),
+                endless_cfg.clone(),
+                SessionState::resume(epoch, head, history),
+            )
+            .await;
+
+            // Initialize log_state without trimming yet (seed view directly).
+            turn.state.log_state = Some(LogState {
+                generation: 1,
+                first_seq: 0,
+                created_at: chrono::Utc::now(),
+                markers: Vec::new(),
+                marker_levels: Vec::new(),
+                marker_blocks: Vec::new(),
+                ledger: None,
+                trims: 0,
+                coarsenings: 0,
+            });
+            turn.view = Some(EndlessView {
+                mode: MemoryMode::Log,
+                render: ViewRender {
+                    blocks: Vec::new(),
+                    settled: true,
+                    unbuilt: 0,
+                    folded: 0,
+                },
+                changed_from_byte: None,
+                blocks_hit: 0,
+                logged: false,
+                max_bytes: 48_000,
+                shrunk: false,
+                note: None,
+                generation: 1,
+                first_seq: 0,
+                tail_bytes: 0,
+                trimmed: false,
+            });
+
+            // First in-turn trim: opener (seq 2) stays in live tail, early rounds (3..=6) cut.
+            assert!(turn.log_trim_in_turn("pressure", None).await);
+            assert_eq!(turn.state.history[0].0, 2, "opener kept in live tail");
+            let ls = turn.state.log_state.as_ref().unwrap();
+            assert_eq!(ls.first_seq, 7, "first_seq is contiguous cut boundary");
+            let ms1 = log.markers(h.id).await.unwrap();
+            assert!(ms1.len() >= 2, "{ms1:?}");
+            assert!(
+                ms1.windows(2).all(|w| w[0].to_seq < w[1].from_seq),
+                "strictly monotonic after first in-turn trim: {ms1:?}"
+            );
+            assert_eq!(ms1.last().unwrap().to_seq, 6);
+            assert!(
+                ms1.iter().any(|m| m
+                    .users
+                    .iter()
+                    .any(|u| u.contains("important opener question"))),
+                "opener text must be preserved in markers: {ms1:?}"
+            );
+
+            // Second in-turn trim in the same turn: add more rounds, trim again.
+            let more = vec![
+                tool_call_msg("c4", "read_file", serde_json::json!({"path": "d.rs"})),
+                tool_resp_msg("c4", &big),
+                tool_call_msg("c5", "read_file", serde_json::json!({"path": "e.rs"})),
+                tool_resp_msg("c5", "tiny current round"),
+            ];
+            for m in &more {
+                let seq = h.store.append(h.id, m).await.unwrap();
+                turn.state.history.push((seq, m.clone()));
+            }
+            assert!(turn.log_trim_in_turn("pressure", None).await);
+            let ms2 = log.markers(h.id).await.unwrap();
+            assert!(ms2.len() > ms1.len(), "{ms2:?}");
+            assert!(
+                ms2.windows(2).all(|w| w[0].to_seq < w[1].from_seq),
+                "strictly monotonic after second in-turn trim: {ms2:?}"
+            );
+
+            // Finish turn, start a new turn, and trigger a turn-boundary trim via `log_tail`.
+            for m in [
+                ChatMessage::assistant(&big),
+                ChatMessage::user(format!("next turn {big}")),
+                ChatMessage::assistant("next reply"),
+            ] {
+                let seq = h.store.append(h.id, &m).await.unwrap();
+                turn.state.history.push((seq, m));
+            }
+            let tv = turn.log_tail(&log, 64_000, true, false).await.unwrap();
+            assert!(tv.trimmed);
+            let ms3 = log.markers(h.id).await.unwrap();
+            assert!(
+                ms3.windows(2).all(|w| w[0].to_seq < w[1].from_seq),
+                "strictly monotonic after turn-boundary trim: {ms3:?}"
+            );
+
+            // Simulated restart: fresh SessionState reloaded from store keeps contiguous tail
+            // with opener already recorded in persisted markers.
+            let (ep2, hd2, hist2) = h.store.frame(h.id).await.unwrap();
+            let mut restarted = make_log_turn(
+                &h,
+                log.clone(),
+                endless_cfg,
+                SessionState::resume(ep2, hd2, hist2),
+            )
+            .await;
+            let tv2 = restarted
+                .log_tail(&log, 64_000, false, false)
+                .await
+                .unwrap();
+            assert_eq!(tv2.first_seq, ms3.last().unwrap().to_seq + 1);
+            assert!(
+                restarted
+                    .state
+                    .history
+                    .iter()
+                    .all(|(seq, _)| *seq >= tv2.first_seq)
+            );
+        }
+
+        // Part 2: `e == cut.keep_from` (only prior turn `[..s]` cut; whole current turn `[s..]` intact).
+        {
+            let h = Harness::new(Fake::compact_held(Duration::ZERO)).await;
+            let log = LogIndex::open(
+                h.dir.join("log.sqlite"),
+                h.dir.join("sessions.sqlite"),
+                LogConfig {
+                    marker_turns: 1,
+                    prefetch_bytes: 0,
+                    ..LogConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+            h.store.set_log_sink(log.sink());
+            h.store
+                .set_session_memory(h.id, MemoryMode::Log)
+                .await
+                .unwrap();
+
+            let big = "prior_pad ".repeat(1_500); // ~15 KB > low (8 KB)
+            for m in [
+                ChatMessage::user(format!("prior turn {big}")),
+                ChatMessage::assistant("prior reply"),
+                ChatMessage::user("intact opener"),
+                tool_call_msg("k1", "read_file", serde_json::json!({"path": "k.rs"})),
+                tool_resp_msg("k1", &big),
+            ] {
+                h.store.append(h.id, &m).await.unwrap();
+            }
+            let (epoch, head, history) = h.store.frame(h.id).await.unwrap();
+            // Confirm `trim_rounds` hits `opener = Some((2, 3))` with `e == keep_from == 3`.
+            let preview = crate::endless::tail::trim_rounds(&history, 8_000).unwrap();
+            assert_eq!(preview.keep_from, 3);
+            assert_eq!(preview.opener, Some((2, 3)));
+            let endless_cfg = EndlessConfig {
+                tail_mode: TailMode::Fixed,
+                tail_low_bytes: 8_000,
+                tail_high_bytes: 16_000,
+                cold_after_secs: 3_600,
+                ledger: false,
+                ..EndlessConfig::default()
+            };
+            let mut turn = make_log_turn(
+                &h,
+                log.clone(),
+                endless_cfg.clone(),
+                SessionState::resume(epoch, head, history),
+            )
+            .await;
+            turn.state.log_state = Some(LogState {
+                generation: 1,
+                first_seq: 0,
+                created_at: chrono::Utc::now(),
+                markers: Vec::new(),
+                marker_levels: Vec::new(),
+                marker_blocks: Vec::new(),
+                ledger: None,
+                trims: 0,
+                coarsenings: 0,
+            });
+            turn.view = Some(EndlessView {
+                mode: MemoryMode::Log,
+                render: ViewRender {
+                    blocks: Vec::new(),
+                    settled: true,
+                    unbuilt: 0,
+                    folded: 0,
+                },
+                changed_from_byte: None,
+                blocks_hit: 0,
+                logged: false,
+                max_bytes: 48_000,
+                shrunk: false,
+                note: None,
+                generation: 1,
+                first_seq: 0,
+                tail_bytes: 0,
+                trimmed: false,
+            });
+            assert!(turn.log_trim_in_turn("pressure", None).await);
+            let ms = log.markers(h.id).await.unwrap();
+            assert_eq!(ms.len(), 1);
+            assert_eq!(ms[0].from_seq, 0);
+            assert_eq!(ms[0].to_seq, 1, "only prior turn 0..=1 marked");
+            assert_eq!(
+                turn.state.log_state.as_ref().unwrap().first_seq,
+                2,
+                "opener seq 2 stays as first_seq so restart keeps whole current turn"
+            );
+            // Simulated restart keeps seq 2..=4 intact (opener not dropped).
+            let (ep2, hd2, hist2) = h.store.frame(h.id).await.unwrap();
+            let mut restarted = make_log_turn(
+                &h,
+                log.clone(),
+                endless_cfg,
+                SessionState::resume(ep2, hd2, hist2),
+            )
+            .await;
+            let tv2 = restarted
+                .log_tail(&log, 64_000, false, false)
+                .await
+                .unwrap();
+            assert_eq!(tv2.first_seq, 2);
+            assert_eq!(restarted.state.history[0].0, 2);
+        }
+    });
+}
+
+/// 232 review #18: immediate switch-on trim in `Turn::set_memory(Log)` must call
+/// `generation_reset()` so stale per-generation state is cleared.
+#[test]
+fn log_mode_switch_on_trim_resets_generation_state() {
+    crate::with_test_registry(async {
+        let _reg_dir = registry().await;
+        let h = Harness::new(Fake::compact_held(Duration::ZERO)).await;
+        let log = LogIndex::open(
+            h.dir.join("log.sqlite"),
+            h.dir.join("sessions.sqlite"),
+            LogConfig {
+                marker_turns: 1,
+                prefetch_bytes: 0,
+                ..LogConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        h.store.set_log_sink(log.sink());
+
+        let pad = "gamma ".repeat(1_800);
+        for m in [
+            ChatMessage::user(format!("Turn 1 {pad}")),
+            ChatMessage::assistant("reply 1"),
+            ChatMessage::user(format!("Turn 2 {pad}")),
+            ChatMessage::assistant("reply 2"),
+        ] {
+            h.store.append(h.id, &m).await.unwrap();
+        }
+        let (epoch, head, history) = h.store.frame(h.id).await.unwrap();
+        let mut state = SessionState::resume(epoch, head, history);
+        // Seed stale per-generation state that `generation_reset()` must clear.
+        state.used = 9_999;
+        state.hinted.insert("facts/stale".into());
+        state.knowledge_read.insert("facts/stale".into());
+        state.files_written.insert("/tmp/stale.rs".into());
+        state.skills.insert("stale-skill".into());
+
+        let mut turn = make_log_turn(
+            &h,
+            log.clone(),
+            EndlessConfig {
+                tail_mode: TailMode::Fixed,
+                tail_low_bytes: 8_000,
+                tail_high_bytes: 16_000,
+                cold_after_secs: 3_600,
+                ledger: false,
+                ..EndlessConfig::default()
+            },
+            state,
+        )
+        .await;
+
+        let res = turn
+            .set_memory(MemoryMode::Log, UnitFilter::All, false)
+            .await
+            .unwrap();
+        assert_eq!(res.memory.mode, MemoryMode::Log);
+        assert!(!res.memory.view.is_empty());
+        assert_eq!(res.memory.generation, 1);
+        // Verify `generation_reset()` ran after the switch-on trim.
+        assert_eq!(turn.state.used, 0);
+        assert!(turn.state.hinted.is_empty());
+        assert!(turn.state.knowledge_read.is_empty());
+        assert!(turn.state.files_written.is_empty());
+        assert!(turn.state.skills.is_empty());
+    });
 }

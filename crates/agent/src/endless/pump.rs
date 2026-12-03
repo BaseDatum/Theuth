@@ -4531,28 +4531,37 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
         };
         let unbuilt = f.unbuilt(&live.tree);
         let full_cfg = state.cfg.read().clone();
+        let endless_active = mode == MemoryMode::Endless;
         let m = SessionMemory {
             mode,
             view,
-            settling: unbuilt > 0,
-            unbuilt,
-            units: live.t(),
+            settling: endless_active && unbuilt > 0,
+            unbuilt: if endless_active { unbuilt } else { 0 },
+            units: if endless_active { live.t() } else { 0 },
             stats,
-            model: state.compactor().model_id().to_owned(),
+            model: if endless_active {
+                state.compactor().model_id().to_owned()
+            } else {
+                String::new()
+            },
             view_bytes: cfg.view_bytes,
-            backfill: live.backfill(),
-            stalled: if mode == MemoryMode::Endless {
+            backfill: if endless_active {
+                live.backfill()
+            } else {
+                None
+            },
+            stalled: if endless_active {
                 live.stalled(cfg)
             } else {
                 None
             },
-            backlog: if mode == MemoryMode::Endless {
+            backlog: if endless_active {
                 live.backlog(cfg)
             } else {
                 None
             },
             model_override: live.picks.chat.clone(),
-            model_source: if mode == MemoryMode::Endless {
+            model_source: if endless_active {
                 chosen(inner, &live.picks).1.to_owned()
             } else {
                 String::new()
@@ -4560,10 +4569,18 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
             effort: usable_effort(state.compactor().model(), chosen(inner, &live.picks).2),
             effort_override: live.picks.chat_effort.clone(),
             spend_today_usd,
-            drafts: u32::try_from(live.drafts.len()).unwrap_or(u32::MAX),
-            tail_bytes: live.tail_bytes,
-            generation: live.current_gen.as_ref().map_or(0, |g| g.n),
-            zooms: live.zoom_count(),
+            drafts: if endless_active {
+                u32::try_from(live.drafts.len()).unwrap_or(u32::MAX)
+            } else {
+                0
+            },
+            tail_bytes: if endless_active { live.tail_bytes } else { 0 },
+            generation: if endless_active {
+                live.current_gen.as_ref().map_or(0, |g| g.n)
+            } else {
+                0
+            },
+            zooms: if endless_active { live.zoom_count() } else { 0 },
             ..Default::default()
         };
         let tail = live.tail;

@@ -541,6 +541,11 @@ pub struct ContextItemsNow;
 /// supervisor then answers from the store.
 pub struct ContextBreakdownNow;
 
+/// `ask` → `LogLiveSnapshot` (232 §9): live log-mode counters, tail bytes and
+/// per-marker coarsening levels for `SessionMemoryQuery`. Answers even while a
+/// turn runs because `Turn` mirrors updates into `Shared::log_live`.
+pub struct LogMemoryNow;
+
 /// `ask` → `Result<ContextRemoval, String>`: remove `targets` from the context
 /// (48 §4.3). Idle sessions only; no model call, no cut, no claim.
 /// `Err("Session is busy; …" | <store error: stale revision, unknown target, …>)`.
@@ -856,15 +861,50 @@ pub struct LogState {
     pub created_at: chrono::DateTime<chrono::Utc>,
     /// Persisted markers, oldest first (kept in sync with `log.sqlite` `markers`).
     pub markers: Vec<crate::log_index::markers::Marker>,
+    /// Coarsening level parallel to `markers` (`0` = uncoarsened, `> 0` = coarsened).
+    pub marker_levels: Vec<u8>,
     /// Append-only rendered marker batches: each trim pushes one `ViewBlock { mark: true }`;
     /// coarsening replaces with one consolidated `ViewBlock { mark: true }`.
     pub marker_blocks: Vec<crate::endless::ViewBlock>,
     /// Frozen ledger snapshot for this generation (emitted last as `mark: false`).
     pub ledger: Option<String>,
-    /// Trims performed in this process.
+    /// Trims performed so far.
     pub trims: u32,
-    /// Coarsenings performed in this process.
+    /// Coarsenings performed so far.
     pub coarsenings: u32,
+}
+
+/// 232 §9: live snapshot of a session's log-mode counters and coarsening levels
+/// mirrored from [`LogState`] for [`LogMemoryNow`] / `SessionMemoryQuery`.
+#[derive(Clone, Debug, Default)]
+pub struct LogLiveSnapshot {
+    /// Whether log-mode state has been initialized in this process.
+    pub initialized: bool,
+    /// Trims performed so far.
+    pub trims: u32,
+    /// Coarsenings performed so far.
+    pub coarsenings: u32,
+    /// Verbatim tail size in bytes.
+    pub tail_bytes: u32,
+    /// Coarsening level per `(from_seq, to_seq)` marker range.
+    pub marker_levels: HashMap<(i64, i64), u8>,
+}
+
+impl LogLiveSnapshot {
+    fn from_state(ls: &LogState, history: &[(i64, ChatMessage)]) -> Self {
+        Self {
+            initialized: true,
+            trims: ls.trims,
+            coarsenings: ls.coarsenings,
+            tail_bytes: u32::try_from(crate::endless::tail::bytes(history)).unwrap_or(u32::MAX),
+            marker_levels: ls
+                .markers
+                .iter()
+                .zip(ls.marker_levels.iter().copied())
+                .map(|(m, lvl)| ((m.from_seq, m.to_seq), lvl))
+                .collect(),
+        }
+    }
 }
 
 impl LogState {
@@ -1074,6 +1114,8 @@ struct Shared {
     /// 232: the log index service (`log.sqlite`); `None` in tests built without one
     /// or when log indexing is disabled.
     log: Option<crate::log_index::LogIndex>,
+    /// 232 §9: live log-mode counters/levels mirrored from `LogState` for `SessionMemoryQuery`.
+    log_live: Arc<parking_lot::RwLock<LogLiveSnapshot>>,
     /// 137 R1-D1: a theuth-native child whose parent is endless — its first
     /// message opened with the parent's view, its prompt says so.
     parent_view: bool,
@@ -1258,6 +1300,7 @@ impl Session {
                 knowledge: None,
                 endless: None,
                 log: None,
+                log_live: Arc::default(),
                 parent_view: false,
                 meeting_filter: Arc::default(),
                 window_noted: Arc::default(),
@@ -1416,6 +1459,7 @@ impl Session {
             return;
         };
         let (_, skills_changed) = state.install(epoch, head, history);
+        *self.shared.log_live.write() = LogLiveSnapshot::default();
         if skills_changed {
             let skills = state.skills.iter().cloned().collect();
             self.shared
@@ -3284,6 +3328,9 @@ impl Message<TurnDone> for Session {
                 }
             });
         }
+        if let Some(ls) = state.log_state.as_ref() {
+            *self.shared.log_live.write() = LogLiveSnapshot::from_state(ls, &state.history);
+        }
         self.state = Some(state);
         self.inflight = None;
         self.resumed = None;
@@ -3375,6 +3422,20 @@ impl Message<ContextBreakdownNow> for Session {
         );
         b.live = true;
         Some(b)
+    }
+}
+
+impl Message<LogMemoryNow> for Session {
+    type Reply = Option<LogLiveSnapshot>;
+
+    async fn handle(&mut self, _: LogMemoryNow, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if let Some(s) = self.state.as_ref()
+            && let Some(ls) = s.log_state.as_ref()
+        {
+            return Some(LogLiveSnapshot::from_state(ls, &s.history));
+        }
+        let snap = self.shared.log_live.read().clone();
+        snap.initialized.then_some(snap)
     }
 }
 
@@ -3644,26 +3705,114 @@ fn render_marker_batch(
         .join("\n")
 }
 
+/// 232 §9: mirror [`crate::log_index::markers::coarsen`] on the parallel
+/// coarsening-level vector (`0` = uncoarsened, `> 0` = coarsened).
+fn coarsen_levels(levels: &[u8], factor: usize) -> Vec<u8> {
+    if levels.len() < 2 || factor <= 1 {
+        return levels.to_vec();
+    }
+    let half = levels.len() / 2;
+    let (oldest, newest) = levels.split_at(half);
+    let mut out = Vec::with_capacity(oldest.len().div_ceil(factor) + newest.len());
+    for chunk in oldest.chunks(factor) {
+        let max_lvl = chunk.iter().copied().max().unwrap_or(0);
+        out.push(if chunk.len() > 1 {
+            max_lvl.saturating_add(1)
+        } else {
+            max_lvl
+        });
+    }
+    out.extend_from_slice(newest);
+    out
+}
+
 /// 232 §4.2: repeatedly coarsen the oldest half (factor 4) until the rendered
 /// markers fit `target_bytes` or no further merge is possible. Returns `Some`
-/// only when at least one merge occurred.
+/// with the coarsened markers and their levels only when at least one merge occurred.
 fn coarsen_markers_to_fit(
     ms: &[crate::log_index::markers::Marker],
+    levels: &[u8],
     cfg: &crate::log_index::LogConfig,
     target_bytes: usize,
-) -> Option<Vec<crate::log_index::markers::Marker>> {
+) -> Option<(Vec<crate::log_index::markers::Marker>, Vec<u8>)> {
     if ms.len() <= 1 || render_marker_batch(ms, cfg).len() <= target_bytes {
         return None;
     }
     let mut cur = ms.to_vec();
+    let mut cur_levels = if levels.len() == ms.len() {
+        levels.to_vec()
+    } else {
+        ms.iter()
+            .map(|m| u8::from(m.turns > cfg.marker_turns))
+            .collect()
+    };
     while cur.len() > 1 && render_marker_batch(&cur, cfg).len() > target_bytes {
         let next = crate::log_index::markers::coarsen(&cur, 4);
         if next.len() >= cur.len() {
             break;
         }
+        cur_levels = coarsen_levels(&cur_levels, 4);
         cur = next;
     }
-    (cur.len() < ms.len()).then_some(cur)
+    (cur.len() < ms.len()).then_some((cur, cur_levels))
+}
+
+/// 232 §9: populate a `MemoryMode::Log` [`crate::endless::SessionMemory`] with
+/// rendered marker [`crate::endless::ViewLine`]s (coarsened markers carry
+/// `level > 0`), `generation` (= trims), `tail_bytes` (from live state or
+/// persisted tail), and `view_bytes` (from `LogConfig`).
+pub(crate) async fn populate_log_memory(
+    out: &mut crate::endless::SessionMemory,
+    log: &crate::log_index::LogIndex,
+    store: &Store,
+    session: SessionId,
+    live: Option<&LogLiveSnapshot>,
+) {
+    let cfg = log.config();
+    out.view_bytes = cfg.view_bytes;
+    let markers = log.markers(session).await.unwrap_or_default();
+    let live_levels = live.filter(|l| l.initialized).map(|l| &l.marker_levels);
+    out.view = markers
+        .iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            let level = live_levels
+                .and_then(|map| map.get(&(m.from_seq, m.to_seq)).copied())
+                .unwrap_or_else(|| u8::from(m.turns > cfg.marker_turns));
+            crate::endless::ViewLine {
+                id: u64::try_from(m.from_seq).unwrap_or(idx as u64),
+                n: u64::from(m.turns.max(1)),
+                level,
+                text: crate::log_index::markers::render(m, &cfg),
+                built: true,
+                at: m
+                    .to_at
+                    .as_deref()
+                    .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok()),
+                mechanical: false,
+            }
+        })
+        .collect();
+    out.generation = match live {
+        Some(l) if l.initialized => l.trims,
+        _ => u32::from(!markers.is_empty()),
+    };
+    out.tail_bytes = match live {
+        Some(l) if l.initialized => l.tail_bytes,
+        _ => {
+            let first_seq = markers.last().map_or(0, |m| m.to_seq + 1);
+            match store.frame(session).await {
+                Ok((_, _, history)) => {
+                    let tail: Vec<_> = history
+                        .into_iter()
+                        .filter(|(seq, _)| *seq >= first_seq)
+                        .collect();
+                    u32::try_from(crate::endless::tail::bytes(&tail)).unwrap_or(u32::MAX)
+                }
+                Err(_) => 0,
+            }
+        }
+    };
 }
 
 /// 178 W3: the longest a resumed turn holds its `resume_parallel` slot.
@@ -6095,6 +6244,14 @@ impl Turn {
         crate::log_index::markers::build(&turns, cfg)
     }
 
+    /// 232 §9: mirror current `LogState` and verbatim tail bytes into
+    /// `Shared::log_live` so `SessionMemoryQuery` stays fresh during turns.
+    fn sync_log_live(&self) {
+        if let Some(ls) = self.state.log_state.as_ref() {
+            *self.shared.log_live.write() = LogLiveSnapshot::from_state(ls, &self.state.history);
+        }
+    }
+
     /// 232 §3/§4: load or initialize log-mode state, align `history` to the tail,
     /// trim at this turn boundary when due, append markers (and coarsen past `view_bytes`),
     /// and return the view with markers (`mark: true`) above the ledger snapshot (`mark: false`).
@@ -6113,8 +6270,15 @@ impl Turn {
         let endless_cfg = self.endless_cfg();
         let mut fresh = false;
         if self.state.log_state.is_none() {
-            let markers = log.markers(id).await.unwrap_or_default();
+            let markers = log.markers(id).await?;
             let first_seq = markers.last().map_or(0, |m| m.to_seq + 1);
+            let marker_levels: Vec<u8> = markers
+                .iter()
+                .map(|m| u8::from(m.turns > log_cfg.marker_turns))
+                .collect();
+            let trims = u32::from(!markers.is_empty());
+            let coarsenings =
+                u32::try_from(marker_levels.iter().filter(|&&l| l > 0).count()).unwrap_or(u32::MAX);
             let marker_blocks = if markers.is_empty() {
                 Vec::new()
             } else {
@@ -6131,10 +6295,11 @@ impl Turn {
                 first_seq,
                 created_at: chrono::Utc::now(),
                 markers,
+                marker_levels,
                 marker_blocks,
                 ledger,
-                trims: 0,
-                coarsenings: 0,
+                trims,
+                coarsenings,
             });
             fresh = true;
         }
@@ -6170,15 +6335,30 @@ impl Turn {
         if cut.is_some() || forced {
             let before = tail::bytes(&self.state.history);
             let keep_from = cut.map_or(0, |c| c.keep_from);
-            let new_markers = if keep_from > 0 {
-                let cut_slice = &self.state.history[..keep_from];
-                self.build_markers_for_cut(&[cut_slice], &log_cfg).await
+            let prev_to_seq = self
+                .state
+                .log_state
+                .as_ref()
+                .and_then(|ls| ls.markers.last())
+                .map(|m| m.to_seq);
+            let unmarked_cut: Vec<(i64, ChatMessage)> = if keep_from > 0 {
+                self.state.history[..keep_from]
+                    .iter()
+                    .filter(|(seq, _)| prev_to_seq.is_none_or(|p| *seq > p))
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let new_markers = if !unmarked_cut.is_empty() {
+                self.build_markers_for_cut(&[unmarked_cut.as_slice()], &log_cfg)
+                    .await
             } else {
                 Vec::new()
             };
             let next_gen = self.state.log_state.as_ref().unwrap().generation + 1;
-            let ledger = if keep_from > 0 {
-                self.log_ledger_snapshot(&[&self.state.history[..keep_from]], next_gen)
+            let ledger = if !unmarked_cut.is_empty() {
+                self.log_ledger_snapshot(&[unmarked_cut.as_slice()], next_gen)
                     .await
             } else {
                 self.log_ledger_snapshot(&[], next_gen).await
@@ -6188,40 +6368,47 @@ impl Turn {
             }
             let ls = self.state.log_state.as_mut().unwrap();
             if !new_markers.is_empty() {
+                let added = new_markers.len();
                 ls.marker_blocks.push(crate::endless::ViewBlock {
                     text: render_marker_batch(&new_markers, &log_cfg),
                     mark: true,
                 });
                 ls.markers.extend(new_markers);
+                ls.marker_levels.extend(std::iter::repeat_n(0, added));
             }
             let view_cap = log_cfg.view_bytes as usize;
             let before_bytes = ls.marker_bytes();
             if before_bytes > view_cap
-                && let Some(coarsened) = coarsen_markers_to_fit(&ls.markers, &log_cfg, view_cap)
+                && let Some((coarsened, levels)) =
+                    coarsen_markers_to_fit(&ls.markers, &ls.marker_levels, &log_cfg, view_cap)
             {
                 let before_count = ls.markers.len();
-                log.replace_markers(id, coarsened.clone()).await?;
-                let rendered = render_marker_batch(&coarsened, &log_cfg);
-                let after_bytes = rendered.len();
-                let after_count = coarsened.len();
-                ls.markers = coarsened;
-                ls.marker_blocks = if rendered.is_empty() {
-                    Vec::new()
+                if let Err(e) = log.replace_markers(id, coarsened.clone()).await {
+                    tracing::warn!(session = %id, "log coarsen replace_markers: {e:#}");
                 } else {
-                    vec![crate::endless::ViewBlock {
-                        text: rendered,
-                        mark: true,
-                    }]
-                };
-                ls.coarsenings += 1;
-                tracing::info!(
-                    session = %id,
-                    before_bytes,
-                    after_bytes,
-                    before_count,
-                    after_count,
-                    "log: coarsen"
-                );
+                    let rendered = render_marker_batch(&coarsened, &log_cfg);
+                    let after_bytes = rendered.len();
+                    let after_count = coarsened.len();
+                    ls.markers = coarsened;
+                    ls.marker_levels = levels;
+                    ls.marker_blocks = if rendered.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![crate::endless::ViewBlock {
+                            text: rendered,
+                            mark: true,
+                        }]
+                    };
+                    ls.coarsenings += 1;
+                    tracing::info!(
+                        session = %id,
+                        before_bytes,
+                        after_bytes,
+                        before_count,
+                        after_count,
+                        "log: coarsen"
+                    );
+                }
             }
             ls.ledger = ledger;
             ls.generation = next_gen;
@@ -6254,6 +6441,7 @@ impl Turn {
             );
             trimmed = true;
         }
+        self.sync_log_live();
         let ls = self.state.log_state.as_ref().unwrap();
         let tail_bytes = u32::try_from(tail::bytes(&self.state.history)).unwrap_or(u32::MAX);
         Ok(TurnView {
@@ -6408,6 +6596,7 @@ impl Turn {
             let after_bytes = rendered.len();
             let after_count = coarsened.len();
             ls.markers = coarsened;
+            ls.marker_levels = coarsen_levels(&ls.marker_levels, 4);
             ls.marker_blocks = vec![crate::endless::ViewBlock {
                 text: rendered,
                 mark: true,
@@ -6418,6 +6607,7 @@ impl Turn {
                 v.render = render;
                 v.shrunk = true;
             }
+            self.sync_log_live();
             tracing::info!(
                 session = %id,
                 before_bytes,
@@ -6631,26 +6821,46 @@ impl Turn {
             return false;
         }
         let log_cfg = log.config();
-        let cut_spans: Vec<&[(i64, ChatMessage)]> = match cut.opener {
-            Some((s, e)) => {
-                let mut v = Vec::new();
-                if s > 0 {
-                    v.push(&self.state.history[..s]);
-                }
-                if e < cut.keep_from {
-                    v.push(&self.state.history[e..cut.keep_from]);
-                }
-                v
-            }
-            None => vec![&self.state.history[..cut.keep_from]],
+        // 232 §4.1: determine the contiguous cut boundary so markers never
+        // overlap and a retained opener is never lost across restarts.
+        // - If `opener = Some((s, e))` and `e == cut.keep_from`, only `[..s]`
+        //   was cut and the whole current turn `[s..]` remains intact in the tail.
+        // - Otherwise (including `e < cut.keep_from`), cover `[..cut.keep_from]`
+        //   contiguously so the opener is recorded in the marker rather than
+        //   dropped on restart, set `first_seq = history[cut.keep_from].0`, and
+        //   skip any already-marked opener (`seq <= prev_to_seq`) on later trims.
+        let (cut_end, first_seq) = match cut.opener {
+            Some((s, e)) if e == cut.keep_from => (s, self.state.history[s].0),
+            _ => (cut.keep_from, self.state.history[cut.keep_from].0),
         };
-        let new_markers = self.build_markers_for_cut(&cut_spans, &log_cfg).await;
+        let prev_to_seq = self
+            .state
+            .log_state
+            .as_ref()
+            .and_then(|ls| ls.markers.last())
+            .map(|m| m.to_seq);
+        let unmarked_cut: Vec<(i64, ChatMessage)> = self.state.history[..cut_end]
+            .iter()
+            .filter(|(seq, _)| prev_to_seq.is_none_or(|p| *seq > p))
+            .cloned()
+            .collect();
+        let new_markers = if !unmarked_cut.is_empty() {
+            self.build_markers_for_cut(&[unmarked_cut.as_slice()], &log_cfg)
+                .await
+        } else {
+            Vec::new()
+        };
         let next_gen = self
             .state
             .log_state
             .as_ref()
             .map_or(2, |s| s.generation + 1);
-        let ledger = self.log_ledger_snapshot(&cut_spans, next_gen).await;
+        let ledger = if !unmarked_cut.is_empty() {
+            self.log_ledger_snapshot(&[unmarked_cut.as_slice()], next_gen)
+                .await
+        } else {
+            self.log_ledger_snapshot(&[], next_gen).await
+        };
         if !new_markers.is_empty()
             && let Err(e) = log.append_markers(id, new_markers.clone()).await
         {
@@ -6668,28 +6878,31 @@ impl Turn {
                 cut.keep_from
             }
         };
-        let first_seq = self.state.history.first().map_or(0, |(s, _)| *s);
         let ls = self.state.log_state.get_or_insert_with(|| LogState {
             generation: 1,
             first_seq,
             created_at: chrono::Utc::now(),
             markers: Vec::new(),
+            marker_levels: Vec::new(),
             marker_blocks: Vec::new(),
             ledger: None,
             trims: 0,
             coarsenings: 0,
         });
         if !new_markers.is_empty() {
+            let added = new_markers.len();
             ls.marker_blocks.push(crate::endless::ViewBlock {
                 text: render_marker_batch(&new_markers, &log_cfg),
                 mark: true,
             });
             ls.markers.extend(new_markers);
+            ls.marker_levels.extend(std::iter::repeat_n(0, added));
         }
         let view_cap = log_cfg.view_bytes as usize;
         let before_bytes = ls.marker_bytes();
         if before_bytes > view_cap
-            && let Some(coarsened) = coarsen_markers_to_fit(&ls.markers, &log_cfg, view_cap)
+            && let Some((coarsened, levels)) =
+                coarsen_markers_to_fit(&ls.markers, &ls.marker_levels, &log_cfg, view_cap)
         {
             let before_count = ls.markers.len();
             if let Err(e) = log.replace_markers(id, coarsened.clone()).await {
@@ -6699,6 +6912,7 @@ impl Turn {
                 let after_bytes = rendered.len();
                 let after_count = coarsened.len();
                 ls.markers = coarsened;
+                ls.marker_levels = levels;
                 ls.marker_blocks = if rendered.is_empty() {
                     Vec::new()
                 } else {
@@ -6724,6 +6938,7 @@ impl Turn {
         ls.created_at = chrono::Utc::now();
         ls.trims += 1;
         let render = ls.view_render();
+        self.sync_log_live();
         self.since = self.state.history.len();
         self.hint_since = self.hint_since.saturating_sub(removed);
         self.generation_reset().await;
@@ -10207,13 +10422,20 @@ impl Turn {
             .await
             .map_err(|e| format!("{e:#}"))?;
         if current == mode {
-            let memory = match &self.shared.endless {
+            let mut memory = match &self.shared.endless {
                 Some(e) => e.memory(session).await.map_err(|e| format!("{e:#}"))?,
                 None => crate::endless::SessionMemory {
                     mode,
                     ..Default::default()
                 },
             };
+            if mode == MemoryMode::Log
+                && let Some(log) = self.shared.log.as_ref()
+            {
+                let live = self.shared.log_live.read().clone();
+                populate_log_memory(&mut memory, log, &self.shared.store, session, Some(&live))
+                    .await;
+            }
             return Ok(SetMode { memory, head: None });
         }
         if let Some(e) = &self.shared.endless {
@@ -10233,7 +10455,7 @@ impl Turn {
             log.set_previous_mode(session, current.as_str())
                 .await
                 .map_err(|e| format!("{e:#}"))?;
-            let memory = if let Some(endless) = &self.shared.endless {
+            let mut memory = if let Some(endless) = &self.shared.endless {
                 endless
                     .set_mode_within(session, MemoryMode::Log, n, filter, allowance)
                     .await
@@ -10253,10 +10475,19 @@ impl Turn {
             self.state.head = None;
             self.state.log_state = None;
             self.state.last_view = None;
+            *self.shared.log_live.write() = LogLiveSnapshot::default();
             // 232 §10: if the transcript already exceeds the high mark, trim now and write markers.
-            if let Err(e) = self.log_tail(&log, allowance, false, false).await {
-                tracing::warn!(session = %session, "log switch-on trim: {e:#}");
+            match self.log_tail(&log, allowance, false, false).await {
+                Ok(v) if v.trimmed => {
+                    self.generation_reset().await;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(session = %session, "log switch-on trim: {e:#}");
+                }
             }
+            let live = self.shared.log_live.read().clone();
+            populate_log_memory(&mut memory, &log, &self.shared.store, session, Some(&live)).await;
             tracing::info!(session = %session, from = %current, "context_edit: log on");
             return Ok(SetMode { memory, head: None });
         }
@@ -10265,6 +10496,7 @@ impl Turn {
         if current == MemoryMode::Log {
             self.state.log_state = None;
             self.state.last_view = None;
+            *self.shared.log_live.write() = LogLiveSnapshot::default();
             if mode == MemoryMode::Epochs {
                 let mut head = None;
                 let mut folded = 0u32;
@@ -12770,6 +13002,7 @@ mod tests {
         ]
         .into_iter()
         .chain(endless_tools::specs())
+        .chain(log_tools::specs())
         .map(|s| s.name)
         .collect();
         let awaitable: BTreeSet<String> = awaitable_locals().map(|s| s.name).collect();
