@@ -9,9 +9,9 @@ import { notify } from '@/lib/notify'
 import { useConnection } from '@/store/connection'
 import type { ConnInfo, LoginStep, SendRecord } from '@/rpc/bindings/method.secrets.output'
 import { SendDialog } from './SendDialog'
-import { Sends } from './Sends'
 import { CONN_DEFAULTS } from './types'
 import { LoginCard, UnlockRequestCard } from './UnlockCard'
+import { VaultListPane } from './VaultListPane'
 
 const send = (o: Partial<SendRecord>): SendRecord => ({
   access_count: 0,
@@ -143,11 +143,33 @@ test('Licences: a slower earlier legal_text never replaces the file pressed last
 })
 
 test('§12.5: a text sent as a file shows its file name and no size; a real file keeps its size', async () => {
-  await mount(h(Sends, { info: (await fake.list_secret_connections())[0]! }))
-  const rows = [...document.querySelectorAll('.truncate')].map((e) => e.textContent ?? '')
-  const text = rows.find((r) => r.startsWith('.env'))!
-  expect(text).toBe('.env · active')
-  expect(rows.find((r) => r.startsWith('dump.sql'))).toContain('dump.sql · 2.0 KB')
+  const conns = await fake.list_secret_connections()
+  await mount(
+    h(VaultListPane, {
+      secrets: [],
+      keyStore: 'keychain',
+      connections: conns,
+      canConns: true,
+      canSends: true,
+      canSendFile: false,
+      filter: { kind: 'all' },
+      onFilterChange: () => undefined,
+      query: '',
+      onQueryChange: () => undefined,
+      selection: null,
+      onSelect: () => undefined,
+      expandedConns: new Set<string>(),
+      onToggleConnExpand: () => undefined,
+      onOpenAddSecret: () => undefined,
+      onOpenAddConnection: () => undefined,
+    }),
+  )
+  const rows = [...document.querySelectorAll('[data-vault-row="send"]')].map((e) => e.textContent ?? '')
+  const text = rows.find((r) => r.includes('.env'))!
+  expect(text).toContain('.env')
+  expect(text).not.toContain('KB')
+  expect(text).not.toContain(' B')
+  expect(rows.find((r) => r.includes('dump.sql'))).toContain('dump.sql · 2.0 KB')
 })
 
 function ssoFake() {

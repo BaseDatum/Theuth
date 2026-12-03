@@ -85,7 +85,7 @@ const row = (label: string) => {
 }
 const click = (el: HTMLElement) => act(async () => el.click())
 
-test('expanded sidebar and collapsed rail follow the exact 9-row order (including Vault between Library and Costs), give Task a plain SquareCheckBig icon, and omit Terminals/Note/Boards/Decks rows', async () => {
+test('expanded sidebar and collapsed rail follow the exact 9-row order (including Vault between Library and Costs), give Task a plain Hourglass icon, and omit Terminals/Note/Boards/Decks rows', async () => {
   await mount()
   const contentRows = [
     ...document.querySelectorAll<HTMLElement>('[data-sidebar="content"] [data-sidebar="menu-item"]'),
@@ -118,20 +118,48 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
   expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
   expect(document.querySelector('[aria-label="Secrets"]')).toBeNull()
   expect(document.querySelector('a[href="/meetings/new"]')).toBeNull()
-  // Vault row uses Lock icon, links to /secrets, and carries its tour anchor.
+  // Inbox row uses Bird icon.
+  const inboxRow = row('Inbox').item
+  expect(inboxRow.querySelector('.lucide-bird')).not.toBeNull()
+  expect(inboxRow.querySelector('.lucide-inbox')).toBeNull()
+  // Spaces row uses Eye icon.
+  const spacesRow = row('Spaces').item
+  expect(spacesRow.querySelector('.lucide-eye')).not.toBeNull()
+  expect(spacesRow.querySelector('.lucide-layout-dashboard')).toBeNull()
+  // Chat row uses MessageCircle icon.
+  const chatRow = row('Chat').item
+  expect(chatRow.querySelector('.lucide-message-circle')).not.toBeNull()
+  expect(chatRow.querySelector('.lucide-square-pen')).toBeNull()
+  // Vault row uses Vault icon, links to /secrets, and carries its tour anchor.
   const vaultRow = row('Vault').item
   expect(vaultRow.getAttribute('data-tour')).toBe('nav-vault')
   expect(vaultRow.querySelector('a')?.getAttribute('href')).toBe('/secrets')
-  expect(vaultRow.querySelector('.lucide-lock')).not.toBeNull()
+  expect(vaultRow.querySelector('.lucide-vault')).not.toBeNull()
+  expect(vaultRow.querySelector('.lucide-lock')).toBeNull()
   // Header broadcast button stays.
   expect(document.querySelector('button[aria-label="Broadcast…"]')).not.toBeNull()
-  // Task row uses SquareCheckBig with no Plus badge and no relative wrapper.
+  // Task row uses Hourglass with no Plus badge and no relative wrapper.
   const taskBtn = row('Task').item.querySelector<HTMLButtonElement>('button[aria-label="New task"]')!
-  expect(taskBtn.querySelector('.lucide-square-check-big')).not.toBeNull()
+  expect(taskBtn.querySelector('.lucide-hourglass')).not.toBeNull()
+  expect(taskBtn.querySelector('.lucide-square-check-big')).toBeNull()
   expect(taskBtn.querySelector('.lucide-plus')).toBeNull()
   expect(taskBtn.querySelector('span.relative')).toBeNull()
-  // Library row keeps its tour anchor.
-  expect(row('Library').item.getAttribute('data-tour')).toBe('nav-library')
+  // Agents row uses Feather icon; Projects row uses Pyramid icon.
+  const agentsRow = row('Agents').item
+  expect(agentsRow.querySelector('.lucide-feather')).not.toBeNull()
+  expect(agentsRow.querySelector('.lucide-bot')).toBeNull()
+  const projectsRow = row('Projects').item
+  expect(projectsRow.querySelector('.lucide-pyramid')).not.toBeNull()
+  expect(projectsRow.querySelector('.lucide-folder-kanban')).toBeNull()
+  // Library row uses Landmark icon and keeps its tour anchor.
+  const libraryRow = row('Library').item
+  expect(libraryRow.getAttribute('data-tour')).toBe('nav-library')
+  expect(libraryRow.querySelector('.lucide-landmark')).not.toBeNull()
+  expect(libraryRow.querySelector('.lucide-library')).toBeNull()
+  // Costs row uses Scale icon.
+  const costsRow = row('Costs').item
+  expect(costsRow.querySelector('.lucide-scale')).not.toBeNull()
+  expect(costsRow.querySelector('.lucide-chart-column')).toBeNull()
 
   await unmount()
   await mount({ open: false })
@@ -149,16 +177,39 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
     'Vault',
     'Costs',
   ])
+  const railInboxLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Inbox"]')!
+  expect(railInboxLink.querySelector('.lucide-bird')).not.toBeNull()
+  expect(railInboxLink.querySelector('.lucide-inbox')).toBeNull()
+  const railSpacesBtn = document.querySelector<HTMLButtonElement>('nav[aria-label="Sidebar"] > button[aria-label="Spaces"]')!
+  expect(railSpacesBtn.querySelector('.lucide-eye')).not.toBeNull()
+  expect(railSpacesBtn.querySelector('.lucide-layout-dashboard')).toBeNull()
+  const railChatLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="New chat"]')!
+  expect(railChatLink.querySelector('.lucide-message-circle')).not.toBeNull()
+  expect(railChatLink.querySelector('.lucide-square-pen')).toBeNull()
   const railTaskBtn = document.querySelector<HTMLButtonElement>('nav[aria-label="Sidebar"] > button[aria-label="New task"]')!
-  expect(railTaskBtn.querySelector('.lucide-square-check-big')).not.toBeNull()
+  expect(railTaskBtn.querySelector('.lucide-hourglass')).not.toBeNull()
+  expect(railTaskBtn.querySelector('.lucide-square-check-big')).toBeNull()
   expect(railTaskBtn.querySelector('.lucide-plus')).toBeNull()
   expect(railTaskBtn.querySelector('span.relative')).toBeNull()
-  expect(document.querySelector('nav[aria-label="Sidebar"] > button[aria-label="Library"]')?.getAttribute('data-tour')).toBe('nav-library')
+  const railAgentsLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Agents"]')!
+  expect(railAgentsLink.querySelector('.lucide-feather')).not.toBeNull()
+  expect(railAgentsLink.querySelector('.lucide-bot')).toBeNull()
+  const railProjectsLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Projects"]')!
+  expect(railProjectsLink.querySelector('.lucide-pyramid')).not.toBeNull()
+  expect(railProjectsLink.querySelector('.lucide-folder-kanban')).toBeNull()
+  const railLibraryBtn = document.querySelector<HTMLButtonElement>('nav[aria-label="Sidebar"] > button[aria-label="Library"]')!
+  expect(railLibraryBtn.getAttribute('data-tour')).toBe('nav-library')
+  expect(railLibraryBtn.querySelector('.lucide-landmark')).not.toBeNull()
+  expect(railLibraryBtn.querySelector('.lucide-library')).toBeNull()
   const railVaultLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')!
   expect(railVaultLink).not.toBeNull()
   expect(railVaultLink.getAttribute('href')).toBe('/secrets')
   expect(railVaultLink.getAttribute('data-tour')).toBe('nav-vault')
-  expect(railVaultLink.querySelector('.lucide-lock')).not.toBeNull()
+  expect(railVaultLink.querySelector('.lucide-vault')).not.toBeNull()
+  expect(railVaultLink.querySelector('.lucide-lock')).toBeNull()
+  const railCostsLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Costs"]')!
+  expect(railCostsLink.querySelector('.lucide-scale')).not.toBeNull()
+  expect(railCostsLink.querySelector('.lucide-chart-column')).toBeNull()
   expect(document.querySelector('[aria-label="Talk"]')).toBeNull()
   expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
   expect(document.querySelector('[aria-label="Secrets"]')).toBeNull()
@@ -374,7 +425,7 @@ test('the rail\'s Chat opens a new chat', async () => {
   expect(openNewChat).toHaveBeenCalledExactlyOnceWith(navigate)
 })
 
-test('Inbox is the first row, Spaces sits directly below Inbox with LayoutDashboard icon, and Chat follows Spaces', async () => {
+test('Inbox is the first row, Spaces sits directly below Inbox with Eye icon, and Chat follows Spaces', async () => {
   await mount()
   const rows = [...document.querySelectorAll<HTMLElement>('[data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
   const inbox = rows.findIndex((t) => t.startsWith('Inbox'))
@@ -382,9 +433,10 @@ test('Inbox is the first row, Spaces sits directly below Inbox with LayoutDashbo
   expect(rows[inbox + 1]).toMatch(/^Spaces/)
   expect(rows[inbox + 2]).toMatch(/^Chat/)
   expect(row('Inbox').item.querySelector('a')!.getAttribute('href')).toBe('/attention')
-  expect(row('Inbox').item.querySelector('a > svg')!.getAttribute('class')).toMatch(/\blucide-inbox\b/)
+  expect(row('Inbox').item.querySelector('a > svg')!.getAttribute('class')).toMatch(/\blucide-bird\b/)
   const wsItem = row('Spaces').item
-  expect(wsItem.querySelector('.lucide-layout-dashboard')).not.toBeNull()
+  expect(wsItem.querySelector('.lucide-eye')).not.toBeNull()
+  expect(wsItem.querySelector('.lucide-layout-dashboard')).toBeNull()
   expect(wsItem.querySelector('[data-active-workspace-name]')?.textContent).toBe('Main')
   // Clicking the Spaces row opens the active workspace view.
   navigate.mockClear()

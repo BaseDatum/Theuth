@@ -1,35 +1,15 @@
-import { useQuery } from '@tanstack/react-query'
-import { Column, Page } from '@/components/library/Page'
-import { Connections } from '@/components/library/secrets/Connections'
-import { LocalList } from '@/components/library/secrets/LocalList'
-import { Section } from '@/components/settings/shared'
-import { queryKeys, useApi } from '@/lib/rpc'
-import { useQuerySupport } from '@/rpc/capabilities'
+import { SectionBand } from '@/components/nav/SectionBand'
+import { VaultView } from '@/components/library/secrets/VaultView'
 
 /**
- * `/secrets`: 221 §9.1's Connections (external managers: browse, Reveal, Delete / Restore, Sends, settings) above 37 §6's
- * local vault list. On an engine without 221 the Connections section is absent and the page is 37's.
+ * `/vault` & `/secrets`: Keychain split view for local vault secrets, external managers
+ * (Bitwarden, AWS Secrets Manager), and Bitwarden Sends.
  */
 export function Secrets() {
-  const api = useApi()
-  const secrets = useApi()
-  const canLocal = useQuerySupport(['list_secrets'])
-  const canConns = useQuerySupport(['list_secret_connections'])
-  const canSend = useQuerySupport(['create_send'])
-  const list = useQuery({ enabled: canLocal, queryKey: queryKeys.secrets, queryFn: () => api.list_secrets() })
-  const conns = useQuery({ enabled: canConns, queryKey: queryKeys.secretConnections, queryFn: () => secrets.list_secret_connections() })
   return (
-    <Page actions={list.data && <span className="px-2 text-[13px] text-fg-tertiary">key: {list.data.key_store}</span>}>
-      <Column>
-        <Connections />
-        {canConns ? (
-          <Section title="Local vault">
-            <LocalList canSend={canSend && (conns.data ?? []).some((c) => c.backend === 'bw')} />
-          </Section>
-        ) : (
-          <LocalList canSend={false} />
-        )}
-      </Column>
-    </Page>
+    <article className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <SectionBand group="library" />
+      <VaultView />
+    </article>
   )
 }

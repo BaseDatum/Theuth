@@ -146,6 +146,13 @@ export function estimateText(text: string, contentWidth: number): number {
     else if (t.startsWith('![')) {
       flushParagraph()
       px += 240
+    } else if (/^#{1,6}\s/.test(t)) {
+      flushParagraph()
+      paragraph = t.length + 1
+      flushParagraph()
+    } else if (/^([-*+]|\d+\.)\s/.test(t)) {
+      flushParagraph()
+      paragraph = t.length + 1
     } else paragraph += t.length + 1
   }
   if (fence) px += FENCE[fence.lang] ?? fence.lines * 20 + 40

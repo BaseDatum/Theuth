@@ -1,5 +1,5 @@
 import { useNavigate, useRouterState } from '@tanstack/react-router'
-import { Check, ChevronDown, LayoutDashboard, Plus } from 'lucide-react'
+import { Check, ChevronDown, Eye, Plus } from 'lucide-react'
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { navigateToWorkspace } from '@/components/chat/Panes'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -58,7 +58,7 @@ export function WorkspaceRow({ className }: { className?: string }) {
           openWorkspaceSwitcher()
         }}
       >
-        <LayoutDashboard />
+        <Eye />
         <span>Spaces</span>
         {active && (
           <span
@@ -211,7 +211,7 @@ export function WorkspaceRail({ itemClass, wrap }: { itemClass: string; wrap(tri
             }}
           >
             <span className="relative inline-flex">
-              <LayoutDashboard className="size-[18px]" />
+              <Eye className="size-[18px]" />
               {activeColor && (
                 <span
                   className={cn('pointer-events-none absolute -top-1 -right-1 size-2 rounded-full ring-2 ring-sidebar', activeColor)}

@@ -68,7 +68,7 @@ public enum TranscriptRow: Equatable, Sendable {
 /// Pure transcript classifier and visibility filter ported from the desktop UI (`crates/desktop/ui`).
 public enum TranscriptFilter {
     /// Engine notices hidden by default (`showNudges == false`) and rendered as cards when `showNudges == true`.
-    /// Note: `surface_error` lives in `hiddenTags` because `HIDDEN` wins over `ENGINE_NOTICES` on the desktop.
+    /// Note: `surface_error` also lives in `hiddenTags`, which takes precedence over `engineNotices` (matching `injected.ts`).
     public static let engineNotices: [String: String] = [
         "todo_continue": "Nudge",
         "rounds": "Tool rounds",
@@ -76,6 +76,7 @@ public enum TranscriptFilter {
         "recovery": "Recovery",
         "continue": "Continuation",
         "steer": "Tool correction",
+        "surface_error": "Display correction",
         "todo": "Todo reminder",
         "knowledge": "Knowledge reminder",
         "vision": "Images unseen",
@@ -97,11 +98,29 @@ public enum TranscriptFilter {
         "task_graph",
     ]
 
-    /// Bare harness notes after a turn's input (`endless_ext`), rendered as muted info lines.
+    /// Bare harness notes after a turn's input (`endless_ext` / `log_index`), rendered as muted info lines.
     public static let harnessNotes: [String: String] = [
         "ledger": "Ledger updated",
         "recall": "Recalled from earlier",
+        "log_hits": "Recalled from log",
         "tools": "Tools changed",
+    ]
+
+    /// Self-closing wrapper notes classified into cards (matching `injected.ts` `SELF`).
+    public static let selfClosingTags: Set<String> = [
+        "session_moved",
+        "engine_restart",
+        "contact_inbox",
+        "message_file",
+    ]
+
+    /// Special wrapper names classified directly outside the tables above (matching `injected.ts` `isClassified`).
+    public static let specialClassifiedTags: Set<String> = [
+        "budget",
+        "resume_handoff",
+        "skill",
+        "memory",
+        "contact_message",
     ]
 
     /// Wrappers that become cards, keyed by the required attribute prefix (matching `injected.ts` `CARD`).
@@ -120,6 +139,17 @@ public enum TranscriptFilter {
         "autoresearch": "slug=\"",
         "cell_result": "run=\"",
     ]
+
+    /// Card wrapper tag names (keys of `CARD` in `injected.ts`).
+    public static let cardTags: Set<String> = Set(cardAttrKey.keys)
+
+    /// Every wrapper tag name known to `TranscriptFilter` (mirrors `injected.ts` `isClassified`).
+    public static let knownTags: Set<String> = Set(engineNotices.keys)
+        .union(hiddenTags)
+        .union(harnessNotes.keys)
+        .union(cardTags)
+        .union(selfClosingTags)
+        .union(specialClassifiedTags)
 
     private static let attachKindLabel: [String: String] = [
         "note": "Note",
@@ -333,6 +363,17 @@ public enum TranscriptFilter {
             return prefixRows
         }
 
+        // 4b. Peel trailing bare harness notes (`<ledger>`, `<recall>`, `<log_hits>`, `<tools>`)
+        // appended after a turn's input in the same row, keeping their document order.
+        let trailing = splitTrailingHarnessNotes(text)
+        let suffixRows: [TranscriptRow] = trailing.notes.map { note in
+            .info(title: harnessNotes[note.note] ?? note.note, detail: nonEmpty(note.text))
+        }
+        text = trailing.rest
+        if !trailing.notes.isEmpty && trim(text).isEmpty {
+            return prefixRows + suffixRows
+        }
+
         // 5. Classify harness wrappers (`injected.ts` `classify`).
         if let classified = classify(text) {
             var rows = prefixRows
@@ -472,24 +513,24 @@ public enum TranscriptFilter {
                     : advisories.map { "[\($0.severity)] \($0.note)" }.joined(separator: "\n")
                 rows.append(.card(kind: .advisory, title: title, subtitle: worst, body: body))
             }
-            return rows
+            return rows + suffixRows
         }
 
         // 6. Plain user row: check special card-level prefixes (`Message.tsx`: meeting, broadcast, app).
         if let meeting = parseMeetingLine(text) {
-            return prefixRows + [.card(kind: .meeting, title: "Meeting · \(meeting.label)", subtitle: nil, body: nonEmpty(trim(meeting.body)))]
+            return prefixRows + [.card(kind: .meeting, title: "Meeting · \(meeting.label)", subtitle: nil, body: nonEmpty(trim(meeting.body)))] + suffixRows
         }
         if let broadcast = parseBroadcast(text) {
             let word = broadcast.count == 1 ? "session" : "sessions"
-            return prefixRows + [.card(kind: .broadcast, title: "Broadcast · \(broadcast.id)", subtitle: "\(broadcast.count) \(word)", body: nonEmpty(trim(broadcast.text)))]
+            return prefixRows + [.card(kind: .broadcast, title: "Broadcast · \(broadcast.id)", subtitle: "\(broadcast.count) \(word)", body: nonEmpty(trim(broadcast.text)))] + suffixRows
         }
         if let app = parseAppInput(text) {
             let sub = app.action.map { "action \(String($0.prefix(8)))" }
-            return prefixRows + [.card(kind: .appInput, title: "App · \(app.name) v\(app.version)", subtitle: sub, body: nonEmpty(trim(app.message)))]
+            return prefixRows + [.card(kind: .appInput, title: "App · \(app.name) v\(app.version)", subtitle: sub, body: nonEmpty(trim(app.message)))] + suffixRows
         }
 
         // 7. Standard user bubble with prefix/token parsers (`MessageUser.tsx`).
-        return prefixRows + convertUserBubble(text, channel: entry.channel, context: entry.context, leadingChips: [])
+        return prefixRows + convertUserBubble(text, channel: entry.channel, context: entry.context, leadingChips: []) + suffixRows
     }
 
     private static func convertUserBubble(
@@ -1030,6 +1071,47 @@ public enum TranscriptFilter {
             rest = String(s[end.upperBound...])
         }
         return (cells, cells.isEmpty ? text : trimStart(rest))
+    }
+
+    /// Peel trailing bare harness note blocks (`<ledger>`, `<recall>`, `<log_hits>`, `<tools>`)
+    /// appended at the end of a user row. Only bare open tags starting at column 0 (start of string
+    /// or immediately after a newline) with matching closing tags and no intervening close tag are peeled;
+    /// attributed tags (e.g. `<log_hits foo="x">`) and inline prose mentions stay untouched.
+    private static func splitTrailingHarnessNotes(_ text: String) -> (rest: String, notes: [(note: String, text: String)]) {
+        var reversed: [(note: String, text: String)] = []
+        var rest = text
+        let tagNames = harnessNotes.keys.sorted()
+
+        while true {
+            let s = trimEnd(rest)
+            var matched = false
+            for tag in tagNames {
+                let close = "</\(tag)>"
+                guard s.hasSuffix(close) else { continue }
+                let closeStart = s.index(s.endIndex, offsetBy: -close.count)
+                let open = "<\(tag)>"
+                guard let openRange = s.range(of: open, options: .backwards, range: s.startIndex..<closeStart) else {
+                    continue
+                }
+                let atLineStart = openRange.lowerBound == s.startIndex
+                    || s[s.index(before: openRange.lowerBound)].isNewline
+                guard atLineStart else { continue }
+                let bodyRange = openRange.upperBound..<closeStart
+                guard s.range(of: close, range: bodyRange) == nil else { continue }
+
+                let body = trim(String(s[bodyRange]))
+                reversed.append((note: tag, text: body))
+                rest = String(s[..<openRange.lowerBound])
+                matched = true
+                break
+            }
+            if !matched { break }
+        }
+
+        if reversed.isEmpty {
+            return (text, [])
+        }
+        return (trimEnd(rest), reversed.reversed())
     }
 
     private static func parseCellResult(open: String, run: String, body: String) -> CellResult {
@@ -1921,7 +2003,7 @@ public enum TranscriptFilter {
         return (fullRange, groups)
     }
 
-    private static let reSelfClosing = regex(#"^<(session_moved|engine_restart|contact_inbox|message_file) "#)
+    private static let reSelfClosing = regex("^<(\(selfClosingTags.sorted().joined(separator: "|"))) ")
     private static let reTagAttr = regex(#"([a-z0-9_]+)="([^"]*)""#)
     private static let reFileHint = regex(#"^(?:Files from [^\n]* are arriving; a notice follows when each one is saved or fails\.|File notice from theuth[,:][^\n]*)(?:\n|$)"#)
     private static let reFileEnded = regex(#"^File notice from theuth: the share with [^\n]* has ended, so this was not given to the agent\."#)

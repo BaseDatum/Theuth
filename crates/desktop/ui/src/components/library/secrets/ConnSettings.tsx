@@ -108,6 +108,106 @@ export function ConnSettingsPanel({ info }: { info: ConnInfo }) {
   )
 }
 
+const ACCESS_FLAGS: readonly Flag[] = ['allow_reveal', 'allow_permanent_delete', 'mcp_config_refs']
+const SESSION_FLAGS: readonly Flag[] = ['remember_unlock', 'lock_on_sleep', 'agent_may_request_login']
+const FIELDS_SENDS_FLAGS: readonly Flag[] = ['expose_password_history', 'expose_totp_seed', 'send_owner_only', 'send_link_to_agent', 'manage_all_sends']
+
+/**
+ * Tidy card-based connection settings for the Vault connection detail pane (replaces inline accordions).
+ * Uses the same `set_connection_setting` RPC and D20 keys as `ConnSettingsPanel`.
+ */
+export function ConnSettingsCards({ info }: { info: ConnInfo }) {
+  const api = useApi()
+  const set = useAction((v: Write<ConnSettings>) => api.set_connection_setting(info.conn, v.key, v.value), {
+    keys: [queryKeys.secretConnections],
+  })
+  const s = info.settings
+  const byKey = new Map(FLAGS.map((f) => [f.key, f]))
+  const countByKey = new Map(COUNTS.map((c) => [c.key, c]))
+
+  const renderFlag = (key: Flag) => {
+    const f = byKey.get(key)
+    if (!f || (f.bw && info.backend !== 'bw')) return null
+    return (
+      <div key={f.key} className="flex items-start justify-between gap-4 border-b border-border-subtle py-3 last:border-0">
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium text-foreground">{f.label}</div>
+          <div className="mt-0.5 text-xs text-fg-secondary">{f.cost}</div>
+        </div>
+        <Switch
+          aria-label={`${f.label} on ${info.conn}`}
+          checked={s[f.key]}
+          disabled={set.isPending}
+          onCheckedChange={(value) => set.mutate({ key: f.key, value })}
+        />
+      </div>
+    )
+  }
+
+  const renderCount = (key: Count) => {
+    const c = countByKey.get(key)
+    if (!c || (c.aws && info.backend !== 'aws') || (c.bw && info.backend !== 'bw')) return null
+    return (
+      <div key={c.key} className="flex items-start justify-between gap-4 border-b border-border-subtle py-3 last:border-0">
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium text-foreground">{c.label}</div>
+          <div className="mt-0.5 text-xs text-fg-secondary">{c.cost}</div>
+        </div>
+        <Input
+          key={`${c.key}-${s[c.key]}`}
+          type="number"
+          min={c.min}
+          max={c.max}
+          defaultValue={s[c.key]}
+          aria-label={`${c.label} on ${info.conn}`}
+          className="h-8 w-24 shrink-0"
+          onBlur={(e) => {
+            const n = Number(e.currentTarget.value)
+            if (Number.isInteger(n) && n >= c.min && (c.max === undefined || n <= c.max) && n !== s[c.key]) set.mutate({ key: c.key, value: n })
+          }}
+        />
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <section className="rounded-xl border border-border-subtle bg-layer-1/70 px-4 py-3">
+        <h4 className="mb-1 text-[11px] font-semibold tracking-wider text-fg-tertiary uppercase">Access & Deletion</h4>
+        {ACCESS_FLAGS.map(renderFlag)}
+        {renderCount('delete_recovery_days')}
+        <div className="flex items-start justify-between gap-4 border-b border-border-subtle py-3 last:border-0">
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-foreground">Writes may reach organisations</div>
+            <div className="mt-0.5 text-xs text-fg-secondary">Creates, updates and deletes may target organisation collections, not only your personal vault.</div>
+          </div>
+          <Switch
+            aria-label={`Writes may reach organisations on ${info.conn}`}
+            checked={s.write_scope === 'personal_and_org'}
+            disabled={set.isPending}
+            onCheckedChange={(on) => set.mutate({ key: 'write_scope', value: on ? 'personal_and_org' : 'personal' })}
+          />
+        </div>
+      </section>
+
+      {info.backend === 'bw' && (
+        <>
+          <section className="rounded-xl border border-border-subtle bg-layer-1/70 px-4 py-3">
+            <h4 className="mb-1 text-[11px] font-semibold tracking-wider text-fg-tertiary uppercase">Session & Vault Lock</h4>
+            {SESSION_FLAGS.map(renderFlag)}
+            {renderCount('lock_after_idle_secs')}
+          </section>
+
+          <section className="rounded-xl border border-border-subtle bg-layer-1/70 px-4 py-3">
+            <h4 className="mb-1 text-[11px] font-semibold tracking-wider text-fg-tertiary uppercase">Fields & Bitwarden Sends</h4>
+            {FIELDS_SENDS_FLAGS.map(renderFlag)}
+          </section>
+        </>
+      )}
+    </div>
+  )
+}
+
 /** The harness-wide D20 keys (Settings › Security › Secrets). */
 export function ExternalSettingsPanel() {
   const api = useApi()

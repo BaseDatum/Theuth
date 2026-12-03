@@ -131,6 +131,33 @@ function anchorElement(root: Element, edge: number): Element {
   return node
 }
 
+/**
+ * Batch-read live DOM heights of every connected mounted row before `v.measure()` clears `itemSizeCache`, then
+ * write those live heights back so already-mounted rows whose own ResizeObserver does not fire never regress to
+ * `estimateRow()` (causing blank gaps on overestimates or overlapping bubbles on underestimates).
+ */
+export function reseedMountedHeights(
+  v: Pick<Scroller, 'elementsCache' | 'indexFromElement' | 'itemSizeCache' | 'measure'>,
+  rows: readonly Pick<Row, 'key'>[],
+  fresh: Set<string>,
+): number {
+  const live: Array<[string, number]> = []
+  for (const el of v.elementsCache.values()) {
+    if (!el.isConnected) continue
+    const idx = v.indexFromElement(el)
+    const row = rows[idx]
+    if (!row) continue
+    const h = Math.round((el as HTMLElement).offsetHeight)
+    if (h > 0) live.push([row.key, h])
+  }
+  v.measure()
+  for (const [key, h] of live) {
+    v.itemSizeCache.set(key, h)
+    fresh.add(key)
+  }
+  return live.length
+}
+
 /** `paddingStart := px` applied now, with the positions recomputed in full (not from the row that just resized). */
 function setSlack(v: Scroller, px: number): void {
   // `getMeasurements` is incremental from the lowest resized row: drain a pending partial pass at the old padding,
@@ -329,10 +356,29 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
   const entrance = useRef<LiveRowTracker | null>(null)
   if (!entrance.current) entrance.current = new LiveRowTracker()
   entrance.current.sync(session, rows, !!running)
+  const keysRef = useRef<string[]>([])
+  const keysVersionRef = useRef(0)
+  if (rows.length !== keysRef.current.length || rows.some((r, i) => r.key !== keysRef.current[i])) {
+    keysRef.current = rows.map((r) => r.key)
+    keysVersionRef.current++
+  }
+  const keysVersion = keysVersionRef.current
   // R1.2: the library's measurement memo keys on `getItemKey`'s identity — keep it stable across streaming deltas
-  // by reading `rowsRef.current`, depending only on `[width]` so a new width bucket re-estimates while 60 Hz text
-  // deltas never invalidate cached row measurements.
-  const getItemKey = useCallback((i: number) => rowsRef.current[i]?.key ?? i, [width])
+  // that leave the key list unchanged, while bumping on width-bucket or key-list changes (including same-length swaps)
+  // so virtual-core never keeps stale measurements across swapped keys.
+  const getItemKey = useCallback((i: number) => rowsRef.current[i]?.key ?? i, [width, keysVersion])
+  // Measure live DOM height on ref mount/remount instead of virtual-core's default `!entry` cache hit;
+  // when hidden or unlaid-out (`<= 0`), fall back to the cached or estimated size instead of collapsing to 0.
+  const measureElement = useCallback(
+    (el: Element, entry: ResizeObserverEntry | undefined, inst: Scroller): number => {
+      const measured = Math.round(entry?.borderBoxSize?.[0]?.blockSize ?? (el as HTMLElement).offsetHeight)
+      if (measured > 0) return measured
+      const idx = inst.indexFromElement(el)
+      const key = inst.options.getItemKey(idx)
+      return inst.itemSizeCache.get(key) ?? inst.options.estimateSize(idx)
+    },
+    [],
+  )
   const known = useMemo(() => (width ? heights(session, width).h : null), [session, width])
   const defaultWidth = !compact && wide ? WIDE_DEFAULT_WIDTH : DEFAULT_WIDTH
   const estimateSize = useCallback(
@@ -433,6 +479,7 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     count: rows.length,
     getScrollElement,
     estimateSize,
+    measureElement,
     overscan: 0,
     rangeExtractor,
     getItemKey,
@@ -617,18 +664,19 @@ export function Transcript({ session, compact = false, next: suggest = false }: 
     restTimer.current = window.setTimeout(() => latest.current(), REST)
   }
 
-  // Column width (bucketed) and viewport size: a new bucket forgets what was measured at the old one; both re-arm rest.
-  // The first bucket arrives after the first measurement pass: `measure()` redoes it with the remembered heights.
+  // Column width (bucketed) and viewport size: a new bucket forgets unmounted rows from the old bucket while
+  // reseeding already-mounted rows from their live reflowed heights; ignore 0-width hidden tabs; re-arm rest.
   useLayoutEffect(() => {
     const col = column.current
     if (!col) return
     const measure = () => {
       const b = bucket(col.clientWidth)
+      if (!b) return
       if (b !== widthRef.current) {
         widthRef.current = b
         fresh.current.clear()
+        reseedMountedHeights(v, rowsRef.current, fresh.current)
         setWidth(b)
-        if (b) v.measure()
       }
       armRest()
     }

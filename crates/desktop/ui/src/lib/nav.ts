@@ -18,7 +18,7 @@ import { requirements as projectsRequirements } from '@/components/projects/requ
 // Settings › Tools › MCP (143 R1 had both under Agents); Agents keeps the work, Library the content.
 // 223: the task board left Agents for Projects; `/tasks` URLs stay, now under the Projects row and band.
 
-import { BookOpen, Bot, CalendarClock, FlaskConical, FolderKanban, FolderOpen, Layers, ListChecks, type LucideIcon, Mic, Notebook, Presentation, Sparkles, StickyNote, Terminal } from 'lucide-react'
+import { BookOpen, CalendarClock, Feather, FlaskConical, FolderOpen, Hourglass, Layers, type LucideIcon, Mic, Notebook, Presentation, Pyramid, Sparkles, StickyNote, Terminal } from 'lucide-react'
 
 export type Group = 'agents' | 'projects' | 'library'
 
@@ -27,14 +27,14 @@ export type Tab = '/agents' | '/projects' | '/tasks' | '/routines' | '/artifacts
 
 export const GROUPS: Record<Group, readonly { to: Tab; label: string; icon: LucideIcon; required: Requirements }[]> = {
   agents: [
-    { required: agentsRequirements, to: '/agents', label: 'Agents', icon: Bot },
+    { required: agentsRequirements, to: '/agents', label: 'Agents', icon: Feather },
     { required: routinesRequirements, to: '/routines', label: 'Routines', icon: CalendarClock },
     // 140 (Sky, 2026-10-08 23:58): the Study view sits next to Routines — a study is a routine-driven loop.
     { required: autoresearchRequirements, to: '/autoresearch', label: 'Autoresearch', icon: FlaskConical },
   ],
   projects: [
-    { required: projectsRequirements, to: '/projects', label: 'Projects', icon: FolderKanban },
-    { required: tasksRequirements, to: '/tasks', label: 'Tasks', icon: ListChecks },
+    { required: projectsRequirements, to: '/projects', label: 'Projects', icon: Pyramid },
+    { required: tasksRequirements, to: '/tasks', label: 'Tasks', icon: Hourglass },
   ],
   // Artifacts first (Sky, 2026-09-27): the most-opened entry.
   library: [
