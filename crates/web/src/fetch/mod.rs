@@ -1007,7 +1007,7 @@ impl Fetcher {
                 let converted = tools::doc::convert_any(raw, kind)
                     .await
                     .map_err(|e| FetchError::Failed(format!("{label}: {e}")))?;
-                let md = converted.markdown;
+                let md = rewrite_image_placeholders_as_alt(&converted.markdown);
                 let title = text::first_heading(&md);
                 let w = window(&md, &md, format, opts);
                 return Ok(FetchResponse {
@@ -1271,6 +1271,45 @@ fn doc_kind_label(kind: tools::doc::Kind) -> String {
     }
 }
 
+/// Replace `![alt](theuth-image:N)` placeholders with plain `[image: alt]` text
+/// when extracted image bytes are discarded (web fetch returns text only).
+fn rewrite_image_placeholders_as_alt(md: &str) -> String {
+    const MID: &str = "](theuth-image:";
+    let mut out = String::with_capacity(md.len());
+    let mut rest = md;
+    while let Some(mid) = rest.find(MID) {
+        let after_mid = &rest[mid + MID.len()..];
+        let matched = after_mid.find(')').and_then(|close_paren| {
+            let digits = &after_mid[..close_paren];
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let bang = rest[..mid].rfind("![")?;
+            let alt = &rest[bang + 2..mid];
+            if alt.contains(['\n', '\r', '[', ']']) {
+                return None;
+            }
+            Some((bang, alt, close_paren))
+        });
+        if let Some((bang, alt, close_paren)) = matched {
+            out.push_str(&rest[..bang]);
+            if alt.is_empty() {
+                out.push_str("[image]");
+            } else {
+                out.push_str("[image: ");
+                out.push_str(alt);
+                out.push(']');
+            }
+            rest = &after_mid[close_paren + 1..];
+        } else {
+            out.push_str(&rest[..mid + MID.len()]);
+            rest = after_mid;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1353,6 +1392,20 @@ mod tests {
         assert_eq!(
             detect_doc(pdf_bytes, Some("text/html; charset=utf-8"), &generic_url),
             Some(tools::doc::Kind::Doc(tools::doc::Format::Pdf))
+        );
+    }
+
+    #[test]
+    fn rewrite_image_placeholders_replaces_theuth_image_links_with_alt_text() {
+        let input = "Intro\n\n![Q4 chart](theuth-image:0)\n\nSee ![photo.png](theuth-image:12) and ![real](https://example.com/a.png).\n![](theuth-image:3)\n";
+        let expected = "Intro\n\n[image: Q4 chart]\n\nSee [image: photo.png] and ![real](https://example.com/a.png).\n[image]\n";
+        assert_eq!(rewrite_image_placeholders_as_alt(input), expected);
+
+        // Non-numeric or malformed placeholders are left untouched.
+        let untouched = "keep ![bad](theuth-image:abc) and ![unclosed\n![ok](theuth-image:1)";
+        assert_eq!(
+            rewrite_image_placeholders_as_alt(untouched),
+            "keep ![bad](theuth-image:abc) and ![unclosed\n[image: ok]"
         );
     }
 }
