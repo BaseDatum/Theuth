@@ -43,12 +43,11 @@ vi.mock('./tauri', async (orig) => {
   }
 })
 
-import { initLiquidGlass, LIQUID_GLASS_KEY, useLiquidGlass, WINDOW_GLASS_KEY } from './liquid-glass'
+import { initLiquidGlass } from './liquid-glass'
 
 const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 afterEach(() => {
-  vi.unstubAllEnvs()
   localStorage.clear()
   mockState.container = 'web'
   mockState.isTauri = false
@@ -60,55 +59,46 @@ afterEach(() => {
   document.documentElement.removeAttribute('data-glass')
   document.documentElement.removeAttribute('data-window-glass')
   document.body.innerHTML = ''
-  useLiquidGlass.setState({ enabled: false, windowGlass: true })
 })
 
-describe('liquid-glass store and DOM attributes', () => {
-  test('defaults to off, toggles html[data-glass="on"], and persists to localStorage', () => {
-    initLiquidGlass()
-    expect(useLiquidGlass.getState().enabled).toBe(false)
-    expect(useLiquidGlass.getState().windowGlass).toBe(true)
-    expect(document.documentElement.getAttribute('data-glass')).toBeNull()
-    expect(document.documentElement.getAttribute('data-window-glass')).toBeNull()
+describe('liquid-glass boot and native backdrop', () => {
+  test('sets html[data-glass="on"] at boot even when localStorage has ui.liquidGlass=false, and clears legacy keys', () => {
+    localStorage.setItem('ui.liquidGlass', 'false')
+    localStorage.setItem('ui.windowGlass', 'false')
 
-    useLiquidGlass.getState().setEnabled(true)
-    expect(useLiquidGlass.getState().enabled).toBe(true)
-    expect(localStorage.getItem(LIQUID_GLASS_KEY)).toBe('true')
+    initLiquidGlass()
+
     expect(document.documentElement.getAttribute('data-glass')).toBe('on')
-    // On web, native window glass is never enabled.
+    expect(localStorage.getItem('ui.liquidGlass')).toBeNull()
+    expect(localStorage.getItem('ui.windowGlass')).toBeNull()
+    // Off Tauri (web), native window glass is never invoked.
     expect(mockState.setWindowGlassImpl).not.toHaveBeenCalled()
-    expect(document.documentElement.getAttribute('data-window-glass')).toBeNull()
-
-    useLiquidGlass.getState().setEnabled(false)
-    expect(useLiquidGlass.getState().enabled).toBe(false)
-    expect(localStorage.getItem(LIQUID_GLASS_KEY)).toBe('false')
-    expect(document.documentElement.getAttribute('data-glass')).toBeNull()
+    expect(mockState.invokeImpl).not.toHaveBeenCalled()
     expect(document.documentElement.getAttribute('data-window-glass')).toBeNull()
   })
 
-  test('initLiquidGlass applies stored localStorage value synchronously before render', () => {
-    localStorage.setItem(LIQUID_GLASS_KEY, 'true')
-    initLiquidGlass()
-    expect(useLiquidGlass.getState().enabled).toBe(true)
-    expect(document.documentElement.getAttribute('data-glass')).toBe('on')
+  test('public/theme.js pre-paint script sets html[data-glass="on"] unconditionally even when ui.liquidGlass=false', () => {
+    const script = readFileSync(new URL('../../public/theme.js', import.meta.url), 'utf8')
+    const attrs: Record<string, string> = {}
+    new Function('localStorage', 'matchMedia', 'document', script)(
+      { getItem: (k: string) => (k === 'ui.liquidGlass' ? 'false' : null) },
+      () => ({ matches: false }),
+      {
+        documentElement: {
+          classList: { add: () => {} },
+          setAttribute: (k: string, v: string) => {
+            attrs[k] = v
+          },
+        },
+      },
+    )
+    expect(attrs['data-glass']).toBe('on')
   })
 
-  test('syncs across windows on storage events', () => {
-    initLiquidGlass()
-    localStorage.setItem(LIQUID_GLASS_KEY, 'true')
-    window.dispatchEvent(new window.StorageEvent('storage', { key: LIQUID_GLASS_KEY, newValue: 'true' }))
-    expect(useLiquidGlass.getState().enabled).toBe(true)
-    expect(document.documentElement.getAttribute('data-glass')).toBe('on')
-
-    localStorage.setItem(LIQUID_GLASS_KEY, 'false')
-    window.dispatchEvent(new window.StorageEvent('storage', { key: LIQUID_GLASS_KEY, newValue: 'false' }))
-    expect(useLiquidGlass.getState().enabled).toBe(false)
-    expect(document.documentElement.getAttribute('data-glass')).toBeNull()
-  })
-
-  test('on macOS desktop, sets html[data-window-glass="on"] only after setWindowGlass(true) resolves and syncs theme', async () => {
+  test('on macOS desktop, invokes setWindowGlass(true), sets html[data-window-glass="on"] only after resolve, and syncs theme', async () => {
     mockState.container = 'macos'
     mockState.isTauri = true
+    localStorage.setItem('ui.windowGlass', 'false')
     document.documentElement.classList.add('dark')
     let resolveInvoke!: () => void
     mockState.setWindowGlassImpl.mockImplementationOnce(
@@ -119,9 +109,9 @@ describe('liquid-glass store and DOM attributes', () => {
     )
 
     initLiquidGlass()
-    useLiquidGlass.getState().setEnabled(true)
 
     expect(document.documentElement.getAttribute('data-glass')).toBe('on')
+    expect(localStorage.getItem('ui.windowGlass')).toBeNull()
     // Not set until the Tauri invoke resolves OK.
     expect(document.documentElement.getAttribute('data-window-glass')).toBeNull()
     expect(mockState.setWindowGlassImpl).toHaveBeenCalledWith(true)
@@ -135,50 +125,50 @@ describe('liquid-glass store and DOM attributes', () => {
     document.documentElement.classList.remove('dark')
     await flushMicrotasks()
     expect(mockState.invokeImpl).toHaveBeenLastCalledWith('set_window_glass', { enabled: true, dark: false })
-
-    // Disabling windowGlass removes the attribute and calls setWindowGlass(false) while keeping CSS glass on.
-    useLiquidGlass.getState().setWindowGlass(false)
-    expect(localStorage.getItem(WINDOW_GLASS_KEY)).toBe('false')
-    expect(document.documentElement.getAttribute('data-glass')).toBe('on')
-    expect(document.documentElement.getAttribute('data-window-glass')).toBeNull()
-    expect(mockState.setWindowGlassImpl).toHaveBeenLastCalledWith(false)
-
-    // Re-enabling windowGlass re-invokes setWindowGlass(true).
-    useLiquidGlass.getState().setWindowGlass(true)
-    await flushMicrotasks()
-    expect(document.documentElement.getAttribute('data-window-glass')).toBe('on')
-
-    // Turning glass off calls setWindowGlass(false) and removes both attributes.
-    useLiquidGlass.getState().setEnabled(false)
-    expect(document.documentElement.getAttribute('data-glass')).toBeNull()
-    expect(document.documentElement.getAttribute('data-window-glass')).toBeNull()
-    expect(mockState.setWindowGlassImpl).toHaveBeenLastCalledWith(false)
   })
 
   test('leaves html[data-window-glass] off gracefully when setWindowGlass rejects', async () => {
     mockState.container = 'macos'
+    mockState.isTauri = true
     mockState.setWindowGlassImpl.mockRejectedValueOnce(new Error('Command set_window_glass not found'))
 
     initLiquidGlass()
-    useLiquidGlass.getState().setEnabled(true)
+    await flushMicrotasks()
+
+    expect(mockState.setWindowGlassImpl).toHaveBeenCalledWith(true)
+    expect(document.documentElement.getAttribute('data-glass')).toBe('on')
+    expect(document.documentElement.getAttribute('data-window-glass')).toBeNull()
+    expect(mockState.invokeImpl).not.toHaveBeenCalled()
+
+    // Theme changes do not push native tint when native window glass failed to activate.
+    document.documentElement.classList.add('dark')
+    await flushMicrotasks()
+    expect(mockState.invokeImpl).not.toHaveBeenCalled()
+  })
+
+  test('off Tauri, never invokes setWindowGlass or native set_window_glass', async () => {
+    mockState.container = 'web'
+    mockState.isTauri = false
+
+    initLiquidGlass()
     await flushMicrotasks()
 
     expect(document.documentElement.getAttribute('data-glass')).toBe('on')
     expect(document.documentElement.getAttribute('data-window-glass')).toBeNull()
-  })
+    expect(mockState.setWindowGlassImpl).not.toHaveBeenCalled()
+    expect(mockState.invokeImpl).not.toHaveBeenCalled()
 
-  test('VITE_GLASS_DEFAULT=on defaults glass on in dev when localStorage has no value, while explicit localStorage overrides it', () => {
-    vi.stubEnv('VITE_GLASS_DEFAULT', 'on')
+    // Even if container reported macos while off Tauri, no invoke occurs.
+    mockState.container = 'macos'
+    mockState.isTauri = false
+
     initLiquidGlass()
-    expect(useLiquidGlass.getState().enabled).toBe(true)
+    await flushMicrotasks()
+
     expect(document.documentElement.getAttribute('data-glass')).toBe('on')
-
-    // User explicitly turns glass off: persisted false overrides the dev default.
-    useLiquidGlass.getState().setEnabled(false)
-    expect(localStorage.getItem(LIQUID_GLASS_KEY)).toBe('false')
-    initLiquidGlass()
-    expect(useLiquidGlass.getState().enabled).toBe(false)
-    expect(document.documentElement.getAttribute('data-glass')).toBeNull()
+    expect(document.documentElement.getAttribute('data-window-glass')).toBeNull()
+    expect(mockState.setWindowGlassImpl).not.toHaveBeenCalled()
+    expect(mockState.invokeImpl).not.toHaveBeenCalled()
   })
 })
 
