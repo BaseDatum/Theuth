@@ -17,6 +17,18 @@ use rpc_core::{ASK_FAILED, Server, failed, owner, send};
 use runtime::SessionId;
 use std::path::PathBuf;
 
+/// Binary artifact payload returned by `artifact_bytes` (design 236 §6.3, contract §10).
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ArtifactBytes {
+    /// Standard base64-encoded bytes.
+    pub bytes: String,
+    /// MIME type derived from the file extension (e.g. `model/gltf-binary`).
+    pub mime: String,
+}
+
 /// Artifacts RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "artifact", descriptors = rpc_descriptors, audience = "owner")]
 #[rpc(server, client)]
@@ -173,6 +185,17 @@ pub trait ArtifactArtifactsApi {
     /// its owner only, and never without naming the session (51 §4.2).
     #[method(name = "get_attachment", with_extensions)]
     async fn get_attachment(&self, path: PathBuf, session: Option<SessionId>) -> RpcResult<String>;
+    /// Read a stored artifact (or sidecar) as base64 bytes plus MIME type
+    /// (design 236 §6.3, contract §10). Accepts the same allowlisted paths as
+    /// `get_attachment` (`<root>/{attachments,browser,computer,artifacts}`, or
+    /// a private tree's root when `session` names its owner); refuses payloads
+    /// larger than `artifact::MAX_BYTES`.
+    #[method(name = "artifact_bytes", with_extensions)]
+    async fn artifact_bytes(
+        &self,
+        path: PathBuf,
+        session: Option<SessionId>,
+    ) -> RpcResult<ArtifactBytes>;
     /// Read an attachment (`attachments/<hex>.<ext>`) referenced by `doc`, base64-encoded.
     /// Callable by the owner or a member (guest) of `doc`; refuses paths outside the strict
     /// `attachments/<hex>.<ext>` shape, non-members, and paths not referenced in `doc`.
@@ -527,6 +550,32 @@ impl ArtifactArtifactsApiServer for Server {
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     }
 
+    async fn artifact_bytes(
+        &self,
+        ext: &Extensions,
+        path: PathBuf,
+        session: Option<SessionId>,
+    ) -> RpcResult<ArtifactBytes> {
+        let root = match session {
+            Some(s) => self.authorize(ext, s).await?.resources.root.clone(),
+            None => self.rt.data_dir.clone(),
+        };
+        let real = artifact::mesh::resolve_attachment_file_with(
+            &root,
+            &self.rt.data_dir,
+            &path,
+            || async move {
+                match session {
+                    Some(s) => forward::owner_peer(s).await,
+                    None => None,
+                }
+            },
+        )
+        .await
+        .map_err(failed)?;
+        read_artifact_bytes_file(&real, &path, artifact::MAX_BYTES).await
+    }
+
     async fn doc_get_attachment(
         &self,
         ext: &Extensions,
@@ -636,6 +685,53 @@ async fn doc_get_attachment_with(
         .await
         .map_err(|e| failed(format!("{path}: {e}")))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// MIME type for `artifact_bytes` (design 236 contract §6).
+pub(crate) fn mime_for_artifact_bytes(path: &std::path::Path) -> String {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("glb") => "model/gltf-binary".to_string(),
+        Some("gltf") => "model/gltf+json".to_string(),
+        Some("stl") => "model/stl".to_string(),
+        Some("3mf") => "application/vnd.ms-package.3dmanufacturing-3dmodel+xml".to_string(),
+        Some("scene3d") => "application/x-theuth-scene3d".to_string(),
+        Some("png") => "image/png".to_string(),
+        Some("svg") => "image/svg+xml".to_string(),
+        _ => mime_guess::from_path(path)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string(),
+    }
+}
+
+/// Read `real` bounded by `max_bytes`, returning base64 bytes + MIME type.
+pub(crate) async fn read_artifact_bytes_file(
+    real: &std::path::Path,
+    display_path: &std::path::Path,
+    max_bytes: u64,
+) -> RpcResult<ArtifactBytes> {
+    let meta = tokio::fs::metadata(real)
+        .await
+        .map_err(|e| failed(format!("{}: {e}", display_path.display())))?;
+    if meta.len() > max_bytes {
+        return Err(failed(format!(
+            "{}: {} bytes exceeds limit ({} bytes)",
+            display_path.display(),
+            meta.len(),
+            max_bytes
+        )));
+    }
+    let raw = tokio::fs::read(real)
+        .await
+        .map_err(|e| failed(format!("{}: {e}", display_path.display())))?;
+    Ok(ArtifactBytes {
+        bytes: base64::engine::general_purpose::STANDARD.encode(raw),
+        mime: mime_for_artifact_bytes(real),
+    })
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
@@ -1004,5 +1100,55 @@ mod tests {
         actor.kill();
         let _ = actor.wait_for_shutdown().await;
         pump2.abort();
+    }
+
+    #[test]
+    fn mime_for_artifact_bytes_covers_3d_and_sidecars() {
+        assert_eq!(
+            mime_for_artifact_bytes(Path::new("artifacts/flange.glb")),
+            "model/gltf-binary"
+        );
+        assert_eq!(
+            mime_for_artifact_bytes(Path::new("artifacts/flange.GLTF")),
+            "model/gltf+json"
+        );
+        assert_eq!(
+            mime_for_artifact_bytes(Path::new("artifacts/part.stl")),
+            "model/stl"
+        );
+        assert_eq!(
+            mime_for_artifact_bytes(Path::new("artifacts/part.3mf")),
+            "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
+        );
+        assert_eq!(
+            mime_for_artifact_bytes(Path::new("artifacts/plot.scene3d")),
+            "application/x-theuth-scene3d"
+        );
+        assert_eq!(
+            mime_for_artifact_bytes(Path::new("artifacts/flange.preview.png")),
+            "image/png"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_artifact_bytes_file_roundtrips_and_enforces_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let glb = dir.path().join("flange.glb");
+        let payload = b"glTF\x02\x00\x00\x00\x0c\x00\x00\x00";
+        std::fs::write(&glb, payload).unwrap();
+
+        let res = read_artifact_bytes_file(&glb, Path::new("artifacts/flange.glb"), 1024)
+            .await
+            .expect("small glb succeeds");
+        assert_eq!(res.mime, "model/gltf-binary");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&res.bytes)
+            .unwrap();
+        assert_eq!(decoded, payload);
+
+        let err = read_artifact_bytes_file(&glb, Path::new("artifacts/flange.glb"), 4)
+            .await
+            .expect_err("oversize payload must be refused");
+        assert!(err.message().contains("exceeds limit"));
     }
 }
