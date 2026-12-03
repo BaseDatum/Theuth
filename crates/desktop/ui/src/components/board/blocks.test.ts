@@ -26,6 +26,11 @@ test('mermaid, plain code and a broken spec each map to their own kind', () => {
   expect(classifyCode(codeBlock('c', 'rust', 'fn x() {}') as never)).toEqual({ kind: 'code', lang: 'rust', text: 'fn x() {}' })
   const bad = classifyCode(codeBlock('x', 'json-render', '{"root":"r","elements":{"r":{"type":"Excerpt","props":{"path":"../x","text":"a"}}}}') as never)
   expect(bad.kind).toBe('invalid')
+
+  const valid3d = '{"v":1,"camera":{"mode":"perspective","target":[0,0,0],"distance":4,"yaw":35,"pitch":18},"layers":[{"kind":"points","points":[[0,0,0]],"color":"#7fb2ff"}]}'
+  expect(classifyCode(codeBlock('s3d', 'model3d', valid3d) as never)).toEqual({ kind: 'surface', code: valid3d, lang: 'model3d' })
+  const bad3d = classifyCode(codeBlock('s3d-bad', 'model3d', '{"v":2}') as never)
+  expect(bad3d.kind).toBe('invalid')
 })
 
 test('code: hrefs resolve to anchors; other hrefs and bad grammar do not', () => {
