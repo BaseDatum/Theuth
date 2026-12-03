@@ -1,3 +1,4 @@
+import { Feather, Pyramid } from 'lucide-react'
 import { expect, test } from 'vitest'
 import { GROUPS, groupOf, pageTitle, projectsLandingTab, sectionOf, tabOf } from './nav'
 
@@ -33,7 +34,8 @@ test('groupOf names the section a path belongs to', () => {
   expect(groupOf('/skills')).toBe('library')
   expect(groupOf('/skills/pdf')).toBe('library')
   expect(groupOf('/tools')).toBeNull()
-  expect(groupOf('/secrets')).toBe('library')
+  expect(groupOf('/secrets')).toBeNull()
+  expect(groupOf('/vault')).toBeNull()
   expect(groupOf('/notes')).toBe('library')
   expect(groupOf('/knowledge/a/b.md')).toBe('library')
   expect(groupOf('/meetings/new')).toBe('library')
@@ -66,8 +68,11 @@ test('sectionOf lights the right sidebar row', () => {
   expect(sectionOf('/skills')).toBe('library')
   expect(sectionOf('/skills/pdf')).toBe('library')
   expect(sectionOf('/tools')).toBeNull()
-  expect(sectionOf('/secrets')).toBe('library')
-  expect(sectionOf('/secrets/item')).toBe('library')
+  expect(sectionOf('/secrets')).toBe('vault')
+  expect(sectionOf('/secrets/item')).toBe('vault')
+  expect(sectionOf('/vault')).toBe('vault')
+  expect(sectionOf('/vault/item')).toBe('vault')
+  expect(sectionOf('/vaultx')).toBeNull()
   expect(sectionOf('/whiteboards')).toBe('library')
   expect(sectionOf('/whiteboards/abc')).toBe('library')
   expect(sectionOf('/decks')).toBe('library')
@@ -83,14 +88,19 @@ test('sectionOf lights the right sidebar row', () => {
 
 test('223: Agents keeps Agents, Routines and Autoresearch; Projects holds the projects list and the task board', () => {
   expect(GROUPS.agents.map((t) => t.label)).toEqual(['Agents', 'Routines', 'Autoresearch'])
+  expect(GROUPS.agents.find((t) => t.to === '/agents')?.icon).toBe(Feather)
   expect(GROUPS.projects.map((t) => t.to)).toEqual(['/projects', '/tasks'])
+  expect(GROUPS.projects.find((t) => t.to === '/projects')?.icon).toBe(Pyramid)
   expect(GROUPS.library.find((t) => t.to === '/whiteboards')?.label).toBe('Boards')
   expect(GROUPS.library.find((t) => t.to === '/terminals')?.label).toBe('Terminals')
+  expect(GROUPS.library.find((t) => t.to === '/secrets' as string)).toBeUndefined()
   expect(groupOf('/terminals')).toBe('library')
   expect(pageTitle('/projects')).toBe('Projects')
   expect(pageTitle('/tasks')).toBe('Tasks')
   expect(pageTitle('/whiteboards')).toBe('Boards')
   expect(pageTitle('/terminals')).toBe('Terminals')
   expect(pageTitle('/library')).toBe('Library')
+  expect(pageTitle('/secrets')).toBe('Vault')
+  expect(pageTitle('/vault')).toBe('Vault')
   expect(pageTitle('/projects/theuth')).toBeUndefined()
 })

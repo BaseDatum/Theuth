@@ -1,10 +1,13 @@
+import { useQuery } from '@tanstack/react-query'
 import { Notebook } from 'lucide-react'
 import { useMemo } from 'react'
 import { requirements as notebooksRequirements } from '@/components/notebooks/requirements'
-import { useNotebooks } from '@/components/notebooks/useNotebooks'
+import { notebookKeys, useNotebooksApi } from '@/lib/notebooks-rpc'
 import { openPopout } from '@/lib/popout'
+import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
+import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS } from './helpers'
 
 export const notebooksSource: LibrarySource = {
   type: 'notebook',
@@ -14,12 +17,19 @@ export const notebooksSource: LibrarySource = {
   tint: 'bg-[var(--project-nile)]/14 text-[var(--project-nile)]',
   aliases: ['notebooks', 'nb'],
   useRows(ctx: LibrarySourceContext): LibrarySourceResult {
+    const hasNotebookQuery = useQuerySupport(['notebook_list'])
     const canNotebooks = supports(ctx.discovery, notebooksRequirements)
-    const notebooksQ = useNotebooks(false, canNotebooks)
+    const nbApi = useNotebooksApi()
+    const notebooksQ = useQuery({
+      ...LIBRARY_QUERY_OPTIONS,
+      enabled: canNotebooks && hasNotebookQuery,
+      queryKey: notebookKeys.list(false),
+      queryFn: () => nbApi.notebook_list(false),
+    })
 
     const rows = useMemo<LibraryRow[]>(() => {
-      if (!canNotebooks) return []
-      return (notebooksQ.data ?? []).map((nb) => ({
+      if (!canNotebooks || !notebooksQ.data?.length) return EMPTY_ROWS
+      return notebooksQ.data.map((nb) => ({
         key: `notebook:${nb.doc.id}`,
         id: nb.doc.id,
         type: 'notebook',
@@ -35,12 +45,12 @@ export const notebooksSource: LibrarySource = {
       }))
     }, [canNotebooks, notebooksQ.data, ctx.navigate, ctx.canPopout])
 
-    return {
-      rows,
-      loading: canNotebooks && notebooksQ.isPending,
-      fetching: canNotebooks && notebooksQ.isFetching,
-      error: notebooksQ.error ?? undefined,
-      available: canNotebooks,
-    }
+    const loading = canNotebooks && notebooksQ.isPending
+    const fetching = canNotebooks && notebooksQ.isFetching
+    const error = notebooksQ.error ?? undefined
+    return useMemo(
+      () => ({ rows, loading, fetching, error, available: canNotebooks }),
+      [rows, loading, fetching, error, canNotebooks],
+    )
   },
 }

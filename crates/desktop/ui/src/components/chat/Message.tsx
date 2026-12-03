@@ -39,7 +39,7 @@ function body(entry: Entry, session: string, readOnly?: boolean) {
       if (meeting) return <MeetingCard line={meeting} />
       // 62 §0.4: a broadcast is the human's words to many sessions; the marker line becomes the card's header.
       const broadcast = parseBroadcast(entry.text)
-      if (broadcast) return <BroadcastCard {...broadcast} />
+      if (broadcast) return <BroadcastCard {...broadcast} files={entry.files} session={session} context={entry.context} readOnly={readOnly} />
       // 46 §6.3: an app's `@ToAssistant` action is app data with provenance, not a `you` bubble.
       const app = parseAppInput(entry.text)
       if (app) return <AppInputCard input={app} />

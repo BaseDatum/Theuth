@@ -296,6 +296,46 @@ export function useDecksList(limit = 50, enabled = true) {
   })
 }
 
+/**
+ * Optimistic `deck_pin_set` update for one cached query. `decksKey` is a prefix that
+ * also matches the detail and snapshot queries (objects, not DeckSummary[]), so
+ * anything that is not a list is returned untouched.
+ */
+export function applyOptimisticDeckPin<T>(rows: T, params: DeckPinSetParams): T {
+  if (!Array.isArray(rows)) return rows
+  const list = rows as unknown as DeckSummary[]
+  const maxOrder = list.reduce((acc, r) => (r.pin ? Math.max(acc, r.pin.order) : acc), -1)
+  return list.map((row) => {
+    if (row.id !== params.deck_id) return row
+    if (!params.pinned) return { ...row, pin: null }
+    const prev = row.pin
+    const nextIcon =
+      params.icon !== undefined && params.icon !== null && params.icon.trim() !== ''
+        ? params.icon.trim()
+        : (prev?.icon ?? 'layout-dashboard')
+    const nextColor =
+      params.color === undefined
+        ? (prev?.color ?? null)
+        : params.color === null
+          ? (prev?.color ?? null)
+          : params.color.trim() || null
+    const nextLabel =
+      params.label === undefined
+        ? (prev?.label ?? null)
+        : params.label === null
+          ? (prev?.label ?? null)
+          : params.label.trim() || null
+    const nextOrder =
+      params.order !== undefined && params.order !== null
+        ? params.order
+        : (prev?.order ?? maxOrder + 1)
+    return {
+      ...row,
+      pin: { icon: nextIcon, color: nextColor, label: nextLabel, order: nextOrder },
+    }
+  }) as unknown as T
+}
+
 /** Pin, customize, reorder, or unpin a Deck in the left sidebar (`deck_pin_set`). */
 export function useSetDeckPin() {
   const client = useConnection((s) => s.client)
@@ -322,44 +362,16 @@ export function useSetDeckPin() {
     onMutate: async (params) => {
       await qc.cancelQueries({ queryKey: decksKey })
       const snapshots = qc.getQueriesData<DeckSummary[]>({ queryKey: decksKey })
-      qc.setQueriesData<DeckSummary[]>({ queryKey: decksKey }, (rows) => {
-        if (!rows) return rows
-        const maxOrder = rows.reduce((acc, r) => (r.pin ? Math.max(acc, r.pin.order) : acc), -1)
-        return rows.map((row) => {
-          if (row.id !== params.deck_id) return row
-          if (!params.pinned) return { ...row, pin: null }
-          const prev = row.pin
-          const nextIcon =
-            params.icon !== undefined && params.icon !== null && params.icon.trim() !== ''
-              ? params.icon.trim()
-              : (prev?.icon ?? 'layout-dashboard')
-          const nextColor =
-            params.color === undefined
-              ? (prev?.color ?? null)
-              : params.color === null
-                ? (prev?.color ?? null)
-                : params.color.trim() || null
-          const nextLabel =
-            params.label === undefined
-              ? (prev?.label ?? null)
-              : params.label === null
-                ? (prev?.label ?? null)
-                : params.label.trim() || null
-          const nextOrder =
-            params.order !== undefined && params.order !== null
-              ? params.order
-              : (prev?.order ?? maxOrder + 1)
-          return {
-            ...row,
-            pin: { icon: nextIcon, color: nextColor, label: nextLabel, order: nextOrder },
-          }
-        })
-      })
+      qc.setQueriesData<DeckSummary[]>({ queryKey: decksKey }, (rows) =>
+        applyOptimisticDeckPin(rows, params),
+      )
       return { snapshots }
     },
     onSuccess: (summary) => {
       qc.setQueriesData<DeckSummary[]>({ queryKey: decksKey }, (rows) =>
-        rows ? rows.map((r) => (r.id === summary.id ? { ...r, ...summary } : r)) : rows,
+        Array.isArray(rows)
+          ? rows.map((r) => (r.id === summary.id ? { ...r, ...summary } : r))
+          : rows,
       )
     },
     onError: (err, _params, ctx) => {

@@ -5,7 +5,7 @@
 // page window (`page` popout), whose tabs are how it moves between the section's pages.
 
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { ArrowLeft, type LucideIcon, PanelLeft } from 'lucide-react'
+import { ArrowLeft, Lock, type LucideIcon, PanelLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useViewDrag } from '@/components/chat/Panes'
 import { SearchTrigger } from '@/components/sidebar/SearchTrigger'
@@ -14,7 +14,7 @@ import { useSidebar } from '@/components/ui/sidebar'
 import { cornerPad, headerToggle } from '@/lib/sidebar-corner'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { isMacDesktop } from '@/lib/hotkeys'
-import { GROUPS, type Group, type Tab, tabOf } from '@/lib/nav'
+import { GROUPS, type Group, type Tab, sectionOf, tabOf } from '@/lib/nav'
 import { POPOUT, isPopout } from '@/lib/popout'
 import { useInsideTile } from '@/components/tiles/tile-context'
 import { cn } from '@/lib/utils'
@@ -26,7 +26,7 @@ import { useConnection } from '@/store/connection'
 export type BandTab = { id: string; label: string; icon: LucideIcon; tag?: ReactNode; dim?: boolean; hint?: string }
 
 /**
- * Compact header bar for Library sub-pages (detail views and the separate `/secrets` vault screen).
+ * Compact header bar for Library sub-pages (detail views).
  * Replaces the former 10-tab Library strip now that `/library` hosts the unified Library view.
  */
 function LibraryBackBand({ pathname }: { pathname: string }) {
@@ -37,7 +37,7 @@ function LibraryBackBand({ pathname }: { pathname: string }) {
   const activeTab = tabOf('library', pathname)
   const meta = activeTab ? GROUPS.library.find((t) => t.to === activeTab) : undefined
   const Icon = meta?.icon
-  const label = meta ? (meta.to === '/secrets' ? 'Secrets vault' : meta.label) : undefined
+  const label = meta?.label
   return (
     <header
       data-tauri-drag-region={(!insideTile && mac) || undefined}
@@ -69,11 +69,39 @@ function LibraryBackBand({ pathname }: { pathname: string }) {
   )
 }
 
-/** The band of a sidebar group (Agents, Projects, or Library's back-bar on detail/secrets routes). */
+/** Top-level header bar for the Vault screen (`/secrets` / `/vault`): no Library back-bar. */
+function VaultBand() {
+  const sidebar = useSidebar()
+  const mac = isMacDesktop()
+  const insideTile = useInsideTile()
+  if (!insideTile && isPopout() && POPOUT?.kind !== 'page') return null
+  return (
+    <header
+      data-tauri-drag-region={(!insideTile && mac) || undefined}
+      data-vault-band
+      className={cn(
+        'flex min-w-0 shrink-0 items-center gap-2 border-b border-border-subtle px-3',
+        insideTile ? 'h-10' : 'h-[52px]',
+        !insideTile && mac && cornerPad(sidebar),
+      )}
+    >
+      {!insideTile && <SidebarLead />}
+      <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-foreground">
+        <Lock className="size-4 shrink-0 text-fg-tertiary" aria-hidden />
+        <span className="truncate">Vault</span>
+      </span>
+    </header>
+  )
+}
+
+/** The band of a sidebar group (Agents, Projects, or Library's back-bar on detail routes; Vault uses a top-level header). */
 export function SectionBand({ group }: { group: Group }) {
   const discovery = useConnection(s => s.discovery)
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
+  if (sectionOf(pathname) === 'vault') {
+    return <VaultBand />
+  }
   if (group === 'library') {
     return <LibraryBackBand pathname={pathname} />
   }

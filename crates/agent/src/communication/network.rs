@@ -935,6 +935,9 @@ impl NetworkState {
                 tags,
                 engine: None,
                 reachable: None,
+                project: None,
+                parent: None,
+                root: None,
             };
         let mut peers: Vec<&RemotePeer> = self
             .peers

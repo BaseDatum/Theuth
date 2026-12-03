@@ -11,6 +11,7 @@
     <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
     <RootNamespace>Theuth.Companion</RootNamespace>
     <AssemblyName>Theuth.Companion</AssemblyName>
+    <ApplicationIcon>..\..\..\icons\icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Platforms>x64;ARM64</Platforms>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
@@ -63,6 +64,7 @@
        the assets land, which is harmless. Core.HarnessIcon maps a harness kind to a file name. -->
   <ItemGroup>
     <Content Include="..\..\..\companion-assets\harness\*.png" Link="Assets\harness\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\..\icons\icon.png" Link="Assets\app-icon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -336,8 +336,8 @@ ios-init:
     cd crates/desktop && TAURI_FRONTEND_PATH=ui cargo tauri ios init --ci --config tauri.ios.conf.json
 
 # Every logo raster from the masters in assets/brand (T0 Theta moon): desktop PNGs + icns + ico,
-# the iOS AppIcon set (single-size light/dark/tinted, opaque; gen/apple is committed and
-# `ios-init` resets it), the menu-bar/tray templates, the companion glyph and the site icon.
+# the iOS AppIcon set (single-size dark default/dark/tinted, opaque; gen/apple is committed and
+# `ios-init` resets it), Android launcher icons, the menu-bar/tray templates, the companion glyph and the site icons.
 icons:
     scripts/render-brand.sh
 

@@ -11,29 +11,29 @@ import { requirements as deckRequirements } from '@/components/decks/requirement
 import { requirements as notebooksRequirements } from '@/components/notebooks/requirements'
 import { requirements as meetingRequirements } from '@/components/meeting/requirements'
 import { nodeTerminalRequirements } from '@/components/cloud/requirements'
-import { skillsRequirements, secretsRequirements } from '@/components/library/requirements'
+import { skillsRequirements } from '@/components/library/requirements'
 import { requirements as projectsRequirements } from '@/components/projects/requirements'
 // 97: the sidebar's grouped buttons (Agents, Projects, Library) and the route-backed tab rows under their pages.
 // URLs do not change; a tab IS a navigation to its route. Sky (2026-11-11): Skills is a Library tab and Tools is
 // Settings › Tools › MCP (143 R1 had both under Agents); Agents keeps the work, Library the content.
 // 223: the task board left Agents for Projects; `/tasks` URLs stay, now under the Projects row and band.
 
-import { BookOpen, Bot, CalendarClock, FlaskConical, FolderKanban, FolderOpen, Layers, ListChecks, Lock, type LucideIcon, Mic, Notebook, Presentation, Sparkles, StickyNote, Terminal } from 'lucide-react'
+import { BookOpen, CalendarClock, Feather, FlaskConical, FolderOpen, Layers, ListChecks, type LucideIcon, Mic, Notebook, Presentation, Pyramid, Sparkles, StickyNote, Terminal } from 'lucide-react'
 
 export type Group = 'agents' | 'projects' | 'library'
 
 /** A tab's route, as a literal so `navigate({ to })` type-checks. */
-export type Tab = '/agents' | '/projects' | '/tasks' | '/routines' | '/artifacts' | '/knowledge' | '/notes' | '/whiteboards' | '/decks' | '/terminals' | '/notebooks' | '/meetings' | '/skills' | '/secrets' | '/autoresearch'
+export type Tab = '/agents' | '/projects' | '/tasks' | '/routines' | '/artifacts' | '/knowledge' | '/notes' | '/whiteboards' | '/decks' | '/terminals' | '/notebooks' | '/meetings' | '/skills' | '/autoresearch'
 
 export const GROUPS: Record<Group, readonly { to: Tab; label: string; icon: LucideIcon; required: Requirements }[]> = {
   agents: [
-    { required: agentsRequirements, to: '/agents', label: 'Agents', icon: Bot },
+    { required: agentsRequirements, to: '/agents', label: 'Agents', icon: Feather },
     { required: routinesRequirements, to: '/routines', label: 'Routines', icon: CalendarClock },
     // 140 (Sky, 2026-10-08 23:58): the Study view sits next to Routines — a study is a routine-driven loop.
     { required: autoresearchRequirements, to: '/autoresearch', label: 'Autoresearch', icon: FlaskConical },
   ],
   projects: [
-    { required: projectsRequirements, to: '/projects', label: 'Projects', icon: FolderKanban },
+    { required: projectsRequirements, to: '/projects', label: 'Projects', icon: Pyramid },
     { required: tasksRequirements, to: '/tasks', label: 'Tasks', icon: ListChecks },
   ],
   // Artifacts first (Sky, 2026-09-27): the most-opened entry.
@@ -49,7 +49,6 @@ export const GROUPS: Record<Group, readonly { to: Tab; label: string; icon: Luci
     { required: nodeTerminalRequirements, to: '/terminals', label: 'Terminals', icon: Terminal },
     { required: notebooksRequirements, to: '/notebooks', label: 'Notebooks', icon: Notebook },
     { required: meetingRequirements, to: '/meetings', label: 'Meetings', icon: Mic },
-    { required: secretsRequirements, to: '/secrets', label: 'Secrets', icon: Lock },
   ],
 }
 
@@ -67,7 +66,7 @@ export const projectsLandingTab = (supported: (tab: { required: Requirements }) 
 export const groupOf = (pathname: string): Group | null =>
   (['agents', 'projects', 'library'] as const).find((g) => tabOf(g, pathname)) ?? null
 
-export type Section = 'talk' | 'workspace' | 'agents' | 'projects' | 'attention' | 'library' | 'meeting' | 'whiteboards' | 'decks' | 'costs' | 'settings' | null
+export type Section = 'talk' | 'workspace' | 'agents' | 'projects' | 'attention' | 'library' | 'vault' | 'meeting' | 'whiteboards' | 'decks' | 'costs' | 'settings' | null
 
 /** Which sidebar row `pathname` lights up; null for chats and the rest. */
 export const sectionOf = (pathname: string): Section => {
@@ -80,6 +79,7 @@ export const sectionOf = (pathname: string): Section => {
   if (pathname === '/meetings/new') return 'meeting'
   if (pathname === '/library' || pathname.startsWith('/library/')) return 'library'
   if (tabOf('library', pathname)) return 'library'
+  if (pathname === '/secrets' || pathname.startsWith('/secrets/') || pathname === '/vault' || pathname.startsWith('/vault/')) return 'vault'
   if (pathname === '/costs' || pathname.startsWith('/costs/')) return 'costs'
   // 188: Settings is a page now, its footer button lit like any row.
   if (pathname === '/settings' || pathname.startsWith('/settings/')) return 'settings'
@@ -93,5 +93,5 @@ export const pageTitle = (pathname: string): string | undefined => {
   const group = groupOf(pathname)
   if (group) return GROUPS[group].find((t) => t.to === pathname)?.label
   const section = sectionOf(pathname)
-  return section === 'attention' ? 'Inbox' : section === 'workspace' ? 'Workspace' : section === 'costs' ? 'Costs' : section === 'settings' ? 'Settings' : section === 'meeting' ? 'Start meeting' : undefined
+  return section === 'attention' ? 'Inbox' : section === 'workspace' ? 'Workspace' : section === 'vault' ? 'Vault' : section === 'costs' ? 'Costs' : section === 'settings' ? 'Settings' : section === 'meeting' ? 'Start meeting' : undefined
 }

@@ -720,26 +720,28 @@ impl Tool for DiscoverPeersTool {
         format!(
             "List the peers you may message: parent, children, siblings, other sessions of the same tree, \
              other owner roots, configured remote agents and contacts. Each row has the canonical address for send_message, \
-             a short name, kind, relationship, coarse state and capabilities, plus `activity` for local peers: \
+             a short name, kind, relationship, coarse state and capabilities, optional `project`, lineage (`parent` and \
+             `root` canonical `session:<uuid>` addresses for child sessions), plus `activity` for local peers: \
              `state` (idle|running|approval|awaiting|error|cancelled|stored), `last_active` (the last input or stop, \
-             not a heartbeat), `turn_secs`, `jobs`, `ptys`, `children`, `stalled_secs` (an ACP child whose \
-             harness has sent no session update for the configured time; wait on it with wait_peer); remote peers have none. `engine` names the \
-             engine a session lives on; a session owned by another engine of the mesh has state `remote` (its \
-             activity is unknown here; send_message still reaches it). A contact (another person's theuth, tag \
-             `contact`) is `peer:<contact>`, and each chat or agent it shares with you is its own row \
-             `peer:<contact>/<export>` (title = its description; tags `contact`, `chat` or `agent`, and `allowed`, \
-             `ask_first` — the first message waits until its owner presses Allow, then goes through — or \
-             `unavailable`). `title` is filled only \
-             for your own tree (parent, children, siblings, ancestors, descendants); `tags` (short keywords the title \
-             model assigned, e.g. `[rust, merge]`) come with every local peer, empty until it has a model-written title, \
-             and say what a peer is working on so you can tell which are relevant to you. Rows come in three groups: \
+             not a heartbeat), `turn_secs`, `jobs`, `ptys`, `children`, `working_children` (live working descendants), \
+             `stalled_secs` (an ACP child whose harness has sent no session update for the configured time; wait on it \
+             with wait_peer); remote peers have none. `engine` names the engine a session lives on; a session owned by \
+             another engine of the mesh has state `remote` (its activity is unknown here; send_message still reaches it). \
+             A contact (another person's theuth, tag `contact`) is `peer:<contact>`, and each chat or agent it shares with \
+             you is its own row `peer:<contact>/<export>` (title = its description; tags `contact`, `chat` or `agent`, and \
+             `allowed`, `ask_first` — the first message waits until its owner presses Allow, then goes through — or \
+             `unavailable`). `title` is filled for every permitted session with a non-empty title; `tags` (short keywords \
+             the title model assigned, e.g. `[rust, merge]`) come with every local peer, empty until it has a model-written \
+             title. `query` splits on whitespace and matches case-insensitively when every term appears in at least one of \
+             title, project, tags, name, address, or engine, ranking rows whose title matches all terms first and placing \
+             a root before its own children when both match. Without `query`, rows come in three groups: \
              your own tree, then contacts with their shared rows (at most 8 per contact; the contact's row then reads \
              `+N more: discover_peers(kind=\"contact\", query=\"<contact>\")`), then everything else; inside each, \
              working rows first, then most recently active. `active_only` keeps contacts and the peers with a \
-             turn in flight or a running job/PTY (never a `remote` session); `kind` keeps one kind (`contact`: every \
-             contact row, uncapped). A contact that gave you full access lists its newest sessions under `peer:<contact>`; \
-             discover_peers(kind=\"contact\", query=\"<contact>\") walks all of them with `cursor`. Each is \
-             `peer:<contact>/session:<uuid>`; send_message reaches the ones with `send`. \
+             turn in flight, a running job/PTY, or a working live descendant (never a `remote` session); `kind` keeps one \
+             kind (`contact`: every contact row, uncapped). A contact that gave you full access lists its newest sessions \
+             under `peer:<contact>`; discover_peers(kind=\"contact\", query=\"<contact>\") walks all of them with `cursor`. \
+             Each is `peer:<contact>/session:<uuid>`; send_message reaches the ones with `send`. \
              Default {DISCOVER_DEFAULT_LIMIT} rows, max {DISCOVER_MAX_LIMIT}; pass `cursor` for the \
              next page. Listing wakes nobody; it may refresh the contacts' shared lists in the background."
         )
@@ -797,9 +799,21 @@ impl Tool for DiscoverPeersTool {
                         if a.children > 0 {
                             s.push_str(&format!(" children={}", a.children));
                         }
+                        if a.working_children > 0 {
+                            s.push_str(&format!(" working_children={}", a.working_children));
+                        }
                         if let Some(at) = a.last_active {
                             s.push_str(&format!(" last_active={}", at.to_rfc3339()));
                         }
+                    }
+                    if let Some(parent) = &p.parent {
+                        s.push_str(&format!(" parent={parent}"));
+                    }
+                    if let Some(root) = &p.root {
+                        s.push_str(&format!(" root={root}"));
+                    }
+                    if let Some(project) = &p.project {
+                        s.push_str(&format!(" project={project:?}"));
                     }
                     if (p.state == crate::communication::PeerState::Remote
                         || crate::communication::network::access::is_session_row(p))

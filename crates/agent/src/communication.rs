@@ -377,6 +377,10 @@ pub struct PeerActivity {
     pub ptys: u16,
     /// Descendants with a live actor.
     pub children: u16,
+    /// Live descendants currently working (running/approval/awaiting or running jobs/PTYs).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub working_children: u16,
     /// 155 §5.5: seconds since the child's open stall episode began; `None`
     /// when it is not stalled (or not an ACP child).
     #[serde(default)]
@@ -385,15 +389,15 @@ pub struct PeerActivity {
 }
 
 impl PeerActivity {
-    /// Working now: a turn in flight or a running job/PTY (62 §3.4 `active_only`).
+    /// Working now: a turn in flight, a running job/PTY, or a working live descendant
+    /// (62 §3.4 `active_only`).
     pub fn active(&self) -> bool {
-        self.state.working() || self.jobs + self.ptys > 0
+        self.state.working() || self.jobs + self.ptys > 0 || self.working_children > 0
     }
 }
 
-/// One row of the permitted directory (§5.1). No title, brief, cwd, model,
-/// tools or transcript of another root; `name` is the same-tree brief name
-/// or the owner's explicit alias.
+/// One row of the permitted directory (§5.1): canonical address, display name,
+/// lineage (`parent`/`root`), `title`, `project`, `tags`, and liveness detail.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct PeerInfo {
@@ -416,7 +420,7 @@ pub struct PeerInfo {
     /// Liveness detail (62 §0.7); `None` for a remote peer (a card is not a heartbeat).
     #[serde(default)]
     pub activity: Option<PeerActivity>,
-    /// Session title, only for the caller's own tree (parent, child, sibling, ancestor, descendant).
+    /// Session title for every permitted session whose trimmed title is non-empty; `None` when untitled.
     #[serde(default)]
     pub title: Option<String>,
     /// The title model's keywords for the session (07 §15 as-built): every
@@ -434,6 +438,18 @@ pub struct PeerInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub reachable: Option<bool>,
+    /// Project the session belongs to, if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project: Option<String>,
+    /// Canonical address (`session:<uuid>`) of this session's parent, when it is a child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub parent: Option<String>,
+    /// Canonical address (`session:<uuid>`) of this session's root, when it differs from itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub root: Option<String>,
 }
 
 /// Reply to [`ListPeers`] / `discover_peers`: one page after permission filtering.

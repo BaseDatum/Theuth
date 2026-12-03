@@ -15,10 +15,7 @@ import { Composer } from '@/components/chat/Composer'
 import { Header } from '@/components/chat/Header'
 import { Transcript } from '@/components/chat/Transcript'
 import { CodeMapPane } from '@/components/codemap/CodeMapHost'
-import { Orb } from '@/components/talk/Orb'
-import { VoiceWave } from '@/components/voice/VoiceWave'
-import { useTalkWave } from '@/components/talk/wave'
-import { Subtitles } from '@/components/talk/Subtitles'
+import { TalkColumn, canCancelTalkOnEsc, useTalkSession } from '@/components/talk/TalkColumn'
 import { useInsideTile, useTileClose } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetClose, SheetContent, SheetTitle } from '@/components/ui/sheet'
@@ -55,10 +52,9 @@ function TalkRoute() {
   const api = useApi()
   const navigate = useNavigate()
   const mobile = useIsMobile()
-  const t = talk.useTalk()
+  const talkView = useTalkSession(session)
+  const { talk: t, here, elsewhere, state, otherTitle } = talkView
   const title = useSessionField(session, 'title')
-  const activity = useSessionField(session, 'activity')
-  const otherTitle = useSessionField(t.session ?? '', 'title')
   useSessionLoad(session)
   const [open, setOpen] = useState(() => transcriptPref(session))
   useEffect(() => saveTranscriptPref(session, open), [session, open])
@@ -79,20 +75,6 @@ function TalkRoute() {
     })
     return () => stop?.()
   }, [session])
-
-  /** The talk runs on this session (started here or attached via `talk_status`). */
-  const here = t.phase !== 'off' && t.session === session
-  /** …or on another one: the daemon holds one talk. */
-  const elsewhere = t.phase !== 'off' && t.session !== null && t.session !== session
-  const state = here ? t.state : 'idle'
-  const orb = talk.orbState(state)
-  // 82 §D: the band under the orb, off the talk's live frames (`components/talk/wave.ts`).
-  const { wave, source } = useTalkWave(here, state)
-
-  const toggle = () => {
-    if (here) void talk.stop(api)
-    else if (!elsewhere) void talk.start(api, session)
-  }
 
   // In a pane, the conversation ending here (the orb, the chat's End talk, ⌘T) closes the pane: the chat beside it stays.
   const was = useRef(here)
@@ -129,7 +111,7 @@ function TalkRoute() {
       const el = e.target
       if (inTile && !(el instanceof Node && centre.current?.contains(el))) return
       if (el instanceof HTMLElement && (el.isContentEditable || el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return
-      if (here && state !== 'listening' && state !== 'idle') {
+      if (canCancelTalkOnEsc(here, state)) {
         void api.cancel(session)
         return
       }
@@ -162,13 +144,6 @@ function TalkRoute() {
     return () => ro.disconnect()
   }, [])
 
-  const caption = here ? t.degraded : null
-  // A2: the turn's phase, muted, above the orb (`talk.phaseLine`).
-  const phase = here ? talk.phaseLine(state, activity === 'tool', t.subs.agent !== '') : ''
-  // A4: what the tap does now, below the subtitles.
-  const hint = elsewhere ? null : talk.orbHint(state)
-  const label = here ? 'Stop talking' : elsewhere ? `Talking in ${otherTitle || 'another chat'}` : 'Start talking'
-
   const transcript = (
     <>
       <Transcript key={`t:${session}`} session={session} />
@@ -199,16 +174,8 @@ function TalkRoute() {
             {open ? <ChevronLeft className="size-4" /> : <ChevronRight className="size-4" />}
           </button>
         )}
-        <div ref={centre} className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-10 px-4 pb-8">
-          <p aria-live="polite" className={cn('h-[1lh] text-center text-xs text-fg-tertiary transition-opacity duration-150 motion-reduce:transition-none', phase ? 'opacity-100' : 'opacity-0')}>
-            {phase}
-          </p>
-          <Orb state={orb} size={size} onClick={toggle} label={label} />
-          <VoiceWave state={wave} source={source} label="Voice level" className={cn('shrink-0', size >= 320 ? 'h-16' : 'h-14')} style={{ width: size }} />
-          <Subtitles agent={here ? t.subs.agent : ''} user={here ? t.subs.user : ''} caption={caption} />
-          <p className={cn('h-[1lh] text-center text-xs text-fg-tertiary transition-opacity duration-150 motion-reduce:transition-none', hint ? 'opacity-100' : 'opacity-0')}>
-            {hint}
-          </p>
+        <div ref={centre} className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center px-4 pb-8">
+          <TalkColumn view={talkView} size={size} />
           {elsewhere && t.session && (
             <Link
               to="/talk/$session"

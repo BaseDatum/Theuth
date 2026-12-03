@@ -1,10 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useRouterState } from '@tanstack/react-router'
 import {
-  AppWindow,
   ArrowLeft,
   ChevronRight,
-  Columns2,
   FolderOpen,
   Layers,
   Library,
@@ -47,7 +45,7 @@ import { requirements as whiteboardRequirements } from '@/components/whiteboard/
 import { useCreateWhiteboard, useWhiteboards } from '@/components/whiteboard/useWhiteboards'
 import { GROUPS, sectionOf } from '@/lib/nav'
 import { notify as toast } from '@/lib/notify'
-import { type DragPayload, type DropPlacement, INSET_TARGET, usePanes } from '@/lib/panes'
+import { type DragPayload, type DropPlacement, usePanes } from '@/lib/panes'
 import { canPopout, openPopout, type PopoutTarget } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -63,6 +61,14 @@ import {
   terminalNodes,
 } from './CreateTerminal'
 import { CLOSE_DELAY, POPOVER_CAP } from './Rail'
+import {
+  currentPaneTarget,
+  openInPaneBeside,
+  SIDEBAR_ROW_ACTION_CLASS,
+  SidebarRowActions,
+} from './SidebarRowActions'
+
+export { currentPaneTarget }
 
 export type OpenMode = 'beside' | 'replace' | 'tab' | 'window'
 export type LibraryItemKind = 'note' | 'board' | 'deck' | 'terminal'
@@ -85,8 +91,7 @@ export type LibraryRowItem = LibraryNewItem | LibraryRecentItem
 const POP_ROW =
   'flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-fg-secondary outline-hidden hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-[highlighted=true]:bg-accent data-[highlighted=true]:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 pointer-coarse:h-10'
 
-const ROW_ACTION =
-  'flex size-6 shrink-0 items-center justify-center rounded-md text-fg-tertiary outline-hidden hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground disabled:pointer-events-none disabled:opacity-40'
+const ROW_ACTION = SIDEBAR_ROW_ACTION_CLASS
 
 /** Map modifier keys on click or Enter to one of the four Library open modes. */
 export function resolveOpenMode(e: {
@@ -99,12 +104,6 @@ export function resolveOpenMode(e: {
   if (e.metaKey || e.ctrlKey) return 'replace'
   if (e.altKey) return 'tab'
   return 'beside'
-}
-
-/** Current pane anchor used for beside/replace/tab placement. */
-export function currentPaneTarget(): string {
-  const { selected, focused, leaves } = usePanes.getState()
-  return (selected && leaves.includes(selected) ? selected : null) ?? focused ?? leaves[0] ?? INSET_TARGET
 }
 
 /** Convert an `OpenMode` (other than `'window'`) into a `DropPlacement` targeting the current pane. */
@@ -274,57 +273,26 @@ function RowHoverButtons({
   onMenuOpenChange(open: boolean): void
   extra?: ReactNode
 }) {
-  const allowWindow = canPopout()
   return (
-    <div
-      className={cn(
-        'flex shrink-0 items-center gap-0.5',
-        'pointer-fine:opacity-0 pointer-fine:group-hover/lib-row:opacity-100 pointer-fine:group-focus-within/lib-row:opacity-100',
-        menuOpen && 'pointer-fine:opacity-100',
+    <SidebarRowActions
+      disabled={disabled}
+      tabIndex={-1}
+      group="lib-row"
+      actionAttr="library"
+      forceVisible={menuOpen}
+      extra={extra}
+      onOpenPane={() => onOpen('beside')}
+      onOpenWindow={() => onOpen('window')}
+      wrapPaneButton={(button) => (
+        <OpenModeMenu
+          open={menuOpen}
+          onOpenChange={onMenuOpenChange}
+          onSelect={onOpen}
+          title={title}
+          trigger={button}
+        />
       )}
-    >
-      {extra}
-      <OpenModeMenu
-        open={menuOpen}
-        onOpenChange={onMenuOpenChange}
-        onSelect={onOpen}
-        title={title}
-        trigger={
-          <button
-            type="button"
-            tabIndex={-1}
-            disabled={disabled}
-            aria-label="Open in new pane"
-            title="Open in new pane"
-            data-library-action="pane"
-            className={ROW_ACTION}
-            onClick={(e) => {
-              e.stopPropagation()
-              onOpen('beside')
-            }}
-          >
-            <Columns2 className="size-3.5" aria-hidden />
-          </button>
-        }
-      />
-      {allowWindow && (
-        <button
-          type="button"
-          tabIndex={-1}
-          disabled={disabled}
-          aria-label="Open in new window"
-          title="Open in new window"
-          data-library-action="window"
-          className={ROW_ACTION}
-          onClick={(e) => {
-            e.stopPropagation()
-            onOpen('window')
-          }}
-        >
-          <AppWindow className="size-3.5" aria-hidden />
-        </button>
-      )}
-    </div>
+    />
   )
 }
 
@@ -1031,19 +999,37 @@ export function LibraryPopoverBody({
       </div>
 
       <div className="mt-1 border-t border-border-subtle pt-1">
-        <button
-          type="button"
-          data-library-footer
-          className={cn(POP_ROW, 'h-7 text-xs text-fg-secondary')}
-          {...dragFullLibrary}
-          onClick={() => {
-            finishOpen()
-            void navigate({ to: libraryPath })
-          }}
-        >
-          <FolderOpen className="size-3.5 shrink-0 text-fg-tertiary" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">Open full Library</span>
-        </button>
+        <div className="group/lib-row relative flex items-center gap-0.5 rounded-md">
+          <button
+            type="button"
+            data-library-footer
+            className={cn(POP_ROW, 'h-7 flex-1 text-xs text-fg-secondary')}
+            {...dragFullLibrary}
+            onClick={() => {
+              finishOpen()
+              void navigate({ to: libraryPath })
+            }}
+          >
+            <FolderOpen className="size-3.5 shrink-0 text-fg-tertiary" aria-hidden />
+            <span className="min-w-0 flex-1 truncate">Open full Library</span>
+          </button>
+          <SidebarRowActions
+            name="Library"
+            tabIndex={-1}
+            group="lib-row"
+            onOpenPane={() => {
+              finishOpen()
+              openInPaneBeside({ kind: 'view', path: libraryPath, title: 'Library' }, navigate, {
+                isMobile,
+                fallback: () => void navigate({ to: libraryPath }),
+              })
+            }}
+            onOpenWindow={() => {
+              finishOpen()
+              void openPopout({ kind: 'page', path: libraryPath })
+            }}
+          />
+        </div>
         <div
           className="px-2 pt-1 pb-0.5 text-[10px] text-fg-tertiary"
           data-library-hint
@@ -1078,10 +1064,12 @@ function useDragHideClose(open: boolean, close: () => void) {
   return dragging
 }
 
-/** Expanded sidebar Library row: click opens the Library popover; drag opens the unified Library view pane. */
+/** Expanded sidebar Library row: click opens the Library popover; hover/focus actions open `/library` in a new pane or window; drag opens the unified Library view pane. */
 export function LibraryRow({ className }: { className?: string }) {
   const libraryTab = useLibraryLanding()
   const active = useLibrarySectionActive()
+  const navigate = useNavigate()
+  const { isMobile, setOpenMobile } = useSidebar()
   const [open, setOpen] = useState(false)
   const path = '/library'
   const drag = useViewDrag(path, 'Library')
@@ -1090,7 +1078,7 @@ export function LibraryRow({ className }: { className?: string }) {
   if (!libraryTab) return null
 
   return (
-    <SidebarMenuItem data-tour="nav-library">
+    <SidebarMenuItem className="group/popout-row" data-tour="nav-library">
       <Popover
         open={open}
         onOpenChange={(next) => {
@@ -1110,7 +1098,7 @@ export function LibraryRow({ className }: { className?: string }) {
           <SidebarMenuButton
             type="button"
             isActive={active}
-            className={className}
+            className={cn(className, canPopout() ? 'pr-14' : 'pr-8')}
             aria-label="Library"
             {...drag}
             onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
@@ -1135,6 +1123,22 @@ export function LibraryRow({ className }: { className?: string }) {
           <LibraryPopoverBody open={open} libraryPath={path} onClose={() => setOpen(false)} />
         </PopoverContent>
       </Popover>
+      <SidebarRowActions
+        name="Library"
+        className="absolute top-1.5 right-1.5 z-10"
+        onOpenPane={() => {
+          setOpen(false)
+          if (isMobile) setOpenMobile(false)
+          openInPaneBeside({ kind: 'view', path, title: 'Library' }, navigate, {
+            isMobile,
+            fallback: () => void navigate({ to: path }),
+          })
+        }}
+        onOpenWindow={() => {
+          setOpen(false)
+          void openPopout({ kind: 'page', path })
+        }}
+      />
     </SidebarMenuItem>
   )
 }

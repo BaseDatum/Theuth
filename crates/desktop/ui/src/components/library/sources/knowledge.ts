@@ -1,12 +1,14 @@
+import { useQuery } from '@tanstack/react-query'
 import { BookOpen } from 'lucide-react'
 import { useMemo } from 'react'
 import { requirements as knowledgeRequirements } from '@/components/knowledge/requirements'
 import { changedByDreaming } from '@/components/knowledge/status'
-import { useKnowledgeList } from '@/components/knowledge/Tree'
 import { toRef } from '@/lib/attach'
+import { queryKeys } from '@/lib/rpc'
+import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
-import { parseDateMs } from './helpers'
+import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS, parseDateMs } from './helpers'
 
 export const knowledgeSource: LibrarySource = {
   type: 'knowledge',
@@ -15,12 +17,18 @@ export const knowledgeSource: LibrarySource = {
   icon: BookOpen,
   tint: 'bg-[var(--project-faience)]/14 text-[var(--project-faience)]',
   useRows(ctx: LibrarySourceContext): LibrarySourceResult {
+    const hasKnowledgeQuery = useQuerySupport(['knowledge_list'])
     const canKnowledge = supports(ctx.discovery, knowledgeRequirements)
-    const knowledgeQ = useKnowledgeList()
+    const knowledgeQ = useQuery({
+      ...LIBRARY_QUERY_OPTIONS,
+      enabled: canKnowledge && hasKnowledgeQuery,
+      queryKey: queryKeys.knowledgeList,
+      queryFn: () => ctx.api.knowledge_list(null, null, null, 100000),
+    })
 
     const rows = useMemo<LibraryRow[]>(() => {
-      if (!canKnowledge) return []
-      return (knowledgeQ.data ?? []).map((m) => {
+      if (!canKnowledge || !knowledgeQ.data?.length) return EMPTY_ROWS
+      return knowledgeQ.data.map((m) => {
         const dreaming = changedByDreaming(m)
         const statusText = m.status && m.status !== 'tidy' ? m.status : null
         const metaParts = [m.id, statusText].filter(Boolean)
@@ -42,12 +50,12 @@ export const knowledgeSource: LibrarySource = {
       })
     }, [canKnowledge, knowledgeQ.data, ctx.navigate])
 
-    return {
-      rows,
-      loading: canKnowledge && knowledgeQ.isPending,
-      fetching: canKnowledge && knowledgeQ.isFetching,
-      error: knowledgeQ.error ?? undefined,
-      available: canKnowledge,
-    }
+    const loading = canKnowledge && knowledgeQ.isPending
+    const fetching = canKnowledge && knowledgeQ.isFetching
+    const error = knowledgeQ.error ?? undefined
+    return useMemo(
+      () => ({ rows, loading, fetching, error, available: canKnowledge }),
+      [rows, loading, fetching, error, canKnowledge],
+    )
   },
 }

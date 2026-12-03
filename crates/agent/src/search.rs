@@ -158,8 +158,8 @@ impl Cache {
 /// Characters of context around the matched span.
 const SNIPPET_CHARS: usize = 160;
 
-/// A title hit outranks a body hit of the same score band.
-const TITLE_BOOST: u32 = 32;
+/// A title hit always outranks any body hit.
+const TITLE_BOOST: u32 = 1_000_000;
 
 /// What matched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -219,6 +219,14 @@ pub struct SearchHit {
     /// found here.
     #[serde(default)]
     pub archived: bool,
+    /// Parent session id when this session is a child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub parent: Option<SessionId>,
+    /// Root session id when this session is a child (differs from `session`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub root: Option<SessionId>,
 }
 
 struct Title {
@@ -227,6 +235,8 @@ struct Title {
     created_at: String,
     updated_at: String,
     archived: bool,
+    parent: Option<SessionId>,
+    root: Option<SessionId>,
     /// First user line of the transcript, the display title of a title-less session.
     first_line: Option<String>,
 }
@@ -295,14 +305,18 @@ impl Index {
             .search_titles()
             .await?
             .into_iter()
-            .map(|(id, title, created_at, updated_at, archived)| Title {
-                first_line: first_lines.remove(&id),
-                id,
-                title: SearchText::new(title),
-                created_at,
-                updated_at,
-                archived,
-            })
+            .map(
+                |(id, title, created_at, updated_at, archived, parent, root)| Title {
+                    first_line: first_lines.remove(&id),
+                    id,
+                    title: SearchText::new(title),
+                    created_at,
+                    updated_at,
+                    archived,
+                    parent,
+                    root,
+                },
+            )
             .collect();
         Ok(Index { titles, docs })
     }
@@ -335,8 +349,9 @@ impl Index {
             if c.kind == HitKind::Message {
                 *counts.entry(c.session).or_insert(0) += 1;
             }
+            let key = |x: &Candidate<'a>| (x.kind == HitKind::Title, x.score);
             match best.get(&c.session) {
-                Some(prev) if prev.score >= c.score => {}
+                Some(prev) if key(prev) >= key(&c) => {}
                 _ => {
                     best.insert(c.session, c);
                 }
@@ -374,8 +389,9 @@ impl Index {
         ranked.sort_by(|a, b| {
             let ua = by_id.get(&a.session).map(|t| t.updated_at.as_str());
             let ub = by_id.get(&b.session).map(|t| t.updated_at.as_str());
-            b.score
-                .cmp(&a.score)
+            (b.kind == HitKind::Title)
+                .cmp(&(a.kind == HitKind::Title))
+                .then_with(|| b.score.cmp(&a.score))
                 .then_with(|| ub.cmp(&ua))
                 .then_with(|| a.session.0.cmp(&b.session.0))
         });
@@ -404,6 +420,8 @@ impl Index {
                     updated_at: t.map(|t| t.updated_at.clone()).unwrap_or_default(),
                     context_removed: c.removed,
                     archived: t.is_some_and(|t| t.archived),
+                    parent: t.and_then(|t| t.parent),
+                    root: t.and_then(|t| t.root),
                 }
             })
             .collect()
@@ -439,6 +457,8 @@ mod tests {
                     created_at: "2026-09-01T00:00:00Z".to_owned(),
                     updated_at: format!("2026-09-{:02}T00:00:00Z", i + 1),
                     archived: false,
+                    parent: None,
+                    root: None,
                     first_line: docs
                         .iter()
                         .find(|(s, seq, _)| s == id && *seq >= 0)
@@ -545,6 +565,43 @@ mod tests {
         assert_eq!(hits[1].kind, HitKind::Message);
         assert_eq!(hits[1].seq, Some(10));
         assert_eq!(hits[1].role, Some(HitRole::User));
+
+        // R5: multi-word title hit must outrank a body dense with the same words,
+        // and child hits carry parent and root.
+        let mut idx2 = index(
+            &[(10, "Terminal history as artifacts"), (20, "unrelated")],
+            &[
+                (
+                    20,
+                    1,
+                    "Terminal history as artifacts: Terminal history as artifacts — full spec for Terminal history as artifacts",
+                ),
+                (
+                    20,
+                    2,
+                    "More notes about Terminal history as artifacts in the body",
+                ),
+                (
+                    10,
+                    1,
+                    "Terminal history as artifacts discussed here as well",
+                ),
+            ],
+        );
+        idx2.titles[1].parent = Some(sid(10));
+        idx2.titles[1].root = Some(sid(10));
+        let hits2 = idx2.search("Terminal history as artifacts", 10);
+        assert_eq!(hits2.len(), 2);
+        assert_eq!(hits2[0].session, sid(10));
+        assert_eq!(hits2[0].kind, HitKind::Title);
+        assert_eq!(hits2[0].matches, 1);
+        assert_eq!(hits2[0].parent, None);
+        assert_eq!(hits2[0].root, None);
+        assert_eq!(hits2[1].session, sid(20));
+        assert_eq!(hits2[1].kind, HitKind::Message);
+        assert_eq!(hits2[1].matches, 2);
+        assert_eq!(hits2[1].parent, Some(sid(10)));
+        assert_eq!(hits2[1].root, Some(sid(10)));
     }
 
     #[test]
@@ -653,6 +710,21 @@ mod tests {
         assert_eq!(ready.hits[0].session, id);
 
         store.set_title(id, "release notes").await.unwrap();
+        let child = SessionId::new();
+        store
+            .create_session(child, "m", Some(id), Some("kid"), None)
+            .await
+            .unwrap();
+        store.set_title(child, "release notes child").await.unwrap();
+        let grandchild = SessionId::new();
+        store
+            .create_session(grandchild, "m", Some(child), Some("grand"), None)
+            .await
+            .unwrap();
+        store
+            .set_title(grandchild, "release notes grandchild")
+            .await
+            .unwrap();
         assert_eq!(
             settled("release").await.hits.len(),
             0,
@@ -660,7 +732,15 @@ mod tests {
         );
         cache.invalidate();
         assert_eq!(page("release").await.unwrap().state, PageState::Indexing);
-        assert_eq!(settled("release").await.hits.len(), 1);
+        let hits = settled("release").await.hits;
+        assert_eq!(hits.len(), 3);
+        let by = |s: SessionId| hits.iter().find(|h| h.session == s).unwrap();
+        assert_eq!((by(id).parent, by(id).root), (None, None));
+        assert_eq!((by(child).parent, by(child).root), (Some(id), Some(id)));
+        assert_eq!(
+            (by(grandchild).parent, by(grandchild).root),
+            (Some(child), Some(id))
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }
