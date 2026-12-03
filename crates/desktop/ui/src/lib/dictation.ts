@@ -78,7 +78,7 @@ export function applyEvent(s: State, e: VoiceEvent): State {
       if (!a) return { ...s, elsewhere: true }
       // Ours: the id we got back, or the one still pending because the event beat the RPC reply.
       if (a.id === e.id || (a.id === '' && s.phase === 'starting'))
-        return { ...s, phase: 'dictating', active: { ...a, id: e.id } }
+        return { ...s, phase: 'dictating', active: { ...a, id: e.id }, elsewhere: false }
       return s
     }
     case 'DictationLevel':
@@ -109,14 +109,18 @@ export function applyEvent(s: State, e: VoiceEvent): State {
 let state: State = { model: { state: 'loading' }, active: null, phase: 'idle', elsewhere: false }
 /** Esc pressed: the finish hands back `before + after` instead of the region. */
 let discarding = false
+/** Monotonic generation of the current local `start()` call so a superseded async start is a no-op. */
+let gen = 0
+/** A locally superseded dictation's id whose late `DictationStarted` (if still starting) must not be adopted. */
+let ignoredStartId: string | null = null
 const subs = new Set<() => void>()
 const finishers = new Set<(r: Finish, owner: symbol | null) => void>()
 
 /**
  * What `onFinish` hands the surface: the splice, the dictation's id (for `correction`; `''` when Esc discarded it —
- * §6.1 reports nothing for a discard), and whether "send it" was said.
+ * §6.1 reports nothing for a discard), whether "send it" was said, and whether another local surface took over.
  */
-export type Finish = Splice & { id: string; send: boolean }
+export type Finish = Splice & { id: string; send: boolean; takenOver?: boolean }
 
 /**
  * The value a finished dictation lands (153 §7.4): Esc → `before + after`; else the shaped splice. `send` when a
@@ -227,7 +231,7 @@ export function setModel(model: ModelState): void {
   set({ ...state, model })
 }
 
-/** Why the button is disabled, or `null` when dictation can start. */
+/** Why the button is disabled, or `null` when dictation can start (another active dictation is taken over on press). */
 export function reason(s: State): string | null {
   const m = s.model
   if (m.state === 'loading') return 'Dictation model loading…'
@@ -236,7 +240,6 @@ export function reason(s: State): string | null {
     const path = m.message.match(/\S*\/\S*/)?.[0]
     return path ? `Dictation model missing (${path})` : `Dictation model failed: ${m.message}`
   }
-  if (s.elsewhere) return 'Dictating elsewhere'
   return null
 }
 
@@ -252,18 +255,18 @@ export type Box = { dict: State; dictating: boolean; reason: string | null; togg
 export function useBox(
   api: Api | null,
   value: string,
-  onChange: (v: string, caret: number) => void,
+  onChange: (v: string, caret: number, takenOver?: boolean) => void,
   ref: RefObject<HTMLInputElement | HTMLTextAreaElement | null>,
   mic: boolean,
 ): Box {
   const dict = useDictation()
   const ownerToken = useRef(Symbol('box')).current
   const dictating = dict.active !== null && dict.active.owner === ownerToken
-  const why = reason(dict) ?? (dict.active !== null && !dictating ? 'Dictating in another box' : null)
+  const why = reason(dict)
   useEffect(
     () =>
-      onFinish(({ value, caret }, owner) => {
-        if (owner === ownerToken) onChange(value, caret)
+      onFinish(({ value, caret, takenOver }, owner) => {
+        if (owner === ownerToken) onChange(value, caret, takenOver)
       }),
     [onChange, ownerToken],
   )
@@ -274,12 +277,11 @@ export function useBox(
       if (live.phase === 'dictating') void stop(api)
       return
     }
-    const liveWhy = reason(live) ?? (live.active !== null ? 'Dictating in another box' : null)
+    const liveWhy = reason(live)
     if (liveWhy) {
       toast(liveWhy)
       return
     }
-    if (live.phase !== 'idle' || live.active !== null) return
     const { before, after } = anchor(ref.current?.value ?? value, ref.current?.selectionStart ?? null, ref.current?.selectionEnd ?? null)
     void start(api, before, after, mic, false, [], ownerToken)
   }
@@ -307,6 +309,8 @@ function handle(e: VoiceEvent): void {
     for (const cb of suggestionSubs) cb()
     return
   }
+  if (e.type === 'DictationStarted' && ignoredStartId !== null && e.id === ignoredStartId) return
+  if (e.type === 'DictationFinished' && ignoredStartId !== null && e.id === ignoredStartId) ignoredStartId = null
   const prev = state
   const next = applyEvent(prev, e)
   set(next)
@@ -316,6 +320,7 @@ function handle(e: VoiceEvent): void {
     if (u) for (const cb of textSubs) cb(e.utterance, u, next.active.owner ?? null)
   }
   if (e.type !== 'DictationFinished' || !prev.active || next.active) return
+  gen++
   teardownCapture()
   const owner = prev.active.owner ?? null
   const r = finish(prev.active, discarding)
@@ -380,28 +385,53 @@ export async function start(
   commands: string[] = [],
   owner: symbol | null = null,
 ): Promise<string | null> {
-  if (state.active) return null
+  if (state.active && state.active.owner === owner) return null
+  let prevId: string | null = null
+  let prevFinish: Finish | null = null
+  let prevOwner: symbol | null = null
+  if (state.active) {
+    const prev = state.active
+    prevId = prev.id || null
+    if (prevId) ignoredStartId = prevId
+    teardownCapture()
+    prevOwner = prev.owner ?? null
+    prevFinish = { ...finish(prev, discarding), takenOver: true }
+    discarding = false
+  }
+  const myGen = ++gen
   const pressed = Date.now()
   set({
     ...state,
     phase: 'starting',
+    elsewhere: false,
     active: { id: '', before, after, utts: [], levels: [], startedAt: pressed, device: null, owner },
   })
+  if (prevFinish) for (const cb of finishers) cb(prevFinish, prevOwner)
   let id: string | null = null
   try {
     const c = mic ? await openTap('dictate') : null
+    if (gen !== myGen) {
+      if (c) closeTap(c)
+      return null
+    }
     if (c) capture = c
     const sid = await api.dictation_start(c ? c.ctx.sampleRate : null, startOpts(commands, Date.now() - pressed))
+    if (gen !== myGen) {
+      if (!snapshot().active) void api.dictation_stop(sid).catch(() => undefined)
+      return null
+    }
     id = sid
-    // `state` was narrowed to `active: null` above and TS keeps that across calls; read it fresh.
+    // `state` was narrowed above and TS keeps that across calls; read it fresh.
     const a = snapshot().active
     if (a?.id === '') set({ ...state, active: { ...a, id: sid } })
     // Mic → tap → 100 ms i16 batches → `dictation_audio`; a failed push is dropped.
-    if (c) await wireTap(c, (b64) => void api.dictation_audio(sid, b64).catch(() => undefined), () => capture === c)
+    if (c) await wireTap(c, (b64) => void api.dictation_audio(sid, b64).catch(() => undefined), () => capture === c && gen === myGen)
   } catch (e) {
+    if (gen !== myGen) return null
     teardownCapture()
     // The daemon already holds the slot: hand it back; its `Finished` finds nothing active here and is ignored.
     if (id !== null) void api.dictation_stop(id).catch(() => undefined)
+    else if (prevId !== null) void api.dictation_stop(prevId).catch(() => undefined)
     discarding = false
     set({ ...state, phase: 'idle', active: null })
     const message = e instanceof Error ? e.message : String(e)

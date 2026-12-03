@@ -34,13 +34,15 @@ export function splitLayout(className?: string): [box: string, field: string] {
  * dictating, so the tracker is first pointed at something else, then the prototype setter writes the real value
  * behind its back and the bubbled `input` event lands. A plain field just holds the value.
  */
-export function setFieldValue(el: Field, value: string, caret: number): void {
+export function setFieldValue(el: Field, value: string, caret: number, focus = true): void {
   el.value = value === '' ? ' ' : ''
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
   Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, value)
   el.dispatchEvent(new Event('input', { bubbles: true }))
-  el.focus()
-  el.setSelectionRange(caret, caret)
+  if (focus) {
+    el.focus()
+    el.setSelectionRange(caret, caret)
+  }
 }
 
 export type FieldDictation = dictation.Box & {
@@ -57,9 +59,9 @@ export function useFieldDictation(ref: RefObject<Field | null>, value: string | 
   const api = useConnection((s) => s.api)
   const mic = useEngines((s) => s.active) !== LOCAL
   const finish = useCallback(
-    (v: string, caret: number) => {
+    (v: string, caret: number, takenOver?: boolean) => {
       if (onText) onText(v)
-      else if (ref.current) setFieldValue(ref.current, v, caret)
+      else if (ref.current) setFieldValue(ref.current, v, caret, !takenOver)
     },
     [ref, onText],
   )
