@@ -1208,17 +1208,59 @@ fn ct_doc_hint(ct: Option<&str>) -> Option<&'static str> {
     }
 }
 
+fn normalize_ct(ct: Option<&str>) -> Option<String> {
+    ct.map(|s| {
+        s.split(';')
+            .next()
+            .unwrap_or(s)
+            .trim()
+            .to_ascii_lowercase()
+    })
+    .filter(|s| !s.is_empty())
+}
+
+fn suppresses_url_doc_hint(ct: &str) -> bool {
+    matches!(
+        ct,
+        "text/html"
+            | "application/xhtml+xml"
+            | "text/xml"
+            | "application/xml"
+            | "application/json"
+            | "text/json"
+            | "text/css"
+            | "text/markdown"
+            | "text/x-markdown"
+            | "text/csv"
+            | "application/csv"
+    ) || ct.ends_with("+json")
+        || ct.ends_with("+xml")
+        || ct.ends_with("+html")
+        || ct.contains("javascript")
+        || ct.contains("ecmascript")
+}
+
 fn detect_doc(raw: &[u8], ct: Option<&str>, url: &Url) -> Option<tools::doc::Kind> {
+    let ct_norm = normalize_ct(ct);
+    let ct = ct_norm.as_deref();
     if let Some(hint) = ct_doc_hint(ct) {
         return tools::doc::detect(raw, Some(std::path::Path::new(hint)));
     }
-    // Do not let a URL extension like `/blob/main/sample.eml` hijack an HTML/JSON page,
-    // while still allowing byte-sniffed PDFs/Office files through.
-    let url_hint = (!matches!(
-        ct,
-        Some("text/html" | "application/xhtml+xml" | "application/json")
-    ))
-    .then(|| std::path::Path::new(url.path()));
+    // Do not let a URL extension like `/blob/main/sample.eml` or `/x.pdf` hijack
+    // web/text/structured responses, while still allowing byte-sniffed PDFs/Office files through.
+    let url_path = std::path::Path::new(url.path());
+    let allow_url_hint = match ct {
+        None => {
+            let head = String::from_utf8_lossy(&raw[..raw.len().min(512)]);
+            !looks_like_html(&head)
+        }
+        Some("text/plain") => url_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("eml") || e.eq_ignore_ascii_case("mbox")),
+        Some(ct) => !suppresses_url_doc_hint(ct),
+    };
+    let url_hint = allow_url_hint.then_some(url_path);
     tools::doc::detect(raw, url_hint)
 }
 
@@ -1250,5 +1292,67 @@ mod tests {
 
         let html_bytes = b"<!doctype html><html><body>viewer page</body></html>";
         assert_eq!(detect_doc(html_bytes, Some("text/html"), &eml_url), None);
+        assert_eq!(
+            detect_doc(html_bytes, Some("text/html; charset=utf-8"), &eml_url),
+            None
+        );
+
+        // Structured/web content types must not let a URL extension trigger document conversion.
+        let pdf_url = Url::parse("https://example.com/x.pdf").unwrap();
+        assert_eq!(
+            detect_doc(
+                br#"{"title":"Not Found","status":404}"#,
+                Some("application/problem+json; charset=utf-8"),
+                &pdf_url,
+            ),
+            None
+        );
+        assert_eq!(
+            detect_doc(b"<error/>", Some("application/problem+xml"), &pdf_url),
+            None
+        );
+        assert_eq!(
+            detect_doc(b"console.log(1);", Some("text/javascript"), &pdf_url),
+            None
+        );
+        assert_eq!(
+            detect_doc(b"body { color: red; }", Some("text/css"), &pdf_url),
+            None
+        );
+        assert_eq!(
+            detect_doc(b"# Notes", Some("text/markdown"), &pdf_url),
+            None
+        );
+        assert_eq!(detect_doc(b"a,b\n1,2\n", Some("text/csv"), &pdf_url), None);
+
+        // Missing Content-Type with an HTML body must not hijack a document URL extension.
+        let docx_url = Url::parse("https://example.com/x.docx").unwrap();
+        assert_eq!(detect_doc(html_bytes, None, &docx_url), None);
+
+        // text/plain allows URL extension fallback only for .eml / .mbox, never .pdf.
+        assert_eq!(
+            detect_doc(b"plain text error body", Some("text/plain"), &pdf_url),
+            None
+        );
+        let mbox_url = Url::parse("https://example.com/list/archive.mbox").unwrap();
+        assert_eq!(
+            detect_doc(
+                b"From sender@example.com Thu Dec 3 10:00:00 2026\nSubject: Hi\n\nBody\n",
+                Some("text/plain; charset=utf-8"),
+                &mbox_url,
+            ),
+            Some(tools::doc::Kind::Email(tools::doc::EmailKind::Mbox))
+        );
+
+        // Byte-sniffed PDFs still convert even under octet-stream or mislabelled HTML.
+        let pdf_bytes = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n";
+        assert_eq!(
+            detect_doc(pdf_bytes, Some("application/octet-stream"), &generic_url),
+            Some(tools::doc::Kind::Doc(tools::doc::Format::Pdf))
+        );
+        assert_eq!(
+            detect_doc(pdf_bytes, Some("text/html; charset=utf-8"), &generic_url),
+            Some(tools::doc::Kind::Doc(tools::doc::Format::Pdf))
+        );
     }
 }
