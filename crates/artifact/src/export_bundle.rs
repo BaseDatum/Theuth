@@ -744,6 +744,7 @@ fn diagram_source_ext(lang: PictureLang) -> &'static str {
         PictureLang::Mermaid => "mmd",
         PictureLang::JsonRender => "json",
         PictureLang::Openui => "openui",
+        PictureLang::Model3d => "scene3d",
     }
 }
 
