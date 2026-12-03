@@ -447,3 +447,9 @@ test('235 §D: CreateOptions shows Log mode notice when log is selected, disable
   expect(render({ memory: 'log', harness: 'omp' })).not.toContain('Log mode')
   expect(render({ memory: 'epochs' })).not.toContain('Log mode')
 })
+
+test('CreateOptions centers its wrapping control row horizontally under the composer', () => {
+  const html = render({})
+  expect(html).toContain('class="mx-auto mt-2 w-full max-w-[768px] px-4 text-sm"')
+  expect(html).toContain('class="flex min-h-7 flex-wrap items-center justify-center gap-1 text-fg-secondary"')
+})

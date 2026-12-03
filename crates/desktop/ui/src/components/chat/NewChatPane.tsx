@@ -100,7 +100,7 @@ function IconPickerMenu({
         </TooltipTrigger>
         <TooltipContent side="bottom">{tooltip}</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="start" className={contentClassName}>
+      <DropdownMenuContent align="center" className={contentClassName}>
         {children}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -681,7 +681,7 @@ export function MeshBar({ priv, active: activeProp, engines: enginesProp, meshId
             <ChevronDown className="size-4" aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-[min(18rem,calc(100vw-2rem))]">
+        <DropdownMenuContent align="center" className="w-[min(18rem,calc(100vw-2rem))]">
           {paired.map((m) => {
             const name = m.meshName ?? m.name
             return (
@@ -928,7 +928,7 @@ export function CreateOptions({
   const compactor = useCompactorLabel(settings?.model, effectiveMemory === 'endless' && allowMemory && supported)
   return (
     <div className="mx-auto mt-2 w-full max-w-[768px] px-4 text-sm">
-      <div className="flex min-h-7 flex-wrap items-center gap-1 text-fg-secondary">
+      <div className="flex min-h-7 flex-wrap items-center justify-center gap-1 text-fg-secondary">
         {allowPrivate && (
           <Capability required={privateRequirements} hide>
             <Tooltip>
