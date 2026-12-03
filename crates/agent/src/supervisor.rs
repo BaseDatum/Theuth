@@ -14907,11 +14907,31 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
                 // 109: journal seam — installed before anything can be resumed.
                 let local_store_engine = if let Ok(store) = agents.ask(DurableStore).await {
                     let eng = store.engine().to_owned();
+                    let store_arc = Arc::new(store.clone());
                     let _ = reg
                         .ask(tools::InstallJournal(Arc::new(
-                            crate::durability::journal::StoreJournal(Arc::new(store)),
+                            crate::durability::journal::StoreJournal(Arc::clone(&store_arc)),
                         )))
                         .await;
+                    // 234: wire MeshTerminalFetcher (`ALPN_RPC`), register `terminal_read`,
+                    // and start startup `Running -> Lost` recovery + periodic retention GC.
+                    let fetcher = Arc::new(
+                        crate::terminal_mesh::MeshTerminalFetcher::new(rt.data_dir.clone())
+                            .with_lookup(store_arc),
+                    );
+                    crate::rpc_terminals::install_remote_fetcher(Arc::clone(&fetcher)
+                        as Arc<dyn crate::rpc_terminals::TerminalRemoteFetcher>);
+                    let term_backend = crate::rpc_terminals::backend_for(store);
+                    let _ = reg
+                        .ask(RegisterTool(Arc::new(
+                            crate::terminal_read::TerminalReadTool::new(
+                                rt.data_dir.clone(),
+                                Arc::clone(&term_backend),
+                                fetcher,
+                            ),
+                        )))
+                        .await;
+                    crate::rpc_terminals::start_gc_task(rt.clone(), term_backend);
                     Some(eng)
                 } else {
                     None

@@ -1,7 +1,6 @@
-//! Owner RPCs for terminal history (`TerminalHistoryApi`, design doc 232 §3.4 & contract §7),
+//! Owner RPCs for terminal history (`TerminalHistoryApi`, design doc 234 §3.4 & contract §7),
 //! remote fetch seam (`TerminalRemoteFetcher`), and periodic retention GC task.
 
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -15,551 +14,20 @@ use runtime::{Runtime, SessionId};
 use schemars::JsonSchema;
 use search::SearchPage;
 use serde::{Deserialize, Serialize};
-use tools::pty::Key;
+
+pub use crate::store::terminals::{
+    ReadStream, TerminalCursor, TerminalGcReport, TerminalListFilter, TerminalListPage,
+    TerminalReadPage, TerminalReadPageReq, TerminalSearchHit, VisibilityScope,
+};
+pub use tools::terminal_history::{
+    Actor, OscMarkKind, TerminalCommand, TerminalEvent, TerminalHistoryConfig, TerminalKind,
+    TerminalRecord, TerminalRecordId, TerminalState, TerminalsConfig,
+};
 
 use crate::store::Store;
-use crate::terminal_search::TerminalSearchHit;
 
-// ============================================================================
-// 232-MIRROR(L3): Core domain types from contract §1 & §4 until L1 merges.
-// Integrator deletes this block and imports `tools::terminal_history::*` and
-// `crate::store::terminals::*` directly once L1 + L2 land.
-// ============================================================================
-
-/// Crockford Base32 alphabet for 26-char ULIDs (232-MIRROR(L3)).
-const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-
-/// 26-char uppercase Crockford Base32 ULID: `^[0-9A-HJKMNP-TV-Z]{26}$`.
-/// 48-bit unix-ms timestamp (big-endian) + 80-bit monotonic random.
-// 232-MIRROR(L3)
-#[derive(
-    Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(transparent)]
-pub struct TerminalRecordId(pub String);
-
-impl TerminalRecordId {
-    /// Mint a fresh, monotonic Crockford Base32 ULID.
-    pub fn generate() -> Self {
-        use std::sync::Mutex;
-        static STATE: Mutex<(u64, u128)> = Mutex::new((0, 0));
-        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let rand_bits = u128::from_be_bytes(*uuid::Uuid::new_v4().as_bytes()) & ((1u128 << 80) - 1);
-        let mut guard = STATE.lock().unwrap_or_else(|p| p.into_inner());
-        let (ts, rand) = if now_ms > guard.0 {
-            *guard = (now_ms, rand_bits);
-            (now_ms, rand_bits)
-        } else {
-            let next_rand = guard.1.wrapping_add(1) & ((1u128 << 80) - 1);
-            let next_ts = if next_rand == 0 {
-                guard.0.saturating_add(1)
-            } else {
-                guard.0
-            };
-            *guard = (next_ts, next_rand);
-            (next_ts, next_rand)
-        };
-        let value: u128 = (u128::from(ts & ((1u64 << 48) - 1)) << 80) | rand;
-        let mut buf = [0u8; 26];
-        for i in 0..26 {
-            let shift = (25 - i) * 5;
-            buf[i] = CROCKFORD[((value >> shift) & 0x1f) as usize];
-        }
-        Self(String::from_utf8(buf.to_vec()).expect("ascii crockford"))
-    }
-
-    /// Validate and wrap a 26-char Crockford Base32 ULID (rejects path chars, wrong length, I/L/O/U).
-    pub fn parse(s: &str) -> Result<Self, String> {
-        let bytes = s.as_bytes();
-        if bytes.len() != 26 {
-            return Err(format!(
-                "invalid terminal record id {s:?}: expected 26 Crockford Base32 characters"
-            ));
-        }
-        if !bytes.iter().all(|b| CROCKFORD.contains(b)) {
-            return Err(format!(
-                "invalid terminal record id {s:?}: must match ^[0-9A-HJKMNP-TV-Z]{{26}}$"
-            ));
-        }
-        Ok(Self(s.to_owned()))
-    }
-
-    /// Borrow the ULID string.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// Canonical deep-link URI: `theuth://terminals/<ulid>`.
-    pub fn href(&self) -> String {
-        format!("theuth://terminals/{}", self.0)
-    }
-}
-
-impl fmt::Display for TerminalRecordId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Which kind of non-cell terminal this record represents.
-// 232-MIRROR(L3)
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "snake_case")]
-pub enum TerminalKind {
-    /// Agent-started PTY (`start()`, `show_pty()`).
-    AgentPty,
-    /// Owner-opened interactive terminal (`engine_shell` / `OpenOwnerTerminal`).
-    OwnerPty,
-    /// Non-PTY `shell()` job (excluding `quiet: true` probes and `Promoted` jobs).
-    ShellJob,
-}
-
-impl TerminalKind {
-    /// Wire and SQL string form.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::AgentPty => "agent_pty",
-            Self::OwnerPty => "owner_pty",
-            Self::ShellJob => "shell_job",
-        }
-    }
-
-    /// Inverse of [`Self::as_str`].
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "agent_pty" => Some(Self::AgentPty),
-            "owner_pty" => Some(Self::OwnerPty),
-            "shell_job" => Some(Self::ShellJob),
-            _ => None,
-        }
-    }
-}
-
-/// Lifecycle state of a recorded terminal.
-// 232-MIRROR(L3)
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "snake_case")]
-pub enum TerminalState {
-    /// Process is still running.
-    Running,
-    /// Process exited cleanly or was stopped/timed out.
-    Settled,
-    /// Process was still running when the engine died and was recovered as lost on startup.
-    Lost,
-}
-
-impl TerminalState {
-    /// Wire and SQL string form.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Settled => "settled",
-            Self::Lost => "lost",
-        }
-    }
-
-    /// Inverse of [`Self::as_str`].
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "running" => Some(Self::Running),
-            "settled" => Some(Self::Settled),
-            "lost" => Some(Self::Lost),
-            _ => None,
-        }
-    }
-}
-
-/// Who produced an input event in `events.jsonl`.
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Actor {
-    /// The human owner typing via desktop/web/mobile/TUI viewer.
-    Owner,
-    /// An agent session acting via `send()`, `terminal_send`, `node_shell(input)`, or `shell()`.
-    Session {
-        /// Session id.
-        id: SessionId,
-        /// Engine hosting that session (`""` on a lone engine).
-        engine: String,
-    },
-}
-
-/// OSC 133 mark kind mirrored on `TerminalEvent::Mark`.
-// 232-MIRROR(L3)
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "snake_case")]
-pub enum OscMarkKind {
-    /// OSC 133 ; A (prompt start).
-    Ready,
-    /// OSC 133 ; B (prompt end / command input start).
-    PromptEnd,
-    /// OSC 133 ; C (command execution start / output start).
-    Start,
-    /// OSC 133 ; D[;exit] (command finished).
-    End,
-}
-
-/// One append-only event line in `<data_dir>/terminals/<ulid>/events.jsonl`.
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum TerminalEvent {
-    /// Human or agent input sent to the terminal.
-    Input {
-        /// Event timestamp, unix ms.
-        at_ms: i64,
-        /// Who sent the input.
-        actor: Actor,
-        /// Scrubbed text sent; ALWAYS `None` when `suppressed_echo_off == true`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        text: Option<String>,
-        /// Special keys sent; ALWAYS empty when `suppressed_echo_off == true`.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        keys: Vec<Key>,
-        /// True when termios ECHO was off (or password prompt heuristic triggered); input omitted.
-        #[serde(default)]
-        suppressed_echo_off: bool,
-        /// Logical byte offset in `raw.log` at the moment input was written.
-        raw_offset: u64,
-    },
-    /// Terminal grid resized.
-    Resize {
-        /// Event timestamp, unix ms.
-        at_ms: i64,
-        /// Terminal rows.
-        rows: u16,
-        /// Terminal columns.
-        cols: u16,
-        /// Logical byte offset in `raw.log`.
-        raw_offset: u64,
-    },
-    /// Working directory changed (OSC 7 or `shell_cwd`).
-    Cwd {
-        /// Event timestamp, unix ms.
-        at_ms: i64,
-        /// New working directory.
-        cwd: String,
-        /// Logical byte offset in `raw.log`.
-        raw_offset: u64,
-    },
-    /// OSC 133 mark observed in output.
-    Mark {
-        /// Event timestamp, unix ms.
-        at_ms: i64,
-        /// Mark kind.
-        kind: OscMarkKind,
-        /// Exit code on `End` marks.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        exit_code: Option<i32>,
-        /// Logical byte offset in `raw.log`.
-        raw_offset: u64,
-    },
-    /// Terminal process settled or lost.
-    Exit {
-        /// Event timestamp, unix ms.
-        at_ms: i64,
-        /// Same spelling as `JobExit::to_string()` (`exited <n>` | `timeout` | `killed` | `lost`).
-        exit: String,
-        /// Logical byte offset in `raw.log`.
-        raw_offset: u64,
-    },
-}
-
-/// Canonical durable metadata row (`terminal_records` table).
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct TerminalRecord {
-    /// Stable ULID identity.
-    pub id: TerminalRecordId,
-    /// Kind of recorded terminal.
-    pub kind: TerminalKind,
-    /// Mesh engine id where the process ran and where `<data_dir>/terminals/<id>/` lives (`""` on lone engine).
-    pub engine: String,
-    /// Owning session for `AgentPty` / `ShellJob`; `None` for `OwnerPty`.
-    pub session_id: Option<SessionId>,
-    /// Live job/shell id on the owning engine (`"j3"`, `"main"`, etc.).
-    pub job_id: Option<String>,
-    /// Tool call id (`shell` / `start`) when started by a tool.
-    pub call_id: Option<String>,
-    /// Optional label (`start.name` or owner terminal name).
-    pub name: Option<String>,
-    /// Command line or login shell program.
-    pub command: String,
-    /// Initial working directory.
-    pub cwd: String,
-    /// Most recently observed working directory (updated via OSC 7 or `shell_cwd`).
-    pub last_cwd: Option<String>,
-    /// Lifecycle state.
-    pub state: TerminalState,
-    /// Settlement outcome string (`exited 0`, `killed`, `timeout`, `lost`); `None` while running.
-    pub exit: Option<String>,
-    /// Parsed numeric exit code when `exit` is `exited <n>`.
-    pub exit_code: Option<i32>,
-    /// Start timestamp, unix ms.
-    pub started_ms: i64,
-    /// Settlement timestamp, unix ms.
-    pub ended_ms: Option<i64>,
-    /// Terminal rows.
-    pub rows: Option<u16>,
-    /// Terminal columns.
-    pub cols: Option<u16>,
-    /// Privacy flag: always `true` for `AgentPty`/`ShellJob`; `false` for `OwnerPty` until touched by a session.
-    pub agent_visible: bool,
-    /// Ordered, deduplicated sessions that created or made this terminal agent-visible.
-    pub visible_sessions: Vec<SessionId>,
-    /// Exempt from global retention eviction when `true`.
-    pub pinned: bool,
-    /// True once at least one OSC 133 `C` mark segmented a command.
-    pub has_shell_integration: bool,
-    /// Total logical raw bytes observed before truncation.
-    pub total_raw_bytes: u64,
-    /// Total logical plain-text bytes observed before truncation.
-    pub total_plain_bytes: u64,
-    /// Cumulative bytes dropped from the middle of `raw.log`.
-    pub raw_truncated_bytes: u64,
-    /// Head bytes preserved before the middle-truncation sentinel.
-    pub raw_head_bytes: u64,
-    /// True once `raw.log` was compressed to `raw.log.zst`.
-    pub raw_compressed: bool,
-    /// Total on-disk bytes of `<data_dir>/terminals/<id>/` (used by global retention GC).
-    pub disk_bytes: u64,
-    /// Bounded scrubbed plain-text summary (<= `summary_bytes`, default 32 KiB), replicated across the mesh.
-    pub plain_summary: String,
-    /// Updated unix ms (monotonic).
-    pub updated_ms: i64,
-}
-
-/// One segmented command inside a terminal (`terminal_commands` table).
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct TerminalCommand {
-    /// 26-char Crockford Base32 ULID primary key (single-column PK for `replica::attach`).
-    pub id: String,
-    /// Owning terminal record id.
-    pub terminal_id: TerminalRecordId,
-    /// 1-based command sequence number within this terminal.
-    pub seq: u32,
-    /// Scrubbed command text (between OSC 133 B and C, or fallback input line); `None` if unavailable.
-    pub command_text: Option<String>,
-    /// Working directory when the command ran (from OSC 7 or terminal `last_cwd`).
-    pub cwd: Option<String>,
-    /// Exit code from `OSC 133 ; D ; <code>`; `None` while running or if interrupted without D.
-    pub exit_code: Option<i32>,
-    /// Command start timestamp, unix ms.
-    pub started_ms: i64,
-    /// Command end timestamp, unix ms.
-    pub ended_ms: Option<i64>,
-    /// Byte span in `raw.log` (uncompressed logical offsets).
-    pub raw_start: u64,
-    /// End byte offset in `raw.log`.
-    pub raw_end: Option<u64>,
-    /// Byte span in `plain.txt`.
-    pub plain_start: u64,
-    /// End byte offset in `plain.txt`.
-    pub plain_end: Option<u64>,
-    /// Bounded scrubbed output preview (<= 2048 bytes, head+tail), replicated across the mesh.
-    pub output_preview: String,
-}
-
-/// Config under `config.yaml` key `terminals:`.
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct TerminalsConfig {
-    /// Terminal history configuration.
-    pub history: TerminalHistoryConfig,
-}
-
-/// Config under `config.yaml` key `terminals.history:`.
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct TerminalHistoryConfig {
-    /// Master enable switch (default `true`).
-    pub enabled: bool,
-    /// Per-terminal raw byte cap (default 50 MiB = `52_428_800`).
-    pub max_bytes_per_terminal: u64,
-    /// Per-terminal plain.txt byte cap (default 10 MiB = `10_485_760`).
-    pub max_plain_bytes_per_terminal: u64,
-    /// Global local disk cap across all unpinned non-running terminals (default 2 GiB = `2_147_483_648`; `0` = unlimited).
-    pub max_total_bytes: u64,
-    /// Kill switch for spawn-time OSC 133/7 hook injection on all theuth-spawned terminals (default `true`).
-    pub shell_integration: bool,
-    /// Async `plain.txt` render checkpoint interval in seconds (default `30`).
-    pub checkpoint_secs: u64,
-    /// Max bytes stored in replicated `terminal_records.plain_summary` (default `32_768`).
-    pub summary_bytes: u64,
-    /// zstd compression level on close, clamped to `1..=19` (default `3`).
-    pub zstd_level: i32,
-}
-
-impl Default for TerminalHistoryConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            max_bytes_per_terminal: 50 * 1024 * 1024,
-            max_plain_bytes_per_terminal: 10 * 1024 * 1024,
-            max_total_bytes: 2 * 1024 * 1024 * 1024,
-            shell_integration: true,
-            checkpoint_secs: 30,
-            summary_bytes: 32 * 1024,
-            zstd_level: 3,
-        }
-    }
-}
-
-/// Enforced at every SQL query and FTS5 join.
-// 232-MIRROR(L3)
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VisibilityScope {
-    /// Owner UI / owner RPCs: all terminals visible.
-    Owner,
-    /// Agent tools (`search()`, `terminal_read`): only `agent_visible = 1`.
-    Agent,
-}
-
-/// Cursor for keyset pagination over terminal history.
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct TerminalCursor {
-    /// Last returned record's start time, unix ms.
-    pub started_ms: i64,
-    /// Last returned record's ULID, breaking ties.
-    pub id: TerminalRecordId,
-}
-
-/// Filter parameters for `terminal_history_list`.
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct TerminalListFilter {
-    /// Restrict to one terminal kind.
-    #[serde(default)]
-    pub kind: Option<TerminalKind>,
-    /// Restrict to one mesh engine id.
-    #[serde(default)]
-    pub engine: Option<String>,
-    /// Restrict to one owning session.
-    #[serde(default)]
-    pub session_id: Option<SessionId>,
-    /// Restrict to one lifecycle state.
-    #[serde(default)]
-    pub state: Option<TerminalState>,
-    /// Only pinned terminals.
-    #[serde(default)]
-    pub pinned_only: bool,
-    /// Only agent-visible terminals.
-    #[serde(default)]
-    pub agent_visible_only: bool,
-    /// Optional substring or FTS query filter.
-    #[serde(default)]
-    pub query: Option<String>,
-    /// Exclusive pagination cursor (`started_ms DESC, id DESC`).
-    #[serde(default)]
-    pub before: Option<TerminalCursor>,
-    /// Max records to return.
-    #[serde(default)]
-    pub limit: Option<u32>,
-}
-
-/// Paginated reply of `terminal_history_list`.
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct TerminalListPage {
-    /// Matching terminal records, newest first.
-    pub records: Vec<TerminalRecord>,
-    /// Pass as `before` to fetch the next page.
-    pub next_cursor: Option<TerminalCursor>,
-    /// More matching records exist beyond this page.
-    pub has_more: bool,
-}
-
-/// Which transcript byte stream to read.
-// 232-MIRROR(L3)
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "snake_case")]
-pub enum ReadStream {
-    /// Rendered plain text (`plain.txt`).
-    #[default]
-    Plain,
-    /// Raw ANSI byte stream (`raw.log` or `raw.log.zst`).
-    Raw,
-}
-
-/// Paged read parameters shared by store reads and `terminal_history_read`.
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct TerminalReadPageReq {
-    /// Stream to read (`plain` or `raw`).
-    #[serde(default)]
-    pub stream: ReadStream,
-    /// Byte offset; `None` returns the last page (tail).
-    #[serde(default)]
-    pub offset: Option<u64>,
-    /// Max bytes to return (default 16 KiB, clamped to 1..=65536).
-    #[serde(default)]
-    pub limit: Option<u32>,
-    /// Restrict to the byte span of segmented command `seq`.
-    #[serde(default)]
-    pub command_seq: Option<u32>,
-    /// Optional line filter (case-insensitive substring or regex when wrapped in `/…/`).
-    #[serde(default)]
-    pub grep: Option<String>,
-}
-
-/// One paged slice of a terminal transcript.
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct TerminalReadPage {
-    /// Scrubbed UTF-8 slice.
-    pub text: String,
-    /// Inclusive byte offset in the stream.
-    pub start: u64,
-    /// Exclusive byte offset in the stream.
-    pub end: u64,
-    /// Total stream bytes available.
-    pub total_bytes: u64,
-    /// True if this page reaches the end of the stream.
-    pub eof: bool,
-    /// Cumulative bytes truncated from the middle of the transcript.
-    pub truncated_middle_bytes: u64,
-    /// True if served from replicated `plain_summary` because owning engine was offline.
-    pub partial_remote_offline: bool,
-    /// Optional human-readable notice (e.g. offline degradation or truncation).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notice: Option<String>,
-}
-
-/// Result of one global terminal history retention GC pass.
-// 232-MIRROR(L3)
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TerminalGcReport {
-    /// Number of unpinned settled/lost terminals evicted.
-    pub evicted_count: u64,
-    /// Disk bytes reclaimed.
-    pub freed_bytes: u64,
-    /// Remaining disk bytes across local terminals.
-    pub remaining_bytes: u64,
-    /// True if pinned and/or running terminals alone exceed `max_total_bytes`.
-    pub over_cap_pinned_or_running: bool,
-}
-
-/// Store seam so L3 compiles and tests standalone before L1 merges `Store::terminal_*`.
-// 232-MIRROR(L3)
+/// Store abstraction for terminal history queries (backed by [`StoreTerminalBackend`] in
+/// production and `test_support::FakeTerminalStore` in unit tests).
 #[async_trait]
 pub trait TerminalStoreBackend: Send + Sync {
     /// Local mesh engine id (`""` on a lone engine).
@@ -645,8 +113,7 @@ pub trait TerminalStoreBackend: Send + Sync {
     async fn terminal_recover_running_on_startup(&self) -> anyhow::Result<Vec<TerminalRecordId>>;
 }
 
-/// Adapter backed by `crate::store::Store` (stubbed until L1 lands `Store::terminal_*`).
-// 232-MIRROR(L3)
+/// Adapter backed by `crate::store::Store`.
 pub struct StoreTerminalBackend {
     store: Store,
 }
@@ -666,107 +133,94 @@ impl TerminalStoreBackend for StoreTerminalBackend {
 
     async fn terminal_get(
         &self,
-        _id: &TerminalRecordId,
-        _scope: VisibilityScope,
+        id: &TerminalRecordId,
+        scope: VisibilityScope,
     ) -> anyhow::Result<Option<TerminalRecord>> {
-        // 232-MIRROR(L3): Integrator wires `self.store.terminal_get(id, scope).await`.
-        Ok(None)
+        self.store.terminal_get(id, scope).await
     }
 
     async fn terminal_id_for_job(
         &self,
-        _session: SessionId,
-        _job_id: &str,
+        session: SessionId,
+        job_id: &str,
     ) -> anyhow::Result<Option<TerminalRecordId>> {
-        // 232-MIRROR(L3): Integrator wires `self.store.terminal_id_for_job(session, job_id).await`.
-        Ok(None)
+        self.store.terminal_id_for_job(session, job_id).await
     }
 
     async fn terminal_list(
         &self,
-        _filter: &TerminalListFilter,
-        _scope: VisibilityScope,
+        filter: &TerminalListFilter,
+        scope: VisibilityScope,
     ) -> anyhow::Result<TerminalListPage> {
-        // 232-MIRROR(L3): Integrator wires `self.store.terminal_list(filter, scope).await`.
-        Ok(TerminalListPage {
-            records: Vec::new(),
-            next_cursor: None,
-            has_more: false,
-        })
+        self.store.terminal_list(filter, scope).await
     }
 
     async fn terminal_search(
         &self,
-        _query: &str,
+        query: &str,
         limit: u32,
-        _scope: VisibilityScope,
+        scope: VisibilityScope,
     ) -> anyhow::Result<SearchPage<TerminalSearchHit>> {
-        // 232-MIRROR(L3): Integrator wires `self.store.terminal_search(query, limit, scope).await`.
-        Ok(SearchPage::ready(Vec::new(), limit))
+        self.store.terminal_search(query, limit, scope).await
     }
 
     async fn terminal_read_page(
         &self,
-        _data_dir: &Path,
-        _id: &TerminalRecordId,
-        _req: &TerminalReadPageReq,
-        _scope: VisibilityScope,
+        data_dir: &Path,
+        id: &TerminalRecordId,
+        req: &TerminalReadPageReq,
+        scope: VisibilityScope,
     ) -> anyhow::Result<TerminalReadPage> {
-        // 232-MIRROR(L3): Integrator wires `self.store.terminal_read_page(data_dir, id, req, scope).await`.
-        anyhow::bail!("terminal not found")
+        self.store.terminal_read_page(data_dir, id, req, scope).await
     }
 
     async fn terminal_read_events(
         &self,
-        _data_dir: &Path,
-        _id: &TerminalRecordId,
-        _after_index: Option<u64>,
-        _limit: Option<u32>,
-        _scope: VisibilityScope,
+        data_dir: &Path,
+        id: &TerminalRecordId,
+        after_index: Option<u64>,
+        limit: Option<u32>,
+        scope: VisibilityScope,
     ) -> anyhow::Result<(Vec<TerminalEvent>, u64, bool)> {
-        // 232-MIRROR(L3): Integrator wires `self.store.terminal_read_events(data_dir, id, after_index, limit, scope).await`.
-        anyhow::bail!("terminal not found")
+        self.store
+            .terminal_read_events(data_dir, id, after_index, limit, scope)
+            .await
     }
 
     async fn terminal_commands(
         &self,
-        _id: &TerminalRecordId,
-        _scope: VisibilityScope,
+        id: &TerminalRecordId,
+        scope: VisibilityScope,
     ) -> anyhow::Result<Vec<TerminalCommand>> {
-        // 232-MIRROR(L3): Integrator wires `self.store.terminal_commands(id, scope).await`.
-        Ok(Vec::new())
+        self.store.terminal_commands(id, scope).await
     }
 
     async fn terminal_pin(
         &self,
-        _id: &TerminalRecordId,
-        _pinned: bool,
+        id: &TerminalRecordId,
+        pinned: bool,
     ) -> anyhow::Result<Option<TerminalRecord>> {
-        // 232-MIRROR(L3): Integrator wires `self.store.terminal_pin(id, pinned).await`.
-        Ok(None)
+        self.store.terminal_pin(id, pinned).await
     }
 
     async fn terminal_delete(
         &self,
-        _data_dir: &Path,
-        _id: &TerminalRecordId,
+        data_dir: &Path,
+        id: &TerminalRecordId,
     ) -> anyhow::Result<bool> {
-        // 232-MIRROR(L3): Integrator wires `self.store.terminal_delete(data_dir, id).await`.
-        Ok(false)
+        self.store.terminal_delete(data_dir, id).await
     }
 
     async fn terminal_gc(
         &self,
-        _data_dir: &Path,
-        _max_total_bytes: u64,
+        data_dir: &Path,
+        max_total_bytes: u64,
     ) -> anyhow::Result<TerminalGcReport> {
-        // 232-MIRROR(L3): Integrator wires `self.store.terminal_gc(data_dir, max_total_bytes).await`.
-        Ok(TerminalGcReport::default())
+        self.store.terminal_gc(data_dir, max_total_bytes).await
     }
 
     async fn terminal_recover_running_on_startup(&self) -> anyhow::Result<Vec<TerminalRecordId>> {
-        // 232-MIRROR(L3): Integrator wires `self.store.terminal_recover_running_on_startup().await`.
-        Ok(Vec::new())
+        self.store.terminal_recover_running_on_startup().await
     }
 }
 
@@ -775,7 +229,7 @@ impl TerminalStoreBackend for StoreTerminalBackend {
 // ============================================================================
 
 /// Request payload for `terminal_history_read`.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TerminalHistoryReadReq {
     /// Target terminal record id.
@@ -791,7 +245,7 @@ pub struct TerminalHistoryReadReq {
 }
 
 /// Reply payload for `terminal_history_events`.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TerminalHistoryEventsResp {
     /// Target terminal record id.
@@ -938,7 +392,6 @@ pub trait TerminalHistoryApi {
 }
 
 /// Build a backend over `store` (uses the test override when installed under `test-support`).
-// 232-MIRROR(L3)
 pub(crate) fn backend_for(store: Store) -> Arc<dyn TerminalStoreBackend> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(overridden) = test_backend_slot().read().clone() {
@@ -953,8 +406,7 @@ fn test_backend_slot() -> &'static RwLock<Option<Arc<dyn TerminalStoreBackend>>>
     SLOT.get_or_init(|| RwLock::new(None))
 }
 
-/// Install or clear an in-memory [`TerminalStoreBackend`] override for integration tests before L1 merges.
-// 232-MIRROR(L3)
+/// Install or clear an in-memory [`TerminalStoreBackend`] override for integration tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_test_terminal_backend(backend: Option<Arc<dyn TerminalStoreBackend>>) {
     *test_backend_slot().write() = backend;
@@ -1424,7 +876,7 @@ pub fn start_gc_task(rt: Runtime, backend: Arc<dyn TerminalStoreBackend>) {
 }
 
 // ============================================================================
-// In-memory fake backend for standalone L3 tests (232-MIRROR(L3))
+// In-memory fake backend for unit and search integration tests
 // ============================================================================
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1443,8 +895,7 @@ pub mod test_support {
         events: HashMap<TerminalRecordId, Vec<TerminalEvent>>,
     }
 
-    /// In-memory fake store backend used by L3 standalone tests and `rpc-compose` search tests.
-    // 232-MIRROR(L3)
+    /// In-memory fake store backend used by unit tests and `rpc-compose` search tests.
     pub struct FakeTerminalStore {
         engine: String,
         inner: Mutex<Inner>,
@@ -1834,6 +1285,7 @@ pub mod test_support {
             id: TerminalRecordId::parse(id).unwrap(),
             kind,
             engine: engine.to_owned(),
+            opener: TerminalRecord::derive_opener(kind, session_id, engine),
             session_id,
             job_id: job_id.map(str::to_owned),
             call_id: None,

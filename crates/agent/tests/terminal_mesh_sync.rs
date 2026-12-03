@@ -16,10 +16,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-// 232-MIRROR(L4): after integrator moves `terminal_mesh` to `agent::terminal_mesh`,
-// change `agent::shells::terminal_mesh` to `agent::terminal_mesh`.
 use agent::rpc_forward as forward;
-use agent::shells::terminal_mesh::{
+use agent::terminal_mesh::{
     Actor, MeshTerminalFetcher, ReadStream, ReplicatedTerminalInfo, TerminalEvent,
     TerminalHistoryEventsResp, TerminalHistoryReadReq, TerminalReadPage, TerminalReadPageReq,
     TerminalRecordId, TerminalRemoteFetcher, TerminalRemoteLookup,

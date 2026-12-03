@@ -92,12 +92,9 @@ pub(super) async fn history(
             };
             job.log_bytes = std::fs::metadata(&job.log).ok().map(|m| m.len());
         }
-        // 232-MIRROR(L3): once L2 adds `pub terminal_id: Option<String>` to `tools::JobView`
-        // (forbidden for L3) and L1 wires `Store::terminal_id_for_job`, assign:
-        // if job.terminal_id.is_none() {
-        //     job.terminal_id = lookup_terminal_id(terminal_backend.as_ref(), session, job).await;
-        // }
-        let _ = lookup_terminal_id(terminal_backend.as_ref(), session, job).await;
+        if job.terminal_id.is_none() {
+            job.terminal_id = lookup_terminal_id(terminal_backend.as_ref(), session, job).await;
+        }
     }
     Ok(views.into_iter().map(|(job, _)| job).collect())
 }
@@ -163,6 +160,7 @@ fn view(row: JobRow, tail: String) -> JobView {
         log: row.log.unwrap_or_default(),
         tail,
         pty: row.kind == JobKind::Pty,
+        terminal_id: None,
     }
 }
 

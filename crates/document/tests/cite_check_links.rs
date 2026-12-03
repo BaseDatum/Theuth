@@ -17,6 +17,7 @@ fn cite(a: &TheuthAnchor, status: LocateStatus, available: bool, text: Option<&s
             TheuthKind::Knowledge => CiteKind::Knowledge,
             TheuthKind::Meetings => CiteKind::Meetings,
             TheuthKind::Sessions => CiteKind::Sessions,
+            TheuthKind::Terminals => CiteKind::Terminals,
         },
         id: a.id.clone(),
         locator: None,

@@ -29,131 +29,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::components::knowledge::revision_rows;
 use crate::model::{short, when};
 
-// 234-MIRROR(L6): local mirror of L1/L3 terminal search hit types so `tui`
-// compiles and tests standalone before L1 and L3 merge.
-// Integrator: delete `mod terminal_mirror` + `pub use terminal_mirror::*` and
-// replace with:
-//   use agent::terminal_search::TerminalSearchHit;
-//   use tools::terminal_history::{TerminalKind, TerminalRecordId, TerminalState};
-mod terminal_mirror {
-    use std::fmt;
-
-    use ::search::MatchRange;
-    use runtime::SessionId;
-    use serde::{Deserialize, Serialize};
-
-    /// 26-char uppercase Crockford Base32 ULID (`tools::terminal_history::TerminalRecordId`).
-    #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-    #[serde(transparent)]
-    pub struct TerminalRecordId(pub String);
-
-    impl TerminalRecordId {
-        /// Raw ULID string.
-        pub fn as_str(&self) -> &str {
-            &self.0
-        }
-
-        /// Canonical deep-link URI: `theuth://terminals/<ulid>`.
-        pub fn href(&self) -> String {
-            format!("theuth://terminals/{}", self.0)
-        }
-    }
-
-    impl fmt::Display for TerminalRecordId {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(&self.0)
-        }
-    }
-
-    /// Which kind of non-cell terminal this record represents (`tools::terminal_history::TerminalKind`).
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum TerminalKind {
-        /// Agent-started PTY (`start()`, `show_pty()`).
-        AgentPty,
-        /// Owner-opened interactive terminal (`engine_shell` / `OpenOwnerTerminal`).
-        OwnerPty,
-        /// Non-PTY `shell()` job.
-        ShellJob,
-    }
-
-    impl TerminalKind {
-        /// Snake-case wire spelling.
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::AgentPty => "agent_pty",
-                Self::OwnerPty => "owner_pty",
-                Self::ShellJob => "shell_job",
-            }
-        }
-    }
-
-    /// Lifecycle state of a recorded terminal (`tools::terminal_history::TerminalState`).
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum TerminalState {
-        /// Process is still running.
-        Running,
-        /// Process exited normally / killed / timed out.
-        Settled,
-        /// Process was running when the engine crashed or restarted.
-        Lost,
-    }
-
-    impl TerminalState {
-        /// Snake-case wire spelling.
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::Running => "running",
-                Self::Settled => "settled",
-                Self::Lost => "lost",
-            }
-        }
-    }
-
-    /// Ranked terminal history hit (`agent::terminal_search::TerminalSearchHit`).
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct TerminalSearchHit {
-        /// Stable ULID.
-        pub id: TerminalRecordId,
-        /// `theuth://terminals/<id>[#cmd-<seq>]`.
-        pub href: String,
-        /// Terminal kind.
-        pub kind: TerminalKind,
-        /// Owning engine id (`""` on a lone engine).
-        pub engine: String,
-        /// Owning session for `AgentPty`/`ShellJob`; `None` for `OwnerPty`.
-        pub session_id: Option<SessionId>,
-        /// Optional human label.
-        pub name: Option<String>,
-        /// Command line or login shell program.
-        pub command: String,
-        /// Working directory.
-        pub cwd: String,
-        /// Lifecycle state.
-        pub state: TerminalState,
-        /// Settlement exit string (`exited 0`, `killed`, `timeout`, `lost`).
-        pub exit: Option<String>,
-        /// Start timestamp in unix ms.
-        pub started_ms: i64,
-        /// End timestamp in unix ms.
-        pub ended_ms: Option<i64>,
-        /// Exempt from global retention eviction when true.
-        pub pinned: bool,
-        /// Whether agents may read/search this terminal.
-        pub agent_visible: bool,
-        /// Matched command sequence number when the hit fell inside a segmented command.
-        pub command_seq: Option<u32>,
-        /// True if full transcript files reside on this engine; false if replicated summary only.
-        pub is_local_transcript: bool,
-        /// Matched snippet.
-        pub snippet: String,
-        /// Scalar highlight ranges inside `snippet`.
-        pub ranges: Vec<MatchRange>,
-    }
-}
-
-pub use terminal_mirror::{TerminalKind, TerminalRecordId, TerminalSearchHit, TerminalState};
+pub use agent::terminal_search::TerminalSearchHit;
+pub use tools::terminal_history::{TerminalKind, TerminalRecordId, TerminalState};
 
 /// Display label for `SearchCategory::Terminals` (234 §5).
 pub const TERMINALS_LABEL: &str = "Terminals";
@@ -186,8 +63,7 @@ pub fn label(c: SearchCategory) -> &'static str {
         SearchCategory::Meetings => "Meetings",
         SearchCategory::Sources => "Sources",
         SearchCategory::Notebooks => "Notebooks",
-        // 234-MIRROR(L6): uncomment when L3 adds `SearchCategory::Terminals`.
-        // SearchCategory::Terminals => TERMINALS_LABEL,
+        SearchCategory::Terminals => TERMINALS_LABEL,
     }
 }
 
@@ -202,8 +78,7 @@ pub fn wire(c: SearchCategory) -> &'static str {
         SearchCategory::Meetings => "meetings",
         SearchCategory::Sources => "sources",
         SearchCategory::Notebooks => "notebooks",
-        // 234-MIRROR(L6): uncomment when L3 adds `SearchCategory::Terminals`.
-        // SearchCategory::Terminals => TERMINALS_WIRE,
+        SearchCategory::Terminals => TERMINALS_WIRE,
     }
 }
 
@@ -660,8 +535,6 @@ impl Group {
     }
 
     /// Build a [`Group`] from a `SearchPage<TerminalSearchHit>` (234 §5).
-    // 234-MIRROR(L6): remove `#[allow(dead_code)]` once L3 adds `SearchGroup::Terminals`.
-    #[allow(dead_code)]
     pub(crate) fn from_terminals(
         category: SearchCategory,
         p: SearchPage<TerminalSearchHit>,
@@ -755,10 +628,9 @@ impl Group {
                 coverage: p.coverage,
                 notices: p.notices,
             },
-            // 234-MIRROR(L6): uncomment when L3 adds `SearchGroup::Terminals` & `SearchCategory::Terminals`.
-            // SearchGroup::Terminals { page: p } => {
-            //     Self::from_terminals(SearchCategory::Terminals, p, generation, limit)
-            // }
+            SearchGroup::Terminals { page: p } => {
+                Self::from_terminals(SearchCategory::Terminals, p, generation, limit)
+            }
         }
     }
 
@@ -2915,8 +2787,7 @@ mod tests {
         let mut s = State::default();
         s.open("cargo");
         let page = SearchPage::ready(vec![hit_a.clone(), hit_b.clone()], 10);
-        // 234-MIRROR(L6): substitute `SearchCategory::Terminals` once L3 merges.
-        let group = Group::from_terminals(SearchCategory::Sessions, page, s.generation, 10);
+        let group = Group::from_terminals(SearchCategory::Terminals, page, s.generation, 10);
         s.in_flight = 0;
         s.set_group(group);
         s.rebuild();
@@ -2942,7 +2813,7 @@ mod tests {
         );
         let reordered = SearchPage::ready(vec![hit_b.clone(), hit_a.clone()], 10);
         s.set_group(Group::from_terminals(
-            SearchCategory::Sessions,
+            SearchCategory::Terminals,
             reordered,
             s.generation,
             10,

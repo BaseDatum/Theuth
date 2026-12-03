@@ -1,57 +1,12 @@
 //! Terminal history search types and `Agents` handler (`SearchTerminals`, design doc 232 §3.1 & contract §5).
 
 use kameo::message::{Context, Message};
-use runtime::SessionId;
-use search::{MatchRange, SearchPage};
+use search::SearchPage;
 use serde::{Deserialize, Serialize};
 
-use crate::rpc_terminals::{
-    TerminalKind, TerminalRecordId, TerminalState, TerminalStoreBackend, VisibilityScope,
-    backend_for,
-};
+pub use crate::store::terminals::TerminalSearchHit;
+use crate::rpc_terminals::{TerminalStoreBackend, VisibilityScope, backend_for};
 use crate::supervisor::Agents;
-
-/// One ranked terminal history search hit (contract §5).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct TerminalSearchHit {
-    /// Stable terminal ULID.
-    pub id: TerminalRecordId,
-    /// `theuth://terminals/<id>[#cmd-<seq>]`
-    pub href: String,
-    /// Kind of terminal (`agent_pty`, `owner_pty`, `shell_job`).
-    pub kind: TerminalKind,
-    /// Owning mesh engine id (`""` on a lone engine).
-    pub engine: String,
-    /// Owning session for `AgentPty` / `ShellJob`; `None` for `OwnerPty`.
-    pub session_id: Option<SessionId>,
-    /// Optional terminal label.
-    pub name: Option<String>,
-    /// Command line or login shell program.
-    pub command: String,
-    /// Initial working directory.
-    pub cwd: String,
-    /// Lifecycle state (`running`, `settled`, `lost`).
-    pub state: TerminalState,
-    /// Settlement string (`exited 0`, `killed`, `timeout`, `lost`).
-    pub exit: Option<String>,
-    /// Start timestamp, unix ms.
-    pub started_ms: i64,
-    /// End timestamp, unix ms.
-    pub ended_ms: Option<i64>,
-    /// Pin exemption flag.
-    pub pinned: bool,
-    /// Whether agents are permitted to read or search this terminal.
-    pub agent_visible: bool,
-    /// Matched command seq if the best match fell inside a segmented command.
-    pub command_seq: Option<u32>,
-    /// True if full transcript files reside on this engine; false if replicated summary only.
-    pub is_local_transcript: bool,
-    /// Matched snippet text.
-    pub snippet: String,
-    /// Highlight ranges in Unicode scalars inside `snippet`.
-    pub ranges: Vec<MatchRange>,
-}
 
 /// `ask` → `Result<SearchPage<TerminalSearchHit>, String>`: the Terminals group of unified search
 /// (design doc 232 §3.1). When `agent_only == true` (`SearchScope::Agent`), private `OwnerPty`
@@ -117,8 +72,9 @@ impl Message<SearchTerminals> for Agents {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use runtime::SessionId;
     use crate::rpc_terminals::test_support::{FakeTerminalStore, sample_record};
-    use crate::rpc_terminals::TerminalCommand;
+    use crate::rpc_terminals::{TerminalCommand, TerminalKind, TerminalRecordId};
 
     const ID_PRIV_OWNER: &str = "01JXYZ00000000000000000011";
     const ID_SHARED_OWNER: &str = "01JXYZ00000000000000000012";

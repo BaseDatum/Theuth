@@ -158,9 +158,11 @@ pub mod store;
 pub mod suggest;
 pub mod supervisor;
 pub mod task_graph;
-/// 232: `terminal_read` runtime tool.
+/// 234: Cross-engine terminal history fetcher (`ALPN_RPC`) and read-through cache.
+pub mod terminal_mesh;
+/// 234: `terminal_read` runtime tool.
 pub mod terminal_read;
-/// 232: `TerminalSearchHit` and `SearchTerminals` handler on `Agents`.
+/// 234: `TerminalSearchHit` and `SearchTerminals` handler on `Agents`.
 pub mod terminal_search;
 pub mod title;
 pub mod todo;

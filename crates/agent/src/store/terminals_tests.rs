@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use tools::Journal as _;
-// 232-MIRROR(L1): import from tools::journal::terminal_history until L2 exposes `pub mod terminal_history` in crates/tools/src/lib.rs.
-use tools::journal::terminal_history::{
+use tools::terminal_history::{
     Actor, OscMarkKind, TerminalCommand, TerminalEvent, TerminalFinalize, TerminalKind,
     TerminalRecord, TerminalRecordId, TerminalState, generate_ulid, plain_txt_path, raw_log_path,
     raw_zst_path, terminal_dir,
@@ -38,6 +37,7 @@ fn sample_record(
         id: TerminalRecordId::generate(),
         kind,
         engine: engine.to_owned(),
+        opener: TerminalRecord::derive_opener(kind, session_id, engine),
         session_id,
         job_id: Some("j1".to_owned()),
         call_id: Some("call-1".to_owned()),

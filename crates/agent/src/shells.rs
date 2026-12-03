@@ -25,11 +25,6 @@ use tools::{
 
 use crate::rpc_forward as forward;
 
-/// 232-MIRROR(L4): expose `terminal_mesh` via `shells` until integrator adds
-/// `pub mod terminal_mesh;` to `crates/agent/src/lib.rs`.
-#[path = "terminal_mesh.rs"]
-pub mod terminal_mesh;
-
 /// Outcome of an internal `ALPN_RPC` peer call distinguishing transport/offline
 /// failures from application-level errors returned by a reachable peer.
 #[derive(Clone, Debug, PartialEq, Eq)]

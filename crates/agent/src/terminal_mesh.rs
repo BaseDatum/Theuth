@@ -34,162 +34,11 @@ use sha2::{Digest as _, Sha256};
 use crate::rpc_forward as forward;
 use crate::shells::{PeerRpcError, call_peer_rpc, resolve_target};
 
-/// 232-MIRROR(L4): local mirror of §1/§4/§7 types and `TerminalRemoteFetcher`
-/// trait until L1 + L3 merge. At integration, delete `mod mirror`, import the
-/// canonical types from `tools::terminal_history`, `crate::store::terminals`,
-/// and `crate::rpc_terminals`, and wire `Arc<crate::store::Store>` as the
-/// `TerminalRemoteLookup` backend.
-#[allow(missing_docs)]
-pub mod mirror {
-    use runtime::SessionId;
-    use schemars::JsonSchema;
-    use serde::{Deserialize, Serialize};
-    use tools::Key;
-
-    pub use tools::shell_registry::osc_segment::{OscMarkKind, TerminalRecordId};
-
-    /// Who produced an input event in `events.jsonl` (contract §1).
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-    #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-    #[serde(tag = "kind", rename_all = "snake_case")]
-    pub enum Actor {
-        Owner,
-        Session { id: SessionId, engine: String },
-    }
-
-    /// One append-only event line in `events.jsonl` (contract §1).
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-    #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-    #[serde(tag = "type", rename_all = "snake_case")]
-    pub enum TerminalEvent {
-        Input {
-            at_ms: i64,
-            actor: Actor,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            text: Option<String>,
-            #[serde(default, skip_serializing_if = "Vec::is_empty")]
-            keys: Vec<Key>,
-            #[serde(default)]
-            suppressed_echo_off: bool,
-            raw_offset: u64,
-        },
-        Resize {
-            at_ms: i64,
-            rows: u16,
-            cols: u16,
-            raw_offset: u64,
-        },
-        Cwd {
-            at_ms: i64,
-            cwd: String,
-            raw_offset: u64,
-        },
-        Mark {
-            at_ms: i64,
-            kind: OscMarkKind,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            exit_code: Option<i32>,
-            raw_offset: u64,
-        },
-        Exit {
-            at_ms: i64,
-            exit: String,
-            raw_offset: u64,
-        },
-    }
-
-    /// Output stream selector (contract §4).
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-    #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-    #[serde(rename_all = "snake_case")]
-    pub enum ReadStream {
-        #[default]
-        Plain,
-        Raw,
-    }
-
-    /// Paged read request (contract §4).
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-    #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-    pub struct TerminalReadPageReq {
-        #[serde(default)]
-        pub stream: ReadStream,
-        #[serde(default)]
-        pub offset: Option<u64>,
-        #[serde(default)]
-        pub limit: Option<u32>,
-        #[serde(default)]
-        pub command_seq: Option<u32>,
-        #[serde(default)]
-        pub grep: Option<String>,
-    }
-
-    /// Paged read response (contract §4).
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-    #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-    pub struct TerminalReadPage {
-        pub text: String,
-        pub start: u64,
-        pub end: u64,
-        pub total_bytes: u64,
-        pub eof: bool,
-        pub truncated_middle_bytes: u64,
-        pub partial_remote_offline: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub notice: Option<String>,
-    }
-
-    /// RPC request for `terminal_history_read` (contract §7).
-    #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-    pub struct TerminalHistoryReadReq {
-        pub id: TerminalRecordId,
-        #[serde(flatten)]
-        pub page: TerminalReadPageReq,
-        #[serde(default)]
-        pub agent_scope: bool,
-    }
-
-    /// RPC response for `terminal_history_events` (contract §7).
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-    pub struct TerminalHistoryEventsResp {
-        pub id: TerminalRecordId,
-        pub events: Vec<TerminalEvent>,
-        pub next_index: u64,
-        pub eof: bool,
-        pub partial_remote_offline: bool,
-    }
-
-    /// Remote fetch seam trait (contract §7 verbatim).
-    #[async_trait::async_trait]
-    pub trait TerminalRemoteFetcher: Send + Sync {
-        async fn read_remote_page(
-            &self,
-            engine: &str,
-            req: &TerminalHistoryReadReq,
-        ) -> Result<TerminalReadPage, String>;
-
-        async fn read_remote_events(
-            &self,
-            engine: &str,
-            id: &TerminalRecordId,
-            after_index: Option<u64>,
-            limit: Option<u32>,
-            agent_scope: bool,
-        ) -> Result<TerminalHistoryEventsResp, String>;
-
-        async fn delete_remote(
-            &self,
-            engine: &str,
-            id: &TerminalRecordId,
-        ) -> Result<bool, String>;
-    }
-}
-
-pub use mirror::{
-    Actor, OscMarkKind, ReadStream, TerminalEvent, TerminalHistoryEventsResp,
-    TerminalHistoryReadReq, TerminalReadPage, TerminalReadPageReq, TerminalRecordId,
-    TerminalRemoteFetcher,
+pub use crate::rpc_terminals::{
+    TerminalHistoryEventsResp, TerminalHistoryReadReq, TerminalRemoteFetcher,
 };
+pub use crate::store::terminals::{ReadStream, TerminalReadPage, TerminalReadPageReq};
+pub use tools::terminal_history::{Actor, OscMarkKind, TerminalEvent, TerminalRecordId};
 
 /// Default LRU disk budget for `<data_dir>/terminals/.remote-cache/` (128 MiB,
 /// design doc 232 §4.2).
@@ -234,6 +83,32 @@ pub trait TerminalRemoteLookup: Send + Sync {
     async fn record_info(&self, id: &TerminalRecordId) -> Option<ReplicatedTerminalInfo>;
     /// Fetch replicated `output_preview` for command `seq` of `id`, if present locally.
     async fn command_output_preview(&self, id: &TerminalRecordId, seq: u32) -> Option<String>;
+}
+
+#[async_trait::async_trait]
+impl TerminalRemoteLookup for crate::store::Store {
+    async fn record_info(&self, id: &TerminalRecordId) -> Option<ReplicatedTerminalInfo> {
+        let rec = self
+            .terminal_get(id, crate::store::terminals::VisibilityScope::Owner)
+            .await
+            .ok()??;
+        Some(ReplicatedTerminalInfo {
+            settled: rec.state != tools::terminal_history::TerminalState::Running,
+            agent_visible: rec.agent_visible,
+            plain_summary: rec.plain_summary,
+            raw_truncated_bytes: rec.raw_truncated_bytes,
+        })
+    }
+
+    async fn command_output_preview(&self, id: &TerminalRecordId, seq: u32) -> Option<String> {
+        let cmds = self
+            .terminal_commands(id, crate::store::terminals::VisibilityScope::Owner)
+            .await
+            .ok()?;
+        cmds.into_iter()
+            .find(|c| c.seq == seq)
+            .map(|c| c.output_preview)
+    }
 }
 
 /// Production [`TerminalRemoteFetcher`] over `ALPN_RPC` (`theuth/rpc/1`) with

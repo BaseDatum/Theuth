@@ -1,7 +1,7 @@
-//! Durable terminal history store (design doc 232 §3–§4).
+//! Durable terminal history store (design doc 234 §3–§4).
 //!
 //! Backs `terminal_records`, `terminal_commands`, and the engine-local FTS5
-//! virtual table `terminal_history_fts` (migration `0083_terminal_history.sql`),
+//! virtual table `terminal_history_fts` (migration `0090_terminal_history.sql`),
 //! plus on-disk paged transcript/event reads under `<data_dir>/terminals/<ulid>/`.
 //!
 //! `terminal_records` and `terminal_commands` ride `replica::attach` via
@@ -20,8 +20,7 @@ use runtime::SessionId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection};
-// 232-MIRROR(L1): import from tools::journal::terminal_history until L2 exposes `pub mod terminal_history` in crates/tools/src/lib.rs.
-use tools::journal::terminal_history::{
+use tools::terminal_history::{
     TerminalCommand, TerminalEvent, TerminalFinalize, TerminalKind, TerminalRecord,
     TerminalRecordId, TerminalState, events_jsonl_path, plain_txt_path, raw_log_path, raw_zst_path,
     terminal_dir,
@@ -186,8 +185,6 @@ pub struct TerminalGcReport {
     pub over_cap_pinned_or_running: bool,
 }
 
-// 232-MIRROR(L3): canonical `TerminalSearchHit` shape per contract §5; L3's `agent::terminal_search`
-// can re-export this type or swap imports at integration.
 /// One ranked terminal search hit returned by [`Store::terminal_search`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -280,14 +277,18 @@ struct RecordRow {
 impl RecordRow {
     fn into_record(self) -> TerminalRecord {
         let visible_sessions = parse_visible_sessions(&self.visible_sessions_json);
+        let kind = TerminalKind::parse(&self.kind).unwrap_or(TerminalKind::AgentPty);
+        let session_id = self
+            .session_id
+            .as_deref()
+            .and_then(|s| s.parse::<SessionId>().ok());
+        let opener = TerminalRecord::derive_opener(kind, session_id, &self.engine);
         TerminalRecord {
             id: TerminalRecordId(self.id),
-            kind: TerminalKind::parse(&self.kind).unwrap_or(TerminalKind::AgentPty),
+            kind,
             engine: self.engine,
-            session_id: self
-                .session_id
-                .as_deref()
-                .and_then(|s| s.parse::<SessionId>().ok()),
+            opener,
+            session_id,
             job_id: self.job_id,
             call_id: self.call_id,
             name: self.name,

@@ -8,8 +8,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use runtime::SessionId;
-// 232-MIRROR(L1): import from tools::journal::terminal_history until L2 exposes `pub mod terminal_history` in crates/tools/src/lib.rs.
-use tools::journal::terminal_history::{
+use tools::terminal_history::{
     TerminalCommand, TerminalFinalize, TerminalRecord, TerminalRecordId,
 };
 use tools::{JobRow, Journal, PtyScreenRow, QuestionRow, ToolOutput, WaitRow};
@@ -101,6 +100,8 @@ impl Journal for StoreJournal {
 
     fn terminal_upsert(&self, mut record: TerminalRecord) -> BoxFuture<'_, ()> {
         record.engine = self.0.engine().to_owned();
+        record.opener =
+            TerminalRecord::derive_opener(record.kind, record.session_id, &record.engine);
         Box::pin(async move { log("terminal_upsert", self.0.terminal_insert(&record).await) })
     }
 
