@@ -34,12 +34,14 @@ pub trait ArtifactArtifactsApi {
     ) -> RpcResult<bool>;
     /// A client's answer to a `FenceSnapshotRequested` (164 D3): `Started`
     /// extends the wait, the first `Done`/`Failed` resolves it. `true` while
-    /// the request was pending.
-    #[method(name = "answer_fence_snapshot")]
+    /// the request was pending. With `session` (the request's), an answer for
+    /// a snapshot another engine issued is forwarded to that session's owner.
+    #[method(name = "answer_fence_snapshot", with_extensions)]
     async fn answer_fence_snapshot(
         &self,
         id: artifact::snapshot::FenceSnapshotId,
         answer: artifact::snapshot::FenceSnapshotAnswer,
+        session: Option<SessionId>,
     ) -> RpcResult<bool>;
     /// 209 D9: a client's report of one web view tile (address, title, loading), recorded for
     /// the `web_views` tool; `closed` forgets the tile. Forwarded to the session's owner when
@@ -206,9 +208,23 @@ impl ArtifactArtifactsApiServer for Server {
 
     async fn answer_fence_snapshot(
         &self,
+        ext: &Extensions,
         id: artifact::snapshot::FenceSnapshotId,
         answer: artifact::snapshot::FenceSnapshotAnswer,
+        session: Option<SessionId>,
     ) -> RpcResult<bool> {
+        if !artifact::snapshot::pending_here(id)
+            && let Some(session) = session
+            && let Some(r) = forward::route(
+                ext,
+                session,
+                "answer_fence_snapshot",
+                (id, &answer, Some(session)),
+            )
+            .await?
+        {
+            return Ok(r);
+        }
         Ok(artifact::snapshot::answer(id, answer))
     }
 

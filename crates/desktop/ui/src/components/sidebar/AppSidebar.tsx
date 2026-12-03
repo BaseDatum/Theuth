@@ -7,7 +7,7 @@ import { requirements as costsRequirements } from '@/components/costs/requiremen
 import { secretsRequirements } from '@/components/library/requirements'
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { ChartColumn, Feather, Inbox, Lock, Megaphone, PanelLeft, Pyramid, Settings, SquareCheckBig, SquarePen } from 'lucide-react'
+import { Bird, Feather, Hourglass, Megaphone, MessageCircle, PanelLeft, Pyramid, Scale, Settings, Vault } from 'lucide-react'
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
 import { Button } from '@/components/ui/button'
@@ -331,7 +331,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               >
                 <Link to="/attention" aria-label="Inbox" className={RAIL_ITEM} data-active={section === 'attention' || undefined} data-tour="nav-inbox" {...dragInbox}>
                   <span className="relative inline-flex">
-                    <Inbox />
+                    <Bird />
                     <AttentionBadge className={ICON_COUNT} />
                   </span>
                 </Link>
@@ -356,7 +356,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                   openNewChat(navigate)
                 }}
               >
-                <SquarePen />
+                <MessageCircle />
               </Link>
             </RailTip>
             <Capability required={{ methods: ['task_create'] }} hide>
@@ -375,7 +375,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                   {...dragNewTask}
                   onClick={() => openNewTaskInPane()}
                 >
-                  <SquareCheckBig />
+                  <Hourglass />
                 </button>
               </RailTip>
             </Capability>
@@ -418,7 +418,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 }}
               >
                 <Link to="/secrets" preload="intent" aria-label="Vault" className={RAIL_ITEM} data-active={section === 'vault' || undefined} data-tour="nav-vault" {...dragVault}>
-                  <Lock />
+                  <Vault />
                 </Link>
               </RailTip>
             </Capability>
@@ -432,7 +432,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 }}
               >
                 <Link to="/costs" preload="intent" aria-label="Costs" className={RAIL_ITEM} data-active={section === 'costs' || undefined} data-tour="nav-costs" {...dragCosts}>
-                  <ChartColumn />
+                  <Scale />
                 </Link>
               </RailTip>
             </Capability>
@@ -505,7 +505,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           <Capability required={attentionRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-inbox">
             <SidebarMenuButton asChild isActive={section === 'attention'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to="/attention" {...dragInbox}>
-                <Inbox /> Inbox
+                <Bird /> Inbox
                 <AttentionBadge />
               </Link>
             </SidebarMenuButton>
@@ -528,7 +528,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                   openNewChat(navigate)
                 }}
               >
-                <SquarePen /> Chat
+                <MessageCircle /> Chat
                 <span className="ml-auto text-xs text-fg-tertiary">{label(newChat)}</span>
               </Link>
             </SidebarMenuButton>
@@ -550,7 +550,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 {...dragNewTask}
                 onClick={() => openNewTaskInPane()}
               >
-                <SquareCheckBig />
+                <Hourglass />
                 <span>Task</span>
               </button>
             </SidebarMenuButton>
@@ -591,7 +591,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-vault">
             <SidebarMenuButton asChild isActive={section === 'vault'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to="/secrets" preload="intent" {...dragVault}>
-                <Lock /> Vault
+                <Vault /> Vault
               </Link>
             </SidebarMenuButton>
             <SidebarRowActions
@@ -605,7 +605,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           <Capability required={costsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-costs">
             <SidebarMenuButton asChild isActive={section === 'costs'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to="/costs" preload="intent" {...dragCosts}>
-                <ChartColumn /> Costs
+                <Scale /> Costs
               </Link>
             </SidebarMenuButton>
             <SidebarRowActions

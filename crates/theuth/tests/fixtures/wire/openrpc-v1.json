@@ -11511,6 +11511,11 @@
             "const": "openui",
             "description": "`openui`.",
             "type": "string"
+          },
+          {
+            "const": "html",
+            "description": "Self-contained HTML page (`render_visual`).",
+            "type": "string"
           }
         ]
       },
@@ -11552,6 +11557,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.artifact_2efence_2dsnapshot_2drequested.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional owning session for mesh answer routing."
+          },
           "source": {
             "description": "The fence body verbatim (between the fence lines).",
             "type": "string"
@@ -11577,6 +11593,11 @@
           "type"
         ],
         "type": "object"
+      },
+      "event.artifact_2efence_2dsnapshot_2drequested.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
       },
       "event.artifact_2efence_2dsnapshot_2drequested.receiver.Appearance": {
         "description": "The appearance the page is rendered under.",
@@ -11609,6 +11630,11 @@
           {
             "const": "openui",
             "description": "`openui`.",
+            "type": "string"
+          },
+          {
+            "const": "html",
+            "description": "Self-contained HTML page (`render_visual`).",
             "type": "string"
           }
         ]
@@ -11651,6 +11677,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.artifact_2efence_2dsnapshot_2drequested.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional owning session for mesh answer routing."
+          },
           "source": {
             "description": "The fence body verbatim (between the fence lines).",
             "type": "string"
@@ -11676,6 +11713,11 @@
           "type"
         ],
         "type": "object"
+      },
+      "event.artifact_2efence_2dsnapshot_2drequested.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
       },
       "event.artifact_2efence_2dsnapshot_2dresolved.output.FenceSnapshotId": {
         "description": "Correlates a snapshot request with its answers.",
@@ -45719,6 +45761,41 @@
         },
         "type": "object"
       },
+      "method.agent.input.EpochsSettings": {
+        "description": "Wire/RPC view of classic Epochs compaction settings (`agent.compact_at` and\n`agent.compaction.{tail_tokens,image_tokens,target_tokens}`).",
+        "properties": {
+          "compact_at": {
+            "description": "Auto-compaction threshold as a fraction of the model's context window;\n`0` disables it, otherwise `0.3..=0.98`.",
+            "format": "float",
+            "type": "number"
+          },
+          "image_tokens": {
+            "description": "Ceiling on archive image tokens in a `snap` head (`0..=200_000`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tail_tokens": {
+            "description": "Ceiling on verbatim tail tokens kept after a fold (`2_000..=200_000`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target_tokens": {
+            "description": "Absolute ceiling on head + tail tokens after a fold (`20_000..=1_000_000`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "compact_at",
+          "tail_tokens",
+          "image_tokens",
+          "target_tokens"
+        ],
+        "type": "object"
+      },
       "method.agent.input.GatewayProtocol": {
         "description": "`protocol:` of a `providers.yaml` row: which genai adapter speaks to the endpoint.",
         "oneOf": [
@@ -46438,6 +46515,41 @@
           "server",
           "tool",
           "args"
+        ],
+        "type": "object"
+      },
+      "method.agent.input.MemoryDefaults": {
+        "description": "Resolved per-kind context mode defaults (`memory_defaults_get/set` and\n[`crate::MemoryDefaultsChanged`]).",
+        "properties": {
+          "chat": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.MemoryMode"
+              }
+            ],
+            "description": "Default context mode for new chats."
+          },
+          "desk": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.MemoryMode"
+              }
+            ],
+            "description": "Default context mode for agent desks without a `memory:` key."
+          },
+          "meeting": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.MemoryMode"
+              }
+            ],
+            "description": "Default context mode for new meetings."
+          }
+        },
+        "required": [
+          "chat",
+          "desk",
+          "meeting"
         ],
         "type": "object"
       },
@@ -51990,6 +52102,41 @@
         ],
         "type": "object"
       },
+      "method.agent.output.EpochsSettings": {
+        "description": "Wire/RPC view of classic Epochs compaction settings (`agent.compact_at` and\n`agent.compaction.{tail_tokens,image_tokens,target_tokens}`).",
+        "properties": {
+          "compact_at": {
+            "description": "Auto-compaction threshold as a fraction of the model's context window;\n`0` disables it, otherwise `0.3..=0.98`.",
+            "format": "float",
+            "type": "number"
+          },
+          "image_tokens": {
+            "description": "Ceiling on archive image tokens in a `snap` head (`0..=200_000`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tail_tokens": {
+            "description": "Ceiling on verbatim tail tokens kept after a fold (`2_000..=200_000`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target_tokens": {
+            "description": "Absolute ceiling on head + tail tokens after a fold (`20_000..=1_000_000`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "compact_at",
+          "tail_tokens",
+          "image_tokens",
+          "target_tokens"
+        ],
+        "type": "object"
+      },
       "method.agent.output.EscalateModel": {
         "description": "The escalation slot as the UI shows it: what is set and what would answer.",
         "properties": {
@@ -54078,6 +54225,41 @@
         "required": [
           "members",
           "links"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.MemoryDefaults": {
+        "description": "Resolved per-kind context mode defaults (`memory_defaults_get/set` and\n[`crate::MemoryDefaultsChanged`]).",
+        "properties": {
+          "chat": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.MemoryMode"
+              }
+            ],
+            "description": "Default context mode for new chats."
+          },
+          "desk": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.MemoryMode"
+              }
+            ],
+            "description": "Default context mode for agent desks without a `memory:` key."
+          },
+          "meeting": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.MemoryMode"
+              }
+            ],
+            "description": "Default context mode for new meetings."
+          }
+        },
+        "required": [
+          "chat",
+          "desk",
+          "meeting"
         ],
         "type": "object"
       },
@@ -64853,6 +65035,41 @@
         ],
         "type": "object"
       },
+      "method.agent.receiver.EpochsSettings": {
+        "description": "Wire/RPC view of classic Epochs compaction settings (`agent.compact_at` and\n`agent.compaction.{tail_tokens,image_tokens,target_tokens}`).",
+        "properties": {
+          "compact_at": {
+            "description": "Auto-compaction threshold as a fraction of the model's context window;\n`0` disables it, otherwise `0.3..=0.98`.",
+            "format": "float",
+            "type": "number"
+          },
+          "image_tokens": {
+            "description": "Ceiling on archive image tokens in a `snap` head (`0..=200_000`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tail_tokens": {
+            "description": "Ceiling on verbatim tail tokens kept after a fold (`2_000..=200_000`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target_tokens": {
+            "description": "Absolute ceiling on head + tail tokens after a fold (`20_000..=1_000_000`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "compact_at",
+          "tail_tokens",
+          "image_tokens",
+          "target_tokens"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.EscalateModel": {
         "description": "The escalation slot as the UI shows it: what is set and what would answer.",
         "properties": {
@@ -66873,6 +67090,41 @@
         "required": [
           "members",
           "links"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.MemoryDefaults": {
+        "description": "Resolved per-kind context mode defaults (`memory_defaults_get/set` and\n[`crate::MemoryDefaultsChanged`]).",
+        "properties": {
+          "chat": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.MemoryMode"
+              }
+            ],
+            "description": "Default context mode for new chats."
+          },
+          "desk": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.MemoryMode"
+              }
+            ],
+            "description": "Default context mode for agent desks without a `memory:` key."
+          },
+          "meeting": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.MemoryMode"
+              }
+            ],
+            "description": "Default context mode for new meetings."
+          }
+        },
+        "required": [
+          "chat",
+          "desk",
+          "meeting"
         ],
         "type": "object"
       },
@@ -74170,6 +74422,11 @@
           {
             "const": "openui",
             "description": "`openui`.",
+            "type": "string"
+          },
+          {
+            "const": "html",
+            "description": "Self-contained HTML page (`render_visual`).",
             "type": "string"
           }
         ]
@@ -159537,6 +159794,21 @@
             "$ref": "#/components/schemas/method.artifact.input.FenceSnapshotAnswer"
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
         }
       ],
       "result": {
@@ -169945,6 +170217,49 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "epochs_settings_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.EpochsSettings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.EpochsSettings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "epochs_settings_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "settings",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.EpochsSettings"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.EpochsSettings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.EpochsSettings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "escalate_effort",
       "paramStructure": "by-position",
       "params": [],
@@ -174926,6 +175241,49 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "meeting"
+    },
+    {
+      "name": "memory_defaults_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.MemoryDefaults"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.MemoryDefaults"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "memory_defaults_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "defaults",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.MemoryDefaults"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.MemoryDefaults"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.MemoryDefaults"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
     },
     {
       "name": "mesh_add",

@@ -224,6 +224,8 @@ describe('LibraryPopover', () => {
 
     const footer = document.body.querySelector<HTMLButtonElement>('[data-library-footer]')!
     expect(footer.textContent?.trim()).toBe('Open full Library')
+    expect(footer.querySelector('.lucide-landmark')).not.toBeNull()
+    expect(footer.querySelector('.lucide-folder-open')).toBeNull()
     expect(document.body.querySelector('[data-library-hint]')?.textContent?.trim()).toBe(
       '↵ pane · ⌘↵ replace · ⌥↵ tab · ⇧↵ window',
     )
@@ -233,10 +235,18 @@ describe('LibraryPopover', () => {
     expect(firstRow.querySelector('button[aria-label="Open in new pane"] .lucide-columns-2')).not.toBeNull()
     expect(firstRow.querySelector('button[aria-label="Open in new window"] .lucide-app-window')).not.toBeNull()
 
-    // Rail trigger keeps data-tour="nav-library".
+    // Expanded trigger uses Landmark icon.
+    const rowTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="Library"]')!
+    expect(rowTrigger.querySelector('.lucide-landmark')).not.toBeNull()
+    expect(rowTrigger.querySelector('.lucide-library')).toBeNull()
+
+    // Rail trigger keeps data-tour="nav-library" and uses Landmark icon.
     await unmount()
     const railHost = await mountRail()
-    expect(railHost.querySelector('button[aria-label="Library"]')?.getAttribute('data-tour')).toBe('nav-library')
+    const railTrigger = railHost.querySelector('button[aria-label="Library"]')!
+    expect(railTrigger.getAttribute('data-tour')).toBe('nav-library')
+    expect(railTrigger.querySelector('.lucide-landmark')).not.toBeNull()
+    expect(railTrigger.querySelector('.lucide-library')).toBeNull()
   })
 
   test('search input filters New and Recent rows by title and resets highlight', async () => {

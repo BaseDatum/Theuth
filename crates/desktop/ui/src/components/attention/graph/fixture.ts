@@ -9,7 +9,7 @@ const MIN = 60_000
 
 const LIVE = new Set(['running', 'awaiting', 'approval'])
 function activity(state: AgentState, extra: Partial<SessionActivity> = {}): SessionActivity {
-  return { asks: null, children: 0, jobs: 0, last_active: null, live: LIVE.has(state.state), ptys: 0, state, turn_started_at: null, waiting_since_ms: null, ...extra }
+  return { asks: null, children: 0, jobs: 0, last_active: null, live: LIVE.has(state.state), ptys: 0, state, turn_started_at: null, waiting_since_ms: null, working_children: 0, ...extra }
 }
 function observed(state: ObservedState): ObservedMeta {
   return { can_cancel: false, cost_rule: 'inside_parent', description: null, detail: null, external: 'x', source: 'omp_task', state, stop: null, tool_call: null }

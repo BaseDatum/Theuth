@@ -4410,3 +4410,61 @@ async fn meeting_long_units_run_through_the_batch_path() {
         "{nodes:?}"
     );
 }
+
+#[test]
+fn memory_defaults_resolve_over_legacy_booleans() {
+    use super::{MemoryDefaultConfig, MemoryDefaults};
+
+    // With no `agent.memory_default`, resolution matches the legacy booleans exactly.
+    let endless = EndlessConfig::default();
+    assert_eq!(
+        MemoryDefaultConfig::default().resolve(&endless),
+        MemoryDefaults {
+            chat: MemoryMode::Epochs,
+            desk: MemoryMode::Endless,
+            meeting: MemoryMode::Epochs,
+        }
+    );
+
+    // Legacy booleans flipped without `memory_default` still resolve accurately.
+    let legacy_flipped = EndlessConfig {
+        default_chat: true,
+        default_desk: false,
+        default_meeting: true,
+        ..EndlessConfig::default()
+    };
+    assert_eq!(
+        MemoryDefaultConfig::default().resolve(&legacy_flipped),
+        MemoryDefaults {
+            chat: MemoryMode::Endless,
+            desk: MemoryMode::Epochs,
+            meeting: MemoryMode::Endless,
+        }
+    );
+
+    // Explicit `memory_default.*` overrides legacy booleans, including `Log`.
+    let overrides = MemoryDefaultConfig {
+        chat: Some(MemoryMode::Log),
+        desk: Some(MemoryMode::Epochs),
+        meeting: Some(MemoryMode::Log),
+    };
+    assert_eq!(
+        overrides.resolve(&legacy_flipped),
+        MemoryDefaults {
+            chat: MemoryMode::Log,
+            desk: MemoryMode::Epochs,
+            meeting: MemoryMode::Log,
+        }
+    );
+
+    // YAML deserialization accepts partial overrides.
+    let parsed: MemoryDefaultConfig = serde_yaml::from_str("chat: log\n").unwrap();
+    assert_eq!(
+        parsed.resolve(&endless),
+        MemoryDefaults {
+            chat: MemoryMode::Log,
+            desk: MemoryMode::Endless,
+            meeting: MemoryMode::Epochs,
+        }
+    );
+}

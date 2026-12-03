@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use kameo::actor::ActorId;
-use runtime::Runtime;
+use runtime::{Runtime, SessionId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -64,6 +64,8 @@ pub enum FenceLang {
     Mermaid,
     /// `openui`.
     Openui,
+    /// Self-contained HTML page (`render_visual`).
+    Html,
 }
 
 impl From<PictureLang> for FenceLang {
@@ -94,6 +96,9 @@ pub struct FenceSnapshotRequested {
     pub appearance: Appearance,
     /// Device-pixel ratio of the PNG (1–3).
     pub scale: u32,
+    /// Optional owning session for mesh answer routing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
 }
 
 impl wire::WireEvent for FenceSnapshotRequested {
@@ -315,6 +320,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether snapshot `id` waits on this engine (an answer for another engine's snapshot is
+/// forwarded to its session's owner, 209 §4.4).
+#[must_use]
+pub fn pending_here(id: FenceSnapshotId) -> bool {
+    lock(&PENDING).contains_key(&id)
+}
+
 /// A client's answer. `true` while the request was pending: the first `Done`/`Failed`
 /// resolves it, a `Started` extends the wait. Any answer — late ones too — ends the
 /// requesting engine's no-renderer back-off. Every frontend answers through here.
@@ -373,6 +385,40 @@ pub async fn render(
     .await
 }
 
+/// Options for [`render_direct`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderOptions {
+    /// Optional owning session carried on [`FenceSnapshotRequested`] for mesh answer routing.
+    pub session: Option<SessionId>,
+    /// Ignore the engine's 60 s no-renderer back-off when a client feed is live.
+    pub bypass_backoff: bool,
+    /// Never read from or write into the engine-wide shared PNG cache (required for private sessions).
+    pub bypass_cache: bool,
+}
+
+/// One round trip with explicit options (used by `render_visual`).
+pub async fn render_direct(
+    rt: &Runtime,
+    lang: FenceLang,
+    source: &str,
+    width: u32,
+    appearance: Appearance,
+    scale: u32,
+    opts: RenderOptions,
+) -> SnapshotOutcome {
+    render_with_options_gated(
+        crate::preview::feed_live(),
+        rt,
+        lang,
+        source,
+        width,
+        appearance,
+        scale,
+        opts,
+    )
+    .await
+}
+
 /// [`render`] with the subscriber check given.
 pub(crate) async fn render_gated(
     live: bool,
@@ -383,18 +429,45 @@ pub(crate) async fn render_gated(
     appearance: Appearance,
     scale: u32,
 ) -> SnapshotOutcome {
+    render_with_options_gated(
+        live,
+        rt,
+        lang,
+        source,
+        width,
+        appearance,
+        scale,
+        RenderOptions::default(),
+    )
+    .await
+}
+
+/// [`render_direct`] with the subscriber check given.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn render_with_options_gated(
+    live: bool,
+    rt: &Runtime,
+    lang: FenceLang,
+    source: &str,
+    width: u32,
+    appearance: Appearance,
+    scale: u32,
+    opts: RenderOptions,
+) -> SnapshotOutcome {
     if !live {
         return SnapshotOutcome::NoRenderer;
     }
     let engine = rt.bus.id();
-    let key = cache_key(lang, source, width, appearance, scale);
+    let key = (!opts.bypass_cache).then(|| cache_key(lang, source, width, appearance, scale));
     {
         let mut engines = lock(&ENGINES);
         let e = engines.entry(engine).or_default();
-        if let Some((_, png)) = e.cache.iter().find(|(k, _)| *k == key) {
+        if let Some(key) = key
+            && let Some((_, png)) = e.cache.iter().find(|(k, _)| *k == key)
+        {
             return done(png.clone());
         }
-        if e.backoff_until.is_some_and(|t| Instant::now() < t) {
+        if !opts.bypass_backoff && e.backoff_until.is_some_and(|t| Instant::now() < t) {
             return SnapshotOutcome::NoRenderer;
         }
     }
@@ -409,6 +482,7 @@ pub(crate) async fn render_gated(
         width,
         appearance,
         scale,
+        session: opts.session,
     })
     .await;
     let asked = Instant::now();
@@ -452,9 +526,11 @@ pub(crate) async fn render_gated(
         }
         match &out {
             Ok(png) => {
-                e.cache.push_back((key, png.clone()));
-                if e.cache.len() > CACHE {
-                    e.cache.pop_front();
+                if let Some(key) = key {
+                    e.cache.push_back((key, png.clone()));
+                    if e.cache.len() > CACHE {
+                        e.cache.pop_front();
+                    }
                 }
             }
             Err(SnapshotOutcome::NoRenderer) => e.backoff_until = Some(Instant::now() + BACKOFF),
@@ -750,11 +826,41 @@ mod tests {
             width: 560,
             appearance: Appearance::Light,
             scale: 2,
+            session: None,
         };
         assert_eq!(
             serde_json::to_value(&req).unwrap(),
             serde_json::json!({"type": "FenceSnapshotRequested", "id": "00000000-0000-0000-0000-000000000000", "lang": "json-render", "source": "{}", "width": 560, "appearance": "light", "scale": 2})
         );
+        // Old payloads omitting `session` still deserialize cleanly.
+        let decoded: FenceSnapshotRequested = serde_json::from_value(serde_json::json!({
+            "type": "FenceSnapshotRequested",
+            "id": "00000000-0000-0000-0000-000000000000",
+            "lang": "html",
+            "source": "<p>hi</p>",
+            "width": 720,
+            "appearance": "dark",
+            "scale": 2
+        }))
+        .unwrap();
+        assert_eq!(decoded.lang, FenceLang::Html);
+        assert_eq!(decoded.session, None);
+
+        // `session: Some(...)` round-trips and is present on the wire.
+        let sess = SessionId(uuid::Uuid::nil());
+        let with_session = FenceSnapshotRequested {
+            session: Some(sess),
+            lang: FenceLang::Html,
+            ..req
+        };
+        let v = serde_json::to_value(&with_session).unwrap();
+        assert_eq!(v["lang"], "html");
+        assert_eq!(v["session"], "00000000-0000-0000-0000-000000000000");
+        assert_eq!(
+            serde_json::from_value::<FenceSnapshotRequested>(v).unwrap(),
+            with_session
+        );
+
         assert_eq!(
             serde_json::to_value(FenceSnapshotResolved { id }).unwrap()["type"],
             "FenceSnapshotResolved"
@@ -797,6 +903,7 @@ mod tests {
         .unwrap();
         assert!(matches!(f, FenceSnapshotAnswer::Failed { .. }));
         assert_eq!(serde_json::to_value(FenceLang::Openui).unwrap(), "openui");
+        assert_eq!(serde_json::to_value(FenceLang::Html).unwrap(), "html");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1069,5 +1176,57 @@ mod tests {
         );
         assert_eq!(file_name(Some("  "), PictureLang::Mermaid), "diagram.png");
         assert_eq!(file_name(None, PictureLang::Openui), "panel.png");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_bypasses_backoff_and_cache_and_carries_session() {
+        let pic = png(640, 320);
+        let h = Harness::new(Mode::Silent).await;
+        // Trigger the 60 s no-renderer back-off via normal render.
+        assert_eq!(h.render("trigger-backoff").await, SnapshotOutcome::NoRenderer);
+        assert_eq!(h.requests(), 1);
+
+        // With renderer answering now, normal render still hits back-off.
+        h.set(Mode::Answer(vec![done_with(b64(&pic))]));
+        assert_eq!(h.render("blocked").await, SnapshotOutcome::NoRenderer);
+        assert_eq!(h.requests(), 1);
+
+        // `render_direct` with `bypass_backoff` and `bypass_cache` succeeds and carries `session`.
+        let sess = SessionId::new();
+        let out = render_with_options_gated(
+            true,
+            &h.rt,
+            FenceLang::Html,
+            "<p>secret</p>",
+            720,
+            Appearance::Dark,
+            2,
+            RenderOptions {
+                session: Some(sess),
+                bypass_backoff: true,
+                bypass_cache: true,
+            },
+        )
+        .await;
+        assert!(matches!(out, SnapshotOutcome::Done { width: 640, height: 320, .. }));
+        assert_eq!(h.requests(), 2);
+        assert_eq!(lock(&h.seen)[1].session, Some(sess));
+        assert_eq!(lock(&h.seen)[1].lang, FenceLang::Html);
+
+        // Because `bypass_cache` was true, the result was NOT written to the shared cache.
+        h.set(Mode::Silent);
+        let second = render_with_options_gated(
+            true,
+            &h.rt,
+            FenceLang::Html,
+            "<p>secret</p>",
+            720,
+            Appearance::Dark,
+            2,
+            RenderOptions::default(),
+        )
+        .await;
+        assert_eq!(second, SnapshotOutcome::NoRenderer);
+        assert_eq!(h.requests(), 3);
     }
 }

@@ -3,9 +3,8 @@ import { useNavigate, useRouterState } from '@tanstack/react-router'
 import {
   ArrowLeft,
   ChevronRight,
-  FolderOpen,
+  Landmark,
   Layers,
-  Library,
   Loader2,
   Plus,
   Presentation,
@@ -1010,7 +1009,7 @@ export function LibraryPopoverBody({
               void navigate({ to: libraryPath })
             }}
           >
-            <FolderOpen className="size-3.5 shrink-0 text-fg-tertiary" aria-hidden />
+            <Landmark className="size-3.5 shrink-0 text-fg-tertiary" aria-hidden />
             <span className="min-w-0 flex-1 truncate">Open full Library</span>
           </button>
           <SidebarRowActions
@@ -1107,7 +1106,7 @@ export function LibraryRow({ className }: { className?: string }) {
               }
             }}
           >
-            <Library />
+            <Landmark />
             <span>Library</span>
           </SidebarMenuButton>
         </PopoverTrigger>
@@ -1225,7 +1224,7 @@ export function LibraryRail({ itemClass, wrap }: { itemClass: string; wrap(trigg
               }
             }}
           >
-            <Library className="size-[18px]" />
+            <Landmark className="size-[18px]" />
           </button>
         </PopoverTrigger>,
       )}

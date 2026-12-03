@@ -14,6 +14,7 @@ import { isApple } from '@/lib/chord'
 import * as dictation from '@/lib/dictation'
 import { EMPTY, useDrafts } from '@/lib/drafts'
 import { useHotkeys } from '@/lib/hotkeys'
+import { notify } from '@/lib/notify'
 import { usePanes } from '@/lib/panes'
 import type * as Rpc from '@/lib/rpc'
 import { fallback, useShortcuts } from '@/lib/shortcuts'
@@ -121,6 +122,8 @@ function sessionAndTerminalLayout() {
 
 beforeEach(() => {
   for (const f of Object.values(api)) f.mockReset().mockResolvedValue(null)
+  vi.mocked(notify).mockClear()
+  vi.mocked(notify.error).mockClear()
   api.dictation_start.mockResolvedValue('d1')
   offListeners = dictation.installDictationListeners()
   dictation.setModel({ state: 'ready' } as ModelState)
@@ -305,4 +308,80 @@ test('theuth:focus-composer and theuth:attach target only the single active comp
   expect(host.querySelectorAll('[data-testid="draft-pane"] [data-testid="held-strip"], [data-testid="draft-pane"] button').length).toBeGreaterThan(0)
   expect(useDrafts.getState().by['draft:1:']?.pastes.size).toBe(1)
   expect(useDrafts.getState().by['term:xeus:main:']?.pastes.size ?? 0).toBe(0)
+})
+
+async function tapMic(button: HTMLButtonElement) {
+  button.setPointerCapture = vi.fn()
+  const pe = (type: string) =>
+    Object.assign(new window.MouseEvent(type, { button: 0, clientX: 10, clientY: 10, bubbles: true }), { pointerId: 1 })
+  await act(async () => {
+    button.dispatchEvent(pe('pointerdown'))
+    button.dispatchEvent(pe('pointerup'))
+  })
+}
+
+test('pressing mic in another composer takes over cleanly without disabling or toasting', async () => {
+  await mount(sessionAndTerminalLayout())
+  const sessionBox = host.querySelector<HTMLTextAreaElement>('[data-testid="session-pane"] textarea')!
+  const termBox = host.querySelector<HTMLTextAreaElement>('[data-testid="terminal-pane"] textarea')!
+
+  // Start dictation in the session composer.
+  await act(async () => sessionBox.focus())
+  await pressDictate(sessionBox)
+  await emit({ type: 'DictationStarted', id: 'd1' })
+  await textEvent('d1', 0, 'first pane', true)
+  expect(sessionBox.value).toBe('First pane')
+
+  // The terminal composer's mic button stays enabled (not aria-disabled).
+  const termMic = host.querySelector<HTMLButtonElement>('[data-testid="terminal-pane"] button[aria-label="Microphone"]')!
+  expect(termMic).not.toBeNull()
+  expect(termMic.getAttribute('aria-disabled')).toBe('false')
+  expect(termMic.disabled).toBe(false)
+
+  // Tapping the terminal composer's mic button takes over dictation cleanly.
+  api.dictation_start.mockResolvedValue('d2')
+  await tapMic(termMic)
+  await emit({ type: 'DictationFinished', id: 'd1', reason: { reason: 'done' } })
+  await emit({ type: 'DictationStarted', id: 'd2' })
+
+  expect(api.dictation_start).toHaveBeenCalledTimes(2)
+  expect(notify).not.toHaveBeenCalled()
+  expect(notify.error).not.toHaveBeenCalled()
+  expect(host.querySelector('[data-testid="session-pane"] button[aria-label="Stop dictation"]')).toBeNull()
+  expect(host.querySelector('[data-testid="session-pane"] button[aria-label="Microphone"]')).not.toBeNull()
+  expect(host.querySelector('[data-testid="terminal-pane"] button[aria-label="Stop dictation"]')).not.toBeNull()
+
+  // New utterances go only to the terminal composer; the session composer keeps its landed text.
+  await textEvent('d2', 0, 'second pane', true)
+  await finished('d2')
+  expect(sessionBox.value).toBe('First pane')
+  expect(termBox.value).toBe('Second pane')
+})
+
+test('mic button stays enabled when dictating elsewhere (another window/device) and takes over on press', async () => {
+  await mount(sessionAndTerminalLayout())
+  const sessionBox = host.querySelector<HTMLTextAreaElement>('[data-testid="session-pane"] textarea')!
+
+  // Another frontend holds dictation `d9`.
+  await emit({ type: 'DictationStarted', id: 'd9' })
+  expect(dictation.current().elsewhere).toBe(true)
+
+  const sessionMic = host.querySelector<HTMLButtonElement>('[data-testid="session-pane"] button[aria-label="Microphone"]')!
+  expect(sessionMic).not.toBeNull()
+  expect(sessionMic.getAttribute('aria-disabled')).toBe('false')
+  expect(sessionMic.disabled).toBe(false)
+
+  api.dictation_start.mockResolvedValue('d2')
+  await tapMic(sessionMic)
+  await emit({ type: 'DictationFinished', id: 'd9', reason: { reason: 'done' } })
+  await emit({ type: 'DictationStarted', id: 'd2' })
+
+  expect(api.dictation_start).toHaveBeenCalledTimes(1)
+  expect(notify).not.toHaveBeenCalled()
+  expect(notify.error).not.toHaveBeenCalled()
+  expect(host.querySelector('[data-testid="session-pane"] button[aria-label="Stop dictation"]')).not.toBeNull()
+
+  await textEvent('d2', 0, 'taken over', true)
+  await finished('d2')
+  expect(sessionBox.value).toBe('Taken over')
 })

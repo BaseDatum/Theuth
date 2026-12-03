@@ -39,8 +39,8 @@ const render = (props: Partial<Parameters<typeof CreateOptions>[0]>) =>
           onPriv() {},
           project: null,
           onProject() {},
-          endless: false,
-          onEndless() {},
+          memory: 'epochs',
+          onMemory() {},
           settings: undefined,
           ...props,
         }) as ReactNode,
@@ -48,22 +48,24 @@ const render = (props: Partial<Parameters<typeof CreateOptions>[0]>) =>
     }),
   )
 
-test('the ∞ switch sits in the options row after Private; off, no notice', () => {
+test('the 3-way ModePicker sits in the options row after Private and before Project; Epochs shows no notice', () => {
   const html = render({})
-  expect(html).toMatch(/aria-label="Private session".*aria-checked="false"[^>]*aria-label="Fractal context".*>Project</s)
-  expect(html).toMatch(/aria-label="Fractal context"[^]*?>∞<\/span>/)
+  expect(html).toMatch(/aria-label="Private session".*aria-label="Context mode".*>Epochs<\/button>.*>Fractal<\/button>.*>Log<\/button>.*>Project</s)
+  expect(html).toMatch(/data-state="on"[^>]*aria-checked="true"[^>]*>Epochs<\/button>/)
+  expect(html).not.toContain('∞')
   expect(html).not.toContain('Every turn starts from a compressed view')
+  expect(html).not.toContain('Log mode')
 })
 
-test('the Private switch is icon-only like ∞: the incognito hat-and-glasses glyph, no visible word', () => {
+test('the Private switch is icon-only: the incognito hat-and-glasses glyph, no visible word', () => {
   const html = render({})
   expect(html).toMatch(/aria-label="Private session"[^]*?lucide-hat-glasses/)
   expect(html).not.toMatch(/<span>Private<\/span>/)
 })
 
-test('on: the neutral notice with the three sentences and the compactor line; the model name when one is set', () => {
-  const html = render({ endless: true })
-  expect(html).toMatch(/aria-checked="true"[^>]*aria-label="Fractal context"/)
+test('Fractal selected: neutral notice with the three sentences and the compactor line; the model name when one is set', () => {
+  const html = render({ memory: 'endless' })
+  expect(html).toMatch(/data-state="on"[^>]*aria-checked="true"[^>]*>Fractal<\/button>/)
   expect(html).toMatch(/border-border-subtle bg-muted\/40[^"]*"><p class="font-medium">Fractal context<\/p>/)
   expect(html).not.toMatch(/bg-warning-bg.*Fractal context/s)
   expect(html).not.toMatch(/endless|memory/i)
@@ -72,22 +74,25 @@ test('on: the neutral notice with the three sentences and the compactor line; th
   expect(html).toContain('zoom and recall bring any past message back word for word.')
   expect(html).toContain('Compactor: Same as the session')
   const named = render({
-    endless: true,
+    memory: 'endless',
     settings: receiveComponent('method.agent.output.EndlessConfig', { default_chat: true, default_desk: true, default_meeting: false, view_bytes: 128000, meeting_view_bytes: 32000, node_bytes: 512, slack: 0.125, settle_secs: 45, jobs: 8, tries: 5, retry_secs: 10, cap_chars: 30000, backfill_max_units: 2000, model: 'anthropic/claude-haiku-4-5' }),
   })
   expect(named).toContain('Compactor: anthropic/claude-haiku-4-5')
 })
 
-test('createOptions: memory is endless only when the switch is on; private and project ride along unchanged', () => {
-  expect(createOptions({ private: false, project: null, endless: true })).toMatchObject({ retention: 'durable', project: null, view: null, memory: 'endless' })
-  expect(createOptions({ private: true, project: 'lab', endless: false })).toMatchObject({ retention: 'private', project: 'lab', memory: undefined })
-  expect(createOptions({ private: true, project: null, endless: false }).view).not.toBeNull()
+test('createOptions: passes explicit memory mode (epochs | endless | log), downgrades private+log to epochs, and keeps private/project unchanged', () => {
+  expect(createOptions({ private: false, project: null, memory: 'endless' })).toMatchObject({ retention: 'durable', project: null, view: null, memory: 'endless' })
+  expect(createOptions({ private: false, project: null, memory: 'log' })).toMatchObject({ retention: 'durable', project: null, view: null, memory: 'log' })
+  expect(createOptions({ private: false, project: null, memory: 'epochs' })).toMatchObject({ retention: 'durable', project: null, view: null, memory: 'epochs' })
+  expect(createOptions({ private: true, project: 'lab', memory: 'log' })).toMatchObject({ retention: 'private', project: 'lab', memory: 'epochs' })
+  expect(createOptions({ private: true, project: 'lab' })).toMatchObject({ retention: 'private', project: 'lab', memory: undefined })
+  expect(createOptions({ private: true, project: null }).view).not.toBeNull()
 })
 
 test('148 R1: the draft pick rides into create_session as this session\'s model/effort; without one both stay null (the engine default)', () => {
   expect(createOptions(PLAIN_DRAFT)).toMatchObject({ retention: 'durable', model: null, effort: null, memory: undefined })
   expect(createOptions(PLAIN_DRAFT, { model: 'openai/gpt-5.4', effort: 'high' })).toMatchObject({ model: 'openai/gpt-5.4', effort: 'high' })
-  expect(createOptions({ private: true, project: 'lab', endless: false }, { model: null, effort: 'low' })).toMatchObject({ retention: 'private', project: 'lab', model: null, effort: 'low' })
+  expect(createOptions({ private: true, project: 'lab' }, { model: null, effort: 'low' })).toMatchObject({ retention: 'private', project: 'lab', model: null, effort: 'low' })
 })
 
 const H = 3_600_000
@@ -134,7 +139,7 @@ test('183 W-10: the chosen machine and folder ride into create_session as engine
   expect((await openDraftSession(api)).id).toBe('plain')
   // A New Chat switch builds the options; the machine joins them.
   useDraftTarget.getState().set({ engine: 'cloud' })
-  await openDraftSession(api, createOptions({ private: false, project: 'lab', endless: false }))
+  await openDraftSession(api, createOptions({ private: false, project: 'lab' }))
   expect(calls[1]).toMatchObject({ project: 'lab', engine: 'cloud', cwd: null })
 })
 
@@ -293,9 +298,9 @@ test('bootstrapping peers in machineRows: unready while acked === 0 / null, read
 })
 
 
-test('createOptions with a harness sets harness and drops native-only private retention, fractal memory, and native model/effort', () => {
+test('createOptions with a harness sets harness and drops native-only private retention, context memory, and native model/effort', () => {
   const withHarness = createOptions(
-    { ...PLAIN_DRAFT, harness: 'omp', private: true, endless: true, project: 'lab' },
+    { ...PLAIN_DRAFT, harness: 'omp', private: true, memory: 'log', project: 'lab' },
     { model: 'anthropic/claude-sonnet', effort: 'high' },
   )
   expect(withHarness).toMatchObject({
@@ -345,10 +350,10 @@ test('pickHarness updates draft harness and clears native-only draft options; pi
   expect(useDrafts.getState().settings.create?.harness).toBeNull()
 })
 
-test('CreateOptions hides Private and Fractal context controls and notices when a harness is chosen', () => {
-  const html = render({ harness: 'omp', priv: true, endless: true })
+test('CreateOptions hides Private and Context mode picker and notices when a harness is chosen', () => {
+  const html = render({ harness: 'omp', priv: true, memory: 'endless' })
   expect(html).not.toContain('aria-label="Private session"')
-  expect(html).not.toContain('aria-label="Fractal context"')
+  expect(html).not.toContain('aria-label="Context mode"')
   expect(html).not.toContain('Every turn starts from a compressed view')
   expect(html).not.toContain('Not stored on this machine')
   expect(html).toContain('Project')
@@ -380,9 +385,18 @@ test('HarnessBar renders the selected harness when entries exist and hides when 
   expect(ompHtml).not.toContain('theta-glyph')
 })
 
-test('235 §D: CreateOptions shows Log mode notice only when log is opted in, non-private, and native', () => {
-  expect(render({ log: true })).toContain('Log mode')
-  expect(render({ log: true, priv: true })).not.toContain('Log mode')
-  expect(render({ log: true, harness: 'omp' })).not.toContain('Log mode')
-  expect(render({})).not.toContain('Log mode')
+test('235 §D: CreateOptions shows Log mode notice when log is selected, disables Log and falls back to Epochs when private', () => {
+  const logHtml = render({ memory: 'log' })
+  expect(logHtml).toContain('Log mode')
+  expect(logHtml).toContain('Switch to epochs')
+  expect(logHtml).toMatch(/data-state="on"[^>]*aria-checked="true"[^>]*>Log<\/button>/)
+  expect(logHtml).not.toMatch(/<button[^>]* disabled=""[^>]*>Log<\/button>/)
+
+  const privLogHtml = render({ memory: 'log', priv: true })
+  expect(privLogHtml).not.toContain('>Log mode</p>')
+  expect(privLogHtml).toMatch(/data-state="on"[^>]*aria-checked="true"[^>]*>Epochs<\/button>/)
+  expect(privLogHtml).toMatch(/<button[^>]* disabled=""[^>]*title="Private sessions cannot use Log mode"[^>]*>Log<\/button>/)
+
+  expect(render({ memory: 'log', harness: 'omp' })).not.toContain('Log mode')
+  expect(render({ memory: 'epochs' })).not.toContain('Log mode')
 })

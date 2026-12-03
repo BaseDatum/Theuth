@@ -2574,16 +2574,22 @@ fn session_pick(
 }
 
 /// The meeting session's `create_session` options: its project, the picked `(model, effort)`
-/// ([`session_pick`], 194 D4e) and epochs memory.
+/// ([`session_pick`], 194 D4e), and its initial memory mode (`Log` passes through;
+/// `Endless` starts as `Epochs` and enables the meeting-filtered tree below).
 fn session_options(manifest: &Manifest) -> agent::CreateSessionOptions {
     agent::CreateSessionOptions {
         // 158 §9.2 W-c: the meeting's project, else the `meetings` pseudo-project.
         project: manifest.project.clone().or_else(|| Some("meetings".into())),
         model: manifest.session_model.clone(),
         effort: manifest.session_effort.clone(),
-        // 137 R1-D6: never the chat default — the meeting's mode is set below with
-        // the meeting filter, so the agent never starts an unfiltered tree here.
-        memory: Some(agent::MemoryMode::Epochs),
+        // 137 R1-D6: never the chat default — Endless is enabled below with
+        // the meeting filter so the agent never starts an unfiltered tree here;
+        // Log is passed through directly.
+        memory: Some(if manifest.memory == agent::MemoryMode::Log {
+            agent::MemoryMode::Log
+        } else {
+            agent::MemoryMode::Epochs
+        }),
         ..Default::default()
     }
 }
@@ -2618,6 +2624,26 @@ async fn start_task(store: &Store, mut manifest: Manifest, setup: &Setup) -> Beg
         .await;
     let session = match open {
         Ok(open) => open.session,
+        Err(e)
+            if manifest.memory == agent::MemoryMode::Log
+                && e.to_string().contains("log index is off") =>
+        {
+            tracing::warn!(
+                meeting = %manifest.id,
+                "meeting: log index is off; falling back to epochs"
+            );
+            manifest.memory = agent::MemoryMode::Epochs;
+            match agents
+                .ask(agent::CreateSession {
+                    options: session_options(&manifest),
+                    peer: None,
+                })
+                .await
+            {
+                Ok(open) => open.session,
+                Err(e) => return Begun::failed(manifest, format!("create session: {e}")),
+            }
+        }
         Err(e) => return Begun::failed(manifest, format!("create session: {e}")),
     };
     manifest.session = session;
@@ -2641,7 +2667,8 @@ async fn start_task(store: &Store, mut manifest: Manifest, setup: &Setup) -> Beg
                 budget: setup.view_bytes,
             }),
         ),
-        agent::MemoryMode::Epochs | agent::MemoryMode::Log => (setup.toolset.clone(), None),
+        agent::MemoryMode::Log => (endless::log_toolset(&setup.toolset), None),
+        agent::MemoryMode::Epochs => (setup.toolset.clone(), None),
     };
     if let Err(e) = agents
         .ask(agent::RenameSession {
@@ -4637,10 +4664,33 @@ impl Message<GetSummary> for Meeting {
 impl Message<agent::EndlessConfigChanged> for Meeting {
     type Reply = ();
 
-    /// 137 §11.3: Settings › Memory changed `agent.endless`; meetings started
-    /// from now on follow the new default and budget.
+    /// 137 §11.3: Settings › Context changed `agent.endless`; refresh the view
+    /// budget (per-kind mode defaults arrive via [`agent::MemoryDefaultsChanged`]).
     async fn handle(&mut self, m: agent::EndlessConfigChanged, _: &mut Context<Self, Self::Reply>) {
-        self.endless = endless::Config::from(&m.0);
+        self.endless.meeting_view_bytes = m.0.meeting_view_bytes;
+    }
+}
+
+impl Message<agent::MemoryDefaultsChanged> for Meeting {
+    type Reply = ();
+
+    /// Settings › Context changed per-kind defaults; meetings started from now
+    /// on follow the new `meeting` default.
+    async fn handle(
+        &mut self,
+        m: agent::MemoryDefaultsChanged,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        self.endless.default_meeting = m.0.meeting;
+    }
+}
+
+impl Message<agent::LogConfigChanged> for Meeting {
+    type Reply = ();
+
+    /// Settings › Context changed `agent.log`; track whether the log index is on.
+    async fn handle(&mut self, m: agent::LogConfigChanged, _: &mut Context<Self, Self::Reply>) {
+        self.endless.log_index = m.0.index;
     }
 }
 
@@ -4752,8 +4802,12 @@ impl runtime::Plugin for MeetingPlugin {
         rt.subscribe::<Meeting, AgentEvent>(&actor).await;
         rt.subscribe::<Meeting, ApprovalRequested>(&actor).await;
         rt.subscribe::<Meeting, ApprovalResolved>(&actor).await;
-        // 137 §11.3: `default_meeting` / `meeting_view_bytes` follow Settings › Memory live.
+        // 137 §11.3: `default_meeting`, `meeting_view_bytes` and `log.index` follow Settings › Context live.
         rt.subscribe::<Meeting, agent::EndlessConfigChanged>(&actor)
+            .await;
+        rt.subscribe::<Meeting, agent::MemoryDefaultsChanged>(&actor)
+            .await;
+        rt.subscribe::<Meeting, agent::LogConfigChanged>(&actor)
             .await;
         // 158 §4.6: theuth's own dictation and talk quiet the detector; §4.2: the sensor loop.
         rt.subscribe::<Meeting, voice::VoiceEvent>(&actor).await;
@@ -5970,5 +6024,151 @@ mod tests {
         );
         assert_eq!(changed, (true, false));
         assert_eq!((m.gaps[0].at_ms, m.gaps[0].dur_ms), (100_000, 40_000));
+    }
+
+    #[test]
+    fn session_options_passes_log_mode_through() {
+        let mut m = Manifest::new(MeetingId::new(), zoom(), "2026-11-02T21:02:13Z".into());
+        m.memory = agent::MemoryMode::Epochs;
+        assert_eq!(session_options(&m).memory, Some(agent::MemoryMode::Epochs));
+        m.memory = agent::MemoryMode::Endless;
+        assert_eq!(session_options(&m).memory, Some(agent::MemoryMode::Epochs));
+        m.memory = agent::MemoryMode::Log;
+        assert_eq!(session_options(&m).memory, Some(agent::MemoryMode::Log));
+    }
+
+    struct ReadEndless;
+
+    impl Message<ReadEndless> for Meeting {
+        type Reply = Result<endless::Config, String>;
+
+        async fn handle(
+            &mut self,
+            _: ReadEndless,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            Ok(self.endless)
+        }
+    }
+
+    /// Meeting default `Log` creates the meeting session in `Log` mode when the log
+    /// index is enabled and falls back to `Epochs` when `agent.log.index` is false.
+    #[tokio::test]
+    async fn meeting_default_log_creates_log_session_or_epochs_when_index_off() {
+        use figment::providers::{Format as _, Yaml};
+
+        // 1. Default `meeting: log` with index on -> meeting session is created in Log mode.
+        let dir_on = tempfile::tempdir().unwrap();
+        let rt_on = Runtime::new(
+            figment::Figment::new().merge(Yaml::string(
+                "agent:\n  memory_default:\n    meeting: log\n",
+            )),
+            dir_on.path().to_path_buf(),
+        );
+        let cfg_on = endless::Config::load(&rt_on);
+        let agents_on = agent::spawn_engine_agents(rt_on, Default::default(), None).await;
+        let mut m_on = Manifest::new(MeetingId::new(), zoom(), "2026-11-02T21:02:13Z".into());
+        m_on.memory = cfg_on.resolve(None);
+        assert_eq!(m_on.memory, agent::MemoryMode::Log);
+        let open_on = agents_on
+            .ask(agent::CreateSession {
+                options: session_options(&m_on),
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            agents_on
+                .ask(agent::SessionMemoryQuery {
+                    session: open_on.session,
+                })
+                .await
+                .unwrap()
+                .mode,
+            agent::MemoryMode::Log
+        );
+
+        // 2. Default `meeting: log` with `agent.log.index: false` -> falls back to Epochs.
+        let dir_off = tempfile::tempdir().unwrap();
+        let rt_off = Runtime::new(
+            figment::Figment::new().merge(Yaml::string(
+                "agent:\n  memory_default:\n    meeting: log\n  log:\n    index: false\n",
+            )),
+            dir_off.path().to_path_buf(),
+        );
+        let cfg_off = endless::Config::load(&rt_off);
+        let agents_off = agent::spawn_engine_agents(rt_off, Default::default(), None).await;
+        let mut m_off = Manifest::new(MeetingId::new(), zoom(), "2026-11-02T21:02:13Z".into());
+        m_off.memory = cfg_off.resolve(None);
+        assert_eq!(m_off.memory, agent::MemoryMode::Epochs);
+        let open_off = agents_off
+            .ask(agent::CreateSession {
+                options: session_options(&m_off),
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            agents_off
+                .ask(agent::SessionMemoryQuery {
+                    session: open_off.session,
+                })
+                .await
+                .unwrap()
+                .mode,
+            agent::MemoryMode::Epochs
+        );
+    }
+
+    /// Live `MemoryDefaultsChanged`, `EndlessConfigChanged`, and `LogConfigChanged`
+    /// update `Meeting.endless` without clobbering a `Log` default.
+    #[tokio::test]
+    async fn meeting_actor_applies_memory_defaults_and_log_config_live() {
+        let b = bench().await;
+
+        b.actor
+            .ask(agent::MemoryDefaultsChanged(agent::MemoryDefaults {
+                chat: agent::MemoryMode::Epochs,
+                desk: agent::MemoryMode::Endless,
+                meeting: agent::MemoryMode::Log,
+            }))
+            .await
+            .unwrap();
+        let cfg = b.actor.ask(ReadEndless).await.unwrap();
+        assert_eq!(cfg.default_meeting, agent::MemoryMode::Log);
+        assert_eq!(cfg.resolve(None), agent::MemoryMode::Log);
+
+        // Saving unrelated endless settings (e.g. meeting_view_bytes) must NOT clobber Log.
+        let endless_cfg = agent::EndlessConfig {
+            meeting_view_bytes: 16_000,
+            default_meeting: false,
+            ..Default::default()
+        };
+        b.actor
+            .ask(agent::EndlessConfigChanged(endless_cfg))
+            .await
+            .unwrap();
+        let cfg = b.actor.ask(ReadEndless).await.unwrap();
+        assert_eq!(cfg.meeting_view_bytes, 16_000);
+        assert_eq!(cfg.default_meeting, agent::MemoryMode::Log);
+
+        // Turning log index off live makes default Log resolve to Epochs, and back on restores Log.
+        let mut log_cfg = agent::LogConfig {
+            index: false,
+            ..Default::default()
+        };
+        b.actor
+            .ask(agent::LogConfigChanged(log_cfg.clone()))
+            .await
+            .unwrap();
+        let cfg = b.actor.ask(ReadEndless).await.unwrap();
+        assert!(!cfg.log_index);
+        assert_eq!(cfg.resolve(None), agent::MemoryMode::Epochs);
+
+        log_cfg.index = true;
+        b.actor.ask(agent::LogConfigChanged(log_cfg)).await.unwrap();
+        let cfg = b.actor.ask(ReadEndless).await.unwrap();
+        assert!(cfg.log_index);
+        assert_eq!(cfg.resolve(None), agent::MemoryMode::Log);
     }
 }

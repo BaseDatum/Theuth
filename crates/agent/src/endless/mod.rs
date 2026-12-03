@@ -649,6 +649,59 @@ impl std::str::FromStr for MemoryMode {
     }
 }
 
+/// `agent.memory_default.{chat,desk,meeting}` YAML section: optional overrides
+/// over the legacy `agent.endless.default_*` booleans.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(default)]
+pub struct MemoryDefaultConfig {
+    /// Default context mode for new chats.
+    pub chat: Option<MemoryMode>,
+    /// Default context mode for agent desks without a `memory:` key.
+    pub desk: Option<MemoryMode>,
+    /// Default context mode for new meetings.
+    pub meeting: Option<MemoryMode>,
+}
+
+impl MemoryDefaultConfig {
+    /// Resolve optional overrides against the legacy `agent.endless.default_*`
+    /// booleans (`true` = `Endless`, `false` = `Epochs`).
+    pub fn resolve(&self, e: &EndlessConfig) -> MemoryDefaults {
+        let legacy = |b: bool| {
+            if b {
+                MemoryMode::Endless
+            } else {
+                MemoryMode::Epochs
+            }
+        };
+        MemoryDefaults {
+            chat: self.chat.unwrap_or_else(|| legacy(e.default_chat)),
+            desk: self.desk.unwrap_or_else(|| legacy(e.default_desk)),
+            meeting: self.meeting.unwrap_or_else(|| legacy(e.default_meeting)),
+        }
+    }
+}
+
+/// Resolved per-kind context mode defaults (`memory_defaults_get/set` and
+/// [`crate::MemoryDefaultsChanged`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct MemoryDefaults {
+    /// Default context mode for new chats.
+    pub chat: MemoryMode,
+    /// Default context mode for agent desks without a `memory:` key.
+    pub desk: MemoryMode,
+    /// Default context mode for new meetings.
+    pub meeting: MemoryMode,
+}
+
+impl Default for MemoryDefaults {
+    fn default() -> Self {
+        MemoryDefaultConfig::default().resolve(&EndlessConfig::default())
+    }
+}
+
 /// One line of the view (or of a zoom / recall result) as the UI sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

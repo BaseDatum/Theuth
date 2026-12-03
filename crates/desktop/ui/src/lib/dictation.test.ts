@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import type { Api } from '@/rpc/bindings/client'
 import type { VoiceEvent } from "@/rpc/bindings/event.voice_2eevents.output"
-import { type Active, type State, anchor, applyEvent, current, finish, splice, start, startOpts } from './dictation'
+import { type Active, type Finish, type State, anchor, applyEvent, current, finish, onFinish, reason, splice, start, startOpts } from './dictation'
 
 vi.mock('@/lib/speech', () => ({ release: async () => undefined, hold: async () => undefined }))
 
@@ -155,28 +155,81 @@ test('start passes `opts` as the trailing argument of dictation_start and return
   expect(current().active).toBeNull()
 })
 
-test('start binds active.owner to the first starter and ignores a second concurrent start', async () => {
+test('reason stays null when dictating elsewhere (takeover allowed) and still blocks on model state', () => {
+  expect(reason({ ...idle, elsewhere: true })).toBeNull()
+  expect(reason({ ...idle, model: { state: 'loading' } })).toBe('Dictation model loading…')
+  expect(reason({ ...idle, model: { state: 'missing' } })).toBe('Dictation model missing')
+})
+
+test('start ignores a duplicate concurrent start from the same owner, and takes over for a different owner', async () => {
   const ownerA = Symbol('composer-a')
   const ownerB = Symbol('composer-b')
-  let rejectStart!: (err: Error) => void
+  let rejectFirst!: (err: Error) => void
+  let resolveSecond!: (id: string) => void
+  let calls = 0
   const api = {
-    dictation_start: vi.fn(
-      () =>
-        new Promise<string>((_res, rej) => {
-          rejectStart = rej
-        }),
-    ),
+    dictation_start: vi.fn(() => {
+      calls++
+      if (calls === 1) {
+        return new Promise<string>((_res, rej) => {
+          rejectFirst = rej
+        })
+      }
+      return new Promise<string>((res) => {
+        resolveSecond = res
+      })
+    }),
     dictation_stop: vi.fn(async () => undefined),
     dictation_status: async () => ({ model: { state: 'ready' }, active: null, input_device: null, last: null }),
   } as unknown as Api
-  const p1 = start(api, '', '', false, true, [], ownerA)
-  const p2 = start(api, '', '', false, true, [], ownerB)
+
+  const finishes: Array<{ r: Finish; owner: symbol | null }> = []
+  const off = onFinish((r, owner) => finishes.push({ r, owner }))
+
+  const p1 = start(api, 'hi', '', false, true, [], ownerA)
+  // Duplicate call from the same owner is ignored.
+  const pDup = start(api, 'hi', '', false, true, [], ownerA)
   expect(current().active?.owner).toBe(ownerA)
   expect(api.dictation_start).toHaveBeenCalledTimes(1)
+  expect(await pDup).toBeNull()
+
+  // Different owner takes over synchronously, finalizing ownerA with `takenOver: true`.
+  const p2 = start(api, 'yo', '', false, true, [], ownerB)
+  expect(current().active?.owner).toBe(ownerB)
+  expect(api.dictation_start).toHaveBeenCalledTimes(2)
+  expect(finishes).toHaveLength(1)
+  expect(finishes[0]?.owner).toBe(ownerA)
+  expect(finishes[0]?.r.takenOver).toBe(true)
+
+  // A late failure from the superseded first start does NOT disturb ownerB.
+  rejectFirst(new Error('dictation superseded'))
+  expect(await p1).toBeNull()
+  expect(current().active?.owner).toBe(ownerB)
+
+  // Second start resolves cleanly.
+  resolveSecond('d2')
   expect(await p2).toBeNull()
-  // Cleanly return store to idle.
-  rejectStart(new Error('done'))
-  expect(await p1).toBe('done')
+  expect(current().active?.id).toBe('d2')
+  expect(current().active?.owner).toBe(ownerB)
+
+  off()
+  // Cleanly return store to idle for subsequent tests.
+  const reset = start(
+    {
+      dictation_start: async () => {
+        throw new Error('reset')
+      },
+      dictation_stop: async () => undefined,
+      dictation_status: async () => ({ model: { state: 'ready' }, active: null, input_device: null, last: null }),
+    } as unknown as Api,
+    '',
+    '',
+    false,
+    true,
+    [],
+    Symbol('cleanup'),
+  )
+  await reset
   expect(current().phase).toBe('idle')
   expect(current().active).toBeNull()
 })

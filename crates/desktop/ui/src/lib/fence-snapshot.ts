@@ -138,17 +138,36 @@ function render(e: FenceSnapshotRequested, finish: (o: Outcome) => void): () => 
   }
 }
 
-/** Wire the two events to the runner: desktop and web main windows only (never the phone, never a popout). */
-export function installFenceSnapshot(): () => void {
-  if (container() === 'ios') return () => {}
+/** Minimal API surface needed to answer fence snapshot requests (also used by unit tests). */
+export type FenceSnapshotAnswerApi = {
+  answer_fence_snapshot: (id: string, answer: FenceSnapshotAnswer, session?: string | null) => Promise<unknown>
+}
+
+/** Dependencies for [`createFenceSnapshotRunner`] (defaults to the live app connection and React host). */
+export type FenceSnapshotRunnerDeps = {
+  getApi: () => FenceSnapshotAnswerApi | null | undefined
+  client: () => Client
+  render: (e: FenceSnapshotRequested, finish: (o: Outcome) => void) => () => void
+  setTimer?: (fn: () => void, ms: number) => number
+  clearTimer?: (id: number) => void
+}
+
+/**
+ * Stateful runner for `FenceSnapshotRequested` / `FenceSnapshotResolved`: admits requests into the bounded queue,
+ * forwards `e.session` on every `answer_fence_snapshot` call for mesh routing, and tears down on completion or resolve.
+ */
+export function createFenceSnapshotRunner(deps: FenceSnapshotRunnerDeps) {
   const jobs = new Map<string, { e: FenceSnapshotRequested; timer: number; cancel: (() => void) | null }>()
   let queue = IDLE
-  const answer = (id: string, a: FenceSnapshotAnswer) => void useConnection.getState().api?.answer_fence_snapshot(id, a).catch(() => {})
+  const setTimer = deps.setTimer ?? ((fn, ms) => window.setTimeout(fn, ms))
+  const clearTimer = deps.clearTimer ?? ((id) => window.clearTimeout(id))
+  const answer = (id: string, a: FenceSnapshotAnswer, session?: string | null) =>
+    void deps.getApi()?.answer_fence_snapshot(id, a, session).catch(() => {})
 
   const run = (ids: string[]) => {
     for (const id of ids) {
       const job = jobs.get(id)
-      if (job) job.cancel = render(job.e, (o) => end(id, o))
+      if (job) job.cancel = deps.render(job.e, (o) => end(id, o))
     }
   }
   /** Tear `id` down; answer when an outcome is given (not for `Resolved`). */
@@ -156,28 +175,47 @@ export function installFenceSnapshot(): () => void {
     const job = jobs.get(id)
     if (!job) return
     jobs.delete(id)
-    window.clearTimeout(job.timer)
+    clearTimer(job.timer)
     job.cancel?.()
     const next = release(queue, id)
     queue = next.queue
-    if (o) answer(id, buildAnswer(o, clientKind()))
+    if (o) answer(id, buildAnswer(o, deps.client()), job.e.session)
     run(next.start)
   }
 
-  const offs = [
-    on("artifact.fence-snapshot-requested@1", 'FenceSnapshotRequested', (e) => {
-      if (jobs.has(e.id) || !useConnection.getState().api) return
-      answer(e.id, { kind: 'started', client: clientKind() })
-      const timer = window.setTimeout(() => end(e.id, { reason: `not drawn within ${FAIL_MS / 1000} s` }), FAIL_MS)
+  return {
+    onRequested(e: FenceSnapshotRequested) {
+      if (jobs.has(e.id) || !deps.getApi()) return
+      answer(e.id, { kind: 'started', client: deps.client() }, e.session)
+      const timer = setTimer(() => end(e.id, { reason: `not drawn within ${FAIL_MS / 1000} s` }), FAIL_MS)
       jobs.set(e.id, { e, timer, cancel: null })
       const next = admit(queue, e.id)
       queue = next.queue
       run(next.start)
-    }),
-    on("artifact.fence-snapshot-resolved@1", 'FenceSnapshotResolved', (e) => end(e.id)),
+    },
+    onResolved(id: string) {
+      end(id)
+    },
+    dispose() {
+      for (const id of [...jobs.keys()]) end(id)
+    },
+  }
+}
+
+/** Wire the two events to the runner: desktop and web main windows only (never the phone, never a popout). */
+export function installFenceSnapshot(): () => void {
+  if (container() === 'ios') return () => {}
+  const runner = createFenceSnapshotRunner({
+    getApi: () => useConnection.getState().api,
+    client: clientKind,
+    render,
+  })
+  const offs = [
+    on("artifact.fence-snapshot-requested@1", 'FenceSnapshotRequested', (e) => runner.onRequested(e)),
+    on("artifact.fence-snapshot-resolved@1", 'FenceSnapshotResolved', (e) => runner.onResolved(e.id)),
   ]
   return () => {
     for (const off of offs) off()
-    for (const id of [...jobs.keys()]) end(id)
+    runner.dispose()
   }
 }

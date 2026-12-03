@@ -461,3 +461,19 @@ test('openDraftSession with cached harness options passes valid cached model/eff
     ['create_session', [{ ...PLAIN_OPTIONS, harness: 'claude-acp', model: null, effort: null }]],
   ])
 })
+
+test('openDraftSession passes explicit memory modes (log and epochs) and does not clobber options.memory with undefined in settings.create', async () => {
+  const { api, create_session } = apiFor()
+  useDrafts.getState().setCreate({ memory: 'log' })
+  await openDraftSession(api)
+  expect(create_session).toHaveBeenLastCalledWith({ ...PLAIN_OPTIONS, memory: 'log' })
+
+  useDrafts.getState().setCreate({ memory: 'epochs' })
+  await openDraftSession(api)
+  expect(create_session).toHaveBeenLastCalledWith({ ...PLAIN_OPTIONS, memory: 'epochs' })
+
+  // A cleared `memory: undefined` in `settings.create` (e.g. after switching off a harness) must not clobber `options.memory`.
+  useDrafts.getState().setCreate({ harness: null, memory: undefined })
+  await openDraftSession(api, { ...PLAIN_OPTIONS, memory: 'log' })
+  expect(create_session).toHaveBeenLastCalledWith({ ...PLAIN_OPTIONS, harness: null, memory: 'log' })
+})

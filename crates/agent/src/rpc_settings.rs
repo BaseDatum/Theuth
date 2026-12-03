@@ -9,13 +9,13 @@ use agent::{
 };
 use agent::{
     AddProvider, AdvisorDefaults, AdvisorStatus, AdvisorStatusOf, Agents, CancelLogin,
-    CompactStyle, EndlessConfig, EscalateModel, GetCompactStyle, GetEscalateModel, GetPolishModel,
-    GetSubagentModel, GetTitleModel, GetVisionModel, ListLogins, ListModels, ListProviders,
-    LogConfig, LogIndexStatus, Login, LoginInfo, Logout, ModelInfo, ProviderInfo,
-    RefreshProviderModels, RefreshedModels, RemoveProvider, SetAdvisor, SetAdvisorDefaults,
-    SetCompactStyle, SetEffort, SetEscalateModel, SetMaxSalvages, SetMaxToolRounds, SetModel,
-    SetModelFavorite, SetPolishModel, SetStreamIdle, SetSubagentModel, SetSubagentTimeout,
-    SetTitleModel, SetVisionModel, SyncBacklog,
+    CompactStyle, EndlessConfig, EpochsSettings, EscalateModel, GetCompactStyle, GetEscalateModel,
+    GetPolishModel, GetSubagentModel, GetTitleModel, GetVisionModel, ListLogins, ListModels,
+    ListProviders, LogConfig, LogIndexStatus, Login, LoginInfo, Logout, MemoryDefaults, ModelInfo,
+    ProviderInfo, RefreshProviderModels, RefreshedModels, RemoveProvider, SetAdvisor,
+    SetAdvisorDefaults, SetCompactStyle, SetEffort, SetEscalateModel, SetMaxSalvages,
+    SetMaxToolRounds, SetModel, SetModelFavorite, SetPolishModel, SetStreamIdle, SetSubagentModel,
+    SetSubagentTimeout, SetTitleModel, SetVisionModel, SyncBacklog,
 };
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
@@ -430,6 +430,21 @@ pub trait AgentSettingsApi {
     /// at once (137F). A failed write changes nothing.
     #[method(name = "endless_settings_set")]
     async fn endless_settings_set(&self, config: EndlessConfig) -> RpcResult<EndlessConfig>;
+    /// Resolved per-kind context mode defaults (`agent.memory_default.*`,
+    /// falling back to legacy `agent.endless.default_*` booleans).
+    #[method(name = "memory_defaults_get")]
+    async fn memory_defaults_get(&self) -> RpcResult<MemoryDefaults>;
+    /// Persist `agent.memory_default.{chat,desk,meeting}` (and mirror the
+    /// legacy `agent.endless.default_*` booleans) to config.yaml and apply live.
+    #[method(name = "memory_defaults_set")]
+    async fn memory_defaults_set(&self, defaults: MemoryDefaults) -> RpcResult<MemoryDefaults>;
+    /// Live Epochs compaction settings (`agent.compact_at` and `agent.compaction.*`).
+    #[method(name = "epochs_settings_get")]
+    async fn epochs_settings_get(&self) -> RpcResult<EpochsSettings>;
+    /// Validate and persist `agent.compact_at` and `agent.compaction.*` to
+    /// config.yaml and apply live.
+    #[method(name = "epochs_settings_set")]
+    async fn epochs_settings_set(&self, settings: EpochsSettings) -> RpcResult<EpochsSettings>;
     /// 235 §8 `agent.log` as in force (Settings › Context).
     #[method(name = "log_settings_get")]
     async fn log_settings_get(&self) -> RpcResult<LogConfig>;
@@ -1113,6 +1128,22 @@ impl AgentSettingsApiServer for Server {
 
     async fn endless_settings_set(&self, config: EndlessConfig) -> RpcResult<EndlessConfig> {
         ask::<Agents, _>(agent::AGENT_ACTOR, agent::SetEndlessSettings { config }).await
+    }
+
+    async fn memory_defaults_get(&self) -> RpcResult<MemoryDefaults> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::GetMemoryDefaults).await
+    }
+
+    async fn memory_defaults_set(&self, defaults: MemoryDefaults) -> RpcResult<MemoryDefaults> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::SetMemoryDefaults { defaults }).await
+    }
+
+    async fn epochs_settings_get(&self) -> RpcResult<EpochsSettings> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::GetEpochsSettings).await
+    }
+
+    async fn epochs_settings_set(&self, settings: EpochsSettings) -> RpcResult<EpochsSettings> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::SetEpochsSettings { settings }).await
     }
 
     async fn log_settings_get(&self) -> RpcResult<LogConfig> {

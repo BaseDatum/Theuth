@@ -1,3 +1,5 @@
+import { readyConnection } from '@/components/settings/test-engine'
+import type * as ConnectionModule from '@/store/connection'
 import { receiveComponent } from '@/rpc/bindings/receive'
 import { MutationObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createElement, type ReactNode } from 'react'
@@ -5,15 +7,17 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { notify as toast } from '@/lib/notify'
 import { expect, test, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import type * as MemoryDefaultsModule from '@/lib/memoryDefaults'
 import type * as Rpc from '@/lib/rpc'
 import { queryKeys } from '@/lib/rpc'
+import type * as DraftsModule from '@/lib/drafts'
 import { useDrafts } from '@/lib/drafts'
 import type { Api } from '@/rpc/bindings/client'
-import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
+import type { MemoryMode, SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { SessionMemory } from "@/rpc/bindings/method.agent.output"
 import type { Stalled } from "@/rpc/bindings/method.agent.output"
 import type { ViewLine } from "@/rpc/bindings/method.agent.output"
-import { INITIAL, LineNode, Live, LogLive, LogView, MemoryBadge, MemoryFooter, SummaryModel, TailSize, ViewNote, badgeTip, effortMutation, flatten, foldMutation, highlight, modeMutation, modelMutation, nextTry, parseMarker, pauseMutation, reduce, retryMutation, tailMutation } from './MemoryPanel'
+import { DraftMemoryBody, INITIAL, LineNode, Live, LogLive, LogView, MemoryBadge, MemoryFooter, SummaryModel, TailSize, ViewNote, badgeTip, effortMutation, flatten, foldMutation, highlight, modeMutation, modelMutation, nextTry, parseMarker, pauseMutation, reduce, retryMutation, tailMutation } from './MemoryPanel'
 import { isFoldedNote } from '@/lib/endless'
 import type { LogIndexStatus } from '@/lib/logIndex'
 import type { Backlog as EndlessBacklog } from "@/rpc/bindings/method.agent.output"
@@ -45,10 +49,38 @@ const memory: SessionMemory = receiveComponent("method.agent.output.SessionMemor
 const summary = (memory: 'endless' | 'epochs' | 'log'): SessionSummary =>
   receiveComponent('method.agent.output.SessionSummary', { id: 's1', title: 'x', memory, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z', model: 'm' })
 
+const defaultsMock = vi.hoisted(() => ({
+  data: undefined as { chat: MemoryMode; desk: MemoryMode; meeting: MemoryMode } | undefined,
+}))
+
+vi.mock('@/lib/drafts', async (original) => {
+  const m = await original<typeof DraftsModule>()
+  const store = m.useDrafts
+  const live = Object.assign((pick?: (s: ReturnType<typeof store.getState>) => unknown) => (pick ? pick(store.getState()) : store.getState()), store) as typeof store
+  return { ...m, useDrafts: live }
+})
+vi.mock('@/lib/memoryDefaults', async (original) => {
+  const m = await original<typeof MemoryDefaultsModule>()
+  return {
+    ...m,
+    useMemoryDefaults: (enabled?: boolean) =>
+      defaultsMock.data
+        ? { data: defaultsMock.data, legacy: false, isLoading: false, isError: false, error: null }
+        : m.useMemoryDefaults(enabled),
+  }
+})
+
 vi.mock('@/lib/rpc', async (original) => ({
   ...(await original<typeof Rpc>()),
-  useApi: () => ({ session_memory: async () => memory }),
+  useApi: () => ({
+    session_memory: async () => memory,
+    endless_settings_get: async () => ({ default_chat: false, default_desk: true, default_meeting: false, model: null, view_bytes: 128_000 }),
+  }),
 }))
+vi.mock('@/store/connection', async (original) => {
+  const m = await original<typeof ConnectionModule>()
+  return { ...m, useConnection: readyConnection(m.createConnection()) }
+})
 vi.mock('@tanstack/react-router', async (original) => ({ ...(await original<object>()), useNavigate: () => () => {} }))
 vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { error: vi.fn() }) }))
 
@@ -467,4 +499,43 @@ test('235 §9: log mode badge, tooltip, markers (without log_hits), tail fill, t
   await new MutationObserver(qc, modeMutation({ set_session_memory } as unknown as Api, qc, 's1')).mutate('log')
   expect(set_session_memory).toHaveBeenCalledWith('s1', 'log')
   expect(qc.getQueryData<SessionMemory>(queryKeys.sessionMemory('s1'))?.mode).toBe('log')
+})
+
+test('DraftMemoryBody reads 3-way default (epochs | endless | log), renders one-word ModePicker, and disables Log when private', () => {
+  const paintDraft = (opts?: { defaults?: { chat: MemoryMode; desk: MemoryMode; meeting: MemoryMode }; endlessDefaultChat?: boolean }) => {
+    const qc = new QueryClient()
+    defaultsMock.data = opts?.defaults
+    if (opts?.endlessDefaultChat !== undefined) {
+      qc.setQueryData(queryKeys.endlessSettings, { default_chat: opts.endlessDefaultChat, default_desk: true, default_meeting: false, model: null, view_bytes: 128_000 })
+    }
+    return renderToStaticMarkup(
+      createElement(QueryClientProvider, {
+        client: qc,
+        children: createElement(TooltipProvider, null, createElement(DraftMemoryBody) as ReactNode),
+      }),
+    )
+  }
+
+  // Legacy default_chat: true selects Fractal.
+  useDrafts.setState({ settings: {} })
+  const legacyFractal = paintDraft({ endlessDefaultChat: true })
+  expect(legacyFractal).toContain('aria-label="Context mode"')
+  expect(legacyFractal).toMatch(/data-state="on"[^>]*aria-checked="true"[^>]*>Fractal<\/button>/)
+  expect(legacyFractal).not.toMatch(/<button[^>]* disabled=""[^>]*>Log<\/button>/)
+
+  // 3-way default `log` selects Log and shows the log note (no summary model).
+  const logDefault = paintDraft({ defaults: { chat: 'log', desk: 'endless', meeting: 'epochs' } })
+  expect(logDefault).toMatch(/data-state="on"[^>]*aria-checked="true"[^>]*>Log<\/button>/)
+  expect(logDefault).toContain('Raw event log with deterministic markers and full-text search; no summary model.')
+  expect(logDefault).not.toContain('Summary model')
+
+  // Private draft disables Log and downgrades a Log default/selection to Epochs.
+  useDrafts.setState({ settings: { create: { retention: 'private', memory: 'log' } } })
+  const privHtml = paintDraft({ defaults: { chat: 'log', desk: 'endless', meeting: 'epochs' } })
+  expect(privHtml).toMatch(/data-state="on"[^>]*aria-checked="true"[^>]*>Epochs<\/button>/)
+  expect(privHtml).toMatch(/<button[^>]* disabled=""[^>]*title="Private sessions cannot use Log mode"[^>]*>Log<\/button>/)
+  expect(privHtml).not.toContain('Raw event log with deterministic markers')
+
+  defaultsMock.data = undefined
+  useDrafts.setState({ settings: {} })
 })

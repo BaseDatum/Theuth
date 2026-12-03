@@ -1,5 +1,6 @@
-import { expect, test } from 'vitest'
-import { IDLE, MAX_FRAME, MAX_PNG_BYTES, MAX_SVG_BYTES, QUIET_MS, SETTLE_MS, admit, buildAnswer, fitPng, fitSvg, frameFor, pngSize, release, scales, settleAt } from './fence-snapshot'
+import { expect, test, vi } from 'vitest'
+import { buildHtmlSnapshotDoc } from '@/components/chat/FenceSnapshot'
+import { IDLE, MAX_FRAME, MAX_PNG_BYTES, MAX_SVG_BYTES, QUIET_MS, SETTLE_MS, admit, buildAnswer, createFenceSnapshotRunner, fitPng, fitSvg, frameFor, pngSize, release, scales, settleAt } from './fence-snapshot'
 
 test('two render at a time, the rest wait in arrival order and move up as slots free', () => {
   let r = admit(IDLE, 'a')
@@ -113,4 +114,88 @@ test('buildAnswer carries svg on done when present and within cap, omits it for 
   expect('svg' in oversized).toBe(false)
 
   expect(buildAnswer({ reason: 'boom' }, 'desktop')).toEqual({ kind: 'failed', reason: 'boom', client: 'desktop' })
+})
+
+test('createFenceSnapshotRunner forwards optional session on started, done, and failed answers', () => {
+  const png = new Uint8Array(24)
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])
+  new DataView(png.buffer).setUint32(16, 320)
+  new DataView(png.buffer).setUint32(20, 180)
+
+  const answer_fence_snapshot = vi.fn(async () => true)
+  const finishes = new Map<string, (o: { png: Uint8Array } | { reason: string }) => void>()
+  const runner = createFenceSnapshotRunner({
+    getApi: () => ({ answer_fence_snapshot }),
+    client: () => 'desktop',
+    render: (e, finish) => {
+      finishes.set(e.id, finish)
+      return () => {}
+    },
+    setTimer: () => 1,
+    clearTimer: () => {},
+  })
+
+  // Request carrying a session forwards it on both `started` and `done`.
+  runner.onRequested({
+    type: 'FenceSnapshotRequested',
+    id: 'req-1',
+    lang: 'html',
+    source: '<p>hi</p>',
+    width: 720,
+    appearance: 'light',
+    scale: 2,
+    session: 'sess-mesh-42',
+  })
+  expect(answer_fence_snapshot).toHaveBeenNthCalledWith(
+    1,
+    'req-1',
+    { kind: 'started', client: 'desktop' },
+    'sess-mesh-42',
+  )
+  finishes.get('req-1')?.({ png })
+  expect(answer_fence_snapshot).toHaveBeenNthCalledWith(
+    2,
+    'req-1',
+    expect.objectContaining({ kind: 'done', width: 320, height: 180, client: 'desktop' }),
+    'sess-mesh-42',
+  )
+
+  // Legacy request omitting `session` forwards `undefined` on `started` and `failed`.
+  runner.onRequested({
+    type: 'FenceSnapshotRequested',
+    id: 'req-2',
+    lang: 'mermaid',
+    source: 'graph LR\nA-->B',
+    width: 560,
+    appearance: 'dark',
+    scale: 2,
+  })
+  expect(answer_fence_snapshot).toHaveBeenNthCalledWith(
+    3,
+    'req-2',
+    { kind: 'started', client: 'desktop' },
+    undefined,
+  )
+  finishes.get('req-2')?.({ reason: 'layout error' })
+  expect(answer_fence_snapshot).toHaveBeenNthCalledWith(
+    4,
+    'req-2',
+    { kind: 'failed', reason: 'layout error', client: 'desktop' },
+    undefined,
+  )
+
+  runner.dispose()
+})
+
+test('buildHtmlSnapshotDoc injects theme bootstrap and in-frame snapshot listener with nonce', () => {
+  const doc = buildHtmlSnapshotDoc(
+    '<!doctype html><html><head><title>Chart</title></head><body><div id="app">ok</div></body></html>',
+    { appearance: 'dark', variables: { '--background': '#12100e', '--foreground': '#e8dcc8' } },
+    'nonce-123',
+  )
+  expect(doc).toContain('id="theuth-theme"')
+  expect(doc).toContain('theuth-fence-html-snapshot')
+  expect(doc).toContain('nonce-123')
+  expect(doc).toContain('captureFrameSnapshotInDom')
+  expect(doc).toContain('<div id="app">ok</div>')
 })
