@@ -491,13 +491,13 @@ impl BBox {
 
     /// Expand this box to include `p`.
     pub fn include(&mut self, p: [f32; 3]) {
-        for i in 0..3 {
-            if p[i].is_finite() {
-                if p[i] < self.min[i] {
-                    self.min[i] = p[i];
+        for (i, &v) in p.iter().enumerate() {
+            if v.is_finite() {
+                if v < self.min[i] {
+                    self.min[i] = v;
                 }
-                if p[i] > self.max[i] {
-                    self.max[i] = p[i];
+                if v > self.max[i] {
+                    self.max[i] = v;
                 }
             }
         }

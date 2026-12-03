@@ -270,7 +270,7 @@ fn part_to_polymesh(part: &Part) -> PolyMesh {
     for &[x, y, z] in &part.verts {
         mesh.add_vert(Vec3::new(f64::from(x), f64::from(y), f64::from(z)));
     }
-    for tri in part.indices.chunks_exact(3) {
+    for tri in part.indices.as_chunks::<3>().0 {
         mesh.add_face(
             vec![tri[0] as usize, tri[1] as usize, tri[2] as usize],
             1,

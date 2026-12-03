@@ -423,13 +423,15 @@ fn two_part_preview_shows_both_parts_workaround_58() {
 
 #[tokio::test]
 async fn tools_model_eval_render_export_end_to_end() {
-    assert!(!ModelEvalTool::DIRECT);
-    assert!(!ModelRenderTool::DIRECT);
-    assert!(!ModelExportTool::DIRECT);
+    const {
+        assert!(!ModelEvalTool::DIRECT);
+        assert!(!ModelRenderTool::DIRECT);
+        assert!(!ModelExportTool::DIRECT);
+        assert!(!ModelEvalTool::CONSUMES_SECRETS);
+    }
     assert_eq!(ModelEvalTool::RISK, Risk::ReadOnly);
     assert_eq!(ModelRenderTool::RISK, Risk::ReadOnly);
     assert_eq!(ModelExportTool::RISK, Risk::ReadOnly);
-    assert!(!ModelEvalTool::CONSUMES_SECRETS);
 
     let dir = TempDir::new().unwrap();
     let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
