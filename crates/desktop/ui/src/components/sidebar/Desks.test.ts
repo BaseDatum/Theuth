@@ -177,7 +177,8 @@ test('desk tiles and the desk-tree header pop out their own chats', async () => 
 test('an unopened desk pops out through its own desk_open, then opens the desk chat; a refusal toasts and opens nothing', async () => {
   vi.mocked(openPopout).mockClear()
   const { host, root, tile } = await mount(undefined)
-  // The group label (with its Broadcast button) is a header, not a destination.
+  // The group label has no Broadcast to desks button and is not a destination.
+  expect(host.querySelector('button[aria-label="Broadcast to desks"]')).toBeNull()
   expect(host.querySelector('[data-sidebar="group-label"] [aria-label="Open in new window"]')).toBeNull()
   const button = () => tile('maya').closest('li')!.querySelector<HTMLButtonElement>('button[aria-label="Open in new window"]')!
   deskOpen.mockResolvedValueOnce('d-maya')

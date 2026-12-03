@@ -38,9 +38,7 @@ export const RAIL_ITEM = cn(
  * One corner accent, 12 px, centered on the icon's top-right. Parent is the icon box
  * (`relative inline-flex`), not the rail button — the button grows under a finger and the
  * icon stays 18 px. The sidebar ring is a gap, not part of the mark. A count uses
- * {@link ICON_COUNT} (same height, width may grow). The note plus uses {@link ICON_PLUS}:
- * Lucide's plus only spans 14/24 of its box, so a 20 px glyph puts the arm tips on this
- * same 12 px.
+ * {@link ICON_COUNT} (same height, width may grow).
  */
 export const ICON_MARK = 'pointer-events-none absolute -top-1.5 -right-1.5 size-3 rounded-full ring-2 ring-sidebar'
 
@@ -50,9 +48,6 @@ export const ICON_MARK_BOTTOM = 'pointer-events-none absolute -right-1.5 -bottom
 /** {@link ICON_MARK} for a digit: height stays 12 px, width grows past one digit. */
 export const ICON_COUNT =
   'pointer-events-none absolute -top-1.5 -right-1.5 ml-0 flex h-3 min-w-3 items-center justify-center rounded-full px-0.5 text-center text-[10px] leading-none font-semibold tabular-nums ring-2 ring-sidebar'
-
-/** The note plus, arm tips spanning the same 12 px as {@link ICON_MARK}. See the comment there. */
-export const ICON_PLUS = 'pointer-events-none absolute -top-2.5 -right-2.5 size-5'
 
 /**
  * Puts the rail's scrolling middle back in view and has WebKit rebuild its scroll layer. The rail mounts while the

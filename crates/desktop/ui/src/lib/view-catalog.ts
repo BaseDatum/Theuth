@@ -13,6 +13,7 @@ import { requirements as tasksRequirements } from '@/components/tasks/requiremen
 import { requirements as projectsRequirements } from '@/components/projects/requirements'
 import { requirements as whiteboardRequirements } from '@/components/whiteboard/requirements'
 import { requirements as deckRequirements } from '@/components/decks/requirements'
+import { nodeTerminalRequirements } from '@/components/cloud/requirements'
 import { searchRequirements } from '@/components/sidebar/requirements'
 import { placementsOf, pluginStore } from '@/lib/plugins'
 import { type Requirements, supports } from '@/rpc/discovery'
@@ -140,6 +141,14 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     required: deckRequirements,
   },
   {
+    path: '/terminals',
+    title: 'Terminals',
+    group: 'library',
+    description: 'Standalone login shells across connected machines and active session terminals',
+    detail_template: '/terminal/<engine>/<shell>',
+    required: nodeTerminalRequirements,
+  },
+  {
     path: '/notebooks',
     title: 'Notebooks',
     group: 'library',
@@ -248,6 +257,7 @@ const VALID_EXACT_PATHS = new Set<string>([
   '/notes',
   '/whiteboards',
   '/decks',
+  '/terminals',
   '/notebooks',
   '/meetings',
   '/meetings/new',
@@ -271,6 +281,7 @@ const VALID_PARAM_PATTERNS: readonly RegExp[] = [
   /^\/autoresearch\/[^/]+$/,
   /^\/whiteboards\/[^/]+$/,
   /^\/decks\/[^/]+$/,
+  /^\/terminal\/[^/]+\/[^/]+$/,
   /^\/knowledge\/.+$/,
   /^\/artifacts\/[^/]+$/,
   /^\/attention\/[^/]+$/,

@@ -2,17 +2,12 @@ import { Capability } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 import { GROUPS, projectsLandingTab } from '@/lib/nav'
-import { requirements as noteRequirements } from '@/components/notes/requirements'
-import { requirements as whiteboardRequirements } from '@/components/whiteboard/requirements'
-import { requirements as deckRequirements } from '@/components/decks/requirements'
 import { requirements as attentionRequirements } from '@/components/attention/requirements'
 import { requirements as costsRequirements } from '@/components/costs/requirements'
 import { broadcastRequirements } from '@/components/chat/requirements'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Bot, ChartColumn, FolderKanban, Inbox, Library, ListTodo, Megaphone, PanelLeft, Plus, Settings, SquarePen, StickyNote } from 'lucide-react'
+import { Bot, ChartColumn, FolderKanban, Inbox, Megaphone, PanelLeft, Settings, SquareCheckBig, SquarePen } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
-import { notify as toast } from '@/lib/notify'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
 import { Button } from '@/components/ui/button'
 import {
@@ -31,11 +26,9 @@ import { openBroadcastDialog } from '@/components/chat/broadcast'
 import { NewChatOnMenu, machineRows, openNewChat } from '@/components/chat/NewChatPane'
 import { useMesh } from '@/components/tasks/queries'
 import { openNewTaskModal } from '@/components/tasks/TaskModal'
-import { createNote } from '@/components/notes/create'
 import { openCreatedInPane, useCreateDrag, useSessionDrag, useViewDrag } from '@/components/chat/Panes'
 import { AttentionBadge } from '@/components/hud/AttentionBadge'
 import { settings } from '@/components/chat/slash'
-import { errorText } from '@/components/settings/shared'
 import { Checklist } from '@/components/onboarding/Checklist'
 import { SidebarSlot } from '@/components/plugins/SidebarSlot'
 import { StatusStrip } from '@/components/plugins/StatusStrip'
@@ -44,29 +37,20 @@ import { sectionOf } from '@/lib/nav'
 import { type DropPlacement, safeRandomId } from '@/lib/panes'
 import { canPopout, openPopout } from '@/lib/popout'
 import { label } from '@/lib/chord'
-import { queryKeys, useApi } from '@/lib/rpc'
 import { useShortcuts } from '@/lib/shortcuts'
 import { useUpdate } from '@/lib/update'
 import { takeReveal, useSidebarReveal } from '@/lib/sidebar-reveal'
 import { cn } from '@/lib/utils'
-import type { DocSummary } from "@/rpc/bindings/method.agent.output"
-import { CreateTerminalRail, TerminalsRow } from './CreateTerminal'
 import { Desks } from './Desks'
-import { ICON_COUNT, ICON_PLUS, RAIL_ITEM, RailSections, useSettledRail } from './Rail'
+import { LibraryRail, LibraryRow } from './LibraryPopover'
+import { ICON_COUNT, RAIL_ITEM, RailSections, useSettledRail } from './Rail'
 import { SearchTrigger } from './SearchTrigger'
 import { SessionList } from './SessionList'
 import { SidebarPopoutButton } from './SidebarPopoutButton'
-import { WhiteboardsRail, WhiteboardsRow } from './Whiteboards'
-import { DecksRail, DecksRow, PinnedDecksRail, PinnedDecksRows } from './Decks'
 import { WorkspaceRail, WorkspaceRow } from './Workspaces'
 
 /** Injected by vite `define` from tauri.conf.json. */
 declare const __APP_VERSION__: string
-
-/** 143 D2: the plus on the Note row — malachite (`--status-success-fg`); one token to swap for `text-project-nile` (olive). */
-export const NOTE_PLUS = 'text-success'
-/** The plus on the Task row — lapis (`--primary`), paired with `NOTE_PLUS`. */
-export const TASK_PLUS = 'text-primary'
 
 /** Infer active project from `/projects/$name` or `/tasks` / `/tasks/graph` `?project=…` (matches `TaskModal`). */
 function inferProjectFromLocation(pathname: string, search?: Record<string, unknown>): string | null {
@@ -98,15 +82,14 @@ function RailTip({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * Left sidebar & collapsed icon rail: Inbox, Workspace, Chat, Task, Agents, Projects, Terminals, Note, Boards,
- * Decks, Library, Costs, then Desks, plugin items, the chat list, and Settings; Search sits in the header
- * beside the toggle (49 §5.1). 97: the Agents pages and Library pages are grouped under their rows; the page under them
- * carries the tab band (`SectionBand`), so the rail stays short.
+ * Left sidebar & collapsed icon rail: Inbox, Workspace, Chat, Task, Agents, Projects, Library, Costs, then Desks,
+ * plugin items, the chat list, and Settings; Search sits in the header beside the toggle (49 §5.1). 97: the Agents
+ * pages and Library pages are grouped under their rows; the page under them carries the tab band (`SectionBand`), so
+ * the rail stays short.
  */
 export function AppSidebar({ session }: { session: string | undefined }) {
   const discovery = useConnection(s => s.discovery)
   const agentsTab = GROUPS.agents.find(tab => supports(discovery, tab.required))
-  const libraryTab = GROUPS.library.find(tab => supports(discovery, tab.required))
   // 223: Projects, or the task board alone on an engine without the project methods.
   const projectsTab = projectsLandingTab(tab => supports(discovery, tab.required))
   const navigate = useNavigate()
@@ -145,14 +128,11 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   // 39 §4.2: the "subtle indicator" — a muted dot while an app update waits for quit.
   const pending = useUpdate((s) => s.pending)
   const newChat = useShortcuts((s) => s.chords['new-chat'])
-  const api = useApi()
-  const queryClient = useQueryClient()
   // Dragged onto a pane, New chat opens as a draft pane in the split (25 §12.3); a click opens the draft in the
   // focused pane when the view is split, else goes to `/new`.
   const dragNew = useSessionDrag(null, 'New chat')
   const dragInbox = useViewDrag('/attention', 'Inbox')
   const dragAgents = useViewDrag(agentsTab?.to ?? '/agents', 'Agents')
-  const dragLibrary = useViewDrag(libraryTab?.to ?? '/artifacts', 'Library')
   const dragProjects = useViewDrag(projectsTab?.to ?? '/projects', 'Projects')
   const dragCosts = useViewDrag('/costs', 'Costs')
   const dragSettings = useViewDrag('/settings/appearance', 'Settings')
@@ -161,37 +141,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   // Every destination row's "Open in new window" (`SidebarPopoutButton`): the row's own click, in its own window. The
   // padding is reserved whenever the button can exist, so hovering never shifts the row.
   const pad = canPopout() && 'pointer-fine:pr-8'
-  // Note creates then opens in a workspace pane (tabbing with existing notes, or at a dropped edge); on mobile or
-  // without any workspace chat it navigates to `/notes/$id`. `popout` (the row's popout button) still pops its own window.
-  const createNoteAndOpen = useMutation({
-    mutationFn: (_opts: { popout?: boolean; placement?: DropPlacement }) =>
-      createNote(api, queryClient, queryClient.getQueryData<DocSummary[]>(queryKeys.notes) ?? []),
-    onSuccess: (n, opts) => {
-      if (opts.popout) {
-        void openPopout({ kind: 'note', doc: n.id, fresh: true })
-        return
-      }
-      openCreatedInPane(
-        {
-          kind: 'tile',
-          tileKind: 'note',
-          key: n.id,
-          props: { doc: n.id, title: n.title, isNew: true },
-          title: n.title || 'Untitled',
-        },
-        navigate,
-        {
-          placement: opts.placement,
-          isMobile,
-          fallback: () => {
-            if (isMobile) setOpenMobile(false)
-            void navigate({ to: '/notes/$id', params: { id: n.id }, search: { new: true } })
-          },
-        },
-      )
-    },
-    onError: (e) => toast.error(errorText(e)),
-  })
   const openNewTaskInPane = (placement?: DropPlacement) => {
     const project = inferProjectFromLocation(pathname, search)
     const key = safeRandomId().slice(0, 8)
@@ -208,13 +157,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
       },
     )
   }
-  const dragNewNote = useCreateDrag(
-    'New note',
-    (placement) => {
-      createNoteAndOpen.mutate({ placement })
-    },
-    { disabled: createNoteAndOpen.isPending },
-  )
   const dragNewTask = useCreateDrag('New task', (placement) => {
     openNewTaskInPane(placement)
   })
@@ -280,10 +222,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                   {...dragNewTask}
                   onClick={() => openNewTaskInPane()}
                 >
-                  <span className="relative inline-flex">
-                    <ListTodo className="size-[18px]" />
-                    <Plus className={cn(ICON_PLUS, TASK_PLUS)} strokeWidth={3.5} aria-hidden />
-                  </span>
+                  <SquareCheckBig />
                 </button>
               </RailTip>
             </Capability>
@@ -301,41 +240,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 </Link>
               </RailTip>
             )}
-            <CreateTerminalRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Terminals">{t}</RailTip>} />
-            <Capability required={noteRequirements} hide>
-              <RailTip label="New note">
-                <button
-                  type="button"
-                  aria-label="New note"
-                  className={RAIL_ITEM}
-                  disabled={createNoteAndOpen.isPending}
-                  {...dragNewNote}
-                  onClick={() => {
-                    if (isMobile) setOpenMobile(false)
-                    createNoteAndOpen.mutate({})
-                  }}
-                >
-                  <span className="relative inline-flex">
-                    <StickyNote className="size-[18px]" />
-                    <Plus className={cn(ICON_PLUS, NOTE_PLUS)} strokeWidth={3.5} aria-hidden />
-                  </span>
-                </button>
-              </RailTip>
-            </Capability>
-            <Capability required={whiteboardRequirements} hide>
-              <WhiteboardsRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Boards">{t}</RailTip>} />
-            </Capability>
-            <Capability required={deckRequirements} hide>
-              <DecksRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Decks">{t}</RailTip>} />
-              <PinnedDecksRail itemClass={RAIL_ITEM} wrap={(label, t) => <RailTip label={label}>{t}</RailTip>} />
-            </Capability>
-            {libraryTab && (
-              <RailTip label="Library">
-                <Link to={libraryTab.to} aria-label="Library" className={RAIL_ITEM} data-active={section === 'library' || undefined} data-tour="nav-library" {...dragLibrary}>
-                  <Library />
-                </Link>
-              </RailTip>
-            )}
+            <LibraryRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Library">{t}</RailTip>} />
             <Capability required={costsRequirements} hide>
               <RailTip label="Costs">
                 <Link to="/costs" preload="intent" aria-label="Costs" className={RAIL_ITEM} data-active={section === 'costs' || undefined} data-tour="nav-costs" {...dragCosts}>
@@ -443,10 +348,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 {...dragNewTask}
                 onClick={() => openNewTaskInPane()}
               >
-                <span className="relative inline-flex">
-                  <ListTodo className="size-4" />
-                  <Plus className={cn(ICON_PLUS, TASK_PLUS)} strokeWidth={3.5} aria-hidden />
-                </span>
+                <SquareCheckBig />
                 <span>Task</span>
               </button>
             </SidebarMenuButton>
@@ -467,43 +369,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </SidebarMenuButton>
             <SidebarPopoutButton target={{ kind: 'page', path: projectsTab.to }} className="top-2 right-2" />
           </SidebarMenuItem>)}
-          <TerminalsRow className="h-9 rounded-[10px] px-2.5" />
-          <Capability required={noteRequirements} hide><SidebarMenuItem className="group/popout-row">
-            <SidebarMenuButton asChild className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <button
-                type="button"
-                aria-label="New note"
-                disabled={createNoteAndOpen.isPending}
-                {...dragNewNote}
-                onClick={() => {
-                  if (isMobile) setOpenMobile(false)
-                  createNoteAndOpen.mutate({})
-                }}
-              >
-                {/* Label in a span so the menu button's `[&>span:last-child]:truncate` (overflow hidden) hits it, not the icon wrapper whose plus overhangs. */}
-                <span className="relative inline-flex">
-                  <StickyNote className="size-4" />
-                  <Plus className={cn(ICON_PLUS, NOTE_PLUS)} strokeWidth={3.5} aria-hidden />
-                </span>
-                <span>Note</span>
-              </button>
-            </SidebarMenuButton>
-            <SidebarPopoutButton target={() => { if (!createNoteAndOpen.isPending) createNoteAndOpen.mutate({ popout: true }) }} className="top-2 right-2" />
-          </SidebarMenuItem></Capability>
-          <Capability required={whiteboardRequirements} hide><WhiteboardsRow className="h-9 rounded-[10px] px-2.5" /></Capability>
-          <Capability required={deckRequirements} hide>
-            <DecksRow className="h-9 rounded-[10px] px-2.5" />
-            <PinnedDecksRows className="h-9 rounded-[10px] px-2.5" />
-          </Capability>
-          {/* Artifacts first (Sky, 2026-09-27): the most-opened Library entry; `/library` redirects there too. */}
-          {libraryTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-library">
-            <SidebarMenuButton asChild isActive={section === 'library'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to={libraryTab.to} {...dragLibrary}>
-                <Library /> Library
-              </Link>
-            </SidebarMenuButton>
-            <SidebarPopoutButton target={{ kind: 'page', path: libraryTab.to }} className="top-2 right-2" />
-          </SidebarMenuItem>)}
+          <LibraryRow className="h-9 rounded-[10px] px-2.5" />
           {/* Sky, 2026-11-02: the costs dashboard (160) gets its own row; the HUD SPEND button stays too. */}
           <Capability required={costsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-costs">
             <SidebarMenuButton asChild isActive={section === 'costs'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>

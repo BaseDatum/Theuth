@@ -1,15 +1,8 @@
-import { useNavigate } from '@tanstack/react-router'
 import { Loader2, Terminal } from 'lucide-react'
-import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { openCreatedInPane, useCreateDrag, useViewDrag } from '@/components/chat/Panes'
 import { age } from '@/components/tasks/helpers'
-import { useMesh } from '@/components/tasks/queries'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
 import { isMobileLayout } from '@/hooks/use-mobile'
-import type { PressDragProps } from '@/hooks/use-press-drag'
-import { type DropPlacement, usePanes } from '@/lib/panes'
-import { useApi } from '@/lib/rpc'
+import { type DropPlacement } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 import type { MeshStatus } from '@/rpc/bindings/method.nodes.output'
 import {
@@ -55,6 +48,8 @@ export type CreateTerminalOptions = {
   placement?: DropPlacement
   makeShellId?: () => string
   isMobile?: boolean
+  /** When true, only creates & records the terminal without opening a pane (caller opens via pane or popout). */
+  skipOpen?: boolean
 }
 
 const errMessage = (e: unknown): string => {
@@ -85,7 +80,7 @@ export function formatTerminalError(e: unknown, node: Pick<TerminalNode, 'name'>
 }
 
 /**
- * Nodes shown in the Create terminal popover: this machine (always enabled), followed by every mesh peer
+ * Nodes shown in the Create terminal menu: this machine (always enabled), followed by every mesh peer
  * (reachable peers enabled, unreachable peers visible and disabled).
  */
 export function terminalNodes(
@@ -148,7 +143,8 @@ export function openTerminalPane(
 
 /**
  * Create a user terminal on `node` via `api.engine_shell(engine, shell)`, store it in `useUserTerminals`,
- * and open a workspace pane on `/terminal/$engine/$shell`. Never calls `engine_terminal`, never creates a chat or job.
+ * and open a workspace pane on `/terminal/$engine/$shell` (unless `skipOpen` is set).
+ * Never calls `engine_terminal`, never creates a chat or job.
  */
 export async function createUserTerminal(
   api: EngineShellApi,
@@ -162,6 +158,7 @@ export async function createUserTerminal(
   const placement =
     typeof optsOrMakeShellId === 'function' ? placementArg : (optsOrMakeShellId?.placement ?? placementArg)
   const isMobile = typeof optsOrMakeShellId === 'function' ? undefined : optsOrMakeShellId?.isMobile
+  const skipOpen = typeof optsOrMakeShellId === 'function' ? false : Boolean(optsOrMakeShellId?.skipOpen)
   const shell = makeShellId()
   const name = terminalName(node.name)
   let res: { engine: string; shell: string }
@@ -179,7 +176,9 @@ export async function createUserTerminal(
     node: node.name,
   }
   useUserTerminals.getState().add(terminal)
-  openTerminalPane(terminal, navigate, { placement, isMobile })
+  if (!skipOpen) {
+    openTerminalPane(terminal, navigate, { placement, isMobile })
+  }
   return terminal
 }
 
@@ -263,7 +262,7 @@ function TerminalMenuItem({
   )
 }
 
-/** Pure popover body: nodes to start a shell on, inline error (`role="alert"`), and terminals created this session. */
+/** Pure menu body: nodes to start a shell on, inline error (`role="alert"`), and terminals created this session. */
 export function CreateTerminalMenu({
   nodes,
   terminals,
@@ -318,156 +317,5 @@ export function CreateTerminalMenu({
         </>
       )}
     </div>
-  )
-}
-
-type TriggerProps = PressDragProps & {
-  onClick: (e: MouseEvent<HTMLElement>) => void
-}
-
-function CreateTerminalPopover({
-  renderTrigger,
-  wrap = (t) => t,
-}: {
-  renderTrigger(props: TriggerProps): ReactNode
-  wrap?(trigger: ReactNode): ReactNode
-}) {
-  const [open, setOpen] = useState(false)
-  const [pending, setPending] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const dragging = usePanes((s) => s.drag !== null)
-  const dragged = useRef(false)
-  useEffect(() => {
-    if (dragging) dragged.current = open
-    else if (dragged.current) {
-      dragged.current = false
-      setOpen(false)
-    }
-  }, [dragging, open])
-  const api = useApi()
-  const navigate = useNavigate()
-  const { data: mesh } = useMesh()
-  const terminals = useUserTerminals((s) => s.terminals)
-  const nodes = terminalNodes(mesh)
-  const localNode = nodes[0]!
-
-  const handleOpenChange = (next: boolean) => {
-    if (next && usePanes.getState().drag !== null) return
-    setOpen(next)
-    if (!next) setError(null)
-  }
-
-  const handleCreate = (node: TerminalNode, placement?: DropPlacement) => {
-    if (!node.reachable || pending !== null) return
-    const key = node.self ? 'self' : node.id
-    setPending(key)
-    setError(null)
-    void createUserTerminal(api, node, navigate, { placement })
-      .then(
-        () => {
-          setOpen(false)
-        },
-        (e: unknown) => {
-          setError(formatTerminalError(e, node))
-          setOpen(true)
-        },
-      )
-      .finally(() => {
-        setPending(null)
-      })
-  }
-
-  const handleOpen = (terminal: UserTerminal) => {
-    openTerminalPane(terminal, navigate)
-    setOpen(false)
-  }
-
-  const dragTrigger = useCreateDrag(
-    'New terminal',
-    (placement) => {
-      handleCreate(localNode, placement)
-    },
-    { disabled: pending !== null },
-  )
-
-  const singleLocalOnly = nodes.length === 1 && terminals.length === 0
-  const triggerProps: TriggerProps = {
-    ...dragTrigger,
-    onClick: (e) => {
-      if (usePanes.getState().drag !== null) {
-        e.preventDefault()
-        return
-      }
-      if (singleLocalOnly && !open) {
-        e.preventDefault()
-        handleCreate(localNode)
-      }
-    },
-  }
-
-  return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
-      {wrap(
-        <PopoverTrigger
-          asChild
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowRight' && !open && usePanes.getState().drag === null) {
-              e.preventDefault()
-              setOpen(true)
-            }
-          }}
-        >
-          {renderTrigger(triggerProps)}
-        </PopoverTrigger>,
-      )}
-      <PopoverContent
-        side="right"
-        align="start"
-        className={cn('w-64 p-1', dragging && 'pointer-events-none invisible')}
-      >
-        <CreateTerminalMenu
-          nodes={nodes}
-          terminals={terminals}
-          pending={pending}
-          error={error}
-          onCreate={handleCreate}
-          onOpen={handleOpen}
-        />
-      </PopoverContent>
-    </Popover>
-  )
-}
-
-/** Expanded sidebar Terminals row. */
-export function TerminalsRow({ className }: { className?: string }) {
-  return (
-    <SidebarMenuItem>
-      <CreateTerminalPopover
-        renderTrigger={(triggerProps) => (
-          <SidebarMenuButton
-            type="button"
-            aria-label="Terminals"
-            className={className}
-            {...triggerProps}
-          >
-            <Terminal aria-hidden /> <span>Terminals</span>
-          </SidebarMenuButton>
-        )}
-      />
-    </SidebarMenuItem>
-  )
-}
-
-/** Collapsed icon rail Terminals control. */
-export function CreateTerminalRail({ itemClass, wrap }: { itemClass: string; wrap(trigger: ReactNode): ReactNode }) {
-  return (
-    <CreateTerminalPopover
-      wrap={wrap}
-      renderTrigger={(triggerProps) => (
-        <button type="button" aria-label="Terminals" className={itemClass} {...triggerProps}>
-          <Terminal className="size-[18px]" aria-hidden />
-        </button>
-      )}
-    />
   )
 }
