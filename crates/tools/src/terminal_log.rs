@@ -965,43 +965,48 @@ impl WriterState {
         m.raw_head_bytes = self.raw_head_bytes;
     }
 
+    /// Write scrubbed bytes to `raw.log` AND feed their ANSI-stripped plain text to
+    /// `approx_plain_bytes`, `segmenter.on_output_chunk`, and `b_to_c_buf` so neither
+    /// short commands nor trailing output are starved by the overlap-scrubber carry buffer
+    /// (234 SHOULD-FIX 7).
+    fn emit_scrubbed_raw(&mut self, emit: &[u8]) {
+        if emit.is_empty() {
+            return;
+        }
+        self.write_raw(emit);
+        let stripped = strip_ansi_simple(emit);
+        if !stripped.is_empty() {
+            self.approx_plain_bytes =
+                self.approx_plain_bytes.saturating_add(stripped.len() as u64);
+            if self.segmenter.has_open_command() {
+                self.segmenter.on_output_chunk(&stripped);
+            }
+            if let Some(buf) = self.b_to_c_buf.as_mut()
+                && buf.len() < 4096
+            {
+                let avail = 4096 - buf.len();
+                let cut = stripped.floor_char_boundary(avail.min(stripped.len()));
+                buf.push_str(&stripped[..cut]);
+            }
+        }
+    }
+
     fn handle_raw(&mut self, chunk: &[u8]) {
         update_prompt_tail(&mut self.prompt_tail, chunk);
         let emit = self.scrubber.push(chunk);
-        if !emit.is_empty() {
-            self.write_raw(&emit);
-            let stripped = strip_ansi_simple(&emit);
-            if !stripped.is_empty() {
-                self.approx_plain_bytes =
-                    self.approx_plain_bytes.saturating_add(stripped.len() as u64);
-                if self.segmenter.has_open_command() {
-                    self.segmenter.on_output_chunk(&stripped);
-                }
-                if let Some(buf) = self.b_to_c_buf.as_mut()
-                    && buf.len() < 4096
-                {
-                    let avail = 4096 - buf.len();
-                    let cut = stripped.floor_char_boundary(avail.min(stripped.len()));
-                    buf.push_str(&stripped[..cut]);
-                }
-            }
-        }
+        self.emit_scrubbed_raw(&emit);
     }
 
     fn handle_flush_carry_if_idle(&mut self, idle: Duration) {
         if self.scrubber.has_pending() && self.scrubber.idle_for().is_some_and(|d| d >= idle) {
             let emit = self.scrubber.flush();
-            if !emit.is_empty() {
-                self.write_raw(&emit);
-            }
+            self.emit_scrubbed_raw(&emit);
         }
     }
 
     fn handle_flush_carry(&mut self) {
         let emit = self.scrubber.flush();
-        if !emit.is_empty() {
-            self.write_raw(&emit);
-        }
+        self.emit_scrubbed_raw(&emit);
     }
 
     fn write_raw(&mut self, bytes: &[u8]) {
@@ -1278,9 +1283,21 @@ impl WriterState {
 
     fn handle_mark(&mut self, at_ms: i64, mark: &Mark) -> Option<crate::terminal_history::TerminalCommand> {
         self.flush_pending_input();
+        // Flush any buffered overlap-scrubber carry before OSC 133 command/prompt
+        // boundaries so short command text (`B..C`) and short trailing output (`C..D`)
+        // are scrubbed and delivered to `b_to_c_buf` / `segmenter` before closing
+        // (234 SHOULD-FIX 7).
+        if matches!(
+            mark.kind,
+            MarkKind::Ready | MarkKind::PromptEnd | MarkKind::Start | MarkKind::End
+        ) {
+            self.handle_flush_carry();
+        }
         if mark.kind == MarkKind::Ready {
             self.suppressed_until_newline = false;
         }
+        // `raw_start`/`raw_end` record logical uncompressed offsets in `raw.log`;
+        // readers clamp spans when `raw_truncated_bytes > 0`.
         let ev = match mark.kind {
             MarkKind::Ready => TerminalEvent::Mark {
                 at_ms,
@@ -3539,5 +3556,97 @@ mod tests {
             .filter(|e| matches!(e, TerminalEvent::Input { suppressed_echo_off: true, text: None, keys, .. } if keys.is_empty()))
             .count();
         assert_eq!(suppressed_count, 11, "10 password chars + Enter must all be suppressed: {events:?}");
+    }
+
+    /// 234 SHOULD-FIX 7: when vault secrets are installed (`max_literal_len > 0`),
+    /// `OverlapScrubber`'s carry window must NOT starve `CommandSegmenter`, `b_to_c_buf`,
+    /// or `approx_plain_bytes` on short commands/outputs.
+    #[tokio::test]
+    async fn overlap_scrubber_carry_does_not_starve_command_segmenter() {
+        let _vault_lock = TEST_VAULT_LOCK.lock().await;
+        // 32-byte secret -> carry_cap = 35 bytes (much larger than "ls" and "ok\n").
+        let _guard = test_override(Arc::new(FakeVault {
+            secret: "sk-live-0123456789abcdef01234567".into(),
+        }));
+        let spy = SpyJournal::new();
+        let dir = crate::test_dir("tlog-sf7-segmenter");
+        let mut init = make_init(
+            dir.path(),
+            TerminalKind::AgentPty,
+            TerminalHistoryConfig::default(),
+        );
+        init.journal = Arc::clone(&spy) as Arc<dyn crate::Journal>;
+        let rec = TerminalRecorder::create(init).unwrap();
+
+        // Command 1: separate chunks much shorter than carry_cap (35 B).
+        rec.record_mark(&Mark {
+            kind: MarkKind::Ready,
+            exit: None,
+            offset: 0,
+            cwd: None,
+        });
+        rec.push_raw(b"$ ");
+        rec.record_mark(&Mark {
+            kind: MarkKind::PromptEnd,
+            exit: None,
+            offset: 2,
+            cwd: None,
+        });
+        rec.push_raw(b"ls");
+        rec.record_mark(&Mark {
+            kind: MarkKind::Start,
+            exit: None,
+            offset: 4,
+            cwd: None,
+        });
+        rec.push_raw(b"ok\n");
+        rec.record_mark(&Mark {
+            kind: MarkKind::End,
+            exit: Some(0),
+            offset: 7,
+            cwd: None,
+        });
+
+        // Command 2: combined single chunk pushed through `Log::push` (interleaved marks + raw).
+        let mut log = crate::jobs::Log::new_recorded(Arc::clone(&rec), true);
+        log.push(b"\x1b]133;A\x07$ \x1b]133;B\x07pwd\x1b]133;C\x07/tmp\n\x1b]133;D;0\x07");
+
+        rec.finalize(TerminalState::Settled, Some("exited 0".into()), Some(0))
+            .await;
+
+        // Wait briefly for spawned `journal.terminal_command` tasks to land.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let cmds = loop {
+            let found: Vec<TerminalCommand> = lock(&spy.calls)
+                .iter()
+                .filter_map(|c| match c {
+                    SpyCall::Command(cmd) => Some(cmd.clone()),
+                    _ => None,
+                })
+                .collect();
+            if found.len() >= 2 {
+                break found;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected 2 segmented commands, got {found:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+
+        assert_eq!(cmds[0].command_text.as_deref(), Some("ls"), "{:?}", cmds[0]);
+        assert_eq!(cmds[0].output_preview, "ok\n", "{:?}", cmds[0]);
+        assert!(
+            cmds[0].plain_end.unwrap_or(0) > cmds[0].plain_start,
+            "plain span should advance: {:?}",
+            cmds[0]
+        );
+        assert_eq!(cmds[1].command_text.as_deref(), Some("pwd"), "{:?}", cmds[1]);
+        assert_eq!(cmds[1].output_preview, "/tmp\n", "{:?}", cmds[1]);
+        assert!(
+            cmds[1].plain_end.unwrap_or(0) > cmds[1].plain_start,
+            "plain span should advance: {:?}",
+            cmds[1]
+        );
     }
 }

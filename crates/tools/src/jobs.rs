@@ -883,9 +883,41 @@ impl Log {
             std::borrow::Cow::Borrowed(_) => chunk,
         };
         if let Some(rec) = &self.recorder {
-            // 232 §2.4: route raw bytes through the streaming overlap scrubber to `raw.log`,
-            // while keeping the scrubbed in-memory ring current for zero-latency `wait(pattern)`.
-            rec.push_raw(chunk);
+            // 234 §2.4 / SHOULD-FIX 7: route raw bytes through the streaming overlap scrubber to
+            // `raw.log` while keeping the scrubbed in-memory ring current for zero-latency
+            // `wait(pattern)`. When non-cell OSC 133/7 marks are present in this chunk, interleave
+            // `push_raw` slices with `record_mark` at mark boundaries so `b_to_c_buf` and
+            // `CommandSegmenter` see exact per-command text and output even when a short command
+            // and its marks arrive in the same PTY read.
+            if self.marks.is_none() && self.scan_non_cell_marks {
+                let marks = scan_marks(&mut self.non_cell_mark_carry, self.written, chunk_clean);
+                if marks.is_empty() {
+                    rec.push_raw(chunk);
+                } else if chunk_clean.len() == chunk.len() {
+                    let mut cursor = 0usize;
+                    for mark in &marks {
+                        let local = mark
+                            .offset
+                            .saturating_sub(self.written)
+                            .min(chunk.len() as u64) as usize;
+                        if local > cursor {
+                            rec.push_raw(&chunk[cursor..local]);
+                            cursor = local;
+                        }
+                        rec.record_mark(mark);
+                    }
+                    if cursor < chunk.len() {
+                        rec.push_raw(&chunk[cursor..]);
+                    }
+                } else {
+                    rec.push_raw(chunk);
+                    for mark in &marks {
+                        rec.record_mark(mark);
+                    }
+                }
+            } else {
+                rec.push_raw(chunk);
+            }
             #[cfg(not(target_os = "ios"))]
             keep_last_cap(&mut self.ring, chunk_clean, WAIT_RING);
         } else if let Some(file) = &mut self.file {
@@ -899,12 +931,6 @@ impl Log {
                 if let Err(e) = scan.tx.try_send(mark) {
                     tracing::debug!("cell mark dropped: {e}");
                 }
-            }
-        } else if self.scan_non_cell_marks
-            && let Some(rec) = &self.recorder
-        {
-            for mark in scan_marks(&mut self.non_cell_mark_carry, self.written, chunk_clean) {
-                rec.record_mark(&mark);
             }
         }
         self.written += chunk_clean.len() as u64;
