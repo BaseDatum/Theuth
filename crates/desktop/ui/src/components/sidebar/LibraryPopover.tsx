@@ -1078,12 +1078,12 @@ function useDragHideClose(open: boolean, close: () => void) {
   return dragging
 }
 
-/** Expanded sidebar Library row: click opens the Library popover; drag opens a Library view pane. */
+/** Expanded sidebar Library row: click opens the Library popover; drag opens the unified Library view pane. */
 export function LibraryRow({ className }: { className?: string }) {
   const libraryTab = useLibraryLanding()
   const active = useLibrarySectionActive()
   const [open, setOpen] = useState(false)
-  const path = libraryTab?.to ?? '/artifacts'
+  const path = '/library'
   const drag = useViewDrag(path, 'Library')
   const dragging = useDragHideClose(open, () => setOpen(false))
 
@@ -1147,7 +1147,7 @@ export function LibraryRail({ itemClass, wrap }: { itemClass: string; wrap(trigg
   const pinnedRef = useRef(false)
   const submenuOpenRef = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const path = libraryTab?.to ?? '/artifacts'
+  const path = '/library'
   const drag = useViewDrag(path, 'Library')
 
   const cancel = () => clearTimeout(timer.current)

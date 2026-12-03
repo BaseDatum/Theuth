@@ -10,6 +10,8 @@ import { SectionBand, TabBand } from './SectionBand'
 type State = { location: { pathname: string } }
 const env = vi.hoisted(() => ({ pathname: '/agents', popout: null as { kind: string } | null, open: true, isMobile: false, mac: false, rail: false }))
 vi.mock('@tanstack/react-router', () => ({
+  Link: ({ to, children, ...rest }: { to: string; children?: React.ReactNode; [k: string]: unknown }) =>
+    createElement('a', { href: to, ...rest }, children),
   useNavigate: () => () => Promise.resolve(),
   useRouterState: ({ select }: { select: (s: State) => string }) => select({ location: { pathname: env.pathname } }),
 }))
@@ -53,27 +55,26 @@ test('223 projects group: Projects then Tasks; Tasks active under /tasks/abc, Pr
   expect(active(render('projects'))).toEqual(['Projects'])
 })
 
-test('library group: ten tabs (Skills after Knowledge, Sky 2026-11-11; Notebooks after Notes, 144; Boards for /whiteboards, 218; Decks, 229; Terminals), Meetings active under /meetings/briefs', () => {
+test('library group renders a compact back-to-Library band instead of the retired 10-tab strip', () => {
   env.pathname = '/meetings/briefs'
   const html = render('library')
-  expect(tabs(html)).toBe(10)
-  expect(active(html)).toEqual(['Meetings'])
-  expect(html).toContain('title="Artifacts"')
-  expect(html).toContain('title="Boards"')
-  expect(html).not.toContain('title="Whiteboards"')
-  expect(html).toContain('title="Decks"')
-  expect(html).toContain('title="Terminals"')
-  expect(html).not.toContain('title="Autoresearch"')
-  expect(html).not.toContain('title="Tools"')
+  expect(tabs(html)).toBe(0)
+  expect(html).toContain('data-library-back-band')
+  expect(html).toContain('href="/library"')
+  expect(html).toContain('Meetings')
+
+  env.pathname = '/secrets'
+  const secretsHtml = render('library')
+  expect(secretsHtml).toContain('href="/library"')
+  expect(secretsHtml).toContain('Secrets vault')
+
   env.pathname = '/whiteboards'
-  expect(active(render('library'))).toEqual(['Boards'])
-  env.pathname = '/terminals'
-  expect(active(render('library'))).toEqual(['Terminals'])
+  expect(render('library')).toContain('Boards')
 })
 
 test('no tab active on a foreign path', () => {
   env.pathname = '/settings/general'
-  expect(active(render('library'))).toEqual([])
+  expect(active(render('agents'))).toEqual([])
 })
 
 test('a popped window renders nothing', () => {
@@ -82,13 +83,13 @@ test('a popped window renders nothing', () => {
   env.popout = null
 })
 
-test('a page window keeps the tabs, its way between the section pages, without a sidebar toggle even when narrow', () => {
+test('a page window keeps the header without a sidebar toggle even when narrow', () => {
   env.popout = { kind: 'page' }
   env.pathname = '/notes'
   env.isMobile = true
   const html = render('library')
-  expect(tabs(html)).toBe(10)
-  expect(active(html)).toEqual(['Notes'])
+  expect(html).toContain('data-library-back-band')
+  expect(html).toContain('Notes')
   expect(html).not.toContain('Show sidebar')
   env.isMobile = false
   env.popout = null

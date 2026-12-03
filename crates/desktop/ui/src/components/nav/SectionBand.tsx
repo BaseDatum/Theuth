@@ -4,8 +4,8 @@
 // navigation to its route. A popped window has no sidebar and its own OS title bar, so it renders nothing — except a
 // page window (`page` popout), whose tabs are how it moves between the section's pages.
 
-import { useNavigate, useRouterState } from '@tanstack/react-router'
-import { type LucideIcon, PanelLeft } from 'lucide-react'
+import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
+import { ArrowLeft, type LucideIcon, PanelLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useViewDrag } from '@/components/chat/Panes'
 import { SearchTrigger } from '@/components/sidebar/SearchTrigger'
@@ -14,7 +14,6 @@ import { useSidebar } from '@/components/ui/sidebar'
 import { cornerPad, headerToggle } from '@/lib/sidebar-corner'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { isMacDesktop } from '@/lib/hotkeys'
-import { LibraryOverview } from '@/components/library/Overview'
 import { GROUPS, type Group, type Tab, tabOf } from '@/lib/nav'
 import { POPOUT, isPopout } from '@/lib/popout'
 import { useInsideTile } from '@/components/tiles/tile-context'
@@ -26,23 +25,65 @@ import { useConnection } from '@/store/connection'
  * tab that still opens (Settings: not on this machine), and `hint` replaces its tooltip. */
 export type BandTab = { id: string; label: string; icon: LucideIcon; tag?: ReactNode; dim?: boolean; hint?: string }
 
-/** The band of a sidebar group (Agents, Library), whose tabs are its routes. */
+/**
+ * Compact header bar for Library sub-pages (detail views and the separate `/secrets` vault screen).
+ * Replaces the former 10-tab Library strip now that `/library` hosts the unified Library view.
+ */
+function LibraryBackBand({ pathname }: { pathname: string }) {
+  const sidebar = useSidebar()
+  const mac = isMacDesktop()
+  const insideTile = useInsideTile()
+  if (!insideTile && isPopout() && POPOUT?.kind !== 'page') return null
+  const activeTab = tabOf('library', pathname)
+  const meta = activeTab ? GROUPS.library.find((t) => t.to === activeTab) : undefined
+  const Icon = meta?.icon
+  const label = meta ? (meta.to === '/secrets' ? 'Secrets vault' : meta.label) : undefined
+  return (
+    <header
+      data-tauri-drag-region={(!insideTile && mac) || undefined}
+      data-library-back-band
+      className={cn(
+        'flex min-w-0 shrink-0 items-center gap-2 border-b border-border-subtle px-3',
+        insideTile ? 'h-10' : 'h-[52px]',
+        !insideTile && mac && cornerPad(sidebar),
+      )}
+    >
+      {!insideTile && <SidebarLead />}
+      <Link
+        to="/library"
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-fg-secondary transition-colors hover:bg-layer-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+      >
+        <ArrowLeft className="size-3.5 shrink-0" aria-hidden />
+        <span>Library</span>
+      </Link>
+      {label && (
+        <>
+          <span className="text-xs text-fg-tertiary" aria-hidden>/</span>
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-foreground">
+            {Icon && <Icon className="size-4 shrink-0 text-fg-tertiary" aria-hidden />}
+            <span className="truncate">{label}</span>
+          </span>
+        </>
+      )}
+    </header>
+  )
+}
+
+/** The band of a sidebar group (Agents, Projects, or Library's back-bar on detail/secrets routes). */
 export function SectionBand({ group }: { group: Group }) {
   const discovery = useConnection(s => s.discovery)
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
+  if (group === 'library') {
+    return <LibraryBackBand pathname={pathname} />
+  }
   return (
-    <>
-      <TabBand
-        tabs={GROUPS[group].filter(tab => supports(discovery, tab.required)).map(({ to, label, icon }) => ({ id: to, label, icon }))}
-        value={tabOf(group, pathname) ?? ''}
-        onValueChange={(to) => void navigate({ to: to as Tab })}
-        tour={group === 'library' ? 'library-tabs' : undefined}
-        draggable
-      />
-      {/* 215: what each Library tab holds, under the band. */}
-      {group === 'library' && <LibraryOverview />}
-    </>
+    <TabBand
+      tabs={GROUPS[group].filter(tab => supports(discovery, tab.required)).map(({ to, label, icon }) => ({ id: to, label, icon }))}
+      value={tabOf(group, pathname) ?? ''}
+      onValueChange={(to) => void navigate({ to: to as Tab })}
+      draggable
+    />
   )
 }
 
