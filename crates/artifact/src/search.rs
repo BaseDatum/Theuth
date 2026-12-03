@@ -181,20 +181,44 @@ async fn utf8(path: &Path, field: &'static str) -> Body {
     }
 }
 
+/// Back-off window after an email conversion times out inside `tools::doc::convert_any`,
+/// which detaches its blocking worker rather than returning a [`::tools::doc::Pending`] handle.
+const EMAIL_TIMEOUT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Tracks an in-flight conversion that outlived its deadline so the single conversion
+/// slot stays occupied until it finishes (49 §4.3).
+enum PendingSlot {
+    /// Document (`anydoc`) conversion handle from [`::tools::doc::convert`].
+    Doc(::tools::doc::Pending),
+    /// Email (`convert_any`) timeout cooldown so a timed-out conversion is not retried
+    /// back-to-back while its detached worker unwinds.
+    Cooldown(std::time::Instant),
+}
+
+impl PendingSlot {
+    fn is_finished(&self) -> bool {
+        match self {
+            Self::Doc(p) => p.is_finished(),
+            Self::Cooldown(until) => std::time::Instant::now() >= *until,
+        }
+    }
+}
+
 /// PDF without a saved source, or any `Kind::File`, through `tools::doc::detect`
-/// and `tools::doc::convert_any` (documents + email). Unrecognised binaries become
-/// `Body::Metadata`; conversion failures become `Body::Unavailable` with the `DocError` text.
-async fn convert(a: &Artifact) -> Body {
+/// and `tools::doc::convert` / `tools::doc::convert_any` (documents + email).
+/// `Err` is transient (the single conversion slot is still occupied by a conversion
+/// that outlived its deadline) and is not cached; `Ok(Metadata)` and `Ok(Unavailable)` are.
+async fn convert(a: &Artifact, pending: &mut Option<PendingSlot>) -> Result<Body, String> {
     if a.bytes > ::tools::doc::MAX_BYTES as u64 {
-        return Body::Unavailable(format!(
+        return Ok(Body::Unavailable(format!(
             "{} exceeds the {} MB conversion cap",
             platform::fmt::bytes(a.bytes),
             ::tools::doc::MAX_BYTES >> 20
-        ));
+        )));
     }
     let bytes = match tokio::fs::read(&a.path).await {
         Ok(b) => b,
-        Err(e) => return Body::Unavailable(format!("saved file unreadable: {e}")),
+        Err(e) => return Ok(Body::Unavailable(format!("saved file unreadable: {e}"))),
     };
     let hint = if a.path.extension().is_some() {
         a.path.as_path()
@@ -202,24 +226,47 @@ async fn convert(a: &Artifact) -> Body {
         Path::new(&a.name)
     };
     let Some(kind) = ::tools::doc::detect(&bytes, Some(hint)) else {
-        return Body::Metadata("unrecognised binary: metadata only");
+        return Ok(Body::Metadata("unrecognised binary: metadata only"));
     };
-    match ::tools::doc::convert_any(bytes, kind).await {
-        Ok(converted) => prepared("content", converted.markdown).await,
-        Err(e) => Body::Unavailable(e.to_string()),
+    if pending.as_ref().is_some_and(|p| !p.is_finished()) {
+        return Err(
+            "converter busy: an earlier conversion is still running past its deadline".into(),
+        );
+    }
+    *pending = None;
+    match kind {
+        ::tools::doc::Kind::Doc(format) => {
+            let (result, late) = ::tools::doc::convert(bytes, format).await;
+            *pending = late.map(PendingSlot::Doc);
+            Ok(match result {
+                Ok(md) => prepared("content", md).await,
+                Err(e) => Body::Unavailable(format!("{e:#}")),
+            })
+        }
+        ::tools::doc::Kind::Email(_) => match ::tools::doc::convert_any(bytes, kind).await {
+            Ok(converted) => Ok(prepared("content", converted.markdown).await),
+            Err(e) => {
+                if matches!(e, ::tools::doc::DocError::TimedOut) {
+                    *pending = Some(PendingSlot::Cooldown(
+                        std::time::Instant::now() + EMAIL_TIMEOUT_COOLDOWN,
+                    ));
+                }
+                Ok(Body::Unavailable(e.to_string()))
+            }
+        },
     }
 }
 
 /// Saved bytes → [`Body`]. Reads `path`/`source` only, never `origin`.
-async fn extract(a: &Artifact) -> Body {
-    match (a.kind, &a.source) {
+async fn extract(a: &Artifact, pending: &mut Option<PendingSlot>) -> Result<Body, String> {
+    Ok(match (a.kind, &a.source) {
         (Kind::Image, _) => Body::Metadata("image: metadata only, not OCR'd"),
         (Kind::Markdown | Kind::Text | Kind::Csv | Kind::Mermaid, _) => {
             utf8(&a.path, "content").await
         }
         (Kind::Html | Kind::Svg | Kind::App, _) => utf8(&a.path, "source").await,
         (Kind::Pdf, Some(source)) => utf8(source, "source").await,
-        (Kind::Pdf | Kind::File, _) => convert(a).await,
+        (Kind::Pdf | Kind::File, _) => return convert(a, pending).await,
         // The member paths, one per line: a file name inside is findable;
         // member contents are never extracted (35 §3.2).
         (Kind::Archive, _) => match crate::archive::read_listing(&a.path).await {
@@ -229,7 +276,7 @@ async fn extract(a: &Artifact) -> Body {
             }
             Err(_) => Body::Metadata("archive: no listing (unreadable at show time)"),
         },
-    }
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -435,6 +482,8 @@ struct Inner {
     texts: HashMap<PathBuf, Arc<Body>>,
     /// [`Cache::refresh`] asked: the next build drops failed bodies first.
     purge_failures: bool,
+    /// A conversion that outlived its deadline; the slot stays taken until it ends.
+    pending: Option<PendingSlot>,
 }
 
 /// The store's derived index: generation counter, one publication, shared
@@ -536,13 +585,13 @@ impl Cache {
     /// Transient converter-busy verdicts are never cached, so they retry on
     /// the next build; cached failures retry only after [`Cache::refresh`].
     async fn extract_all(&self, rows: Vec<Artifact>) -> Index {
-        let mut known = {
+        let (mut known, mut pending) = {
             let mut inner = self.inner.lock();
             let mut known = std::mem::take(&mut inner.texts);
             if std::mem::take(&mut inner.purge_failures) {
                 known.retain(|_, b| !matches!(**b, Body::Unavailable(_)));
             }
-            known
+            (known, inner.pending.take())
         };
         let mut kept: HashMap<PathBuf, Arc<Body>> = HashMap::new();
         let mut all: HashMap<PathBuf, Arc<Body>> = HashMap::new();
@@ -553,7 +602,13 @@ impl Cache {
             }
             let body = match known.remove(&k) {
                 Some(b) => b,
-                None => Arc::new(extract(a).await),
+                None => match extract(a, &mut pending).await {
+                    Ok(b) => Arc::new(b),
+                    Err(reason) => {
+                        all.insert(k, Arc::new(Body::Unavailable(reason)));
+                        continue;
+                    }
+                },
             };
             kept.insert(k.clone(), body.clone());
             all.insert(k, body);
@@ -561,6 +616,7 @@ impl Cache {
         {
             let mut inner = self.inner.lock();
             inner.texts = kept;
+            inner.pending = pending;
         }
         Index::build(rows, &all)
     }
@@ -902,5 +958,60 @@ mod tests {
         assert_eq!(page.hits[0].artifact.call_id, "mail1");
         assert_eq!(page.hits[0].r#match.field, "content");
         assert_eq!(page.hits[0].content_coverage, ContentCoverage::Complete);
+    }
+
+    #[tokio::test]
+    async fn pending_conversion_gates_subsequent_work_without_caching_busy_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let eml = art(dir.path(), "mail-busy", "dispatch.eml", 1, 10);
+        std::fs::write(
+            &eml.path,
+            "From: Alice <alice@example.com>\r\n\
+             Subject: Busy Gate Test\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             \r\n\
+             Needle token aurora-nine.\r\n",
+        )
+        .unwrap();
+        let rows = Arc::new(Mutex::new(vec![eml.clone()]));
+        let cache = Arc::new(Cache::default());
+
+        // Simulate a still-running timed-out conversion occupying the single slot.
+        cache.inner.lock().pending = Some(PendingSlot::Cooldown(
+            std::time::Instant::now() + Duration::from_secs(60),
+        ));
+
+        let busy_index = ready(&cache, rows_fetch(rows.clone())).await;
+        let busy_page = busy_index.search("aurora-nine", 10);
+        assert!(busy_page.hits.is_empty());
+        assert!(
+            busy_page
+                .notices
+                .iter()
+                .any(|n| n.code == "content_not_searchable" && n.message.contains("converter busy")),
+            "{:?}",
+            busy_page.notices
+        );
+        // Transient converter-busy verdict must NOT be cached in `texts`.
+        assert!(
+            !cache.inner.lock().texts.contains_key(&key(&eml)),
+            "transient converter-busy verdict must not be cached"
+        );
+
+        // Once the pending slot finishes, a regular rebuild (without `refresh`) retries and succeeds.
+        cache.inner.lock().pending = Some(PendingSlot::Cooldown(
+            std::time::Instant::now() - Duration::from_secs(1),
+        ));
+        cache.invalidate();
+        let ready_index = ready(&cache, rows_fetch(rows)).await;
+        let ready_page = ready_index.search("aurora-nine", 10);
+        assert!(
+            matches!(ready_page.coverage, Coverage::Complete),
+            "{:?}",
+            ready_page.notices
+        );
+        assert_eq!(ready_page.hits.len(), 1);
+        assert_eq!(ready_page.hits[0].artifact.call_id, "mail-busy");
+        assert!(cache.inner.lock().pending.is_none());
     }
 }
