@@ -945,6 +945,7 @@ mod tests {
             "show_diff",
             "show_pty",
             "show_view",
+            "render_visual",
             "message_user",
             "ask_user",
             // Secrets (safe)
