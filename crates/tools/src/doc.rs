@@ -373,8 +373,7 @@ fn convert_doc_sync(bytes: &[u8], format: Format) -> Result<Converted, DocError>
         return Err(DocError::Encrypted);
     }
 
-    let mut markdown =
-        anydoc::to_markdown_bytes(bytes, Some(format)).map_err(map_anydoc_error)?;
+    let mut markdown = anydoc::to_markdown_bytes(bytes, Some(format)).map_err(map_anydoc_error)?;
 
     if format == Format::Pdf {
         return Ok(Converted {
@@ -452,14 +451,14 @@ fn convert_doc_sync(bytes: &[u8], format: Format) -> Result<Converted, DocError>
     Ok(Converted { markdown, images })
 }
 
-fn collect_asset_alts_blocks(
-    blocks: &[anydoc::model::Block],
-    out: &mut HashMap<usize, String>,
-) {
+fn collect_asset_alts_blocks(blocks: &[anydoc::model::Block], out: &mut HashMap<usize, String>) {
     use anydoc::model::{Block, CellSlot};
     for block in blocks {
         match block {
-            Block::Paragraph(inlines) | Block::Heading { content: inlines, .. } => {
+            Block::Paragraph(inlines)
+            | Block::Heading {
+                content: inlines, ..
+            } => {
                 collect_asset_alts_inlines(inlines, out);
             }
             Block::List(list) => {
@@ -482,10 +481,7 @@ fn collect_asset_alts_blocks(
     }
 }
 
-fn collect_asset_alts_inlines(
-    inlines: &[anydoc::model::Inline],
-    out: &mut HashMap<usize, String>,
-) {
+fn collect_asset_alts_inlines(inlines: &[anydoc::model::Inline], out: &mut HashMap<usize, String>) {
     use anydoc::model::{ImageSource, Inline};
     for inline in inlines {
         match inline {
@@ -693,14 +689,14 @@ fn maybe_prune_image_cache(doc_images_root: &Path, keep_dir_name: &str) {
 
     let root = doc_images_root.to_path_buf();
     let keep = keep_dir_name.to_owned();
-    let _ = tokio::task::spawn_blocking(move || {
+    drop(tokio::task::spawn_blocking(move || {
         prune_image_cache_with_limits(
             &root,
             Some(&keep),
             IMAGE_CACHE_MAX_AGE,
             IMAGE_CACHE_MAX_BYTES,
         );
-    });
+    }));
 }
 
 /// Best-effort prune of `<cache>/doc-images/`: drops sha subdirectories older

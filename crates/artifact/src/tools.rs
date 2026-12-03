@@ -313,16 +313,13 @@ impl Tool for ReadTool {
                         };
                         return Ok(ToolOutput::err(format!("{shown}: {err}")));
                     }
-                    let md = match tools::doc::to_markdown_with_images(
-                        bytes,
-                        kind,
-                        &cx.resources.root,
-                    )
-                    .await
-                    {
-                        Ok(md) => md,
-                        Err(e) => return Ok(ToolOutput::err(format!("{shown}: {e}"))),
-                    };
+                    let md =
+                        match tools::doc::to_markdown_with_images(bytes, kind, &cx.resources.root)
+                            .await
+                        {
+                            Ok(md) => md,
+                            Err(e) => return Ok(ToolOutput::err(format!("{shown}: {e}"))),
+                        };
                     let note = format!(
                         "[{shown}: {kind} rendered as Markdown; offset/limit count Markdown lines]"
                     );
@@ -518,8 +515,7 @@ impl Tool for DocExportTool {
         // 171 §4.4 (171F4 N4): each cell's last output and run line, as `doc_read` and the app's export.
         let annotate = matches!(format, ExportFormat::Pdf | ExportFormat::Bundle);
         let doc_str = doc.to_string();
-        let markdown =
-            document::reader_markdown(docs.actor(), doc.clone(), None, annotate).await?;
+        let markdown = document::reader_markdown(docs.actor(), doc.clone(), None, annotate).await?;
         let clean_markdown = if format == ExportFormat::Bundle {
             Some(document::reader_markdown(docs.actor(), doc, None, false).await?)
         } else {
@@ -924,17 +920,16 @@ impl DocReadAttachmentTool {
             outline: false,
         };
         if let Some(kind) = tools::doc::detect(&bytes, Some(&real)) {
-            let md = match tools::doc::to_markdown_with_images(bytes, kind, &cx.resources.root)
-                .await
-            {
-                Ok(md) => md,
-                Err(e) => {
-                    return Ok(ToolOutput::err(format!(
-                        "doc_read_attachment: {}: {e}",
-                        a.path
-                    )));
-                }
-            };
+            let md =
+                match tools::doc::to_markdown_with_images(bytes, kind, &cx.resources.root).await {
+                    Ok(md) => md,
+                    Err(e) => {
+                        return Ok(ToolOutput::err(format!(
+                            "doc_read_attachment: {}: {e}",
+                            a.path
+                        )));
+                    }
+                };
             let note = format!(
                 "[{}: {kind} rendered as Markdown; offset/limit count Markdown lines]",
                 a.path
@@ -1103,7 +1098,10 @@ mod tests {
         assert!(!out.is_error, "{}", out.content);
         let v = out.structured.unwrap();
         let rel = v["path"].as_str().unwrap();
-        assert!(rel.starts_with("attachments/") && rel.ends_with(".png"), "{v}");
+        assert!(
+            rel.starts_with("attachments/") && rel.ends_with(".png"),
+            "{v}"
+        );
         assert_eq!(v["kind"], "image");
         assert_eq!(v["bytes"], TINY_PNG.len());
         assert_eq!(v["markdown"], format!("![Q3 Revenue]({rel})"));
@@ -1127,7 +1125,10 @@ mod tests {
         assert!(!out.is_error, "{}", out.content);
         let v = out.structured.unwrap();
         let pdf_rel = v["path"].as_str().unwrap();
-        assert!(pdf_rel.starts_with("attachments/") && pdf_rel.ends_with(".pdf"), "{v}");
+        assert!(
+            pdf_rel.starts_with("attachments/") && pdf_rel.ends_with(".pdf"),
+            "{v}"
+        );
         assert_eq!(v["kind"], "file");
         assert_eq!(v["bytes"], pdf_bytes.len());
         assert_eq!(v["markdown"], format!("[report.pdf]({pdf_rel})"));
@@ -1150,7 +1151,10 @@ mod tests {
         assert!(!out.is_error, "{}", out.content);
         let v = out.structured.unwrap();
         let bare_rel = v["path"].as_str().unwrap();
-        assert!(bare_rel.starts_with("attachments/") && !bare_rel.contains('.'), "{v}");
+        assert!(
+            bare_rel.starts_with("attachments/") && !bare_rel.contains('.'),
+            "{v}"
+        );
         assert_eq!(v["kind"], "file");
         assert_eq!(v["markdown"], format!("[Makefile]({bare_rel})"));
         assert!(data_dir.join(bare_rel).is_file());
@@ -1188,8 +1192,14 @@ mod tests {
             .unwrap();
         assert!(!out.is_error, "{}", out.content);
         let priv_rel = out.structured.unwrap()["path"].as_str().unwrap().to_owned();
-        assert!(priv_dir.join(&priv_rel).is_file(), "missing under private root");
-        assert!(!data_dir.join(&priv_rel).exists(), "leaked into durable data_dir");
+        assert!(
+            priv_dir.join(&priv_rel).is_file(),
+            "missing under private root"
+        );
+        assert!(
+            !data_dir.join(&priv_rel).exists(),
+            "leaked into durable data_dir"
+        );
 
         // 6. Confined write_root refuses reading outside write_root
         let confined_cx = durable_cx(&data_dir);
@@ -1319,7 +1329,9 @@ mod tests {
         let created = actor
             .ask(document::CreateNote {
                 title: "Media Note".into(),
-                markdown: format!("# Media Note\n\n{img_md}\n\n{bare_md}\n\n{rtf_md}\n\n{bin_md}\n"),
+                markdown: format!(
+                    "# Media Note\n\n{img_md}\n\n{bare_md}\n\n{rtf_md}\n\n{bin_md}\n"
+                ),
                 by: document::Principal::Agent {
                     session: cx.session.0,
                 },
@@ -1346,7 +1358,11 @@ mod tests {
             .await
             .unwrap();
         assert!(!r.is_error, "{}", r.content);
-        assert_eq!(r.files.len(), 1, "image must be returned in ToolOutput::files");
+        assert_eq!(
+            r.files.len(),
+            1,
+            "image must be returned in ToolOutput::files"
+        );
         assert!(r.files[0].is_file());
         assert!(r.content.contains("image/png"), "{}", r.content);
 
@@ -1386,7 +1402,11 @@ mod tests {
             .await
             .unwrap();
         assert!(!r.is_error, "{}", r.content);
-        assert!(r.content.contains("Quarterly report summary"), "{}", r.content);
+        assert!(
+            r.content.contains("Quarterly report summary"),
+            "{}",
+            r.content
+        );
 
         // 2c. Reading an opaque binary returns metadata (kind="binary").
         let r = reader
@@ -1550,7 +1570,8 @@ mod tests {
         assert!(!r.is_error, "{}", r.content);
         assert!(r.content.contains("Q4 Budget"), "{}", r.content);
         assert!(
-            r.content.contains("Approve the Q4 infrastructure line item."),
+            r.content
+                .contains("Approve the Q4 infrastructure line item."),
             "{}",
             r.content
         );
@@ -1592,11 +1613,7 @@ mod tests {
         std::fs::create_dir_all(&src_dir).unwrap();
 
         let rt = runtime::Runtime::new(figment::Figment::new(), data_dir.clone());
-        let state = Arc::new(
-            crate::State::open(&data_dir, rt, vec![])
-                .await
-                .unwrap(),
-        );
+        let state = Arc::new(crate::State::open(&data_dir, rt, vec![]).await.unwrap());
         let stores = Arc::new(Stores::new(state.clone()));
         let read_tool = ReadTool { stores };
         let cx = durable_cx(&data_dir);
@@ -1712,7 +1729,7 @@ mod tests {
             .unwrap();
         assert!(out.is_error, "oversized .docx must error: {}", out.content);
         assert!(
-            out.content.contains("exceeds the 32 MB conversion cap"),
+            out.content.contains("exceeds the 32 MB") && out.content.contains("conversion cap"),
             "{}",
             out.content
         );

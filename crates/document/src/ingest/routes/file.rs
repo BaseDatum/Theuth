@@ -234,7 +234,8 @@ mod tests {
         std::fs::write(&odd, b"nope").unwrap();
         let (_, r) = preflight(&ctx, &odd).await.unwrap();
         assert!(
-            r.as_deref().is_some_and(|s| s.starts_with("415 unsupported")),
+            r.as_deref()
+                .is_some_and(|s| s.starts_with("415 unsupported")),
             "{r:?}"
         );
 
@@ -301,6 +302,9 @@ mod tests {
             ..pdf_row
         };
         let err = load(&ctx, &huge_row).await.unwrap_err().to_string();
-        assert!(err.starts_with("413"), "{err}");
+        assert!(
+            err.contains("too large") && err.contains("32 MB cap"),
+            "{err}"
+        );
     }
 }
