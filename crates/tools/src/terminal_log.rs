@@ -10,7 +10,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -36,8 +36,11 @@ pub(crate) const CARRY_IDLE_FLUSH: Duration = Duration::from_millis(250);
 /// Idle render trigger interval for active PTYs (232 §2.5).
 pub(crate) const RENDER_IDLE_DELAY: Duration = Duration::from_secs(5);
 
-/// Maximum overlap carry buffer cap in bytes (232 §2.4).
+/// Maximum overlap carry buffer cap in bytes (234 §2.4).
 const MAX_CARRY_BYTES: usize = 4096;
+
+/// Bounded command channel capacity for the dedicated background writer task (234 §2.4).
+const WRITER_CHANNEL_CAP: usize = 512;
 
 /// Scrollback kept inside the background `IncrementalRenderer`.
 #[cfg(not(target_os = "ios"))]
@@ -463,7 +466,82 @@ pub struct FinalizeOutcome {
     pub disk_bytes: u64,
 }
 
-struct WriteState {
+/// Lightweight shared metadata mirrored for non-blocking reads (`initial_record`,
+/// `mark_visible_local`, `visibility`). Never held across disk I/O.
+struct SharedMeta {
+    agent_visible: bool,
+    visible_sessions: Vec<SessionId>,
+    last_cwd: Option<String>,
+    has_shell_integration: bool,
+    total_raw_bytes: u64,
+    raw_truncated_bytes: u64,
+    raw_head_bytes: u64,
+}
+
+enum WriteCmd {
+    Raw(Vec<u8>),
+    FlushCarryIfIdle(Duration),
+    FlushCarry,
+    Input {
+        at_ms: i64,
+        actor: Actor,
+        text: Option<String>,
+        keys: Vec<Key>,
+        echo_off: Option<bool>,
+    },
+    Resize {
+        at_ms: i64,
+        rows: u16,
+        cols: u16,
+    },
+    Mark {
+        at_ms: i64,
+        mark: Mark,
+    },
+    #[cfg(not(target_os = "ios"))]
+    CheckpointSnapshot {
+        idle: Duration,
+        reply: tokio::sync::oneshot::Sender<WriterSnapshot>,
+    },
+    Finalize {
+        exit: Option<String>,
+        ended_ms: i64,
+        reply: tokio::sync::oneshot::Sender<WriterFinal>,
+    },
+}
+
+#[cfg(not(target_os = "ios"))]
+struct WriterSnapshot {
+    total_raw_bytes: u64,
+    raw_file_bytes: u64,
+    raw_truncated_bytes: u64,
+    raw_head_bytes: u64,
+    compaction_gen: u64,
+    dims: (u16, u16),
+    last_cwd: Option<String>,
+}
+
+struct WriterFinal {
+    total_raw_bytes: u64,
+    raw_file_bytes: u64,
+    raw_truncated_bytes: u64,
+    raw_head_bytes: u64,
+    last_cwd: Option<String>,
+    has_shell_integration: bool,
+    dims: (u16, u16),
+    compaction_gen: u64,
+    segmenter: CommandSegmenter,
+}
+
+/// Exclusive state owned by the dedicated background writer task (zero mutex
+/// contention with PTY ingest or the `Jobs` actor).
+struct WriterState {
+    id: TerminalRecordId,
+    raw_path: PathBuf,
+    config: TerminalHistoryConfig,
+    journal: Arc<dyn crate::Journal>,
+    meta: Arc<Mutex<SharedMeta>>,
+    open_files: Arc<AtomicBool>,
     raw_file: Option<File>,
     events_file: Option<File>,
     scrubber: OverlapScrubber,
@@ -474,8 +552,6 @@ struct WriteState {
     compaction_gen: u64,
     last_cwd: Option<String>,
     has_shell_integration: bool,
-    agent_visible: bool,
-    visible_sessions: Vec<SessionId>,
     /// Rolling stripped tail (last 512 bytes) used for the password-prompt fallback heuristic.
     prompt_tail: String,
     /// Latest requested PTY dimensions (rows, cols).
@@ -486,6 +562,360 @@ struct WriteState {
     approx_plain_bytes: u64,
     /// Buffer capturing plain text echoed between `OSC 133 ; B` and `OSC 133 ; C`.
     b_to_c_buf: Option<String>,
+}
+
+impl WriterState {
+    fn run(
+        mut self,
+        mut rx: tokio::sync::mpsc::Receiver<WriteCmd>,
+        rt_handle: Option<tokio::runtime::Handle>,
+    ) {
+        while let Some(cmd) = rx.blocking_recv() {
+            match cmd {
+                WriteCmd::Raw(chunk) => self.handle_raw(&chunk),
+                WriteCmd::FlushCarryIfIdle(idle) => self.handle_flush_carry_if_idle(idle),
+                WriteCmd::FlushCarry => self.handle_flush_carry(),
+                WriteCmd::Input {
+                    at_ms,
+                    actor,
+                    text,
+                    keys,
+                    echo_off,
+                } => self.handle_input(at_ms, actor, text.as_deref(), &keys, echo_off),
+                WriteCmd::Resize { at_ms, rows, cols } => self.handle_resize(at_ms, rows, cols),
+                WriteCmd::Mark { at_ms, mark } => {
+                    if let Some(completed_cmd) = self.handle_mark(at_ms, &mark)
+                        && let Some(handle) = &rt_handle
+                    {
+                        let journal = Arc::clone(&self.journal);
+                        handle.spawn(async move {
+                            journal.terminal_command(completed_cmd).await;
+                        });
+                    }
+                }
+                #[cfg(not(target_os = "ios"))]
+                WriteCmd::CheckpointSnapshot { idle, reply } => {
+                    self.handle_flush_carry_if_idle(idle);
+                    if let Some(f) = self.raw_file.as_mut() {
+                        let _ = f.flush();
+                    }
+                    let _ = reply.send(WriterSnapshot {
+                        total_raw_bytes: self.total_raw_bytes,
+                        raw_file_bytes: self.raw_file_bytes,
+                        raw_truncated_bytes: self.raw_truncated_bytes,
+                        raw_head_bytes: self.raw_head_bytes,
+                        compaction_gen: self.compaction_gen,
+                        dims: self.dims,
+                        last_cwd: self.last_cwd.clone(),
+                    });
+                }
+                WriteCmd::Finalize {
+                    exit,
+                    ended_ms,
+                    reply,
+                } => {
+                    self.handle_flush_carry();
+                    if let Some(exit_str) = exit {
+                        let ev = TerminalEvent::Exit {
+                            at_ms: ended_ms,
+                            exit: exit_str,
+                            raw_offset: self.total_raw_bytes,
+                        };
+                        self.append_event(&ev);
+                    }
+                    self.close_files();
+                    let _ = reply.send(WriterFinal {
+                        total_raw_bytes: self.total_raw_bytes,
+                        raw_file_bytes: self.raw_file_bytes,
+                        raw_truncated_bytes: self.raw_truncated_bytes,
+                        raw_head_bytes: self.raw_head_bytes,
+                        last_cwd: self.last_cwd.clone(),
+                        has_shell_integration: self.has_shell_integration,
+                        dims: self.dims,
+                        compaction_gen: self.compaction_gen,
+                        segmenter: self.segmenter,
+                    });
+                    return;
+                }
+            }
+        }
+        self.close_files();
+    }
+
+    fn close_files(&mut self) {
+        if let Some(mut f) = self.raw_file.take() {
+            let _ = f.flush();
+        }
+        if let Some(mut f) = self.events_file.take() {
+            let _ = f.flush();
+        }
+        self.open_files.store(false, Ordering::SeqCst);
+    }
+
+    fn sync_meta_counts(&self) {
+        let mut m = lock(&self.meta);
+        m.total_raw_bytes = self.total_raw_bytes;
+        m.raw_truncated_bytes = self.raw_truncated_bytes;
+        m.raw_head_bytes = self.raw_head_bytes;
+    }
+
+    fn handle_raw(&mut self, chunk: &[u8]) {
+        update_prompt_tail(&mut self.prompt_tail, chunk);
+        let emit = self.scrubber.push(chunk);
+        if !emit.is_empty() {
+            self.write_raw(&emit);
+            let stripped = strip_ansi_simple(&emit);
+            if !stripped.is_empty() {
+                self.approx_plain_bytes =
+                    self.approx_plain_bytes.saturating_add(stripped.len() as u64);
+                if self.segmenter.has_open_command() {
+                    self.segmenter.on_output_chunk(&stripped);
+                }
+                if let Some(buf) = self.b_to_c_buf.as_mut()
+                    && buf.len() < 4096
+                {
+                    let avail = 4096 - buf.len();
+                    let cut = stripped.floor_char_boundary(avail.min(stripped.len()));
+                    buf.push_str(&stripped[..cut]);
+                }
+            }
+        }
+    }
+
+    fn handle_flush_carry_if_idle(&mut self, idle: Duration) {
+        if self.scrubber.has_pending() && self.scrubber.idle_for().is_some_and(|d| d >= idle) {
+            let emit = self.scrubber.flush();
+            if !emit.is_empty() {
+                self.write_raw(&emit);
+            }
+        }
+    }
+
+    fn handle_flush_carry(&mut self) {
+        let emit = self.scrubber.flush();
+        if !emit.is_empty() {
+            self.write_raw(&emit);
+        }
+    }
+
+    fn write_raw(&mut self, bytes: &[u8]) {
+        if let Some(file) = self.raw_file.as_mut() {
+            if let Err(e) = file.write_all(bytes) {
+                tracing::warn!(terminal = %self.id, "raw.log write failed: {e}");
+                return;
+            }
+            self.total_raw_bytes = self.total_raw_bytes.saturating_add(bytes.len() as u64);
+            self.raw_file_bytes = self.raw_file_bytes.saturating_add(bytes.len() as u64);
+
+            let cap = self.config.max_bytes_per_terminal;
+            if cap > 0 {
+                let high_water = cap.saturating_add(cap / 10);
+                if self.raw_file_bytes > high_water {
+                    let _ = file.flush();
+                    self.raw_file = None;
+                    match compact_raw_log(
+                        &self.raw_path,
+                        cap,
+                        self.total_raw_bytes,
+                        self.raw_head_bytes,
+                    ) {
+                        Ok((new_len, head_bytes, dropped)) => {
+                            self.raw_file_bytes = new_len;
+                            self.raw_head_bytes = head_bytes;
+                            self.raw_truncated_bytes = dropped;
+                            self.compaction_gen = self.compaction_gen.wrapping_add(1);
+                        }
+                        Err(e) => {
+                            tracing::warn!(terminal = %self.id, "raw.log compaction failed: {e}");
+                        }
+                    }
+                    self.raw_file = open_private(&self.raw_path, false, true).ok();
+                }
+            }
+            self.sync_meta_counts();
+        }
+    }
+
+    fn append_event(&mut self, ev: &TerminalEvent) {
+        let Some(file) = self.events_file.as_mut() else {
+            return;
+        };
+        if let Ok(mut line) = serde_json::to_string(ev) {
+            line.push('\n');
+            if let Err(e) = file.write_all(line.as_bytes()) {
+                tracing::warn!(terminal = %self.id, "events.jsonl write failed: {e}");
+            }
+        }
+    }
+
+    fn handle_input(
+        &mut self,
+        at_ms: i64,
+        actor: Actor,
+        text: Option<&str>,
+        keys: &[Key],
+        echo_off: Option<bool>,
+    ) {
+        let suppressed_echo_off = match echo_off {
+            Some(off) => off,
+            None => last_non_empty_line(&self.prompt_tail).is_some_and(looks_like_password_prompt),
+        };
+        let raw_offset = self.total_raw_bytes;
+        let seg_text = if suppressed_echo_off {
+            None
+        } else {
+            text.filter(|t| !t.is_empty())
+                .map(|t| crate::secrets::redact(t).into_owned())
+        };
+        let ev = if suppressed_echo_off {
+            TerminalEvent::Input {
+                at_ms,
+                actor,
+                text: None,
+                keys: Vec::new(),
+                suppressed_echo_off: true,
+                raw_offset,
+            }
+        } else {
+            let clean_keys = scrub_keys(keys);
+            TerminalEvent::Input {
+                at_ms,
+                actor,
+                text: seg_text.clone(),
+                keys: clean_keys,
+                suppressed_echo_off: false,
+                raw_offset,
+            }
+        };
+        self.append_event(&ev);
+        self.segmenter
+            .on_input(at_ms, seg_text.as_deref(), suppressed_echo_off);
+        if !suppressed_echo_off && keys.contains(&Key::Enter) {
+            self.segmenter.on_input(at_ms, Some("\n"), false);
+        }
+    }
+
+    fn handle_resize(&mut self, at_ms: i64, rows: u16, cols: u16) {
+        self.dims = (rows, cols);
+        let ev = TerminalEvent::Resize {
+            at_ms,
+            rows,
+            cols,
+            raw_offset: self.total_raw_bytes,
+        };
+        self.append_event(&ev);
+    }
+
+    fn handle_mark(&mut self, at_ms: i64, mark: &Mark) -> Option<crate::terminal_history::TerminalCommand> {
+        let ev = match mark.kind {
+            MarkKind::Ready => TerminalEvent::Mark {
+                at_ms,
+                kind: OscMarkKind::Ready,
+                exit_code: None,
+                raw_offset: mark.offset,
+            },
+            MarkKind::PromptEnd => TerminalEvent::Mark {
+                at_ms,
+                kind: OscMarkKind::PromptEnd,
+                exit_code: None,
+                raw_offset: mark.offset,
+            },
+            MarkKind::Start => {
+                self.has_shell_integration = true;
+                lock(&self.meta).has_shell_integration = true;
+                TerminalEvent::Mark {
+                    at_ms,
+                    kind: OscMarkKind::Start,
+                    exit_code: None,
+                    raw_offset: mark.offset,
+                }
+            }
+            MarkKind::End => TerminalEvent::Mark {
+                at_ms,
+                kind: OscMarkKind::End,
+                exit_code: mark.exit,
+                raw_offset: mark.offset,
+            },
+            MarkKind::Cwd => {
+                let cwd = mark.cwd.as_ref()?;
+                self.last_cwd = Some(cwd.clone());
+                lock(&self.meta).last_cwd = Some(cwd.clone());
+                TerminalEvent::Cwd {
+                    at_ms,
+                    cwd: cwd.clone(),
+                    raw_offset: mark.offset,
+                }
+            }
+        };
+        self.append_event(&ev);
+        match mark.kind {
+            MarkKind::Cwd => {
+                if let Some(cwd) = mark.cwd.as_deref() {
+                    self.segmenter.on_cwd(cwd);
+                }
+                None
+            }
+            MarkKind::Ready => {
+                self.b_to_c_buf = None;
+                let plain_off = self.approx_plain_bytes;
+                let cwd = self.last_cwd.clone();
+                self.segmenter.on_mark(
+                    at_ms,
+                    OscMarkKind::Ready,
+                    None,
+                    cwd.as_deref(),
+                    mark.offset,
+                    plain_off,
+                    None,
+                )
+            }
+            MarkKind::PromptEnd => {
+                self.b_to_c_buf = Some(String::new());
+                let plain_off = self.approx_plain_bytes;
+                let cwd = self.last_cwd.clone();
+                self.segmenter.on_mark(
+                    at_ms,
+                    OscMarkKind::PromptEnd,
+                    None,
+                    cwd.as_deref(),
+                    mark.offset,
+                    plain_off,
+                    None,
+                )
+            }
+            MarkKind::Start => {
+                let b_slice = self.b_to_c_buf.take();
+                let plain_off = self.approx_plain_bytes;
+                let cwd = self.last_cwd.clone();
+                let cmd = self.segmenter.on_mark(
+                    at_ms,
+                    OscMarkKind::Start,
+                    None,
+                    cwd.as_deref(),
+                    mark.offset,
+                    plain_off,
+                    b_slice.as_deref(),
+                );
+                self.has_shell_integration = self.segmenter.has_shell_integration();
+                lock(&self.meta).has_shell_integration = self.has_shell_integration;
+                cmd
+            }
+            MarkKind::End => {
+                self.b_to_c_buf = None;
+                let plain_off = self.approx_plain_bytes;
+                let cwd = self.last_cwd.clone();
+                self.segmenter.on_mark(
+                    at_ms,
+                    OscMarkKind::End,
+                    mark.exit,
+                    cwd.as_deref(),
+                    mark.offset,
+                    plain_off,
+                    None,
+                )
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -519,7 +949,12 @@ pub struct TerminalRecorder {
     initial_cols: Option<u16>,
     config: TerminalHistoryConfig,
     journal: Arc<dyn crate::Journal>,
-    state: Mutex<WriteState>,
+    meta: Arc<Mutex<SharedMeta>>,
+    open_files: Arc<AtomicBool>,
+    writer_tx: tokio::sync::mpsc::Sender<WriteCmd>,
+    dropped_bytes: AtomicU64,
+    dropped_events: AtomicU64,
+    dropped_warned: AtomicBool,
     #[cfg(not(target_os = "ios"))]
     render_state: tokio::sync::Mutex<RenderState>,
     finalized: AtomicBool,
@@ -527,8 +962,17 @@ pub struct TerminalRecorder {
 
 impl TerminalRecorder {
     /// Mint a new [`TerminalRecordId`], create `<data_dir>/terminals/<ulid>/` (`0700`),
-    /// and open `raw.log` and `events.jsonl` (`0600`).
+    /// open `raw.log` and `events.jsonl` (`0600`), and spawn the dedicated background
+    /// blocking writer task so PTY ingest never blocks on disk I/O or compaction.
     pub fn create(init: RecorderInit) -> anyhow::Result<Arc<Self>> {
+        Self::create_inner(init, WRITER_CHANNEL_CAP, None)
+    }
+
+    fn create_inner(
+        init: RecorderInit,
+        channel_cap: usize,
+        start_gate: Option<Arc<Mutex<()>>>,
+    ) -> anyhow::Result<Arc<Self>> {
         let id = TerminalRecordId::generate();
         let dir = terminal_dir(&init.data_dir, &id);
         create_private_dir(&dir)?;
@@ -559,6 +1003,62 @@ impl TerminalRecorder {
         });
 
         let segmenter = CommandSegmenter::new(id.clone(), init.cwd.clone());
+        let meta = Arc::new(Mutex::new(SharedMeta {
+            agent_visible,
+            visible_sessions,
+            last_cwd: None,
+            has_shell_integration: false,
+            total_raw_bytes: 0,
+            raw_truncated_bytes: 0,
+            raw_head_bytes: 0,
+        }));
+        let open_files = Arc::new(AtomicBool::new(true));
+        let (writer_tx, writer_rx) = tokio::sync::mpsc::channel(channel_cap.max(1));
+
+        let writer = WriterState {
+            id: id.clone(),
+            raw_path: raw_path.clone(),
+            config: init.config.clone(),
+            journal: Arc::clone(&init.journal),
+            meta: Arc::clone(&meta),
+            open_files: Arc::clone(&open_files),
+            raw_file: Some(raw_file),
+            events_file: Some(events_file),
+            scrubber: OverlapScrubber::new(),
+            total_raw_bytes: 0,
+            raw_file_bytes: 0,
+            raw_truncated_bytes: 0,
+            raw_head_bytes: 0,
+            compaction_gen: 0,
+            last_cwd: None,
+            has_shell_integration: false,
+            prompt_tail: String::new(),
+            dims,
+            segmenter,
+            approx_plain_bytes: 0,
+            b_to_c_buf: None,
+        };
+
+        let rt_handle = tokio::runtime::Handle::try_current().ok();
+        if let Some(handle) = &rt_handle {
+            let writer_rt = handle.clone();
+            handle.spawn_blocking(move || {
+                if let Some(gate) = start_gate {
+                    let _g = lock(&gate);
+                }
+                writer.run(writer_rx, Some(writer_rt));
+            });
+        } else {
+            let thread_name = format!("tlog-{}", &id.as_str()[..8]);
+            std::thread::Builder::new()
+                .name(thread_name)
+                .spawn(move || {
+                    if let Some(gate) = start_gate {
+                        let _g = lock(&gate);
+                    }
+                    writer.run(writer_rx, None);
+                })?;
+        }
 
         Ok(Arc::new(Self {
             id,
@@ -581,25 +1081,12 @@ impl TerminalRecorder {
             initial_cols: init.cols,
             config: init.config,
             journal: init.journal,
-            state: Mutex::new(WriteState {
-                raw_file: Some(raw_file),
-                events_file: Some(events_file),
-                scrubber: OverlapScrubber::new(),
-                total_raw_bytes: 0,
-                raw_file_bytes: 0,
-                raw_truncated_bytes: 0,
-                raw_head_bytes: 0,
-                compaction_gen: 0,
-                last_cwd: None,
-                has_shell_integration: false,
-                agent_visible,
-                visible_sessions,
-                prompt_tail: String::new(),
-                dims,
-                segmenter,
-                approx_plain_bytes: 0,
-                b_to_c_buf: None,
-            }),
+            meta,
+            open_files,
+            writer_tx,
+            dropped_bytes: AtomicU64::new(0),
+            dropped_events: AtomicU64::new(0),
+            dropped_warned: AtomicBool::new(false),
             #[cfg(not(target_os = "ios"))]
             render_state: tokio::sync::Mutex::new(RenderState {
                 renderer,
@@ -652,11 +1139,20 @@ impl TerminalRecorder {
         Duration::from_secs(self.config.checkpoint_secs.max(1))
     }
 
+    /// Cumulative bytes dropped because the bounded background writer channel was full.
+    pub fn dropped_bytes(&self) -> u64 {
+        self.dropped_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Cumulative control/input/resize/mark events dropped because the writer channel was full.
+    pub fn dropped_events(&self) -> u64 {
+        self.dropped_events.load(Ordering::Relaxed)
+    }
+
     /// Whether the recorder currently holds any open file descriptor (`raw.log` or `events.jsonl`).
     #[cfg(test)]
     pub(crate) fn has_open_files(&self) -> bool {
-        let st = lock(&self.state);
-        st.raw_file.is_some() || st.events_file.is_some()
+        self.open_files.load(Ordering::SeqCst)
     }
 
     /// Build the initial `Running` [`TerminalRecord`] snapshot and upsert it to the journal.
@@ -667,7 +1163,7 @@ impl TerminalRecorder {
 
     /// Build a [`TerminalRecord`] reflecting the current state.
     pub fn initial_record(&self) -> TerminalRecord {
-        let st = lock(&self.state);
+        let st = lock(&self.meta);
         TerminalRecord {
             id: self.id.clone(),
             kind: self.kind,
@@ -705,7 +1201,7 @@ impl TerminalRecorder {
     /// Mark an owner terminal agent-visible for `session`, returning `true` if
     /// visibility or the deduplicated session list changed.
     pub fn mark_visible_local(&self, session: SessionId) -> bool {
-        let mut st = lock(&self.state);
+        let mut st = lock(&self.meta);
         let mut changed = false;
         if !st.agent_visible {
             st.agent_visible = true;
@@ -720,7 +1216,7 @@ impl TerminalRecorder {
 
     /// Current `(agent_visible, visible_sessions)` snapshot (useful for tests/diagnostics).
     pub fn visibility(&self) -> (bool, Vec<SessionId>) {
-        let st = lock(&self.state);
+        let st = lock(&self.meta);
         (st.agent_visible, st.visible_sessions.clone())
     }
 
@@ -733,109 +1229,52 @@ impl TerminalRecorder {
         }
     }
 
-    /// Push raw terminal output bytes through the streaming overlap scrubber to `raw.log`.
+    fn note_drop(&self, bytes: u64, is_event: bool, reason: &str) {
+        if bytes > 0 {
+            self.dropped_bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+        if is_event {
+            self.dropped_events.fetch_add(1, Ordering::Relaxed);
+        }
+        if !self.dropped_warned.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                terminal = %self.id,
+                dropped_bytes = self.dropped_bytes(),
+                dropped_events = self.dropped_events(),
+                "terminal recorder background writer saturated ({reason}); dropping records to keep PTY non-blocking"
+            );
+        }
+    }
+
+    /// Enqueue raw terminal output bytes for the background overlap scrubber and `raw.log` writer.
+    /// Never blocks PTY ingest; increments [`Self::dropped_bytes`] if the writer channel is full.
     pub fn push_raw(&self, chunk: &[u8]) {
         if chunk.is_empty() || self.finalized.load(Ordering::SeqCst) {
             return;
         }
-        let mut st = lock(&self.state);
-        update_prompt_tail(&mut st.prompt_tail, chunk);
-        let emit = st.scrubber.push(chunk);
-        if !emit.is_empty() {
-            self.write_raw_locked(&mut st, &emit);
-            let stripped = strip_ansi_simple(&emit);
-            if !stripped.is_empty() {
-                st.approx_plain_bytes = st.approx_plain_bytes.saturating_add(stripped.len() as u64);
-                if st.segmenter.has_open_command() {
-                    st.segmenter.on_output_chunk(&stripped);
-                }
-                if let Some(buf) = st.b_to_c_buf.as_mut()
-                    && buf.len() < 4096
-                {
-                    let avail = 4096 - buf.len();
-                    let cut = stripped.floor_char_boundary(avail.min(stripped.len()));
-                    buf.push_str(&stripped[..cut]);
-                }
-            }
+        if let Err(e) = self.writer_tx.try_send(WriteCmd::Raw(chunk.to_vec())) {
+            self.note_drop(chunk.len() as u64, false, &e.to_string());
         }
     }
 
-    /// Flush the overlap scrubber carry buffer if it has been idle for at least `idle`.
+    /// Request the background writer to flush its overlap carry buffer if idle for at least `idle`.
     pub fn flush_carry_if_idle(&self, idle: Duration) {
         if self.finalized.load(Ordering::SeqCst) {
             return;
         }
-        let mut st = lock(&self.state);
-        if st.scrubber.has_pending() && st.scrubber.idle_for().is_some_and(|d| d >= idle) {
-            let emit = st.scrubber.flush();
-            if !emit.is_empty() {
-                self.write_raw_locked(&mut st, &emit);
-            }
-        }
+        let _ = self.writer_tx.try_send(WriteCmd::FlushCarryIfIdle(idle));
     }
 
-    /// Unconditionally flush any bytes sitting in the overlap scrubber carry buffer.
+    /// Request the background writer to unconditionally flush its overlap carry buffer.
     pub fn flush_carry(&self) {
         if self.finalized.load(Ordering::SeqCst) {
             return;
         }
-        let mut st = lock(&self.state);
-        let emit = st.scrubber.flush();
-        if !emit.is_empty() {
-            self.write_raw_locked(&mut st, &emit);
-        }
+        let _ = self.writer_tx.try_send(WriteCmd::FlushCarry);
     }
 
-    fn write_raw_locked(&self, st: &mut WriteState, bytes: &[u8]) {
-        if let Some(file) = st.raw_file.as_mut() {
-            if let Err(e) = file.write_all(bytes) {
-                tracing::warn!(terminal = %self.id, "raw.log write failed: {e}");
-                return;
-            }
-            st.total_raw_bytes = st.total_raw_bytes.saturating_add(bytes.len() as u64);
-            st.raw_file_bytes = st.raw_file_bytes.saturating_add(bytes.len() as u64);
-
-            let cap = self.config.max_bytes_per_terminal;
-            if cap > 0 {
-                let high_water = cap.saturating_add(cap / 10);
-                if st.raw_file_bytes > high_water {
-                    let _ = file.flush();
-                    st.raw_file = None;
-                    match compact_raw_log(&self.raw_path, cap, st.total_raw_bytes, st.raw_head_bytes)
-                    {
-                        Ok((new_len, head_bytes, dropped)) => {
-                            st.raw_file_bytes = new_len;
-                            st.raw_head_bytes = head_bytes;
-                            st.raw_truncated_bytes = dropped;
-                            st.compaction_gen = st.compaction_gen.wrapping_add(1);
-                        }
-                        Err(e) => {
-                            tracing::warn!(terminal = %self.id, "raw.log compaction failed: {e}");
-                        }
-                    }
-                    st.raw_file = open_private(&self.raw_path, false, true).ok();
-                }
-            }
-        }
-    }
-
-    fn append_event_locked(&self, st: &mut WriteState, ev: &TerminalEvent) {
-        let Some(file) = st.events_file.as_mut() else {
-            return;
-        };
-        if let Ok(mut line) = serde_json::to_string(ev) {
-            line.push('\n');
-            if let Err(e) = file.write_all(line.as_bytes()) {
-                tracing::warn!(terminal = %self.id, "events.jsonl write failed: {e}");
-            }
-        }
-    }
-
-    /// Record an input event with actor attribution and echo-off suppression (232 §2.4, §2.6).
-    ///
-    /// - `echo_off == Some(true)`: termios `ECHO` is off → suppress `text` and `keys`.
-    /// - `echo_off == Some(false)`: termios `ECHO` is on → record scrubbed `text` and `keys`.
-    /// - `echo_off == None`: `tcgetattr` unavailable → fall back to password-prompt heuristic.
+    /// Record an input event with actor attribution and echo-off suppression (234 §2.4, §2.6).
+    /// Non-blocking: enqueues onto the background writer channel.
     pub fn record_input(
         &self,
         actor: Actor,
@@ -846,211 +1285,78 @@ impl TerminalRecorder {
         if self.finalized.load(Ordering::SeqCst) {
             return;
         }
-        let mut st = lock(&self.state);
-        let suppressed_echo_off = match echo_off {
-            Some(off) => off,
-            None => last_non_empty_line(&st.prompt_tail).is_some_and(looks_like_password_prompt),
+        let byte_len = text.map_or(0, str::len) as u64;
+        let cmd = WriteCmd::Input {
+            at_ms: chrono::Utc::now().timestamp_millis(),
+            actor,
+            text: text.map(str::to_owned),
+            keys: keys.to_vec(),
+            echo_off,
         };
-        let raw_offset = st.total_raw_bytes;
-        let at_ms = chrono::Utc::now().timestamp_millis();
-        let seg_text = if suppressed_echo_off {
-            None
-        } else {
-            text.filter(|t| !t.is_empty())
-                .map(|t| crate::secrets::redact(t).into_owned())
-        };
-        let ev = if suppressed_echo_off {
-            TerminalEvent::Input {
-                at_ms,
-                actor,
-                text: None,
-                keys: Vec::new(),
-                suppressed_echo_off: true,
-                raw_offset,
-            }
-        } else {
-            let clean_keys = scrub_keys(keys);
-            TerminalEvent::Input {
-                at_ms,
-                actor,
-                text: seg_text.clone(),
-                keys: clean_keys,
-                suppressed_echo_off: false,
-                raw_offset,
-            }
-        };
-        self.append_event_locked(&mut st, &ev);
-        st.segmenter
-            .on_input(at_ms, seg_text.as_deref(), suppressed_echo_off);
-        if !suppressed_echo_off && keys.contains(&Key::Enter) {
-            st.segmenter.on_input(at_ms, Some("\n"), false);
+        if let Err(e) = self.writer_tx.try_send(cmd) {
+            self.note_drop(byte_len, true, &e.to_string());
         }
     }
 
-    /// Record a terminal resize event.
+    /// Record a terminal resize event (non-blocking).
     pub fn record_resize(&self, rows: u16, cols: u16) {
         if self.finalized.load(Ordering::SeqCst) {
             return;
         }
-        let mut st = lock(&self.state);
-        st.dims = (rows, cols);
-        let ev = TerminalEvent::Resize {
+        let cmd = WriteCmd::Resize {
             at_ms: chrono::Utc::now().timestamp_millis(),
             rows,
             cols,
-            raw_offset: st.total_raw_bytes,
         };
-        self.append_event_locked(&mut st, &ev);
+        if let Err(e) = self.writer_tx.try_send(cmd) {
+            self.note_drop(0, true, &e.to_string());
+        }
     }
 
-    /// Record an OSC 133 (`A`/`B`/`C`/`D`) or OSC 7 (`Cwd`) mark scanned from PTY output.
+    /// Record an OSC 133 (`A`/`B`/`C`/`D`) or OSC 7 (`Cwd`) mark scanned from PTY output (non-blocking).
     pub fn record_mark(&self, mark: &Mark) {
         if self.finalized.load(Ordering::SeqCst) {
             return;
         }
-        let mut st = lock(&self.state);
-        let at_ms = chrono::Utc::now().timestamp_millis();
-        let ev = match mark.kind {
-            MarkKind::Ready => TerminalEvent::Mark {
-                at_ms,
-                kind: OscMarkKind::Ready,
-                exit_code: None,
-                raw_offset: mark.offset,
-            },
-            MarkKind::PromptEnd => TerminalEvent::Mark {
-                at_ms,
-                kind: OscMarkKind::PromptEnd,
-                exit_code: None,
-                raw_offset: mark.offset,
-            },
-            MarkKind::Start => {
-                st.has_shell_integration = true;
-                TerminalEvent::Mark {
-                    at_ms,
-                    kind: OscMarkKind::Start,
-                    exit_code: None,
-                    raw_offset: mark.offset,
-                }
-            }
-            MarkKind::End => TerminalEvent::Mark {
-                at_ms,
-                kind: OscMarkKind::End,
-                exit_code: mark.exit,
-                raw_offset: mark.offset,
-            },
-            MarkKind::Cwd => {
-                let Some(cwd) = mark.cwd.as_ref() else {
-                    return;
-                };
-                st.last_cwd = Some(cwd.clone());
-                TerminalEvent::Cwd {
-                    at_ms,
-                    cwd: cwd.clone(),
-                    raw_offset: mark.offset,
-                }
-            }
+        let cmd = WriteCmd::Mark {
+            at_ms: chrono::Utc::now().timestamp_millis(),
+            mark: mark.clone(),
         };
-        self.append_event_locked(&mut st, &ev);
-        let completed_cmd = match mark.kind {
-            MarkKind::Cwd => {
-                if let Some(cwd) = mark.cwd.as_deref() {
-                    st.segmenter.on_cwd(cwd);
-                }
-                None
-            }
-            MarkKind::Ready => {
-                st.b_to_c_buf = None;
-                let plain_off = st.approx_plain_bytes;
-                let cwd = st.last_cwd.clone();
-                st.segmenter.on_mark(
-                    at_ms,
-                    OscMarkKind::Ready,
-                    None,
-                    cwd.as_deref(),
-                    mark.offset,
-                    plain_off,
-                    None,
-                )
-            }
-            MarkKind::PromptEnd => {
-                st.b_to_c_buf = Some(String::new());
-                let plain_off = st.approx_plain_bytes;
-                let cwd = st.last_cwd.clone();
-                st.segmenter.on_mark(
-                    at_ms,
-                    OscMarkKind::PromptEnd,
-                    None,
-                    cwd.as_deref(),
-                    mark.offset,
-                    plain_off,
-                    None,
-                )
-            }
-            MarkKind::Start => {
-                let b_slice = st.b_to_c_buf.take();
-                let plain_off = st.approx_plain_bytes;
-                let cwd = st.last_cwd.clone();
-                let cmd = st.segmenter.on_mark(
-                    at_ms,
-                    OscMarkKind::Start,
-                    None,
-                    cwd.as_deref(),
-                    mark.offset,
-                    plain_off,
-                    b_slice.as_deref(),
-                );
-                st.has_shell_integration = st.segmenter.has_shell_integration();
-                cmd
-            }
-            MarkKind::End => {
-                st.b_to_c_buf = None;
-                let plain_off = st.approx_plain_bytes;
-                let cwd = st.last_cwd.clone();
-                st.segmenter.on_mark(
-                    at_ms,
-                    OscMarkKind::End,
-                    mark.exit,
-                    cwd.as_deref(),
-                    mark.offset,
-                    plain_off,
-                    None,
-                )
-            }
-        };
-        drop(st);
-        if let Some(cmd) = completed_cmd
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
-            let journal = Arc::clone(&self.journal);
-            handle.spawn(async move {
-                journal.terminal_command(cmd).await;
-            });
+        if let Err(e) = self.writer_tx.try_send(cmd) {
+            self.note_drop(0, true, &e.to_string());
         }
     }
 
     /// Run an async incremental `plain.txt` render checkpoint if new raw bytes
-    /// have arrived since the last render (232 §2.5).
+    /// have arrived since the last render (234 §2.5).
     #[cfg(not(target_os = "ios"))]
     pub async fn checkpoint_if_dirty(&self) {
         if self.finalized.load(Ordering::SeqCst) || self.kind == TerminalKind::ShellJob {
             return;
         }
-        self.flush_carry_if_idle(CARRY_IDLE_FLUSH);
-        let (total_raw, file_bytes, truncated_bytes, head_bytes, compaction_gen, dims, last_cwd) = {
-            let mut st = lock(&self.state);
-            if let Some(f) = st.raw_file.as_mut() {
-                let _ = f.flush();
-            }
-            (
-                st.total_raw_bytes,
-                st.raw_file_bytes,
-                st.raw_truncated_bytes,
-                st.raw_head_bytes,
-                st.compaction_gen,
-                st.dims,
-                st.last_cwd.clone(),
-            )
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        if self
+            .writer_tx
+            .try_send(WriteCmd::CheckpointSnapshot {
+                idle: CARRY_IDLE_FLUSH,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let Ok(snap) = reply_rx.await else {
+            return;
         };
+        let WriterSnapshot {
+            total_raw_bytes: total_raw,
+            raw_file_bytes: file_bytes,
+            raw_truncated_bytes: truncated_bytes,
+            raw_head_bytes: head_bytes,
+            compaction_gen,
+            dims,
+            last_cwd,
+        } = snap;
         let Ok(mut rstate) = self.render_state.try_lock() else {
             return;
         };
@@ -1137,9 +1443,10 @@ impl TerminalRecorder {
         }
     }
 
-    /// Finalize the terminal on exit/close/loss: flush carry, append `Exit`,
-    /// apply final middle truncation, render & post-scrub `plain.txt`,
-    /// compress `raw.log` → `raw.log.zst`, and call [`Journal::terminal_finalize`].
+    /// Finalize the terminal on exit/close/loss: drain the background writer,
+    /// flush carry, append `Exit`, close file descriptors, apply final middle
+    /// truncation, render & post-scrub `plain.txt`, compress `raw.log` → `raw.log.zst`,
+    /// and call [`Journal::terminal_finalize`].
     pub async fn finalize(
         &self,
         state: TerminalState,
@@ -1160,7 +1467,23 @@ impl TerminalRecorder {
         }
         let ended_ms = chrono::Utc::now().timestamp_millis();
 
-        // Flush carry buffer, write Exit event, and close open file descriptors.
+        // Drain the background writer, flush carry buffer, write Exit event, and close FDs.
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        let writer_final = if self
+            .writer_tx
+            .send(WriteCmd::Finalize {
+                exit: exit.clone(),
+                ended_ms,
+                reply: reply_tx,
+            })
+            .await
+            .is_ok()
+        {
+            reply_rx.await.ok()
+        } else {
+            None
+        };
+
         let (
             total_raw_bytes,
             mut raw_file_bytes,
@@ -1170,36 +1493,36 @@ impl TerminalRecorder {
             has_shell_integration,
             dims,
             compaction_gen,
-        ) = {
-            let mut st = lock(&self.state);
-            let tail = st.scrubber.flush();
-            if !tail.is_empty() {
-                self.write_raw_locked(&mut st, &tail);
+            mut segmenter_opt,
+        ) = match writer_final {
+            Some(wf) => (
+                wf.total_raw_bytes,
+                wf.raw_file_bytes,
+                wf.raw_truncated_bytes,
+                wf.raw_head_bytes,
+                wf.last_cwd,
+                wf.has_shell_integration,
+                wf.dims,
+                wf.compaction_gen,
+                Some(wf.segmenter),
+            ),
+            None => {
+                let st = lock(&self.meta);
+                let file_len = std::fs::metadata(&self.raw_path)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                (
+                    st.total_raw_bytes,
+                    file_len,
+                    st.raw_truncated_bytes,
+                    st.raw_head_bytes,
+                    st.last_cwd.clone(),
+                    st.has_shell_integration,
+                    (self.initial_rows.unwrap_or(40), self.initial_cols.unwrap_or(120)),
+                    0,
+                    None,
+                )
             }
-            if let Some(exit_str) = &exit {
-                let ev = TerminalEvent::Exit {
-                    at_ms: ended_ms,
-                    exit: exit_str.clone(),
-                    raw_offset: st.total_raw_bytes,
-                };
-                self.append_event_locked(&mut st, &ev);
-            }
-            if let Some(mut f) = st.raw_file.take() {
-                let _ = f.flush();
-            }
-            if let Some(mut f) = st.events_file.take() {
-                let _ = f.flush();
-            }
-            (
-                st.total_raw_bytes,
-                st.raw_file_bytes,
-                st.raw_truncated_bytes,
-                st.raw_head_bytes,
-                st.last_cwd.clone(),
-                st.has_shell_integration,
-                st.dims,
-                st.compaction_gen,
-            )
         };
 
         let cap = self.config.max_bytes_per_terminal;
@@ -1314,16 +1637,11 @@ impl TerminalRecorder {
             }
         };
 
-        let (exit_cmd, has_shell_integration) = {
-            let mut st = lock(&self.state);
-            let cmd = st.segmenter.on_exit(
-                ended_ms,
-                exit_code,
-                total_raw_bytes,
-                total_plain_bytes,
-                "",
-            );
-            (cmd, has_shell_integration || st.segmenter.has_shell_integration())
+        let (exit_cmd, has_shell_integration) = if let Some(seg) = segmenter_opt.as_mut() {
+            let cmd = seg.on_exit(ended_ms, exit_code, total_raw_bytes, total_plain_bytes, "");
+            (cmd, has_shell_integration || seg.has_shell_integration())
+        } else {
+            (None, has_shell_integration)
         };
         if let Some(cmd) = exit_cmd {
             self.journal.terminal_command(cmd).await;
@@ -2317,8 +2635,21 @@ mod tests {
         assert!(has_mark(&t_wait, s_wait), "Wait must mark visible");
         assert!(has_mark(&t_screen, s_screen), "Screen must mark visible");
 
-        // Verify SendInput recorded Actor::Session in own-send's events.jsonl.
-        let send_events = std::fs::read_to_string(events_jsonl_path(&fx.dir, &t_send)).unwrap();
+        // Verify SendInput recorded Actor::Session in own-send's events.jsonl
+        // (poll briefly because the background writer flushes asynchronously).
+        let send_events_path = events_jsonl_path(&fx.dir, &t_send);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let send_events = loop {
+            let text = std::fs::read_to_string(&send_events_path).unwrap_or_default();
+            if text.contains(&s_send.to_string()) && text.contains("echo hi") {
+                break text;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for SendInput event in events.jsonl: {text:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
         assert!(send_events.contains(&s_send.to_string()), "{send_events}");
         assert!(send_events.contains("echo hi"), "{send_events}");
     }
@@ -2488,5 +2819,61 @@ mod tests {
         assert!(ack.ok, "{ack:?}");
         assert!(term_dirs[0].is_dir(), "terminal history dir must survive CloseSessions");
         assert!(!cell_dir.exists(), "cell kernel dir must be removed by CloseSessions");
+    }
+
+    /// 234 BLOCKER 2: a stalled/slow background writer must never block PTY ingest
+    /// (`push_raw`) or the `Jobs` actor (`record_input`, `record_resize`, `record_mark`),
+    /// and must count dropped bytes/events when the bounded channel fills up.
+    #[tokio::test]
+    async fn stalled_background_writer_never_blocks_and_counts_dropped_bytes() {
+        let dir = crate::test_dir("tlog-nonblocking");
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap();
+        let rec = TerminalRecorder::create_inner(
+            make_init(
+                dir.path(),
+                TerminalKind::AgentPty,
+                TerminalHistoryConfig::default(),
+            ),
+            4,
+            Some(Arc::clone(&gate)),
+        )
+        .unwrap();
+
+        let started = Instant::now();
+        // Push far more chunks + events than channel_cap (4) while the writer is completely blocked.
+        for _ in 0..32 {
+            rec.push_raw(b"0123456789abcdef");
+        }
+        rec.record_input(Actor::Owner, Some("hello world"), &[Key::Enter], Some(false));
+        rec.record_resize(40, 120);
+        rec.record_mark(&Mark {
+            kind: MarkKind::Ready,
+            exit: None,
+            offset: 0,
+            cwd: None,
+        });
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "recorder calls blocked on stalled writer: {elapsed:?}"
+        );
+        assert!(
+            rec.dropped_bytes() > 0,
+            "expected dropped_bytes > 0 when bounded channel saturated"
+        );
+        assert!(
+            rec.dropped_events() > 0,
+            "expected dropped_events > 0 when bounded channel saturated"
+        );
+
+        // Release the writer gate and ensure finalize drains cleanly and closes all files.
+        drop(held);
+        let outcome = rec
+            .finalize(TerminalState::Settled, Some("exited 0".into()), Some(0))
+            .await;
+        assert!(outcome.raw_compressed);
+        assert!(!rec.has_open_files());
     }
 }
