@@ -6139,9 +6139,11 @@ mod tests {
         assert_eq!(cfg.resolve(None), agent::MemoryMode::Log);
 
         // Saving unrelated endless settings (e.g. meeting_view_bytes) must NOT clobber Log.
-        let mut endless_cfg = agent::EndlessConfig::default();
-        endless_cfg.meeting_view_bytes = 16_000;
-        endless_cfg.default_meeting = false;
+        let endless_cfg = agent::EndlessConfig {
+            meeting_view_bytes: 16_000,
+            default_meeting: false,
+            ..Default::default()
+        };
         b.actor
             .ask(agent::EndlessConfigChanged(endless_cfg))
             .await
@@ -6151,8 +6153,10 @@ mod tests {
         assert_eq!(cfg.default_meeting, agent::MemoryMode::Log);
 
         // Turning log index off live makes default Log resolve to Epochs, and back on restores Log.
-        let mut log_cfg = agent::LogConfig::default();
-        log_cfg.index = false;
+        let mut log_cfg = agent::LogConfig {
+            index: false,
+            ..Default::default()
+        };
         b.actor
             .ask(agent::LogConfigChanged(log_cfg.clone()))
             .await
