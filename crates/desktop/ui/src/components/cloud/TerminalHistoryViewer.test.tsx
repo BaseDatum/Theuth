@@ -8,7 +8,7 @@ import type {
   TerminalHistoryEventsResp,
   TerminalReadPage,
   TerminalRecord,
-} from '@/lib/terminal-history-types'
+} from '@/rpc/bindings/method.agent.output'
 import { TerminalHistoryViewer, parseTerminalHash } from './TerminalHistoryViewer'
 
 const mocks = vi.hoisted(() => ({

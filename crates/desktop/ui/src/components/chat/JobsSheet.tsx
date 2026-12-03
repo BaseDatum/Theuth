@@ -6,8 +6,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { JobCursor } from '@/rpc/bindings/method.agent.input'
-// 234-TEMP(wire): drop `JobViewWithTerminal` once `JobView.terminal_id` lands in generated bindings.
-import type { JobViewWithTerminal } from '@/lib/terminal-history-types'
+import type { JobView } from '@/rpc/bindings/method.agent.output'
 import { JobCard, jobFailed } from './JobCard'
 
 const FILTERS = ['All', 'Running', 'Failed', 'Finished'] as const
@@ -19,8 +18,8 @@ export type Jobs = {
   supported: boolean
   /** What the list reads of the history query. */
   query: { error: Error | null; isLoading: boolean; hasNextPage: boolean; isFetchingNextPage: boolean; fetchNextPage(): Promise<unknown> }
-  jobs: JobViewWithTerminal[]
-  visible: JobViewWithTerminal[]
+  jobs: JobView[]
+  visible: JobView[]
   filter: Filter
   setFilter(f: Filter): void
   summary: string

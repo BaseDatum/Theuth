@@ -13,9 +13,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { openRoute } from '@/components/tiles/open'
 import { type Cite, collectCitations, locatorLabel, parseTheuthHref, routeOf } from '@/lib/citations'
 import { notebookKeys, notebooksApi } from '@/lib/notebooks-rpc'
-import type { Citation } from "@/rpc/bindings/method.agent.output"
-// 234-TEMP(wire): swap `ExtendedCiteKind` for `CiteKind` from `@/rpc/bindings/method.agent.output` once bindings regenerate.
-import type { ExtendedCiteKind } from '@/lib/terminal-history-types'
+import type { Citation, CiteKind } from "@/rpc/bindings/method.agent.output"
 import { cn } from '@/lib/utils'
 import { openExternal } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
@@ -29,7 +27,7 @@ const EMPTY_RESOLVED: Resolved = Object.freeze({ hrefs: EMPTY_HREFS, byHref: EMP
 
 const Context = createContext<Resolved | null>(null)
 
-export const KIND_ICON: Record<ExtendedCiteKind, LucideIcon> = { notes: StickyNote, sources: FileText, knowledge: BookOpen, meetings: Mic, sessions: MessageSquare, terminals: Terminal }
+export const KIND_ICON: Record<CiteKind, LucideIcon> = { notes: StickyNote, sources: FileText, knowledge: BookOpen, meetings: Mic, sessions: MessageSquare, terminals: Terminal }
 
 /** How many distinct citations a message carries. */
 export const citationCount = (text: string): number => (text.includes('theuth://') ? collectCitations(text).length : 0)
@@ -102,7 +100,7 @@ export function useOpenChatLink(): (href: string) => boolean {
 
 const dead = (c: Citation | undefined) => c !== undefined && (c.status === 'missing' || !c.available)
 
-export const KIND_WORD: Record<ExtendedCiteKind, string> = { notes: 'note', sources: 'source', knowledge: 'knowledge page', meetings: 'meeting', sessions: 'chat', terminals: 'terminal' }
+export const KIND_WORD: Record<CiteKind, string> = { notes: 'note', sources: 'source', knowledge: 'knowledge page', meetings: 'meeting', sessions: 'chat', terminals: 'terminal' }
 
 /** The drift word for a tooltip: `changed` = the passage's text differs from when it was cited (§6.4). */
 const driftNote = (c: Citation | undefined): string | null =>

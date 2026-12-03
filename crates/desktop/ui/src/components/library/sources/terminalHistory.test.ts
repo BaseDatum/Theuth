@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import type { ExtendedApi } from '@/lib/rpc'
-import type { TerminalListPage, TerminalRecord } from '@/lib/terminal-history-types'
+import type { Api } from '@/rpc/bindings/client'
+import type { TerminalListPage, TerminalRecord } from '@/rpc/bindings/method.agent.output'
 import type { Discovery } from '@/rpc/discovery'
 import {
   type LibrarySourceContext,
@@ -134,7 +134,7 @@ describe('terminalHistorySource Library adapter', () => {
       api: {
         terminal_history_list: mocks.list,
         terminal_history_delete: mocks.del,
-      } as unknown as ExtendedApi,
+      } as unknown as Api,
       queryClient: qc,
       navigate: mocks.navigate,
       canPopout: false,
@@ -210,7 +210,7 @@ describe('terminalHistorySource Library adapter', () => {
       api: {
         terminal_history_list: mocks.list,
         terminal_history_delete: mocks.del,
-      } as unknown as ExtendedApi,
+      } as unknown as Api,
       queryClient: qc,
       navigate: mocks.navigate,
       canPopout: false,

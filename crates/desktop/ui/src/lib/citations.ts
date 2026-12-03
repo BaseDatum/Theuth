@@ -1,8 +1,7 @@
 // 144 §6.1: the `theuth://` citation grammar, pure. `Citations.tsx` renders; `BoardReader`/`Editor` route clicks.
-// 234-TEMP(wire): swap `ExtendedCiteKind` for `CiteKind` from `@/rpc/bindings/method.agent.output` once bindings regenerate.
-import type { ExtendedCiteKind } from '@/lib/terminal-history-types'
+import type { CiteKind } from '@/rpc/bindings/method.agent.output'
 
-export type Cite = { href: string; kind: ExtendedCiteKind; id: string; locator: string | null; sha8: string | null }
+export type Cite = { href: string; kind: CiteKind; id: string; locator: string | null; sha8: string | null }
 
 const TIME = /^@(?:\d+:)?\d{1,2}:\d{2}$/
 const BLOCK = /^#[\w-]+$/
@@ -13,7 +12,7 @@ const TERMINAL_LOC = /^#(?:cmd-[1-9]\d*|L[1-9]\d*)$/
 export function parseTheuthHref(href: string): Cite | null {
   const m = /^theuth:\/\/(notes|sources|knowledge|meetings|sessions|terminals)\/([^?]*)(?:\?(.*))?$/.exec(href)
   if (!m) return null
-  const kind = m[1] as ExtendedCiteKind
+  const kind = m[1] as CiteKind
   const query = /^(?:s=([0-9a-f]{8}))?$/.exec(m[3] ?? '')
   if (!query) return null
   const sha8 = query[1] ?? null

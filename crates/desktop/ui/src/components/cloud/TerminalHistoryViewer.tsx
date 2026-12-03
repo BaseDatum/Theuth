@@ -28,17 +28,15 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { notify as toast } from '@/lib/notify'
 import { queryKeys, useApi } from '@/lib/rpc'
-// 234-TEMP(wire): swap for `@/rpc/bindings/*` once bindings regenerate.
+import { cn } from '@/lib/utils'
+import type { ReadStream } from '@/rpc/bindings/method.agent.input'
 import type {
-  ReadStream,
   TerminalCommand,
   TerminalEvent,
   TerminalKind,
   TerminalRecord,
   TerminalRecordId,
-} from '@/lib/terminal-history-types'
-import { cn } from '@/lib/utils'
-import type { MethodMap } from '@/rpc/bindings/client'
+} from '@/rpc/bindings/method.agent.output'
 import { useQuerySupport } from '@/rpc/capabilities'
 
 export type ViewerTab = 'transcript' | 'commands' | 'timeline'
@@ -46,8 +44,7 @@ export type ViewerTab = 'transcript' | 'commands' | 'timeline'
 const DEFAULT_PAGE_LIMIT = 32 * 1024
 const EVENTS_PAGE_LIMIT = 200
 
-// 234-TEMP(wire): `'terminal_history_get'` lands in `MethodMap` after wire binding regeneration.
-const HISTORY_GET_METHODS = ['terminal_history_get' as keyof MethodMap] as const
+const HISTORY_GET_METHODS = ['terminal_history_get'] as const
 
 const KIND_LABEL: Record<TerminalKind, string> = {
   agent_pty: 'Agent PTY',

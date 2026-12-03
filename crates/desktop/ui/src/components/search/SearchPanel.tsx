@@ -43,19 +43,22 @@ import {
 import { SearchQueue } from '@/lib/search-queue'
 import { LOCAL, useEngines } from '@/link/engines'
 import { cn } from '@/lib/utils'
-import type { ArtifactSearchHit, ConceptSearchHit, HistorySearchHit, MeetingSearchHit, NoteSearchHit, SearchGroup as WireSearchGroup, SearchHit } from '@/rpc/bindings/method.rpc_2dcompose.output'
-import type { BlockHit } from '@/rpc/bindings/method.document.output'
-import type { SearchCategory as WireSearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
-import type { MatchRange } from '@/rpc/bindings/method.artifact.output'
-import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
-// 234-TEMP(wire): swap for `@/rpc/bindings/*` once bindings regenerate.
 import type {
-  ExtendedSearchCategory as SearchCategory,
-  ExtendedSearchGroup as SearchGroup,
-  ExtendedSearchResponse as SearchResponse,
+  ArtifactSearchHit,
+  ConceptSearchHit,
+  HistorySearchHit,
+  MeetingSearchHit,
+  NoteSearchHit,
+  SearchGroup,
+  SearchHit,
+  SearchResponse,
   TerminalKind,
   TerminalSearchHit,
-} from '@/lib/terminal-history-types'
+} from '@/rpc/bindings/method.rpc_2dcompose.output'
+import type { BlockHit } from '@/rpc/bindings/method.document.output'
+import type { SearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
+import type { MatchRange } from '@/rpc/bindings/method.artifact.output'
+import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
 import { Archived, Notice, Notices, Section, Snippet, status } from '@/components/search/parts'
 import { ago } from '@/components/sidebar/AgentTree'
 
@@ -355,8 +358,7 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
     setRefreshing(which)
     setRefreshError(null)
     try {
-      // 234-TEMP(wire): drop `as WireSearchCategory[]` once `'terminals'` lands in generated bindings.
-      await api.search_refresh(which as WireSearchCategory[])
+      await api.search_refresh(which)
     } catch (e) {
       if (gen === refreshGen.current) setRefreshError(errorText(e))
     } finally {
@@ -420,22 +422,14 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   const baseKey = queryKeys.search(debounced, debouncedCats, LIMITS[0], 0)
   const base = useQuery<SearchResponse>({
     queryKey: baseKey,
-    // 234-TEMP(wire): drop casts once `'terminals'` lands in generated bindings.
-    queryFn: () =>
-      queue.run(requestKey, () =>
-        api.search(debounced, debouncedCats as WireSearchCategory[], LIMITS[0]) as unknown as Promise<SearchResponse>,
-      ),
+    queryFn: () => queue.run(requestKey, () => api.search(debounced, debouncedCats, LIMITS[0])),
     enabled: canQuery1 && searching,
   })
   const moreCats = debouncedCats.filter((c) => limits[c] > LIMITS[0])
   const more = useQueries({
     queries: moreCats.map((c) => ({
       queryKey: queryKeys.search(debounced, [c], limits[c], 0),
-      // 234-TEMP(wire): drop casts once `'terminals'` lands in generated bindings.
-      queryFn: () =>
-        queue.run(requestKey, () =>
-          api.search(debounced, [c] as WireSearchCategory[], limits[c]) as unknown as Promise<SearchResponse>,
-        ),
+      queryFn: () => queue.run(requestKey, () => api.search(debounced, [c], limits[c])),
       enabled: canQuery1_2 && searching,
       // A one-category page re-asks only itself while it indexes.
       refetchInterval: (q: { state: { data?: { groups: SearchGroup[] } } }) =>
@@ -449,10 +443,7 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   useQuery({
     queryKey: queryKeys.search(debounced, building, LIMITS[0], 0),
     queryFn: async () => {
-      // 234-TEMP(wire): drop casts once `'terminals'` lands in generated bindings.
-      const fresh = (await queue.run(requestKey, () =>
-        api.search(debounced, building as WireSearchCategory[], LIMITS[0]) as unknown as Promise<SearchResponse>,
-      ))
+      const fresh = await queue.run(requestKey, () => api.search(debounced, building, LIMITS[0]))
       qc.setQueryData<SearchResponse>(baseKey, (old) => old && { groups: patch(old.groups, fresh.groups) })
       return fresh
     },
@@ -607,7 +598,7 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   const announce = !settled
     ? ''
     : display
-        .map((d) => `${CATEGORY_LABEL[d.category]}: ${d.group ? status(d.group.page as WireSearchGroup['page']) : 'no answer'}`)
+        .map((d) => `${CATEGORY_LABEL[d.category]}: ${d.group ? status(d.group.page) : 'no answer'}`)
         .join('. ')
 
   const headerControls: SearchHeaderControls = {
@@ -894,7 +885,7 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
                     }
                   />
                 ) : (
-                  <Section key={category} category={category as WireSearchCategory} state="No answer for this category." />
+                  <Section key={category} category={category} state="No answer for this category." />
                 ),
               )}
             </>
@@ -971,7 +962,7 @@ function Group({
   const { category, page } = group
   if (page.state !== 'ready') {
     return (
-      <Section category={category as WireSearchCategory} state={status(page as WireSearchGroup['page'])}>
+      <Section category={category} state={status(page)}>
         <Notices notices={page.notices} />
         {page.state === 'error' && (
           <div className="px-2 pb-2">
@@ -989,7 +980,7 @@ function Group({
     )
   }
   const Icon = ICON[category]
-  const heading = `${CATEGORY_LABEL[category]} · ${status(page as WireSearchGroup['page'])}${page.coverage === 'partial' ? ' · some content not searched' : ''}${refreshing ? ' · updating…' : ''}`
+  const heading = `${CATEGORY_LABEL[category]} · ${status(page)}${page.coverage === 'partial' ? ' · some content not searched' : ''}${refreshing ? ' · updating…' : ''}`
   const atCap = !(limit in NEXT_LIMIT)
   return (
     <CommandGroup heading={heading} className={cn('pt-2', stale && 'opacity-50')}>

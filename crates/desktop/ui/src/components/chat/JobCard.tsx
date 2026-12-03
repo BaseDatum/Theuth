@@ -9,8 +9,6 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { AnsiText, ansiToPlainText } from '@/components/cells/vendor/nteract/outputs/ansi-output'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { loadHighlighter } from '@/lib/shiki'
-// 234-TEMP(wire): drop `JobViewWithTerminal` once `JobView.terminal_id` lands in generated bindings.
-import type { JobViewWithTerminal } from '@/lib/terminal-history-types'
 import { disclosureKey, useDisclosure, useToolRuns } from '@/lib/tool-runs'
 import { cn } from '@/lib/utils'
 import { rows } from '@/lib/jobTail'
@@ -143,7 +141,7 @@ export function JobCard({
   onJump,
   onOpenHistory,
 }: {
-  job: JobViewWithTerminal
+  job: JobView
   bodyOnly?: boolean
   onJump?(): void
   onOpenHistory?(): void
@@ -258,7 +256,6 @@ export function TranscriptJob({ tool, session }: { tool: Extract<Entry, { kind: 
   const exit = job.exit?.exit
   const state = exit === undefined ? 'running' : typeof exit === 'string' ? exit : `exited ${exit.exited}`
   const started = tool.startedAt ?? tool.at
-  const knownWithTerm = known as JobViewWithTerminal | null | undefined
-  const view: JobViewWithTerminal = { ...knownWithTerm, session, id: job.id, command: job.command, state: exit === undefined ? known?.state ?? state : state, secs: job.exit?.secs ?? known?.secs ?? 0, log: known?.log ?? '', tail: job.screen?.rows.join('\n') ?? rows(job.lines).join('\n'), name: known?.name ?? null, pty: known?.pty ?? !!job.screen, call_id: tool.callId, started_ms: known?.started_ms ?? started, ended_ms: known?.ended_ms, kind: known?.kind ?? tool.name, terminal_id: knownWithTerm?.terminal_id ?? null }
+  const view: JobView = { ...known, session, id: job.id, command: job.command, state: exit === undefined ? known?.state ?? state : state, secs: job.exit?.secs ?? known?.secs ?? 0, log: known?.log ?? '', tail: job.screen?.rows.join('\n') ?? rows(job.lines).join('\n'), name: known?.name ?? null, pty: known?.pty ?? !!job.screen, call_id: tool.callId, started_ms: known?.started_ms ?? started, ended_ms: known?.ended_ms, kind: known?.kind ?? tool.name, terminal_id: known?.terminal_id ?? null }
   return <JobCard job={view} bodyOnly />
 }

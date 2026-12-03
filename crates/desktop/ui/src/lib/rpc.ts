@@ -5,7 +5,8 @@ import type { PairCeremony } from "@/rpc/bindings/method.a2a.output"
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { SessionMemory } from "@/rpc/bindings/method.agent.output"
 import type { EndlessProgress } from "@/rpc/bindings/event.agent_2eendless_2dprogress.output"
-import type { RpcClient } from '@/rpc/client'
+import type { TerminalHistoryReadReq, TerminalListFilter } from '@/rpc/bindings/method.agent.input'
+import type { SearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
 import { useConnection } from '@/store/connection'
 import { on, onTopic } from '@/store/sessions'
 import { isPopout, openPopout } from '@/lib/popout'
@@ -16,73 +17,16 @@ import { subscribeCloudEvents } from '@/components/cloud/events'
 import { useUnlockRequests } from '@/store/unlock-requests'
 import { endlessFixture } from '@/dev/endless-fixture'
 import { localFixture } from '@/dev/local-fixture'
-// 234-TEMP(wire): swap for `@/rpc/bindings/*` once bindings regenerate.
-import type {
-  ExtendedSearchCategory,
-  TerminalCommand,
-  TerminalHistoryApi,
-  TerminalHistoryEventsResp,
-  TerminalHistoryReadReq,
-  TerminalListFilter,
-  TerminalListPage,
-  TerminalReadPage,
-  TerminalReadPageReq,
-  TerminalRecord,
-  TerminalRecordId,
-} from '@/lib/terminal-history-types'
-
-/** 234-TEMP(wire): `Api` augmented with §7 `TerminalHistoryApi` methods until wire bindings regenerate. */
-export type ExtendedApi = Api & TerminalHistoryApi
-
-const terminalApiCache = new WeakMap<Api, ExtendedApi>()
-
-// 234-TEMP(wire): bind the 7 §7 `terminal_history_*` RPC methods onto `Api` using `client.call` when not yet generated.
-function withTerminalHistoryApi(base: Api, client: RpcClient | null): ExtendedApi {
-  const existing = base as Partial<TerminalHistoryApi>
-  if (typeof existing.terminal_history_list === 'function') return base as ExtendedApi
-  const cached = terminalApiCache.get(base)
-  if (cached) return cached
-  const call = <T,>(method: string, params: unknown[]): Promise<T> => {
-    if (!client) return Promise.reject(new Error(`RPC client unavailable for ${method}`))
-    return client.call<T>(method, params)
-  }
-  const shims: TerminalHistoryApi = {
-    terminal_history_list: (filter: TerminalListFilter) => call<TerminalListPage>('terminal_history_list', [filter]),
-    terminal_history_get: (id: TerminalRecordId) => call<TerminalRecord>('terminal_history_get', [id]),
-    terminal_history_read: (req: TerminalHistoryReadReq) => call<TerminalReadPage>('terminal_history_read', [req]),
-    terminal_history_events: (
-      id: TerminalRecordId,
-      after_index: number | null = null,
-      limit: number | null = null,
-      agent_scope: boolean | null = null,
-    ) => call<TerminalHistoryEventsResp>('terminal_history_events', [id, after_index, limit, agent_scope]),
-    terminal_history_commands: (id: TerminalRecordId) => call<TerminalCommand[]>('terminal_history_commands', [id]),
-    terminal_history_pin: (id: TerminalRecordId, pinned: boolean) => call<TerminalRecord>('terminal_history_pin', [id, pinned]),
-    terminal_history_delete: (id: TerminalRecordId) => call<boolean>('terminal_history_delete', [id]),
-  }
-  const wrapped = new Proxy(base as ExtendedApi, {
-    get(target, prop, receiver) {
-      if (typeof prop === 'string' && prop in shims && !(prop in target)) {
-        return shims[prop as keyof TerminalHistoryApi]
-      }
-      return Reflect.get(target, prop, receiver)
-    },
-  })
-  terminalApiCache.set(base, wrapped)
-  return wrapped
-}
 
 /** Records `c` in the `meshPair` map (or a contact's in `contactPair`) under its id: a second ceremony never replaces an open one's. */
 export const putPair = (qc: QueryClient, c: PairCeremony, key: readonly string[] = queryKeys.meshPair) =>
   qc.setQueryData<Record<string, PairCeremony>>(key, (m) => ({ ...m, [c.id]: c }))
 
 /** The connected `Api`. Routes render only once connected, so a missing client is a bug. In dev the 137 and 177 fixtures may answer the endless and local-server methods (`dev/endless-fixture.ts`, `dev/local-fixture.ts`). */
-export function useApi(): ExtendedApi {
+export function useApi(): Api {
   const api = useConnection((s) => s.api)
-  const client = useConnection((s) => s.client)
   if (!api) throw new Error('useApi before the connection opened')
-  const base = import.meta.env.DEV ? localFixture(endlessFixture(api)) : api
-  return withTerminalHistoryApi(base, client)
+  return import.meta.env.DEV ? localFixture(endlessFixture(api)) : api
 }
 
 export const queryKeys = {
@@ -108,7 +52,7 @@ export const queryKeys = {
    * One `search` request (49 §5.3): engine scope comes from the per-engine QueryClient; `categories` is the
    * canonical selected set; `gen` is the dialog-open generation, so a reopen never adopts a prior open's fetch.
    */
-  search: (q: string, categories: readonly ExtendedSearchCategory[], limit: number, gen = 0) =>
+  search: (q: string, categories: readonly SearchCategory[], limit: number, gen = 0) =>
     ['search', q, categories, limit, gen] as const,
   models: ['models'] as const,
   mcp: (s: string | null) => ['mcp', s] as const,
@@ -140,7 +84,7 @@ export const queryKeys = {
   terminalHistory: ['terminal-history'] as const,
   terminalHistoryList: (filter?: TerminalListFilter) => ['terminal-history', 'list', filter ?? {}] as const,
   terminalHistoryRecord: (id: string) => ['terminal-history', 'record', id] as const,
-  terminalHistoryRead: (id: string, req?: TerminalReadPageReq) => ['terminal-history', 'read', id, req ?? {}] as const,
+  terminalHistoryRead: (id: string, req?: Omit<TerminalHistoryReadReq, 'id'>) => ['terminal-history', 'read', id, req ?? {}] as const,
   terminalHistoryCommands: (id: string) => ['terminal-history', 'commands', id] as const,
   terminalHistoryEvents: (id: string) => ['terminal-history', 'events', id] as const,
   jobs: (id: string) => ['jobs', id] as const,

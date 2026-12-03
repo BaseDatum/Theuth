@@ -3,16 +3,14 @@ import { Terminal } from 'lucide-react'
 import { useMemo } from 'react'
 import { openPopout } from '@/lib/popout'
 import { queryKeys } from '@/lib/rpc'
-// 234-TEMP(wire): swap for `@/rpc/bindings/*` once bindings regenerate.
-import type { TerminalRecord } from '@/lib/terminal-history-types'
-import type { MethodMap } from '@/rpc/bindings/client'
+import type { TerminalRecord } from '@/rpc/bindings/method.agent.output'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
+import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS } from './helpers'
 
 const HISTORY_LIST_LIMIT = 100
 
-// 234-TEMP(wire): `'terminal_history_list'` lands in `MethodMap` after wire binding regeneration.
-const TERMINAL_HISTORY_METHODS = ['terminal_history_list' as keyof MethodMap] as const
+const TERMINAL_HISTORY_METHODS = ['terminal_history_list'] as const
 
 function historyBadge(record: TerminalRecord): string {
   if (record.state === 'running') return 'running'
@@ -44,19 +42,15 @@ export const terminalHistorySource: LibrarySource = {
   useRows(ctx: LibrarySourceContext): LibrarySourceResult {
     const supported = useQuerySupport(TERMINAL_HISTORY_METHODS)
     const historyQ = useQuery({
+      ...LIBRARY_QUERY_OPTIONS,
       enabled: ctx.active && supported,
       queryKey: queryKeys.terminalHistoryList({ limit: HISTORY_LIST_LIMIT }),
-      queryFn: async () => {
-        if (typeof ctx.api.terminal_history_list !== 'function') {
-          return { records: [], next_cursor: null, has_more: false }
-        }
-        return ctx.api.terminal_history_list({ limit: HISTORY_LIST_LIMIT })
-      },
+      queryFn: () => ctx.api.terminal_history_list({ limit: HISTORY_LIST_LIMIT }),
     })
 
     const rows = useMemo<LibraryRow[]>(() => {
-      if (!supported) return []
-      return (historyQ.data?.records ?? []).map((record) => ({
+      if (!supported || !historyQ.data?.records.length) return EMPTY_ROWS
+      return historyQ.data.records.map((record) => ({
         key: `terminal:history:${record.id}`,
         id: record.id,
         type: 'terminal',
@@ -71,23 +65,20 @@ export const terminalHistorySource: LibrarySource = {
         popout: ctx.canPopout
           ? () => void openPopout({ kind: 'page', path: `/terminals/${encodeURIComponent(record.id)}` })
           : undefined,
-        onDelete:
-          typeof ctx.api.terminal_history_delete === 'function'
-            ? async () => {
-                await ctx.api.terminal_history_delete(record.id)
-                void ctx.queryClient.invalidateQueries({ queryKey: queryKeys.terminalHistory })
-              }
-            : undefined,
+        onDelete: async () => {
+          await ctx.api.terminal_history_delete(record.id)
+          void ctx.queryClient.invalidateQueries({ queryKey: queryKeys.terminalHistory })
+        },
         raw: { kind: 'terminal-history', record },
       }))
     }, [supported, historyQ.data, ctx.projectsBySession, ctx.navigate, ctx.canPopout, ctx.api, ctx.queryClient])
 
-    return {
-      rows,
-      loading: ctx.active && supported && historyQ.isPending,
-      fetching: ctx.active && supported && historyQ.isFetching,
-      error: historyQ.error ?? undefined,
-      available: supported,
-    }
+    const loading = ctx.active && supported && historyQ.isPending
+    const fetching = ctx.active && supported && historyQ.isFetching
+    const error = historyQ.error ?? undefined
+    return useMemo(
+      () => ({ rows, loading, fetching, error, available: supported }),
+      [rows, loading, fetching, error, supported],
+    )
   },
 }
