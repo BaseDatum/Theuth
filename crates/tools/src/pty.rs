@@ -4587,7 +4587,9 @@ async fn run_owner(mut o: OwnerRun) {
                 Some(c) => {
                     ingest(&o.pty, &o.log, &mut carry, &c);
                     dirty = true;
-                    last_chunk_at = Some(Instant::now());
+                    if o.recorder.is_some() {
+                        last_chunk_at = Some(Instant::now());
+                    }
                 }
                 None => break match tokio::time::timeout(Duration::from_secs(1), &mut waited).await {
                     Ok(r) => (exit_of(r), None),
@@ -4598,7 +4600,7 @@ async fn run_owner(mut o: OwnerRun) {
                 },
             },
             () = o.pty.idle_wake.notified(), if idle.is_some() => {}
-            _ = tick.tick(), if dirty || o.recorder.is_some() => {
+            _ = tick.tick(), if dirty || last_chunk_at.is_some() => {
                 if let Some(rec) = &o.recorder {
                     rec.flush_carry_if_idle(crate::terminal_log::CARRY_IDLE_FLUSH);
                     if let Some(at) = last_chunk_at
@@ -4905,7 +4907,9 @@ async fn run(mut j: Run) {
                 Some(c) => {
                     ingest(&j.pty, &j.log, &mut carry, &c);
                     dirty = true;
-                    last_chunk_at = Some(Instant::now());
+                    if j.recorder.is_some() {
+                        last_chunk_at = Some(Instant::now());
+                    }
                 }
                 // EOF: every slave closed (or the tty revoked, on platforms
                 // that do so once its leader is gone). A leader that closed
@@ -4920,7 +4924,7 @@ async fn run(mut j: Run) {
             },
             // A touch moved the idle deadline: loop to recompute `due`.
             () = j.pty.idle_wake.notified(), if idle.is_some() => {}
-            _ = tick.tick(), if dirty || j.recorder.is_some() => {
+            _ = tick.tick(), if dirty || last_chunk_at.is_some() => {
                 if let Some(rec) = &j.recorder {
                     rec.flush_carry_if_idle(crate::terminal_log::CARRY_IDLE_FLUSH);
                     if let Some(at) = last_chunk_at
