@@ -46693,6 +46693,21 @@
           }
         ]
       },
+      "method.agent.input.ReadStream": {
+        "description": "Which transcript byte stream to read in [`Store::terminal_read_page`].",
+        "oneOf": [
+          {
+            "const": "plain",
+            "description": "Rendered, post-scrubbed plain-text transcript (`plain.txt`).",
+            "type": "string"
+          },
+          {
+            "const": "raw",
+            "description": "Raw scrubbed escape stream (`raw.log` or `raw.log.zst`).",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.input.Role": {
         "description": "A member's capability (§8.1): `editor` (open, update, awareness, rename self) or `viewer` (open, awareness).",
         "oneOf": [
@@ -46995,6 +47010,232 @@
         },
         "type": "object"
       },
+      "method.agent.input.TerminalCursor": {
+        "description": "Keyset pagination cursor for [`Store::terminal_list`].",
+        "properties": {
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.TerminalRecordId"
+              }
+            ],
+            "description": "Record id of the last returned record (tie-breaker)."
+          },
+          "started_ms": {
+            "description": "Start timestamp (unix ms) of the last returned record.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "started_ms",
+          "id"
+        ],
+        "type": "object"
+      },
+      "method.agent.input.TerminalHistoryReadReq": {
+        "description": "Request payload for `terminal_history_read`.",
+        "properties": {
+          "agent_scope": {
+            "default": false,
+            "description": "Internal mesh forwarding flag: when true (forwarded from remote `terminal_read` tool),\nowning engine enforces `VisibilityScope::Agent`. Owner clients leave false/omitted.",
+            "type": "boolean"
+          },
+          "command_seq": {
+            "default": null,
+            "description": "Restrict to the byte span of segmented command `seq`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "grep": {
+            "default": null,
+            "description": "Optional line filter (case-insensitive substring or regex when wrapped in `/…/`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.TerminalRecordId"
+              }
+            ],
+            "description": "Target terminal record id."
+          },
+          "limit": {
+            "default": null,
+            "description": "Max bytes to return (default 16 KiB, clamped to 1..=65536).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "default": null,
+            "description": "Byte offset; `None` returns the last page (tail).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stream": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.ReadStream"
+              }
+            ],
+            "default": "plain",
+            "description": "Which stream to read (`plain` default, or `raw`)."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "method.agent.input.TerminalKind": {
+        "description": "Which kind of non-cell terminal this record represents.",
+        "oneOf": [
+          {
+            "const": "agent_pty",
+            "description": "Agent-started PTY (`start()`, `show_pty()`).",
+            "type": "string"
+          },
+          {
+            "const": "owner_pty",
+            "description": "Owner-opened interactive terminal (`engine_shell` / `OpenOwnerTerminal`).",
+            "type": "string"
+          },
+          {
+            "const": "shell_job",
+            "description": "Non-PTY `shell()` job (excluding `quiet: true` probes and `Promoted` jobs).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.input.TerminalListFilter": {
+        "description": "Query filter for [`Store::terminal_list`].",
+        "properties": {
+          "agent_visible_only": {
+            "default": false,
+            "description": "Return only records where `agent_visible == true`.",
+            "type": "boolean"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.TerminalCursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Keyset pagination cursor (return rows strictly older than this cursor)."
+          },
+          "engine": {
+            "default": null,
+            "description": "Restrict to one owning engine id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.TerminalKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Restrict to one terminal kind."
+          },
+          "limit": {
+            "default": null,
+            "description": "Maximum records to return (default 50, clamped to 1..=200).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "pinned_only": {
+            "default": false,
+            "description": "Return only pinned records.",
+            "type": "boolean"
+          },
+          "query": {
+            "default": null,
+            "description": "Optional search query filter.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Restrict to one owning session id."
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.TerminalState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Restrict to one lifecycle state."
+          }
+        },
+        "type": "object"
+      },
+      "method.agent.input.TerminalRecordId": {
+        "description": "26-char uppercase Crockford Base32 ULID: `^[0-9A-HJKMNP-TV-Z]{26}$`.\n48-bit unix-ms timestamp (big-endian) + 80-bit monotonic random.",
+        "type": "string"
+      },
+      "method.agent.input.TerminalState": {
+        "description": "Lifecycle state of a recorded terminal.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "Terminal process is currently running.",
+            "type": "string"
+          },
+          {
+            "const": "settled",
+            "description": "Terminal process exited, timed out, or was cancelled normally.",
+            "type": "string"
+          },
+          {
+            "const": "lost",
+            "description": "Engine stopped or crashed while the terminal was running.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.input.TerminalWake": {
         "description": "Cross-engine wake-up payload delivered over mesh RPC (`terminal_wake`) to\nthe engine hosting a watching session.",
         "oneOf": [
@@ -47166,6 +47407,51 @@
           "marks"
         ],
         "type": "object"
+      },
+      "method.agent.output.Actor": {
+        "description": "Who produced an input event in `events.jsonl`.",
+        "oneOf": [
+          {
+            "description": "The human owner typing via desktop/web/mobile/TUI viewer.",
+            "properties": {
+              "kind": {
+                "const": "owner",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An agent session acting via `send()`, `terminal_send`, `node_shell(input)`, or `shell()`.",
+            "properties": {
+              "engine": {
+                "description": "Engine hosting that session (`\"\"` on a lone engine).",
+                "type": "string"
+              },
+              "id": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.output.SessionId"
+                  }
+                ],
+                "description": "Acting session id."
+              },
+              "kind": {
+                "const": "session",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "engine"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "method.agent.output.AdvisorConsultCounts": {
         "description": "`consult` calls answered for one link (125 R1 D-R1.7).",
@@ -48938,6 +49224,11 @@
           {
             "const": "sessions",
             "description": "`theuth://sessions/<id>#<turn>`.",
+            "type": "string"
+          },
+          {
+            "const": "terminals",
+            "description": "`theuth://terminals/<id>[#cmd-<n> | #L<line>]` (232).",
             "type": "string"
           }
         ]
@@ -52846,6 +53137,13 @@
           "tail": {
             "description": "Last ≤ 8 KiB of output; for a PTY job the current screen text.",
             "type": "string"
+          },
+          "terminal_id": {
+            "description": "Durable terminal history ULID (`theuth://terminals/<id>`), when recorded (232).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -52860,6 +53158,94 @@
           "pty"
         ],
         "type": "object"
+      },
+      "method.agent.output.Key": {
+        "description": "A key `send` (and a human over `pty_input`, 55 §2.2) types. Encoded by\n[`encode`], which consults the screen's modes: arrows follow\napplication-cursor mode, `paste` is bracketed only when the program asked.",
+        "oneOf": [
+          {
+            "enum": [
+              "enter",
+              "tab",
+              "shift_tab",
+              "escape",
+              "ctrl_c",
+              "ctrl_d",
+              "ctrl_z",
+              "ctrl_l",
+              "up",
+              "down",
+              "left",
+              "right",
+              "home",
+              "end",
+              "page_up",
+              "page_down",
+              "insert",
+              "backspace",
+              "delete"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Ctrl + a letter or one of `@ [ \\ ] ^ _`.",
+            "properties": {
+              "ctrl": {
+                "maxLength": 1,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "ctrl"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Alt (Meta) + a character.",
+            "properties": {
+              "alt": {
+                "maxLength": 1,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "alt"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "F1–F12.",
+            "properties": {
+              "f": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "f"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Text pasted in one piece.",
+            "properties": {
+              "paste": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "paste"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "method.agent.output.LedgerStatus": {
         "description": "201 §9 (P6a): [`SessionMemory::ledger`].",
@@ -54180,6 +54566,31 @@
           {
             "const": "unknown",
             "description": "Lost contact / activity unobservable.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.output.OscMarkKind": {
+        "description": "OSC 133 mark kind mirrored on `TerminalEvent::Mark`.",
+        "oneOf": [
+          {
+            "const": "ready",
+            "description": "OSC 133 ; A (prompt start).",
+            "type": "string"
+          },
+          {
+            "const": "prompt_end",
+            "description": "OSC 133 ; B (prompt end / command input start).",
+            "type": "string"
+          },
+          {
+            "const": "start",
+            "description": "OSC 133 ; C (command execution start / output start).",
+            "type": "string"
+          },
+          {
+            "const": "end",
+            "description": "OSC 133 ; D[;exit] (command finished).",
             "type": "string"
           }
         ]
@@ -58490,6 +58901,386 @@
         ],
         "type": "object"
       },
+      "method.agent.output.TerminalCommand": {
+        "description": "One segmented command inside a terminal (`terminal_commands` table).",
+        "properties": {
+          "command_text": {
+            "description": "Scrubbed command text (between OSC 133 B and C, or fallback input line); `None` if unavailable.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cwd": {
+            "description": "Working directory when the command ran (from OSC 7 or terminal `last_cwd`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ended_ms": {
+            "description": "End timestamp in unix milliseconds; `None` while running.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "exit_code": {
+            "description": "Exit code from `OSC 133 ; D ; <code>`; `None` while running or if interrupted without D.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "26-char Crockford Base32 ULID primary key (single-column PK for `replica::attach`).",
+            "type": "string"
+          },
+          "output_preview": {
+            "description": "Bounded scrubbed output preview (<= 2048 bytes, head+tail), replicated across the mesh.",
+            "type": "string"
+          },
+          "plain_end": {
+            "description": "Byte span end in `plain.txt`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "plain_start": {
+            "description": "Byte span start in `plain.txt`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "raw_end": {
+            "description": "Byte span end in `raw.log` (uncompressed logical offsets).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "raw_start": {
+            "description": "Byte span start in `raw.log` (uncompressed logical offsets).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seq": {
+            "description": "1-based command sequence number within this terminal.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_ms": {
+            "description": "Start timestamp in unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "terminal_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.TerminalRecordId"
+              }
+            ],
+            "description": "Parent terminal record id."
+          }
+        },
+        "required": [
+          "id",
+          "terminal_id",
+          "seq",
+          "command_text",
+          "cwd",
+          "exit_code",
+          "started_ms",
+          "ended_ms",
+          "raw_start",
+          "raw_end",
+          "plain_start",
+          "plain_end",
+          "output_preview"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.TerminalCursor": {
+        "description": "Keyset pagination cursor for [`Store::terminal_list`].",
+        "properties": {
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.TerminalRecordId"
+              }
+            ],
+            "description": "Record id of the last returned record (tie-breaker)."
+          },
+          "started_ms": {
+            "description": "Start timestamp (unix ms) of the last returned record.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "started_ms",
+          "id"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.TerminalEvent": {
+        "description": "One append-only event line in `<data_dir>/terminals/<ulid>/events.jsonl`.",
+        "oneOf": [
+          {
+            "description": "Text or keystrokes sent to the terminal by an owner or agent session.",
+            "properties": {
+              "actor": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.output.Actor"
+                  }
+                ],
+                "description": "Who produced the input."
+              },
+              "at_ms": {
+                "description": "Unix timestamp in milliseconds when the input was written.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "keys": {
+                "description": "Special keys sent; ALWAYS empty when `suppressed_echo_off == true`.",
+                "items": {
+                  "$ref": "#/components/schemas/method.agent.output.Key"
+                },
+                "type": "array"
+              },
+              "raw_offset": {
+                "description": "Logical byte offset in `raw.log` at the moment input was written.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "suppressed_echo_off": {
+                "default": false,
+                "description": "True when termios ECHO was off (or password prompt heuristic triggered); input omitted.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "Scrubbed text sent; ALWAYS `None` when `suppressed_echo_off == true`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "input",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "at_ms",
+              "actor",
+              "suppressed_echo_off",
+              "raw_offset"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "PTY viewport resize event.",
+            "properties": {
+              "at_ms": {
+                "description": "Unix timestamp in milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "cols": {
+                "description": "New viewport width in columns.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "raw_offset": {
+                "description": "Logical byte offset in `raw.log`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "description": "New viewport height in rows.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "resize",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "at_ms",
+              "rows",
+              "cols",
+              "raw_offset"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Working directory change observed via OSC 7 or `shell_cwd`.",
+            "properties": {
+              "at_ms": {
+                "description": "Unix timestamp in milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "cwd": {
+                "description": "Observed working directory path.",
+                "type": "string"
+              },
+              "raw_offset": {
+                "description": "Logical byte offset in `raw.log`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "cwd",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "at_ms",
+              "cwd",
+              "raw_offset"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Shell integration OSC 133 mark observed in output stream.",
+            "properties": {
+              "at_ms": {
+                "description": "Unix timestamp in milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "exit_code": {
+                "description": "Optional numeric exit code carried by `OSC 133 ; D ; <code>`.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.output.OscMarkKind"
+                  }
+                ],
+                "description": "OSC 133 mark kind (`A` / `B` / `C` / `D`)."
+              },
+              "raw_offset": {
+                "description": "Logical byte offset in `raw.log`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "mark",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "at_ms",
+              "kind",
+              "raw_offset"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Terminal process settlement event.",
+            "properties": {
+              "at_ms": {
+                "description": "Unix timestamp in milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "exit": {
+                "description": "Same spelling as [`crate::jobs::JobExit`]'s `to_string()` (`exited <n>` | `timeout` | `killed` | `lost`).",
+                "type": "string"
+              },
+              "raw_offset": {
+                "description": "Logical byte offset in `raw.log`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "exit",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "at_ms",
+              "exit",
+              "raw_offset"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.agent.output.TerminalHistoryEventsResp": {
+        "description": "Reply payload for `terminal_history_events`.",
+        "properties": {
+          "eof": {
+            "description": "True once the end of `events.jsonl` was reached.",
+            "type": "boolean"
+          },
+          "events": {
+            "description": "Returned events in chronological order.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.TerminalEvent"
+            },
+            "type": "array"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.TerminalRecordId"
+              }
+            ],
+            "description": "Target terminal record id."
+          },
+          "next_index": {
+            "description": "Pass as `after_index` to read subsequent events.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "partial_remote_offline": {
+            "description": "True if the owning engine was unreachable so remote events could not be fetched.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "events",
+          "next_index",
+          "eof",
+          "partial_remote_offline"
+        ],
+        "type": "object"
+      },
       "method.agent.output.TerminalInfo": {
         "description": "Unified record for any terminal on any engine in the mesh (agent PTY or\nowner-opened terminal).",
         "properties": {
@@ -58582,6 +59373,59 @@
         ],
         "type": "object"
       },
+      "method.agent.output.TerminalKind": {
+        "description": "Which kind of non-cell terminal this record represents.",
+        "oneOf": [
+          {
+            "const": "agent_pty",
+            "description": "Agent-started PTY (`start()`, `show_pty()`).",
+            "type": "string"
+          },
+          {
+            "const": "owner_pty",
+            "description": "Owner-opened interactive terminal (`engine_shell` / `OpenOwnerTerminal`).",
+            "type": "string"
+          },
+          {
+            "const": "shell_job",
+            "description": "Non-PTY `shell()` job (excluding `quiet: true` probes and `Promoted` jobs).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.output.TerminalListPage": {
+        "description": "Paginated list response from [`Store::terminal_list`].",
+        "properties": {
+          "has_more": {
+            "description": "Whether further matching records exist beyond this page.",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.TerminalCursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor to pass as `before` for the next page, if `has_more` is true."
+          },
+          "records": {
+            "description": "Matching terminal records ordered by `(started_ms DESC, id DESC)`.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.TerminalRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "records",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
       "method.agent.output.TerminalOpener": {
         "description": "Who opened a terminal in the unified terminal model.",
         "oneOf": [
@@ -58619,6 +59463,319 @@
               "kind"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "method.agent.output.TerminalReadPage": {
+        "description": "Paged transcript response from [`Store::terminal_read_page`].",
+        "properties": {
+          "end": {
+            "description": "Exclusive ending byte offset of `text` in the addressed stream/slice.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "eof": {
+            "description": "True when `end >= total_bytes`.",
+            "type": "boolean"
+          },
+          "notice": {
+            "description": "Optional human-readable notice (truncation, offline summary, etc.).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partial_remote_offline": {
+            "description": "True if served from replicated `plain_summary` because owning engine was offline.",
+            "type": "boolean"
+          },
+          "start": {
+            "description": "Inclusive starting byte offset of `text` in the addressed stream/slice.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "Scrubbed transcript text for this page.",
+            "type": "string"
+          },
+          "total_bytes": {
+            "description": "Total byte length of the addressed stream/slice.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated_middle_bytes": {
+            "description": "Bytes dropped from the middle by per-terminal truncation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "text",
+          "start",
+          "end",
+          "total_bytes",
+          "eof",
+          "truncated_middle_bytes",
+          "partial_remote_offline"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.TerminalRecord": {
+        "description": "Canonical durable metadata row (`terminal_records` table).",
+        "properties": {
+          "agent_visible": {
+            "description": "Privacy flag: always `true` for `AgentPty`/`ShellJob`; `false` for `OwnerPty` until touched by a session.",
+            "type": "boolean"
+          },
+          "call_id": {
+            "description": "Tool call id (`shell` / `start`) when started by a tool.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cols": {
+            "description": "PTY columns (if PTY).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "command": {
+            "description": "Command line or login shell program.",
+            "type": "string"
+          },
+          "cwd": {
+            "description": "Initial working directory.",
+            "type": "string"
+          },
+          "disk_bytes": {
+            "description": "Total on-disk bytes of `<data_dir>/terminals/<id>/` (used by global retention GC).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended_ms": {
+            "description": "End timestamp in unix milliseconds; `None` while running.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "engine": {
+            "description": "Mesh engine id where the process ran and where `<data_dir>/terminals/<id>/` lives (`\"\"` on lone engine).",
+            "type": "string"
+          },
+          "exit": {
+            "description": "Settlement outcome string (`exited 0`, `killed`, `timeout`, `lost`); `None` while running.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exit_code": {
+            "description": "Parsed numeric exit code when `exit` is `exited <n>`.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "has_shell_integration": {
+            "description": "True once at least one OSC 133 `C` mark segmented a command.",
+            "type": "boolean"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.TerminalRecordId"
+              }
+            ],
+            "description": "Stable 26-char Crockford Base32 ULID primary key."
+          },
+          "job_id": {
+            "description": "Live job/shell id on the owning engine (`\"j3\"`, `\"main\"`, etc.).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.TerminalKind"
+              }
+            ],
+            "description": "Kind of non-cell terminal."
+          },
+          "last_cwd": {
+            "description": "Most recently observed working directory (updated via OSC 7 or `shell_cwd`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Optional label (`start.name` or owner terminal name).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "opener": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.Actor"
+              }
+            ],
+            "description": "Who opened this terminal (`Actor::Owner` for `OwnerPty`, `Actor::Session { id, engine }`\nfor `AgentPty` / `ShellJob`). Derived from `(kind, session_id, engine)` on read so it\nnever drifts from the SQLite columns."
+          },
+          "pinned": {
+            "description": "Exempt from global retention eviction when `true`.",
+            "type": "boolean"
+          },
+          "plain_summary": {
+            "description": "Bounded scrubbed plain-text summary (<= `summary_bytes`, default 32 KiB), replicated across the mesh.",
+            "type": "string"
+          },
+          "raw_compressed": {
+            "description": "True once `raw.log` was compressed to `raw.log.zst`.",
+            "type": "boolean"
+          },
+          "raw_head_bytes": {
+            "description": "Head bytes preserved before the middle-truncation sentinel.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "raw_truncated_bytes": {
+            "description": "Cumulative bytes dropped from the middle of `raw.log`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "description": "PTY rows (if PTY).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Owning session for `AgentPty` / `ShellJob`; `None` for `OwnerPty`."
+          },
+          "started_ms": {
+            "description": "Start timestamp in unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.TerminalState"
+              }
+            ],
+            "description": "Current lifecycle state."
+          },
+          "total_plain_bytes": {
+            "description": "Total logical plain-text bytes observed before truncation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_raw_bytes": {
+            "description": "Total logical raw bytes observed before truncation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_ms": {
+            "description": "Updated unix ms (monotonic).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "visible_sessions": {
+            "description": "Ordered, deduplicated sessions that created or made this terminal agent-visible.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.SessionId"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "engine",
+          "opener",
+          "session_id",
+          "job_id",
+          "call_id",
+          "name",
+          "command",
+          "cwd",
+          "last_cwd",
+          "state",
+          "exit",
+          "exit_code",
+          "started_ms",
+          "ended_ms",
+          "rows",
+          "cols",
+          "agent_visible",
+          "visible_sessions",
+          "pinned",
+          "has_shell_integration",
+          "total_raw_bytes",
+          "total_plain_bytes",
+          "raw_truncated_bytes",
+          "raw_head_bytes",
+          "raw_compressed",
+          "disk_bytes",
+          "plain_summary",
+          "updated_ms"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.TerminalRecordId": {
+        "description": "26-char uppercase Crockford Base32 ULID: `^[0-9A-HJKMNP-TV-Z]{26}$`.\n48-bit unix-ms timestamp (big-endian) + 80-bit monotonic random.",
+        "type": "string"
+      },
+      "method.agent.output.TerminalState": {
+        "description": "Lifecycle state of a recorded terminal.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "Terminal process is currently running.",
+            "type": "string"
+          },
+          {
+            "const": "settled",
+            "description": "Terminal process exited, timed out, or was cancelled normally.",
+            "type": "string"
+          },
+          {
+            "const": "lost",
+            "description": "Engine stopped or crashed while the terminal was running.",
+            "type": "string"
           }
         ]
       },
@@ -59217,6 +60374,51 @@
             "const": "audio",
             "description": "`yt-dlp` audio → local STT.",
             "type": "string"
+          }
+        ]
+      },
+      "method.agent.receiver.Actor": {
+        "description": "Who produced an input event in `events.jsonl`.",
+        "oneOf": [
+          {
+            "description": "The human owner typing via desktop/web/mobile/TUI viewer.",
+            "properties": {
+              "kind": {
+                "const": "owner",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An agent session acting via `send()`, `terminal_send`, `node_shell(input)`, or `shell()`.",
+            "properties": {
+              "engine": {
+                "description": "Engine hosting that session (`\"\"` on a lone engine).",
+                "type": "string"
+              },
+              "id": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.receiver.SessionId"
+                  }
+                ],
+                "description": "Acting session id."
+              },
+              "kind": {
+                "const": "session",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "engine"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -60956,6 +62158,11 @@
           {
             "const": "sessions",
             "description": "`theuth://sessions/<id>#<turn>`.",
+            "type": "string"
+          },
+          {
+            "const": "terminals",
+            "description": "`theuth://terminals/<id>[#cmd-<n> | #L<line>]` (232).",
             "type": "string"
           }
         ]
@@ -64765,6 +65972,13 @@
           "tail": {
             "description": "Last ≤ 8 KiB of output; for a PTY job the current screen text.",
             "type": "string"
+          },
+          "terminal_id": {
+            "description": "Durable terminal history ULID (`theuth://terminals/<id>`), when recorded (232).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -64778,6 +65992,94 @@
           "pty"
         ],
         "type": "object"
+      },
+      "method.agent.receiver.Key": {
+        "description": "A key `send` (and a human over `pty_input`, 55 §2.2) types. Encoded by\n[`encode`], which consults the screen's modes: arrows follow\napplication-cursor mode, `paste` is bracketed only when the program asked.",
+        "oneOf": [
+          {
+            "enum": [
+              "enter",
+              "tab",
+              "shift_tab",
+              "escape",
+              "ctrl_c",
+              "ctrl_d",
+              "ctrl_z",
+              "ctrl_l",
+              "up",
+              "down",
+              "left",
+              "right",
+              "home",
+              "end",
+              "page_up",
+              "page_down",
+              "insert",
+              "backspace",
+              "delete"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Ctrl + a letter or one of `@ [ \\ ] ^ _`.",
+            "properties": {
+              "ctrl": {
+                "maxLength": 1,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "ctrl"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Alt (Meta) + a character.",
+            "properties": {
+              "alt": {
+                "maxLength": 1,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "alt"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "F1–F12.",
+            "properties": {
+              "f": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "f"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Text pasted in one piece.",
+            "properties": {
+              "paste": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "paste"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "method.agent.receiver.LedgerStatus": {
         "description": "201 §9 (P6a): [`SessionMemory::ledger`].",
@@ -66049,6 +67351,31 @@
           {
             "const": "unknown",
             "description": "Lost contact / activity unobservable.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.receiver.OscMarkKind": {
+        "description": "OSC 133 mark kind mirrored on `TerminalEvent::Mark`.",
+        "oneOf": [
+          {
+            "const": "ready",
+            "description": "OSC 133 ; A (prompt start).",
+            "type": "string"
+          },
+          {
+            "const": "prompt_end",
+            "description": "OSC 133 ; B (prompt end / command input start).",
+            "type": "string"
+          },
+          {
+            "const": "start",
+            "description": "OSC 133 ; C (command execution start / output start).",
+            "type": "string"
+          },
+          {
+            "const": "end",
+            "description": "OSC 133 ; D[;exit] (command finished).",
             "type": "string"
           }
         ]
@@ -70220,6 +71547,379 @@
         ],
         "type": "object"
       },
+      "method.agent.receiver.TerminalCommand": {
+        "description": "One segmented command inside a terminal (`terminal_commands` table).",
+        "properties": {
+          "command_text": {
+            "description": "Scrubbed command text (between OSC 133 B and C, or fallback input line); `None` if unavailable.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cwd": {
+            "description": "Working directory when the command ran (from OSC 7 or terminal `last_cwd`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ended_ms": {
+            "description": "End timestamp in unix milliseconds; `None` while running.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "exit_code": {
+            "description": "Exit code from `OSC 133 ; D ; <code>`; `None` while running or if interrupted without D.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "26-char Crockford Base32 ULID primary key (single-column PK for `replica::attach`).",
+            "type": "string"
+          },
+          "output_preview": {
+            "description": "Bounded scrubbed output preview (<= 2048 bytes, head+tail), replicated across the mesh.",
+            "type": "string"
+          },
+          "plain_end": {
+            "description": "Byte span end in `plain.txt`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "plain_start": {
+            "description": "Byte span start in `plain.txt`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "raw_end": {
+            "description": "Byte span end in `raw.log` (uncompressed logical offsets).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "raw_start": {
+            "description": "Byte span start in `raw.log` (uncompressed logical offsets).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seq": {
+            "description": "1-based command sequence number within this terminal.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_ms": {
+            "description": "Start timestamp in unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "terminal_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.TerminalRecordId"
+              }
+            ],
+            "description": "Parent terminal record id."
+          }
+        },
+        "required": [
+          "id",
+          "terminal_id",
+          "seq",
+          "started_ms",
+          "raw_start",
+          "plain_start",
+          "output_preview"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.TerminalCursor": {
+        "description": "Keyset pagination cursor for [`Store::terminal_list`].",
+        "properties": {
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.TerminalRecordId"
+              }
+            ],
+            "description": "Record id of the last returned record (tie-breaker)."
+          },
+          "started_ms": {
+            "description": "Start timestamp (unix ms) of the last returned record.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "started_ms",
+          "id"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.TerminalEvent": {
+        "description": "One append-only event line in `<data_dir>/terminals/<ulid>/events.jsonl`.",
+        "oneOf": [
+          {
+            "description": "Text or keystrokes sent to the terminal by an owner or agent session.",
+            "properties": {
+              "actor": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.receiver.Actor"
+                  }
+                ],
+                "description": "Who produced the input."
+              },
+              "at_ms": {
+                "description": "Unix timestamp in milliseconds when the input was written.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "keys": {
+                "description": "Special keys sent; ALWAYS empty when `suppressed_echo_off == true`.",
+                "items": {
+                  "$ref": "#/components/schemas/method.agent.receiver.Key"
+                },
+                "type": "array"
+              },
+              "raw_offset": {
+                "description": "Logical byte offset in `raw.log` at the moment input was written.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "suppressed_echo_off": {
+                "default": false,
+                "description": "True when termios ECHO was off (or password prompt heuristic triggered); input omitted.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "Scrubbed text sent; ALWAYS `None` when `suppressed_echo_off == true`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "input",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "at_ms",
+              "actor",
+              "raw_offset"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "PTY viewport resize event.",
+            "properties": {
+              "at_ms": {
+                "description": "Unix timestamp in milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "cols": {
+                "description": "New viewport width in columns.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "raw_offset": {
+                "description": "Logical byte offset in `raw.log`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "description": "New viewport height in rows.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "resize",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "at_ms",
+              "rows",
+              "cols",
+              "raw_offset"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Working directory change observed via OSC 7 or `shell_cwd`.",
+            "properties": {
+              "at_ms": {
+                "description": "Unix timestamp in milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "cwd": {
+                "description": "Observed working directory path.",
+                "type": "string"
+              },
+              "raw_offset": {
+                "description": "Logical byte offset in `raw.log`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "cwd",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "at_ms",
+              "cwd",
+              "raw_offset"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Shell integration OSC 133 mark observed in output stream.",
+            "properties": {
+              "at_ms": {
+                "description": "Unix timestamp in milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "exit_code": {
+                "description": "Optional numeric exit code carried by `OSC 133 ; D ; <code>`.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.receiver.OscMarkKind"
+                  }
+                ],
+                "description": "OSC 133 mark kind (`A` / `B` / `C` / `D`)."
+              },
+              "raw_offset": {
+                "description": "Logical byte offset in `raw.log`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "mark",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "at_ms",
+              "kind",
+              "raw_offset"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Terminal process settlement event.",
+            "properties": {
+              "at_ms": {
+                "description": "Unix timestamp in milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "exit": {
+                "description": "Same spelling as [`crate::jobs::JobExit`]'s `to_string()` (`exited <n>` | `timeout` | `killed` | `lost`).",
+                "type": "string"
+              },
+              "raw_offset": {
+                "description": "Logical byte offset in `raw.log`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "exit",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "at_ms",
+              "exit",
+              "raw_offset"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.agent.receiver.TerminalHistoryEventsResp": {
+        "description": "Reply payload for `terminal_history_events`.",
+        "properties": {
+          "eof": {
+            "description": "True once the end of `events.jsonl` was reached.",
+            "type": "boolean"
+          },
+          "events": {
+            "description": "Returned events in chronological order.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.TerminalEvent"
+            },
+            "type": "array"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.TerminalRecordId"
+              }
+            ],
+            "description": "Target terminal record id."
+          },
+          "next_index": {
+            "description": "Pass as `after_index` to read subsequent events.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "partial_remote_offline": {
+            "description": "True if the owning engine was unreachable so remote events could not be fetched.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "events",
+          "next_index",
+          "eof",
+          "partial_remote_offline"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.TerminalInfo": {
         "description": "Unified record for any terminal on any engine in the mesh (agent PTY or\nowner-opened terminal).",
         "properties": {
@@ -70312,6 +72012,58 @@
         ],
         "type": "object"
       },
+      "method.agent.receiver.TerminalKind": {
+        "description": "Which kind of non-cell terminal this record represents.",
+        "oneOf": [
+          {
+            "const": "agent_pty",
+            "description": "Agent-started PTY (`start()`, `show_pty()`).",
+            "type": "string"
+          },
+          {
+            "const": "owner_pty",
+            "description": "Owner-opened interactive terminal (`engine_shell` / `OpenOwnerTerminal`).",
+            "type": "string"
+          },
+          {
+            "const": "shell_job",
+            "description": "Non-PTY `shell()` job (excluding `quiet: true` probes and `Promoted` jobs).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.receiver.TerminalListPage": {
+        "description": "Paginated list response from [`Store::terminal_list`].",
+        "properties": {
+          "has_more": {
+            "description": "Whether further matching records exist beyond this page.",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.TerminalCursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cursor to pass as `before` for the next page, if `has_more` is true."
+          },
+          "records": {
+            "description": "Matching terminal records ordered by `(started_ms DESC, id DESC)`.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.TerminalRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "records",
+          "has_more"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.TerminalOpener": {
         "description": "Who opened a terminal in the unified terminal model.",
         "oneOf": [
@@ -70349,6 +72101,309 @@
               "kind"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "method.agent.receiver.TerminalReadPage": {
+        "description": "Paged transcript response from [`Store::terminal_read_page`].",
+        "properties": {
+          "end": {
+            "description": "Exclusive ending byte offset of `text` in the addressed stream/slice.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "eof": {
+            "description": "True when `end >= total_bytes`.",
+            "type": "boolean"
+          },
+          "notice": {
+            "description": "Optional human-readable notice (truncation, offline summary, etc.).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partial_remote_offline": {
+            "description": "True if served from replicated `plain_summary` because owning engine was offline.",
+            "type": "boolean"
+          },
+          "start": {
+            "description": "Inclusive starting byte offset of `text` in the addressed stream/slice.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "Scrubbed transcript text for this page.",
+            "type": "string"
+          },
+          "total_bytes": {
+            "description": "Total byte length of the addressed stream/slice.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated_middle_bytes": {
+            "description": "Bytes dropped from the middle by per-terminal truncation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "text",
+          "start",
+          "end",
+          "total_bytes",
+          "eof",
+          "truncated_middle_bytes",
+          "partial_remote_offline"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.TerminalRecord": {
+        "description": "Canonical durable metadata row (`terminal_records` table).",
+        "properties": {
+          "agent_visible": {
+            "description": "Privacy flag: always `true` for `AgentPty`/`ShellJob`; `false` for `OwnerPty` until touched by a session.",
+            "type": "boolean"
+          },
+          "call_id": {
+            "description": "Tool call id (`shell` / `start`) when started by a tool.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cols": {
+            "description": "PTY columns (if PTY).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "command": {
+            "description": "Command line or login shell program.",
+            "type": "string"
+          },
+          "cwd": {
+            "description": "Initial working directory.",
+            "type": "string"
+          },
+          "disk_bytes": {
+            "description": "Total on-disk bytes of `<data_dir>/terminals/<id>/` (used by global retention GC).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended_ms": {
+            "description": "End timestamp in unix milliseconds; `None` while running.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "engine": {
+            "description": "Mesh engine id where the process ran and where `<data_dir>/terminals/<id>/` lives (`\"\"` on lone engine).",
+            "type": "string"
+          },
+          "exit": {
+            "description": "Settlement outcome string (`exited 0`, `killed`, `timeout`, `lost`); `None` while running.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exit_code": {
+            "description": "Parsed numeric exit code when `exit` is `exited <n>`.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "has_shell_integration": {
+            "description": "True once at least one OSC 133 `C` mark segmented a command.",
+            "type": "boolean"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.TerminalRecordId"
+              }
+            ],
+            "description": "Stable 26-char Crockford Base32 ULID primary key."
+          },
+          "job_id": {
+            "description": "Live job/shell id on the owning engine (`\"j3\"`, `\"main\"`, etc.).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.TerminalKind"
+              }
+            ],
+            "description": "Kind of non-cell terminal."
+          },
+          "last_cwd": {
+            "description": "Most recently observed working directory (updated via OSC 7 or `shell_cwd`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Optional label (`start.name` or owner terminal name).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "opener": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.Actor"
+              }
+            ],
+            "description": "Who opened this terminal (`Actor::Owner` for `OwnerPty`, `Actor::Session { id, engine }`\nfor `AgentPty` / `ShellJob`). Derived from `(kind, session_id, engine)` on read so it\nnever drifts from the SQLite columns."
+          },
+          "pinned": {
+            "description": "Exempt from global retention eviction when `true`.",
+            "type": "boolean"
+          },
+          "plain_summary": {
+            "description": "Bounded scrubbed plain-text summary (<= `summary_bytes`, default 32 KiB), replicated across the mesh.",
+            "type": "string"
+          },
+          "raw_compressed": {
+            "description": "True once `raw.log` was compressed to `raw.log.zst`.",
+            "type": "boolean"
+          },
+          "raw_head_bytes": {
+            "description": "Head bytes preserved before the middle-truncation sentinel.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "raw_truncated_bytes": {
+            "description": "Cumulative bytes dropped from the middle of `raw.log`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "description": "PTY rows (if PTY).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Owning session for `AgentPty` / `ShellJob`; `None` for `OwnerPty`."
+          },
+          "started_ms": {
+            "description": "Start timestamp in unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.TerminalState"
+              }
+            ],
+            "description": "Current lifecycle state."
+          },
+          "total_plain_bytes": {
+            "description": "Total logical plain-text bytes observed before truncation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_raw_bytes": {
+            "description": "Total logical raw bytes observed before truncation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_ms": {
+            "description": "Updated unix ms (monotonic).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "visible_sessions": {
+            "description": "Ordered, deduplicated sessions that created or made this terminal agent-visible.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.SessionId"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "engine",
+          "opener",
+          "command",
+          "cwd",
+          "state",
+          "started_ms",
+          "agent_visible",
+          "visible_sessions",
+          "pinned",
+          "has_shell_integration",
+          "total_raw_bytes",
+          "total_plain_bytes",
+          "raw_truncated_bytes",
+          "raw_head_bytes",
+          "raw_compressed",
+          "disk_bytes",
+          "plain_summary",
+          "updated_ms"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.TerminalRecordId": {
+        "description": "26-char uppercase Crockford Base32 ULID: `^[0-9A-HJKMNP-TV-Z]{26}$`.\n48-bit unix-ms timestamp (big-endian) + 80-bit monotonic random.",
+        "type": "string"
+      },
+      "method.agent.receiver.TerminalState": {
+        "description": "Lifecycle state of a recorded terminal.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "Terminal process is currently running.",
+            "type": "string"
+          },
+          {
+            "const": "settled",
+            "description": "Terminal process exited, timed out, or was cancelled normally.",
+            "type": "string"
+          },
+          {
+            "const": "lost",
+            "description": "Engine stopped or crashed while the terminal was running.",
+            "type": "string"
           }
         ]
       },
@@ -131552,7 +133607,7 @@
         ]
       },
       "method.rpc_2dcompose.input.SearchCategory": {
-        "description": "One of the eight search groups (49 §2.1; 66 §10 adds notes and meetings; 144 §7.4 sources and notebooks).",
+        "description": "One of the nine search groups (49 §2.1; 66 §10 adds notes and meetings; 144 §7.4 sources and notebooks; 232 terminals).",
         "oneOf": [
           {
             "const": "sessions",
@@ -131592,6 +133647,11 @@
           {
             "const": "notebooks",
             "description": "Notebooks: titles and descriptions (144 §7.4).",
+            "type": "string"
+          },
+          {
+            "const": "terminals",
+            "description": "Recorded terminal transcripts and segmented commands (232).",
             "type": "string"
           }
         ]
@@ -133459,6 +135519,28 @@
               "page"
             ],
             "type": "object"
+          },
+          {
+            "description": "Recorded terminal transcripts and segmented commands (agent owner; 232 §3.1).",
+            "properties": {
+              "category": {
+                "const": "terminals",
+                "type": "string"
+              },
+              "page": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.rpc_2dcompose.output.SearchPage8"
+                  }
+                ],
+                "description": "The page."
+              }
+            },
+            "required": [
+              "category",
+              "page"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -133942,6 +136024,53 @@
         ],
         "type": "object"
       },
+      "method.rpc_2dcompose.output.SearchPage8": {
+        "description": "One category's answer: a bounded, server-ranked top-result view.",
+        "properties": {
+          "coverage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.output.Coverage"
+              }
+            ],
+            "description": "Whether the whole selected source was searched."
+          },
+          "has_more": {
+            "description": "A further distinct hit exists beyond `hits`; meaningful only when ready.",
+            "type": "boolean"
+          },
+          "hits": {
+            "description": "Ranked hits; empty unless `state` is [`PageState::Ready`].",
+            "items": {
+              "$ref": "#/components/schemas/method.rpc_2dcompose.output.TerminalSearchHit"
+            },
+            "type": "array"
+          },
+          "notices": {
+            "description": "Bounded structured reasons (unavailable/error/partial coverage).",
+            "items": {
+              "$ref": "#/components/schemas/method.rpc_2dcompose.output.SearchNotice"
+            },
+            "type": "array"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.output.PageState"
+              }
+            ],
+            "description": "Whether `hits` are usable."
+          }
+        },
+        "required": [
+          "state",
+          "hits",
+          "has_more",
+          "coverage",
+          "notices"
+        ],
+        "type": "object"
+      },
       "method.rpc_2dcompose.output.SearchResponse": {
         "description": "Reply to `search`: one group per selected category, in fixed order.",
         "properties": {
@@ -134271,6 +136400,186 @@
           {
             "const": "5",
             "description": "Wait for up to five.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.rpc_2dcompose.output.TerminalKind": {
+        "description": "Which kind of non-cell terminal this record represents.",
+        "oneOf": [
+          {
+            "const": "agent_pty",
+            "description": "Agent-started PTY (`start()`, `show_pty()`).",
+            "type": "string"
+          },
+          {
+            "const": "owner_pty",
+            "description": "Owner-opened interactive terminal (`engine_shell` / `OpenOwnerTerminal`).",
+            "type": "string"
+          },
+          {
+            "const": "shell_job",
+            "description": "Non-PTY `shell()` job (excluding `quiet: true` probes and `Promoted` jobs).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.rpc_2dcompose.output.TerminalRecordId": {
+        "description": "26-char uppercase Crockford Base32 ULID: `^[0-9A-HJKMNP-TV-Z]{26}$`.\n48-bit unix-ms timestamp (big-endian) + 80-bit monotonic random.",
+        "type": "string"
+      },
+      "method.rpc_2dcompose.output.TerminalSearchHit": {
+        "description": "One ranked terminal search hit returned by [`Store::terminal_search`].",
+        "properties": {
+          "agent_visible": {
+            "description": "Whether agents are allowed to search/read this terminal.",
+            "type": "boolean"
+          },
+          "command": {
+            "description": "Command line or login shell program.",
+            "type": "string"
+          },
+          "command_seq": {
+            "description": "Matched command seq if the best match fell inside a segmented command.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cwd": {
+            "description": "Initial working directory.",
+            "type": "string"
+          },
+          "ended_ms": {
+            "description": "End timestamp in unix ms.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "engine": {
+            "description": "Owning mesh engine id (`\"\"` on lone engine).",
+            "type": "string"
+          },
+          "exit": {
+            "description": "Settlement outcome string (`exited 0`, `killed`, `timeout`, `lost`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "href": {
+            "description": "`theuth://terminals/<id>[#cmd-<seq>]`",
+            "type": "string"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.output.TerminalRecordId"
+              }
+            ],
+            "description": "Terminal record id."
+          },
+          "is_local_transcript": {
+            "description": "True if full transcript files reside on this engine; false if replicated summary only.",
+            "type": "boolean"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.output.TerminalKind"
+              }
+            ],
+            "description": "Terminal kind (`agent_pty` | `owner_pty` | `shell_job`)."
+          },
+          "name": {
+            "description": "Optional terminal label.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pinned": {
+            "description": "Whether the record is pinned against GC eviction.",
+            "type": "boolean"
+          },
+          "ranges": {
+            "description": "Highlight ranges in Unicode scalar offsets of `snippet`.",
+            "items": {
+              "$ref": "#/components/schemas/method.rpc_2dcompose.output.MatchRange"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Owning session id (`None` for `owner_pty`)."
+          },
+          "snippet": {
+            "description": "Highlighted snippet around the match.",
+            "type": "string"
+          },
+          "started_ms": {
+            "description": "Start timestamp in unix ms.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.output.TerminalState"
+              }
+            ],
+            "description": "Lifecycle state."
+          }
+        },
+        "required": [
+          "id",
+          "href",
+          "kind",
+          "engine",
+          "session_id",
+          "name",
+          "command",
+          "cwd",
+          "state",
+          "exit",
+          "started_ms",
+          "ended_ms",
+          "pinned",
+          "agent_visible",
+          "command_seq",
+          "is_local_transcript",
+          "snippet",
+          "ranges"
+        ],
+        "type": "object"
+      },
+      "method.rpc_2dcompose.output.TerminalState": {
+        "description": "Lifecycle state of a recorded terminal.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "Terminal process is currently running.",
+            "type": "string"
+          },
+          {
+            "const": "settled",
+            "description": "Terminal process exited, timed out, or was cancelled normally.",
+            "type": "string"
+          },
+          {
+            "const": "lost",
+            "description": "Engine stopped or crashed while the terminal was running.",
             "type": "string"
           }
         ]
@@ -136107,6 +138416,28 @@
               "page"
             ],
             "type": "object"
+          },
+          {
+            "description": "Recorded terminal transcripts and segmented commands (agent owner; 232 §3.1).",
+            "properties": {
+              "category": {
+                "const": "terminals",
+                "type": "string"
+              },
+              "page": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.SearchPage8"
+                  }
+                ],
+                "description": "The page."
+              }
+            },
+            "required": [
+              "category",
+              "page"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -136585,6 +138916,53 @@
         ],
         "type": "object"
       },
+      "method.rpc_2dcompose.receiver.SearchPage8": {
+        "description": "One category's answer: a bounded, server-ranked top-result view.",
+        "properties": {
+          "coverage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.Coverage"
+              }
+            ],
+            "description": "Whether the whole selected source was searched."
+          },
+          "has_more": {
+            "description": "A further distinct hit exists beyond `hits`; meaningful only when ready.",
+            "type": "boolean"
+          },
+          "hits": {
+            "description": "Ranked hits; empty unless `state` is [`PageState::Ready`].",
+            "items": {
+              "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.TerminalSearchHit"
+            },
+            "type": "array"
+          },
+          "notices": {
+            "description": "Bounded structured reasons (unavailable/error/partial coverage).",
+            "items": {
+              "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.SearchNotice"
+            },
+            "type": "array"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.PageState"
+              }
+            ],
+            "description": "Whether `hits` are usable."
+          }
+        },
+        "required": [
+          "state",
+          "hits",
+          "has_more",
+          "coverage",
+          "notices"
+        ],
+        "type": "object"
+      },
       "method.rpc_2dcompose.receiver.SearchResponse": {
         "description": "Reply to `search`: one group per selected category, in fixed order.",
         "properties": {
@@ -136905,6 +139283,181 @@
           {
             "const": "5",
             "description": "Wait for up to five.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.rpc_2dcompose.receiver.TerminalKind": {
+        "description": "Which kind of non-cell terminal this record represents.",
+        "oneOf": [
+          {
+            "const": "agent_pty",
+            "description": "Agent-started PTY (`start()`, `show_pty()`).",
+            "type": "string"
+          },
+          {
+            "const": "owner_pty",
+            "description": "Owner-opened interactive terminal (`engine_shell` / `OpenOwnerTerminal`).",
+            "type": "string"
+          },
+          {
+            "const": "shell_job",
+            "description": "Non-PTY `shell()` job (excluding `quiet: true` probes and `Promoted` jobs).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.rpc_2dcompose.receiver.TerminalRecordId": {
+        "description": "26-char uppercase Crockford Base32 ULID: `^[0-9A-HJKMNP-TV-Z]{26}$`.\n48-bit unix-ms timestamp (big-endian) + 80-bit monotonic random.",
+        "type": "string"
+      },
+      "method.rpc_2dcompose.receiver.TerminalSearchHit": {
+        "description": "One ranked terminal search hit returned by [`Store::terminal_search`].",
+        "properties": {
+          "agent_visible": {
+            "description": "Whether agents are allowed to search/read this terminal.",
+            "type": "boolean"
+          },
+          "command": {
+            "description": "Command line or login shell program.",
+            "type": "string"
+          },
+          "command_seq": {
+            "description": "Matched command seq if the best match fell inside a segmented command.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cwd": {
+            "description": "Initial working directory.",
+            "type": "string"
+          },
+          "ended_ms": {
+            "description": "End timestamp in unix ms.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "engine": {
+            "description": "Owning mesh engine id (`\"\"` on lone engine).",
+            "type": "string"
+          },
+          "exit": {
+            "description": "Settlement outcome string (`exited 0`, `killed`, `timeout`, `lost`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "href": {
+            "description": "`theuth://terminals/<id>[#cmd-<seq>]`",
+            "type": "string"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.TerminalRecordId"
+              }
+            ],
+            "description": "Terminal record id."
+          },
+          "is_local_transcript": {
+            "description": "True if full transcript files reside on this engine; false if replicated summary only.",
+            "type": "boolean"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.TerminalKind"
+              }
+            ],
+            "description": "Terminal kind (`agent_pty` | `owner_pty` | `shell_job`)."
+          },
+          "name": {
+            "description": "Optional terminal label.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pinned": {
+            "description": "Whether the record is pinned against GC eviction.",
+            "type": "boolean"
+          },
+          "ranges": {
+            "description": "Highlight ranges in Unicode scalar offsets of `snippet`.",
+            "items": {
+              "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.MatchRange"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Owning session id (`None` for `owner_pty`)."
+          },
+          "snippet": {
+            "description": "Highlighted snippet around the match.",
+            "type": "string"
+          },
+          "started_ms": {
+            "description": "Start timestamp in unix ms.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.TerminalState"
+              }
+            ],
+            "description": "Lifecycle state."
+          }
+        },
+        "required": [
+          "id",
+          "href",
+          "kind",
+          "engine",
+          "command",
+          "cwd",
+          "state",
+          "started_ms",
+          "pinned",
+          "agent_visible",
+          "is_local_transcript",
+          "snippet",
+          "ranges"
+        ],
+        "type": "object"
+      },
+      "method.rpc_2dcompose.receiver.TerminalState": {
+        "description": "Lifecycle state of a recorded terminal.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "Terminal process is currently running.",
+            "type": "string"
+          },
+          {
+            "const": "settled",
+            "description": "Terminal process exited, timed out, or was cancelled normally.",
+            "type": "string"
+          },
+          {
+            "const": "lost",
+            "description": "Engine stopped or crashed while the terminal was running.",
             "type": "string"
           }
         ]
@@ -183324,6 +185877,243 @@
         },
         "x-theuth-receiverSchema": {
           "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_history_commands",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.TerminalRecordId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.output.TerminalCommand"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.receiver.TerminalCommand"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_history_delete",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.TerminalRecordId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_history_events",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.TerminalRecordId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "after_index",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "afterIndex"
+          ]
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "agent_scope",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "agentScope"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.TerminalHistoryEventsResp"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.TerminalHistoryEventsResp"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_history_get",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.TerminalRecordId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.TerminalRecord"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.TerminalRecord"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_history_list",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "filter",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.TerminalListFilter"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.TerminalListPage"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.TerminalListPage"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_history_pin",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.TerminalRecordId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "pinned",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.TerminalRecord"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.TerminalRecord"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "terminal_history_read",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "req",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.TerminalHistoryReadReq"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.TerminalReadPage"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.TerminalReadPage"
         }
       },
       "x-theuth-audience": "owner",
