@@ -309,6 +309,10 @@ export function AttachPicker({
       case 'notebooks':
         rows = g.page.hits.map((h) => row({ kind: 'notebook', hit: h }, now))
         break
+      case 'terminals':
+        // Terminal history (234) is searchable but not attachable here; categoriesFor never asks for it.
+        rows = []
+        break
     }
     const limit = limits[c] ?? LIMITS[0]
     const loadingMore = !!m && !m.data && !m.error
