@@ -67,3 +67,69 @@ export function deviceName(): string {
   for (const b of ['Firefox', 'Edg', 'Chrome', 'Safari']) if (ua.includes(b)) return b === 'Edg' ? 'Edge' : b
   return 'Browser'
 }
+
+/** Result of evaluating whether this shell/device should mount the interactive WebGL2 3D viewer (design 236 §6.4, §13 P5). */
+export interface Viewer3DCapability {
+  container: Container
+  webgl2: boolean
+  preferViewer: boolean
+  reason: string | null
+}
+
+let cachedWebGL2Support: boolean | null = null
+
+/**
+ * Probe WebGL2 availability once and immediately release the temporary context so the probe
+ * never consumes a WKWebView / browser WebGL context slot (design 236 §6.4).
+ */
+export function hasWebGL2Support(): boolean {
+  if (cachedWebGL2Support !== null) return cachedWebGL2Support
+  if (typeof document === 'undefined' || typeof WebGL2RenderingContext === 'undefined') {
+    cachedWebGL2Support = false
+    return false
+  }
+  try {
+    const canvas = document.createElement('canvas')
+    const gl = canvas.getContext('webgl2', { failIfMajorPerformanceCaveat: false })
+    if (!gl) {
+      cachedWebGL2Support = false
+      return false
+    }
+    gl.getExtension('WEBGL_lose_context')?.loseContext()
+    cachedWebGL2Support = true
+    return true
+  } catch {
+    cachedWebGL2Support = false
+    return false
+  }
+}
+
+/** Test hook to clear the memoized WebGL2 probe between test cases. */
+export function resetWebGL2SupportCache(): void {
+  cachedWebGL2Support = null
+}
+
+/**
+ * Gate for mounting the interactive 3D viewer (`Model3DView` / `Scene3DView`) vs. falling back to
+ * the server-rendered preview PNG (design 236 §6.4, §13 P5).
+ *
+ * On iOS WKWebView, the interactive WebGL2 viewer is preferred whenever WebGL2 is available;
+ * if WebGL2 is disabled or unavailable, it falls back to the preview PNG with a shell-specific reason.
+ */
+export function viewer3dGate(opts?: { webgl2?: boolean; container?: Container }): Viewer3DCapability {
+  const c = opts?.container ?? container()
+  const webgl2 = opts?.webgl2 ?? hasWebGL2Support()
+  if (webgl2) {
+    return { container: c, webgl2: true, preferViewer: true, reason: null }
+  }
+  const reason =
+    c === 'ios'
+      ? 'WebGL2 is unavailable in iOS WKWebView — showing preview image.'
+      : c === 'web'
+        ? 'WebGL2 is unavailable in this browser — showing preview image.'
+        : 'WebGL2 is unavailable in this view — showing preview image.'
+  return { container: c, webgl2: false, preferViewer: false, reason }
+}
+
+/** Convenience predicate: true when this shell can mount the interactive WebGL2 3D viewer. */
+export const supports3DViewer = (): boolean => viewer3dGate().preferViewer

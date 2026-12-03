@@ -7,6 +7,13 @@ import { Box, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { useFileUrl } from '@/components/chat/Attachments'
 import { Button } from '@/components/ui/button'
+import {
+  type Container,
+  container as currentContainer,
+  hasWebGL2Support,
+  resetWebGL2SupportCache,
+  viewer3dGate,
+} from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 /** Design §6.4: drop to the preview PNG if the WebGL context is lost twice. */
@@ -22,6 +29,8 @@ export type FallbackReason =
 export interface FallbackDecisionInput {
   webgl2Supported: boolean
   contextLossCount: number
+  /** Optional shell container override (defaults to `container()` from `lib/platform`). */
+  container?: Container
   error?: { reason: Exclude<FallbackReason, 'no-webgl2' | 'context-lost'>; message: string } | null
 }
 
@@ -34,11 +43,13 @@ export interface FallbackDecision {
 
 /** Pure decision function for when to show the preview PNG fallback instead of the WebGL canvas. */
 export function decideFallback(input: FallbackDecisionInput): FallbackDecision {
+  const c = input.container ?? currentContainer()
   if (!input.webgl2Supported) {
+    const gate = viewer3dGate({ webgl2: false, container: c })
     return {
       fallback: true,
       reason: 'no-webgl2',
-      message: 'WebGL2 is unavailable in this view — showing preview image.',
+      message: gate.reason ?? 'WebGL2 is unavailable in this view — showing preview image.',
       canRetry: false,
     }
   }
@@ -46,7 +57,10 @@ export function decideFallback(input: FallbackDecisionInput): FallbackDecision {
     return {
       fallback: true,
       reason: 'context-lost',
-      message: 'WebGL context was lost repeatedly — showing preview image.',
+      message:
+        c === 'ios'
+          ? 'WebGL context was lost repeatedly on iOS (memory pressure or Low Power Mode) — showing preview image.'
+          : 'WebGL context was lost repeatedly — showing preview image.',
       canRetry: true,
     }
   }
@@ -66,40 +80,21 @@ export function decideFallback(input: FallbackDecisionInput): FallbackDecision {
   }
 }
 
-let cachedWebGL2: boolean | null = null
-
-/** Probe WebGL2 availability once and release the temporary probe context immediately. */
+/** Probe WebGL2 availability once via `lib/platform` and release the temporary probe context immediately. */
 export function hasWebGL2(): boolean {
-  if (cachedWebGL2 !== null) return cachedWebGL2
-  if (typeof document === 'undefined' || typeof WebGL2RenderingContext === 'undefined') {
-    cachedWebGL2 = false
-    return false
-  }
-  try {
-    const canvas = document.createElement('canvas')
-    const gl = canvas.getContext('webgl2', { failIfMajorPerformanceCaveat: false })
-    if (!gl) {
-      cachedWebGL2 = false
-      return false
-    }
-    gl.getExtension('WEBGL_lose_context')?.loseContext()
-    cachedWebGL2 = true
-    return true
-  } catch {
-    cachedWebGL2 = false
-    return false
-  }
+  return hasWebGL2Support()
 }
 
 /** Test hook to reset the memoized WebGL2 probe between unit tests. */
 export function resetWebGL2ProbeCache(): void {
-  cachedWebGL2 = null
+  resetWebGL2SupportCache()
 }
 
 export interface ModelFallbackProps {
   previewPath?: string | null
   session?: string
   name?: string
+  caption?: string
   reason: string
   canRetry?: boolean
   onRetry?: () => void
@@ -137,6 +132,7 @@ export function ModelFallback({
   previewPath,
   session,
   name,
+  caption,
   reason,
   canRetry,
   onRetry,
@@ -148,6 +144,7 @@ export function ModelFallback({
     <div
       role="region"
       aria-label={name ? `${name} 3D preview` : '3D model preview'}
+      data-fallback-reason={reason}
       style={height ? { height } : undefined}
       className={cn(
         'flex min-h-[160px] w-full flex-col items-center justify-center gap-3 overflow-hidden bg-layer-1 p-4 text-center',
@@ -173,6 +170,7 @@ export function ModelFallback({
           </Button>
         )}
       </div>
+      {caption && <p className="max-w-md text-[11px] text-fg-tertiary">{caption}</p>}
     </div>
   )
 }

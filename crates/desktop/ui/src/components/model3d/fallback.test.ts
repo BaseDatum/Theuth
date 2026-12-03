@@ -1,6 +1,11 @@
-import { describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { disposeObject3D, disposeRenderer } from './dispose'
-import { MAX_CONTEXT_LOSSES, decideFallback } from './fallback'
+import { MAX_CONTEXT_LOSSES, decideFallback, hasWebGL2, resetWebGL2ProbeCache } from './fallback'
+
+afterEach(() => {
+  resetWebGL2ProbeCache()
+  vi.unstubAllGlobals()
+})
 
 describe('fallback decision logic', () => {
   test('falls back immediately when WebGL2 is unavailable', () => {
@@ -43,6 +48,31 @@ describe('fallback decision logic', () => {
     expect(extErr.fallback).toBe(true)
     expect(extErr.reason).toBe('external-refs')
     expect(extErr.canRetry).toBe(false)
+  })
+
+  test('tailors WebGL2-disabled and context-lost reasons for iOS WKWebView and web', () => {
+    const iosNoGl = decideFallback({ webgl2Supported: false, contextLossCount: 0, container: 'ios' })
+    expect(iosNoGl.fallback).toBe(true)
+    expect(iosNoGl.reason).toBe('no-webgl2')
+    expect(iosNoGl.canRetry).toBe(false)
+    expect(iosNoGl.message).toContain('iOS WKWebView')
+
+    const iosLost = decideFallback({
+      webgl2Supported: true,
+      contextLossCount: MAX_CONTEXT_LOSSES,
+      container: 'ios',
+    })
+    expect(iosLost.fallback).toBe(true)
+    expect(iosLost.reason).toBe('context-lost')
+    expect(iosLost.canRetry).toBe(true)
+    expect(iosLost.message).toContain('Low Power Mode')
+
+    const webNoGl = decideFallback({ webgl2Supported: false, contextLossCount: 0, container: 'web' })
+    expect(webNoGl.fallback).toBe(true)
+    expect(webNoGl.message).toContain('browser')
+
+    vi.stubGlobal('WebGL2RenderingContext', undefined)
+    expect(hasWebGL2()).toBe(false)
   })
 })
 
