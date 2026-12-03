@@ -57,6 +57,8 @@ pub enum CardKind {
     Task,
     /// A Deck (229), rendered live by reference only (deck id + optional focused section / pinned snapshot).
     Deck,
+    /// A 3D model artifact (design 236 §8.4, contract §8), rendered by reference (artifact id/path, view, height).
+    Model,
 }
 
 impl CardKind {
@@ -76,6 +78,7 @@ impl CardKind {
             Self::View => "view",
             Self::Task => "task",
             Self::Deck => "deck",
+            Self::Model => "model",
         }
     }
 
@@ -90,7 +93,13 @@ impl CardKind {
     pub fn fits_content(self) -> bool {
         matches!(
             self,
-            Self::Page | Self::Diagram | Self::Note | Self::Excerpt | Self::Image | Self::Task
+            Self::Page
+                | Self::Diagram
+                | Self::Note
+                | Self::Excerpt
+                | Self::Image
+                | Self::Task
+                | Self::Model
         )
     }
 
@@ -248,6 +257,17 @@ pub enum Source {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snapshot_id: Option<String>,
     },
+    /// A 3D model artifact by reference (design 236 §8.4, contract §8): never stores binary bytes.
+    Model {
+        /// Artifact id or path.
+        artifact: String,
+        /// Optional camera view preset (`iso`, `front`, `back`, `left`, `right`, `top`, `hero`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<String>,
+        /// Optional viewer height in CSS px (`160..=1200`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+    },
 }
 
 impl Source {
@@ -267,6 +287,7 @@ impl Source {
             Self::View { .. } => CardKind::View,
             Self::Task { .. } => CardKind::Task,
             Self::Deck { .. } => CardKind::Deck,
+            Self::Model { .. } => CardKind::Model,
         }
     }
 }
@@ -1452,5 +1473,47 @@ pub(crate) mod tests {
         let b = ulid_at(2_000);
         assert!(is_ulid(&a) && is_ulid(&b));
         assert!(a < b);
+    }
+
+    #[test]
+    fn model_card_kind_and_source_round_trip() {
+        assert_eq!(CardKind::Model.as_str(), "model");
+        assert!(!CardKind::Model.in_place());
+        assert!(CardKind::Model.fits_content());
+
+        let doc = Doc::new();
+        seed(&doc, 1_795_570_000_000);
+        let maps = Maps::of(&doc);
+        let c = card(
+            "01KAR3ZC4M0000000000000099",
+            CardKind::Model,
+            [10.0, 20.0, 360.0, 320.0],
+            "Flange v1",
+            vec![Version {
+                source: Source::Model {
+                    artifact: "artifacts/flange.glb".into(),
+                    view: Some("iso".into()),
+                    height: Some(320),
+                },
+                at: 1_795_570_100_000,
+                by: "session:s".into(),
+                note: None,
+            }],
+        );
+        {
+            let mut txn = doc.transact_mut();
+            maps.put(&mut txn, "cards", &c.id, card_fields(&c));
+        }
+        let snap = read(&doc.transact());
+        assert_eq!(snap.cards.len(), 1);
+        assert_eq!(snap.cards[0].kind, CardKind::Model);
+        assert_eq!(
+            snap.cards[0].versions[0].source,
+            Source::Model {
+                artifact: "artifacts/flange.glb".into(),
+                view: Some("iso".into()),
+                height: Some(320),
+            }
+        );
     }
 }

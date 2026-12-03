@@ -1,0 +1,100 @@
+{
+  "v": 1,
+  "title": "Quarterly Throughput",
+  "camera": {
+    "mode": "perspective",
+    "target": [
+      0,
+      0.45,
+      0
+    ],
+    "distance": 4.5,
+    "yaw": 38,
+    "pitch": 26,
+    "fov": 42
+  },
+  "axes": {
+    "x": {
+      "label": "region"
+    },
+    "y": {
+      "label": "req/s"
+    },
+    "z": {
+      "label": "quarter"
+    },
+    "grid": true,
+    "ticks": 4
+  },
+  "layers": [
+    {
+      "kind": "bars",
+      "items": [
+        {
+          "x": -0.9,
+          "z": -0.9,
+          "height": 0.45,
+          "color": "#4e79a7",
+          "label": "US-Q1"
+        },
+        {
+          "x": 0,
+          "z": -0.9,
+          "height": 0.85,
+          "color": "#4e79a7",
+          "label": "EU-Q1"
+        },
+        {
+          "x": 0.9,
+          "z": -0.9,
+          "height": 0.65,
+          "color": "#4e79a7",
+          "label": "AP-Q1"
+        },
+        {
+          "x": -0.9,
+          "z": 0,
+          "height": 0.72,
+          "color": "#f28e2b",
+          "label": "US-Q2"
+        },
+        {
+          "x": 0,
+          "z": 0,
+          "height": 1.15,
+          "color": "#f28e2b",
+          "label": "EU-Q2"
+        },
+        {
+          "x": 0.9,
+          "z": 0,
+          "height": 0.92,
+          "color": "#f28e2b",
+          "label": "AP-Q2"
+        },
+        {
+          "x": -0.9,
+          "z": 0.9,
+          "height": 0.98,
+          "color": "#59a14f",
+          "label": "US-Q3"
+        },
+        {
+          "x": 0,
+          "z": 0.9,
+          "height": 1.4,
+          "color": "#59a14f",
+          "label": "EU-Q3"
+        },
+        {
+          "x": 0.9,
+          "z": 0.9,
+          "height": 1.22,
+          "color": "#59a14f",
+          "label": "AP-Q3"
+        }
+      ]
+    }
+  ],
+  "caption": "3x3 regional throughput bars."
+}

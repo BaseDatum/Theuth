@@ -19,10 +19,11 @@ regex = { workspace = true }
 strsim = { workspace = true }
 # Mermaid → terminal text; bake-off winner (fixtures/mermaid/BAKEOFF.md).
 merman = { version = "0.7", features = ["ascii"] }
+theuth-3d-spec = { workspace = true }
 ts-rs = { workspace = true, optional = true }
 
 [features]
-ts = ["dep:ts-rs"]
+ts = ["dep:ts-rs", "theuth-3d-spec/ts"]
 
 [lints]
 workspace = true

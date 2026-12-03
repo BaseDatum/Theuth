@@ -18,6 +18,7 @@ rpc-core-macros = { workspace = true }
 runtime = { workspace = true }
 schedule = { workspace = true }
 surface = { workspace = true }
+theuth-3d-spec = { workspace = true }
 tools = { workspace = true }
 wire = { workspace = true }
 

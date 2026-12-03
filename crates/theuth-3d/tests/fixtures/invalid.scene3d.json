@@ -1,0 +1,44 @@
+{
+  "v": 1,
+  "title": "Invalid Mesh Index",
+  "camera": {
+    "mode": "perspective",
+    "target": [
+      0,
+      0,
+      0
+    ],
+    "distance": 4,
+    "yaw": 35,
+    "pitch": 20,
+    "fov": 42
+  },
+  "layers": [
+    {
+      "kind": "mesh",
+      "vertices": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ]
+      ],
+      "indices": [
+        0,
+        1,
+        99
+      ],
+      "color": "#7fb2ff"
+    }
+  ]
+}

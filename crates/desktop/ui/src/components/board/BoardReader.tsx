@@ -12,6 +12,7 @@ import { type CSSProperties, Fragment, type ReactNode, createContext, useCallbac
 import { useStore } from 'zustand'
 import { CitationLink } from '@/components/chat/Citations'
 import { MermaidFence } from '@/components/chat/Mermaid'
+import { Model3dFence } from '@/components/chat/Model3dFence'
 import { Excerpt, type ExcerptProps } from '@/components/chat/surface/Excerpt'
 import { FenceFallback, LazyJsonRenderFence as JsonRenderFence } from '@/components/chat/surface/FenceContext'
 import { Button } from '@/components/ui/button'
@@ -366,7 +367,11 @@ function CodeBlock({ block }: { block: Extract<DocBlock, { type: 'codeBlock' }> 
     case 'surface':
       return (
         <div className="board-block" data-block={block.id} {...rise}>
-          <JsonRenderFence code={c.code} isIncomplete={false} language="json-render" />
+          {c.lang === 'model3d' ? (
+            <Model3dFence code={c.code} isIncomplete={false} language="model3d" clickToOpen />
+          ) : (
+            <JsonRenderFence code={c.code} isIncomplete={false} language="json-render" />
+          )}
         </div>
       )
     case 'invalid':

@@ -2809,6 +2809,30 @@ impl Channel {
             return;
         };
         let a = m.artifact;
+        if chat_common::model3d::is_3d_artifact(a.kind) {
+            match chat_common::model3d::prepare_artifact_picture(
+                &a,
+                chat_common::model3d::PictureTarget::TELEGRAM,
+            )
+            .await
+            {
+                Ok(pic) => {
+                    let caption = clip(&pic.caption, CAPTION_MAX);
+                    let file = OutFile {
+                        name: pic.name,
+                        mime: pic.mime,
+                        bytes: pic.bytes,
+                    };
+                    if let Err(e) = self.send_file(&b.to, &file, Some(&caption), None).await {
+                        tracing::warn!(error = %e, name = %a.name, "3d artifact picture send failed");
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, name = %a.name, "3d artifact picture preparation failed");
+                }
+            }
+            return;
+        }
         if a.bytes > ARTIFACT_MAX {
             self.note(
                 &b.to,
@@ -4344,6 +4368,148 @@ pub(crate) mod tests {
             )))
             .await;
         assert!(f.api.calls().is_empty());
+    }
+
+    fn sample_glb(mesh_count: usize) -> Vec<u8> {
+        let nodes: Vec<serde_json::Value> = (0..mesh_count)
+            .map(|i| serde_json::json!({ "name": format!("p{i}"), "mesh": i }))
+            .collect();
+        let meshes: Vec<serde_json::Value> = (0..mesh_count)
+            .map(|i| serde_json::json!({ "name": format!("m{i}") }))
+            .collect();
+        let mut body = serde_json::to_vec(&serde_json::json!({
+            "asset": { "version": "2.0" },
+            "nodes": nodes,
+            "meshes": meshes,
+        }))
+        .unwrap();
+        while body.len() % 4 != 0 {
+            body.push(b' ');
+        }
+        let total = (12 + 8 + body.len()) as u32;
+        let mut glb = Vec::with_capacity(total as usize);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&total.to_le_bytes());
+        glb.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&body);
+        glb
+    }
+
+    fn sample_scene_bytes(layers: usize) -> Vec<u8> {
+        let items: Vec<serde_json::Value> = (0..layers)
+            .map(|i| {
+                serde_json::json!({
+                    "kind": "points",
+                    "points": [[i as f64, 0.2, 0.0], [i as f64 + 1.0, 0.8, 0.4]],
+                    "color": "#7fb2ff",
+                    "size": 4
+                })
+            })
+            .collect();
+        serde_json::to_vec(&serde_json::json!({
+            "v": 1,
+            "title": "Residuals",
+            "camera": {
+                "mode": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "distance": 4.0,
+                "yaw": 35.0,
+                "pitch": 20.0,
+                "fov": 45.0
+            },
+            "layers": items
+        }))
+        .unwrap()
+    }
+
+    /// 236 §7.3, §13 P5: `Kind::Model` and `Kind::Scene` artifacts send phone-scaled
+    /// (560 px × scale 2 → ≤ 1120 px, ≤ 4 MB) preview PNGs with one-line captions.
+    #[tokio::test]
+    async fn model_and_scene_artifacts_send_phone_scaled_png_with_caption() {
+        let f = fixture(false);
+        let session = f.bind(&threads::key(OWNER_CHAT, None), OWNER);
+        let dir = f._dir.path();
+        f.api.take_calls();
+
+        // 1. Model with oversized 2048x1024 preview sidecar → downscaled to 1120x560.
+        let mut model_ev = artifact(
+            session,
+            dir,
+            "flange.glb",
+            artifact::Kind::Model,
+            "model/gltf-binary",
+        );
+        let glb_path = dir.join("flange.glb");
+        let preview_path = dir.join("flange.preview.png");
+        std::fs::write(&glb_path, sample_glb(4)).unwrap();
+        std::fs::write(&preview_path, chat_common::model3d::solid_png(2048, 1024)).unwrap();
+        model_ev.artifact.title = "Flange".into();
+        model_ev.artifact.bytes = 36_700;
+        model_ev.artifact.path = glb_path;
+        model_ev.artifact.preview = Some(preview_path);
+        f.chan.handle_event(Event::Artifact(model_ev)).await;
+
+        // 2. Scene without preview sidecar → rendered on demand via theuth-3d.
+        let mut scene_ev = artifact(
+            session,
+            dir,
+            "plot.scene3d",
+            artifact::Kind::Scene,
+            "application/x-theuth-scene3d",
+        );
+        let scene_path = dir.join("plot.scene3d");
+        let scene_bytes = sample_scene_bytes(2);
+        std::fs::write(&scene_path, &scene_bytes).unwrap();
+        scene_ev.artifact.title = "Residuals".into();
+        scene_ev.artifact.bytes = scene_bytes.len() as u64;
+        scene_ev.artifact.path = scene_path;
+        scene_ev.artifact.preview = None;
+        f.chan.handle_event(Event::Artifact(scene_ev)).await;
+
+        let sent: Vec<(String, String, Vec<u8>, Option<String>)> = f
+            .api
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::SendFile {
+                    name,
+                    mime,
+                    bytes,
+                    caption,
+                    ..
+                } => Some((name, mime, bytes, caption)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent.len(), 2);
+
+        let (m_name, m_mime, m_bytes, m_cap) = &sent[0];
+        assert_eq!(m_name, "flange.preview.png");
+        assert_eq!(m_mime, "image/png");
+        assert!(m_bytes.len() <= chat_common::model3d::MAX_PNG_BYTES);
+        assert_eq!(
+            chat_common::model3d::png_dimensions(m_bytes),
+            Some((1120, 560))
+        );
+        assert_eq!(crate::api::file_kind(m_mime, m_bytes), crate::api::FileKind::Photo);
+        assert_eq!(m_cap.as_deref(), Some("Flange · 4 parts · 36.7 kB"));
+
+        let (s_name, s_mime, s_bytes, s_cap) = &sent[1];
+        assert_eq!(s_name, "plot.preview.png");
+        assert_eq!(s_mime, "image/png");
+        assert!(s_bytes.len() <= chat_common::model3d::MAX_PNG_BYTES);
+        let (sw, sh) = chat_common::model3d::png_dimensions(s_bytes).expect("valid PNG");
+        assert!(sw <= chat_common::model3d::PictureTarget::TELEGRAM.pixel_width());
+        assert!(sh > 0);
+        assert_eq!(crate::api::file_kind(s_mime, s_bytes), crate::api::FileKind::Photo);
+        assert!(
+            s_cap
+                .as_deref()
+                .is_some_and(|c| c.starts_with("Residuals · 2 layers · ") && !c.contains('\n')),
+            "{s_cap:?}"
+        );
     }
 
     #[tokio::test]

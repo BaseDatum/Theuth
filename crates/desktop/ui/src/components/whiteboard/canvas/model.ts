@@ -8,7 +8,7 @@ export const ENGINE = 'engine'    // provider.ts#L16 literal
 
 export type Id = string
 export type By = 'owner' | `session:${string}`
-export type CardKind = 'page' | 'diagram' | 'note' | 'excerpt' | 'diff' | 'terminal' | 'web' | 'image' | 'sticky' | 'session' | 'view' | 'task' | 'deck'
+export type CardKind = 'page' | 'diagram' | 'note' | 'excerpt' | 'diff' | 'terminal' | 'web' | 'image' | 'sticky' | 'session' | 'view' | 'task' | 'deck' | 'model'
 export type Source =
   | { t: 'page'; session: string; call_id: string }
   | { t: 'diagram'; lang: 'json-render' | 'openui' | 'mermaid'; code: string }
@@ -26,6 +26,8 @@ export type Source =
   | { t: 'task'; task: string }
   /** A live Deck (229) by reference only: deck id + optional focused section / pinned snapshot. */
   | { t: 'deck'; deck: string; section?: string; snapshot_id?: string }
+  /** A 3D model artifact (236 §8.4, contract §8) by reference only: artifact id/path + optional view & height. */
+  | { t: 'model'; artifact: string; view?: string; height?: number }
 export type Version = { source: Source; at: number; by: By; note?: string }
 export type DevicePreset = 'phone' | 'tablet' | 'desktop' | 'auto' | 'custom'
 export type DeviceViewport = { w: number; h: number; preset: DevicePreset }
@@ -70,7 +72,7 @@ export type Board = {
 
 type Raw = Record<string, unknown>
 
-const CARD_KINDS: readonly CardKind[] = ['page', 'diagram', 'note', 'excerpt', 'diff', 'terminal', 'web', 'image', 'sticky', 'session', 'view', 'task', 'deck']
+const CARD_KINDS: readonly CardKind[] = ['page', 'diagram', 'note', 'excerpt', 'diff', 'terminal', 'web', 'image', 'sticky', 'session', 'view', 'task', 'deck', 'model']
 const CARD_STATES: readonly CardState[] = ['live', 'dimmed', 'archived']
 const PORTS: readonly Port[] = ['top', 'right', 'bottom', 'left']
 const FRAME_COLOURS: readonly FrameColour[] = ['neutral', 'blue', 'green', 'amber', 'red', 'violet']
@@ -160,6 +162,17 @@ function readSource(v: unknown, kind: CardKind): Source | null {
       if (section && !hasCtrl(section)) out.section = section
       const snapshotId = str(s.snapshot_id)?.trim()
       if (snapshotId && !hasCtrl(snapshotId)) out.snapshot_id = snapshotId
+      return out
+    }
+    case 'model': {
+      const hasCtrl = (v: string) => /[\x00-\x1f\x7f]/.test(v)
+      const artifact = str(s.artifact)?.trim()
+      if (!artifact || hasCtrl(artifact) || [...artifact].length > 512) return null
+      const out: Extract<Source, { t: 'model' }> = { t: 'model', artifact }
+      const view = oneOf(str(s.view)?.trim(), ['iso', 'front', 'back', 'left', 'right', 'top', 'hero'] as const)
+      if (view) out.view = view
+      const height = num(s.height)
+      if (height !== undefined && height >= 160 && height <= 1200) out.height = Math.round(height)
       return out
     }
   }

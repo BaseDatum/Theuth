@@ -216,6 +216,17 @@ fn extras(c: &Card) -> Vec<String> {
             }
             v
         }
+        Source::Model { artifact, view, .. } => {
+            let name = artifact
+                .rsplit(['/', '\\'])
+                .find(|s| !s.is_empty())
+                .unwrap_or("model");
+            let mut v = vec![format!("model {name}")];
+            if let Some(vw) = view.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                v.push(format!("view {vw}"));
+            }
+            v
+        }
         _ => Vec::new(),
     }
 }
@@ -506,6 +517,22 @@ pub fn source_summary(c: &Card) -> (String, Option<String>) {
                 }
             }
             (detail, Some(format!("deck_read(\"{deck}\")")))
+        }
+        Source::Model {
+            artifact,
+            view,
+            height,
+        } => {
+            let name = artifact
+                .rsplit(['/', '\\'])
+                .find(|s| !s.is_empty())
+                .unwrap_or("model");
+            let vw = view.as_deref().unwrap_or("iso");
+            let mut detail = format!("3D model {name} · {vw}");
+            if let Some(h) = height {
+                detail.push_str(&format!(" ({h}px)"));
+            }
+            (detail, None)
         }
     }
 }

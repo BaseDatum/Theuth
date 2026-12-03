@@ -38,6 +38,8 @@ export function formatSectionKind(kind: SectionKind): string {
       return 'HTML'
     case 'note':
       return 'Note'
+    case 'model_3d':
+      return '3D Scene'
   }
 }
 

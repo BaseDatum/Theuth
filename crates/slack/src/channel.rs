@@ -2573,11 +2573,49 @@ impl Worker {
     /// Uploads a `show` artifact into the thread, `title` as the comment. An
     /// app (46 §8.2, 110 §8) is one `card` block instead: Slack cannot run
     /// it and its source is noise here — no upload, no pretended controls.
+    /// A 3D model or scene (236 §7.3, §13 P5) uploads its preview PNG sidecar
+    /// (rendered on demand if missing), scaled to Slack's 720 px target (≤ 4 MB)
+    /// with a one-line caption (`name · parts or layers · size`).
     async fn artifact(&self, a: Artifact) {
         let title = a.title.trim();
         if a.kind == artifact::Kind::App {
             let title = if title.is_empty() { "App" } else { title };
             self.card(ui::card(title, APP_NOTE)).await;
+            return;
+        }
+        if chat_common::model3d::is_3d_artifact(a.kind) {
+            match chat_common::model3d::prepare_artifact_picture(
+                &a,
+                chat_common::model3d::PictureTarget::SLACK,
+            )
+            .await
+            {
+                Ok(pic) => {
+                    let file = crate::api::UploadFile {
+                        name: pic.name,
+                        mime: pic.mime,
+                        bytes: pic.bytes,
+                        title: Some(pic.caption.clone()),
+                        alt: Some(pic.alt),
+                    };
+                    if let Err(e) = self
+                        .chan
+                        .api
+                        .upload_file(
+                            &self.channel,
+                            Some(&self.thread_ts),
+                            std::slice::from_ref(&file),
+                            Some(pic.caption.as_str()),
+                        )
+                        .await
+                    {
+                        tracing::warn!(error = %e, name = %file.name, "3d artifact picture upload failed");
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, name = %a.name, "3d artifact picture preparation failed");
+                }
+            }
             return;
         }
         let bytes = match tokio::fs::read(&a.path).await {
@@ -4285,6 +4323,138 @@ pub(crate) mod tests {
                 "subtitle": { "type": "plain_text", "text": APP_NOTE },
             }])
         );
+    }
+
+    fn sample_glb(mesh_count: usize) -> Vec<u8> {
+        let nodes: Vec<serde_json::Value> = (0..mesh_count)
+            .map(|i| json!({ "name": format!("p{i}"), "mesh": i }))
+            .collect();
+        let meshes: Vec<serde_json::Value> = (0..mesh_count)
+            .map(|i| json!({ "name": format!("m{i}") }))
+            .collect();
+        let mut body = serde_json::to_vec(&json!({
+            "asset": { "version": "2.0" },
+            "nodes": nodes,
+            "meshes": meshes,
+        }))
+        .unwrap();
+        while body.len() % 4 != 0 {
+            body.push(b' ');
+        }
+        let total = (12 + 8 + body.len()) as u32;
+        let mut glb = Vec::with_capacity(total as usize);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&total.to_le_bytes());
+        glb.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&body);
+        glb
+    }
+
+    fn sample_scene_bytes(layers: usize) -> Vec<u8> {
+        let items: Vec<serde_json::Value> = (0..layers)
+            .map(|i| {
+                json!({
+                    "kind": "points",
+                    "points": [[i as f64, 0.2, 0.0], [i as f64 + 1.0, 0.8, 0.4]],
+                    "color": "#7fb2ff",
+                    "size": 4
+                })
+            })
+            .collect();
+        serde_json::to_vec(&json!({
+            "v": 1,
+            "title": "Residuals",
+            "camera": {
+                "mode": "perspective",
+                "target": [0.0, 0.0, 0.0],
+                "distance": 4.0,
+                "yaw": 35.0,
+                "pitch": 20.0,
+                "fov": 45.0
+            },
+            "layers": items
+        }))
+        .unwrap()
+    }
+
+    /// 236 §7.3, §13 P5: a `Kind::Model` shown in a Slack thread uploads its preview PNG
+    /// scaled to Slack's 720 px (scale 2 → 1440 px) width cap, ≤ 4 MB, with a one-line caption.
+    #[tokio::test]
+    async fn model_artifact_uploads_scaled_preview_png_with_one_line_caption() {
+        let f = fixture();
+        f.bind(OWNER);
+        let dir = f._dir.path();
+        let glb_path = dir.join("flange.glb");
+        let preview_path = dir.join("flange.preview.png");
+        std::fs::write(&glb_path, sample_glb(4)).unwrap();
+        std::fs::write(&preview_path, chat_common::model3d::solid_png(2048, 1024)).unwrap();
+
+        let mut ev = artifact(f.stub.session, dir);
+        ev.artifact.kind = artifact::Kind::Model;
+        ev.artifact.name = "flange.glb".into();
+        ev.artifact.title = "Flange".into();
+        ev.artifact.mime = "model/gltf-binary".into();
+        ev.artifact.bytes = 36_700;
+        ev.artifact.path = glb_path;
+        ev.artifact.preview = Some(preview_path);
+
+        f.chan.route(Event::Artifact(ev)).await;
+        let want = format!(
+            "upload_file {DM} 100.1 [flange.preview.png] Flange · 4 parts · 36.7 kB"
+        );
+        f.until(|calls| calls.contains(&want)).await;
+
+        let uploads = f.api.uploads();
+        assert_eq!(uploads.len(), 1);
+        let u = &uploads[0];
+        assert_eq!(u.name, "flange.preview.png");
+        assert_eq!(u.mime, "image/png");
+        assert!(u.bytes.len() <= chat_common::model3d::MAX_PNG_BYTES);
+        assert_eq!(
+            chat_common::model3d::png_dimensions(&u.bytes),
+            Some((1440, 720))
+        );
+        assert_eq!(u.alt.as_deref(), Some("Flange · 4 parts · 36.7 kB"));
+    }
+
+    /// 236 §7.3, §13 P5: a `Kind::Scene` without a preview sidecar renders on demand
+    /// via `theuth-3d` and uploads as a PNG with layer count and size in the caption.
+    #[tokio::test]
+    async fn scene_artifact_renders_preview_png_when_sidecar_missing() {
+        let f = fixture();
+        f.bind(OWNER);
+        let dir = f._dir.path();
+        let scene_path = dir.join("plot.scene3d");
+        let bytes = sample_scene_bytes(2);
+        std::fs::write(&scene_path, &bytes).unwrap();
+
+        let mut ev = artifact(f.stub.session, dir);
+        ev.artifact.kind = artifact::Kind::Scene;
+        ev.artifact.name = "plot.scene3d".into();
+        ev.artifact.title = "Residuals".into();
+        ev.artifact.mime = "application/x-theuth-scene3d".into();
+        ev.artifact.bytes = bytes.len() as u64;
+        ev.artifact.path = scene_path;
+        ev.artifact.preview = None;
+
+        f.chan.route(Event::Artifact(ev)).await;
+        f.until(|calls| {
+            calls.iter().any(|c| {
+                c.starts_with(&format!("upload_file {DM} 100.1 [plot.preview.png] Residuals · 2 layers · "))
+            })
+        })
+        .await;
+
+        let uploads = f.api.uploads();
+        assert_eq!(uploads.len(), 1);
+        let u = &uploads[0];
+        assert_eq!(u.mime, "image/png");
+        assert!(u.bytes.len() <= chat_common::model3d::MAX_PNG_BYTES);
+        let (w, h) = chat_common::model3d::png_dimensions(&u.bytes).expect("valid PNG");
+        assert!(w <= chat_common::model3d::PictureTarget::SLACK.pixel_width());
+        assert!(h > 0);
     }
 
     /// 110 §8: `doc_create kind: board` that succeeds → a `card` with the

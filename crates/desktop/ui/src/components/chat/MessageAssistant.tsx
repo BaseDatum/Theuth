@@ -25,6 +25,7 @@ import { CitationLink, CitationsProvider, References } from './Citations'
 import { openContextPicker } from './ContextPicker'
 import { requestFollowBottom } from './follow'
 import { MermaidFence } from './Mermaid'
+import { Model3dFence } from './Model3dFence'
 import { Reserve } from './Reserve'
 import { RemovedFence, ShakeFenceContext, pieceOf, shakeFences } from './ShakeFence'
 import { FenceContext, LazyJsonRenderFence as JsonRenderFence, LazyOpenUIFence as OpenUIFence } from './surface/FenceContext'
@@ -45,6 +46,7 @@ export const plugins: PluginConfig = {
     { language: 'json-render', component: JsonRenderFence },
     { language: 'mermaid', component: MermaidFence },
     { language: 'openui', component: OpenUIFence },
+    { language: 'model3d', component: Model3dFence },
   ],
 }
 /** 171 §4.1: assistant replies only add `CellFence` for shell and python fences; every other surface keeps `plugins`.

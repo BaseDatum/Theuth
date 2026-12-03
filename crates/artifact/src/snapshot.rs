@@ -9,7 +9,7 @@
 //! the runtime's bus, so every clone of the engine's `Runtime` shares them.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -53,7 +53,7 @@ const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 #[serde(transparent)]
 pub struct FenceSnapshotId(pub uuid::Uuid);
 
-/// The fence languages a client draws.
+/// The fence languages supported by the snapshot path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "kebab-case")]
@@ -66,6 +66,8 @@ pub enum FenceLang {
     Openui,
     /// Self-contained HTML page (`render_visual`).
     Html,
+    /// `model3d` (design 236 L9, contract §9): rendered in the engine, never via `FenceSnapshotRequested`.
+    Model3d,
 }
 
 impl From<PictureLang> for FenceLang {
@@ -74,6 +76,7 @@ impl From<PictureLang> for FenceLang {
             PictureLang::JsonRender => Self::JsonRender,
             PictureLang::Mermaid => Self::Mermaid,
             PictureLang::Openui => Self::Openui,
+            PictureLang::Model3d => Self::Model3d,
         }
     }
 }
@@ -316,6 +319,22 @@ static PENDING: LazyLock<Mutex<HashMap<FenceSnapshotId, Waiting>>> =
 static ENGINES: LazyLock<Mutex<HashMap<ActorId, Engine>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Engine-side renderer hook for `model3d` fences (design 236 L9, contract §9).
+///
+/// Registered at startup by `theuth-3d` (`ThreeDPlugin`, which depends on `artifact`, so `artifact`
+/// cannot depend on `theuth-3d` directly without a crate cycle). Receives `(source_json,
+/// width_css_px, appearance, scale)` and returns raw PNG bytes.
+pub type Model3dRenderer =
+    Arc<dyn Fn(&str, u32, Appearance, u32) -> Result<Vec<u8>, String> + Send + Sync>;
+
+static MODEL3D_RENDERER: LazyLock<Mutex<Option<Model3dRenderer>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Register the engine-side `model3d` fence renderer (`theuth_3d::render::render_scene_png`).
+pub fn register_model3d_renderer(renderer: Model3dRenderer) {
+    *lock(&MODEL3D_RENDERER) = Some(renderer);
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -454,6 +473,11 @@ pub(crate) async fn render_with_options_gated(
     scale: u32,
     opts: RenderOptions,
 ) -> SnapshotOutcome {
+    // 236 L9 / contract §9: `model3d` fences render in the engine and never publish
+    // `FenceSnapshotRequested` or require a connected client.
+    if lang == FenceLang::Model3d {
+        return render_model3d_engine(rt, source, width, appearance, scale).await;
+    }
     if !live {
         return SnapshotOutcome::NoRenderer;
     }
@@ -541,6 +565,62 @@ pub(crate) async fn render_with_options_gated(
     out.map_or_else(|o| o, done)
 }
 
+/// Render a `model3d` fence in the engine via [`MODEL3D_RENDERER`] without publishing
+/// [`FenceSnapshotRequested`] or requiring a connected client (design 236 L9, contract §9).
+async fn render_model3d_engine(
+    rt: &Runtime,
+    source: &str,
+    width: u32,
+    appearance: Appearance,
+    scale: u32,
+) -> SnapshotOutcome {
+    if let Err(err) = surface::parse_and_validate_scene3d(source) {
+        return SnapshotOutcome::Failed(err.to_string());
+    }
+    let engine = rt.bus.id();
+    let key = cache_key(FenceLang::Model3d, source, width, appearance, scale);
+    {
+        let mut engines = lock(&ENGINES);
+        let e = engines.entry(engine).or_default();
+        if let Some((_, png)) = e.cache.iter().find(|(k, _)| *k == key) {
+            return done(png.clone());
+        }
+    }
+    let Some(renderer) = lock(&MODEL3D_RENDERER).clone() else {
+        return SnapshotOutcome::NoRenderer;
+    };
+    let src = source.to_owned();
+    let rendered =
+        tokio::task::spawn_blocking(move || (renderer)(&src, width, appearance, scale)).await;
+    let bytes = match rendered {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(reason)) => return SnapshotOutcome::Failed(reason),
+        Err(join_err) => {
+            return SnapshotOutcome::Failed(format!("model3d renderer task failed: {join_err}"));
+        }
+    };
+    let (bytes, px_w, px_h) = match validate_png_bytes(bytes) {
+        Ok(v) => v,
+        Err(why) => return SnapshotOutcome::Failed(why),
+    };
+    let png = Png {
+        bytes,
+        width: px_w,
+        height: px_h,
+        client: Client::Desktop,
+        svg: None,
+    };
+    {
+        let mut engines = lock(&ENGINES);
+        let e = engines.entry(engine).or_default();
+        e.cache.push_back((key, png.clone()));
+        if e.cache.len() > CACHE {
+            e.cache.pop_front();
+        }
+    }
+    done(png)
+}
+
 /// Removes a request from [`PENDING`] when the round trip ends or is dropped mid-wait.
 struct Unpend(FenceSnapshotId);
 
@@ -585,6 +665,11 @@ fn decode(png: &str) -> Result<(Vec<u8>, u32, u32), String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(png)
         .map_err(|e| format!("PNG is not valid base64: {e}"))?;
+    validate_png_bytes(bytes)
+}
+
+/// Check raw PNG bytes against [`MAX_PNG`], magic bytes and IHDR `(width, height)`.
+fn validate_png_bytes(bytes: Vec<u8>) -> Result<(Vec<u8>, u32, u32), String> {
     if bytes.len() > MAX_PNG {
         return Err(format!(
             "PNG is {} bytes, over the {MAX_PNG} byte limit",
@@ -652,9 +737,14 @@ pub async fn paint(rt: &Runtime, text: &str, width: u32, pictures: bool) -> Vec<
     out
 }
 
-/// Worth a request: closed, and a json-render body that parses.
+/// Worth a request: closed, and a json-render or model3d body that parses.
 fn drawable(f: &PictureFence<'_>) -> bool {
-    f.closed && (f.lang != PictureLang::JsonRender || surface::parse(f.body).is_ok())
+    f.closed
+        && match f.lang {
+            PictureLang::JsonRender => surface::parse(f.body).is_ok(),
+            PictureLang::Model3d => surface::parse_and_validate_scene3d(f.body).is_ok(),
+            PictureLang::Mermaid | PictureLang::Openui => true,
+        }
 }
 
 /// `buf` as a [`Piece::Text`] unless blank; `buf` cleared.
@@ -683,6 +773,7 @@ fn file_name(title: Option<&str>, lang: PictureLang) -> String {
     match (slug.is_empty(), lang) {
         (false, _) => format!("{slug}.png"),
         (true, PictureLang::Openui) => "panel.png".into(),
+        (true, PictureLang::Model3d) => "scene3d.png".into(),
         (true, _) => "diagram.png".into(),
     }
 }
@@ -1176,6 +1267,80 @@ mod tests {
         );
         assert_eq!(file_name(Some("  "), PictureLang::Mermaid), "diagram.png");
         assert_eq!(file_name(None, PictureLang::Openui), "panel.png");
+        assert_eq!(file_name(None, PictureLang::Model3d), "scene3d.png");
+        assert_eq!(serde_json::to_value(FenceLang::Model3d).unwrap(), "model3d");
+        assert_eq!(FenceLang::from(PictureLang::Model3d), FenceLang::Model3d);
+    }
+
+    #[tokio::test]
+    async fn model3d_renders_in_engine_without_publishing_request() {
+        let h = Harness::new(Mode::Silent).await;
+        let expected = png(640, 480);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_cl = calls.clone();
+        let bytes_cl = expected.clone();
+        let prev = lock(&MODEL3D_RENDERER).clone();
+        register_model3d_renderer(Arc::new(move |_src, _w, _app, _scale| {
+            calls_cl.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(bytes_cl.clone())
+        }));
+
+        let spec = r##"{"v":1,"title":"Residuals","camera":{"mode":"perspective","target":[0,0,0],"distance":4,"yaw":35,"pitch":18},"layers":[{"kind":"points","points":[[0,0,0],[1,1,1]],"color":"#7fb2ff"}]}"##;
+        // Even with live = false (no connected client), engine renders directly.
+        let out = render_gated(
+            false,
+            &h.rt,
+            FenceLang::Model3d,
+            spec,
+            SLACK_WIDTH,
+            Appearance::Light,
+            SCALE,
+        )
+        .await;
+        match out {
+            SnapshotOutcome::Done {
+                png: got,
+                width,
+                height,
+                ..
+            } => {
+                assert_eq!(got, expected);
+                assert_eq!((width, height), (640, 480));
+            }
+            other => panic!("expected Done, got {other:?}"),
+        }
+        assert_eq!(h.requests(), 0, "model3d must never publish FenceSnapshotRequested");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Second identical render hits the cache without calling the renderer again.
+        let cached = render_gated(
+            false,
+            &h.rt,
+            FenceLang::Model3d,
+            spec,
+            SLACK_WIDTH,
+            Appearance::Light,
+            SCALE,
+        )
+        .await;
+        assert!(matches!(cached, SnapshotOutcome::Done { .. }));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Invalid spec fails fast without publishing a request.
+        let bad = render_gated(
+            false,
+            &h.rt,
+            FenceLang::Model3d,
+            "{not json",
+            SLACK_WIDTH,
+            Appearance::Light,
+            SCALE,
+        )
+        .await;
+        assert!(matches!(bad, SnapshotOutcome::Failed(_)));
+        assert_eq!(h.requests(), 0);
+
+        *lock(&MODEL3D_RENDERER) = prev;
     }
 
     #[tokio::test(start_paused = true)]

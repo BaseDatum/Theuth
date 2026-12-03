@@ -1,0 +1,98 @@
+{
+  "v": 1,
+  "title": "Octahedral Shell",
+  "camera": {
+    "mode": "perspective",
+    "target": [
+      0,
+      0,
+      0
+    ],
+    "distance": 3.8,
+    "yaw": 30,
+    "pitch": 24,
+    "fov": 40
+  },
+  "axes": {
+    "x": {
+      "label": "X"
+    },
+    "y": {
+      "label": "Y"
+    },
+    "z": {
+      "label": "Z"
+    },
+    "grid": true,
+    "ticks": 4
+  },
+  "layers": [
+    {
+      "kind": "mesh",
+      "vertices": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          -1,
+          0,
+          0
+        ],
+        [
+          0,
+          1.1,
+          0
+        ],
+        [
+          0,
+          -1.1,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          0,
+          -1
+        ]
+      ],
+      "indices": [
+        2,
+        4,
+        0,
+        2,
+        0,
+        5,
+        2,
+        5,
+        1,
+        2,
+        1,
+        4,
+        3,
+        0,
+        4,
+        3,
+        5,
+        0,
+        3,
+        1,
+        5,
+        3,
+        4,
+        1
+      ],
+      "color": {
+        "by": "y",
+        "ramp": "coolwarm"
+      },
+      "opacity": 0.92
+    }
+  ],
+  "caption": "Indexed triangle mesh coloured by elevation."
+}

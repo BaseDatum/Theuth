@@ -23,9 +23,10 @@ export const KIND_LABEL: Record<Card['kind'], string> = {
   view: 'app view',
   task: 'task',
   deck: 'deck',
+  model: '3D model',
 }
 
-const VERSIONED = new Set<Card['kind']>(['page', 'excerpt', 'diff', 'terminal', 'web', 'image', 'session', 'view'])
+const VERSIONED = new Set<Card['kind']>(['page', 'excerpt', 'diff', 'terminal', 'web', 'image', 'session', 'view', 'model'])
 
 /** One card's spoken label: alias, title, kind, version, state, tag. */
 export function cardLabel(card: Card, alias: string | undefined): string {

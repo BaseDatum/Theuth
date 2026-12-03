@@ -578,7 +578,7 @@ fn partial_caption(text: &str, kept: usize, dropped: usize) -> String {
 // region:    --- Surfaces
 
 /// Fence info strings that are surfaces (197 §1): what the desktop renders as pictures.
-const SURFACE_LANGS: [&str; 3] = ["json-render", "openui", "mermaid"];
+const SURFACE_LANGS: [&str; 4] = ["json-render", "openui", "mermaid", "model3d"];
 
 /// One surface fence of a text part (197 §3).
 #[derive(Clone, Debug, PartialEq, Eq)]

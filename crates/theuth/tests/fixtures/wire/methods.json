@@ -39,6 +39,7 @@
   "app_close",
   "apply_providers",
   "archive_session",
+  "artifact_bytes",
   "artifact_search_match",
   "attention_dismiss",
   "attention_dismiss_many",
