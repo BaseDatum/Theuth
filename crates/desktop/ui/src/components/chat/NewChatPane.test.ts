@@ -368,7 +368,7 @@ test('CreateOptions hides Private and Context mode picker and notices when a har
   expect(html).toContain('aria-label="Project: None"')
 })
 
-test('HarnessBar renders a borderless Plug + selected glyph icon button in new-chat and keeps the compact pill when compact', () => {
+test('HarnessBar renders a borderless Cpu + selected glyph icon button in new-chat and keeps the compact pill when compact', () => {
   const renderBar = (props: Parameters<typeof HarnessBar>[0]) =>
     renderToStaticMarkup(
       createElement(QueryClientProvider, {
@@ -383,7 +383,7 @@ test('HarnessBar renders a borderless Plug + selected glyph icon button in new-c
   const theuthHtml = renderBar({ harness: null, entries })
   expect(theuthHtml).toContain('data-variant="ghost"')
   expect(theuthHtml).toContain('aria-label="Harness: theuth"')
-  expect(theuthHtml).toContain('lucide-plug')
+  expect(theuthHtml).toContain('lucide-cpu')
   expect(theuthHtml).toContain('theta-glyph-rest')
   expect(theuthHtml).toContain('lucide-chevron-down')
   expect(theuthHtml).not.toContain('theta-glyph-eclipse')
@@ -399,7 +399,7 @@ test('HarnessBar renders a borderless Plug + selected glyph icon button in new-c
 
   const ompHtml = renderBar({ harness: 'omp', entries })
   expect(ompHtml).toContain('aria-label="Harness: omp"')
-  expect(ompHtml).toContain('lucide-plug')
+  expect(ompHtml).toContain('lucide-cpu')
   expect(ompHtml).not.toContain('theta-glyph')
   expect(ompHtml).not.toMatch(/>omp</)
 })
