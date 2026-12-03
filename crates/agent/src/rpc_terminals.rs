@@ -1,8 +1,9 @@
 //! Owner RPCs for terminal history (`TerminalHistoryApi`, design doc 234 §3.4 & contract §7),
 //! remote fetch seam (`TerminalRemoteFetcher`), and periodic retention GC task.
 
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use jsonrpsee::Extensions;
@@ -20,9 +21,10 @@ pub use crate::store::terminals::{
     TerminalReadPage, TerminalReadPageReq, TerminalSearchHit, VisibilityScope,
 };
 pub use tools::terminal_history::{
-    Actor, OscMarkKind, TerminalCommand, TerminalEvent, TerminalHistoryConfig, TerminalKind,
-    TerminalRecord, TerminalRecordId, TerminalState, TerminalsConfig,
+    Actor, OscMarkKind, TerminalCommand, TerminalEvent, TerminalFinalize, TerminalHistoryConfig,
+    TerminalKind, TerminalRecord, TerminalRecordId, TerminalState, TerminalsConfig,
 };
+use tools::terminal_history::{plain_txt_path, raw_log_path, raw_zst_path, terminal_dir};
 
 use crate::store::Store;
 
@@ -111,6 +113,9 @@ pub trait TerminalStoreBackend: Send + Sync {
 
     /// Transition stale local `running` rows to `lost` on startup.
     async fn terminal_recover_running_on_startup(&self) -> anyhow::Result<Vec<TerminalRecordId>>;
+
+    /// Persist terminal settlement metadata, compression/disk counters, and final FTS5 index.
+    async fn terminal_finalize(&self, fin: &TerminalFinalize) -> anyhow::Result<()>;
 }
 
 /// Adapter backed by `crate::store::Store`.
@@ -221,6 +226,10 @@ impl TerminalStoreBackend for StoreTerminalBackend {
 
     async fn terminal_recover_running_on_startup(&self) -> anyhow::Result<Vec<TerminalRecordId>> {
         self.store.terminal_recover_running_on_startup().await
+    }
+
+    async fn terminal_finalize(&self, fin: &TerminalFinalize) -> anyhow::Result<()> {
+        self.store.terminal_finalize(fin).await
     }
 }
 
@@ -854,6 +863,10 @@ const GC_STARTUP_DELAY: Duration = Duration::from_secs(30);
 /// Periodic interval between global retention GC passes (5 min per design §2.7).
 const GC_INTERVAL: Duration = Duration::from_secs(300);
 
+/// Concurrency cap for background startup-recovery `vt100` renders (design §2.5).
+static RECOVERY_RENDER_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
+
 /// Run one retention GC pass and return its report.
 pub async fn run_gc_once(
     backend: &dyn TerminalStoreBackend,
@@ -866,6 +879,293 @@ pub async fn run_gc_once(
     backend.terminal_gc(data_dir, max_total_bytes).await
 }
 
+/// Low-priority startup recovery pass for crashed local terminals that still have an
+/// uncompressed `raw.log` without `raw.log.zst`: runs final middle truncation, renders +
+/// scrubs `plain.txt`, compresses `raw.log` → `raw.log.zst`, computes `disk_bytes`, and
+/// finalizes the DB row + FTS5 index (design doc 234 §2.1 & §2.7).
+pub async fn recover_crashed_terminals(
+    backend: &dyn TerminalStoreBackend,
+    data_dir: &Path,
+    cfg: &TerminalHistoryConfig,
+    ids: &[TerminalRecordId],
+    shutdown: &tokio_util::sync::CancellationToken,
+) {
+    for id in ids {
+        if shutdown.is_cancelled() {
+            break;
+        }
+        let rec = match backend.terminal_get(id, VisibilityScope::Owner).await {
+            Ok(Some(r)) => r,
+            Ok(None) => continue,
+            Err(err) => {
+                tracing::warn!(
+                    terminal_id = %id,
+                    error = %err,
+                    "startup recovery: failed to fetch recovered terminal record"
+                );
+                continue;
+            }
+        };
+
+        let raw_path = raw_log_path(data_dir, id);
+        let zst_path = raw_zst_path(data_dir, id);
+        if !raw_path.exists() || zst_path.exists() {
+            continue;
+        }
+
+        let Ok(permit) = Arc::clone(&RECOVERY_RENDER_SEMAPHORE).acquire_owned().await else {
+            break;
+        };
+
+        let plain_path = plain_txt_path(data_dir, id);
+        let dir = terminal_dir(data_dir, id);
+        let cap = cfg.max_bytes_per_terminal;
+        let max_plain = cfg.max_plain_bytes_per_terminal;
+        let summary_bytes = cfg.summary_bytes;
+        let zstd_level = cfg.zstd_level.clamp(1, 19);
+        let rec_for_work = rec.clone();
+        let id_for_work = id.clone();
+
+        let fin_res = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let raw_len_before = std::fs::metadata(&raw_path).map(|m| m.len()).unwrap_or(0);
+            let total_raw_bytes = rec_for_work.total_raw_bytes.max(raw_len_before);
+            let mut raw_head_bytes = rec_for_work.raw_head_bytes;
+            let mut raw_truncated_bytes = rec_for_work.raw_truncated_bytes;
+
+            if cap > 0
+                && raw_len_before > cap
+                && let Ok((_new_len, head_bytes, dropped)) = compact_raw_log_for_recovery(
+                    &raw_path,
+                    cap,
+                    total_raw_bytes,
+                    raw_head_bytes,
+                )
+            {
+                raw_head_bytes = head_bytes;
+                raw_truncated_bytes = dropped;
+            }
+
+            let plain_raw = render_raw_for_recovery(
+                &raw_path,
+                rec_for_work.kind,
+                rec_for_work.rows.unwrap_or(40),
+                rec_for_work.cols.unwrap_or(120),
+                max_plain,
+            );
+            let scrubbed_plain = tools::secrets::redact(&plain_raw);
+            let total_plain_bytes = scrubbed_plain.len() as u64;
+            let capped_plain =
+                tools::terminal_log::truncate_middle_plain(&scrubbed_plain, max_plain);
+            if let Err(err) = write_atomic_private(&plain_path, capped_plain.as_bytes()) {
+                tracing::warn!(
+                    terminal_id = %id_for_work,
+                    error = %err,
+                    "startup recovery: plain.txt write failed"
+                );
+            }
+            let plain_summary =
+                tools::terminal_log::truncate_middle_plain(&capped_plain, summary_bytes);
+
+            let raw_compressed =
+                match tools::terminal_log::compress_raw_to_zst(&raw_path, &zst_path, zstd_level) {
+                    Ok(()) => true,
+                    Err(err) => {
+                        tracing::warn!(
+                            terminal_id = %id_for_work,
+                            error = %err,
+                            "startup recovery: raw.log zstd compression failed"
+                        );
+                        false
+                    }
+                };
+            let disk_bytes = tools::terminal_log::dir_disk_bytes(&dir);
+
+            TerminalFinalize {
+                id: id_for_work,
+                state: TerminalState::Lost,
+                exit: rec_for_work.exit.or_else(|| Some("lost".to_owned())),
+                exit_code: rec_for_work.exit_code,
+                ended_ms: rec_for_work
+                    .ended_ms
+                    .unwrap_or_else(platform::time::now_ms_i64),
+                last_cwd: rec_for_work.last_cwd,
+                has_shell_integration: rec_for_work.has_shell_integration,
+                total_raw_bytes,
+                total_plain_bytes,
+                raw_truncated_bytes,
+                raw_head_bytes,
+                raw_compressed,
+                disk_bytes,
+                plain_summary,
+                plain_path,
+            }
+        })
+        .await;
+
+        match fin_res {
+            Ok(fin) => {
+                if let Err(err) = backend.terminal_finalize(&fin).await {
+                    tracing::warn!(
+                        terminal_id = %id,
+                        error = %err,
+                        "startup recovery: terminal_finalize failed"
+                    );
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    terminal_id = %id,
+                    error = %err,
+                    "startup recovery: blocking task failed"
+                );
+            }
+        }
+    }
+}
+
+fn open_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn write_atomic_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("txt.tmp");
+    let mut f = open_private_file(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
+}
+
+fn trim_utf8_tail(buf: &[u8]) -> usize {
+    let mut len = buf.len();
+    for back in 0..4.min(buf.len()) {
+        let candidate = buf.len() - back;
+        if std::str::from_utf8(&buf[candidate.saturating_sub(4)..candidate]).is_ok() {
+            len = candidate;
+            break;
+        }
+    }
+    len
+}
+
+fn skip_utf8_lead(buf: &[u8]) -> usize {
+    let mut skip = 0;
+    while skip < buf.len().min(3) && (buf[skip] & 0b1100_0000) == 0b1000_0000 {
+        skip += 1;
+    }
+    skip
+}
+
+fn compact_raw_log_for_recovery(
+    path: &Path,
+    cap: u64,
+    total_raw_bytes: u64,
+    existing_head_bytes: u64,
+) -> std::io::Result<(u64, u64, u64)> {
+    let meta_len = std::fs::metadata(path)?.len();
+    if cap == 0 || meta_len <= cap {
+        return Ok((
+            meta_len,
+            existing_head_bytes,
+            total_raw_bytes.saturating_sub(meta_len),
+        ));
+    }
+
+    let head_target = if existing_head_bytes > 0 {
+        existing_head_bytes.min(cap / 5).min(meta_len)
+    } else {
+        (cap / 5).min(meta_len)
+    };
+    let est_dropped = total_raw_bytes.saturating_sub(cap).max(meta_len - cap);
+    let probe_sentinel = tools::terminal_log::raw_truncation_sentinel(est_dropped);
+    let tail_target = cap
+        .saturating_sub(head_target)
+        .saturating_sub(probe_sentinel.len() as u64);
+
+    let mut src = std::fs::File::open(path)?;
+    let mut head_buf = vec![0u8; head_target as usize];
+    src.read_exact(&mut head_buf)?;
+    let head_len = trim_utf8_tail(&head_buf);
+    head_buf.truncate(head_len);
+
+    let tail_seek = meta_len.saturating_sub(tail_target).max(head_len as u64);
+    src.seek(SeekFrom::Start(tail_seek))?;
+    let mut tail_buf = Vec::with_capacity((meta_len - tail_seek) as usize);
+    src.read_to_end(&mut tail_buf)?;
+    let tail_skip = skip_utf8_lead(&tail_buf);
+    let tail_slice = &tail_buf[tail_skip..];
+
+    let kept_logical = head_buf.len() as u64 + tail_slice.len() as u64;
+    let dropped = total_raw_bytes.saturating_sub(kept_logical);
+    let sentinel = tools::terminal_log::raw_truncation_sentinel(dropped);
+
+    let tmp_path = path.with_extension("log.tmp");
+    let mut tmp = open_private_file(&tmp_path)?;
+    tmp.write_all(&head_buf)?;
+    tmp.write_all(sentinel.as_bytes())?;
+    tmp.write_all(tail_slice)?;
+    tmp.sync_all()?;
+    drop(tmp);
+    drop(src);
+    std::fs::rename(&tmp_path, path)?;
+
+    let new_len = head_buf.len() as u64 + sentinel.len() as u64 + tail_slice.len() as u64;
+    Ok((new_len, head_buf.len() as u64, dropped))
+}
+
+fn render_raw_for_recovery(
+    raw_path: &Path,
+    kind: TerminalKind,
+    rows: u16,
+    cols: u16,
+    max_plain: u64,
+) -> String {
+    let Ok(bytes) = std::fs::read(raw_path) else {
+        return String::new();
+    };
+    if kind == TerminalKind::ShellJob {
+        if !bytes.contains(&0x1b) && !bytes.contains(&b'\r') {
+            return String::from_utf8_lossy(&bytes).into_owned();
+        }
+        let mut normalized = Vec::with_capacity(bytes.len() + 64);
+        for (i, &b) in bytes.iter().enumerate() {
+            if b == b'\n' && (i == 0 || bytes[i - 1] != b'\r') {
+                normalized.push(b'\r');
+            }
+            normalized.push(b);
+        }
+        let opts = tools::render::RenderOptions {
+            cols: cols.max(1),
+            rows: rows.max(1),
+            scrollback: 10_000,
+            head_cap: max_plain as usize,
+            drop_alt_screen: true,
+        };
+        let mut text = tools::render::render(&normalized, &opts).text;
+        if bytes.ends_with(b"\n") && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        return text;
+    }
+
+    let opts = tools::render::RenderOptions {
+        cols: cols.max(1),
+        rows: rows.max(1),
+        scrollback: 10_000,
+        head_cap: max_plain as usize,
+        drop_alt_screen: true,
+    };
+    tools::render::render(&bytes, &opts).text
+}
+
 /// Spawn startup `Running -> Lost` recovery and periodic global retention GC (30 s after startup,
 /// then every 5 minutes) until `rt.shutdown` cancels.
 pub fn start_gc_task(rt: Runtime, backend: Arc<dyn TerminalStoreBackend>) {
@@ -874,13 +1174,22 @@ pub fn start_gc_task(rt: Runtime, backend: Arc<dyn TerminalStoreBackend>) {
         .unwrap_or_default();
     let data_dir: PathBuf = rt.data_dir.clone();
     tokio::spawn(async move {
-        // Recover any local `running` rows left behind by a prior crash.
+        // Recover any local `running` rows left behind by a prior crash, then render,
+        // compress, index, and account `disk_bytes` for leftover `raw.log` files.
         match backend.terminal_recover_running_on_startup().await {
             Ok(ids) if !ids.is_empty() => {
                 tracing::info!(
                     count = ids.len(),
                     "recovered stale running terminal records as lost"
                 );
+                recover_crashed_terminals(
+                    backend.as_ref(),
+                    &data_dir,
+                    &cfg.history,
+                    &ids,
+                    &rt.shutdown,
+                )
+                .await;
             }
             Ok(_) => {}
             Err(err) => {
@@ -1329,6 +1638,31 @@ pub mod test_support {
             }
             Ok(recovered)
         }
+
+        async fn terminal_finalize(&self, fin: &TerminalFinalize) -> anyhow::Result<()> {
+            let mut g = self.inner.lock();
+            if let Some(rec) = g.records.get_mut(&fin.id) {
+                rec.state = fin.state;
+                rec.exit = fin.exit.clone();
+                rec.exit_code = fin.exit_code;
+                rec.ended_ms = Some(fin.ended_ms);
+                if fin.last_cwd.is_some() {
+                    rec.last_cwd = fin.last_cwd.clone();
+                }
+                rec.has_shell_integration |= fin.has_shell_integration;
+                rec.total_raw_bytes = fin.total_raw_bytes;
+                rec.total_plain_bytes = fin.total_plain_bytes;
+                rec.raw_truncated_bytes = fin.raw_truncated_bytes;
+                rec.raw_head_bytes = fin.raw_head_bytes;
+                rec.raw_compressed = fin.raw_compressed;
+                rec.disk_bytes = fin.disk_bytes;
+                rec.plain_summary = fin.plain_summary.clone();
+            }
+            if let Ok(plain) = std::fs::read_to_string(&fin.plain_path) {
+                g.plain.insert(fin.id.clone(), plain);
+            }
+            Ok(())
+        }
     }
 
     /// Build a fixture [`TerminalRecord`] for tests.
@@ -1737,5 +2071,83 @@ mod tests {
         assert!(!joined.contains("sk-live"));
         assert!(!joined.contains("12345678"));
         assert!(joined.contains("[REDACTED]"));
+    }
+
+    #[tokio::test]
+    async fn startup_recovery_renders_compresses_indexes_and_accounts_disk_bytes() {
+        let dir = crate::test_dir("rpc-terminals-startup-recovery");
+        let data_dir = dir.path();
+        let store = Store::open(
+            &data_dir.join("sessions.sqlite"),
+            Some(mesh::EngineId("eng-recover".into())),
+        )
+        .await
+        .unwrap();
+
+        let id = TerminalRecordId::generate();
+        let mut rec = sample_record(
+            id.as_str(),
+            TerminalKind::AgentPty,
+            "eng-recover",
+            Some(SessionId::new()),
+            Some("j1"),
+            true,
+            1_000,
+        );
+        rec.state = TerminalState::Running;
+        rec.exit = None;
+        rec.ended_ms = None;
+        rec.disk_bytes = 0;
+        rec.raw_compressed = false;
+        rec.plain_summary.clear();
+        store.terminal_insert(&rec).await.unwrap();
+
+        // Simulate a crash: raw.log exists with ANSI output, no raw.log.zst and no plain.txt.
+        let tdir = terminal_dir(data_dir, &id);
+        std::fs::create_dir_all(&tdir).unwrap();
+        let raw_path = raw_log_path(data_dir, &id);
+        let raw_payload = b"\x1b[32mcrashed_recovery_unique_needle\x1b[0m\r\nline two\r\n";
+        std::fs::write(&raw_path, raw_payload).unwrap();
+
+        let backend = StoreTerminalBackend::new(store.clone());
+        let recovered = backend.terminal_recover_running_on_startup().await.unwrap();
+        assert_eq!(recovered, vec![id.clone()]);
+
+        let cfg = TerminalHistoryConfig::default();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        recover_crashed_terminals(&backend, data_dir, &cfg, &recovered, &cancel).await;
+
+        // raw.log compressed atomically into raw.log.zst; plain.txt rendered and scrubbed.
+        assert!(!raw_path.exists(), "raw.log should be unlinked after zst compression");
+        let zst_path = raw_zst_path(data_dir, &id);
+        assert!(zst_path.exists(), "raw.log.zst should exist");
+        let decompressed = tools::terminal_log::decompress_zst(&zst_path).unwrap();
+        assert_eq!(decompressed, raw_payload);
+
+        let plain_path = plain_txt_path(data_dir, &id);
+        assert!(plain_path.exists(), "plain.txt should exist");
+        let plain_text = std::fs::read_to_string(&plain_path).unwrap();
+        assert!(plain_text.contains("crashed_recovery_unique_needle"));
+        assert!(!plain_text.contains("\x1b[32m"));
+
+        // DB row finalized with raw_compressed = true, disk_bytes > 0, and FTS5 indexed.
+        let updated = store
+            .terminal_get(&id, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.state, TerminalState::Lost);
+        assert!(updated.raw_compressed);
+        assert!(updated.disk_bytes > 0);
+        assert!(updated.plain_summary.contains("crashed_recovery_unique_needle"));
+
+        let hits = store
+            .terminal_search("crashed_recovery_unique_needle", 10, VisibilityScope::Agent)
+            .await
+            .unwrap();
+        assert_eq!(hits.hits.len(), 1);
+        assert_eq!(hits.hits[0].id, id);
+
+        store.close().await;
     }
 }
