@@ -10,37 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// 232-MIRROR(L4): expose sibling `osc_hooks` module here until integrator adds
-/// `pub mod osc_hooks;` to `crates/tools/src/lib.rs`.
-/// At integration, replace these two lines with `use crate::osc_hooks;`.
-#[path = "osc_hooks.rs"]
-pub mod osc_hooks;
-/// 232-MIRROR(L4): expose sibling `osc_segment` module here until integrator adds
-/// `pub mod osc_segment;` to `crates/tools/src/lib.rs`.
-#[path = "osc_segment.rs"]
-pub mod osc_segment;
-
-// 232-MIRROR(L4): config subset matching §1 `TerminalsConfig` / `TerminalHistoryConfig`
-// until L1 + L2 expose `crate::terminal_history::TerminalsConfig`.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(default)]
-struct TerminalsShellIntegrationConfig {
-    history: TerminalHistoryShellIntegrationConfig,
-}
-
-#[derive(Clone, Debug, serde::Deserialize)]
-#[serde(default)]
-struct TerminalHistoryShellIntegrationConfig {
-    shell_integration: bool,
-}
-
-impl Default for TerminalHistoryShellIntegrationConfig {
-    fn default() -> Self {
-        Self {
-            shell_integration: true,
-        }
-    }
-}
+use crate::osc_hooks;
+use crate::terminal_history::TerminalsConfig;
 
 /// Resolved spawn invocation for a theuth-managed shell (program, argv, extra env).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +30,7 @@ pub struct ShellSpawn {
 /// `rt` (default `true`, design doc 232 Owner Decision #4).
 pub fn shell_integration_enabled(rt: &runtime::Runtime) -> bool {
     if rt.config.contains("terminals") {
-        rt.section::<TerminalsShellIntegrationConfig>("terminals")
+        rt.section::<TerminalsConfig>("terminals")
             .map(|c| c.history.shell_integration)
             .unwrap_or(true)
     } else {

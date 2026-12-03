@@ -17,14 +17,14 @@ use std::time::{Duration, Instant};
 use runtime::SessionId;
 use tokio::sync::Semaphore;
 
+use crate::osc_segment::CommandSegmenter;
 use crate::pty::{Key, Mark, MarkKind};
 #[cfg(not(target_os = "ios"))]
 use crate::render::{IncrementalRenderer, RenderOptions};
-// 232-MIRROR(L2): remove `TerminalJournalMirror` import once L1 merges §2 into `crate::Journal`.
 use crate::terminal_history::{
     Actor, OscMarkKind, TerminalEvent, TerminalFinalize, TerminalHistoryConfig, TerminalKind,
-    TerminalJournalMirror, TerminalRecord, TerminalRecordId, TerminalState, events_jsonl_path,
-    plain_txt_path, raw_log_path, raw_zst_path, terminal_dir,
+    TerminalRecord, TerminalRecordId, TerminalState, events_jsonl_path, plain_txt_path,
+    raw_log_path, raw_zst_path, terminal_dir,
 };
 
 /// Maximum concurrent background `vt100` plain-text renders across the process (232 §2.5).
@@ -466,6 +466,12 @@ struct WriteState {
     prompt_tail: String,
     /// Latest requested PTY dimensions (rows, cols).
     dims: (u16, u16),
+    /// Best-effort OSC 133/7 command segmenter (234 §4.1).
+    segmenter: CommandSegmenter,
+    /// Approximate cumulative stripped plain-text bytes for command span offsets.
+    approx_plain_bytes: u64,
+    /// Buffer capturing plain text echoed between `OSC 133 ; B` and `OSC 133 ; C`.
+    b_to_c_buf: Option<String>,
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -538,6 +544,8 @@ impl TerminalRecorder {
             })
         });
 
+        let segmenter = CommandSegmenter::new(id.clone(), init.cwd.clone());
+
         Ok(Arc::new(Self {
             id,
             data_dir: init.data_dir,
@@ -574,6 +582,9 @@ impl TerminalRecorder {
                 visible_sessions,
                 prompt_tail: String::new(),
                 dims,
+                segmenter,
+                approx_plain_bytes: 0,
+                b_to_c_buf: None,
             }),
             #[cfg(not(target_os = "ios"))]
             render_state: tokio::sync::Mutex::new(RenderState {
@@ -647,6 +658,7 @@ impl TerminalRecorder {
             id: self.id.clone(),
             kind: self.kind,
             engine: self.engine.clone(),
+            opener: TerminalRecord::derive_opener(self.kind, self.session_id, &self.engine),
             session_id: self.session_id,
             job_id: self.job_id.clone(),
             call_id: self.call_id.clone(),
@@ -717,6 +729,20 @@ impl TerminalRecorder {
         let emit = st.scrubber.push(chunk);
         if !emit.is_empty() {
             self.write_raw_locked(&mut st, &emit);
+            let stripped = strip_ansi_simple(&emit);
+            if !stripped.is_empty() {
+                st.approx_plain_bytes = st.approx_plain_bytes.saturating_add(stripped.len() as u64);
+                if st.segmenter.has_open_command() {
+                    st.segmenter.on_output_chunk(&stripped);
+                }
+                if let Some(buf) = st.b_to_c_buf.as_mut()
+                    && buf.len() < 4096
+                {
+                    let avail = 4096 - buf.len();
+                    let cut = stripped.floor_char_boundary(avail.min(stripped.len()));
+                    buf.push_str(&stripped[..cut]);
+                }
+            }
         }
     }
 
@@ -813,6 +839,12 @@ impl TerminalRecorder {
         };
         let raw_offset = st.total_raw_bytes;
         let at_ms = chrono::Utc::now().timestamp_millis();
+        let seg_text = if suppressed_echo_off {
+            None
+        } else {
+            text.filter(|t| !t.is_empty())
+                .map(|t| crate::secrets::redact(t).into_owned())
+        };
         let ev = if suppressed_echo_off {
             TerminalEvent::Input {
                 at_ms,
@@ -823,21 +855,22 @@ impl TerminalRecorder {
                 raw_offset,
             }
         } else {
-            let clean_text = text
-                .filter(|t| !t.is_empty())
-                .map(|t| crate::secrets::redact(t).into_owned());
             let clean_keys = scrub_keys(keys);
             TerminalEvent::Input {
                 at_ms,
                 actor,
-                text: clean_text,
+                text: seg_text.clone(),
                 keys: clean_keys,
                 suppressed_echo_off: false,
                 raw_offset,
             }
         };
         self.append_event_locked(&mut st, &ev);
-        // 232-INTEGRATE(L4): feed input into `osc_segment::CommandSegmenter::on_input`.
+        st.segmenter
+            .on_input(at_ms, seg_text.as_deref(), suppressed_echo_off);
+        if !suppressed_echo_off && keys.contains(&Key::Enter) {
+            st.segmenter.on_input(at_ms, Some("\n"), false);
+        }
     }
 
     /// Record a terminal resize event.
@@ -904,8 +937,81 @@ impl TerminalRecorder {
             }
         };
         self.append_event_locked(&mut st, &ev);
-        // 232-INTEGRATE(L4): feed mark into `osc_segment::CommandSegmenter::on_mark`
-        // and emit completed `TerminalCommand` via `Journal::terminal_command`.
+        let completed_cmd = match mark.kind {
+            MarkKind::Cwd => {
+                if let Some(cwd) = mark.cwd.as_deref() {
+                    st.segmenter.on_cwd(cwd);
+                }
+                None
+            }
+            MarkKind::Ready => {
+                st.b_to_c_buf = None;
+                let plain_off = st.approx_plain_bytes;
+                let cwd = st.last_cwd.clone();
+                st.segmenter.on_mark(
+                    at_ms,
+                    OscMarkKind::Ready,
+                    None,
+                    cwd.as_deref(),
+                    mark.offset,
+                    plain_off,
+                    None,
+                )
+            }
+            MarkKind::PromptEnd => {
+                st.b_to_c_buf = Some(String::new());
+                let plain_off = st.approx_plain_bytes;
+                let cwd = st.last_cwd.clone();
+                st.segmenter.on_mark(
+                    at_ms,
+                    OscMarkKind::PromptEnd,
+                    None,
+                    cwd.as_deref(),
+                    mark.offset,
+                    plain_off,
+                    None,
+                )
+            }
+            MarkKind::Start => {
+                let b_slice = st.b_to_c_buf.take();
+                let plain_off = st.approx_plain_bytes;
+                let cwd = st.last_cwd.clone();
+                let cmd = st.segmenter.on_mark(
+                    at_ms,
+                    OscMarkKind::Start,
+                    None,
+                    cwd.as_deref(),
+                    mark.offset,
+                    plain_off,
+                    b_slice.as_deref(),
+                );
+                st.has_shell_integration = st.segmenter.has_shell_integration();
+                cmd
+            }
+            MarkKind::End => {
+                st.b_to_c_buf = None;
+                let plain_off = st.approx_plain_bytes;
+                let cwd = st.last_cwd.clone();
+                st.segmenter.on_mark(
+                    at_ms,
+                    OscMarkKind::End,
+                    mark.exit,
+                    cwd.as_deref(),
+                    mark.offset,
+                    plain_off,
+                    None,
+                )
+            }
+        };
+        drop(st);
+        if let Some(cmd) = completed_cmd
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let journal = Arc::clone(&self.journal);
+            handle.spawn(async move {
+                journal.terminal_command(cmd).await;
+            });
+        }
     }
 
     /// Run an async incremental `plain.txt` render checkpoint if new raw bytes
@@ -1082,8 +1188,6 @@ impl TerminalRecorder {
             )
         };
 
-        // 232-INTEGRATE(L4): call `osc_segment::CommandSegmenter::on_exit` and persist any open command.
-
         let cap = self.config.max_bytes_per_terminal;
         let max_plain = self.config.max_plain_bytes_per_terminal;
         let summary_bytes = self.config.summary_bytes;
@@ -1195,6 +1299,21 @@ impl TerminalRecorder {
                 )
             }
         };
+
+        let (exit_cmd, has_shell_integration) = {
+            let mut st = lock(&self.state);
+            let cmd = st.segmenter.on_exit(
+                ended_ms,
+                exit_code,
+                total_raw_bytes,
+                total_plain_bytes,
+                "",
+            );
+            (cmd, has_shell_integration || st.segmenter.has_shell_integration())
+        };
+        if let Some(cmd) = exit_cmd {
+            self.journal.terminal_command(cmd).await;
+        }
 
         let fin = TerminalFinalize {
             id: self.id.clone(),
@@ -1398,7 +1517,96 @@ fn last_non_empty_line(s: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::secrets::{Secrets, test_override};
-    use crate::terminal_history::test_spy;
+    use crate::terminal_history::TerminalCommand;
+
+    #[derive(Clone, Debug)]
+    #[allow(dead_code)]
+    enum SpyCall {
+        Upsert(TerminalRecord),
+        MarkVisible(TerminalRecordId, SessionId),
+        Command(TerminalCommand),
+        Checkpoint {
+            id: TerminalRecordId,
+            plain_summary: String,
+        },
+        Finalize(TerminalFinalize),
+    }
+
+    #[derive(Default)]
+    struct SpyJournal {
+        calls: Mutex<Vec<SpyCall>>,
+    }
+
+    impl SpyJournal {
+        fn new() -> Arc<Self> {
+            Arc::new(Self::default())
+        }
+    }
+
+    impl crate::Journal for SpyJournal {
+        fn call_started(&self, _: SessionId, _: &str) -> futures::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+        fn call_finished(
+            &self,
+            _: SessionId,
+            _: &str,
+            _: &crate::ToolOutput,
+        ) -> futures::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+        fn question(&self, _: crate::QuestionRow) -> futures::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+        fn wait(
+            &self,
+            _: Option<crate::WaitRow>,
+            _: SessionId,
+            _: &str,
+        ) -> futures::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+        fn job(&self, _: crate::JobRow) -> futures::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+        fn pty_screen(&self, _: crate::PtyScreenRow) -> futures::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+        fn terminal_upsert(&self, record: TerminalRecord) -> futures::future::BoxFuture<'_, ()> {
+            lock(&self.calls).push(SpyCall::Upsert(record));
+            Box::pin(async {})
+        }
+        fn terminal_mark_visible(
+            &self,
+            id: TerminalRecordId,
+            session: SessionId,
+        ) -> futures::future::BoxFuture<'_, ()> {
+            lock(&self.calls).push(SpyCall::MarkVisible(id, session));
+            Box::pin(async {})
+        }
+        fn terminal_command(&self, cmd: TerminalCommand) -> futures::future::BoxFuture<'_, ()> {
+            lock(&self.calls).push(SpyCall::Command(cmd));
+            Box::pin(async {})
+        }
+        fn terminal_checkpoint(
+            &self,
+            id: TerminalRecordId,
+            plain_summary: String,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: Option<String>,
+            _: PathBuf,
+        ) -> futures::future::BoxFuture<'_, ()> {
+            lock(&self.calls).push(SpyCall::Checkpoint { id, plain_summary });
+            Box::pin(async {})
+        }
+        fn terminal_finalize(&self, fin: TerminalFinalize) -> futures::future::BoxFuture<'_, ()> {
+            lock(&self.calls).push(SpyCall::Finalize(fin));
+            Box::pin(async {})
+        }
+    }
 
     struct FakeVault {
         secret: String,
@@ -1485,14 +1693,15 @@ mod tests {
         let _guard = test_override(Arc::new(FakeVault {
             secret: secret.into(),
         }));
-        let spy = test_spy::install();
+        let spy = SpyJournal::new();
         let dir = crate::test_dir("tlog-ansi-secret");
-        let rec = TerminalRecorder::create(make_init(
+        let mut init = make_init(
             dir.path(),
             TerminalKind::AgentPty,
             TerminalHistoryConfig::default(),
-        ))
-        .unwrap();
+        );
+        init.journal = Arc::clone(&spy) as Arc<dyn crate::Journal>;
+        let rec = TerminalRecorder::create(init).unwrap();
         rec.upsert_initial().await;
         // Secret split by an SGR color code evades raw-byte scrubbing, caught post-render.
         rec.push_raw(b"token: sk-live-\x1b[32m9876543210\x1b[0m\r\n");
@@ -1517,7 +1726,7 @@ mod tests {
         // Journal finalize carried scrubbed plain_summary and raw_compressed = true.
         let calls = lock(&spy.calls).clone();
         let fin = calls.iter().find_map(|c| match c {
-            test_spy::Call::Finalize(f) if f.id == *rec.id() => Some(f.clone()),
+            SpyCall::Finalize(f) if f.id == *rec.id() => Some(f.clone()),
             _ => None,
         });
         let fin = fin.expect("finalize journal call");
@@ -1738,7 +1947,12 @@ mod tests {
         };
         rd.flatten()
             .map(|e| e.path())
-            .filter(|p| p.is_dir())
+            .filter(|p| {
+                p.is_dir()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| TerminalRecordId::parse(n).is_ok())
+            })
             .collect()
     }
 
@@ -1748,8 +1962,12 @@ mod tests {
         use crate::pty::{StartArgs, StartPty};
         use crate::jobs::tests::fixture;
 
-        let spy = test_spy::install();
+        let spy = SpyJournal::new();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
+        fx.jobs
+            .ask(crate::InstallJournal(Arc::clone(&spy) as Arc<dyn crate::Journal>))
+            .await
+            .unwrap();
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
         let out = fx
             .jobs
@@ -1788,7 +2006,7 @@ mod tests {
         );
         let calls = lock(&spy.calls).clone();
         let any_for_session = calls.iter().any(|c| match c {
-            test_spy::Call::Upsert(r) => r.session_id == Some(fx.session),
+            SpyCall::Upsert(r) => r.session_id == Some(fx.session),
             _ => false,
         });
         assert!(!any_for_session, "cell kernel must make 0 terminal journal calls");
@@ -1804,8 +2022,12 @@ mod tests {
         use crate::shell::{ShellArgs, ShellTool};
         use crate::{Tool, ToolCx};
 
-        let spy = test_spy::install();
+        let spy = SpyJournal::new();
         let fx = fixture(Duration::from_secs(5), Duration::from_secs(60)).await;
+        fx.jobs
+            .ask(crate::InstallJournal(Arc::clone(&spy) as Arc<dyn crate::Journal>))
+            .await
+            .unwrap();
         let cx_normal = ToolCx {
             session: fx.session,
             call_id: "call-1".into(),
@@ -1925,7 +2147,7 @@ mod tests {
             calls
                 .into_iter()
                 .find_map(|c| match c {
-                    test_spy::Call::Upsert(r) if r.job_id.as_deref() == Some("own-rec") => Some(r),
+                    SpyCall::Upsert(r) if r.job_id.as_deref() == Some("own-rec") => Some(r),
                     _ => None,
                 })
                 .expect("owner upsert")
@@ -1956,8 +2178,12 @@ mod tests {
             AttachWatcher, OpenOwnerTerminal, Screen, SendArgs, SendInput, Wait, WaitArgs,
         };
 
-        let spy = test_spy::install();
+        let spy = SpyJournal::new();
         let fx = fixture(Duration::from_secs(5), Duration::from_secs(60)).await;
+        fx.jobs
+            .ask(crate::InstallJournal(Arc::clone(&spy) as Arc<dyn crate::Journal>))
+            .await
+            .unwrap();
 
         let open = |id: &str| OpenOwnerTerminal {
             id: Some(id.into()),
@@ -1975,7 +2201,7 @@ mod tests {
             lock(&spy.calls)
                 .iter()
                 .find_map(|c| match c {
-                    test_spy::Call::Upsert(r) if r.job_id.as_deref() == Some(job_id) => {
+                    SpyCall::Upsert(r) if r.job_id.as_deref() == Some(job_id) => {
                         assert!(!r.agent_visible, "{job_id} must start private");
                         Some(r.id.clone())
                     }
@@ -2053,7 +2279,7 @@ mod tests {
         let calls = lock(&spy.calls).clone();
         let has_mark = |tid: &TerminalRecordId, sess: SessionId| {
             calls.iter().any(|c| {
-                matches!(c, test_spy::Call::MarkVisible(id, s) if id == tid && *s == sess)
+                matches!(c, SpyCall::MarkVisible(id, s) if id == tid && *s == sess)
             })
         };
         assert!(has_mark(&t_attach, s_attach), "AttachWatcher must mark visible");
@@ -2073,8 +2299,12 @@ mod tests {
         use crate::jobs::tests::fixture;
         use crate::pty::{OpenOwnerTerminal, OwnerTerminalInput};
 
-        let spy = test_spy::install();
+        let spy = SpyJournal::new();
         let fx = fixture(Duration::from_secs(5), Duration::from_secs(60)).await;
+        fx.jobs
+            .ask(crate::InstallJournal(Arc::clone(&spy) as Arc<dyn crate::Journal>))
+            .await
+            .unwrap();
         fx.jobs
             .ask(OpenOwnerTerminal {
                 id: Some("own-pw".into()),
@@ -2093,7 +2323,7 @@ mod tests {
         let tid = lock(&spy.calls)
             .iter()
             .find_map(|c| match c {
-                test_spy::Call::Upsert(r) if r.job_id.as_deref() == Some("own-pw") => {
+                SpyCall::Upsert(r) if r.job_id.as_deref() == Some("own-pw") => {
                     Some(r.id.clone())
                 }
                 _ => None,

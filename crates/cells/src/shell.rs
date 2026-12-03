@@ -688,7 +688,7 @@ async fn watch(mut w: Watch) {
 
 async fn on_mark(shared: &Shared, m: Mark, cut: &mut LiveCut) {
     match m.kind {
-        MarkKind::Ready => {}
+        MarkKind::Ready | MarkKind::PromptEnd => {}
         MarkKind::Cwd => *shared.cwd.lock() = m.cwd,
         MarkKind::Start => {
             let sink = {

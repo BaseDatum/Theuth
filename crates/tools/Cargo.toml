@@ -45,7 +45,7 @@ jsonschema = { workspace = true }
 image = { workspace = true, features = ["jpeg", "gif", "webp"] }
 base64 = { workspace = true }
 ec4rs = { workspace = true }  # 193 §3 .editorconfig
-zstd = "0.13"  # 232-MIRROR(L1): switch to `zstd = { workspace = true }` once L1 adds it to root Cargo.toml
+zstd = { workspace = true }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 brush-core = { workspace = true }

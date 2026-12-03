@@ -293,6 +293,10 @@ pub struct TerminalRecord {
     pub kind: TerminalKind,
     /// Mesh engine id where the process ran and where `<data_dir>/terminals/<id>/` lives (`""` on lone engine).
     pub engine: String,
+    /// Who opened this terminal (`Actor::Owner` for `OwnerPty`, `Actor::Session { id, engine }`
+    /// for `AgentPty` / `ShellJob`). Derived from `(kind, session_id, engine)` on read so it
+    /// never drifts from the SQLite columns.
+    pub opener: Actor,
     /// Owning session for `AgentPty` / `ShellJob`; `None` for `OwnerPty`.
     pub session_id: Option<SessionId>,
     /// Live job/shell id on the owning engine (`"j3"`, `"main"`, etc.).
@@ -345,6 +349,20 @@ pub struct TerminalRecord {
     pub plain_summary: String,
     /// Updated unix ms (monotonic).
     pub updated_ms: i64,
+}
+
+impl TerminalRecord {
+    /// Derive [`Actor`] opener canonically from `(kind, session_id, engine)` per contract §1.
+    pub fn derive_opener(kind: TerminalKind, session_id: Option<SessionId>, engine: &str) -> Actor {
+        match (kind, session_id) {
+            (TerminalKind::OwnerPty, _) => Actor::Owner,
+            (_, Some(id)) => Actor::Session {
+                id,
+                engine: engine.to_owned(),
+            },
+            (_, None) => Actor::Owner,
+        }
+    }
 }
 
 /// One segmented command inside a terminal (`terminal_commands` table).

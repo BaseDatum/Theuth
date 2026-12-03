@@ -2405,13 +2405,35 @@ impl Message<Launch<StartPty>> for Jobs {
             dir.join(format!("{id}.log"))
         };
         let legacy_log = recorder.is_none().then_some(log_path.as_path());
+        // 234 §4.1: inject spawn-time OSC 133/7 hooks on non-cell agent PTYs when
+        // `terminals.history.shell_integration` is true (never touches user dotfiles).
+        let (base_program, base_argv) = match &m.program {
+            Some((path, argv)) => (path.clone(), argv.clone()),
+            None => platform::pty_command(&m.args.command, m.pty_shell.as_deref()),
+        };
+        let wrapped = if !cell && self.history_config.shell_integration {
+            crate::shell_registry::prepare_shell_spawn(
+                base_program,
+                base_argv,
+                &self.rt.data_dir,
+                true,
+            )
+        } else {
+            crate::shell_registry::ShellSpawn {
+                program: base_program,
+                args: base_argv,
+                extra_env: Vec::new(),
+                shell_integration_active: false,
+            }
+        };
+        let resolved_program = (wrapped.program, wrapped.args);
         let s = spawn(
             &dir,
             legacy_log,
             &m.args,
             &m.cwd,
-            m.pty_shell.as_deref(),
-            m.program.as_ref(),
+            &resolved_program,
+            &wrapped.extra_env,
             cell,
         )
         .map_err(|e| format!("{e:#}"))?;
@@ -2837,8 +2859,23 @@ impl Message<OpenOwnerTerminal> for Jobs {
             .as_ref()
             .map(|r| r.raw_path().to_path_buf())
             .unwrap_or_default();
-        let s = spawn_owner(&program, &argv, &cwd, m.rows, m.cols)
-            .map_err(|e| format!("open terminal: {e:#}"))?;
+        // 234 §4.1: inject spawn-time OSC 133/7 hooks on owner terminals when
+        // `terminals.history.shell_integration` is true (never touches user dotfiles).
+        let shell_spawn = crate::shell_registry::prepare_shell_spawn(
+            program,
+            argv,
+            &self.rt.data_dir,
+            self.history_config.shell_integration,
+        );
+        let s = spawn_owner(
+            &shell_spawn.program,
+            &shell_spawn.args,
+            &shell_spawn.extra_env,
+            &cwd,
+            m.rows,
+            m.cols,
+        )
+        .map_err(|e| format!("open terminal: {e:#}"))?;
         if let Some(rec) = &recorder {
             rec.upsert_initial().await;
         }
@@ -3770,8 +3807,8 @@ fn spawn(
     log_path: Option<&Path>,
     args: &StartArgs,
     cwd: &Path,
-    pty_shell: Option<&Path>,
-    program: Option<&(PathBuf, Vec<String>)>,
+    program: &(PathBuf, Vec<String>),
+    extra_env: &[(String, String)],
     cell: bool,
 ) -> anyhow::Result<Spawned> {
     let file = match log_path {
@@ -3793,24 +3830,16 @@ fn spawn(
         pixel_width: 0,
         pixel_height: 0,
     })?;
-    let mut cmd = match program {
-        Some((path, argv)) => {
-            let mut cmd = CommandBuilder::new(path);
-            cmd.args(argv);
-            cmd
-        }
-        None => {
-            let (program, argv) = platform::pty_command(&args.command, pty_shell);
-            let mut cmd = CommandBuilder::new(program);
-            cmd.args(argv);
-            cmd
-        }
-    };
+    let mut cmd = CommandBuilder::new(&program.0);
+    cmd.args(&program.1);
     cmd.cwd(cwd);
     if cell {
         cmd.env_clear();
     }
     cmd.env("TERM", "xterm-256color");
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
     for (k, v) in args.env.iter().flatten() {
         cmd.env(k, v);
     }
@@ -3852,6 +3881,7 @@ struct SpawnedOwner {
 fn spawn_owner(
     program: &Path,
     argv: &[String],
+    extra_env: &[(String, String)],
     cwd: &Path,
     rows: u16,
     cols: u16,
@@ -3868,6 +3898,9 @@ fn spawn_owner(
     cmd.env_remove(AGENT_PTY_ENV);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
     let child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
     let pid = child

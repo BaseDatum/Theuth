@@ -929,6 +929,7 @@ mod tests {
             kind: None,
             call_id: None,
             log_bytes: None,
+            terminal_id: None,
         }
     }
 

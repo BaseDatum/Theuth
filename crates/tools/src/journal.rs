@@ -16,9 +16,7 @@ use serde_json::Value;
 use crate::ToolOutput;
 use crate::jobs::{JobExit, JobId};
 
-// 232-MIRROR(L1): expose terminal_history from journal until L2 adds `pub mod terminal_history;` to crates/tools/src/lib.rs.
-#[path = "terminal_history.rs"]
-pub mod terminal_history;
+use crate::terminal_history;
 
 /// What the agent's store records on behalf of this crate (§10.2). Every
 /// method is fire-and-forget from the caller's point of view: a failed write

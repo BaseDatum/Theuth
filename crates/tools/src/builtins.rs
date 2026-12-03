@@ -148,6 +148,7 @@ pub const CATEGORIES: &[CategoryDef] = &[
             "cell_output",
             "interpreters",
             "node_shell",
+            "terminal_read",
         ],
         prefixes: &[],
     },

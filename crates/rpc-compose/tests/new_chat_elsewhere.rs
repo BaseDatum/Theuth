@@ -198,6 +198,7 @@ fn target(seen: Seen) -> jsonrpsee::Methods {
                 kind: Some("shell".into()),
                 call_id: Some("owner-call".into()),
                 log_bytes: Some(12),
+                terminal_id: None,
             }])
         },
     )

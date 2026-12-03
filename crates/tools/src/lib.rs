@@ -52,6 +52,8 @@ pub mod images;
 pub mod jobs;
 pub mod journal;
 pub mod mcp;
+pub mod osc_hooks;
+pub mod osc_segment;
 pub mod proctree;
 pub mod pty;
 pub mod registry;
@@ -64,9 +66,7 @@ pub mod secrets;
 #[cfg(not(target_os = "ios"))]
 pub mod shell;
 pub mod shell_registry;
-// 232-MIRROR(L2): replace with `pub mod terminal_history;` once L1 merges.
-pub mod terminal_history_mirror;
-pub use terminal_history_mirror as terminal_history;
+pub mod terminal_history;
 pub mod terminal_log;
 #[cfg(all(test, not(target_os = "ios")))]
 mod terminal_parity_tests;
