@@ -81,22 +81,23 @@ pub async fn extract(ctx: &Ctx, row: &SourceRow) -> anyhow::Result<Extracted> {
     } else {
         Cow::Owned(PathBuf::from(format!("{name}.{ext}")))
     };
+    let byte_len = bytes.len() as u64;
     let kind = tools::doc::detect(&bytes, Some(path_hint.as_ref()));
+    let pages = matches!(kind, Some(Kind::Doc(Format::Pdf)))
+        .then(|| pdf_pages(&bytes))
+        .flatten();
     let markdown = match kind {
-        Some(k) => tools::doc::to_markdown_with_images(bytes.clone(), k, &ctx.data_dir)
+        Some(k) => tools::doc::to_markdown_with_images(bytes, k, &ctx.data_dir)
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?,
         None if TEXT_EXTS.contains(&ext.as_str()) => String::from_utf8_lossy(&bytes).into_owned(),
         None => anyhow::bail!("{}", unsupported(ext)),
     };
-    let pages = matches!(kind, Some(Kind::Doc(Format::Pdf)))
-        .then(|| pdf_pages(&bytes))
-        .flatten();
     Ok(Extracted {
         markdown,
         title: Some(name.clone()),
         meta: serde_json::json!({ "name": name, "ext": ext }),
-        bytes: Some(bytes.len() as u64),
+        bytes: Some(byte_len),
         pages,
         duration_ms: None,
         blob: Some(blob),
@@ -116,6 +117,14 @@ pub async fn load(ctx: &Ctx, row: &SourceRow) -> anyhow::Result<(Vec<u8>, String
         .blob
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("{name}: the original is not on this engine (no blob)"))?;
+    let meta = tokio::fs::metadata(from)
+        .await
+        .with_context(|| format!("read {from}"))?;
+    anyhow::ensure!(
+        meta.len() <= ctx.cfg.max_source_bytes,
+        "{}",
+        too_large(meta.len(), ctx.cfg.max_source_bytes)
+    );
     let bytes = tokio::fs::read(from)
         .await
         .with_context(|| format!("read {from}"))?;
@@ -254,5 +263,44 @@ mod tests {
             ex.markdown
         );
         assert_eq!(ex.pages, None);
+
+        // PDF extract computes pages and byte length without cloning bytes.
+        let pdf_path = dir.path().join("two-pages.pdf");
+        std::fs::write(&pdf_path, PDF).unwrap();
+        let (pdf_origin, pdf_refusal) = preflight(&ctx, &pdf_path).await.unwrap();
+        assert_eq!(pdf_refusal, None);
+        let pdf_row = SourceRow {
+            id: crate::meta::DocId::new(),
+            origin: pdf_origin,
+            status: crate::notebook::SourceStatus::New,
+            error: None,
+            attempts: 0,
+            blob: Some(pdf_path.to_string_lossy().into_owned()),
+            fetched_ms: None,
+            content_sha: None,
+            changed_since: None,
+            bytes: None,
+            words: None,
+            duration_ms: None,
+            pages: None,
+            meta: serde_json::Value::Null,
+            insights: 0,
+        };
+        let pdf_ex = extract(&ctx, &pdf_row).await.unwrap();
+        assert_eq!(pdf_ex.pages, Some(2));
+        assert_eq!(pdf_ex.bytes, Some(PDF.len() as u64));
+
+        // load() rejects files exceeding max_source_bytes via metadata before reading.
+        let huge = dir.path().join("huge.pdf");
+        std::fs::File::create(&huge)
+            .unwrap()
+            .set_len(ctx.cfg.max_source_bytes + 1)
+            .unwrap();
+        let huge_row = SourceRow {
+            blob: Some(huge.to_string_lossy().into_owned()),
+            ..pdf_row
+        };
+        let err = load(&ctx, &huge_row).await.unwrap_err().to_string();
+        assert!(err.starts_with("413"), "{err}");
     }
 }

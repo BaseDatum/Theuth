@@ -214,8 +214,8 @@ impl Tool for ReadTool {
             doc.as_deref(),
         );
 
-        let bytes = match tokio::fs::read(&art.path).await {
-            Ok(b) => b,
+        let meta = match tokio::fs::metadata(&art.path).await {
+            Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(ToolOutput::err(format!(
                     "[artifact_read {shown}]: blob missing"
@@ -265,7 +265,54 @@ impl Tool for ReadTool {
                 } else {
                     Path::new(&art.name)
                 };
+                if meta.len() > tools::doc::MAX_BYTES as u64 {
+                    let is_doc_ext = art.kind == Kind::Pdf
+                        || hint
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(str::to_ascii_lowercase)
+                            .is_some_and(|e| tools::doc::extensions().contains(&e.as_str()));
+                    if is_doc_ext {
+                        let err = tools::doc::DocError::TooLarge {
+                            bytes: usize::try_from(meta.len()).unwrap_or(usize::MAX),
+                            max: tools::doc::MAX_BYTES,
+                        };
+                        return Ok(ToolOutput::err(format!("{shown}: {err}")));
+                    }
+                    if art.kind == Kind::File {
+                        let header = read_header_async(&art.path, 512).await?;
+                        if tools::doc::detect(&header, Some(hint)).is_some() {
+                            let err = tools::doc::DocError::TooLarge {
+                                bytes: usize::try_from(meta.len()).unwrap_or(usize::MAX),
+                                max: tools::doc::MAX_BYTES,
+                            };
+                            return Ok(ToolOutput::err(format!("{shown}: {err}")));
+                        }
+                        if header.contains(&0) {
+                            return Ok(ToolOutput::ok(format!(
+                                "[artifact_read {shown}: binary, {}; not readable as text]",
+                                platform::fmt::bytes(art.bytes)
+                            )));
+                        }
+                    }
+                }
+                let bytes = match tokio::fs::read(&art.path).await {
+                    Ok(b) => b,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(ToolOutput::err(format!(
+                            "[artifact_read {shown}]: blob missing"
+                        )));
+                    }
+                    Err(e) => anyhow::bail!("{}: {e}", art.path.display()),
+                };
                 let (note, text) = if let Some(kind) = tools::doc::detect(&bytes, Some(hint)) {
+                    if bytes.len() > tools::doc::MAX_BYTES {
+                        let err = tools::doc::DocError::TooLarge {
+                            bytes: bytes.len(),
+                            max: tools::doc::MAX_BYTES,
+                        };
+                        return Ok(ToolOutput::err(format!("{shown}: {err}")));
+                    }
                     let md = match tools::doc::to_markdown_with_images(
                         bytes,
                         kind,
@@ -311,6 +358,19 @@ impl Tool for ReadTool {
             }
         }
     }
+}
+
+async fn read_header_async(path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt as _;
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let mut buf = Vec::with_capacity(limit);
+    file.take(limit as u64)
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    Ok(buf)
 }
 
 fn doc_kind_label(kind: tools::doc::Kind) -> String {
@@ -1614,7 +1674,7 @@ mod tests {
                     artifact: "call-bad-docx".into(),
                     ..ReadArgs::default()
                 },
-                cx,
+                cx.clone(),
             )
             .await
             .unwrap();
@@ -1625,6 +1685,43 @@ mod tests {
         );
         assert!(
             !out.content.contains("not readable as text"),
+            "{}",
+            out.content
+        );
+
+        // 3. Oversized document blob (> tools::doc::MAX_BYTES) is refused via metadata before reading.
+        let big_docx = src_dir.join("huge.docx");
+        std::fs::write(&big_docx, b"placeholder").unwrap();
+        let shown_big = state
+            .show(
+                cx.session,
+                "call-big-docx".into(),
+                ShowArgs {
+                    path: Some(big_docx),
+                    ..ShowArgs::default()
+                },
+            )
+            .await
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&shown_big.artifact.path)
+            .unwrap()
+            .set_len(tools::doc::MAX_BYTES as u64 + 1)
+            .unwrap();
+        let out = read_tool
+            .call(
+                ReadArgs {
+                    artifact: "call-big-docx".into(),
+                    ..ReadArgs::default()
+                },
+                cx,
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error, "oversized .docx must error: {}", out.content);
+        assert!(
+            out.content.contains("exceeds the 32 MB conversion cap"),
             "{}",
             out.content
         );
