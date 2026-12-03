@@ -1,5 +1,5 @@
 import { Link, getRouteApi } from '@tanstack/react-router'
-import { Blocks, Circle, CornerLeftUp, FolderKanban, Hourglass, ListTree, Network, Play, Plus } from 'lucide-react'
+import { Blocks, Circle, CornerLeftUp, Hourglass, ListTree, Network, Play, Plus, Pyramid } from 'lucide-react'
 import { type MutableRefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
@@ -187,7 +187,7 @@ export function Board() {
         {project !== '' && projectPage && (
           <Button asChild variant="ghost" size="icon-sm" aria-label={`Open project ${project}`} title="Project page">
             <Link to="/projects/$name" params={{ name: project }}>
-              <FolderKanban />
+              <Pyramid />
             </Link>
           </Button>
         )}

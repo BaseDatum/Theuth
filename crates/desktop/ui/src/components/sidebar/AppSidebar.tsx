@@ -7,7 +7,7 @@ import { requirements as costsRequirements } from '@/components/costs/requiremen
 import { secretsRequirements } from '@/components/library/requirements'
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Bot, ChartColumn, FolderKanban, Inbox, Lock, Megaphone, PanelLeft, Settings, SquareCheckBig, SquarePen } from 'lucide-react'
+import { ChartColumn, Feather, Inbox, Lock, Megaphone, PanelLeft, Pyramid, Settings, SquareCheckBig, SquarePen } from 'lucide-react'
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
 import { Button } from '@/components/ui/button'
@@ -389,7 +389,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 }}
               >
                 <Link to={agentsTab.to} aria-label="Agents" className={RAIL_ITEM} data-active={section === 'agents' || undefined} data-tour="nav-agents" {...dragAgents}>
-                  <Bot />
+                  <Feather />
                 </Link>
               </RailTip>
             )}
@@ -403,7 +403,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 }}
               >
                 <Link to={projectsTab.to} aria-label="Projects" className={RAIL_ITEM} data-active={section === 'projects' || undefined} data-tour="nav-projects" {...dragProjects}>
-                  <FolderKanban />
+                  <Pyramid />
                 </Link>
               </RailTip>
             )}
@@ -564,7 +564,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           {agentsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-agents">
             <SidebarMenuButton asChild isActive={section === 'agents'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to={agentsTab.to} {...dragAgents}>
-                <Bot /> Agents
+                <Feather /> Agents
               </Link>
             </SidebarMenuButton>
             <SidebarRowActions
@@ -577,7 +577,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           {projectsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-projects">
             <SidebarMenuButton asChild isActive={section === 'projects'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to={projectsTab.to} {...dragProjects}>
-                <FolderKanban /> Projects
+                <Pyramid /> Projects
               </Link>
             </SidebarMenuButton>
             <SidebarRowActions

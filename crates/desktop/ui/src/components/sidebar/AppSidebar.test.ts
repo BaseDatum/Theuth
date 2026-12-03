@@ -130,6 +130,13 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
   expect(taskBtn.querySelector('.lucide-square-check-big')).not.toBeNull()
   expect(taskBtn.querySelector('.lucide-plus')).toBeNull()
   expect(taskBtn.querySelector('span.relative')).toBeNull()
+  // Agents row uses Feather icon; Projects row uses Pyramid icon.
+  const agentsRow = row('Agents').item
+  expect(agentsRow.querySelector('.lucide-feather')).not.toBeNull()
+  expect(agentsRow.querySelector('.lucide-bot')).toBeNull()
+  const projectsRow = row('Projects').item
+  expect(projectsRow.querySelector('.lucide-pyramid')).not.toBeNull()
+  expect(projectsRow.querySelector('.lucide-folder-kanban')).toBeNull()
   // Library row keeps its tour anchor.
   expect(row('Library').item.getAttribute('data-tour')).toBe('nav-library')
 
@@ -153,6 +160,12 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
   expect(railTaskBtn.querySelector('.lucide-square-check-big')).not.toBeNull()
   expect(railTaskBtn.querySelector('.lucide-plus')).toBeNull()
   expect(railTaskBtn.querySelector('span.relative')).toBeNull()
+  const railAgentsLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Agents"]')!
+  expect(railAgentsLink.querySelector('.lucide-feather')).not.toBeNull()
+  expect(railAgentsLink.querySelector('.lucide-bot')).toBeNull()
+  const railProjectsLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Projects"]')!
+  expect(railProjectsLink.querySelector('.lucide-pyramid')).not.toBeNull()
+  expect(railProjectsLink.querySelector('.lucide-folder-kanban')).toBeNull()
   expect(document.querySelector('nav[aria-label="Sidebar"] > button[aria-label="Library"]')?.getAttribute('data-tour')).toBe('nav-library')
   const railVaultLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')!
   expect(railVaultLink).not.toBeNull()
