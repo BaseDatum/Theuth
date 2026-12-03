@@ -992,19 +992,22 @@ impl Fetcher {
             if let Some(f) = tools::images::sniff(&raw) {
                 return Err(unsupported(Some(f.to_mime_type())));
             }
-            // A document body (PDF, Office, …) is rendered with anydoc (20 §2.3);
-            // a truncated container is unparseable, so it is refused, not half-read.
+            // A document or email body (PDF, Office, ODF, RTF, EPUB, EML, MBOX, MSG) is
+            // rendered via `tools::doc::detect` + `convert_any` (20 §2.3); a truncated
+            // container is unparseable, so it is refused, not half-read.
             // The sniff runs before `is_binary` for octet-stream/zip (§6.1 w2).
-            if let Some(fmt) = tools::doc::format(&raw) {
+            if let Some(kind) = detect_doc(&raw, ct, &hop.url) {
+                let label = doc_kind_label(kind);
                 if body_truncated {
                     return Err(FetchError::Failed(format!(
-                        "{fmt:?} larger than max_fetch_bytes ({}); not converted",
+                        "{label} larger than max_fetch_bytes ({}); not converted",
                         self.max_bytes
                     )));
                 }
-                let md = tools::doc::to_markdown(raw, fmt)
+                let converted = tools::doc::convert_any(raw, kind)
                     .await
-                    .map_err(|e| FetchError::Failed(format!("{fmt:?}: {e}")))?;
+                    .map_err(|e| FetchError::Failed(format!("{label}: {e}")))?;
+                let md = converted.markdown;
                 let title = text::first_heading(&md);
                 let w = window(&md, &md, format, opts);
                 return Ok(FetchResponse {
@@ -1178,4 +1181,74 @@ fn looks_like_html(body: &str) -> bool {
         .collect::<String>()
         .to_ascii_lowercase();
     head.contains("<html") || head.contains("<!doctype html") || head.contains("<body")
+}
+
+fn ct_doc_hint(ct: Option<&str>) -> Option<&'static str> {
+    match ct? {
+        "message/rfc822" => Some("file.eml"),
+        "application/mbox" => Some("file.mbox"),
+        "application/vnd.ms-outlook" => Some("file.msg"),
+        "application/pdf" => Some("file.pdf"),
+        "application/rtf" | "text/rtf" => Some("file.rtf"),
+        "application/epub+zip" => Some("file.epub"),
+        "application/msword" => Some("file.doc"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
+            Some("file.docx")
+        }
+        "application/vnd.ms-excel" => Some("file.xls"),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("file.xlsx"),
+        "application/vnd.ms-powerpoint" => Some("file.ppt"),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {
+            Some("file.pptx")
+        }
+        "application/vnd.oasis.opendocument.text" => Some("file.odt"),
+        "application/vnd.oasis.opendocument.spreadsheet" => Some("file.ods"),
+        "application/vnd.oasis.opendocument.presentation" => Some("file.odp"),
+        _ => None,
+    }
+}
+
+fn detect_doc(raw: &[u8], ct: Option<&str>, url: &Url) -> Option<tools::doc::Kind> {
+    if let Some(hint) = ct_doc_hint(ct) {
+        return tools::doc::detect(raw, Some(std::path::Path::new(hint)));
+    }
+    // Do not let a URL extension like `/blob/main/sample.eml` hijack an HTML/JSON page,
+    // while still allowing byte-sniffed PDFs/Office files through.
+    let url_hint = (!matches!(
+        ct,
+        Some("text/html" | "application/xhtml+xml" | "application/json")
+    ))
+    .then(|| std::path::Path::new(url.path()));
+    tools::doc::detect(raw, url_hint)
+}
+
+fn doc_kind_label(kind: tools::doc::Kind) -> String {
+    match kind {
+        tools::doc::Kind::Doc(fmt) => format!("{fmt:?}"),
+        tools::doc::Kind::Email(em) => format!("{em:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_doc_handles_eml_by_url_and_content_type_without_hijacking_html() {
+        let eml_bytes = b"From: alice@example.com\r\nSubject: Hello\r\n\r\nBody\r\n";
+        let eml_url = Url::parse("https://example.com/archive/msg.eml").unwrap();
+        assert_eq!(
+            detect_doc(eml_bytes, Some("text/plain"), &eml_url),
+            Some(tools::doc::Kind::Email(tools::doc::EmailKind::Eml))
+        );
+
+        let generic_url = Url::parse("https://example.com/download?id=42").unwrap();
+        assert_eq!(
+            detect_doc(eml_bytes, Some("message/rfc822"), &generic_url),
+            Some(tools::doc::Kind::Email(tools::doc::EmailKind::Eml))
+        );
+
+        let html_bytes = b"<!doctype html><html><body>viewer page</body></html>";
+        assert_eq!(detect_doc(html_bytes, Some("text/html"), &eml_url), None);
+    }
 }

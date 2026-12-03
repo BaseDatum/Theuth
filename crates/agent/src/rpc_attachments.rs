@@ -8,14 +8,15 @@ use rpc_core::failed;
 /// `.svg` (a saved diagram) shares the cap.
 pub const MAX_IMAGE: usize = 5 * 1024 * 1024;
 
-/// Largest decoded PDF `put_attachment` accepts (20 §2.5: Anthropic's 32 MB).
-pub const MAX_PDF: usize = 32 * 1024 * 1024;
+/// Largest decoded PDF / document `put_attachment` accepts (20 §2.5: 32 MiB,
+/// shared with `tools::doc::MAX_BYTES`).
+pub const MAX_PDF: usize = tools::doc::MAX_BYTES;
 
 /// Largest decoded audio note `put_attachment` accepts (45 §7.1).
 pub const MAX_AUDIO: usize = 16 * 1024 * 1024;
 
-/// Largest decoded generic attachment `put_attachment` accepts (same cap as PDF).
-pub const MAX_GENERIC: usize = 32 * 1024 * 1024;
+/// Largest decoded generic attachment `put_attachment` accepts (same cap as documents).
+pub const MAX_GENERIC: usize = tools::doc::MAX_BYTES;
 
 /// Longest accepted file extension (ASCII alphanumeric only; empty allowed for
 /// extensionless names like `Makefile` or `LICENSE`).
@@ -36,13 +37,15 @@ pub fn is_image_ext(ext: &str) -> bool {
 }
 
 /// Decoded byte cap for an attachment with extension `ext` (UI parity: images/svg 5 MiB,
-/// audio 16 MiB, PDFs and generic files 32 MiB).
+/// audio 16 MiB, documents (`tools::doc::extensions()`) and generic files `tools::doc::MAX_BYTES`).
 pub fn cap_for_ext(ext: &str) -> usize {
-    if is_image_ext(ext) {
+    let lower = ext.to_ascii_lowercase();
+    if is_image_ext(&lower) {
         MAX_IMAGE
+    } else if tools::doc::extensions().contains(&lower.as_str()) {
+        tools::doc::MAX_BYTES
     } else {
-        match ext.to_ascii_lowercase().as_str() {
-            "pdf" => MAX_PDF,
+        match lower.as_str() {
             "m4a" | "mp4" | "webm" | "ogg" | "opus" | "mp3" | "wav" => MAX_AUDIO,
             _ => MAX_GENERIC,
         }
@@ -76,4 +79,27 @@ pub fn decode_attachment(bytes: String, ext: &str) -> RpcResult<Vec<u8>> {
         .map_err(|e| failed(format!("bad base64: {e}")))?;
     validate_attachment(bytes.len(), ext).map_err(failed)?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn document_and_email_extensions_share_tools_doc_max_bytes() {
+        for ext in tools::doc::extensions() {
+            assert_eq!(
+                cap_for_ext(ext),
+                tools::doc::MAX_BYTES,
+                "extension .{ext} must share tools::doc::MAX_BYTES"
+            );
+            assert!(validate_attachment(tools::doc::MAX_BYTES, ext).is_ok());
+            assert!(validate_attachment(tools::doc::MAX_BYTES + 1, ext).is_err());
+        }
+        assert_eq!(cap_for_ext("eml"), tools::doc::MAX_BYTES);
+        assert_eq!(cap_for_ext("mbox"), tools::doc::MAX_BYTES);
+        assert_eq!(cap_for_ext("msg"), tools::doc::MAX_BYTES);
+        assert_eq!(cap_for_ext("png"), MAX_IMAGE);
+        assert_eq!(cap_for_ext("mp3"), MAX_AUDIO);
+    }
 }

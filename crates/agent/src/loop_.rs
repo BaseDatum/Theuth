@@ -12056,8 +12056,8 @@ fn aux_conversation(session: SessionId) -> SessionId {
     SessionId(Uuid::from_bytes(bytes))
 }
 
-/// Largest PDF sent as a native document part (20 §2.5: Anthropic's 32 MB).
-const MAX_PDF_BYTES: u64 = 32 * 1024 * 1024;
+/// Largest PDF sent as a native document part (20 §2.5: 32 MiB, shared with `tools::doc::MAX_BYTES`).
+const MAX_PDF_BYTES: u64 = tools::doc::MAX_BYTES as u64;
 
 /// The user message for one input: view blocks, user text, then one part per
 /// attached file (image/PDF binary, inlined text/rendered document, or bare
@@ -12093,12 +12093,13 @@ async fn user_message(
 ///    `ContentPart::Binary` via `tools::images::for_provider`; unsupported
 ///    raster formats (`tools::images::unsupported_kind`: BMP/TIFF/HEIC/AVIF/ICO)
 ///    become a path pointer.
-/// 2. PDF (`%PDF` header or `application/pdf`): ≤ 32 MB → native document
-///    `ContentPart::Binary`; over 32 MB → path pointer.
-/// 3. Documents (`tools::doc::format` + `tools::doc::to_markdown` for
-///    docx/pptx/xlsx/odt/rtf/epub): if conversion succeeds and the Markdown fits
-///    within `tools::fs::MAX_BYTES` (64 KiB), inline as fenced `md` text; else
-///    path pointer. Checked before archives so `.docx` is not treated as zip.
+/// 2. PDF (`%PDF` header or `application/pdf`): ≤ `tools::doc::MAX_BYTES` (32 MiB)
+///    → native document `ContentPart::Binary`; over 32 MiB → conversion error note.
+/// 3. Documents & email (`tools::doc::detect` + `tools::doc::to_markdown_with_images`
+///    for docx/pptx/xlsx/odt/rtf/epub/eml/mbox/msg): converted to Markdown and inlined
+///    as fenced `md` text (truncated with a note if over `tools::doc::MAX_INLINE_MARKDOWN`);
+///    conversion errors become `the user attached: <path> (could not convert: <error>)`.
+///    Checked before archives so OOXML/ODF/EPUB ZIP containers are not treated as zip.
 /// 4. Archives (zip/tar/gz/bz2/xz/zst/7z/rar/dmg/iso/… by suffix, MIME, or
 ///    magic bytes): path pointer only, checked before any UTF-8 sniff.
 /// 5. Text (SVG, HTML, Markdown, JSON, YAML, TOML, XML, source files, `text/*`,
@@ -12108,7 +12109,7 @@ async fn user_message(
 pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
     enum Action {
         Done(ContentPart),
-        ConvertDoc(Vec<u8>, tools::doc::Format),
+        ConvertDoc(Vec<u8>, tools::doc::Kind),
     }
 
     let path = f.to_owned();
@@ -12137,14 +12138,26 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
             return Ok(Action::Done(ContentPart::Text(pointer_line(&path))));
         }
 
-        // 2. PDF: native document part up to 32 MB, else pointer.
+        // 2. PDF: native document part up to 32 MiB, else explicit size error (never a bare pointer).
         if header.starts_with(b"%PDF") || mime == mime_guess::mime::APPLICATION_PDF {
             if file_len > MAX_PDF_BYTES {
-                return Ok(Action::Done(ContentPart::Text(pointer_line(&path))));
+                let err = tools::doc::DocError::TooLarge {
+                    bytes: usize::try_from(file_len).unwrap_or(usize::MAX),
+                    max: tools::doc::MAX_BYTES,
+                };
+                return Ok(Action::Done(ContentPart::Text(conversion_error_line(
+                    &path, &err,
+                ))));
             }
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
             if bytes.len() as u64 > MAX_PDF_BYTES {
-                return Ok(Action::Done(ContentPart::Text(pointer_line(&path))));
+                let err = tools::doc::DocError::TooLarge {
+                    bytes: bytes.len(),
+                    max: tools::doc::MAX_BYTES,
+                };
+                return Ok(Action::Done(ContentPart::Text(conversion_error_line(
+                    &path, &err,
+                ))));
             }
             return Ok(Action::Done(ContentPart::Binary(Binary::from_base64(
                 "application/pdf",
@@ -12153,15 +12166,38 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
             ))));
         }
 
-        // 3. Rich documents (docx/pptx/xlsx/odt/rtf/epub) before archive checks
-        //    so OOXML/ODF/EPUB ZIP containers are not mistaken for zip archives.
-        if file_len <= tools::doc::MAX_BYTES as u64 && looks_like_doc(&header, &path) {
-            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-            if bytes.len() <= tools::doc::MAX_BYTES
-                && let Some(fmt) = tools::doc::format(&bytes)
-                && fmt != tools::doc::Format::Pdf
-            {
-                return Ok(Action::ConvertDoc(bytes, fmt));
+        // 3. Rich documents and email (docx/pptx/xlsx/odt/rtf/epub/eml/mbox/msg) before
+        //    archive checks so OOXML/ODF/EPUB ZIP containers are not mistaken for zip archives.
+        if looks_like_doc(&header, &path) {
+            if file_len > tools::doc::MAX_BYTES as u64 {
+                if has_doc_extension(&path) || tools::doc::detect(&header, Some(&path)).is_some() {
+                    let err = tools::doc::DocError::TooLarge {
+                        bytes: usize::try_from(file_len).unwrap_or(usize::MAX),
+                        max: tools::doc::MAX_BYTES,
+                    };
+                    return Ok(Action::Done(ContentPart::Text(conversion_error_line(
+                        &path, &err,
+                    ))));
+                }
+            } else {
+                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                if bytes.len() > tools::doc::MAX_BYTES {
+                    if has_doc_extension(&path)
+                        || tools::doc::detect(&header, Some(&path)).is_some()
+                    {
+                        let err = tools::doc::DocError::TooLarge {
+                            bytes: bytes.len(),
+                            max: tools::doc::MAX_BYTES,
+                        };
+                        return Ok(Action::Done(ContentPart::Text(conversion_error_line(
+                            &path, &err,
+                        ))));
+                    }
+                } else if let Some(kind) = tools::doc::detect(&bytes, Some(&path))
+                    && kind != tools::doc::Kind::Doc(tools::doc::Format::Pdf)
+                {
+                    return Ok(Action::ConvertDoc(bytes, kind));
+                }
             }
         }
 
@@ -12193,12 +12229,13 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
 
     match action {
         Action::Done(part) => Ok(part),
-        Action::ConvertDoc(bytes, fmt) => match tools::doc::to_markdown(bytes, fmt).await {
-            Ok(md) if md.len() <= tools::fs::MAX_BYTES => {
-                Ok(ContentPart::Text(format_inlined(f, "md", &md)))
+        Action::ConvertDoc(bytes, kind) => {
+            let cache_dir = doc_image_cache_dir(f);
+            match tools::doc::to_markdown_with_images(bytes, kind, &cache_dir).await {
+                Ok(md) => Ok(ContentPart::Text(format_converted_doc(f, &md))),
+                Err(e) => Ok(ContentPart::Text(conversion_error_line(f, &e))),
             }
-            _ => Ok(ContentPart::Text(pointer_line(f))),
-        },
+        }
     }
 }
 
@@ -12255,6 +12292,54 @@ fn format_inlined(path: &Path, info: &str, body: &str) -> String {
     )
 }
 
+fn format_converted_doc(path: &Path, md: &str) -> String {
+    if md.len() <= tools::doc::MAX_INLINE_MARKDOWN {
+        return format_inlined(path, "md", md);
+    }
+    let mut cut = tools::doc::MAX_INLINE_MARKDOWN.min(md.len());
+    while cut > 0 && !md.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let prefix = &md[..cut];
+    let sep = if prefix.is_empty() || prefix.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let body = format!(
+        "{prefix}{sep}[converted document truncated: {cut} of {} bytes shown — read the rest with read_file(\"{}\", offset=…)]",
+        md.len(),
+        path.display()
+    );
+    format_inlined(path, "md", &body)
+}
+
+fn conversion_error_line(path: &Path, err: &dyn std::fmt::Display) -> String {
+    let msg = err.to_string().replace(['\r', '\n'], " ");
+    format!(
+        "{}{} (could not convert: {msg})",
+        crate::context::ATTACHMENT_PREFIX,
+        path.display()
+    )
+}
+
+fn doc_image_cache_dir(path: &Path) -> PathBuf {
+    if let Some(parent) = path.parent()
+        && parent.file_name().is_some_and(|n| n == "attachments")
+        && let Some(root) = parent.parent()
+    {
+        return root.to_path_buf();
+    }
+    std::env::temp_dir().join("theuth")
+}
+
+fn has_doc_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|ext| tools::doc::extensions().contains(&ext.as_str()))
+}
+
 fn looks_like_doc(header: &[u8], path: &Path) -> bool {
     if header.starts_with(b"PK\x03\x04")
         || header.starts_with(b"{\\rtf")
@@ -12262,10 +12347,7 @@ fn looks_like_doc(header: &[u8], path: &Path) -> bool {
     {
         return true;
     }
-    matches!(
-        tools::doc::Format::from_path(path),
-        Some(fmt) if fmt != tools::doc::Format::Pdf
-    )
+    has_doc_extension(path) || tools::doc::detect(header, Some(path)).is_some()
 }
 
 fn is_archive(path: &Path, header: &[u8], mime: &mime_guess::Mime) -> bool {
@@ -16839,9 +16921,15 @@ mod tests {
         f.set_len(MAX_PDF_BYTES + 1).unwrap();
         match attachment_part(&big_pdf).await.unwrap() {
             ContentPart::Text(s) => {
-                assert_eq!(s, format!("the user attached: {}", big_pdf.display()))
+                assert!(
+                    s.starts_with(&format!(
+                        "the user attached: {} (could not convert: ",
+                        big_pdf.display()
+                    )),
+                    "oversized PDF must explain conversion error, not emit a bare pointer: {s}"
+                );
             }
-            other => panic!("expected pointer text for oversized .pdf, got {other:?}"),
+            other => panic!("expected conversion error text for oversized .pdf, got {other:?}"),
         }
 
         // Bubble vs compaction split: user_text_of hides inlined/pointer parts,
@@ -16875,5 +16963,98 @@ mod tests {
         assert_eq!(chips[0].path, Some(md));
         assert_eq!(chips[1].name, "bundle.zip");
         assert_eq!(chips[1].path, Some(zip));
+    }
+
+    #[tokio::test]
+    async fn attachment_part_converts_email_truncates_long_docs_and_reports_errors() {
+        let scratch = crate::test_dir("attach-doc-convert");
+        let dir = scratch.path();
+
+        // 1. Email (.eml) converts to Markdown and is inlined.
+        let eml = dir.join("update.eml");
+        std::fs::write(
+            &eml,
+            "From: Alice <alice@example.com>\r\n\
+             To: Bob <bob@example.com>\r\n\
+             Subject: Launch Checklist\r\n\
+             Date: Thu, 3 Dec 2026 10:00:00 +0000\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             \r\n\
+             All systems go for Friday.\r\n",
+        )
+        .unwrap();
+        match attachment_part(&eml).await.unwrap() {
+            ContentPart::Text(s) => {
+                assert!(
+                    s.starts_with(&format!("the user attached: {}\n\n```md\n", eml.display())),
+                    "{s}"
+                );
+                assert!(s.contains("Launch Checklist"), "{s}");
+                assert!(s.contains("All systems go for Friday."), "{s}");
+                assert!(
+                    crate::context::parse_text_attachment(&s)
+                        .is_some_and(|a| a.inlined && a.path == eml.display().to_string()),
+                    "inlined email must parse cleanly as an attachment chip: {s}"
+                );
+            }
+            other => panic!("expected converted text part for .eml, got {other:?}"),
+        }
+
+        // 2. Converted document over MAX_INLINE_MARKDOWN is truncated with the read_file note.
+        let long_eml = dir.join("long.eml");
+        let long_body = "line of body text for truncation test\n".repeat(2500);
+        assert!(long_body.len() > tools::doc::MAX_INLINE_MARKDOWN);
+        std::fs::write(
+            &long_eml,
+            format!(
+                "From: Alice <alice@example.com>\r\n\
+                 Subject: Long Thread\r\n\
+                 Content-Type: text/plain; charset=utf-8\r\n\
+                 \r\n\
+                 {long_body}"
+            ),
+        )
+        .unwrap();
+        match attachment_part(&long_eml).await.unwrap() {
+            ContentPart::Text(s) => {
+                assert!(
+                    s.starts_with(&format!(
+                        "the user attached: {}\n\n```md\n",
+                        long_eml.display()
+                    )),
+                    "must inline prefix: {}",
+                    &s[..s.len().min(200)]
+                );
+                assert!(
+                    s.contains("[converted document truncated: "),
+                    "missing truncation note"
+                );
+                assert!(
+                    s.contains(&format!(
+                        "bytes shown — read the rest with read_file(\"{}\", offset=…)]",
+                        long_eml.display()
+                    )),
+                    "missing read_file hint in truncation note"
+                );
+                assert!(
+                    crate::context::parse_text_attachment(&s).is_some_and(|a| a.inlined),
+                    "truncated doc must still parse as an inlined attachment"
+                );
+            }
+            other => panic!("expected truncated text part for long .eml, got {other:?}"),
+        }
+
+        // 3. Corrupt document (.docx) produces a conversion error note, never a silent bare pointer.
+        let bad_docx = dir.join("corrupt.docx");
+        std::fs::write(&bad_docx, b"not a valid zip or docx").unwrap();
+        match attachment_part(&bad_docx).await.unwrap() {
+            ContentPart::Text(s) => {
+                let prefix = format!("the user attached: {} (could not convert: ", bad_docx.display());
+                assert!(s.starts_with(&prefix), "expected error note, got: {s}");
+                assert!(s.ends_with(')'), "{s}");
+                assert_ne!(s, format!("the user attached: {}", bad_docx.display()));
+            }
+            other => panic!("expected error text part for corrupt .docx, got {other:?}"),
+        }
     }
 }

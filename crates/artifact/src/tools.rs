@@ -177,7 +177,7 @@ impl Tool for ReadTool {
             .into()
     }
 
-    async fn call(&self, a: ReadArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+    async fn call(&self, a: ReadArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         let call_id = a.artifact.trim();
         let mut found = None;
         for state in self.stores.all() {
@@ -260,16 +260,37 @@ impl Tool for ReadTool {
                 Ok(ToolOutput::ok(s))
             }
             _ => {
-                let (note, text) = match tools::fs::text_of(bytes, &shown).await {
-                    Ok(t) => t,
-                    Err(e) => return Ok(ToolOutput::err(e.to_string())),
+                let hint = if art.path.extension().is_some() {
+                    art.path.as_path()
+                } else {
+                    Path::new(&art.name)
                 };
-                if note.is_none() && text.contains('\u{FFFD}') && art.kind == Kind::File {
-                    return Ok(ToolOutput::ok(format!(
-                        "[artifact_read {shown}: binary, {}; not readable as text]",
-                        platform::fmt::bytes(art.bytes)
-                    )));
-                }
+                let (note, text) = if let Some(kind) = tools::doc::detect(&bytes, Some(hint)) {
+                    let md = match tools::doc::to_markdown_with_images(
+                        bytes,
+                        kind,
+                        &cx.resources.root,
+                    )
+                    .await
+                    {
+                        Ok(md) => md,
+                        Err(e) => return Ok(ToolOutput::err(format!("{shown}: {e}"))),
+                    };
+                    let label = doc_kind_label(kind);
+                    let note = format!(
+                        "[{shown}: {label} rendered as Markdown; offset/limit count Markdown lines]"
+                    );
+                    (Some(note), md)
+                } else {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    if (bytes.contains(&0) || text.contains('\u{FFFD}')) && art.kind == Kind::File {
+                        return Ok(ToolOutput::ok(format!(
+                            "[artifact_read {shown}: binary, {}; not readable as text]",
+                            platform::fmt::bytes(art.bytes)
+                        )));
+                    }
+                    (None, text)
+                };
                 let args = ReadFileArgs {
                     path: art.path.clone(),
                     offset: a.offset,
@@ -289,6 +310,13 @@ impl Tool for ReadTool {
                 )?))
             }
         }
+    }
+}
+
+fn doc_kind_label(kind: tools::doc::Kind) -> String {
+    match kind {
+        tools::doc::Kind::Doc(fmt) => format!("{fmt:?}"),
+        tools::doc::Kind::Email(em) => format!("{em:?}"),
     }
 }
 
@@ -833,7 +861,7 @@ impl DocReadAttachmentTool {
             )));
         }
 
-        // 2. Documents (PDF, Office, ODF, RTF, EPUB) via the same converter `read_file` uses.
+        // 2. Documents and email (PDF, Office, ODF, RTF, EPUB, EML, MBOX, MSG) via `tools::doc`.
         let page_args = ReadFileArgs {
             path: real.clone(),
             offset: a.offset,
@@ -843,16 +871,28 @@ impl DocReadAttachmentTool {
             numbers: true,
             outline: false,
         };
-        if tools::doc::format(&bytes).is_some() {
-            let (note, text) = match tools::fs::text_of(bytes, &a.path).await {
-                Ok(t) => t,
-                Err(e) => return Ok(ToolOutput::err(format!("doc_read_attachment: {e}"))),
+        if let Some(kind) = tools::doc::detect(&bytes, Some(&real)) {
+            let md = match tools::doc::to_markdown_with_images(bytes, kind, &cx.resources.root)
+                .await
+            {
+                Ok(md) => md,
+                Err(e) => {
+                    return Ok(ToolOutput::err(format!(
+                        "doc_read_attachment: {}: {e}",
+                        a.path
+                    )));
+                }
             };
+            let label = doc_kind_label(kind);
+            let note = format!(
+                "[{}: {label} rendered as Markdown; offset/limit count Markdown lines]",
+                a.path
+            );
             return Ok(ToolOutput::ok(tools::fs::paginate(
                 "doc_read_attachment",
                 &a.path,
-                note.as_deref(),
-                &text,
+                Some(&note),
+                &md,
                 &page_args,
                 Vec::new(),
             )?));
@@ -1363,5 +1403,230 @@ mod tests {
             .unwrap();
         assert!(r.is_error, "expected unreferenced refusal: {}", r.content);
         assert!(r.content.contains("not referenced"), "{}", r.content);
+    }
+
+    #[tokio::test]
+    async fn doc_read_attachment_converts_email_and_returns_doc_error_for_corrupt_docx() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let actor = start_doc_actor(&data_dir).await;
+        let attach = DocAttachTool {
+            data_dir: data_dir.clone(),
+        };
+        let reader = DocReadAttachmentTool {
+            data_dir: data_dir.clone(),
+        };
+        let cx = durable_cx(&data_dir);
+
+        let eml_src = src_dir.join("memo.eml");
+        std::fs::write(
+            &eml_src,
+            "From: Alice <alice@example.com>\r\n\
+             To: Bob <bob@example.com>\r\n\
+             Subject: Q4 Budget\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             \r\n\
+             Approve the Q4 infrastructure line item.\r\n",
+        )
+        .unwrap();
+        let eml_v = attach
+            .call(
+                DocAttachArgs {
+                    path: eml_src,
+                    name: None,
+                    doc: None,
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        let eml_rel = eml_v["path"].as_str().unwrap().to_owned();
+        let eml_md = eml_v["markdown"].as_str().unwrap().to_owned();
+
+        let bad_docx_src = src_dir.join("broken.docx");
+        std::fs::write(&bad_docx_src, b"not a zip archive").unwrap();
+        let bad_v = attach
+            .call(
+                DocAttachArgs {
+                    path: bad_docx_src,
+                    name: None,
+                    doc: None,
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        let bad_rel = bad_v["path"].as_str().unwrap().to_owned();
+        let bad_md = bad_v["markdown"].as_str().unwrap().to_owned();
+
+        let created = actor
+            .ask(document::CreateNote {
+                title: "Doc Attach Test".into(),
+                markdown: format!("# Doc Attach Test\n\n{eml_md}\n\n{bad_md}\n"),
+                by: document::Principal::Agent {
+                    session: cx.session.0,
+                },
+                home: document::Homing::Here,
+            })
+            .await
+            .unwrap();
+        let doc_id = created.id.to_string();
+
+        // 1. .eml converts to Markdown with Subject and body.
+        let r = reader
+            .call_with_actor(
+                DocReadAttachmentArgs {
+                    doc: doc_id.clone(),
+                    path: eml_rel,
+                    offset: None,
+                    limit: None,
+                    tail: None,
+                    ranges: None,
+                },
+                cx.clone(),
+                actor.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!r.is_error, "{}", r.content);
+        assert!(r.content.contains("Q4 Budget"), "{}", r.content);
+        assert!(
+            r.content.contains("Approve the Q4 infrastructure line item."),
+            "{}",
+            r.content
+        );
+
+        // 2. Corrupt .docx returns a DocError error instead of binary metadata or raw bytes.
+        let r = reader
+            .call_with_actor(
+                DocReadAttachmentArgs {
+                    doc: doc_id,
+                    path: bad_rel,
+                    offset: None,
+                    limit: None,
+                    tail: None,
+                    ranges: None,
+                },
+                cx,
+                actor,
+            )
+            .await
+            .unwrap();
+        assert!(
+            r.is_error,
+            "corrupt .docx must return DocError, not binary metadata: {}",
+            r.content
+        );
+        assert!(
+            !r.content.contains("not readable as image or text"),
+            "{}",
+            r.content
+        );
+    }
+
+    #[tokio::test]
+    async fn artifact_read_converts_email_and_returns_doc_error_for_corrupt_docx() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let rt = runtime::Runtime::new(figment::Figment::new(), data_dir.clone());
+        let state = Arc::new(
+            crate::State::open(&data_dir, rt, vec![])
+                .await
+                .unwrap(),
+        );
+        let stores = Arc::new(Stores::new(state.clone()));
+        let read_tool = ReadTool { stores };
+        let cx = durable_cx(&data_dir);
+
+        // 1. Show an .eml artifact and read it via artifact_read.
+        let eml_src = src_dir.join("dispatch.eml");
+        std::fs::write(
+            &eml_src,
+            "From: Alice <alice@example.com>\r\n\
+             To: Bob <bob@example.com>\r\n\
+             Subject: Release Notes\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             \r\n\
+             Everything is green for v2.\r\n",
+        )
+        .unwrap();
+        let shown_eml = state
+            .show(
+                cx.session,
+                "call-eml".into(),
+                ShowArgs {
+                    path: Some(eml_src),
+                    ..ShowArgs::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(shown_eml.artifact.kind, Kind::File);
+        assert_eq!(shown_eml.artifact.mime, "message/rfc822");
+
+        let out = read_tool
+            .call(
+                ReadArgs {
+                    artifact: "call-eml".into(),
+                    ..ReadArgs::default()
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("Release Notes"), "{}", out.content);
+        assert!(
+            out.content.contains("Everything is green for v2."),
+            "{}",
+            out.content
+        );
+
+        // 2. Show a corrupt .docx and verify artifact_read returns DocError, not binary metadata.
+        let bad_docx = src_dir.join("corrupt.docx");
+        std::fs::write(&bad_docx, b"\x00\xff\xfe not a valid docx").unwrap();
+        state
+            .show(
+                cx.session,
+                "call-bad-docx".into(),
+                ShowArgs {
+                    path: Some(bad_docx),
+                    ..ShowArgs::default()
+                },
+            )
+            .await
+            .unwrap();
+        let out = read_tool
+            .call(
+                ReadArgs {
+                    artifact: "call-bad-docx".into(),
+                    ..ReadArgs::default()
+                },
+                cx,
+            )
+            .await
+            .unwrap();
+        assert!(
+            out.is_error,
+            "corrupt .docx must return DocError error, not binary metadata: {}",
+            out.content
+        );
+        assert!(
+            !out.content.contains("not readable as text"),
+            "{}",
+            out.content
+        );
     }
 }

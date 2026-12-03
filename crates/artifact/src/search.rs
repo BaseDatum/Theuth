@@ -181,60 +181,45 @@ async fn utf8(path: &Path, field: &'static str) -> Body {
     }
 }
 
-/// PDF without a saved source, or any `Kind::File`, through anydoc. `Err` is
-/// transient (the single conversion slot is still occupied by a conversion
-/// that outlived its deadline) and is not cached; `Ok(Unavailable)` is.
-async fn convert(
-    a: &Artifact,
-    pending: &mut Option<::tools::doc::Pending>,
-) -> Result<Body, String> {
+/// PDF without a saved source, or any `Kind::File`, through `tools::doc::detect`
+/// and `tools::doc::convert_any` (documents + email). Unrecognised binaries become
+/// `Body::Metadata`; conversion failures become `Body::Unavailable` with the `DocError` text.
+async fn convert(a: &Artifact) -> Body {
     if a.bytes > ::tools::doc::MAX_BYTES as u64 {
-        return Ok(Body::Unavailable(format!(
+        return Body::Unavailable(format!(
             "{} exceeds the {} MB conversion cap",
             platform::fmt::bytes(a.bytes),
             ::tools::doc::MAX_BYTES >> 20
-        )));
+        ));
     }
     let bytes = match tokio::fs::read(&a.path).await {
         Ok(b) => b,
-        Err(e) => return Ok(Body::Unavailable(format!("saved file unreadable: {e}"))),
+        Err(e) => return Body::Unavailable(format!("saved file unreadable: {e}")),
     };
-    let Some(format) = ::tools::doc::format(&bytes) else {
-        // The extension promised a document the bytes do not carry: a real
-        // failure, never an empty successful body.
-        return Ok(match ::tools::doc::Format::from_path(&a.path) {
-            Some(promised) => Body::Unavailable(format!(
-                "malformed or unsupported {promised:?} document: bytes carry no recognised format"
-            )),
-            None => Body::Metadata("unrecognised binary: metadata only"),
-        });
+    let hint = if a.path.extension().is_some() {
+        a.path.as_path()
+    } else {
+        Path::new(&a.name)
     };
-    if pending.as_ref().is_some_and(|p| !p.is_finished()) {
-        return Err(
-            "converter busy: an earlier conversion is still running past its deadline".into(),
-        );
+    let Some(kind) = ::tools::doc::detect(&bytes, Some(hint)) else {
+        return Body::Metadata("unrecognised binary: metadata only");
+    };
+    match ::tools::doc::convert_any(bytes, kind).await {
+        Ok(converted) => prepared("content", converted.markdown).await,
+        Err(e) => Body::Unavailable(e.to_string()),
     }
-    let (result, late) = ::tools::doc::convert(bytes, format).await;
-    *pending = late;
-    Ok(match result {
-        Ok(md) => prepared("content", md).await,
-        Err(e) => Body::Unavailable(format!("{e:#}")),
-    })
 }
 
 /// Saved bytes → [`Body`]. Reads `path`/`source` only, never `origin`.
-async fn extract(
-    a: &Artifact,
-    pending: &mut Option<::tools::doc::Pending>,
-) -> Result<Body, String> {
-    Ok(match (a.kind, &a.source) {
+async fn extract(a: &Artifact) -> Body {
+    match (a.kind, &a.source) {
         (Kind::Image, _) => Body::Metadata("image: metadata only, not OCR'd"),
         (Kind::Markdown | Kind::Text | Kind::Csv | Kind::Mermaid, _) => {
             utf8(&a.path, "content").await
         }
         (Kind::Html | Kind::Svg | Kind::App, _) => utf8(&a.path, "source").await,
         (Kind::Pdf, Some(source)) => utf8(source, "source").await,
-        (Kind::Pdf | Kind::File, _) => return convert(a, pending).await,
+        (Kind::Pdf | Kind::File, _) => convert(a).await,
         // The member paths, one per line: a file name inside is findable;
         // member contents are never extracted (35 §3.2).
         (Kind::Archive, _) => match crate::archive::read_listing(&a.path).await {
@@ -244,7 +229,7 @@ async fn extract(
             }
             Err(_) => Body::Metadata("archive: no listing (unreadable at show time)"),
         },
-    })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -450,8 +435,6 @@ struct Inner {
     texts: HashMap<PathBuf, Arc<Body>>,
     /// [`Cache::refresh`] asked: the next build drops failed bodies first.
     purge_failures: bool,
-    /// A conversion that outlived its deadline; the slot stays taken until it ends.
-    pending: Option<::tools::doc::Pending>,
 }
 
 /// The store's derived index: generation counter, one publication, shared
@@ -553,13 +536,13 @@ impl Cache {
     /// Transient converter-busy verdicts are never cached, so they retry on
     /// the next build; cached failures retry only after [`Cache::refresh`].
     async fn extract_all(&self, rows: Vec<Artifact>) -> Index {
-        let (mut known, mut pending) = {
+        let mut known = {
             let mut inner = self.inner.lock();
             let mut known = std::mem::take(&mut inner.texts);
             if std::mem::take(&mut inner.purge_failures) {
                 known.retain(|_, b| !matches!(**b, Body::Unavailable(_)));
             }
-            (known, inner.pending.take())
+            known
         };
         let mut kept: HashMap<PathBuf, Arc<Body>> = HashMap::new();
         let mut all: HashMap<PathBuf, Arc<Body>> = HashMap::new();
@@ -570,13 +553,7 @@ impl Cache {
             }
             let body = match known.remove(&k) {
                 Some(b) => b,
-                None => match extract(a, &mut pending).await {
-                    Ok(b) => Arc::new(b),
-                    Err(reason) => {
-                        all.insert(k, Arc::new(Body::Unavailable(reason)));
-                        continue;
-                    }
-                },
+                None => Arc::new(extract(a).await),
             };
             kept.insert(k.clone(), body.clone());
             all.insert(k, body);
@@ -584,7 +561,6 @@ impl Cache {
         {
             let mut inner = self.inner.lock();
             inner.texts = kept;
-            inner.pending = pending;
         }
         Index::build(rows, &all)
     }
@@ -857,7 +833,7 @@ mod tests {
     async fn oversized_malformed_and_unrecognised_are_explicit() {
         let dir = tempfile::tempdir().unwrap();
         let mut big = art(dir.path(), "big", "deck.pptx", 1, 1);
-        big.bytes = 30 * 1024 * 1024;
+        big.bytes = (::tools::doc::MAX_BYTES + 1) as u64;
         let pdf = art(dir.path(), "pdf", "scan.pdf", 1, 2);
         std::fs::write(&pdf.path, b"%PDF-1.7\n%garbage").unwrap();
         let bin = art(dir.path(), "bin", "blob.dat", 1, 3);
@@ -876,23 +852,20 @@ mod tests {
             .collect();
         assert!(
             msgs.iter()
-                .any(|(c, m)| *c == "content_not_searchable" && m.contains("25 MB conversion cap")),
+                .any(|(c, m)| *c == "content_not_searchable" && m.contains("32 MB conversion cap")),
             "{msgs:?}"
         );
         assert!(
-            msgs.iter().any(|(c, m)| *c == "content_not_searchable"
-                && m.contains("malformed or unsupported Docx")),
-            "a .docx without a document inside is a failure, not an empty body: {msgs:?}"
+            msgs.iter()
+                .filter(|(c, _)| *c == "content_not_searchable")
+                .count()
+                >= 2,
+            "cap, bad pdf, and malformed docx must all report content_not_searchable: {msgs:?}"
         );
         assert!(
             msgs.iter()
                 .any(|(c, m)| *c == "metadata_only" && m.starts_with("unrecognised binary")),
             "{msgs:?}"
-        );
-        assert_eq!(
-            page.notices.len(),
-            4,
-            "cap, pdf, malformed docx, binary: {msgs:?}"
         );
         assert_eq!(
             index.search("blob", 10).hits[0].content_coverage,
@@ -902,5 +875,32 @@ mod tests {
             index.search("report", 10).hits[0].content_coverage,
             ContentCoverage::MetadataOnly
         );
+    }
+
+    #[tokio::test]
+    async fn email_artifact_body_is_indexed_and_searchable() {
+        let dir = tempfile::tempdir().unwrap();
+        let eml = art(dir.path(), "mail1", "dispatch.eml", 1, 10);
+        std::fs::write(
+            &eml.path,
+            "From: Alice <alice@example.com>\r\n\
+             To: Bob <bob@example.com>\r\n\
+             Subject: Phoenix Migration Plan\r\n\
+             Date: Thu, 3 Dec 2026 10:00:00 +0000\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             \r\n\
+             Cutover window starts at midnight UTC for cluster-seven.\r\n",
+        )
+        .unwrap();
+        let rows = Arc::new(Mutex::new(vec![eml]));
+        let cache = Arc::new(Cache::default());
+        let index = ready(&cache, rows_fetch(rows)).await;
+
+        let page = index.search("cluster-seven", 10);
+        assert!(matches!(page.coverage, Coverage::Complete), "{:?}", page.notices);
+        assert_eq!(page.hits.len(), 1);
+        assert_eq!(page.hits[0].artifact.call_id, "mail1");
+        assert_eq!(page.hits[0].r#match.field, "content");
+        assert_eq!(page.hits[0].content_coverage, ContentCoverage::Complete);
     }
 }

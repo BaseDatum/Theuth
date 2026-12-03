@@ -14329,14 +14329,15 @@ fn env_key(name: &str) -> Option<String> {
 
 /// Largest image a provider accepts (17 §1: Anthropic's 5 MB is the binding cap).
 const MAX_ATTACHMENT: u64 = 5 * 1024 * 1024;
-/// Largest PDF sent as a native document part (20 §2.5: Anthropic's 32 MB;
-/// its 100-page cap is left to the provider's error).
-const MAX_PDF: u64 = 32 * 1024 * 1024;
+/// Largest document or PDF attachment (20 §2.5: shared with `tools::doc::MAX_BYTES`, 32 MiB;
+/// PDF's 100-page cap is left to the provider's error).
+const MAX_PDF: u64 = tools::doc::MAX_BYTES as u64;
 /// Largest generic attachment (matches `rpc_attachments::MAX_GENERIC`).
-const MAX_GENERIC: u64 = 32 * 1024 * 1024;
+const MAX_GENERIC: u64 = tools::doc::MAX_BYTES as u64;
 
 /// Rejects missing/non-regular files or attachments over the cap for their kind:
-/// 5 MB for provider raster images and SVG, 32 MB for PDFs and generic files.
+/// 5 MB for provider raster images and SVG, `tools::doc::MAX_BYTES` (32 MB) for
+/// documents (PDF, Office, ODF, RTF, EPUB, email) and generic files.
 fn check_files(files: &[PathBuf]) -> Result<(), String> {
     for f in files {
         let name = f.file_name().unwrap_or(f.as_os_str()).to_string_lossy();
@@ -14349,10 +14350,20 @@ fn check_files(files: &[PathBuf]) -> Result<(), String> {
             Err(e) => return Err(format!("attachment {name}: {e}")),
         };
         let mime = mime_guess::from_path(f).first_or_octet_stream();
+        let ext = f
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
         let cap = match mime.essence_str() {
             "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"
             | "image/svg+xml" => MAX_ATTACHMENT,
             "application/pdf" => MAX_PDF,
+            _ if ext
+                .as_deref()
+                .is_some_and(|e| tools::doc::extensions().contains(&e)) =>
+            {
+                tools::doc::MAX_BYTES as u64
+            }
             _ => MAX_GENERIC,
         };
         if meta.len() > cap {
