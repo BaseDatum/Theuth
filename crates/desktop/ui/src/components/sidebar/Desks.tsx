@@ -1,14 +1,11 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Megaphone } from 'lucide-react'
 import { useMemo } from 'react'
 import { notify as toast } from '@/lib/notify'
-import { openBroadcastDialog } from '@/components/chat/broadcast'
 import { useSessionDrag } from '@/components/chat/Panes'
 import { errorText } from '@/components/settings/shared'
 import { keys, useAgents } from '@/components/tasks/queries'
-import { Button } from '@/components/ui/button'
 import { SidebarGroupLabel, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -48,7 +45,7 @@ export function useDeskList(): Desk[] {
  * trees, so only the active desk's subagents (any depth, from `list_sessions`) show, as one `DeskTree` below the grid —
  * the whole tree, under the one list rule (live first, most recent next, `TREE_CAP` per parent behind `Show more`). An
  * inactive desk's live subagents show as the count in its tile. `tick` (the broadcast picker): each tile and tree row a
- * checkbox (`Ticks`) — a desk with no session yet is shown but cannot be ticked — and no broadcast button.
+ * checkbox (`Ticks`) — a desk with no session yet is shown but cannot be ticked.
  */
 export function Desks({ active, tick }: { active: string | undefined; tick?: Ticks }) {
   const canQuery1 = useQuerySupport(["list_sessions"])
@@ -64,18 +61,6 @@ export function Desks({ active, tick }: { active: string | undefined; tick?: Tic
     <>
       <SidebarGroupLabel className="mt-2" data-desks>
         Desks
-        {!tick && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="ml-auto"
-            aria-label="Broadcast to desks"
-            title="Broadcast to desks"
-            onClick={() => openBroadcastDialog({ preset: 'desks' })}
-          >
-            <Megaphone />
-          </Button>
-        )}
       </SidebarGroupLabel>
       <SidebarMenuItem>
         {/* Fine pointer 44 px min per column, a finger 64 px (room for the short name; see `DeskTile`). */}

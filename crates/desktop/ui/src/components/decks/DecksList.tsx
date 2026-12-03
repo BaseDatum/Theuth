@@ -5,10 +5,7 @@ import {
   Copy,
   Layers,
   MoreHorizontal,
-  Palette,
   Pencil,
-  Pin,
-  PinOff,
   Plus,
   ShieldCheck,
   Sparkles,
@@ -35,10 +32,9 @@ import {
   formatRelativeAge,
   mapRuntimeStateToSummary,
 } from './deck-format'
-import { DeckPinDialog } from './DeckPinDialog'
 import { deckPinColorClass, deckPinIcon } from './DeckPinIcons'
 import type { DeckSummary, RuntimeSummaryState } from './types'
-import { decksKey, useCreateDeck, useDecksList, useSetDeckPin } from './useDeckLive'
+import { decksKey, useCreateDeck, useDecksList } from './useDeckLive'
 
 export const DECKS_BLURB =
   'Decks are live dashboards that combine collaborative visuals with review-gated scripts to keep your metrics up to date.'
@@ -105,8 +101,6 @@ function DeckCard({ d }: { d: DeckSummary }) {
   const api = useConnection((s) => s.api)
   const qc = useQueryClient()
   const [renaming, setRenaming] = useState<string | null>(null)
-  const [pinDialogOpen, setPinDialogOpen] = useState(false)
-  const setDeckPin = useSetDeckPin()
   const title = d.title || 'Untitled Deck'
   const drag = useViewDrag(`/decks/${encodeURIComponent(d.id)}`, title)
   const PinIcon = d.pin ? deckPinIcon(d.pin.icon) : null
@@ -257,29 +251,6 @@ function DeckCard({ d }: { d: DeckSummary }) {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {!d.pin ? (
-                <DropdownMenuItem onSelect={() => setPinDialogOpen(true)} data-deck-card-pin="pin">
-                  <Pin /> Pin to sidebar
-                </DropdownMenuItem>
-              ) : (
-                <>
-                  <DropdownMenuItem onSelect={() => setPinDialogOpen(true)} data-deck-card-pin="edit">
-                    <Palette /> Change pin icon…
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      setDeckPin.mutate(
-                        { deck_id: d.id, pinned: false },
-                        { onSuccess: () => notify('Unpinned from sidebar') },
-                      )
-                    }}
-                    data-deck-card-pin="unpin"
-                  >
-                    <PinOff /> Unpin from sidebar
-                  </DropdownMenuItem>
-                </>
-              )}
-              <DropdownMenuSeparator />
               {api && (
                 <DropdownMenuItem onSelect={() => setRenaming(d.title)}>
                   <Pencil /> Rename
@@ -304,42 +275,6 @@ function DeckCard({ d }: { d: DeckSummary }) {
           </DropdownMenu>
         </div>
       )}
-
-      <DeckPinDialog
-        open={pinDialogOpen}
-        onOpenChange={setPinDialogOpen}
-        deckTitle={title}
-        pin={d.pin}
-        busy={setDeckPin.isPending}
-        onSave={(values) => {
-          setDeckPin.mutate(
-            {
-              deck_id: d.id,
-              pinned: true,
-              icon: values.icon,
-              color: values.color ?? '',
-              label: values.label ?? '',
-            },
-            {
-              onSuccess: () => {
-                setPinDialogOpen(false)
-                notify(d.pin ? 'Updated pinned deck' : 'Pinned to sidebar')
-              },
-            },
-          )
-        }}
-        onUnpin={() => {
-          setDeckPin.mutate(
-            { deck_id: d.id, pinned: false },
-            {
-              onSuccess: () => {
-                setPinDialogOpen(false)
-                notify('Unpinned from sidebar')
-              },
-            },
-          )
-        }}
-      />
     </li>
   )
 }
