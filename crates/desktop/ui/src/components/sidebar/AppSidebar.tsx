@@ -4,12 +4,14 @@ import { useConnection } from '@/store/connection'
 import { GROUPS, projectsLandingTab } from '@/lib/nav'
 import { requirements as attentionRequirements } from '@/components/attention/requirements'
 import { requirements as costsRequirements } from '@/components/costs/requirements'
+import { secretsRequirements } from '@/components/library/requirements'
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Bot, ChartColumn, FolderKanban, Inbox, Megaphone, PanelLeft, Settings, SquareCheckBig, SquarePen } from 'lucide-react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { ChartColumn, Feather, Inbox, Lock, Megaphone, PanelLeft, Pyramid, Settings, SquareCheckBig, SquarePen } from 'lucide-react'
+import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
 import { Button } from '@/components/ui/button'
+import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import {
   Sidebar,
   SidebarContent,
@@ -33,8 +35,9 @@ import { Checklist } from '@/components/onboarding/Checklist'
 import { SidebarSlot } from '@/components/plugins/SidebarSlot'
 import { StatusStrip } from '@/components/plugins/StatusStrip'
 import { isMacDesktop } from '@/lib/hotkeys'
+import { isIos, isIpad } from '@/lib/platform'
 import { sectionOf } from '@/lib/nav'
-import { type DropPlacement, safeRandomId } from '@/lib/panes'
+import { type DropPlacement, newDraft, safeRandomId, usePanes } from '@/lib/panes'
 import { canPopout, openPopout } from '@/lib/popout'
 import { label } from '@/lib/chord'
 import { useShortcuts } from '@/lib/shortcuts'
@@ -43,10 +46,10 @@ import { takeReveal, useSidebarReveal } from '@/lib/sidebar-reveal'
 import { cn } from '@/lib/utils'
 import { Desks } from './Desks'
 import { LibraryRail, LibraryRow } from './LibraryPopover'
-import { ICON_COUNT, RAIL_ITEM, RailSections, useSettledRail } from './Rail'
+import { CLOSE_DELAY, ICON_COUNT, RAIL_ITEM, RailSections, useSettledRail } from './Rail'
 import { SearchTrigger } from './SearchTrigger'
 import { SessionList } from './SessionList'
-import { SidebarPopoutButton } from './SidebarPopoutButton'
+import { openInPaneBeside, SidebarRowActions } from './SidebarRowActions'
 import { WorkspaceRail, WorkspaceRow } from './Workspaces'
 
 /** Injected by vite `define` from tauri.conf.json. */
@@ -71,18 +74,97 @@ function inferProjectFromLocation(pathname: string, search?: Record<string, unkn
   return null
 }
 
-/** A rail icon's name, to its right on hover (the rail shows no labels). */
-function RailTip({ label, children }: { label: string; children: ReactNode }) {
+type RailTipActions = {
+  name: string
+  onOpenPane(): void
+  onOpenWindow(): void
+}
+
+/**
+ * A rail icon's name, to its right on hover (the rail shows no labels). When `actions` is provided,
+ * uses a hover-driven popover (`PopoverAnchor` so clicks on the icon stay untouched) hosting the
+ * icon's label plus one-click "Open in new pane" / "Open in new window" actions.
+ */
+function RailTip({ label, actions, children }: { label: string; actions?: RailTipActions; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const dragging = usePanes((s) => s.drag !== null)
+
+  useEffect(() => () => clearTimeout(timer.current), [])
+  useEffect(() => {
+    if (dragging) {
+      clearTimeout(timer.current)
+      setOpen(false)
+    }
+  }, [dragging])
+
+  if (!actions) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>{children}</TooltipTrigger>
+        <TooltipContent side="right">{label}</TooltipContent>
+      </Tooltip>
+    )
+  }
+
+  const cancel = () => clearTimeout(timer.current)
+  const close = () => {
+    cancel()
+    setOpen(false)
+  }
+  const onEnter = (e: ReactPointerEvent) => {
+    if (e.pointerType !== 'mouse' || usePanes.getState().drag !== null) return
+    cancel()
+    setOpen(true)
+  }
+  const onLeave = (e: ReactPointerEvent) => {
+    if (e.pointerType !== 'mouse') return
+    cancel()
+    timer.current = setTimeout(() => setOpen(false), CLOSE_DELAY)
+  }
+
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent side="right">{label}</TooltipContent>
-    </Tooltip>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) close()
+      }}
+    >
+      <PopoverAnchor asChild onPointerEnter={onEnter} onPointerLeave={onLeave}>
+        {children}
+      </PopoverAnchor>
+      <PopoverContent
+        side="right"
+        align="center"
+        sideOffset={8}
+        collisionPadding={8}
+        data-rail-tip={actions.name}
+        className="flex w-auto items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium shadow-md"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        onCloseAutoFocus={(e) => e.preventDefault()}
+        onPointerEnter={onEnter}
+        onPointerLeave={onLeave}
+      >
+        <span>{label}</span>
+        <SidebarRowActions
+          name={actions.name}
+          alwaysVisible
+          onOpenPane={() => {
+            close()
+            actions.onOpenPane()
+          }}
+          onOpenWindow={() => {
+            close()
+            actions.onOpenWindow()
+          }}
+        />
+      </PopoverContent>
+    </Popover>
   )
 }
 
 /**
- * Left sidebar & collapsed icon rail: Inbox, Workspace, Chat, Task, Agents, Projects, Library, Costs, then Desks,
+ * Left sidebar & collapsed icon rail: Inbox, Spaces, Chat, Task, Agents, Projects, Library, Vault, Costs, then Desks,
  * plugin items, the chat list, and Settings; Search sits in the header beside the toggle (49 §5.1). 97: the Agents
  * pages and Library pages are grouped under their rows; the page under them carries the tab band (`SectionBand`), so
  * the rail stays short.
@@ -101,6 +183,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const [kept, setKept] = useState(!rail)
   if (!rail && !kept) setKept(true)
   const mac = isMacDesktop()
+  const ipad = isIos() && isIpad()
   // Phones: the sidebar is a sheet over the chat, so every tap that navigates (a chat, New chat,
   // Knowledge, Settings) also dismisses it. Selecting rows for deletion does not navigate.
   const href = useRouterState({ select: (s) => s.location.href })
@@ -134,13 +217,30 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const dragInbox = useViewDrag('/attention', 'Inbox')
   const dragAgents = useViewDrag(agentsTab?.to ?? '/agents', 'Agents')
   const dragProjects = useViewDrag(projectsTab?.to ?? '/projects', 'Projects')
+  const dragVault = useViewDrag('/secrets', 'Vault')
   const dragCosts = useViewDrag('/costs', 'Costs')
   const dragSettings = useViewDrag('/settings/appearance', 'Settings')
-  // The Chat row's ▸ ("New chat on", only with peers) sits at the right edge; the popout button moves left of it.
+  // The Chat row's ▸ ("New chat on", only with peers) sits at the right edge; the row actions shift left of it.
   const peers = machineRows(useMesh().data).length > 0
-  // Every destination row's "Open in new window" (`SidebarPopoutButton`): the row's own click, in its own window. The
-  // padding is reserved whenever the button can exist, so hovering never shifts the row.
-  const pad = canPopout() && 'pointer-fine:pr-8'
+  // Reserve right padding for each row's one-click pane/window actions so hovering never shifts the label.
+  const popoutAllowed = canPopout()
+  const pad = popoutAllowed ? 'pr-14' : 'pr-8'
+  const chatPad = popoutAllowed ? (peers ? 'pr-20' : 'pr-14') : (peers ? 'pr-14' : 'pr-8')
+  const openViewInPane = (path: string, title: string, fallback?: () => void) => {
+    if (isMobile) setOpenMobile(false)
+    openInPaneBeside({ kind: 'view', path, title }, navigate, {
+      isMobile,
+      fallback: fallback ?? (() => void navigate({ to: path })),
+    })
+  }
+  const openNewChatInPane = () => {
+    if (isMobile) setOpenMobile(false)
+    openInPaneBeside({ kind: 'chat', session: newDraft() }, navigate, {
+      isMobile,
+      fallback: () => openNewChat(navigate),
+    })
+  }
+  const openNewChatWindow = () => void openPopout({ kind: 'page', path: '/new', key: safeRandomId().slice(0, 8) })
   const openNewTaskInPane = (placement?: DropPlacement) => {
     const project = inferProjectFromLocation(pathname, search)
     const key = safeRandomId().slice(0, 8)
@@ -157,6 +257,31 @@ export function AppSidebar({ session }: { session: string | undefined }) {
       },
     )
   }
+  const openNewTaskBeside = () => {
+    const project = inferProjectFromLocation(pathname, search)
+    const key = safeRandomId().slice(0, 8)
+    openInPaneBeside(
+      { kind: 'tile', tileKind: 'new-task', key, props: { project }, title: 'New task' },
+      navigate,
+      {
+        isMobile,
+        fallback: () => {
+          if (isMobile) setOpenMobile(false)
+          openNewTaskModal({ project })
+        },
+      },
+    )
+  }
+  const openNewTaskWindow = () =>
+    void openPopout({
+      kind: 'tile',
+      tile: 'new-task',
+      session: 'draft:new-task',
+      props: { project: inferProjectFromLocation(pathname, search) },
+    })
+  const settingsPath = isMobile ? '/settings' : '/settings/appearance'
+  const openSettingsInPane = () =>
+    openViewInPane(settingsPath, 'Settings', () => void (isMobile ? navigate({ to: '/settings' }) : settings(navigate, 'appearance')))
   const dragNewTask = useCreateDrag('New task', (placement) => {
     openNewTaskInPane(placement)
   })
@@ -171,7 +296,14 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           {/* The macOS traffic lights sit over the rail's top: this strip is theirs (and drags the window); the 3.5rem
            * rail is narrower than they reach, so the header right of it adds the rest (`cornerPad`). */}
           {mac && <div data-tauri-drag-region className="h-[52px] w-full shrink-0" />}
-          <div className={cn('flex shrink-0 flex-col items-center gap-1 pb-1', !mac && 'pt-2')}>
+          {/* On iPadOS, `rail-surface` is `absolute inset-y-0` (so it ignores `sidebar-inner`'s `--safe-top`) and the
+           * top-left window controls (Stage Manager / iPadOS 26 traffic lights) sit over the rail's top; clear both. */}
+          <div
+            className={cn(
+              'flex shrink-0 flex-col items-center gap-1 pb-1',
+              !mac && (ipad ? 'pt-[max(52px,calc(var(--safe-top,0px)+44px))]' : 'pt-2'),
+            )}
+          >
             <RailTip label="Expand sidebar">
               <button type="button" className={RAIL_ITEM} aria-label="Expand sidebar" onClick={toggleSidebar}>
                 <PanelLeft />
@@ -189,7 +321,14 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           </div>
           <nav ref={setRailNav} aria-label="Sidebar" className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto py-1 [scrollbar-width:none]">
             <Capability required={attentionRequirements} hide>
-              <RailTip label="Inbox">
+              <RailTip
+                label="Inbox"
+                actions={{
+                  name: 'Inbox',
+                  onOpenPane: () => openViewInPane('/attention', 'Inbox'),
+                  onOpenWindow: () => void openPopout({ kind: 'page', path: '/attention' }),
+                }}
+              >
                 <Link to="/attention" aria-label="Inbox" className={RAIL_ITEM} data-active={section === 'attention' || undefined} data-tour="nav-inbox" {...dragInbox}>
                   <span className="relative inline-flex">
                     <Inbox />
@@ -198,8 +337,15 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 </Link>
               </RailTip>
             </Capability>
-            <WorkspaceRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Workspace">{t}</RailTip>} />
-            <RailTip label={`New chat${newChat ? ` (${label(newChat)})` : ''}`}>
+            <WorkspaceRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Spaces">{t}</RailTip>} />
+            <RailTip
+              label={`New chat${newChat ? ` (${label(newChat)})` : ''}`}
+              actions={{
+                name: 'Chat',
+                onOpenPane: openNewChatInPane,
+                onOpenWindow: openNewChatWindow,
+              }}
+            >
               <Link
                 to="/new"
                 aria-label="New chat"
@@ -214,7 +360,14 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               </Link>
             </RailTip>
             <Capability required={{ methods: ['task_create'] }} hide>
-              <RailTip label="New task">
+              <RailTip
+                label="New task"
+                actions={{
+                  name: 'Task',
+                  onOpenPane: openNewTaskBeside,
+                  onOpenWindow: openNewTaskWindow,
+                }}
+              >
                 <button
                   type="button"
                   aria-label="New task"
@@ -227,22 +380,57 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               </RailTip>
             </Capability>
             {agentsTab && (
-              <RailTip label="Agents">
+              <RailTip
+                label="Agents"
+                actions={{
+                  name: 'Agents',
+                  onOpenPane: () => openViewInPane(agentsTab.to, 'Agents'),
+                  onOpenWindow: () => void openPopout({ kind: 'page', path: agentsTab.to }),
+                }}
+              >
                 <Link to={agentsTab.to} aria-label="Agents" className={RAIL_ITEM} data-active={section === 'agents' || undefined} data-tour="nav-agents" {...dragAgents}>
-                  <Bot />
+                  <Feather />
                 </Link>
               </RailTip>
             )}
             {projectsTab && (
-              <RailTip label="Projects">
+              <RailTip
+                label="Projects"
+                actions={{
+                  name: 'Projects',
+                  onOpenPane: () => openViewInPane(projectsTab.to, 'Projects'),
+                  onOpenWindow: () => void openPopout({ kind: 'page', path: projectsTab.to }),
+                }}
+              >
                 <Link to={projectsTab.to} aria-label="Projects" className={RAIL_ITEM} data-active={section === 'projects' || undefined} data-tour="nav-projects" {...dragProjects}>
-                  <FolderKanban />
+                  <Pyramid />
                 </Link>
               </RailTip>
             )}
             <LibraryRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Library">{t}</RailTip>} />
+            <Capability required={secretsRequirements} hide>
+              <RailTip
+                label="Vault"
+                actions={{
+                  name: 'Vault',
+                  onOpenPane: () => openViewInPane('/secrets', 'Vault'),
+                  onOpenWindow: () => void openPopout({ kind: 'page', path: '/secrets' }),
+                }}
+              >
+                <Link to="/secrets" preload="intent" aria-label="Vault" className={RAIL_ITEM} data-active={section === 'vault' || undefined} data-tour="nav-vault" {...dragVault}>
+                  <Lock />
+                </Link>
+              </RailTip>
+            </Capability>
             <Capability required={costsRequirements} hide>
-              <RailTip label="Costs">
+              <RailTip
+                label="Costs"
+                actions={{
+                  name: 'Costs',
+                  onOpenPane: () => openViewInPane('/costs', 'Costs'),
+                  onOpenWindow: () => void openPopout({ kind: 'page', path: '/costs' }),
+                }}
+              >
                 <Link to="/costs" preload="intent" aria-label="Costs" className={RAIL_ITEM} data-active={section === 'costs' || undefined} data-tour="nav-costs" {...dragCosts}>
                   <ChartColumn />
                 </Link>
@@ -253,7 +441,14 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             <SidebarSlot variant="rail" />
           </nav>
           <div className="flex shrink-0 flex-col items-center py-2">
-            <RailTip label={`Settings · v${__APP_VERSION__}`}>
+            <RailTip
+              label={`Settings · v${__APP_VERSION__}`}
+              actions={{
+                name: 'Settings',
+                onOpenPane: openSettingsInPane,
+                onOpenWindow: () => void openPopout({ kind: 'page', path: settingsPath }),
+              }}
+            >
               <button
                 type="button"
                 aria-label="Settings"
@@ -314,11 +509,16 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 <AttentionBadge />
               </Link>
             </SidebarMenuButton>
-            <SidebarPopoutButton target={{ kind: 'page', path: '/attention' }} className="top-2 right-2" />
+            <SidebarRowActions
+              name="Inbox"
+              onOpenPane={() => openViewInPane('/attention', 'Inbox')}
+              onOpenWindow={() => void openPopout({ kind: 'page', path: '/attention' })}
+              className="absolute top-1.5 right-1.5 z-10"
+            />
           </SidebarMenuItem></Capability>
           <WorkspaceRow className="h-9 rounded-[10px] px-2.5" />
           <SidebarMenuItem className="group/popout-row">
-            <SidebarMenuButton asChild className={cn('h-9 rounded-[10px] px-2.5', canPopout() && (peers ? 'pointer-fine:pr-14' : 'pointer-fine:pr-8'))}>
+            <SidebarMenuButton asChild className={cn('h-9 rounded-[10px] px-2.5', chatPad)}>
               <Link
                 to="/new"
                 aria-label="New chat"
@@ -334,14 +534,16 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </SidebarMenuButton>
             {/* New chat creates nothing until its first send (`/new`), so its window is that page; every press a new
              * window (`key`), since the last one may already be the chat its first send made. */}
-            <SidebarPopoutButton
-              target={() => void openPopout({ kind: 'page', path: '/new', key: safeRandomId().slice(0, 8) })}
-              className={cn('top-2', peers ? 'right-8' : 'right-2')}
+            <SidebarRowActions
+              name="Chat"
+              onOpenPane={openNewChatInPane}
+              onOpenWindow={openNewChatWindow}
+              className={cn('absolute top-1.5 z-10', peers ? 'right-7' : 'right-1.5')}
             />
             <NewChatOnMenu />
           </SidebarMenuItem>
-          <Capability required={{ methods: ['task_create'] }} hide><SidebarMenuItem>
-            <SidebarMenuButton asChild className="h-9 rounded-[10px] px-2.5">
+          <Capability required={{ methods: ['task_create'] }} hide><SidebarMenuItem className="group/popout-row">
+            <SidebarMenuButton asChild className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <button
                 type="button"
                 aria-label="New task"
@@ -352,24 +554,53 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 <span>Task</span>
               </button>
             </SidebarMenuButton>
+            <SidebarRowActions
+              name="Task"
+              onOpenPane={openNewTaskBeside}
+              onOpenWindow={openNewTaskWindow}
+              className="absolute top-1.5 right-1.5 z-10"
+            />
           </SidebarMenuItem></Capability>
           {agentsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-agents">
             <SidebarMenuButton asChild isActive={section === 'agents'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to={agentsTab.to} {...dragAgents}>
-                <Bot /> Agents
+                <Feather /> Agents
               </Link>
             </SidebarMenuButton>
-            <SidebarPopoutButton target={{ kind: 'page', path: agentsTab.to }} className="top-2 right-2" />
+            <SidebarRowActions
+              name="Agents"
+              onOpenPane={() => openViewInPane(agentsTab.to, 'Agents')}
+              onOpenWindow={() => void openPopout({ kind: 'page', path: agentsTab.to })}
+              className="absolute top-1.5 right-1.5 z-10"
+            />
           </SidebarMenuItem>)}
           {projectsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-projects">
             <SidebarMenuButton asChild isActive={section === 'projects'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to={projectsTab.to} {...dragProjects}>
-                <FolderKanban /> Projects
+                <Pyramid /> Projects
               </Link>
             </SidebarMenuButton>
-            <SidebarPopoutButton target={{ kind: 'page', path: projectsTab.to }} className="top-2 right-2" />
+            <SidebarRowActions
+              name="Projects"
+              onOpenPane={() => openViewInPane(projectsTab.to, 'Projects')}
+              onOpenWindow={() => void openPopout({ kind: 'page', path: projectsTab.to })}
+              className="absolute top-1.5 right-1.5 z-10"
+            />
           </SidebarMenuItem>)}
           <LibraryRow className="h-9 rounded-[10px] px-2.5" />
+          <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-vault">
+            <SidebarMenuButton asChild isActive={section === 'vault'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
+              <Link to="/secrets" preload="intent" {...dragVault}>
+                <Lock /> Vault
+              </Link>
+            </SidebarMenuButton>
+            <SidebarRowActions
+              name="Vault"
+              onOpenPane={() => openViewInPane('/secrets', 'Vault')}
+              onOpenWindow={() => void openPopout({ kind: 'page', path: '/secrets' })}
+              className="absolute top-1.5 right-1.5 z-10"
+            />
+          </SidebarMenuItem></Capability>
           {/* Sky, 2026-11-02: the costs dashboard (160) gets its own row; the HUD SPEND button stays too. */}
           <Capability required={costsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-costs">
             <SidebarMenuButton asChild isActive={section === 'costs'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
@@ -377,7 +608,12 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 <ChartColumn /> Costs
               </Link>
             </SidebarMenuButton>
-            <SidebarPopoutButton target={{ kind: 'page', path: '/costs' }} className="top-2 right-2" />
+            <SidebarRowActions
+              name="Costs"
+              onOpenPane={() => openViewInPane('/costs', 'Costs')}
+              onOpenWindow={() => void openPopout({ kind: 'page', path: '/costs' })}
+              className="absolute top-1.5 right-1.5 z-10"
+            />
           </SidebarMenuItem></Capability>
           <Capability required={{ methods: ['desk_open', 'list_sessions'] }} hide><Desks active={session} /></Capability>
         </SidebarMenu>
@@ -403,7 +639,12 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               <span className="ml-auto text-xs text-fg-tertiary">v{__APP_VERSION__}</span>
               {pending !== null && <span className="size-1.5 rounded-full bg-fg-tertiary" aria-label="update ready" />}
             </SidebarMenuButton>
-            <SidebarPopoutButton target={{ kind: 'page', path: isMobile ? '/settings' : '/settings/appearance' }} className="top-2 right-2" />
+            <SidebarRowActions
+              name="Settings"
+              onOpenPane={openSettingsInPane}
+              onOpenWindow={() => void openPopout({ kind: 'page', path: settingsPath })}
+              className="absolute top-1.5 right-1.5 z-10"
+            />
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>

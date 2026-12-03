@@ -2857,23 +2857,61 @@ impl Store {
         decode_masked(id, rows)
     }
 
-    /// `(id, title, created_at, updated_at, archived)` of every session, for the search
-    /// index (26 §2); `archived` is the root's (49 §7: hits mark archived chats).
+    /// `(id, title, created_at, updated_at, archived, parent, root)` of every session,
+    /// for the search index (26 §2); `archived` is the root's (49 §7: hits mark archived
+    /// chats), and `root` is `Some(root_id)` when it differs from `id`.
     /// Advisor rows are excluded (125 §4.2).
     pub async fn search_titles(
         &self,
-    ) -> anyhow::Result<Vec<(SessionId, String, String, String, bool)>> {
-        let rows: Vec<(String, String, String, String, bool)> = sqlx::query_as(concat!(
-            "SELECT id, title, created_at, updated_at, ",
-            root_col!("archived"),
-            " FROM sessions WHERE kind != 'advisor'"
-        ))
+    ) -> anyhow::Result<
+        Vec<(
+            SessionId,
+            String,
+            String,
+            String,
+            bool,
+            Option<SessionId>,
+            Option<SessionId>,
+        )>,
+    > {
+        /// id, title, created_at, updated_at, private, parent, root_id.
+        type TitleRow = (
+            String,
+            String,
+            String,
+            String,
+            bool,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<TitleRow> = sqlx::query_as(
+            "WITH RECURSIVE roots(id, root_id) AS ( \
+                 SELECT id, id FROM sessions WHERE parent IS NULL \
+                 UNION ALL \
+                 SELECT s.id, roots.root_id FROM sessions s JOIN roots ON s.parent = roots.id) \
+             SELECT sessions.id, sessions.title, sessions.created_at, sessions.updated_at, \
+                    COALESCE(r.archived, sessions.archived), \
+                    sessions.parent, \
+                    roots.root_id \
+             FROM sessions \
+             LEFT JOIN roots ON roots.id = sessions.id \
+             LEFT JOIN sessions r ON r.id = roots.root_id \
+             WHERE sessions.kind != 'advisor'",
+        )
         .fetch_all(&self.read)
         .await?;
         rows.into_iter()
-            .map(|(id, title, created_at, updated_at, archived)| {
-                Ok((id.parse()?, title, created_at, updated_at, archived))
-            })
+            .map(
+                |(id, title, created_at, updated_at, archived, parent, root_id)| {
+                    let id: SessionId = id.parse()?;
+                    let parent = parent.map(|p| p.parse()).transpose()?;
+                    let root = root_id
+                        .map(|r| r.parse::<SessionId>())
+                        .transpose()?
+                        .filter(|&rid| rid != id);
+                    Ok((id, title, created_at, updated_at, archived, parent, root))
+                },
+            )
             .collect()
     }
 
@@ -5797,7 +5835,7 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
                 .await
                 .unwrap()
                 .iter()
-                .map(|(s, _, _, _, a)| (*s, *a))
+                .map(|(s, _, _, _, a, _, _)| (*s, *a))
                 .collect::<std::collections::HashSet<_>>(),
             std::collections::HashSet::from([(id, true), (child, true)])
         );

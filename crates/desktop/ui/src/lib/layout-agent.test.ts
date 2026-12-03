@@ -34,7 +34,8 @@ test('viewTitle derives clean human titles from route paths and respects explici
   expect(viewTitle('/attention')).toBe('Inbox')
   expect(viewTitle('/costs')).toBe('Costs')
   expect(viewTitle('/settings/appearance')).toBe('Settings')
-  expect(viewTitle('/secrets')).toBe('Secrets')
+  expect(viewTitle('/secrets')).toBe('Vault')
+  expect(viewTitle('/vault')).toBe('Vault')
   expect(viewTitle('/whiteboards/wb-1', 'Q4 Roadmap')).toBe('Q4 Roadmap')
 })
 
@@ -245,6 +246,8 @@ test('availableViews lists built-in views with detail_templates and serializeLay
   expect(knowledge?.detail_template).toBe('/knowledge/<concept>')
   const chatSession = views.find((v) => v.path === '/c/<session_id>')
   expect(chatSession?.detail_template).toBe('/c/<session_id>')
+  const vault = views.find((v) => v.path === '/secrets')
+  expect(vault).toMatchObject({ title: 'Vault', group: 'vault' })
 
   tiling(['a'])
   const snap = serializeLayout('/c/a')
@@ -283,6 +286,8 @@ test('validateViewPath accepts known top-level and parameterized routes and reje
     '/skills/pdf',
     '/sources/src-1',
     '/settings/appearance',
+    '/secrets',
+    '/vault',
     '/costs?range=7d',
   ]) {
     expect(validateViewPath(valid)).toEqual({ ok: true, normalized: valid })

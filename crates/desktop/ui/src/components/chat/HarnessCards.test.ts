@@ -1,14 +1,21 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import type * as Files from '@/lib/files'
 import { classify, type Injected } from '@/lib/injected'
+import type * as Rpc from '@/lib/rpc'
 import { useToolRuns } from '@/lib/tool-runs'
+import type { ContextEntry } from '@/rpc/bindings/method.agent.output'
 import { DisclosureScope } from './disclosure'
-import { ContactInboxCard, ContactMessageCard, EngineRestartCard, MovedCard, restartLine } from './HarnessCards'
+import { BroadcastCard, ContactInboxCard, ContactMessageCard, EngineRestartCard, MovedCard, restartLine } from './HarnessCards'
 
 // As `disclosure.test.ts`: the cards' module graph (MessageAssistant) reaches the router and the theme listener.
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: unknown }) => children, useNavigate: () => () => {} }))
 vi.mock('@/lib/theme', () => ({ subscribeDark: () => () => {} }))
+vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => ({}) }))
+vi.mock('@/lib/files', async (original) => ({ ...(await original<typeof Files>()), resolveFile: (_api: unknown, path: string) => `asset://${path}` }))
 
 const moved = (attrs: string) => classify(`<session_moved ${attrs}/>`)![0] as Extract<Injected, { kind: 'moved' }>
 const render = (el: ReactElement) => renderToStaticMarkup(createElement(DisclosureScope, { value: 's' }, el))
@@ -77,4 +84,28 @@ test('183 §12.4: ContactInboxCard says whose inbox it is and the cap every turn
   expect(html).toContain('read only: tools that change things are refused.')
   expect(render(createElement(ContactInboxCard, { id: 'e2', ...c, cap: 'mutating' }))).toContain('can change things: destructive tools are refused.')
   expect(html).not.toContain('&lt;contact_inbox')
+})
+
+test('BroadcastCard renders attachments from stored context or optimistic files, strips binary tokens, and handles file-only broadcasts', () => {
+  const wrap = (el: ReactElement) =>
+    renderToStaticMarkup(
+      createElement(QueryClientProvider, { client: new QueryClient() }, createElement(TooltipProvider, null, createElement(DisclosureScope, { value: 's' }, el))),
+    )
+  const shot = '/data/attachments/ab12.png'
+  const context = {
+    target: { kind: 'message', seq: 3 },
+    active: true,
+    removed: false,
+    remove_with: [],
+    attachments: [{ mime: 'image/png', name: 'ab12.png', path: shot, removed: false, target: { kind: 'binary', seq: 3, part: 1 } }],
+  } as unknown as ContextEntry
+
+  const stored = wrap(createElement(BroadcastCard, { id: '01a0', count: 2, text: 'check this[image: ab12.png]', context, session: 's1' }))
+  expect(stored).toContain(`src="asset://${shot}"`)
+  expect(stored).toContain('check this')
+  expect(stored).not.toContain('[image: ab12.png]')
+
+  const fileOnly = wrap(createElement(BroadcastCard, { id: '01a0', count: 3, text: '', files: ['/data/attachments/report.pdf'], session: 's1' }))
+  expect(fileOnly).toContain('report.pdf')
+  expect(fileOnly).toContain('3 sessions')
 })

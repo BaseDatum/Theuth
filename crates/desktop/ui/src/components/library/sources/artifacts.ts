@@ -1,13 +1,16 @@
+import { useQuery } from '@tanstack/react-query'
 import { FolderOpen } from 'lucide-react'
 import { useMemo } from 'react'
-import { useArtifactList } from '@/components/artifacts/List'
 import { requirements as artifactsRequirements } from '@/components/artifacts/requirements'
 import { toRef } from '@/lib/attach'
 import { fmtBytes } from '@/lib/files'
 import { openPopout } from '@/lib/popout'
+import { queryKeys } from '@/lib/rpc'
 import type { Artifact } from '@/rpc/bindings/method.artifact.output'
+import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
+import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS } from './helpers'
 
 /** Collapse artifact versions by `(session, name)` keeping the latest version head (mirrors `artifacts/List.tsx`). */
 function latestArtifacts(all: readonly Artifact[]): Artifact[] {
@@ -30,12 +33,19 @@ export const artifactsSource: LibrarySource = {
   tint: 'bg-[var(--project-ochre)]/14 text-[var(--project-ochre)]',
   aliases: ['artifacts'],
   useRows(ctx: LibrarySourceContext): LibrarySourceResult {
+    const hasArtifactsQuery = useQuerySupport(['list_artifacts'])
     const canArtifacts = supports(ctx.discovery, artifactsRequirements)
-    const artifactsQ = useArtifactList()
+    const artifactsQ = useQuery({
+      ...LIBRARY_QUERY_OPTIONS,
+      enabled: canArtifacts && hasArtifactsQuery,
+      queryKey: queryKeys.artifacts,
+      queryFn: () => ctx.api.list_artifacts(null, null),
+      select: latestArtifacts,
+    })
 
     const rows = useMemo<LibraryRow[]>(() => {
-      if (!canArtifacts) return []
-      return latestArtifacts(artifactsQ.data ?? []).map((a) => {
+      if (!canArtifacts || !artifactsQ.data?.length) return EMPTY_ROWS
+      return artifactsQ.data.map((a) => {
         const metaParts = [
           a.name !== a.title ? a.name : null,
           a.pages ? `${a.pages} ${a.pages === 1 ? 'page' : 'pages'}` : null,
@@ -59,12 +69,12 @@ export const artifactsSource: LibrarySource = {
       })
     }, [canArtifacts, artifactsQ.data, ctx.projectsBySession, ctx.navigate, ctx.canPopout])
 
-    return {
-      rows,
-      loading: canArtifacts && artifactsQ.isPending,
-      fetching: canArtifacts && artifactsQ.isFetching,
-      error: artifactsQ.error ?? undefined,
-      available: canArtifacts,
-    }
+    const loading = canArtifacts && artifactsQ.isPending
+    const fetching = canArtifacts && artifactsQ.isFetching
+    const error = artifactsQ.error ?? undefined
+    return useMemo(
+      () => ({ rows, loading, fetching, error, available: canArtifacts }),
+      [rows, loading, fetching, error, canArtifacts],
+    )
   },
 }

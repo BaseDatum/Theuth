@@ -6,6 +6,7 @@ import { queryKeys } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
+import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS } from './helpers'
 
 export const skillsSource: LibrarySource = {
   type: 'skill',
@@ -18,14 +19,15 @@ export const skillsSource: LibrarySource = {
     const hasSkillsQuery = useQuerySupport(['list_skills'])
     const canSkills = supports(ctx.discovery, skillsRequirements) && hasSkillsQuery
     const skillsQ = useQuery({
+      ...LIBRARY_QUERY_OPTIONS,
       enabled: canSkills,
       queryKey: queryKeys.skills,
       queryFn: () => ctx.api.list_skills(),
     })
 
     const rows = useMemo<LibraryRow[]>(() => {
-      if (!canSkills) return []
-      return (skillsQ.data ?? []).map((s) => ({
+      if (!canSkills || !skillsQ.data?.length) return EMPTY_ROWS
+      return skillsQ.data.map((s) => ({
         key: `skill:${s.name}`,
         id: s.name,
         type: 'skill',
@@ -39,12 +41,12 @@ export const skillsSource: LibrarySource = {
       }))
     }, [canSkills, skillsQ.data, ctx.navigate])
 
-    return {
-      rows,
-      loading: canSkills && skillsQ.isPending,
-      fetching: canSkills && skillsQ.isFetching,
-      error: skillsQ.error ?? undefined,
-      available: canSkills,
-    }
+    const loading = canSkills && skillsQ.isPending
+    const fetching = canSkills && skillsQ.isFetching
+    const error = skillsQ.error ?? undefined
+    return useMemo(
+      () => ({ rows, loading, fetching, error, available: canSkills }),
+      [rows, loading, fetching, error, canSkills],
+    )
   },
 }

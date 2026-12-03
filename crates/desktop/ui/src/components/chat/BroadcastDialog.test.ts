@@ -19,8 +19,10 @@ import { useSessions } from '@/store/sessions'
 import type { Api } from '@/rpc/bindings/client'
 import type { AgentSummary } from '@/rpc/bindings/method.roster.output'
 import { deskList, deskSessions } from '@/lib/desks'
+import { attach } from '@/lib/pastes'
 import { activeDescendants, allRoots, BROADCAST_DRAFT, deskRoots, openBroadcastDialog, outcomeLines, runningRoots, summarize, title } from './broadcast'
 import { Form } from './BroadcastDialog'
+import { FRESH } from './slash'
 
 const rpc = vi.hoisted(() => ({ api: {} as Record<string, unknown> }))
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => rpc.api }))
@@ -327,4 +329,147 @@ test('with nothing ticked the send goes nowhere and says why; the draft stays', 
   expect(sends()).toEqual([])
   expect(v.onDone).not.toHaveBeenCalled()
   expect(useDrafts.getState().by[BROADCAST_DRAFT]?.text).toBe('hello')
+})
+
+test('broadcast composer hides tools, context, approvals and model picker while keeping attach', async () => {
+  // Advertise full capabilities so every normal-chat control would render if not hidden by the broadcast variant.
+  const methods = [
+    'list_activity',
+    'list_sessions',
+    'agents_list',
+    'broadcast',
+    'list_models',
+    'set_model',
+    'set_effort',
+    'list_tool_categories',
+    'list_mcp',
+    'list_builtins',
+    'set_mcp_hidden',
+    'get_approvals',
+    'get_always_ask',
+    'put_attachment',
+  ]
+  useConnection.setState({
+    discovery: {
+      phase: 'ready',
+      capabilities: null,
+      document: {
+        methods: methods.map((name) => ({ name, params: [], result: {} })),
+        'x-theuth': { subscriptions: [], events: [] },
+      } as never,
+      unavailable: new Set(),
+    },
+    info: { default_model: 'anthropic/claude-opus-4-1', default_effort: null, favorite_models: [], approvals: { global: true, session: true } } as never,
+  })
+  const v = await mount()
+  const composer = v.host.querySelector('[data-composer]')!
+  expect(composer.querySelector('[aria-label="Tools and MCP servers"]')).toBeNull()
+  expect(composer.querySelector('[aria-label="MCP servers"]')).toBeNull()
+  expect(composer.querySelector('[data-context-button]')).toBeNull()
+  expect(composer.querySelector('[data-composer-meta]')).toBeNull()
+  expect(composer.querySelector('[data-shield]')).toBeNull()
+  expect(composer.querySelector('[data-tour="chat-model"]')).toBeNull()
+  // Attach controls remain available.
+  const addBtn = composer.querySelector<HTMLButtonElement>('[aria-label="Add"]')
+  expect(addBtn).not.toBeNull()
+  expect(v.host.querySelector('input[type="file"][multiple]')).not.toBeNull()
+  await v.click(addBtn!)
+  const menuText = document.body.textContent ?? ''
+  expect(menuText).toContain('Attach file')
+  expect(menuText).toContain('Attach…')
+})
+
+test('attachments added in broadcast composer are delivered to every ticked session and merged onto busy queued sessions', async () => {
+  const shot = '/data/attachments/shot.png'
+  const spec = '/data/attachments/spec.pdf'
+  // Simulate a busy loaded session A whose server InputQueued echo lands before the broadcast receipt resolves.
+  useSessions.getState().loadHistory('A', { ...FRESH, running: true }, 'replace')
+  rpc.api = new Proxy(
+    {
+      list_activity: async () => rows,
+      list_sessions: async () => LIST,
+      agents_list: async () => ROSTER,
+      put_attachment: async (_b64: string, ext: string) => `/data/attachments/uploaded.${ext}`,
+      broadcast: async (req: BroadcastArgs) => {
+        broadcasts.push(req)
+        const ids = req.targets.kind === 'sessions' ? req.targets.ids : []
+        if (!req.dry_run && ids.includes('A')) {
+          useSessions.getState().applyEvents([{ type: 'InputQueued', session: 'A', id: 'q-bcast-1', text: '[broadcast 0000 · 2 sessions]\nsee attached', defer: false }])
+        }
+        return receipt(
+          ids.map((id) =>
+            receiptRow(
+              id,
+              {},
+              req.dry_run
+                ? { outcome: 'skipped', reason: 'dry run' }
+                : id === 'A'
+                  ? { outcome: 'queued', input_id: 'q-bcast-1', delivery: 'steer' }
+                  : { outcome: 'started' },
+            ),
+          ),
+        )
+      },
+    } as Record<string, (...a: never[]) => unknown>,
+    { get: (t, k: string) => t[k] ?? (() => new Promise(() => {})) },
+  )
+
+  useDrafts.getState().set(BROADCAST_DRAFT, {
+    text: 'see attached',
+    pastes: attach(spec, 0, 0, attach(shot, 100, 100, EMPTY.pastes)),
+  })
+  const v = await mount({ preset: 'running' })
+  await v.click(v.button('Send')!)
+  await vi.waitFor(() => expect(v.onDone).toHaveBeenCalled())
+  expect(sends()).toEqual([
+    {
+      targets: { kind: 'sessions', ids: ['A', 'B', 'D'] },
+      text: 'see attached',
+      files: [shot, spec],
+      delivery: 'steer',
+      dry_run: false,
+    },
+  ])
+  // Busy session A's queued entry now carries the broadcast's attached files.
+  expect(useSessions.getState().sessions['A']?.queued).toEqual([
+    { id: 'q-bcast-1', text: '[broadcast 0000 · 2 sessions]\nsee attached', defer: false, files: [shot, spec] },
+  ])
+})
+
+test('broadcast composer sends an attachment-only message (empty text) when files are uploaded via the file input', async () => {
+  const uploadedPath = '/data/attachments/pasted.txt'
+  rpc.api = new Proxy(
+    {
+      list_activity: async () => rows,
+      list_sessions: async () => LIST,
+      agents_list: async () => ROSTER,
+      put_attachment: async () => uploadedPath,
+      broadcast: async (req: BroadcastArgs) => {
+        broadcasts.push(req)
+        const ids = req.targets.kind === 'sessions' ? req.targets.ids : []
+        return receipt(ids.map((id) => receiptRow(id, {}, req.dry_run ? { outcome: 'skipped', reason: 'dry run' } : { outcome: 'started' })))
+      },
+    } as Record<string, (...a: never[]) => unknown>,
+    { get: (t, k: string) => t[k] ?? (() => new Promise(() => {})) },
+  )
+
+  const v = await mount({ preset: 'desks' })
+  const input = v.host.querySelector<HTMLInputElement>('input[type="file"]')!
+  const file = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+  Object.defineProperty(input, 'files', { value: [file], configurable: true })
+  await act(async () => {
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await vi.waitFor(() => expect(useDrafts.getState().by[BROADCAST_DRAFT]?.pastes.size).toBe(1))
+  await v.click(v.button('Send')!)
+  await vi.waitFor(() => expect(v.onDone).toHaveBeenCalled())
+  expect(sends()).toEqual([
+    {
+      targets: { kind: 'sessions', ids: ['D', 'B'] },
+      text: '',
+      files: [uploadedPath],
+      delivery: 'steer',
+      dry_run: false,
+    },
+  ])
 })

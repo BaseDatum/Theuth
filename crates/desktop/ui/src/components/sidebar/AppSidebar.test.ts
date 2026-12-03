@@ -10,14 +10,20 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { openNewChat } from '@/components/chat/NewChatPane'
 import { openNewTaskModal } from '@/components/tasks/TaskModal'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { isDraft, usePanes } from '@/lib/panes'
+import { isDraft, tileLeaf, usePanes } from '@/lib/panes'
+import { tiling, untile } from '@/lib/panes.testing'
 import { canPopout, openPopout, popoutLabel, type PopoutTarget } from '@/lib/popout'
+import { tileId } from '@/lib/tiles'
 import { AppSidebar } from './AppSidebar'
 
 const navigate = vi.fn()
+const mockEnv = vi.hoisted(() => ({
+  pathname: '/c/root',
+  supports: ((_required?: unknown) => true) as (required?: unknown) => boolean,
+}))
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => navigate,
-  useRouterState: ({ select }: { select(s: { location: { href: string; pathname: string } }): unknown }) => select({ location: { href: '/c/root', pathname: '/c/root' } }),
+  useRouterState: ({ select }: { select(s: { location: { href: string; pathname: string } }): unknown }) => select({ location: { href: mockEnv.pathname, pathname: mockEnv.pathname } }),
   Link: ({ to, params = {}, ...props }: ComponentProps<'a'> & { to: string; params?: Record<string, string>; preload?: string }) => createElement('a', { ...props, href: to.replace(/\$(\w+)/g, (_, key: string) => encodeURIComponent(params[key]!)) }),
 }))
 vi.mock('@/lib/notify', () => ({ notify: { error: vi.fn() } }))
@@ -25,8 +31,11 @@ vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), u
 vi.mock('@/lib/popout', async (original) => ({ ...(await original<typeof Popout>()), canPopout: vi.fn(() => true), openPopout: vi.fn(async () => {}) }))
 vi.mock('@/components/notes/create', () => ({ createNote: vi.fn() }))
 vi.mock('@/components/tasks/TaskModal', () => ({ openNewTaskModal: vi.fn() }))
-vi.mock('@/rpc/discovery', async (original) => ({ ...(await original<typeof Discovery>()), supports: () => true }))
-vi.mock('@/rpc/capabilities', () => ({ Capability: ({ children }: { children: ReactNode }) => children, useQuerySupport: () => false }))
+vi.mock('@/rpc/discovery', async (original) => ({ ...(await original<typeof Discovery>()), supports: (_d: unknown, req?: unknown) => mockEnv.supports(req) }))
+vi.mock('@/rpc/capabilities', () => ({
+  Capability: ({ required, hide, children }: { required: unknown; hide?: boolean; children: ReactNode }) => (mockEnv.supports(required) ? children : hide ? null : null),
+  useQuerySupport: () => false,
+}))
 vi.mock('@/components/link/EngineSwitcher', () => ({ EngineSwitcher: () => null }))
 vi.mock('@/components/hud/AttentionBadge', () => ({ AttentionBadge: () => null }))
 vi.mock('@/components/chat/BroadcastDialog', () => ({ BroadcastDialog: () => null, openBroadcastDialog: vi.fn() }))
@@ -48,39 +57,53 @@ async function mount(props: { open?: boolean; seed?: (qc: QueryClient) => void }
   unmount = async () => { await act(async () => root.unmount()) }
 }
 beforeEach(() => {
+  untile()
   vi.clearAllMocks()
+  vi.mocked(canPopout).mockReturnValue(true)
+  mockEnv.pathname = '/c/root'
+  mockEnv.supports = () => true
 })
 afterEach(async () => {
   await unmount()
+  untile()
+  usePanes.setState((s) => ({
+    workspaces: s.workspaces.map((w) => ({ ...w, layout: null })),
+  }))
+  localStorage.clear()
   client?.clear()
   document.body.innerHTML = ''
 })
 
-/** The row (menu item) whose text starts with `label`, and its popout button (null when it has none). */
+/** The row (menu item) whose text starts with `label`, and its action buttons (null when it has none). */
 const row = (label: string) => {
   const item = [...document.querySelectorAll<HTMLElement>('[data-sidebar="menu-item"]')].find((el) => el.textContent?.trim().startsWith(label))!
-  return { item, button: item.querySelector<HTMLButtonElement>('button[aria-label="Open in new window"]') }
+  return {
+    item,
+    button: item.querySelector<HTMLButtonElement>(`button[aria-label="Open ${label} in new window"]`),
+    paneButton: item.querySelector<HTMLButtonElement>(`button[aria-label="Open ${label} in new pane"]`),
+  }
 }
 const click = (el: HTMLElement) => act(async () => el.click())
 
-test('expanded sidebar and collapsed rail follow the exact 8-row order, give Task a plain SquareCheckBig icon, and omit Terminals/Note/Boards/Decks rows', async () => {
+test('expanded sidebar and collapsed rail follow the exact 9-row order (including Vault between Library and Costs), give Task a plain SquareCheckBig icon, and omit Terminals/Note/Boards/Decks rows', async () => {
   await mount()
   const contentRows = [
     ...document.querySelectorAll<HTMLElement>('[data-sidebar="content"] [data-sidebar="menu-item"]'),
   ].map((el) => {
     const text = el.textContent?.trim() ?? ''
-    // Workspace includes the active workspace name hint; Chat includes its shortcut chord suffix.
-    if (text.startsWith('Workspace')) return 'Workspace'
+    // Spaces includes the active workspace name hint; Chat includes its shortcut chord suffix.
+    if (text.startsWith('Spaces')) return 'Spaces'
     return text.startsWith('Chat') ? 'Chat' : text
   })
   expect(contentRows).toEqual([
     'Inbox',
-    'Workspace',
+    'Spaces',
     'Chat',
     'Task',
     'Agents',
     'Projects',
     'Library',
+    'Vault',
     'Costs',
   ])
   for (const absent of ['Talk', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'Note', 'Boards', 'Decks']) {
@@ -95,7 +118,11 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
   expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
   expect(document.querySelector('[aria-label="Secrets"]')).toBeNull()
   expect(document.querySelector('a[href="/meetings/new"]')).toBeNull()
-  expect(document.querySelector('a[href="/secrets"]')).toBeNull()
+  // Vault row uses Lock icon, links to /secrets, and carries its tour anchor.
+  const vaultRow = row('Vault').item
+  expect(vaultRow.getAttribute('data-tour')).toBe('nav-vault')
+  expect(vaultRow.querySelector('a')?.getAttribute('href')).toBe('/secrets')
+  expect(vaultRow.querySelector('.lucide-lock')).not.toBeNull()
   // Header broadcast button stays.
   expect(document.querySelector('button[aria-label="Broadcast…"]')).not.toBeNull()
   // Task row uses SquareCheckBig with no Plus badge and no relative wrapper.
@@ -103,6 +130,13 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
   expect(taskBtn.querySelector('.lucide-square-check-big')).not.toBeNull()
   expect(taskBtn.querySelector('.lucide-plus')).toBeNull()
   expect(taskBtn.querySelector('span.relative')).toBeNull()
+  // Agents row uses Feather icon; Projects row uses Pyramid icon.
+  const agentsRow = row('Agents').item
+  expect(agentsRow.querySelector('.lucide-feather')).not.toBeNull()
+  expect(agentsRow.querySelector('.lucide-bot')).toBeNull()
+  const projectsRow = row('Projects').item
+  expect(projectsRow.querySelector('.lucide-pyramid')).not.toBeNull()
+  expect(projectsRow.querySelector('.lucide-folder-kanban')).toBeNull()
   // Library row keeps its tour anchor.
   expect(row('Library').item.getAttribute('data-tour')).toBe('nav-library')
 
@@ -113,23 +147,34 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
   ].map((el) => el.getAttribute('aria-label'))
   expect(navLabels).toEqual([
     'Inbox',
-    'Workspace',
+    'Spaces',
     'New chat',
     'New task',
     'Agents',
     'Projects',
     'Library',
+    'Vault',
     'Costs',
   ])
   const railTaskBtn = document.querySelector<HTMLButtonElement>('nav[aria-label="Sidebar"] > button[aria-label="New task"]')!
   expect(railTaskBtn.querySelector('.lucide-square-check-big')).not.toBeNull()
   expect(railTaskBtn.querySelector('.lucide-plus')).toBeNull()
   expect(railTaskBtn.querySelector('span.relative')).toBeNull()
+  const railAgentsLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Agents"]')!
+  expect(railAgentsLink.querySelector('.lucide-feather')).not.toBeNull()
+  expect(railAgentsLink.querySelector('.lucide-bot')).toBeNull()
+  const railProjectsLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Projects"]')!
+  expect(railProjectsLink.querySelector('.lucide-pyramid')).not.toBeNull()
+  expect(railProjectsLink.querySelector('.lucide-folder-kanban')).toBeNull()
   expect(document.querySelector('nav[aria-label="Sidebar"] > button[aria-label="Library"]')?.getAttribute('data-tour')).toBe('nav-library')
+  const railVaultLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')!
+  expect(railVaultLink).not.toBeNull()
+  expect(railVaultLink.getAttribute('href')).toBe('/secrets')
+  expect(railVaultLink.getAttribute('data-tour')).toBe('nav-vault')
+  expect(railVaultLink.querySelector('.lucide-lock')).not.toBeNull()
   expect(document.querySelector('[aria-label="Talk"]')).toBeNull()
   expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
   expect(document.querySelector('[aria-label="Secrets"]')).toBeNull()
-  expect(document.querySelector('a[href="/secrets"]')).toBeNull()
   expect(document.querySelector('[aria-label="Whiteboards"]')).toBeNull()
   expect(document.querySelector('[aria-label="Terminals"]')).toBeNull()
   expect(document.querySelector('[aria-label="New note"]')).toBeNull()
@@ -137,31 +182,136 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
   expect(document.querySelector('[aria-label="Decks"]')).toBeNull()
 })
 
-test('every page row pops its own route alone; the click on the button never navigates the shell', async () => {
+test('Vault highlights active on /secrets and /vault (not Library) and hides when secrets capability is unsupported', async () => {
+  for (const path of ['/secrets', '/vault']) {
+    mockEnv.pathname = path
+    await mount({ open: true })
+    expect(row('Vault').item.querySelector('a')?.getAttribute('data-active')).toBe('true')
+    expect(row('Library').item.querySelector('button')?.getAttribute('data-active')).toBe('false')
+    await unmount()
+
+    await mount({ open: false })
+    expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')?.getAttribute('data-active')).toBe('true')
+    expect(document.querySelector('nav[aria-label="Sidebar"] > button[aria-label="Library"]')?.getAttribute('data-active')).toBeNull()
+    await unmount()
+  }
+
+  mockEnv.pathname = '/c/root'
+  mockEnv.supports = (req) => {
+    const methods = (req as { methods?: readonly string[] } | undefined)?.methods
+    return !methods?.includes('list_secrets')
+  }
+  await mount({ open: true })
+  expect(document.querySelector('[data-tour="nav-vault"]')).toBeNull()
+  await unmount()
+
+  await mount({ open: false })
+  expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')).toBeNull()
+})
+
+test('every sidebar row except Spaces renders both pane and window actions; Library targets /library and keeps popover on row click', async () => {
   await mount()
+  const actionRows = ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']
+  for (const name of actionRows) {
+    const r = row(name)
+    expect(r.paneButton, `${name} pane button`).not.toBeNull()
+    expect(r.button, `${name} window button`).not.toBeNull()
+    expect(r.paneButton!.querySelector('.lucide-columns-2')).not.toBeNull()
+    expect(r.button!.querySelector('.lucide-app-window')).not.toBeNull()
+    expect(r.paneButton!.title).toBe('Open in new pane')
+    expect(r.button!.title).toBe('Open in new window')
+    expect(r.paneButton!.tabIndex).toBe(0)
+    expect(r.button!.tabIndex).toBe(0)
+    // No duplicate popout or pane buttons on any row.
+    expect(r.item.querySelectorAll('[data-sidebar-row-action="pane"]')).toHaveLength(1)
+    expect(r.item.querySelectorAll('[data-sidebar-row-action="window"]')).toHaveLength(1)
+    expect(r.item.querySelector('[data-sidebar="popout-action"]')).toBeNull()
+  }
+
+  // Spaces is explicitly excluded from open-in-pane / open-in-window actions.
+  const spaces = row('Spaces')
+  expect(spaces.paneButton).toBeNull()
+  expect(spaces.button).toBeNull()
+  expect(spaces.item.querySelector('[data-sidebar-row-action]')).toBeNull()
+
   const pages: [string, string][] = [
     ['Inbox', '/attention'],
     ['Chat', '/new'],
     ['Agents', '/agents'],
     ['Projects', '/tasks'],
+    ['Library', '/library'],
+    ['Vault', '/secrets'],
     ['Costs', '/costs'],
     ['Settings', '/settings/appearance'],
   ]
-  for (const [label, path] of pages) {
-    const { button } = row(label)
+  for (const [name, path] of pages) {
+    const { button } = row(name)
     await click(button!)
-    expect(openPopout).toHaveBeenLastCalledWith(label === 'Chat' ? { kind: 'page', path, key: expect.any(String) } : { kind: 'page', path })
+    expect(openPopout).toHaveBeenLastCalledWith(name === 'Chat' ? { kind: 'page', path, key: expect.any(String) } : { kind: 'page', path })
   }
-  expect(openPopout).toHaveBeenCalledTimes(pages.length)
+  // Task opens a standalone new-task tile window.
+  await click(row('Task').button!)
+  expect(openPopout).toHaveBeenLastCalledWith({
+    kind: 'tile',
+    tile: 'new-task',
+    session: 'draft:new-task',
+    props: { project: null },
+  })
+  expect(openPopout).toHaveBeenCalledTimes(pages.length + 1)
   expect(navigate).not.toHaveBeenCalled()
   expect(openNewChat).not.toHaveBeenCalled()
+  // Clicking Library's window action did not open the Library popover; clicking the Library row still does.
+  expect(document.body.querySelector('[data-library-popover]')).toBeNull()
+  await click(row('Library').item.querySelector<HTMLButtonElement>('button[aria-label="Library"]')!)
+  expect(document.body.querySelector('[data-library-popover]')).not.toBeNull()
+})
+
+test('every sidebar row except Spaces opens its target in a new pane beside the active pane', async () => {
+  const ws = tiling(['a'])
+  usePanes.getState().select('a')
+  await mount()
+
+  const viewRows: [string, string][] = [
+    ['Inbox', '/attention'],
+    ['Agents', '/agents'],
+    ['Projects', '/tasks'],
+    ['Library', '/library'],
+    ['Vault', '/secrets'],
+    ['Costs', '/costs'],
+    ['Settings', '/settings/appearance'],
+  ]
+  for (const [name, path] of viewRows) {
+    usePanes.getState().select('a')
+    await click(row(name).paneButton!)
+    const leaf = tileLeaf(tileId('view', '', path))
+    expect(usePanes.getState().leaves, `${name} leaf`).toContain(leaf)
+    expect(ws.view(leaf)!.panelId).not.toBe(ws.view('a')!.panelId)
+  }
+  // Library pane action never opened the Library popover.
+  expect(document.body.querySelector('[data-library-popover]')).toBeNull()
+
+  // Chat pane action opens a fresh draft pane beside 'a'.
+  usePanes.getState().select('a')
+  const beforeChat = new Set(usePanes.getState().leaves)
+  await click(row('Chat').paneButton!)
+  const addedChat = usePanes.getState().leaves.filter((l) => !beforeChat.has(l))
+  expect(addedChat).toHaveLength(1)
+  expect(isDraft(addedChat[0])).toBe(true)
+
+  // Task pane action opens a new-task tile pane beside 'a'.
+  usePanes.getState().select('a')
+  const beforeTask = new Set(usePanes.getState().leaves)
+  await click(row('Task').paneButton!)
+  const addedTask = usePanes.getState().leaves.filter((l) => !beforeTask.has(l))
+  expect(addedTask).toHaveLength(1)
+  expect(addedTask[0]).toMatch(/^tile:new-task::/)
 })
 
 test('no THEUTH home row: Inbox is the first row and nothing links to the retired overview', async () => {
   await mount()
   const rows = [...document.querySelectorAll<HTMLElement>('[data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
   expect(rows[0]).toMatch(/^Inbox/)
-  expect(rows[1]).toMatch(/^Workspace/)
+  expect(rows[1]).toMatch(/^Spaces/)
   expect(rows[2]).toMatch(/^Chat/)
   expect(document.body.textContent).not.toContain('THEUTH')
   expect(document.querySelector('[aria-label="theuth home"]')).toBeNull()
@@ -174,11 +324,12 @@ test('collapsed on a desktop: the icon rail, its toggle expanding it again; expa
   expect(document.querySelector('[data-sidebar="menu-item"]')).toBeNull()
   expect(document.querySelector('[data-rail-sections]')).not.toBeNull()
   const labels = [...document.querySelectorAll<HTMLElement>('[data-slot="sidebar"] [aria-label]')].map((el) => el.getAttribute('aria-label'))
-  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Workspace', 'New chat', 'New task', 'Agents', 'Projects', 'Library', 'Costs', 'Settings'])
+  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Spaces', 'New chat', 'New task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings'])
     expect(labels).toContain(name)
   for (const absent of ['Talk', 'Talk (running)', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'New note', 'Boards', 'Decks'])
     expect(labels).not.toContain(absent)
-  // No popout buttons, no "New chat on" in the rail.
+  // No row action buttons beside icons in the collapsed rail when idle.
+  expect(document.querySelector('[data-sidebar-row-action]')).toBeNull()
   expect(document.querySelector('button[aria-label="Open in new window"]')).toBeNull()
   expect(document.querySelector('[data-slot="sidebar"]')!.getAttribute('data-collapsible')).toBe('icon')
   await click(document.querySelector<HTMLButtonElement>('button[aria-label="Expand sidebar"]')!)
@@ -236,21 +387,21 @@ test('the rail\'s Chat opens a new chat', async () => {
   expect(openNewChat).toHaveBeenCalledExactlyOnceWith(navigate)
 })
 
-test('Inbox is the first row, Workspace sits directly below Inbox with LayoutDashboard icon, and Chat follows Workspace', async () => {
+test('Inbox is the first row, Spaces sits directly below Inbox with LayoutDashboard icon, and Chat follows Spaces', async () => {
   await mount()
   const rows = [...document.querySelectorAll<HTMLElement>('[data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
   const inbox = rows.findIndex((t) => t.startsWith('Inbox'))
   expect(inbox).toBe(0)
-  expect(rows[inbox + 1]).toMatch(/^Workspace/)
+  expect(rows[inbox + 1]).toMatch(/^Spaces/)
   expect(rows[inbox + 2]).toMatch(/^Chat/)
   expect(row('Inbox').item.querySelector('a')!.getAttribute('href')).toBe('/attention')
   expect(row('Inbox').item.querySelector('a > svg')!.getAttribute('class')).toMatch(/\blucide-inbox\b/)
-  const wsItem = row('Workspace').item
+  const wsItem = row('Spaces').item
   expect(wsItem.querySelector('.lucide-layout-dashboard')).not.toBeNull()
   expect(wsItem.querySelector('[data-active-workspace-name]')?.textContent).toBe('Main')
-  // Clicking the Workspace row opens the active workspace view.
+  // Clicking the Spaces row opens the active workspace view.
   navigate.mockClear()
-  await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')!)
+  await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!)
   expect(navigate).toHaveBeenCalledTimes(1)
   // Single row — workspaces are never listed as sub-rows in the sidebar.
   expect(wsItem.querySelectorAll('li').length).toBe(0)
@@ -261,7 +412,7 @@ test('Inbox is the first row, Workspace sits directly below Inbox with LayoutDas
     await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Switch workspace"]')!)
     expect(switcherSpy).toHaveBeenCalledTimes(1)
     await act(async () => {
-      wsItem.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')!.dispatchEvent(
+      wsItem.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!.dispatchEvent(
         new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
       )
     })
@@ -286,11 +437,68 @@ test('every New chat press opens a fresh window (its own label); a second Costs 
   expect(await labels('Costs')).toEqual(['popout-page-costs', 'popout-page-costs'])
 })
 
-test('iOS (no second windows): no row has the button', async () => {
+test('when popouts are unsupported (e.g. iOS/iPad): new-window buttons are hidden while new-pane buttons stay', async () => {
   vi.mocked(canPopout).mockReturnValue(false)
   await mount()
-  expect(document.querySelector('button[aria-label="Open in new window"]')).toBeNull()
+  expect(document.querySelector('[data-sidebar-row-action="window"]')).toBeNull()
+  expect(document.querySelector('button[aria-label$="in new window"]')).toBeNull()
+  for (const name of ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']) {
+    expect(row(name).button).toBeNull()
+    expect(row(name).paneButton).not.toBeNull()
+  }
+  expect(row('Spaces').paneButton).toBeNull()
   vi.mocked(canPopout).mockReturnValue(true)
+})
+
+test('collapsed rail hosts open-in-pane and open-in-window actions inside the hover RailTip popover (and respects canPopout)', async () => {
+  const ws = tiling(['a'])
+  usePanes.getState().select('a')
+  await mount({ open: false })
+
+  const ptr = (type: string) =>
+    Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true }), { pointerId: 1, pointerType: 'mouse' })
+
+  // Hovering Vault rail icon opens its RailTip popover with both actions.
+  const vaultIcon = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')!
+  await act(async () => {
+    vaultIcon.dispatchEvent(ptr('pointerover'))
+    vaultIcon.dispatchEvent(ptr('pointerenter'))
+  })
+  const tip = document.body.querySelector('[data-rail-tip="Vault"]')!
+  expect(tip).not.toBeNull()
+  const paneBtn = tip.querySelector<HTMLButtonElement>('button[aria-label="Open Vault in new pane"]')!
+  const winBtn = tip.querySelector<HTMLButtonElement>('button[aria-label="Open Vault in new window"]')!
+  expect(paneBtn).not.toBeNull()
+  expect(winBtn).not.toBeNull()
+
+  await click(winBtn)
+  expect(openPopout).toHaveBeenCalledWith({ kind: 'page', path: '/secrets' })
+  expect(document.body.querySelector('[data-rail-tip="Vault"]')).toBeNull()
+
+  // Re-hover and click pane button -> splits /secrets beside 'a'.
+  await act(async () => {
+    vaultIcon.dispatchEvent(ptr('pointerover'))
+    vaultIcon.dispatchEvent(ptr('pointerenter'))
+  })
+  const paneBtn2 = document.body.querySelector<HTMLButtonElement>('[data-rail-tip="Vault"] button[aria-label="Open Vault in new pane"]')!
+  await click(paneBtn2)
+  const vaultLeaf = tileLeaf(tileId('view', '', '/secrets'))
+  expect(usePanes.getState().leaves).toContain(vaultLeaf)
+  expect(ws.view(vaultLeaf)!.panelId).not.toBe(ws.view('a')!.panelId)
+
+  // When canPopout() is false, the RailTip popover hides the new-window button.
+  await unmount()
+  vi.mocked(canPopout).mockReturnValue(false)
+  await mount({ open: false })
+  const costsIcon = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Costs"]')!
+  await act(async () => {
+    costsIcon.dispatchEvent(ptr('pointerover'))
+    costsIcon.dispatchEvent(ptr('pointerenter'))
+  })
+  const costsTip = document.body.querySelector('[data-rail-tip="Costs"]')!
+  expect(costsTip).not.toBeNull()
+  expect(costsTip.querySelector('button[aria-label="Open Costs in new pane"]')).not.toBeNull()
+  expect(costsTip.querySelector('button[aria-label="Open Costs in new window"]')).toBeNull()
 })
 
 test('New task sits directly below Chat and opens the global task modal from expanded sidebar and collapsed rail', async () => {
@@ -308,7 +516,7 @@ test('New task sits directly below Chat and opens the global task modal from exp
   expect(openNewTaskModal).toHaveBeenCalledTimes(2)
 })
 
-test('every draggable sidebar row (all 7 + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
+test('every draggable sidebar row (all 8 + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
   type Expected =
     | { kind: 'view'; path: string; title: string }
     | { kind: 'draft'; title: string }
@@ -324,7 +532,8 @@ test('every draggable sidebar row (all 7 + Settings) is a drag source with the r
     { expanded: () => row('Task').item.querySelector('button')!, railLabel: 'New task', expected: { kind: 'deferred', title: 'New task' } },
     { expanded: () => row('Agents').item.querySelector('a')!, railLabel: 'Agents', expected: { kind: 'view', path: '/agents', title: 'Agents' } },
     { expanded: () => row('Projects').item.querySelector('a')!, railLabel: 'Projects', expected: { kind: 'view', path: '/tasks', title: 'Projects' } },
-    { expanded: () => row('Library').item.querySelector('button')!, railLabel: 'Library', expected: { kind: 'view', path: '/artifacts', title: 'Library' } },
+    { expanded: () => row('Library').item.querySelector('button')!, railLabel: 'Library', expected: { kind: 'view', path: '/library', title: 'Library' } },
+    { expanded: () => row('Vault').item.querySelector('a')!, railLabel: 'Vault', expected: { kind: 'view', path: '/secrets', title: 'Vault' } },
     { expanded: () => row('Costs').item.querySelector('a')!, railLabel: 'Costs', expected: { kind: 'view', path: '/costs', title: 'Costs' } },
     { expanded: () => row('Settings').item.querySelector('button')!, railLabel: 'Settings', expected: { kind: 'view', path: '/settings/appearance', title: 'Settings' } },
   ]
@@ -377,4 +586,100 @@ test('every draggable sidebar row (all 7 + Settings) is a drag source with the r
     expect(railEl).not.toBeNull()
     await verifyDrag(railEl, c.expected)
   }
+})
+
+test('collapsed rail toggle clears iPadOS window controls on iPad only; macOS, web, iPhone and expanded sidebar are unchanged', async () => {
+  const IPAD_PT = 'pt-[max(52px,calc(var(--safe-top,0px)+44px))]'
+  const withPlatform = async (
+    opts: { userAgent: string; maxTouchPoints: number; tauri: boolean; open?: boolean },
+    check: () => void,
+  ) => {
+    const win = window as unknown as Record<string, unknown>
+    const hadTauri = '__TAURI_INTERNALS__' in win
+    const prevTauri = win.__TAURI_INTERNALS__
+    if (opts.tauri) win.__TAURI_INTERNALS__ = { metadata: { currentWindow: { label: 'main' } } }
+    else delete win.__TAURI_INTERNALS__
+    vi.stubGlobal('navigator', { userAgent: opts.userAgent, maxTouchPoints: opts.maxTouchPoints })
+    try {
+      await mount({ open: opts.open ?? false })
+      check()
+    } finally {
+      await unmount()
+      vi.unstubAllGlobals()
+      if (hadTauri) win.__TAURI_INTERNALS__ = prevTauri
+      else delete win.__TAURI_INTERNALS__
+    }
+  }
+  const topControlsClasses = () => {
+    const expandBtn = document.querySelector<HTMLButtonElement>('[data-sidebar="rail-surface"] button[aria-label="Expand sidebar"]')!
+    return expandBtn.parentElement!.className.split(/\s+/)
+  }
+
+  // iPad Tauri shell (desktop-class Macintosh UA + multi-touch)
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain(IPAD_PT)
+      expect(cls).not.toContain('pt-2')
+    },
+  )
+
+  // iPad Tauri shell (iPad UA)
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain(IPAD_PT)
+      expect(cls).not.toContain('pt-2')
+    },
+  )
+
+  // Expanded sidebar on iPad is unchanged
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true, open: true },
+    () => {
+      const header = document.querySelector<HTMLElement>('[data-slot="sidebar-header"]')!
+      const cls = header.className.split(/\s+/)
+      expect(cls).not.toContain(IPAD_PT)
+      expect(cls).not.toContain('pl-20')
+    },
+  )
+
+  // macOS desktop Tauri shell keeps its 52px traffic-light drag strip
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 0, tauri: true },
+    () => {
+      const drag = document.querySelector<HTMLElement>('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')
+      expect(drag).not.toBeNull()
+      expect(drag!.className.split(/\s+/)).toContain('h-[52px]')
+      const cls = topControlsClasses()
+      expect(cls).not.toContain(IPAD_PT)
+      expect(cls).not.toContain('pt-2')
+    },
+  )
+
+  // Web (even Safari on iPad without Tauri shell) stays unchanged with pt-2
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: false },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain('pt-2')
+      expect(cls).not.toContain(IPAD_PT)
+    },
+  )
+
+  // iPhone Tauri shell stays unchanged with pt-2
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain('pt-2')
+      expect(cls).not.toContain(IPAD_PT)
+    },
+  )
 })

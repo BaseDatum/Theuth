@@ -33,19 +33,20 @@ r "$BRAND/theta-mark-mono.svg" "$ICONS/tray.png" 22
 r "$BRAND/theta-mark-mono.svg" "$ICONS/tray@2x.png" 44
 r "$BRAND/tray-windows.svg" "$ICONS/tray-windows.png" 32
 
-echo "== iOS / iPadOS AppIcon: single-size (Xcode 14+) light (papyrus), dark (ink), tinted; opaque, no alpha"
+echo "== iOS / iPadOS AppIcon: single-size (Xcode 14+) dark default (ink), dark (ink), tinted; opaque, no alpha"
 # Dark and tinted appearances only take effect in the single-size format (one 1024 px universal image per
-# appearance); a per-size legacy set with "appearances" compiles but iOS always shows the light icon.
+# appearance); a per-size legacy set with "appearances" compiles but iOS always shows the default icon.
 find "$IOS" -name '*.png' -delete
-for v in light dark tinted; do
-  r "$BRAND/ios-icon-$v.svg" "$TMP/ios-$v.png" 1024
-  magick "$TMP/ios-$v.png" -background black -alpha remove -alpha off "PNG24:$IOS/AppIcon-$v.png"
-done
+r "$BRAND/ios-icon-dark.svg" "$TMP/ios-dark.png" 1024
+magick "$TMP/ios-dark.png" -background black -alpha remove -alpha off -define png:exclude-chunk=date,time "PNG24:$IOS/AppIcon.png"
+cp "$IOS/AppIcon.png" "$IOS/AppIcon-dark.png"
+r "$BRAND/ios-icon-tinted.svg" "$TMP/ios-tinted.png" 1024
+magick "$TMP/ios-tinted.png" -background black -alpha remove -alpha off -define png:exclude-chunk=date,time "PNG24:$IOS/AppIcon-tinted.png"
 cat > "$IOS/Contents.json" <<'EOF'
 {
   "images" : [
     {
-      "filename" : "AppIcon-light.png",
+      "filename" : "AppIcon.png",
       "idiom" : "universal",
       "platform" : "ios",
       "size" : "1024x1024"
@@ -69,13 +70,43 @@ cat > "$IOS/Contents.json" <<'EOF'
 }
 EOF
 
+echo "== Android launcher icons (adaptive dark + legacy mipmaps)"
+ANDROID_RES="$ROOT/crates/desktop/gen/android/app/src/main/res"
+mkdir -p "$ANDROID_RES/mipmap-anydpi-v26"
+for f in ic_launcher.xml ic_launcher_round.xml; do
+  cat > "$ANDROID_RES/mipmap-anydpi-v26/$f" <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+EOF
+done
+for spec in mdpi:48:108 hdpi:72:162 xhdpi:96:216 xxhdpi:144:324 xxxhdpi:192:432; do
+  IFS=: read -r d sz fg <<< "$spec"
+  dir="$ANDROID_RES/mipmap-$d"
+  mkdir -p "$dir"
+  r "$BRAND/app-icon-dark.svg" "$dir/ic_launcher.png" "$sz"
+  r "$BRAND/ios-icon-dark.svg" "$TMP/and-round-$d.png" "$sz"
+  c="$(awk "BEGIN{printf \"%.1f\", ($sz - 1) / 2}")"
+  magick "$TMP/and-round-$d.png" \
+    \( -size "${sz}x${sz}" xc:black -fill white -draw "circle $c,$c $c,0" \) \
+    -alpha off -compose CopyOpacity -composite -define png:exclude-chunk=date,time \
+    "PNG32:$dir/ic_launcher_round.png"
+  mark=$(( (fg * 57 + 50) / 100 ))
+  r "$BRAND/theta-mark-dark.svg" "$TMP/and-fg-$d.png" "$mark"
+  magick -size "${fg}x${fg}" xc:none "$TMP/and-fg-$d.png" -gravity center -composite \
+    -define png:exclude-chunk=date,time "PNG32:$dir/ic_launcher_foreground.png"
+done
+
 echo "== companion harness glyph (white, like the others)"
 sed 's/fill="#000"/fill="#fff"/g' "$BRAND/theta-mark-mono.svg" > "$ROOT/crates/desktop/companion-assets/harness/theuth.svg"
 for s in 16 20 24 32; do r "$ROOT/crates/desktop/companion-assets/harness/theuth.svg" "$ROOT/crates/desktop/companion-assets/harness/theuth-$s.png" $s; done
 
 echo "== website"
+cp "$BRAND/app-icon-dark.svg" "$ROOT/site/public/icon.svg"
 r "$BRAND/ios-icon-dark.svg" "$TMP/ati.png" 256
-magick "$TMP/ati.png" -alpha off "PNG24:$ROOT/site/public/apple-touch-icon.png"
+magick "$TMP/ati.png" -alpha off -define png:exclude-chunk=date,time "PNG24:$ROOT/site/public/apple-touch-icon.png"
 
 echo "== github: repository social preview (1280x640, upload to Settings > Social preview)"
 # Dark plate on soot, bone lockup, tagline; GitHub wants a 1280x640 PNG under 1 MB and has no API for it, so this

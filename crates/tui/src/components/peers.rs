@@ -793,6 +793,7 @@ fn contact_session_rows_and_the_partial_line() {
         address: address.into(), name: name.into(), kind: PeerKind::A2a, relationship: PeerRelationship::Remote, state,
         send, reply: send, stream: false, activity: None, title: title.map(Into::into),
         tags: tags.iter().map(|t| (*t).into()).collect(), engine: Some("Maya's MacBook Air".into()), reachable: None,
+        project: None, parent: None, root: None,
     };
     let hint = "full access · more: discover_peers(kind=\"contact\", query=\"maya\") · did not answer: Maya's Mac mini";
     let maya = row("peer:maya", "maya", PeerState::Idle, true, Some(hint), &["contact"]);

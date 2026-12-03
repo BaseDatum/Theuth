@@ -8588,6 +8588,14 @@
               "integer",
               "null"
             ]
+          },
+          "working_children": {
+            "default": 0,
+            "description": "Live descendants currently working (running/approval/awaiting or running jobs/PTYs).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -8597,6 +8605,7 @@
           "jobs",
           "ptys",
           "children",
+          "working_children",
           "asks",
           "live",
           "waiting_since_ms"
@@ -9404,6 +9413,14 @@
               "integer",
               "null"
             ]
+          },
+          "working_children": {
+            "default": 0,
+            "description": "Live descendants currently working (running/approval/awaiting or running jobs/PTYs).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -47673,7 +47690,8 @@
                 "state": "idle"
               },
               "turn_started_at": null,
-              "waiting_since_ms": null
+              "waiting_since_ms": null,
+              "working_children": 0
             },
             "description": "Live facts (62 §3.2); `state` duplicates `activity.state`."
           },
@@ -54456,6 +54474,14 @@
               "integer",
               "null"
             ]
+          },
+          "working_children": {
+            "default": 0,
+            "description": "Live descendants currently working (running/approval/awaiting or running jobs/PTYs).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -54465,12 +54491,13 @@
           "jobs",
           "ptys",
           "children",
+          "working_children",
           "stalled_secs"
         ],
         "type": "object"
       },
       "method.agent.output.PeerInfo": {
-        "description": "One row of the permitted directory (§5.1). No title, brief, cwd, model,\ntools or transcript of another root; `name` is the same-tree brief name\nor the owner's explicit alias.",
+        "description": "One row of the permitted directory (§5.1): canonical address, display name,\nlineage (`parent`/`root`), `title`, `project`, `tags`, and liveness detail.",
         "properties": {
           "activity": {
             "anyOf": [
@@ -54508,6 +54535,20 @@
             "description": "Short display name (escaped data, never trusted).",
             "type": "string"
           },
+          "parent": {
+            "description": "Canonical address (`session:<uuid>`) of this session's parent, when it is a child.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "Project the session belongs to, if set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reachable": {
             "description": "183 §6.6: whether the owning engine is connected now (remote rows\nonly); `None` for a local peer or an older engine.",
             "type": [
@@ -54526,6 +54567,13 @@
           "reply": {
             "description": "Can answer with `reply_to`.",
             "type": "boolean"
+          },
+          "root": {
+            "description": "Canonical address (`session:<uuid>`) of this session's root, when it differs from itself.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "send": {
             "description": "Accepts messages.",
@@ -54553,7 +54601,7 @@
           },
           "title": {
             "default": null,
-            "description": "Session title, only for the caller's own tree (parent, child, sibling, ancestor, descendant).",
+            "description": "Session title for every permitted session whose trimmed title is non-empty; `None` when untitled.",
             "type": [
               "string",
               "null"
@@ -56541,6 +56589,14 @@
               "integer",
               "null"
             ]
+          },
+          "working_children": {
+            "default": 0,
+            "description": "Live descendants currently working (running/approval/awaiting or running jobs/PTYs).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -56550,6 +56606,7 @@
           "jobs",
           "ptys",
           "children",
+          "working_children",
           "asks",
           "live",
           "waiting_since_ms"
@@ -59673,7 +59730,8 @@
                 "state": "idle"
               },
               "turn_started_at": null,
-              "waiting_since_ms": null
+              "waiting_since_ms": null,
+              "working_children": 0
             },
             "description": "Live facts (62 §3.2); `state` duplicates `activity.state`."
           },
@@ -66282,6 +66340,14 @@
               "integer",
               "null"
             ]
+          },
+          "working_children": {
+            "default": 0,
+            "description": "Live descendants currently working (running/approval/awaiting or running jobs/PTYs).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -66293,7 +66359,7 @@
         "type": "object"
       },
       "method.agent.receiver.PeerInfo": {
-        "description": "One row of the permitted directory (§5.1). No title, brief, cwd, model,\ntools or transcript of another root; `name` is the same-tree brief name\nor the owner's explicit alias.",
+        "description": "One row of the permitted directory (§5.1): canonical address, display name,\nlineage (`parent`/`root`), `title`, `project`, `tags`, and liveness detail.",
         "properties": {
           "activity": {
             "anyOf": [
@@ -66331,6 +66397,20 @@
             "description": "Short display name (escaped data, never trusted).",
             "type": "string"
           },
+          "parent": {
+            "description": "Canonical address (`session:<uuid>`) of this session's parent, when it is a child.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "Project the session belongs to, if set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reachable": {
             "description": "183 §6.6: whether the owning engine is connected now (remote rows\nonly); `None` for a local peer or an older engine.",
             "type": [
@@ -66349,6 +66429,13 @@
           "reply": {
             "description": "Can answer with `reply_to`.",
             "type": "boolean"
+          },
+          "root": {
+            "description": "Canonical address (`session:<uuid>`) of this session's root, when it differs from itself.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "send": {
             "description": "Accepts messages.",
@@ -66376,7 +66463,7 @@
           },
           "title": {
             "default": null,
-            "description": "Session title, only for the caller's own tree (parent, child, sibling, ancestor, descendant).",
+            "description": "Session title for every permitted session whose trimmed title is non-empty; `None` when untitled.",
             "type": [
               "string",
               "null"
@@ -68308,6 +68395,14 @@
               "integer",
               "null"
             ]
+          },
+          "working_children": {
+            "default": 0,
+            "description": "Live descendants currently working (running/approval/awaiting or running jobs/PTYs).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -133398,6 +133493,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Parent session id when this session is a child."
+          },
           "ranges": {
             "description": "Matched spans inside `snippet`, ascending, non-overlapping.",
             "items": {
@@ -133415,6 +133521,17 @@
               }
             ],
             "description": "Author of the matched message; `None` for a title hit."
+          },
+          "root": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Root session id when this session is a child (differs from `session`)."
           },
           "score": {
             "description": "nucleo score, plus [`TITLE_BOOST`] for a title hit.",
@@ -136024,6 +136141,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Parent session id when this session is a child."
+          },
           "ranges": {
             "description": "Matched spans inside `snippet`, ascending, non-overlapping.",
             "items": {
@@ -136041,6 +136169,17 @@
               }
             ],
             "description": "Author of the matched message; `None` for a title hit."
+          },
+          "root": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.rpc_2dcompose.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Root session id when this session is a child (differs from `session`)."
           },
           "score": {
             "description": "nucleo score, plus [`TITLE_BOOST`] for a title hit.",

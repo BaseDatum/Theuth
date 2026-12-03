@@ -9,6 +9,7 @@ import {
   ChevronRight,
   CircleAlert,
   FileUp,
+  Keyboard,
   Loader2,
   MessageSquarePlus,
   Paperclip,
@@ -110,7 +111,7 @@ import { ComposerModel } from './ModelMenu'
 import { OwnerOfflineCard } from './OwnerOfflineCard'
 import { RecordingBox, VoiceWave, useVoiceSource } from '@/components/voice/VoiceWave'
 import { TalkGlyph, TalkLiveGlyph } from '@/components/voice/VoiceIcons'
-import { useTalkWave } from '@/components/talk/wave'
+import { TalkColumn, canCancelTalkOnEsc, talkOpenAction, useTalkSession } from '@/components/talk/TalkColumn'
 import { tapOrLevels } from '@/lib/visual-source'
 import { QueuedChips, withdrawInto } from './QueuedChips'
 import { COMMANDS, type Ctx, FRESH, type HarnessMenu, type SlashItem, draftSkill, isCommand, run, sendRaw, slashMenu } from './slash'
@@ -409,6 +410,7 @@ export function Composer({
   carries = false,
   autoFocus = true,
   targetEngine,
+  variant = 'default',
 }: {
   session: string | null
   /** The split pane this composer sits in when it is not `session`'s (a draft pane's id); `null` = not tiled, always addressed. */
@@ -448,7 +450,10 @@ export function Composer({
   autoFocus?: boolean
   /** Explicit target engine for a draft (`session === null`), overriding `useDraftTarget` for model listing. */
   targetEngine?: string | null
+  /** `'broadcast'` omits per-chat tools, context, approvals and model controls while keeping attachments. */
+  variant?: 'default' | 'broadcast'
 }) {
+  const broadcast = variant === 'broadcast'
   const client = useConnection(s => s.client)
   const canQuery1 = useQuerySupport(["list_models"])
   const canQuery1_2 = useQuerySupport(["vision_model"])
@@ -461,7 +466,7 @@ export function Composer({
   const hostFiles = isDesktop() && active === LOCAL
   const fileInput = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
-  // 76 §0.12: Talk opens the talk view in a pane beside this chat where the layout tiles; else the whole page.
+  // When talk runs in another session (`talkElsewhere`), pressing Talk opens that session's talk view.
   const tileHost = useTileHost()
   const showTalk = (target: string) => openTalkView(target, tileHost, (s) => void navigate({ to: '/talk/$session', params: { session: s } }))
   const turnRunning = useSessionField(session ?? '', 'running') ?? false
@@ -483,7 +488,7 @@ export function Composer({
   const defaultModel = useConnection((s) => s.info?.default_model)
   // 148 R1: a new session starts on the draft's pick, else the engine's defaults (a draft pick never sets those).
   const defaultEffort = useConnection((s) => s.info?.default_effort)
-  const { data: models } = useQuery({ enabled: canQuery1,
+  const { data: models } = useQuery({ enabled: canQuery1 && !broadcast,
     queryKey: targetEngine ? [...queryKeys.models, targetEngine] : queryKeys.models,
     queryFn: () => api.list_models(targetEngine),
   })
@@ -581,20 +586,64 @@ export function Composer({
   const [stage, setStage] = useState<Stage>('idle')
   /** "‹ slide to cancel" in the text region; `MicButton` moves it with the finger. */
   const hint = useRef<HTMLSpanElement>(null)
-  // 76 §0.12: one talk per daemon; the Talk button names (and opens) the session that holds it.
-  const talking = talk.useTalk()
-  const talkElsewhere = talking.phase !== 'off' && talking.session !== null && talking.session !== session
-  /** B3: the talk runs on this very session and this is the chat view of it (the talk view's own composer is read-only). */
-  const talkHere = talking.phase !== 'off' && session !== null && talking.session === session && !readOnly
-  const talkTitle = useSessionField(talking.session ?? '', 'title')
-  /** The running talk's live frames, for the indicator's waveform (as the talk view's band). */
-  const { wave: talkWaveState, source: talkSource } = useTalkWave(talkHere, talking.state)
+  // 76 §0.12: one talk per daemon; when running here the talk column renders inline inside the composer
+  // (the `/talk/$session` transcript composer stays read-only via `!readOnly`).
+  const talkView = useTalkSession(session, !readOnly)
+  const { talk: talking, here: talkHere, elsewhere: talkElsewhere, otherTitle: talkTitle } = talkView
+  /** While talk runs here, default to the inline talk column; "Type" collapses it so the user can type & send. */
+  const [talkTyping, setTalkTyping] = useState(false)
+  useEffect(() => {
+    if (!talkHere) setTalkTyping(false)
+  }, [talkHere, session])
+  const talkColumn = talkHere && !talkTyping
+  const startTalk = () => {
+    if (!caps.can('talk')) return
+    const wasElsewhere = talkElsewhere
+    void talk.open(api, session).then(
+      (target) => {
+        const act = talkOpenAction(session, target, wasElsewhere)
+        if (act.kind === 'open-elsewhere') showTalk(act.session)
+        else if (act.kind === 'open-chat') {
+          if (onCreated) onCreated(act.session)
+          else void navigate({ to: '/c/$session', params: { session: act.session } })
+        }
+      },
+      (e: unknown) => toast.error(e instanceof Error ? e.message : String(e)),
+    )
+  }
   /** 45 §7.2: where this composer's voice note waits on its way (`lib/voice-pending`): a chat's own session — every
    * composer of the chat runs and shows it alike — or, for a draft or a `deliver` host, this draft. */
   const noteKey = !deliver && session ? session : draftKey
   /** The note uploading / transcribing / failed: shown as a pending bubble; the mic waits for it. */
   const note = usePendingNotes((s) => s.by[noteKey])
   const ref = useRef<HTMLTextAreaElement>(null)
+  const prevTalkTyping = useRef(false)
+  useEffect(() => {
+    const switched = talkHere && talkTyping && !prevTalkTyping.current
+    prevTalkTyping.current = talkHere && talkTyping
+    if (switched) ref.current?.focus()
+  }, [talkHere, talkTyping])
+  useEffect(() => {
+    if (!talkHere) return
+    const onStop = () => void talk.stop(api)
+    window.addEventListener('theuth:talk', onStop)
+    return () => window.removeEventListener('theuth:talk', onStop)
+  }, [talkHere, api])
+  useEffect(() => {
+    if (!talkColumn || !session) return
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const el = e.target
+      if (el instanceof HTMLElement && (el.isContentEditable || el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return
+      if (el instanceof HTMLElement && el.closest('[role="dialog"], [role="alertdialog"], [role="menu"]')) return
+      if (canCancelTalkOnEsc(true, talking.state)) {
+        e.preventDefault()
+        void api.cancel(session)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [talkColumn, session, talking.state, api])
   const dict = dictation.useDictation()
   /** Stable unique token for this mounted composer: active-composer routing and single-owner dictation binding. */
   const composerId = useRef(Symbol('composer')).current
@@ -880,6 +929,7 @@ export function Composer({
 
   const addFiles = (paths: string[], dims?: [number, number]) => {
     setPastes((h) => paths.reduce((held, path) => attach(path, dims?.[0] ?? 0, dims?.[1] ?? 0, held, floor()), h))
+    if (broadcast) return
     const id = model ?? (session ? defaultModel : (useDrafts.getState().pick.model ?? defaultModel))
     const info = models?.find((m) => m.id === id)
     if (info && !info.image && paths.some((p) => IMAGE.test(p)))
@@ -1448,7 +1498,7 @@ export function Composer({
   const stopping = at !== 'idle' && !!session && !playing
   // The Stop→Send hand-off (`SendButton`'s `arrive`), decided in render so Send's first frame is already Stop's red
   // disc: nothing paints between the two. It ends on the draw-in's last animation, or the next change of button.
-  const tail: Tail = { session: session ?? null, button: stage !== 'idle' ? null : stopping ? 'stop' : 'send' }
+  const tail: Tail = { session: session ?? null, button: stage !== 'idle' || talkColumn ? null : stopping ? 'stop' : 'send' }
   const [lastTail, setLastTail] = useState(tail)
   const [arrive, setArrive] = useState(false)
   if (lastTail.session !== tail.session || lastTail.button !== tail.button) {
@@ -1709,7 +1759,7 @@ export function Composer({
         suffix={suffix}
         onClearSuffix={() => useSuffixes.getState().clear(suffixChat)}
       />
-      {session && !compact && <ContextPicker session={session} />}
+      {session && !compact && !broadcast && <ContextPicker session={session} />}
       <input
         ref={fileInput}
         type="file"
@@ -1759,8 +1809,8 @@ export function Composer({
         {/* Row 0: `13%  ~$44`, a thin row inside the top of the box; the text starts under it at the full width. A voice
             note keeps the row's height, empty (no jump); a chat with no reading and no cost (or a draft) has no row. */}
         {meta && session && <ComposerMeta session={session} meta={meta} hidden={stage !== 'idle'} />}
-        {slash && picking === null && !inlineOpen && <SlashList items={slashItems} selected={selected} onPick={pick} />}
-        {path && pathOpen && <PathList popup={path} mobile={isMobile} onPick={pickPath} />}
+        {!talkColumn && slash && picking === null && !inlineOpen && <SlashList items={slashItems} selected={selected} onPick={pick} />}
+        {!talkColumn && path && pathOpen && <PathList popup={path} mobile={isMobile} onPick={pickPath} />}
         <HeldStrip
           pastes={pastes}
           pinned={pinned}
@@ -1773,10 +1823,14 @@ export function Composer({
           onCancelUpload={uploader.cancel}
           onRetryUpload={uploader.retry}
         />
-        {/* 215 C2: row 1, the text region at the box's full width. */}
+        {/* 215 C2: row 1, the text region at the box's full width (replaced by the inline talk column while talking). */}
         <div className="relative min-w-0">
-          {/* 82 §C: while a voice note records the wave is the box; the textarea stays mounted underneath. */}
-          <RecordingBox recording={recording} source={noteSource}>
+          {talkColumn ? (
+            <TalkColumn view={talkView} compact />
+          ) : (
+            <>
+              {/* 82 §C: while a voice note records the wave is the box; the textarea stays mounted underneath. */}
+              <RecordingBox recording={recording} source={noteSource}>
             {/* 94 DICTATION-LAYOUT: while dictating, the text on top at full width, the voice bar (wave + stop) spread
                 underneath. The textarea stays the box throughout: the caret moves, the finished words are editable. */}
             <div className={dictating && dict.active ? 'flex flex-col' : undefined}>
@@ -1857,8 +1911,10 @@ export function Composer({
                 </>
               )}
             </div>
-          </RecordingBox>
-          {(stage === 'held' || stage === 'cancelled') && <CancelHint ref={hint} />}
+              </RecordingBox>
+              {(stage === 'held' || stage === 'cancelled') && <CancelHint ref={hint} />}
+            </>
+          )}
         </div>
         {/* 215 C2: row 2, the toolbar under the full-width text — Add, MCP and the shield left, then the model and
             talk, mic and send right. It never overflows down to the 280 px pane floor: the model label shortens in steps
@@ -1975,42 +2031,54 @@ export function Composer({
               )}
             </PopoverContent>
           </Popover>
-          {/* #4: this chat's MCP servers, beside `+`; a HUD composer sends into a chat named on demand, so it has none. */}
-          {!readOnly && !resolveSession && <McpMenu session={session ?? ''} className={cn(stage !== 'idle' && 'hidden')} />}
+          {/* #4: this chat's MCP servers, beside `+`; a HUD or broadcast composer has no single chat, so it has none. */}
+          {!readOnly && !resolveSession && !broadcast && <McpMenu session={session ?? ''} className={cn(stage !== 'idle' && 'hidden')} />}
           {/* How full this chat's context is, and compact / shake / clear: between tools and the shield. */}
-          {!readOnly && !resolveSession && (session || !deliver) && stage === 'idle' && <ContextButton session={session} />}
+          {!readOnly && !resolveSession && !broadcast && (session || !deliver) && stage === 'idle' && <ContextButton session={session} />}
           {/* This chat's approval level, right of the context button: the one composer item that never sheds on a narrow bar. */}
-          {!readOnly && !resolveSession && (session || !deliver) && stage === 'idle' && <ApprovalShield session={session} targetEngine={targetEngine} />}
+          {!readOnly && !resolveSession && !broadcast && (session || !deliver) && stage === 'idle' && <ApprovalShield session={session} targetEngine={targetEngine} />}
           {/* 215 C2: the spacer, and the model's slot at its right end: `flex-1` from a 0 basis, so its width is exactly
-              the room left, whatever the label shows. `-ml-1` cancels its own gap — 4px a 280px pane needs. A HUD
-              composer's chat is named on demand, so no picker; a voice note takes the row, so it goes meanwhile. */}
-          <ModelSlot session={session} own={ownModel} show={!resolveSession && stage === 'idle'} targetEngine={targetEngine} />
-          {/* 76 §0.12: the former voice-note button is Talk — the live spoken conversation on this session. B3: while it
-              runs here, the chat view keeps a compact indicator: tap opens the talk view, the x ends the talk. */}
+              the room left, whatever the label shows. `-ml-1` cancels its own gap — 4px a 280px pane needs. A HUD or
+              broadcast composer has no single target model, so no picker; a voice note takes the row, so it goes meanwhile. */}
+          <ModelSlot session={session} own={ownModel} show={!resolveSession && !broadcast && stage === 'idle'} targetEngine={targetEngine} />
+          {/* 76 §0.12: Talk — the live spoken conversation on this session. While running here, the composer itself hosts
+              the talk column; Type toggles back to the text input while keeping talk live, and End talk stops it. */}
           {talkHere ? (
-            <div className="flex shrink-0 items-center rounded-lg bg-fg-accent/10">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    className="size-9 shrink-0 rounded-full text-fg-accent"
-                    aria-label="Talk running — open"
-                    onClick={() => session && showTalk(session)}
-                  >
-                    <TalkLiveGlyph className="size-5" source={talkSource} active={talkWaveState === 'listening' || talkWaveState === 'speaking'} />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Talking here — open</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button variant="ghost" className="size-9 shrink-0 rounded-full text-fg-secondary" aria-label="End talk" onClick={() => void talk.stop(api)}>
-                    <X className="size-4" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>End talk</TooltipContent>
-              </Tooltip>
-            </div>
+            stage === 'idle' && (
+              <>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      className={cn('size-9 shrink-0 rounded-full', talkTyping ? 'text-fg-accent' : 'text-fg-secondary')}
+                      aria-label={talkTyping ? 'Talk view' : 'Type'}
+                      aria-pressed={talkTyping}
+                      onClick={() => setTalkTyping((v) => !v)}
+                    >
+                      {talkTyping ? (
+                        <TalkLiveGlyph className="size-5" source={talkView.source} active={talkView.wave === 'listening' || talkView.wave === 'speaking'} />
+                      ) : (
+                        <Keyboard className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} />
+                      )}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{talkTyping ? 'Talk view' : 'Type'}</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      className="size-9 shrink-0 rounded-full bg-danger/10 text-danger hover:bg-danger/20 hover:text-danger"
+                      aria-label="End talk"
+                      onClick={() => void talk.stop(api)}
+                    >
+                      <X className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>End talk</TooltipContent>
+                </Tooltip>
+              </>
+            )
           ) : canDictate && !dictating && stage === 'idle' && !text.trim() && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -2020,10 +2088,7 @@ export function Composer({
                   aria-label="Talk"
                   aria-disabled={talkElsewhere || !caps.can('talk')}
                   disabled={busy || !!note}
-                  onClick={() => {
-                    if (!caps.can('talk')) return
-                    void talk.open(api, session).then(showTalk, (e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
-                  }}
+                  onClick={startTalk}
                 >
                   <TalkGlyph className="size-5" />
                 </Button>
@@ -2032,7 +2097,7 @@ export function Composer({
             </Tooltip>
           )}
           {/* 94 DICTATION-LAYOUT: while dictating the stop control lives in the voice bar under the text; nothing here. */}
-          {canDictate && !(dictating && dict.active) && (
+          {!talkColumn && canDictate && !(dictating && dict.active) && (
             // 89 VOICE-HOLD: tap → dictation (`dictReason` says why not, via the tooltip); hold → voice note, slide up locks, left cancels.
             <MicButton
               recording={recording}
@@ -2047,7 +2112,7 @@ export function Composer({
             />
           )}
           {/* 89 VOICE-HOLD: while a note is held or locked the row is the recording's; these come back on reset. */}
-          {stage === 'idle' &&
+          {!talkColumn && stage === 'idle' &&
             (stopping ? (
               <>
                 {/* Item 7: a finger's steer. Tap queues the box into the running turn; hold interrupts (with the box,

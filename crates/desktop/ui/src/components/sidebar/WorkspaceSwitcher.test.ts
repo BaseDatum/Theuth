@@ -175,6 +175,7 @@ test('WorkspacesRailMenu lists all workspaces with ⌘N hints and switches on cl
   await act(async () => {
     root.render(h(WorkspacesRailMenu, { workspaces: list, activeWorkspaceId: 'main', onSelect, onNew }))
   })
+  expect(host.querySelector('[data-workspaces-rail-menu] > div')?.textContent).toBe('Spaces')
   const buttons = [...host.querySelectorAll<HTMLButtonElement>('[data-rail-workspace]')]
   expect(buttons).toHaveLength(2)
   expect(buttons[0]!.textContent).toContain('Main')

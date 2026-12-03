@@ -1,5 +1,5 @@
 import { Check, Search, X } from 'lucide-react'
-import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, memo, startTransition, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import {
   DEFAULT_LIBRARY_REGISTRY,
@@ -18,6 +18,8 @@ import {
   upsertToken,
 } from './libraryFilter'
 
+const COLON_FRAGMENT_RE = /(?:^|\s)(?:type|sub|project|updated):[^\s]*$/i
+
 export type LibraryOmniboxProps = {
   tokens: readonly FilterToken[]
   text: string
@@ -33,8 +35,11 @@ export type LibraryOmniboxProps = {
  * Design C command-style omnibox: single input accepting free text plus structured `type:`, `sub:`,
  * `project:`, and `updated:` tokens rendered as removable chips, with keyboard-navigable autocomplete
  * suggestions derived from `librarySources`.
+ *
+ * Input text is kept locally so keystrokes paint immediately without synchronously re-rendering
+ * library sources or the full list; filter text updates are scheduled via `startTransition`.
  */
-export function LibraryOmnibox({
+export const LibraryOmnibox = memo(function LibraryOmnibox({
   tokens,
   text,
   availableTypes,
@@ -47,40 +52,65 @@ export function LibraryOmnibox({
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const [localText, setLocalText] = useState(text)
+  const [prevPropText, setPrevPropText] = useState(text)
+  const pendingEmitsRef = useRef<string[]>([])
   const [focused, setFocused] = useState(false)
   const [dismissed, setDismissed] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
 
+  // Reconcile external resets (e.g. clicking Reset / Clear filters) without clobbering in-flight typing.
+  if (text !== prevPropText) {
+    setPrevPropText(text)
+    const pendingIdx = pendingEmitsRef.current.indexOf(text)
+    if (pendingIdx >= 0) {
+      pendingEmitsRef.current.splice(0, pendingIdx + 1)
+    } else {
+      pendingEmitsRef.current.length = 0
+      setLocalText(text)
+    }
+  }
+
+  const commitText = (next: string, urgent = false) => {
+    setLocalText(next)
+    pendingEmitsRef.current.push(next)
+    if (urgent) {
+      onTextChange(next)
+    } else {
+      startTransition(() => onTextChange(next))
+    }
+  }
+
   const suggestions = useMemo(
     () =>
       getOmniboxSuggestions({
-        input: text,
+        input: localText,
         tokens,
         availableTypes,
         projects,
         registry,
       }),
-    [text, tokens, availableTypes, projects, registry],
+    [localText, tokens, availableTypes, projects, registry],
   )
 
   // Open automatically when focused and typing a token key (`type:`, `sub:`, `project:`, `updated:`) or matching prefix.
-  const hasColonFragment = /(?:^|\s)(?:type|sub|project|updated):[^\s]*$/i.test(text)
+  const hasColonFragment = COLON_FRAGMENT_RE.test(localText)
   const dropdownOpen =
     focused &&
     !dismissed &&
     suggestions.length > 0 &&
-    (hasColonFragment || text.trim() === '' || suggestions.some((s) => s.kind === 'prefix'))
+    (hasColonFragment || localText.trim() === '' || suggestions.some((s) => s.kind === 'prefix'))
 
   const clampedIndex = suggestions.length === 0 ? -1 : Math.min(activeIndex, suggestions.length - 1)
 
   useEffect(() => {
     setActiveIndex(0)
-  }, [text])
+  }, [localText])
 
   const applySuggestion = (sug: OmniboxSuggestion) => {
     if (sug.kind === 'prefix') {
-      const nextText = replaceTrailingFragment(text, sug.insert)
-      onTextChange(nextText)
+      const nextText = replaceTrailingFragment(localText, sug.insert)
+      commitText(nextText)
       setDismissed(false)
       setActiveIndex(0)
       inputRef.current?.focus()
@@ -94,7 +124,7 @@ export function LibraryOmnibox({
           ? toggleSubToken(tokens, sug.token.value)
           : upsertToken(tokens, sug.token)
     onTokensChange(nextTokens)
-    onTextChange(stripTrailingFragment(text))
+    commitText(stripTrailingFragment(localText), true)
     setActiveIndex(0)
     setDismissed(false)
     inputRef.current?.focus()
@@ -105,10 +135,10 @@ export function LibraryOmnibox({
     const completed = extractCompletedTokenOnSpace(raw, registry)
     if (completed) {
       onTokensChange(upsertToken(tokens, completed.token))
-      onTextChange(completed.remaining)
+      commitText(completed.remaining, true)
       return
     }
-    onTextChange(raw)
+    commitText(raw)
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -145,14 +175,14 @@ export function LibraryOmnibox({
       if (dropdownOpen && clampedIndex >= 0 && suggestions[clampedIndex]) {
         const sug = suggestions[clampedIndex]!
         // Only hijack Enter on empty input if user explicitly navigated or typed a fragment.
-        if (text.trim() !== '' || hasColonFragment) {
+        if (localText.trim() !== '' || hasColonFragment) {
           e.preventDefault()
           applySuggestion(sug)
           return
         }
       }
       // Fallback: if the trailing text is a valid `key:value` token, convert it.
-      const trimmed = text.trim()
+      const trimmed = localText.trim()
       if (trimmed) {
         const lastSpace = trimmed.lastIndexOf(' ')
         const tail = lastSpace >= 0 ? trimmed.slice(lastSpace + 1) : trimmed
@@ -160,14 +190,14 @@ export function LibraryOmnibox({
         if (parsed) {
           e.preventDefault()
           onTokensChange(upsertToken(tokens, parsed))
-          onTextChange(lastSpace >= 0 ? trimmed.slice(0, lastSpace).trimEnd() : '')
+          commitText(lastSpace >= 0 ? trimmed.slice(0, lastSpace).trimEnd() : '', true)
           setDismissed(true)
         }
       }
       return
     }
 
-    if (e.key === 'Backspace' && text === '' && tokens.length > 0) {
+    if (e.key === 'Backspace' && localText === '' && tokens.length > 0) {
       e.preventDefault()
       onTokensChange(removeTokenAt(tokens, tokens.length - 1))
       return
@@ -177,14 +207,14 @@ export function LibraryOmnibox({
       if (dropdownOpen) {
         e.preventDefault()
         setDismissed(true)
-      } else if (text !== '') {
+      } else if (localText !== '') {
         e.preventDefault()
-        onTextChange('')
+        commitText('')
       }
     }
   }
 
-  const hasContent = tokens.length > 0 || text.length > 0
+  const hasContent = tokens.length > 0 || localText.length > 0
 
   return (
     <div ref={containerRef} className={cn('relative min-w-[160px] flex-1', className)}>
@@ -230,7 +260,7 @@ export function LibraryOmnibox({
         <input
           ref={inputRef}
           type="text"
-          value={text}
+          value={localText}
           aria-label="Search library"
           aria-autocomplete="list"
           aria-activedescendant={dropdownOpen && clampedIndex >= 0 ? `${listboxId}-opt-${clampedIndex}` : undefined}
@@ -260,7 +290,7 @@ export function LibraryOmnibox({
             onClick={(e) => {
               e.stopPropagation()
               onTokensChange([])
-              onTextChange('')
+              commitText('', true)
               inputRef.current?.focus()
             }}
             className="flex size-5 shrink-0 items-center justify-center rounded-md text-fg-tertiary hover:bg-layer-2 hover:text-foreground"
@@ -316,4 +346,4 @@ export function LibraryOmnibox({
       )}
     </div>
   )
-}
+})

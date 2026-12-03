@@ -22,15 +22,86 @@ pub const MAX_TURNS: usize = 200;
 pub const MAX_BYTES: usize = 64 * 1024;
 const LINE: usize = 120;
 
+/// Turn selector: a single 1-based turn `n` → `[n, n]`, `[n]` → `[n, n]`, or `[from, to]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct TurnsArg(pub [usize; 2]);
+
+impl<'de> Deserialize<'de> for TurnsArg {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::{self, SeqAccess, Visitor};
+
+        struct TurnsVisitor;
+
+        impl<'de> Visitor<'de> for TurnsVisitor {
+            type Value = TurnsArg;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a 1-based turn number `n`, `[n]`, or `[from, to]`")
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                let n = usize::try_from(v).map_err(|_| E::custom("turn number out of range"))?;
+                Ok(TurnsArg([n, n]))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let Some(a) = seq.next_element::<usize>()? else {
+                    return Err(de::Error::custom(
+                        "turns cannot be empty; pass `n`, `[n]`, or `[from, to]`",
+                    ));
+                };
+                let Some(b) = seq.next_element::<usize>()? else {
+                    return Ok(TurnsArg([a, a]));
+                };
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::custom(
+                        "turns accepts at most 2 elements (`[from, to]`)",
+                    ));
+                }
+                Ok(TurnsArg([a, b]))
+            }
+        }
+
+        deserializer.deserialize_any(TurnsVisitor)
+    }
+}
+
+fn turns_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [
+            { "type": "integer", "minimum": 1 },
+            {
+                "type": "array",
+                "items": { "type": "integer", "minimum": 1 },
+                "minItems": 1,
+                "maxItems": 2
+            },
+            { "type": "null" }
+        ]
+    })
+}
+
 /// Arguments.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SessionReadArgs {
     /// Session id, from an `[attached session …]` line or `search`.
     pub session: String,
-    /// `[from, to]` turn numbers (1-based, inclusive, as the outline numbers
-    /// them): the full text of those turns. Omitted: the outline.
+    /// Turn selection (1-based, inclusive, as the outline numbers them): a
+    /// single turn `n` or `[n]`, or a range `[from, to]`. Omitted or `null`:
+    /// the outline.
     #[serde(default)]
-    pub turns: Option<[usize; 2]>,
+    #[schemars(schema_with = "turns_schema")]
+    pub turns: Option<TurnsArg>,
     /// With `turns`: the outline of that range instead of the full text
     /// (pages an outline longer than 200 turns).
     #[serde(default)]
@@ -52,8 +123,8 @@ impl Tool for SessionReadTool {
     fn description(&self) -> String {
         "Read a past chat (session) by id. Without `turns`: an outline, one line per turn \
          (`#n <user> → <assistant> · k tool calls`, attachments as ⎘ title), 200 turns per call. \
-         With `turns=[a,b]`: the full user and assistant text of those turns, tool calls as one-line \
-         summaries (`with_tools=true` for their full output). Output is capped at 64 KiB; narrow the range."
+         With `turns=n`, `turns=[n]`, or `turns=[a,b]`: the full user and assistant text of those turns, \
+         tool calls as one-line summaries (`with_tools=true` for their full output). Output is capped at 64 KiB; narrow the range."
             .into()
     }
 
@@ -81,7 +152,7 @@ impl Tool for SessionReadTool {
         };
         Ok(ToolOutput::ok(render(
             &read,
-            a.turns,
+            a.turns.map(|t| t.0),
             a.outline,
             a.with_tools,
         )))
@@ -575,6 +646,46 @@ mod tests {
         assert!(
             out.starts_with("[session_read \"what's missing?\" "),
             "{out}"
+        );
+    }
+
+    #[test]
+    fn turns_arg_accepts_scalar_singleton_pair_null_and_renders_py_type() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<SessionReadArgs>(v);
+
+        let a = parse(serde_json::json!({"session": "s", "turns": 1})).unwrap();
+        assert_eq!(a.turns, Some(TurnsArg([1, 1])));
+
+        let a = parse(serde_json::json!({"session": "s", "turns": [1]})).unwrap();
+        assert_eq!(a.turns, Some(TurnsArg([1, 1])));
+
+        let a = parse(serde_json::json!({"session": "s", "turns": [1, 3]})).unwrap();
+        assert_eq!(a.turns, Some(TurnsArg([1, 3])));
+
+        let a = parse(serde_json::json!({"session": "s", "turns": null})).unwrap();
+        assert_eq!(a.turns, None);
+
+        let a = parse(serde_json::json!({"session": "s"})).unwrap();
+        assert_eq!(a.turns, None);
+
+        let e_empty = parse(serde_json::json!({"session": "s", "turns": []}))
+            .unwrap_err()
+            .to_string();
+        assert!(e_empty.contains("empty"), "{e_empty}");
+
+        let e_many = parse(serde_json::json!({"session": "s", "turns": [1, 2, 3]}))
+            .unwrap_err()
+            .to_string();
+        assert!(e_many.contains("at most 2"), "{e_many}");
+
+        // Schema must be inline (no $ref) so `repl::py_type` renders `int | list[int] | None`.
+        let root_schema = serde_json::to_value(schemars::schema_for!(SessionReadArgs)).unwrap();
+        let turns_prop = &root_schema["properties"]["turns"];
+        assert!(turns_prop.get("$ref").is_none(), "{turns_prop}");
+        assert_eq!(
+            crate::repl::py_type(turns_prop),
+            "int | list[int] | None",
+            "{turns_prop}"
         );
     }
 

@@ -63,13 +63,29 @@ test('library group renders a compact back-to-Library band instead of the retire
   expect(html).toContain('href="/library"')
   expect(html).toContain('Meetings')
 
-  env.pathname = '/secrets'
-  const secretsHtml = render('library')
-  expect(secretsHtml).toContain('href="/library"')
-  expect(secretsHtml).toContain('Secrets vault')
-
   env.pathname = '/whiteboards'
   expect(render('library')).toContain('Boards')
+})
+
+test('vault routes (/secrets and /vault) render a top-level Vault header without the Library back-bar', () => {
+  for (const path of ['/secrets', '/vault']) {
+    env.pathname = path
+    const html = render('library')
+    expect(tabs(html)).toBe(0)
+    expect(html).toContain('data-vault-band')
+    expect(html).not.toContain('data-library-back-band')
+    expect(html).not.toContain('href="/library"')
+    expect(html).toContain('Vault')
+  }
+
+  env.pathname = '/secrets'
+  env.isMobile = true
+  expect(render('library')).toContain('aria-label="Show sidebar"')
+  env.isMobile = false
+
+  env.popout = { kind: 'note' }
+  expect(render('library')).toBe('')
+  env.popout = null
 })
 
 test('no tab active on a foreign path', () => {

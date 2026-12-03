@@ -1960,6 +1960,10 @@ pub struct SessionActivity {
     pub ptys: u16,
     /// Descendants with a live actor.
     pub children: u16,
+    /// Live descendants currently working (running/approval/awaiting or running jobs/PTYs).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub working_children: u16,
     /// Reserved: sessions blocked in `ask_user` (not in v1, always `None`).
     pub asks: Option<u16>,
     /// Has an actor now (vs stored/cold).
@@ -1979,6 +1983,7 @@ impl Default for SessionActivity {
             jobs: 0,
             ptys: 0,
             children: 0,
+            working_children: 0,
             asks: None,
             live: false,
             waiting_since_ms: None,
