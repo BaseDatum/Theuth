@@ -42,7 +42,7 @@ genai = { workspace = true }
 reqwest = { workspace = true }
 parking_lot = { workspace = true }
 sqlx = { workspace = true }
-rusqlite = { version = "0.38", features = ["hooks"] }
+rusqlite = { version = "0.38", features = ["hooks", "limits"] }
 # 68 §2: `sessions.owner` is a mesh `EngineId`; only the id and the identity file loader are used.
 mesh = { workspace = true }
 nucleo = { workspace = true }
