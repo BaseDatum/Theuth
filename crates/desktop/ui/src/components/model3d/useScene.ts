@@ -172,6 +172,9 @@ export type Layer =
   | BarsLayer
   | LabelsLayer
 
+/** Alias for [`Layer`] used by fence/surface consumers. */
+export type SceneLayer = Layer
+
 export interface Scene3d {
   v: number
   title?: string
