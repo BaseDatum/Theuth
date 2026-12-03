@@ -1,4 +1,4 @@
--- Design doc 232: terminal history as a first-class, searchable record.
+-- Design doc 234: terminal history as a first-class, searchable record.
 -- `terminal_records` and `terminal_commands` ride `replica::attach` in
 -- `Store::replicate_records()` (single-column TEXT PK + `hlc TEXT`), NOT
 -- `capture::ATTACHED` (owner terminals have session_id = NULL).
@@ -50,7 +50,7 @@ CREATE INDEX idx_terminal_records_agent_visible
 
 CREATE TABLE terminal_commands (
     id             TEXT    PRIMARY KEY,              -- 26-char Crockford Base32 ULID
-    terminal_id    TEXT    NOT NULL REFERENCES terminal_records(id) ON DELETE CASCADE,
+    terminal_id    TEXT    NOT NULL,                 -- logical FK to terminal_records(id); no REFERENCES so replica::apply alphabetical order succeeds
     seq            INTEGER NOT NULL,
     command_text   TEXT,
     cwd            TEXT,
