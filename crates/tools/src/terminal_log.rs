@@ -1552,7 +1552,7 @@ mod tests {
     #[derive(Clone, Debug)]
     #[allow(dead_code)]
     enum SpyCall {
-        Upsert(TerminalRecord),
+        Upsert(Box<TerminalRecord>),
         MarkVisible(TerminalRecordId, SessionId),
         Command(TerminalCommand),
         Checkpoint {
@@ -1603,7 +1603,7 @@ mod tests {
             Box::pin(async {})
         }
         fn terminal_upsert(&self, record: TerminalRecord) -> futures::future::BoxFuture<'_, ()> {
-            lock(&self.calls).push(SpyCall::Upsert(record));
+            lock(&self.calls).push(SpyCall::Upsert(Box::new(record)));
             Box::pin(async {})
         }
         fn terminal_mark_visible(

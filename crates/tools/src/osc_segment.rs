@@ -278,7 +278,7 @@ impl CommandSegmenter {
             self.on_cwd(c);
         }
 
-        let finished = match kind {
+        match kind {
             OscMarkKind::Ready => {
                 // `A`: if a prior command was open without `D` (e.g. Ctrl-C),
                 // finalize it with `exit_code = None`.
@@ -334,9 +334,7 @@ impl CommandSegmenter {
                 }
                 closed
             }
-        };
-
-        finished
+        }
     }
 
     /// Finalize any still-open command when the terminal process exits.
