@@ -458,6 +458,10 @@ zeroize = "1"  # secrets vault (37)
 aho-corasick = "1"  # secrets vault (37)
 rpassword = "7"  # secrets vault (37)
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }  # 225: master-password KEK (Argon2id)
+# 236: Native 3D layer (models + 3D data viz): facade crate + pinned forma kernel (v0.4.2, GPL-3.0-or-later).
+theuth-3d = { path = "crates/theuth-3d" }
+forma-core = { git = "https://github.com/wrong-nebula/forma", rev = "eb7d3ac126e2fe564b49c92ff3a7d75a69d7807e" }
+forma-lang = { git = "https://github.com/wrong-nebula/forma", rev = "eb7d3ac126e2fe564b49c92ff3a7d75a69d7807e" }
 
 [workspace.lints.rust]
 missing_docs = "warn"

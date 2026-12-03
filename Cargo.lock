@@ -7507,6 +7507,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "forma-core"
+version = "0.4.2"
+source = "git+https://github.com/wrong-nebula/forma?rev=eb7d3ac126e2fe564b49c92ff3a7d75a69d7807e#eb7d3ac126e2fe564b49c92ff3a7d75a69d7807e"
+dependencies = [
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "forma-lang"
+version = "0.4.2"
+source = "git+https://github.com/wrong-nebula/forma?rev=eb7d3ac126e2fe564b49c92ff3a7d75a69d7807e#eb7d3ac126e2fe564b49c92ff3a7d75a69d7807e"
+dependencies = [
+ "forma-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fraction"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -24163,6 +24184,7 @@ dependencies = [
  "tasks",
  "telegram",
  "tempfile",
+ "theuth-3d",
  "tokio",
  "tools",
  "tracing",
@@ -24176,6 +24198,33 @@ dependencies = [
  "webprofile",
  "wire",
  "zeroize",
+]
+
+[[package]]
+name = "theuth-3d"
+version = "2.36.0"
+dependencies = [
+ "anyhow",
+ "artifact",
+ "async-trait",
+ "figment",
+ "forma-core",
+ "forma-lang",
+ "kameo",
+ "parking_lot",
+ "platform",
+ "png",
+ "runtime",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tools",
+ "tracing",
+ "ts-rs",
 ]
 
 [[package]]
