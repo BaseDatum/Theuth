@@ -69,13 +69,13 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
     ...document.querySelectorAll<HTMLElement>('[data-sidebar="content"] [data-sidebar="menu-item"]'),
   ].map((el) => {
     const text = el.textContent?.trim() ?? ''
-    // Workspace includes the active workspace name hint; Chat includes its shortcut chord suffix.
-    if (text.startsWith('Workspace')) return 'Workspace'
+    // Spaces includes the active workspace name hint; Chat includes its shortcut chord suffix.
+    if (text.startsWith('Spaces')) return 'Spaces'
     return text.startsWith('Chat') ? 'Chat' : text
   })
   expect(contentRows).toEqual([
     'Inbox',
-    'Workspace',
+    'Spaces',
     'Chat',
     'Task',
     'Agents',
@@ -113,7 +113,7 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
   ].map((el) => el.getAttribute('aria-label'))
   expect(navLabels).toEqual([
     'Inbox',
-    'Workspace',
+    'Spaces',
     'New chat',
     'New task',
     'Agents',
@@ -161,7 +161,7 @@ test('no THEUTH home row: Inbox is the first row and nothing links to the retire
   await mount()
   const rows = [...document.querySelectorAll<HTMLElement>('[data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
   expect(rows[0]).toMatch(/^Inbox/)
-  expect(rows[1]).toMatch(/^Workspace/)
+  expect(rows[1]).toMatch(/^Spaces/)
   expect(rows[2]).toMatch(/^Chat/)
   expect(document.body.textContent).not.toContain('THEUTH')
   expect(document.querySelector('[aria-label="theuth home"]')).toBeNull()
@@ -174,7 +174,7 @@ test('collapsed on a desktop: the icon rail, its toggle expanding it again; expa
   expect(document.querySelector('[data-sidebar="menu-item"]')).toBeNull()
   expect(document.querySelector('[data-rail-sections]')).not.toBeNull()
   const labels = [...document.querySelectorAll<HTMLElement>('[data-slot="sidebar"] [aria-label]')].map((el) => el.getAttribute('aria-label'))
-  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Workspace', 'New chat', 'New task', 'Agents', 'Projects', 'Library', 'Costs', 'Settings'])
+  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Spaces', 'New chat', 'New task', 'Agents', 'Projects', 'Library', 'Costs', 'Settings'])
     expect(labels).toContain(name)
   for (const absent of ['Talk', 'Talk (running)', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'New note', 'Boards', 'Decks'])
     expect(labels).not.toContain(absent)
@@ -236,21 +236,21 @@ test('the rail\'s Chat opens a new chat', async () => {
   expect(openNewChat).toHaveBeenCalledExactlyOnceWith(navigate)
 })
 
-test('Inbox is the first row, Workspace sits directly below Inbox with LayoutDashboard icon, and Chat follows Workspace', async () => {
+test('Inbox is the first row, Spaces sits directly below Inbox with LayoutDashboard icon, and Chat follows Spaces', async () => {
   await mount()
   const rows = [...document.querySelectorAll<HTMLElement>('[data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
   const inbox = rows.findIndex((t) => t.startsWith('Inbox'))
   expect(inbox).toBe(0)
-  expect(rows[inbox + 1]).toMatch(/^Workspace/)
+  expect(rows[inbox + 1]).toMatch(/^Spaces/)
   expect(rows[inbox + 2]).toMatch(/^Chat/)
   expect(row('Inbox').item.querySelector('a')!.getAttribute('href')).toBe('/attention')
   expect(row('Inbox').item.querySelector('a > svg')!.getAttribute('class')).toMatch(/\blucide-inbox\b/)
-  const wsItem = row('Workspace').item
+  const wsItem = row('Spaces').item
   expect(wsItem.querySelector('.lucide-layout-dashboard')).not.toBeNull()
   expect(wsItem.querySelector('[data-active-workspace-name]')?.textContent).toBe('Main')
-  // Clicking the Workspace row opens the active workspace view.
+  // Clicking the Spaces row opens the active workspace view.
   navigate.mockClear()
-  await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')!)
+  await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!)
   expect(navigate).toHaveBeenCalledTimes(1)
   // Single row — workspaces are never listed as sub-rows in the sidebar.
   expect(wsItem.querySelectorAll('li').length).toBe(0)
@@ -261,7 +261,7 @@ test('Inbox is the first row, Workspace sits directly below Inbox with LayoutDas
     await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Switch workspace"]')!)
     expect(switcherSpy).toHaveBeenCalledTimes(1)
     await act(async () => {
-      wsItem.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')!.dispatchEvent(
+      wsItem.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!.dispatchEvent(
         new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
       )
     })

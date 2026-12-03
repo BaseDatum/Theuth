@@ -31,7 +31,7 @@ function useInWorkspaceView(): boolean {
 }
 
 /**
- * Expanded sidebar's single "Workspace" row, placed directly below Inbox.
+ * Expanded sidebar's single "Spaces" row, placed directly below Inbox.
  * Clicking it opens the active workspace; hover chevron or right-click opens the switcher palette.
  */
 export function WorkspaceRow({ className }: { className?: string }) {
@@ -48,7 +48,7 @@ export function WorkspaceRow({ className }: { className?: string }) {
       <SidebarMenuButton
         isActive={isActiveView}
         className={cn(className, 'pointer-fine:pr-8')}
-        aria-label="Workspace"
+        aria-label="Spaces"
         onClick={() => {
           if (isMobile) setOpenMobile(false)
           navigateToWorkspace(navigate, active, { ignoreRoute: true })
@@ -59,7 +59,7 @@ export function WorkspaceRow({ className }: { className?: string }) {
         }}
       >
         <LayoutDashboard />
-        <span>Workspace</span>
+        <span>Spaces</span>
         {active && (
           <span
             data-active-workspace-name=""
@@ -106,7 +106,7 @@ export function WorkspacesRailMenu({
   const liveWs = usePanes((s) => s.ws)
   return (
     <div className="flex flex-col gap-0.5" data-workspaces-rail-menu="">
-      <div className="px-2 py-1 text-[11px] font-medium text-fg-tertiary">Workspaces</div>
+      <div className="px-2 py-1 text-[11px] font-medium text-fg-tertiary">Spaces</div>
       <ul>
         {workspaces.map((ws, i) => {
           const isCurrent = ws.id === activeWorkspaceId
@@ -191,7 +191,7 @@ export function WorkspaceRail({ itemClass, wrap }: { itemClass: string; wrap(tri
         <PopoverTrigger asChild>
           <button
             type="button"
-            aria-label="Workspace"
+            aria-label="Spaces"
             className={itemClass}
             data-active={isActiveView || undefined}
             data-tour="nav-workspace"

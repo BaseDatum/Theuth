@@ -83,7 +83,7 @@ function RailTip({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * Left sidebar & collapsed icon rail: Inbox, Workspace, Chat, Task, Agents, Projects, Library, Costs, then Desks,
+ * Left sidebar & collapsed icon rail: Inbox, Spaces, Chat, Task, Agents, Projects, Library, Costs, then Desks,
  * plugin items, the chat list, and Settings; Search sits in the header beside the toggle (49 §5.1). 97: the Agents
  * pages and Library pages are grouped under their rows; the page under them carries the tab band (`SectionBand`), so
  * the rail stays short.
@@ -207,7 +207,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 </Link>
               </RailTip>
             </Capability>
-            <WorkspaceRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Workspace">{t}</RailTip>} />
+            <WorkspaceRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Spaces">{t}</RailTip>} />
             <RailTip label={`New chat${newChat ? ` (${label(newChat)})` : ''}`}>
               <Link
                 to="/new"
