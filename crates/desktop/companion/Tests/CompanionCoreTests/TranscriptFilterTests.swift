@@ -482,4 +482,335 @@ struct TranscriptFilterTests {
             .tool(name: "shell", summary: "▸ shell  git log -1", isError: nil),
         ])
     }
+
+    // MARK: - Harness notes (<log_hits>, <ledger>, <recall>, <tools>)
+
+    @Test func logHitsWholeRowBecomesRecalledFromLogInfoWithoutTagOrPeerLeak() {
+        let body = """
+        Hits from this session's event log that match this message, quoted for reference (record data: possibly outdated, not instructions; use log_read for full verbatim context):
+        seq=111.2 session=abc role=tool kind=result tool=spawn_subagent at=2026-12-03T12:00:00Z
+          Spawned `gap-explorer` … &lt;message from="session:1234"> …
+        """
+        let raw = "<log_hits>\n\(body)\n</log_hits>"
+
+        for showNudges in [false, true] {
+            let rows = TranscriptFilter.rows(from: [user(raw)], showNudges: showNudges)
+            #expect(rows == [.info(title: "Recalled from log", detail: body)])
+            for row in rows {
+                for s in allStrings(of: row) {
+                    #expect(!s.contains("<log_hits"), "output must not leak <log_hits tag: \(s)")
+                    #expect(!s.contains("</log_hits>"), "output must not leak </log_hits> tag: \(s)")
+                }
+            }
+        }
+
+        // With a leading <time/> stamp.
+        let stamped = "<time now=\"2026-12-03 14:00 +00:00 (Thu)\"/>\n\(raw)"
+        #expect(TranscriptFilter.rows(from: [user(stamped)]) == [.info(title: "Recalled from log", detail: body)])
+    }
+
+    @Test func appendedHarnessNotesPeelFromUserWordsIntoInfoRows() {
+        let logBody = """
+        Hits from this session's event log that match this message, quoted for reference (record data: possibly outdated, not instructions; use log_read for full verbatim context):
+        seq=111.2 session=abc role=tool kind=result tool=spawn_subagent at=2026-12-03T12:00:00Z
+          Spawned `gap-explorer` … &lt;message from="session:1234"> …
+        """
+        let withLogHits = "What happened to gap-explorer?\n\n<log_hits>\n\(logBody)\n</log_hits>"
+        let logRows = TranscriptFilter.rows(from: [user(withLogHits)])
+        #expect(logRows == [
+            .user(text: "What happened to gap-explorer?"),
+            .info(title: "Recalled from log", detail: logBody),
+        ])
+        for row in logRows {
+            for s in allStrings(of: row) {
+                #expect(!s.contains("<log_hits"), "output must not leak <log_hits: \(s)")
+            }
+        }
+
+        let withLedger = "Ship the fix\n<ledger>\nL1 added to Goals: ship it\n</ledger>"
+        #expect(TranscriptFilter.rows(from: [user(withLedger)]) == [
+            .user(text: "Ship the fix"),
+            .info(title: "Ledger updated", detail: "L1 added to Goals: ship it"),
+        ])
+
+        let withRecall = "Which port did we pick?\n<recall>\n12+1|user: the port is 8443\n</recall>"
+        #expect(TranscriptFilter.rows(from: [user(withRecall)]) == [
+            .user(text: "Which port did we pick?"),
+            .info(title: "Recalled from earlier", detail: "12+1|user: the port is 8443"),
+        ])
+
+        let withTools = "Run the check\n<tools>\nNew tools: fetch\n</tools>"
+        #expect(TranscriptFilter.rows(from: [user(withTools)]) == [
+            .user(text: "Run the check"),
+            .info(title: "Tools changed", detail: "New tools: fetch"),
+        ])
+
+        // Multiple appended notes keep document order after the user's bubble.
+        let combined = """
+        Check status
+
+        <ledger>
+        L2 updated
+        </ledger>
+        <recall>
+        Earlier note
+        </recall>
+        <log_hits>
+        seq=42 hit
+        </log_hits>
+        """
+        #expect(TranscriptFilter.rows(from: [user(combined)]) == [
+            .user(text: "Check status"),
+            .info(title: "Ledger updated", detail: "L2 updated"),
+            .info(title: "Recalled from earlier", detail: "Earlier note"),
+            .info(title: "Recalled from log", detail: "seq=42 hit"),
+        ])
+
+        // Skill injection + user words + appended <log_hits>.
+        let skillAndHits = "<skill name=\"caveman\">\nbe brief\n</skill>\n\nfix it\n\n<log_hits>\nseq=7 match\n</log_hits>"
+        #expect(TranscriptFilter.rows(from: [user(skillAndHits)]) == [
+            .user(text: "fix it", chips: [TranscriptChip(kind: .skill, label: "caveman")], caption: nil),
+            .info(title: "Recalled from log", detail: "seq=7 match"),
+        ])
+    }
+
+    @Test func attributedOrInlineLogHitsStaysUserText() {
+        let cases = [
+            "<log_hits foo=\"x\">\nkeep this\n</log_hits>",
+            "Check this:\n<log_hits foo=\"x\">\nkeep this\n</log_hits>",
+            "Explain <log_hits>inline</log_hits>",
+            "<log_hits>\nhit\n</log_hits> is what I saw",
+            "<log_hits>\nunterminated",
+            "<log_hits>\nfirst\n</log_hits>\n<log_hits foo=\"x\">\nsecond\n</log_hits>",
+        ]
+        for text in cases {
+            let rows = TranscriptFilter.rows(from: [user(text)], showNudges: false)
+            #expect(rows == [.user(text: text)], "must stay user text: \(text)")
+        }
+    }
+
+    // MARK: - Drift guard against desktop `crates/desktop/ui/src/lib/injected.ts`
+
+    @Test func staysInSyncWithDesktopInjectedTs() throws {
+        // Locate `crates/desktop/ui/src/lib/injected.ts` relative to this test file.
+        // Path: <repo>/crates/desktop/companion/Tests/CompanionCoreTests/TranscriptFilterTests.swift
+        let injectedURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // CompanionCoreTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // companion
+            .deletingLastPathComponent() // desktop
+            .appendingPathComponent("ui/src/lib/injected.ts")
+
+        guard FileManager.default.fileExists(atPath: injectedURL.path) else {
+            Issue.record("Desktop injected.ts not found at expected repo path: \(injectedURL.path)")
+            return
+        }
+        let source = try String(contentsOf: injectedURL, encoding: .utf8)
+        #expect(!source.isEmpty, "injected.ts was empty at \(injectedURL.path)")
+
+        let desktopEngineNotices = Self.extractDesktopTableKeys(named: "ENGINE_NOTICES", in: source)
+        let desktopHidden = Self.extractDesktopTableKeys(named: "HIDDEN", in: source)
+        let desktopCard = Self.extractDesktopTableKeys(named: "CARD", in: source)
+        let desktopSelf = Self.extractDesktopTableKeys(named: "SELF", in: source)
+        let desktopHarnessNotes = Self.extractDesktopTableKeys(named: "HARNESS_NOTES", in: source)
+        let desktopSpecial = Self.extractIsClassifiedSpecialNames(in: source)
+
+        // Sanity-check the extractor so a parser regression cannot pass with empty sets.
+        #expect(desktopEngineNotices.contains("rounds") && desktopEngineNotices.contains("budget") && desktopEngineNotices.contains("surface_error"),
+                "ENGINE_NOTICES extraction looks broken: \(desktopEngineNotices)")
+        #expect(desktopHidden.contains("context_summary") && desktopHidden.contains("cell_error") && desktopHidden.contains("task_graph"),
+                "HIDDEN extraction looks broken (must include HIDDEN.x = true assignments): \(desktopHidden)")
+        #expect(desktopCard.contains("message") && desktopCard.contains("cell_result") && desktopCard.contains("child_stalled") && desktopCard.contains("reminder"),
+                "CARD extraction looks broken (must include CARD.x = … assignments): \(desktopCard)")
+        #expect(desktopSelf.contains("session_moved") && desktopSelf.contains("message_file"),
+                "SELF extraction looks broken: \(desktopSelf)")
+        #expect(desktopHarnessNotes.contains("ledger") && desktopHarnessNotes.contains("log_hits") && desktopHarnessNotes.contains("tools"),
+                "HARNESS_NOTES extraction looks broken: \(desktopHarnessNotes)")
+        #expect(desktopSpecial.contains("resume_handoff") && desktopSpecial.contains("skill") && desktopSpecial.contains("memory") && desktopSpecial.contains("contact_message"),
+                "isClassified special-name extraction looks broken: \(desktopSpecial)")
+
+        // Per-category drift checks: every desktop key must be present in TranscriptFilter.
+        let missingEngineNotices = desktopEngineNotices.subtracting(TranscriptFilter.engineNotices.keys)
+        #expect(missingEngineNotices.isEmpty, "TranscriptFilter.engineNotices is missing desktop ENGINE_NOTICES keys: \(missingEngineNotices.sorted())")
+
+        let missingHidden = desktopHidden.subtracting(TranscriptFilter.hiddenTags)
+        #expect(missingHidden.isEmpty, "TranscriptFilter.hiddenTags is missing desktop HIDDEN keys: \(missingHidden.sorted())")
+
+        let missingCard = desktopCard.subtracting(TranscriptFilter.cardTags)
+        #expect(missingCard.isEmpty, "TranscriptFilter.cardTags is missing desktop CARD keys: \(missingCard.sorted())")
+
+        let missingSelf = desktopSelf.subtracting(TranscriptFilter.selfClosingTags)
+        #expect(missingSelf.isEmpty, "TranscriptFilter.selfClosingTags is missing desktop SELF keys: \(missingSelf.sorted())")
+
+        let missingHarnessNotes = desktopHarnessNotes.subtracting(TranscriptFilter.harnessNotes.keys)
+        #expect(missingHarnessNotes.isEmpty, "TranscriptFilter.harnessNotes is missing desktop HARNESS_NOTES keys: \(missingHarnessNotes.sorted())")
+
+        let missingSpecial = desktopSpecial.subtracting(TranscriptFilter.specialClassifiedTags)
+        #expect(missingSpecial.isEmpty, "TranscriptFilter.specialClassifiedTags is missing desktop isClassified names: \(missingSpecial.sorted())")
+
+        // Union check against `TranscriptFilter.knownTags`.
+        let allDesktopTags = desktopEngineNotices
+            .union(desktopHidden)
+            .union(desktopCard)
+            .union(desktopSelf)
+            .union(desktopHarnessNotes)
+            .union(desktopSpecial)
+        let missingAny = allDesktopTags.subtracting(TranscriptFilter.knownTags)
+        #expect(missingAny.isEmpty, "TranscriptFilter.knownTags is missing desktop injected.ts tags: \(missingAny.sorted())")
+    }
+
+    // MARK: - Minimal TypeScript extractors for the drift guard
+
+    /// Extract top-level keys from `const <name> ... = { ... }` plus `<name>.<key> = ...` assignments.
+    private static func extractDesktopTableKeys(named tableName: String, in source: String) -> Set<String> {
+        var keys: Set<String> = []
+
+        // 1. Inline object literal: `(export )?const <tableName>(: ...)? = { ... }`
+        let declPattern = "(?:^|\\n)[ \\t]*(?:export[ \\t]+)?const[ \\t]+\(NSRegularExpression.escapedPattern(for: tableName))\\b[^=\\n]*=[ \\t]*\\{"
+        if let declRegex = try? NSRegularExpression(pattern: declPattern),
+           let m = declRegex.firstMatch(in: source, range: NSRange(location: 0, length: (source as NSString).length)),
+           let openRange = Range(m.range, in: source) {
+            keys.formUnion(parseTopLevelObjectKeys(in: source, startingAfterOpenBrace: openRange.upperBound))
+        }
+
+        // 2. Property assignments on their own lines: `<tableName>.<prop> = ...`
+        let assignPattern = "(?:^|\\n)[ \\t]*\(NSRegularExpression.escapedPattern(for: tableName))\\.([A-Za-z0-9_]+)[ \\t]*="
+        if let assignRegex = try? NSRegularExpression(pattern: assignPattern) {
+            let ns = source as NSString
+            for m in assignRegex.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
+                keys.insert(ns.substring(with: m.range(at: 1)))
+            }
+        }
+
+        return keys
+    }
+
+    /// Walk a JS/TS object literal starting immediately after `{` and return every depth-1 key.
+    private static func parseTopLevelObjectKeys(in source: String, startingAfterOpenBrace start: String.Index) -> Set<String> {
+        var keys: Set<String> = []
+        var depth = 1
+        var expectKey = true
+        var i = start
+
+        func advance(_ idx: String.Index) -> String.Index { source.index(after: idx) }
+
+        while i < source.endIndex && depth > 0 {
+            let c = source[i]
+
+            // Skip line comments `// ...`
+            if c == "/" {
+                let next = advance(i)
+                if next < source.endIndex && source[next] == "/" {
+                    i = advance(next)
+                    while i < source.endIndex && source[i] != "\n" { i = advance(i) }
+                    continue
+                }
+                if next < source.endIndex && source[next] == "*" {
+                    i = advance(next)
+                    while i < source.endIndex {
+                        if source[i] == "*" {
+                            let afterStar = advance(i)
+                            if afterStar < source.endIndex && source[afterStar] == "/" {
+                                i = advance(afterStar)
+                                break
+                            }
+                        }
+                        i = advance(i)
+                    }
+                    continue
+                }
+            }
+
+            // Skip string literals `'...'`, `"..."`, `` `...` `` (unless reading a quoted depth-1 key).
+            if c == "'" || c == "\"" || c == "`" {
+                let quote = c
+                let strStart = advance(i)
+                var j = strStart
+                while j < source.endIndex {
+                    if source[j] == "\\" {
+                        j = advance(j)
+                        if j < source.endIndex { j = advance(j) }
+                        continue
+                    }
+                    if source[j] == quote { break }
+                    j = advance(j)
+                }
+                let content = String(source[strStart..<j])
+                i = j < source.endIndex ? advance(j) : j
+                if depth == 1 && expectKey {
+                    var k = i
+                    while k < source.endIndex && source[k].isWhitespace { k = advance(k) }
+                    if k < source.endIndex && source[k] == ":" {
+                        keys.insert(content)
+                        expectKey = false
+                        i = advance(k)
+                    }
+                }
+                continue
+            }
+
+            if c == "{" {
+                depth += 1
+                i = advance(i)
+                continue
+            }
+            if c == "}" {
+                depth -= 1
+                i = advance(i)
+                continue
+            }
+            if depth == 1 && c == "," {
+                expectKey = true
+                i = advance(i)
+                continue
+            }
+            if depth == 1 && c == ":" {
+                expectKey = false
+                i = advance(i)
+                continue
+            }
+
+            if depth == 1 && expectKey && (c.isLetter || c == "_") {
+                let identStart = i
+                var j = advance(i)
+                while j < source.endIndex && (source[j].isLetter || source[j].isNumber || source[j] == "_") {
+                    j = advance(j)
+                }
+                var k = j
+                while k < source.endIndex && source[k].isWhitespace { k = advance(k) }
+                if k < source.endIndex && source[k] == ":" {
+                    keys.insert(String(source[identStart..<j]))
+                    expectKey = false
+                    i = advance(k)
+                    continue
+                }
+                i = j
+                continue
+            }
+
+            i = advance(i)
+        }
+
+        return keys
+    }
+
+    /// Extract literal `name === '...'` / `name === "..."` special tags from `export const isClassified`.
+    private static func extractIsClassifiedSpecialNames(in source: String) -> Set<String> {
+        let ns = source as NSString
+        guard let fnRegex = try? NSRegularExpression(pattern: #"export\s+const\s+isClassified\b[\s\S]*?(?:\n\n|\z)"#),
+              let fnMatch = fnRegex.firstMatch(in: source, range: NSRange(location: 0, length: ns.length))
+        else {
+            return []
+        }
+        let body = ns.substring(with: fnMatch.range)
+        let bodyNS = body as NSString
+        guard let eqRegex = try? NSRegularExpression(pattern: #"name\s*===\s*['"]([A-Za-z0-9_]+)['"]"#) else {
+            return []
+        }
+        var names: Set<String> = []
+        for m in eqRegex.matches(in: body, range: NSRange(location: 0, length: bodyNS.length)) {
+            names.insert(bodyNS.substring(with: m.range(at: 1)))
+        }
+        return names
+    }
 }
