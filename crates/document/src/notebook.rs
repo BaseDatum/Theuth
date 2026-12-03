@@ -448,6 +448,8 @@ pub enum CiteKind {
     Meetings,
     /// `theuth://sessions/<id>#<turn>`.
     Sessions,
+    /// `theuth://terminals/<id>[#cmd-<n> | #L<line>]` (232).
+    Terminals,
 }
 
 /// One resolved citation (144 §6.4): what `cite_resolve` answers per href.
@@ -1226,6 +1228,7 @@ fn cite_kind(k: TheuthKind) -> CiteKind {
         TheuthKind::Knowledge => CiteKind::Knowledge,
         TheuthKind::Meetings => CiteKind::Meetings,
         TheuthKind::Sessions => CiteKind::Sessions,
+        TheuthKind::Terminals => CiteKind::Terminals,
     }
 }
 
@@ -1352,6 +1355,12 @@ impl DocumentActor {
                 c.available = true;
                 c.status = LocateStatus::Same;
                 c.title = "Chat".to_owned();
+            }
+            TheuthKind::Terminals => {
+                // Terminal history lives in the agent crate; the document crate cannot check it.
+                c.available = true;
+                c.status = LocateStatus::Same;
+                c.title = "Terminal".to_owned();
             }
         }
     }
@@ -1803,6 +1812,7 @@ mod tests {
             "theuth://knowledge/facts/k@abc".to_owned(),
             "theuth://knowledge/facts/none".to_owned(),
             "theuth://sessions/s1#3".to_owned(),
+            "theuth://terminals/01JXYZ00000000000000000001#cmd-2".to_owned(),
             "not a link".to_owned(),
         ];
         let got = a
@@ -1824,6 +1834,7 @@ mod tests {
                 (true, LocateStatus::Same),
                 (false, LocateStatus::Missing),
                 (true, LocateStatus::Same),
+                (true, LocateStatus::Same),
                 (false, LocateStatus::Missing),
             ]
         );
@@ -1834,6 +1845,10 @@ mod tests {
         );
         assert_eq!(got[5].title, "Kay");
         assert_eq!(got[7].href, "theuth://sessions/s1#3");
+        assert_eq!(
+            (got[8].kind, got[8].locator.as_deref()),
+            (CiteKind::Terminals, Some("#cmd-2"))
+        );
         // A stranger sees the note as unavailable; nothing else changes.
         let guest = a
             .ask(CiteResolve {

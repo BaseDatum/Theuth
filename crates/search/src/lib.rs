@@ -39,7 +39,7 @@ pub fn limit(requested: Option<u32>) -> u32 {
 }
 
 /// The selected categories in canonical order, deduplicated. `None` means
-/// all eight; `Some(vec![])` means none.
+/// all nine; `Some(vec![])` means none.
 pub fn categories(requested: Option<Vec<SearchCategory>>) -> Vec<SearchCategory> {
     match requested {
         None => SearchCategory::ALL.to_vec(),
@@ -50,7 +50,7 @@ pub fn categories(requested: Option<Vec<SearchCategory>>) -> Vec<SearchCategory>
     }
 }
 
-/// One of the eight search groups (49 §2.1; 66 §10 adds notes and meetings; 144 §7.4 sources and notebooks).
+/// One of the nine search groups (49 §2.1; 66 §10 adds notes and meetings; 144 §7.4 sources and notebooks; 232 terminals).
 #[derive(
     Clone,
     Copy,
@@ -83,11 +83,13 @@ pub enum SearchCategory {
     Sources,
     /// Notebooks: titles and descriptions (144 §7.4).
     Notebooks,
+    /// Recorded terminal transcripts and segmented commands (232).
+    Terminals,
 }
 
 impl SearchCategory {
     /// Every category, in display and wire order.
-    pub const ALL: [SearchCategory; 8] = [
+    pub const ALL: [SearchCategory; 9] = [
         SearchCategory::Sessions,
         SearchCategory::Artifacts,
         SearchCategory::Knowledge,
@@ -96,6 +98,7 @@ impl SearchCategory {
         SearchCategory::Meetings,
         SearchCategory::Sources,
         SearchCategory::Notebooks,
+        SearchCategory::Terminals,
     ];
 }
 
@@ -505,5 +508,15 @@ mod tests {
         assert!(validate_query("").is_ok());
         assert!(validate_query(&"é".repeat(MAX_QUERY_CHARS)).is_ok());
         assert!(validate_query(&"é".repeat(MAX_QUERY_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn terminals_category_is_ninth_and_canonical() {
+        assert_eq!(SearchCategory::ALL.len(), 9);
+        assert_eq!(SearchCategory::ALL[8], SearchCategory::Terminals);
+        assert_eq!(
+            categories(Some(vec![SearchCategory::Terminals, SearchCategory::Sessions])),
+            vec![SearchCategory::Sessions, SearchCategory::Terminals]
+        );
     }
 }

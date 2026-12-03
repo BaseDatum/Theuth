@@ -6,10 +6,11 @@
 //! CodeAnchor   := <path>#L<a>-L<b> | <path>#L<a> | <path>     # root-relative, 1-based, inclusive
 //! BlockAnchor  := block:<blockId>
 //! TheuthAnchor := theuth://<kind>/<id><locator>?<query>?      # 144 §6.1: a citation
-//!   kind       := notes | sources | knowledge | meetings | sessions
+//!   kind       := notes | sources | knowledge | meetings | sessions | terminals
 //!   locator    := #<blockId>            notes, sources
 //!               | @mm:ss | @h:mm:ss     meetings; sources with a duration
 //!               | #<turn>               sessions (1-based)
+//!               | #cmd-<n> | #L<line>   terminals (1-based; 232)
 //!               | (none)                knowledge (`@<commit>` after the id is part of the id)
 //!   query      := s=<sha8>              optional drift hash: first 8 hex of sha256(block text)
 //! ```
@@ -51,16 +52,19 @@ pub enum TheuthKind {
     Meetings,
     /// `theuth://sessions/<id>[#<turn>]`.
     Sessions,
+    /// `theuth://terminals/<id>[#cmd-<n> | #L<line>]` (232).
+    Terminals,
 }
 
 impl TheuthKind {
     /// Every kind, grammar order.
-    pub const ALL: [TheuthKind; 5] = [
+    pub const ALL: [TheuthKind; 6] = [
         TheuthKind::Notes,
         TheuthKind::Sources,
         TheuthKind::Knowledge,
         TheuthKind::Meetings,
         TheuthKind::Sessions,
+        TheuthKind::Terminals,
     ];
 
     /// The path segment.
@@ -71,6 +75,7 @@ impl TheuthKind {
             TheuthKind::Knowledge => "knowledge",
             TheuthKind::Meetings => "meetings",
             TheuthKind::Sessions => "sessions",
+            TheuthKind::Terminals => "terminals",
         }
     }
 
@@ -105,7 +110,7 @@ pub struct TheuthAnchor {
 }
 
 impl Locator {
-    /// The locator as written: `#<block>`, `@mm:ss` / `@h:mm:ss`, `#<turn>`.
+    /// The locator as written: `#<block>`, `@mm:ss` / `@h:mm:ss`, `#<turn>`, `#cmd-<n>`, `#L<line>`.
     pub fn text(&self) -> String {
         match self {
             Locator::Block(b) => format!("#{b}"),
@@ -119,6 +124,28 @@ impl Locator {
                     format!("@{m:02}:{sec:02}")
                 }
             }
+        }
+    }
+
+    /// Parse `#cmd-<n>` (1-based terminal command sequence, design 232).
+    pub fn command_seq(&self) -> Option<u32> {
+        match self {
+            Locator::Block(b) => b
+                .strip_prefix("cmd-")
+                .and_then(|n| n.parse::<u32>().ok())
+                .filter(|n| *n >= 1),
+            _ => None,
+        }
+    }
+
+    /// Parse `#L<line>` (1-based terminal plain-text line, design 232).
+    pub fn line(&self) -> Option<u32> {
+        match self {
+            Locator::Block(b) => b
+                .strip_prefix('L')
+                .and_then(|n| n.parse::<u32>().ok())
+                .filter(|n| *n >= 1),
+            _ => None,
         }
     }
 }
@@ -164,7 +191,7 @@ impl TheuthAnchor {
         };
         let Some(kind) = TheuthKind::parse(kind) else {
             return Err(format!(
-                "theuth:// kind must be notes, sources, knowledge, meetings or sessions, not {kind:?}"
+                "theuth:// kind must be notes, sources, knowledge, meetings, sessions or terminals, not {kind:?}"
             ));
         };
         let (id, locator) = match kind {
@@ -194,6 +221,7 @@ impl TheuthAnchor {
                                     format!("#<turn> must be a 1-based number, got #{value}")
                                 })?,
                         ),
+                        (TheuthKind::Terminals, "#") => terminal_locator(value)?,
                         _ => {
                             return Err(format!(
                                 "theuth://{}/ takes no {mark}<locator>",
@@ -239,6 +267,23 @@ fn block(v: &str) -> Result<Locator, String> {
         return Err(format!("#<block> needs a block id, got #{v:?}"));
     }
     Ok(Locator::Block(v.to_owned()))
+}
+
+/// `#cmd-<n>` or `#L<line>`, 1-based (232 §3.3).
+fn terminal_locator(v: &str) -> Result<Locator, String> {
+    if let Some(n) = v.strip_prefix("cmd-")
+        && n.parse::<u32>().ok().is_some_and(|n| n >= 1)
+    {
+        return Ok(Locator::Block(v.to_owned()));
+    }
+    if let Some(n) = v.strip_prefix('L')
+        && n.parse::<u32>().ok().is_some_and(|n| n >= 1)
+    {
+        return Ok(Locator::Block(v.to_owned()));
+    }
+    Err(format!(
+        "terminal locator must be #cmd-<n> or #L<line> (1-based), got #{v}"
+    ))
 }
 
 /// `mm:ss` or `h:mm:ss` → milliseconds; seconds (and minutes under an hour) < 60.
@@ -486,6 +531,23 @@ mod tests {
                 None
             ))
         );
+        assert_eq!(
+            parse("theuth://terminals/01JXYZ00000000000000000001"),
+            Ok(theuth(
+                TheuthKind::Terminals,
+                "01JXYZ00000000000000000001",
+                None,
+                None
+            ))
+        );
+        let cmd_anchor = TheuthAnchor::parse("theuth://terminals/01JXYZ00000000000000000001#cmd-3").unwrap();
+        assert_eq!(cmd_anchor.kind, TheuthKind::Terminals);
+        assert_eq!(cmd_anchor.locator.as_ref().and_then(Locator::command_seq), Some(3));
+        assert_eq!(cmd_anchor.locator.as_ref().and_then(Locator::line), None);
+        let line_anchor = TheuthAnchor::parse("theuth://terminals/01JXYZ00000000000000000001#L42").unwrap();
+        assert_eq!(line_anchor.kind, TheuthKind::Terminals);
+        assert_eq!(line_anchor.locator.as_ref().and_then(Locator::line), Some(42));
+        assert_eq!(line_anchor.locator.as_ref().and_then(Locator::command_seq), None);
         // Round trip.
         for href in [
             format!("theuth://notes/{id}#b12?s=7f2a9c1e"),
@@ -493,6 +555,9 @@ mod tests {
             "theuth://meetings/m1@1:02:03".to_owned(),
             "theuth://sessions/s#7".to_owned(),
             "theuth://knowledge/a/b".to_owned(),
+            "theuth://terminals/01JXYZ00000000000000000001".to_owned(),
+            "theuth://terminals/01JXYZ00000000000000000001#cmd-3".to_owned(),
+            "theuth://terminals/01JXYZ00000000000000000001#L42".to_owned(),
         ] {
             assert_eq!(TheuthAnchor::parse(&href).unwrap().href(), href);
         }
@@ -514,6 +579,12 @@ mod tests {
             "theuth://sessions/x#0",
             "theuth://sessions/x#b1",
             "theuth://sessions/x@1:00",
+            "theuth://terminals/",
+            "theuth://terminals/a/b",
+            "theuth://terminals/01JXYZ#cmd-0",
+            "theuth://terminals/01JXYZ#L0",
+            "theuth://terminals/01JXYZ#foo",
+            "theuth://terminals/01JXYZ@1:00",
             "theuth://knowledge/a/b#1",
             "theuth://notes/x#1?s=ABCDEF01",
             "theuth://notes/x#1?s=7f2a",
@@ -525,7 +596,7 @@ mod tests {
         }
         assert_eq!(
             parse("theuth://boards/x").unwrap_err(),
-            "theuth:// kind must be notes, sources, knowledge, meetings or sessions, not \"boards\""
+            "theuth:// kind must be notes, sources, knowledge, meetings, sessions or terminals, not \"boards\""
         );
         assert_eq!(
             parse("theuth://notes/x@1:00").unwrap_err(),

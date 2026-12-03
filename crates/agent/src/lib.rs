@@ -67,6 +67,8 @@ pub mod rpc_skills;
 pub mod rpc_suffixes;
 /// Provider-owned helpers used by RPC method owners.
 pub mod rpc_support;
+/// 232: Terminal history owner RPCs, remote fetch seam, and retention GC task.
+pub mod rpc_terminals;
 /// Tooling RPC methods and typed clients.
 pub mod rpc_tooling;
 /// Turn RPC server and client methods.
@@ -87,6 +89,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
         rpc_hub::rpc_module(server.clone()),
         rpc_settings::rpc_module(server.clone()),
         rpc_jobs::rpc_module(server.clone()),
+        rpc_terminals::rpc_module(server.clone()),
         rpc_engine::rpc_module(server.clone()),
         rpc_machines::rpc_module(server.clone()),
         rpc_skills::rpc_module(server.clone()),
@@ -154,6 +157,10 @@ pub mod store;
 pub mod suggest;
 pub mod supervisor;
 pub mod task_graph;
+/// 232: `terminal_read` runtime tool.
+pub mod terminal_read;
+/// 232: `TerminalSearchHit` and `SearchTerminals` handler on `Agents`.
+pub mod terminal_search;
 pub mod title;
 pub mod todo;
 pub mod tokens;
@@ -280,6 +287,7 @@ pub use supervisor::{
     ActivityOf, Agents, Broadcast, Identity, IdentitySource, InboxPersona, InstallIdentitySource,
     ListActivity, SuspendForBackground, ThawFromBackground, suspend_engine, suspended, thaw_engine,
 };
+pub use terminal_search::{SearchTerminals, TerminalSearchHit};
 #[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};
 #[cfg(feature = "test-support")]
@@ -5001,6 +5009,11 @@ impl runtime::Plugin for AgentPlugin {
         let agents = kameo::actor::ActorRef::<Agents>::lookup(AGENT_ACTOR)?
             .ok_or_else(|| anyhow::anyhow!("graph: no agents actor"))?;
         let store = agents.ask(DurableStore).await?;
+        // 232: register `terminal_read` tool and start terminal history startup recovery + retention GC.
+        let terminal_backend = rpc_terminals::backend_for(store.clone());
+        let terminal_fetcher = rpc_terminals::remote_fetcher();
+        terminal_read::register(rt, terminal_backend.clone(), terminal_fetcher);
+        rpc_terminals::start_gc_task(rt.clone(), terminal_backend);
         graph::Graph::start(rt, store, agents).await?;
         Ok(())
     }
