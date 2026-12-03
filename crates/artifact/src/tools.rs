@@ -1208,7 +1208,7 @@ mod tests {
         let rtf_md = rtf_v["markdown"].as_str().unwrap().to_owned();
 
         let bin_src = src_dir.join("blob.bin");
-        std::fs::write(&bin_src, &[0x00, 0xFF, 0xFE, 0x01, 0x02]).unwrap();
+        std::fs::write(&bin_src, [0x00, 0xFF, 0xFE, 0x01, 0x02]).unwrap();
         let bin_out = attach
             .call(
                 DocAttachArgs {

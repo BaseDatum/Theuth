@@ -496,7 +496,7 @@ pub(crate) fn escape_html_attr(s: &str) -> String {
 }
 
 /// Parse one attribute's unquoted value and byte range (inside quotes) from a tag's attribute slice.
-fn html_attr<'a>(attrs: &'a str, base_offset: usize, name: &str) -> Option<(String, Range<usize>)> {
+fn html_attr(attrs: &str, base_offset: usize, name: &str) -> Option<(String, Range<usize>)> {
     let bytes = attrs.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
