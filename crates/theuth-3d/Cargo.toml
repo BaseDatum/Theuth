@@ -15,8 +15,11 @@ runtime = { workspace = true }
 tools = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+bytemuck = { workspace = true }
+futures = { workspace = true }
 kameo = { workspace = true }
 parking_lot = { workspace = true }
+png = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -24,10 +27,10 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 ts-rs = { workspace = true, optional = true }
+wgpu = { workspace = true }
 
 [dev-dependencies]
 figment = { workspace = true }
-png = { workspace = true }
 tempfile = "3"
 tokio-util = { workspace = true }
 

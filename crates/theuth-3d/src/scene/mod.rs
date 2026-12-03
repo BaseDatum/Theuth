@@ -2,6 +2,8 @@
 //!
 //! No `forma-core` or `forma-lang` type appears anywhere in this module.
 
+pub mod camera_math;
+pub mod ramps;
 pub mod validate;
 
 use std::fmt;
