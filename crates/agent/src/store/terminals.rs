@@ -2110,30 +2110,7 @@ impl Store {
             let Ok(id) = TerminalRecordId::parse(&raw_id) else {
                 continue;
             };
-            let dir = terminal_dir(data_dir, &id);
-            if let Err(e) = tokio::fs::remove_dir_all(&dir).await
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!("232 terminal_gc: remove {}: {e}", dir.display());
-            }
-
-            let mut tx = self.begin_write().await?;
-            sqlx::query("DELETE FROM terminal_history_fts WHERE terminal_id = ?")
-                .bind(id.as_str())
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM terminal_commands WHERE terminal_id = ?")
-                .bind(id.as_str())
-                .execute(&mut *tx)
-                .await?;
-            let removed = sqlx::query("DELETE FROM terminal_records WHERE id = ?")
-                .bind(id.as_str())
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-            tx.commit().await?;
-
-            if removed > 0 {
+            if self.terminal_gc_evict_candidate(data_dir, &id).await? {
                 let bytes = u64::try_from(disk).unwrap_or(0);
                 evicted_count += 1;
                 freed_bytes = freed_bytes.saturating_add(bytes);
@@ -2144,7 +2121,7 @@ impl Store {
         let over_cap_pinned_or_running = remaining > max_total_bytes;
         if over_cap_pinned_or_running {
             tracing::warn!(
-                "232 terminal_gc: pinned/running terminals ({remaining} bytes) exceed cap ({max_total_bytes} bytes)"
+                "234 terminal_gc: pinned/running terminals ({remaining} bytes) exceed cap ({max_total_bytes} bytes)"
             );
         }
 
@@ -2154,6 +2131,48 @@ impl Store {
             remaining_bytes: remaining,
             over_cap_pinned_or_running,
         })
+    }
+
+    /// Atomically evict one GC candidate only if it is STILL `pinned = 0 AND state != 'running'`
+    /// inside the write transaction, preventing TOCTOU races with concurrent `terminal_pin`.
+    /// Removes on-disk files only after the DB delete commits.
+    pub(crate) async fn terminal_gc_evict_candidate(
+        &self,
+        data_dir: &Path,
+        id: &TerminalRecordId,
+    ) -> anyhow::Result<bool> {
+        let mut tx = self.begin_write().await?;
+        let removed = sqlx::query(
+            "DELETE FROM terminal_records WHERE id = ? AND pinned = 0 AND state != 'running'",
+        )
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+        if removed > 0 {
+            sqlx::query("DELETE FROM terminal_history_fts WHERE terminal_id = ?")
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM terminal_commands WHERE terminal_id = ?")
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+
+        if removed == 0 {
+            return Ok(false);
+        }
+
+        let dir = terminal_dir(data_dir, id);
+        if let Err(e) = tokio::fs::remove_dir_all(&dir).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("234 terminal_gc: remove {}: {e}", dir.display());
+        }
+        Ok(true)
     }
 
     /// Transition any local `running` terminal rows to `lost` on engine startup.

@@ -1101,3 +1101,90 @@ fn scrub_terminal_event_redacts_text_and_key_paste_and_echo_off() {
         other => panic!("unexpected event variant: {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn gc_evict_candidate_rechecks_pinned_and_running_inside_txn_before_removing_files() {
+    let (store, dir) = open_store("terminals-gc-toctou", Some("eng-1")).await;
+    let data_dir = dir.path();
+    let sess = SessionId::new();
+
+    let mut rec = sample_record(TerminalKind::AgentPty, "eng-1", Some(sess), 1_000);
+    rec.state = TerminalState::Settled;
+    rec.ended_ms = Some(2_000);
+    rec.disk_bytes = 500;
+    rec.plain_summary = "toctou_pinned_survivor_token".to_owned();
+    store.terminal_insert(&rec).await.unwrap();
+
+    let cmd = TerminalCommand {
+        id: generate_ulid(),
+        terminal_id: rec.id.clone(),
+        seq: 1,
+        command_text: Some("echo keep_me".to_owned()),
+        cwd: None,
+        exit_code: Some(0),
+        started_ms: 1_100,
+        ended_ms: Some(1_200),
+        raw_start: 0,
+        raw_end: Some(16),
+        plain_start: 0,
+        plain_end: Some(16),
+        output_preview: "keep_me".to_owned(),
+    };
+    store.terminal_command_put(&cmd).await.unwrap();
+
+    let tdir = terminal_dir(data_dir, &rec.id);
+    std::fs::create_dir_all(&tdir).unwrap();
+    std::fs::write(plain_txt_path(data_dir, &rec.id), "keep_me\n").unwrap();
+
+    // Simulate concurrent pin racing between candidate selection and eviction.
+    store.terminal_pin(&rec.id, true).await.unwrap().unwrap();
+
+    let evicted = store
+        .terminal_gc_evict_candidate(data_dir, &rec.id)
+        .await
+        .unwrap();
+    assert!(!evicted, "concurrently pinned candidate must not be evicted");
+
+    // DB row, commands, FTS, and on-disk files MUST all survive intact.
+    assert!(
+        store
+            .terminal_get(&rec.id, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .terminal_commands(&rec.id, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .terminal_search("toctou_pinned_survivor_token", 10, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    assert!(plain_txt_path(data_dir, &rec.id).exists());
+
+    // Once unpinned, eviction succeeds and cleans DB + FTS + commands + disk.
+    store.terminal_pin(&rec.id, false).await.unwrap().unwrap();
+    let evicted = store
+        .terminal_gc_evict_candidate(data_dir, &rec.id)
+        .await
+        .unwrap();
+    assert!(evicted);
+    assert!(
+        store
+            .terminal_get(&rec.id, VisibilityScope::Owner)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!tdir.exists());
+}
