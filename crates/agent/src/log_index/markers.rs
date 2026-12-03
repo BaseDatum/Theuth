@@ -276,12 +276,10 @@ pub fn build(turns: &[MarkerTurn<'_>], cfg: &LogConfig) -> Vec<Marker> {
                                 &mut next_file_ord,
                             );
                         }
-                        (ContentPart::ToolResponse(r), _) => {
-                            if is_tool_error(&r.content) {
-                                errors = errors.saturating_add(1);
-                                if let Some(tool) = call_to_tool.get(&r.call_id) {
-                                    *error_tool_counts.entry(tool.clone()).or_insert(0) += 1;
-                                }
+                        (ContentPart::ToolResponse(r), _) if is_tool_error(&r.content) => {
+                            errors = errors.saturating_add(1);
+                            if let Some(tool) = call_to_tool.get(&r.call_id) {
+                                *error_tool_counts.entry(tool.clone()).or_insert(0) += 1;
                             }
                         }
                         _ => {}

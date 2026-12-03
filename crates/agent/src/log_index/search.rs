@@ -12,8 +12,10 @@ use runtime::SessionId;
 use rusqlite::{Connection, ToSql, types::Value};
 use serde::Serialize;
 
-/// Default progress-handler deadline (ms) for bounded LIKE scans when trigram is off.
-const FALLBACK_SCAN_MS: u64 = 2_000;
+/// Default progress-handler deadline (ms) for search queries (FTS5, trigram, and LIKE scan).
+const SEARCH_TIMEOUT_MS: u64 = 2_000;
+/// Maximum unique 3-char trigrams emitted into a single `events_tri MATCH` expression.
+const MAX_TRIGRAM_TERMS: usize = 64;
 /// Maximum candidate terms examined per `prefetch` call.
 const PREFETCH_MAX_CANDIDATES: usize = 32;
 /// Maximum rare terms included in a `prefetch` query.
@@ -278,21 +280,95 @@ fn truncate_snippet(s: &str, max_bytes: usize) -> String {
     format!("{}…", &flat[..cut])
 }
 
-struct ProgressGuard<'a>(&'a Connection);
+fn escape_like(needle: &str) -> String {
+    let mut out = String::with_capacity(needle.len() + 2);
+    out.push('%');
+    for c in needle.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('%');
+    out
+}
 
-impl Drop for ProgressGuard<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.progress_handler(0, None::<fn() -> bool>);
+/// Build an FTS5 `events_tri MATCH` expression from 3-char sliding windows.
+///
+/// Each 3-char window is a single trigram token wrapped in quotes (so `_`, `%`,
+/// punctuation, and whitespace are matched literally, and multi-trigram needles
+/// work on `detail=none` tables where multi-token FTS5 phrases are disallowed).
+fn trigram_match_expr(needle: &str) -> Option<String> {
+    if needle.contains('\0') {
+        return None;
+    }
+    let chars: Vec<char> = needle.chars().collect();
+    if chars.len() < 3 {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut terms = Vec::new();
+    for win in chars.windows(3) {
+        let tri: String = win.iter().collect();
+        let key = tri.to_lowercase();
+        if seen.insert(key) {
+            terms.push(format!("\"{}\"", tri.replace('"', "\"\"")));
+            if terms.len() >= MAX_TRIGRAM_TERMS {
+                break;
+            }
+        }
+    }
+    (!terms.is_empty()).then(|| terms.join(" AND "))
+}
+
+struct TimeoutGuard<'a> {
+    conn: &'a Connection,
+    timed_out: Arc<AtomicBool>,
+}
+
+impl<'a> TimeoutGuard<'a> {
+    fn install(conn: &'a Connection, timeout_ms: u64) -> rusqlite::Result<Self> {
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&timed_out);
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        conn.progress_handler(
+            1000,
+            Some(move || {
+                if Instant::now() >= deadline {
+                    flag.store(true, Ordering::Relaxed);
+                    true
+                } else {
+                    false
+                }
+            }),
+        )?;
+        Ok(Self { conn, timed_out })
+    }
+
+    fn is_timed_out(&self) -> bool {
+        self.timed_out.load(Ordering::Relaxed)
     }
 }
 
-fn search_fts(
+impl Drop for TimeoutGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
+    }
+}
+
+enum FtsError {
+    TimedOut,
+    Sql(rusqlite::Error),
+}
+
+fn search_fts_with_timeout(
     conn: &Connection,
     fts_expr: &str,
     scope: &Scope,
     f: &SearchFilter,
     limit: usize,
-) -> rusqlite::Result<Vec<Hit>> {
+    timeout_ms: u64,
+) -> Result<Vec<Hit>, FtsError> {
     let mut sql = String::from(
         "SELECT s.uuid, e.seq, e.part, e.at, e.role, e.kind, e.tool, \
                 snippet(events_fts, 0, '[', ']', '…', 32) \
@@ -308,63 +384,80 @@ fn search_fts(
     sql.push_str(" ORDER BY bm25(events_fts), e.at DESC LIMIT ?");
     params.push(Value::Integer(limit as i64));
 
+    let guard = TimeoutGuard::install(conn, timeout_ms).map_err(FtsError::Sql)?;
+    let map_err = |e: rusqlite::Error| {
+        if guard.is_timed_out() {
+            FtsError::TimedOut
+        } else {
+            FtsError::Sql(e)
+        }
+    };
+
     let param_refs: Vec<&dyn ToSql> = params.iter().map(|v| v as &dyn ToSql).collect();
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(param_refs.as_slice(), |row| {
-        let role_num: i64 = row.get(4)?;
-        let raw_snip: String = row.get(7)?;
-        Ok(Hit {
-            session: row.get(0)?,
-            seq: row.get(1)?,
-            part: row.get(2)?,
-            at: format_at_ms(row.get(3)?),
-            role: role_name(role_num),
-            kind: row.get(5)?,
-            tool: row.get(6)?,
-            snippet: collapse_newlines(&raw_snip),
+    let mut stmt = conn.prepare(&sql).map_err(map_err)?;
+    let rows = stmt
+        .query_map(param_refs.as_slice(), |row| {
+            let role_num: i64 = row.get(4)?;
+            let raw_snip: String = row.get(7)?;
+            Ok(Hit {
+                session: row.get(0)?,
+                seq: row.get(1)?,
+                part: row.get(2)?,
+                at: format_at_ms(row.get(3)?),
+                role: role_name(role_num),
+                kind: row.get(5)?,
+                tool: row.get(6)?,
+                snippet: collapse_newlines(&raw_snip),
+            })
         })
-    })?;
+        .map_err(map_err)?;
     let mut out = Vec::new();
     for r in rows {
-        out.push(r?);
+        out.push(r.map_err(map_err)?);
     }
     Ok(out)
 }
 
-fn search_substring(
+fn search_substring_with_timeout(
     conn: &Connection,
     needle: &str,
     scope: &Scope,
     f: &SearchFilter,
     limit: usize,
+    timeout_ms: u64,
 ) -> anyhow::Result<Vec<Hit>> {
     if needle.is_empty() {
         return Ok(Vec::new());
     }
 
-    let use_trigram = needle.chars().count() >= 3 && has_trigram_table(conn);
-    let like_pat = format!("%{needle}%");
+    let like_pat = escape_like(needle);
+    let tri_expr = if has_trigram_table(conn) {
+        trigram_match_expr(needle)
+    } else {
+        None
+    };
+
     let mut sql = String::new();
     let mut params = Vec::new();
 
-    if use_trigram {
+    if let Some(expr) = tri_expr {
         sql.push_str(
             "SELECT s.uuid, e.seq, e.part, e.at, e.role, e.kind, e.tool, e.text \
-             FROM events_tri t \
-             JOIN events e ON e.id = t.rowid \
+             FROM events_tri \
+             JOIN events e ON e.id = events_tri.rowid \
              JOIN sessions s ON s.sid = e.sid \
-             WHERE t.text LIKE ? AND instr(lower(e.text), lower(?)) > 0",
+             WHERE events_tri MATCH ? AND e.text LIKE ? ESCAPE '\\'",
         );
+        params.push(Value::Text(expr));
         params.push(Value::Text(like_pat));
-        params.push(Value::Text(needle.to_owned()));
     } else {
         sql.push_str(
             "SELECT s.uuid, e.seq, e.part, e.at, e.role, e.kind, e.tool, e.text \
              FROM events e \
              JOIN sessions s ON s.sid = e.sid \
-             WHERE instr(lower(e.text), lower(?)) > 0",
+             WHERE e.text LIKE ? ESCAPE '\\'",
         );
-        params.push(Value::Text(needle.to_owned()));
+        params.push(Value::Text(like_pat));
     }
 
     if !push_scope_and_filter(&mut sql, &mut params, scope, f) {
@@ -373,28 +466,16 @@ fn search_substring(
     sql.push_str(" ORDER BY e.at DESC, e.id DESC LIMIT ?");
     params.push(Value::Integer(limit as i64));
 
-    let timed_out = Arc::new(AtomicBool::new(false));
-    let _guard = if !use_trigram {
-        let flag = Arc::clone(&timed_out);
-        let deadline = Instant::now() + Duration::from_millis(FALLBACK_SCAN_MS);
-        conn.progress_handler(
-            1000,
-            Some(move || {
-                if Instant::now() >= deadline {
-                    flag.store(true, Ordering::Relaxed);
-                    true
-                } else {
-                    false
-                }
-            }),
-        )?;
-        Some(ProgressGuard(conn))
-    } else {
-        None
-    };
+    let guard = TimeoutGuard::install(conn, timeout_ms)?;
 
     let param_refs: Vec<&dyn ToSql> = params.iter().map(|v| v as &dyn ToSql).collect();
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = match conn.prepare(&sql) {
+        Ok(s) => s,
+        Err(_) if guard.is_timed_out() => {
+            anyhow::bail!("substring search timed out after {timeout_ms} ms");
+        }
+        Err(e) => return Err(e.into()),
+    };
     let rows = stmt.query_map(param_refs.as_slice(), |row| {
         let role_num: i64 = row.get(4)?;
         let text: String = row.get(7)?;
@@ -416,15 +497,15 @@ fn search_substring(
             for r in iter {
                 match r {
                     Ok(hit) => out.push(hit),
-                    Err(_) if timed_out.load(Ordering::Relaxed) => {
-                        anyhow::bail!("substring scan timed out after {FALLBACK_SCAN_MS} ms");
+                    Err(_) if guard.is_timed_out() => {
+                        anyhow::bail!("substring search timed out after {timeout_ms} ms");
                     }
                     Err(e) => return Err(e.into()),
                 }
             }
         }
-        Err(_) if timed_out.load(Ordering::Relaxed) => {
-            anyhow::bail!("substring scan timed out after {FALLBACK_SCAN_MS} ms");
+        Err(_) if guard.is_timed_out() => {
+            anyhow::bail!("substring search timed out after {timeout_ms} ms");
         }
         Err(e) => return Err(e.into()),
     }
@@ -445,20 +526,39 @@ pub fn search(
         return Ok(Vec::new());
     }
     match route_query(trimmed) {
-        QueryRoute::Substring(needle) => search_substring(conn, needle, scope, f, limit),
-        QueryRoute::Fts(expr) => match search_fts(conn, expr, scope, f, limit) {
-            Ok(hits) => Ok(hits),
-            Err(first_err) => {
-                // Fall back to literal quoted tokens when raw FTS5 syntax fails.
-                if let Some(quoted) = quote_fts_fallback(expr)
-                    && quoted != expr
-                    && let Ok(hits) = search_fts(conn, &quoted, scope, f, limit)
-                {
-                    return Ok(hits);
+        QueryRoute::Substring(needle) => {
+            search_substring_with_timeout(conn, needle, scope, f, limit, SEARCH_TIMEOUT_MS)
+        }
+        QueryRoute::Fts(expr) => {
+            match search_fts_with_timeout(conn, expr, scope, f, limit, SEARCH_TIMEOUT_MS) {
+                Ok(hits) => Ok(hits),
+                Err(FtsError::TimedOut) => {
+                    anyhow::bail!("FTS5 search timed out after {SEARCH_TIMEOUT_MS} ms");
                 }
-                Err(first_err).context("FTS5 query failed")
+                Err(FtsError::Sql(first_err)) => {
+                    // Fall back to literal quoted tokens when raw FTS5 syntax fails.
+                    if let Some(quoted) = quote_fts_fallback(expr)
+                        && quoted != expr
+                    {
+                        match search_fts_with_timeout(
+                            conn,
+                            &quoted,
+                            scope,
+                            f,
+                            limit,
+                            SEARCH_TIMEOUT_MS,
+                        ) {
+                            Ok(hits) => return Ok(hits),
+                            Err(FtsError::TimedOut) => {
+                                anyhow::bail!("FTS5 search timed out after {SEARCH_TIMEOUT_MS} ms");
+                            }
+                            Err(FtsError::Sql(_)) => {}
+                        }
+                    }
+                    Err(first_err).context("FTS5 query failed")
+                }
             }
-        },
+        }
     }
 }
 
@@ -528,18 +628,32 @@ pub fn render_hits(hits: &[Hit], max_bytes: usize) -> String {
 }
 
 /// Describe the queryable views, per-kind counts, seq/date ranges, and example queries.
-pub fn describe(conn: &Connection, session: SessionId) -> anyhow::Result<String> {
+///
+/// When `allowed` is `Some(ids)` (isolated-memory desk), summary counts/dates are restricted to
+/// `ids` and FTS tables/examples (which `guard::query` blocks under isolation) are omitted.
+pub fn describe(
+    conn: &Connection,
+    session: SessionId,
+    allowed: Option<&[SessionId]>,
+) -> anyhow::Result<String> {
+    let isolated = allowed.is_some();
     let sess_uuid = session.to_string();
-    let (sess_min, sess_max, sess_total): (Option<i64>, Option<i64>, i64) = conn.query_row(
-        "SELECT MIN(e.seq), MAX(e.seq), COUNT(*) \
-         FROM events e JOIN sessions s ON s.sid = e.sid \
-         WHERE s.uuid = ?1",
-        [&sess_uuid],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+    let session_allowed = allowed.is_none_or(|ids| ids.contains(&session));
+
+    let (sess_min, sess_max, sess_total): (Option<i64>, Option<i64>, i64) = if session_allowed {
+        conn.query_row(
+            "SELECT MIN(e.seq), MAX(e.seq), COUNT(*) \
+             FROM events e JOIN sessions s ON s.sid = e.sid \
+             WHERE s.uuid = ?1",
+            [&sess_uuid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
+    } else {
+        (None, None, 0)
+    };
 
     let mut sess_kinds = Vec::new();
-    {
+    if session_allowed {
         let mut stmt = conn.prepare(
             "SELECT e.kind, COUNT(*) \
              FROM events e JOIN sessions s ON s.sid = e.sid \
@@ -554,24 +668,62 @@ pub fn describe(conn: &Connection, session: SessionId) -> anyhow::Result<String>
         }
     }
 
-    let (all_total, all_min_at, all_max_at): (i64, Option<i64>, Option<i64>) =
-        conn.query_row("SELECT COUNT(*), MIN(at), MAX(at) FROM events", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?;
-    let all_sessions: i64 = conn.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?;
-
-    let mut all_kinds = Vec::new();
-    {
-        let mut stmt = conn.prepare(
-            "SELECT kind, COUNT(*) FROM events GROUP BY kind ORDER BY COUNT(*) DESC, kind ASC",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
-        for r in rows {
-            all_kinds.push(r?);
+    let (all_total, all_min_at, all_max_at, all_sessions, all_kinds) = match allowed {
+        None => {
+            let (total, min_at, max_at): (i64, Option<i64>, Option<i64>) =
+                conn.query_row("SELECT COUNT(*), MIN(at), MAX(at) FROM events", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+            let sessions: i64 =
+                conn.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?;
+            let mut kinds = Vec::new();
+            let mut stmt = conn.prepare(
+                "SELECT kind, COUNT(*) FROM events GROUP BY kind ORDER BY COUNT(*) DESC, kind ASC",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for r in rows {
+                kinds.push(r?);
+            }
+            (total, min_at, max_at, sessions, kinds)
         }
-    }
+        Some([]) => (0, None, None, 0, Vec::new()),
+        Some(ids) => {
+            let placeholders = vec!["?"; ids.len()].join(", ");
+            let params: Vec<Value> = ids.iter().map(|id| Value::Text(id.to_string())).collect();
+            let param_refs: Vec<&dyn ToSql> = params.iter().map(|v| v as &dyn ToSql).collect();
 
-    let trigram_on = has_trigram_table(conn);
+            let totals_sql = format!(
+                "SELECT COUNT(*), MIN(e.at), MAX(e.at) \
+                 FROM events e JOIN sessions s ON s.sid = e.sid \
+                 WHERE s.uuid IN ({placeholders})"
+            );
+            let (total, min_at, max_at): (i64, Option<i64>, Option<i64>) =
+                conn.query_row(&totals_sql, param_refs.as_slice(), |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+
+            let sessions_sql =
+                format!("SELECT COUNT(*) FROM sessions WHERE uuid IN ({placeholders})");
+            let sessions: i64 =
+                conn.query_row(&sessions_sql, param_refs.as_slice(), |r| r.get(0))?;
+
+            let kinds_sql = format!(
+                "SELECT e.kind, COUNT(*) \
+                 FROM events e JOIN sessions s ON s.sid = e.sid \
+                 WHERE s.uuid IN ({placeholders}) \
+                 GROUP BY e.kind ORDER BY COUNT(*) DESC, e.kind ASC"
+            );
+            let mut kinds = Vec::new();
+            let mut stmt = conn.prepare(&kinds_sql)?;
+            let rows = stmt.query_map(param_refs.as_slice(), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for r in rows {
+                kinds.push(r?);
+            }
+            (total, min_at, max_at, sessions, kinds)
+        }
+    };
 
     let mut out = String::new();
     out.push_str("Views (for log_query):\n");
@@ -580,14 +732,17 @@ pub fn describe(conn: &Connection, session: SessionId) -> anyhow::Result<String>
     );
     out.push_str("    role: 0=user, 1=assistant, 2=tool, 3=system · at: unix ms\n");
     out.push_str("  sessions(session, title, kind, created)\n");
-    out.push_str(
-        "  events_fts(text)  -- FTS5 porter unicode61 (join events_fts.rowid = events.id)\n",
-    );
-    let _ = writeln!(
-        out,
-        "  events_tri(text)  -- FTS5 trigram ({})",
-        if trigram_on { "enabled" } else { "disabled" }
-    );
+    if !isolated {
+        let trigram_on = has_trigram_table(conn);
+        out.push_str(
+            "  events_fts(text)  -- FTS5 porter unicode61 (join events_fts.rowid = events.id)\n",
+        );
+        let _ = writeln!(
+            out,
+            "  events_tri(text)  -- FTS5 trigram ({})",
+            if trigram_on { "enabled" } else { "disabled" }
+        );
+    }
 
     out.push('\n');
     let seq_range = match (sess_min, sess_max) {
@@ -609,9 +764,14 @@ pub fn describe(conn: &Connection, session: SessionId) -> anyhow::Result<String>
         (None, Some(b)) => b,
         (None, None) => "none".to_owned(),
     };
+    let scope_label = if isolated {
+        "Allowed scope"
+    } else {
+        "Whole log"
+    };
     let _ = writeln!(
         out,
-        "Whole log: {all_sessions} sessions, {all_total} events, dates {date_range}"
+        "{scope_label}: {all_sessions} sessions, {all_total} events, dates {date_range}"
     );
     if !all_kinds.is_empty() {
         let parts: Vec<String> = all_kinds.iter().map(|(k, n)| format!("{k}={n}")).collect();
@@ -620,9 +780,15 @@ pub fn describe(conn: &Connection, session: SessionId) -> anyhow::Result<String>
 
     out.push('\n');
     out.push_str("Example queries:\n");
-    out.push_str("  1. SELECT e.seq, e.kind, e.tool, snippet(events_fts, 0, '[', ']', '…', 20) FROM events_fts JOIN events e ON e.id = events_fts.rowid WHERE events_fts MATCH '\"prefix cache\"' ORDER BY bm25(events_fts) LIMIT 10\n");
-    out.push_str("  2. SELECT tool, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errs FROM events WHERE kind = 'result' GROUP BY tool ORDER BY calls DESC LIMIT 15\n");
-    out.push_str("  3. SELECT session, MIN(seq) AS first_seq, MAX(seq) AS last_seq, COUNT(*) AS rows FROM events GROUP BY session ORDER BY MAX(at) DESC LIMIT 10");
+    if isolated {
+        out.push_str("  1. SELECT tool, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errs FROM events WHERE kind = 'result' GROUP BY tool ORDER BY calls DESC LIMIT 15\n");
+        out.push_str("  2. SELECT session, MIN(seq) AS first_seq, MAX(seq) AS last_seq, COUNT(*) AS rows FROM events GROUP BY session ORDER BY MAX(at) DESC LIMIT 10\n");
+        out.push_str("  3. SELECT seq, kind, tool, substr(text, 1, 120) AS preview FROM events WHERE is_error = 1 ORDER BY seq DESC LIMIT 10");
+    } else {
+        out.push_str("  1. SELECT e.seq, e.kind, e.tool, snippet(events_fts, 0, '[', ']', '…', 20) FROM events_fts JOIN events e ON e.id = events_fts.rowid WHERE events_fts MATCH '\"prefix cache\"' ORDER BY bm25(events_fts) LIMIT 10\n");
+        out.push_str("  2. SELECT tool, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errs FROM events WHERE kind = 'result' GROUP BY tool ORDER BY calls DESC LIMIT 15\n");
+        out.push_str("  3. SELECT session, MIN(seq) AS first_seq, MAX(seq) AS last_seq, COUNT(*) AS rows FROM events GROUP BY session ORDER BY MAX(at) DESC LIMIT 10");
+    }
 
     Ok(out)
 }
@@ -958,8 +1124,10 @@ mod tests {
             true,
         );
 
-        let desc = describe(&conn, s1).unwrap();
+        let desc = describe(&conn, s1, None).unwrap();
         assert!(desc.contains("events(id, session, seq"));
+        assert!(desc.contains("events_fts(text)"));
+        assert!(desc.contains("Whole log:"));
         assert!(desc.contains("seq 0..=200"));
         assert!(desc.contains("Example queries:"));
 
@@ -982,5 +1150,254 @@ mod tests {
         .unwrap();
         let rendered = render_hits(&hits, 200);
         assert!(rendered.len() <= 200, "len={}", rendered.len());
+    }
+
+    #[test]
+    fn describe_honours_allowed_and_omits_fts_under_isolation() {
+        let mut conn = open_test_log(true);
+        let s1 = SessionId::new();
+        let s2 = SessionId::new();
+        insert_session(&conn, 1, s1, "one");
+        insert_session(&conn, 2, s2, "two");
+        insert_event(
+            &conn,
+            1,
+            0,
+            0,
+            1_733_200_000_000,
+            0,
+            "text",
+            None,
+            None,
+            "s1 hello",
+            true,
+        );
+        // s2 has a distinct kind ("thinking") and much later timestamp (2025/2026) that must not leak.
+        insert_event(
+            &conn,
+            2,
+            0,
+            0,
+            1_800_000_000_000,
+            1,
+            "thinking",
+            None,
+            None,
+            "s2 private thought",
+            true,
+        );
+
+        let desc = describe(&conn, s1, Some(&[s1])).unwrap();
+        assert!(
+            desc.contains("Allowed scope: 1 sessions, 1 events"),
+            "{desc}"
+        );
+        assert!(!desc.contains("Whole log:"), "{desc}");
+        assert!(!desc.contains("events_fts"), "{desc}");
+        assert!(!desc.contains("events_tri"), "{desc}");
+        assert!(!desc.contains("thinking"), "{desc}");
+        assert!(!desc.contains("2027-"), "{desc}");
+
+        // Every example query printed under isolation must succeed under guard::query.
+        let cfg = crate::log_index::LogConfig::default();
+        let examples: Vec<&str> = desc
+            .lines()
+            .filter_map(|l| {
+                l.trim()
+                    .strip_prefix("1. ")
+                    .or_else(|| l.trim().strip_prefix("2. "))
+                    .or_else(|| l.trim().strip_prefix("3. "))
+            })
+            .collect();
+        assert_eq!(examples.len(), 3, "{desc}");
+        for sql in examples {
+            let res = crate::log_index::guard::query(&mut conn, sql, Some(&[s1]), &cfg);
+            assert!(
+                res.is_ok(),
+                "isolated example query failed: {sql} => {res:?}"
+            );
+        }
+
+        // Empty allowlist reports 0 sessions and 0 events even for current session.
+        let empty = describe(&conn, s1, Some(&[])).unwrap();
+        assert!(empty.contains("0 events, seq none"), "{empty}");
+        assert!(
+            empty.contains("Allowed scope: 0 sessions, 0 events"),
+            "{empty}"
+        );
+    }
+
+    #[test]
+    fn trigram_match_and_like_escape_treat_wildcards_literally() {
+        for with_trigram in [true, false] {
+            let conn = open_test_log(with_trigram);
+            let s1 = SessionId::new();
+            insert_session(&conn, 1, s1, "wild");
+
+            insert_event(
+                &conn,
+                1,
+                1,
+                0,
+                1_733_200_000_000,
+                0,
+                "text",
+                None,
+                None,
+                "decoy axb and 1000 and abc and v1x2 and aXb",
+                with_trigram,
+            );
+            insert_event(
+                &conn,
+                1,
+                2,
+                0,
+                1_733_200_100_000,
+                0,
+                "text",
+                None,
+                None,
+                "literal a_b and 100% and ___ and v1_2 and a\\b and 5% and q_",
+                with_trigram,
+            );
+            // Out-of-order trigrams of prc_v2 should NOT match literal prc_v2.
+            insert_event(
+                &conn,
+                1,
+                3,
+                0,
+                1_733_200_200_000,
+                0,
+                "text",
+                None,
+                None,
+                "prc xxx rc_ xxx c_v xxx _v2",
+                with_trigram,
+            );
+            insert_event(
+                &conn,
+                1,
+                4,
+                0,
+                1_733_200_300_000,
+                0,
+                "text",
+                None,
+                None,
+                "real prc_v2 hit",
+                with_trigram,
+            );
+
+            for (query, expected_seq) in [
+                ("a_b", 2),
+                ("100%", 2),
+                ("___", 2),
+                ("v1_2", 2),
+                ("a\\b", 2),
+                ("5%", 2),
+                ("q_", 2),
+                ("prc_v2", 4),
+            ] {
+                let hits = search(&conn, query, &Scope::All, &SearchFilter::default(), 10).unwrap();
+                assert_eq!(
+                    hits.len(),
+                    1,
+                    "with_trigram={with_trigram} query={query:?} hits={hits:?}"
+                );
+                assert_eq!(
+                    hits[0].seq, expected_seq,
+                    "with_trigram={with_trigram} query={query:?}"
+                );
+            }
+
+            if with_trigram {
+                // Verify EXPLAIN QUERY PLAN uses the events_tri FTS5 index (not a full scan).
+                for needle in ["a_b", "___", "prc_v2"] {
+                    let expr = trigram_match_expr(needle).unwrap();
+                    let plan: String = conn
+                        .query_row(
+                            "EXPLAIN QUERY PLAN \
+                             SELECT e.id FROM events_tri \
+                             JOIN events e ON e.id = events_tri.rowid \
+                             WHERE events_tri MATCH ?1 AND e.text LIKE ?2 ESCAPE '\\'",
+                            rusqlite::params![expr, escape_like(needle)],
+                            |r| r.get(3),
+                        )
+                        .unwrap();
+                    assert!(
+                        plan.contains("events_tri VIRTUAL TABLE INDEX 0:M"),
+                        "expected FTS5 MATCH index plan for {needle:?}, got: {plan}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn progress_handler_guards_fts_trigram_and_like_search_paths() {
+        let conn = open_test_log(true);
+        let s1 = SessionId::new();
+        insert_session(&conn, 1, s1, "timeout");
+        for i in 0..500 {
+            insert_event(
+                &conn,
+                1,
+                i,
+                0,
+                1_733_200_000_000 + i,
+                0,
+                "text",
+                None,
+                None,
+                "alpha_beta needle token repeated across many rows",
+                true,
+            );
+        }
+
+        // timeout_ms = 0 causes the installed progress handler to fire immediately on all paths.
+        let fts_res = search_fts_with_timeout(
+            &conn,
+            "needle",
+            &Scope::All,
+            &SearchFilter::default(),
+            10,
+            0,
+        );
+        assert!(
+            matches!(fts_res, Err(FtsError::TimedOut)),
+            "FTS path must enforce progress timeout"
+        );
+
+        let tri_res = search_substring_with_timeout(
+            &conn,
+            "alpha_beta",
+            &Scope::All,
+            &SearchFilter::default(),
+            10,
+            0,
+        );
+        assert!(
+            tri_res
+                .as_ref()
+                .is_err_and(|e| format!("{e:#}").contains("timed out")),
+            "trigram path must enforce progress timeout, got: {tri_res:?}"
+        );
+
+        // Non-matching short needle forces a full table LIKE scan (>1000 VDBE ops) so the
+        // progress handler triggers even with LIMIT 10 and the events_at index.
+        let like_res = search_substring_with_timeout(
+            &conn,
+            "z_",
+            &Scope::All,
+            &SearchFilter::default(),
+            10,
+            0,
+        );
+        assert!(
+            like_res
+                .as_ref()
+                .is_err_and(|e| format!("{e:#}").contains("timed out")),
+            "LIKE path must enforce progress timeout, got: {like_res:?}"
+        );
     }
 }

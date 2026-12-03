@@ -8,9 +8,15 @@ use std::time::{Duration, Instant};
 use runtime::SessionId;
 use rusqlite::Connection;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
 
 use super::LogConfig;
+
+const LIKE_PATTERN_LIMIT: i32 = 1_024;
+const EXPR_DEPTH_LIMIT: i32 = 64;
+const COMPOUND_SELECT_LIMIT: i32 = 16;
+const MIN_LENGTH_LIMIT: i32 = 1_048_576;
 
 /// Allowlisted SQL functions for `log_query` (232 §6.4): core scalar,
 /// aggregate/window, date/time, `json_*`, and FTS5 (`snippet`, `highlight`,
@@ -59,7 +65,6 @@ fn is_allowed_function(name: &str) -> bool {
             | "unicode"
             | "unlikely"
             | "upper"
-            | "zeroblob"
             // Aggregate and window
             | "avg"
             | "count"
@@ -125,8 +130,9 @@ fn is_allowed_function(name: &str) -> bool {
 }
 
 fn is_fts_table(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
     matches!(
-        name,
+        lower.as_str(),
         "events_fts"
             | "events_fts_data"
             | "events_fts_idx"
@@ -140,6 +146,13 @@ fn is_fts_table(name: &str) -> bool {
             | "events_tri_config"
             | "events_tri_content"
     )
+}
+
+fn is_denied_unqualified_table(name: &str, isolated: bool) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(lower.as_str(), "meta" | "markers" | "session_state")
+        || lower.starts_with("sqlite_")
+        || (isolated && is_fts_table(&lower))
 }
 
 fn authorize(ctx: AuthContext<'_>, isolated: bool) -> Authorization {
@@ -158,10 +171,17 @@ fn authorize(ctx: AuthContext<'_>, isolated: bool) -> Authorization {
             pragma_name,
             pragma_value: None,
         } if !isolated && pragma_name.eq_ignore_ascii_case("data_version") => Authorization::Allow,
-        AuthAction::Read { table_name, .. } => {
-            // CTEs and subqueries have no schema (`database_name == None`); real
-            // tables and views always carry a schema name (`"main"`, `"temp"`, ...).
+        AuthAction::Read {
+            table_name,
+            column_name,
+        } => {
+            // Unqualified zero-column reads (`SELECT COUNT(*) FROM ...`) and CTE/subquery
+            // reads arrive with `database_name == None` and `column_name == ""`. Reject any
+            // non-empty column name and any real `main`/system/FTS table that is not allowed.
             if ctx.database_name.is_none() {
+                if !column_name.is_empty() || is_denied_unqualified_table(table_name, isolated) {
+                    return Authorization::Deny;
+                }
                 return Authorization::Allow;
             }
             if ctx.database_name == Some("temp") && matches!(table_name, "events" | "sessions") {
@@ -192,15 +212,36 @@ fn authorize(ctx: AuthContext<'_>, isolated: bool) -> Authorization {
     }
 }
 
-struct GuardCleanup<'a>(&'a Connection);
+struct GuardCleanup<'a> {
+    conn: &'a Connection,
+    saved_limits: Vec<(Limit, i32)>,
+}
+
+impl<'a> GuardCleanup<'a> {
+    fn new(conn: &'a Connection) -> Self {
+        Self {
+            conn,
+            saved_limits: Vec::new(),
+        }
+    }
+
+    fn set_limit(&mut self, limit: Limit, value: i32) -> rusqlite::Result<()> {
+        let prev = self.conn.set_limit(limit, value)?;
+        self.saved_limits.push((limit, prev));
+        Ok(())
+    }
+}
 
 impl Drop for GuardCleanup<'_> {
     fn drop(&mut self) {
         let _ = self
-            .0
+            .conn
             .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
-        let _ = self.0.progress_handler(0, None::<fn() -> bool>);
-        let _ = self.0.execute_batch("PRAGMA query_only = 1;");
+        let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
+        for &(limit, prev) in self.saved_limits.iter().rev() {
+            let _ = self.conn.set_limit(limit, prev);
+        }
+        let _ = self.conn.execute_batch("PRAGMA query_only = 1;");
     }
 }
 
@@ -241,24 +282,67 @@ fn install_temp_views(conn: &Connection, allowed: Option<&[SessionId]>) -> rusql
     res
 }
 
-fn format_cell(v: ValueRef<'_>) -> String {
+fn truncate_utf8_bytes(bytes: &[u8], max_bytes: usize) -> &[u8] {
+    if bytes.len() <= max_bytes {
+        return bytes;
+    }
+    let prefix = &bytes[..max_bytes];
+    match std::str::from_utf8(prefix) {
+        Ok(_) => prefix,
+        Err(e) if e.error_len().is_none() => &prefix[..e.valid_up_to()],
+        Err(_) => {
+            let mut cut = max_bytes;
+            while cut > 0 && max_bytes - cut < 4 && (bytes[cut] & 0xC0) == 0x80 {
+                cut -= 1;
+            }
+            &bytes[..cut]
+        }
+    }
+}
+
+fn format_cell(v: ValueRef<'_>, max_bytes: usize) -> (String, bool) {
     match v {
-        ValueRef::Null => "NULL".to_owned(),
-        ValueRef::Integer(i) => i.to_string(),
-        ValueRef::Real(f) => f.to_string(),
-        ValueRef::Blob(b) => format!("<blob {} bytes>", b.len()),
+        ValueRef::Null => ("NULL".to_owned(), false),
+        ValueRef::Integer(i) => (i.to_string(), false),
+        ValueRef::Real(f) => (f.to_string(), false),
+        ValueRef::Blob(b) => (format!("<blob {} bytes>", b.len()), false),
         ValueRef::Text(bytes) => {
-            let s = String::from_utf8_lossy(bytes);
-            let mut out = String::with_capacity(s.len());
+            let truncated_input = bytes.len() > max_bytes;
+            let slice = if truncated_input {
+                truncate_utf8_bytes(bytes, max_bytes)
+            } else {
+                bytes
+            };
+            let s = String::from_utf8_lossy(slice);
+            let mut out = String::with_capacity(s.len().min(max_bytes));
+            let mut truncated = truncated_input;
             for c in s.chars() {
                 match c {
-                    '\n' => out.push_str("\\n"),
+                    '\n' => {
+                        if out.len() + 2 > max_bytes {
+                            truncated = true;
+                            break;
+                        }
+                        out.push_str("\\n");
+                    }
                     '\r' => {}
-                    '|' => out.push_str("\\|"),
-                    other => out.push(other),
+                    '|' => {
+                        if out.len() + 2 > max_bytes {
+                            truncated = true;
+                            break;
+                        }
+                        out.push_str("\\|");
+                    }
+                    other => {
+                        if out.len() + other.len_utf8() > max_bytes {
+                            truncated = true;
+                            break;
+                        }
+                        out.push(other);
+                    }
                 }
             }
-            out
+            (out, truncated)
         }
     }
 }
@@ -281,7 +365,7 @@ pub fn query(
     conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
     conn.progress_handler(0, None::<fn() -> bool>)?;
 
-    let _cleanup = GuardCleanup(conn);
+    let mut cleanup = GuardCleanup::new(conn);
     install_temp_views(conn, allowed)?;
 
     let isolated = allowed.is_some();
@@ -301,6 +385,14 @@ pub fn query(
             }
         }),
     )?;
+
+    let length_limit = (cfg.query_bytes as i32)
+        .saturating_mul(4)
+        .max(MIN_LENGTH_LIMIT);
+    cleanup.set_limit(Limit::SQLITE_LIMIT_LENGTH, length_limit)?;
+    cleanup.set_limit(Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, LIKE_PATTERN_LIMIT)?;
+    cleanup.set_limit(Limit::SQLITE_LIMIT_EXPR_DEPTH, EXPR_DEPTH_LIMIT)?;
+    cleanup.set_limit(Limit::SQLITE_LIMIT_COMPOUND_SELECT, COMPOUND_SELECT_LIMIT)?;
 
     let mut stmt = match conn.prepare(trimmed) {
         Ok(s) => s,
@@ -354,17 +446,28 @@ pub fn query(
             break;
         }
         let mut line = String::new();
+        let mut cell_truncated = false;
         for i in 0..col_count {
+            if line.len() >= max_bytes {
+                cell_truncated = true;
+                break;
+            }
             if i > 0 {
                 line.push_str(" | ");
             }
+            let cell_budget = max_bytes.saturating_sub(line.len());
             let val = row.get_ref(i)?;
-            line.push_str(&format_cell(val));
+            let (formatted, truncated) = format_cell(val, cell_budget);
+            line.push_str(&formatted);
+            if truncated {
+                cell_truncated = true;
+                break;
+            }
         }
 
         // Reserve space for a possible cut note so total stays <= max_bytes.
         let note_reserve = 48;
-        if out.len() + 1 + line.len() + note_reserve > max_bytes {
+        if cell_truncated || out.len() + 1 + line.len() + note_reserve > max_bytes {
             if row_count == 0 && out.len() + 1 < max_bytes {
                 // Include a truncated prefix of the first row rather than returning 0 rows.
                 out.push('\n');
@@ -574,5 +677,192 @@ mod tests {
         .unwrap();
         assert!(out.len() <= 300, "len={} > 300", out.len());
         assert!(out.contains("truncated at 300 bytes"), "{out}");
+    }
+
+    #[test]
+    fn refuses_zeroblob_and_enforces_sqlite_limits_and_cell_cap() {
+        let mut conn = open_test_log(false);
+        let s1 = SessionId::new();
+        insert_session(&conn, 1, s1, "limits");
+        insert_event(
+            &conn,
+            1,
+            0,
+            0,
+            1_733_200_000_000,
+            0,
+            "text",
+            None,
+            None,
+            &"é".repeat(40_000),
+            false,
+        );
+        let cfg = test_cfg();
+
+        // zeroblob is removed from the allowlist.
+        assert!(query(&mut conn, "SELECT zeroblob(100)", None, &cfg).is_err());
+        assert!(query(&mut conn, "SELECT hex(zeroblob(500000000))", None, &cfg).is_err());
+
+        // SQLITE_LIMIT_LENGTH blocks giant printf (SQLite aborts and returns NULL or SQLITE_TOOBIG)
+        // and blocks replace() amplification bombs with SQLITE_TOOBIG.
+        match query(&mut conn, "SELECT printf('%500000000c', 'a')", None, &cfg) {
+            Err(_) => {}
+            Ok(out) => assert!(
+                out.ends_with("\nNULL"),
+                "giant printf must not allocate past SQLITE_LIMIT_LENGTH: {out}"
+            ),
+        }
+
+        let replace_bomb = "SELECT replace(replace(replace(replace(replace(replace(replace(replace('a','a','aaaaaaaaaa'),'a','aaaaaaaaaa'),'a','aaaaaaaaaa'),'a','aaaaaaaaaa'),'a','aaaaaaaaaa'),'a','aaaaaaaaaa'),'a','aaaaaaaaaa'),'a','aaaaaaaaaa')";
+        let bomb_res = query(&mut conn, replace_bomb, None, &cfg);
+        assert!(bomb_res.is_err(), "replace bomb must fail: {bomb_res:?}");
+
+        // SQLITE_LIMIT_LIKE_PATTERN_LENGTH blocks huge LIKE patterns (> 1024).
+        let huge_like = format!("SELECT 'abc' LIKE '{}'", "a".repeat(2_000));
+        assert!(
+            query(&mut conn, &huge_like, None, &cfg).is_err(),
+            "huge LIKE pattern must fail"
+        );
+
+        // SQLITE_LIMIT_EXPR_DEPTH blocks deeply nested expressions (> 64).
+        let deep_expr = format!("SELECT {}1{}", "abs(".repeat(80), ")".repeat(80));
+        assert!(
+            query(&mut conn, &deep_expr, None, &cfg).is_err(),
+            "deep expression must fail"
+        );
+
+        // SQLITE_LIMIT_COMPOUND_SELECT blocks > 16 UNION ALL branches.
+        let compound = (0..25)
+            .map(|i| format!("SELECT {i}"))
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
+        assert!(
+            query(&mut conn, &compound, None, &cfg).is_err(),
+            "excessive compound SELECT must fail"
+        );
+
+        // Oversized multi-byte UTF-8 text cell is capped cleanly before escaping.
+        let tight = LogConfig {
+            query_bytes: 250,
+            ..cfg
+        };
+        let out = query(&mut conn, "SELECT text FROM events", None, &tight).unwrap();
+        assert!(out.len() <= 250, "len={} > 250", out.len());
+        assert!(out.contains("truncated at 250 bytes"), "{out}");
+    }
+
+    #[test]
+    fn blocks_unqualified_zero_column_reads_of_internal_and_fts_tables() {
+        let mut conn = open_test_log(true);
+        let s1 = SessionId::new();
+        let s2 = SessionId::new();
+        insert_session(&conn, 1, s1, "one");
+        insert_session(&conn, 2, s2, "two");
+        insert_event(
+            &conn,
+            1,
+            0,
+            0,
+            1_733_200_000_000,
+            0,
+            "text",
+            None,
+            None,
+            "alpha",
+            true,
+        );
+        insert_event(
+            &conn,
+            2,
+            0,
+            0,
+            1_733_200_100_000,
+            0,
+            "text",
+            None,
+            None,
+            "beta",
+            true,
+        );
+        conn.execute(
+            "INSERT INTO markers(sid, n, from_seq, to_seq, body) VALUES (2, 0, 0, 0, '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO meta(key, value) VALUES ('k', 'v')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO session_state(sid, previous_mode) VALUES (2, 'epochs')",
+            [],
+        )
+        .unwrap();
+
+        let cfg = test_cfg();
+
+        // Under isolation, unqualified COUNT(*) against internal/system/FTS tables must be denied.
+        for bad in [
+            "SELECT COUNT(*) FROM markers",
+            "SELECT COUNT(*) FROM MARKERS",
+            "SELECT COUNT(*) FROM meta",
+            "SELECT COUNT(*) FROM session_state",
+            "SELECT COUNT(*) FROM sqlite_master",
+            "SELECT COUNT(*) FROM SQLITE_MASTER",
+            "SELECT COUNT(*) FROM sqlite_schema",
+            "SELECT COUNT(*) FROM sqlite_temp_master",
+            "SELECT COUNT(*) FROM sqlite_temp_schema",
+            "SELECT COUNT(*) FROM events_fts",
+            "SELECT COUNT(*) FROM events_fts_docsize",
+            "SELECT COUNT(*) FROM EVENTS_FTS_DOCSIZE",
+            "SELECT COUNT(*) FROM events_tri",
+            "SELECT COUNT(*) FROM events_tri_docsize",
+            "SELECT COUNT(*) FROM main.events",
+            "SELECT COUNT(*) FROM main.sessions",
+        ] {
+            let res = query(&mut conn, bad, Some(&[s1]), &cfg);
+            assert!(
+                res.is_err(),
+                "isolated zero-column read must fail for: {bad}, got: {res:?}"
+            );
+        }
+
+        // Legitimate isolated COUNT(*) on temp views and CTEs still works and sees only s1.
+        let out = query(
+            &mut conn,
+            "SELECT COUNT(*) AS n FROM events",
+            Some(&[s1]),
+            &cfg,
+        )
+        .unwrap();
+        assert!(out.lines().last() == Some("1"), "{out}");
+
+        let cte = query(
+            &mut conn,
+            "WITH c AS (SELECT seq FROM events) SELECT COUNT(*) AS n FROM c",
+            Some(&[s1]),
+            &cfg,
+        )
+        .unwrap();
+        assert!(cte.lines().last() == Some("1"), "{cte}");
+
+        // Unrestricted still denies internal/system tables, allows events_fts COUNT(*).
+        for bad in [
+            "SELECT COUNT(*) FROM markers",
+            "SELECT COUNT(*) FROM meta",
+            "SELECT COUNT(*) FROM session_state",
+            "SELECT COUNT(*) FROM sqlite_master",
+        ] {
+            assert!(
+                query(&mut conn, bad, None, &cfg).is_err(),
+                "unrestricted internal table read must fail for: {bad}"
+            );
+        }
+        let fts_ok = query(
+            &mut conn,
+            "SELECT COUNT(*) AS n FROM events_fts",
+            None,
+            &cfg,
+        )
+        .unwrap();
+        assert!(fts_ok.lines().last() == Some("2"), "{fts_ok}");
     }
 }

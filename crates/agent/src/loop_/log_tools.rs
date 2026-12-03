@@ -70,6 +70,9 @@ struct LogReadArgs {
     /// Lift the byte cap from 16 KiB to 64 KiB.
     #[serde(default)]
     full: bool,
+    /// Byte offset within `seq_from` to resume reading an oversized message.
+    #[serde(default)]
+    offset_bytes: Option<usize>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -101,7 +104,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             LOG_READ,
-            "Read verbatim messages from the session log in [seq_from, seq_to] with role headers, tool calls/results, and attached binaries. Capped at 16 KiB (64 KiB with full=true) with next_seq paging.",
+            "Read verbatim messages from the session log in [seq_from, seq_to] with role headers, tool calls/results, and attached binaries. Capped at 16 KiB (64 KiB with full=true) with next_seq and offset_bytes paging.",
             serde_json::to_value(schemars::schema_for!(LogReadArgs)).unwrap_or_default(),
         ),
         spec(
@@ -220,7 +223,7 @@ pub async fn run(
             let log = log.clone();
             match tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
                 let conn = log.reader()?;
-                search::describe(&conn, session)
+                search::describe(&conn, session, allowed.as_deref())
             })
             .await
             {
@@ -316,13 +319,28 @@ pub async fn run(
             let scratch_root = scratch_root.to_path_buf();
             let seq_from = parsed.seq_from;
             let seq_to = parsed.seq_to;
+            let offset_bytes = parsed.offset_bytes.unwrap_or(0);
+            let full = parsed.full;
             match tokio::task::spawn_blocking(move || -> anyhow::Result<ToolOutput> {
                 let conn = log.sessions_reader()?;
-                let mut out = read::read(&conn, target, seq_from, seq_to, cap)?;
+                let mut out = read::read(&conn, target, seq_from, seq_to, cap, offset_bytes)?;
                 if let Some(next) = out.next_seq {
+                    let mut hint_args = format!("seq_from={next}");
+                    if let Some(to) = seq_to {
+                        let _ = write!(hint_args, ", seq_to={to}");
+                    }
+                    if let Some(off) = out.next_offset_bytes {
+                        let _ = write!(hint_args, ", offset_bytes={off}");
+                    }
+                    if target != session {
+                        let _ = write!(hint_args, ", session=\"{target}\"");
+                    }
+                    if full {
+                        hint_args.push_str(", full=true");
+                    }
                     let _ = write!(
                         out.text,
-                        "\n[more messages available: call log_read(seq_from={next})]"
+                        "\n[more messages available: call log_read({hint_args})]"
                     );
                 }
                 let mut files = Vec::with_capacity(out.binaries.len());
@@ -403,6 +421,7 @@ mod tests {
         assert!(s[1].schema["properties"]["scope"].is_object());
         assert!(s[2].schema["properties"]["seq_from"].is_object());
         assert!(s[2].schema["properties"]["full"].is_object());
+        assert!(s[2].schema["properties"]["offset_bytes"].is_object());
         assert!(s[3].schema["properties"]["sql"].is_object());
         assert!(
             is_local(LOG_DESCRIBE)
@@ -566,7 +585,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
 
-        // 1. log_describe
+        // 1. log_describe (unrestricted and isolated)
         let desc = run(
             &idx,
             s1,
@@ -578,6 +597,43 @@ mod tests {
         .await;
         assert!(!desc.is_error, "{}", desc.content);
         assert!(desc.content.contains("events("), "{}", desc.content);
+        assert!(
+            desc.content.contains("Whole log: 2 sessions"),
+            "{}",
+            desc.content
+        );
+        assert!(desc.content.contains("events_fts"), "{}", desc.content);
+
+        let desc_iso = run(
+            &idx,
+            s1,
+            Some(vec![s1]),
+            LOG_DESCRIBE,
+            serde_json::json!({}),
+            scratch.path(),
+        )
+        .await;
+        assert!(!desc_iso.is_error, "{}", desc_iso.content);
+        assert!(
+            desc_iso.content.contains("Allowed scope: 1 sessions"),
+            "{}",
+            desc_iso.content
+        );
+        assert!(
+            !desc_iso.content.contains("Whole log:"),
+            "{}",
+            desc_iso.content
+        );
+        assert!(
+            !desc_iso.content.contains("events_fts"),
+            "{}",
+            desc_iso.content
+        );
+        assert!(
+            !desc_iso.content.contains("events_tri"),
+            "{}",
+            desc_iso.content
+        );
 
         // 2. log_search (trigram + isolated scope clamping)
         let hit = run(
@@ -677,5 +733,61 @@ mod tests {
         )
         .await;
         assert!(bad_q.is_error);
+
+        // 5. log_read cross-session paging hint includes session= and offset_bytes=
+        let huge = ChatMessage::user(format!("HEAD-{}-TAIL-END", "X".repeat(20_000)));
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 1, ?2, '2026-12-03T08:07:00Z')",
+                rusqlite::params![s2.to_string(), serde_json::to_string(&huge).unwrap()],
+            )
+            .unwrap();
+        let page1 = run(
+            &idx,
+            s1,
+            None,
+            LOG_READ,
+            serde_json::json!({"seq_from": 1, "session": s2.to_string()}),
+            scratch.path(),
+        )
+        .await;
+        assert!(!page1.is_error, "{}", page1.content);
+        assert!(page1.content.contains("HEAD-"), "{}", page1.content);
+        assert!(!page1.content.contains("TAIL-END"), "{}", page1.content);
+        let expected_sess = format!("session=\"{s2}\"");
+        assert!(
+            page1.content.contains(&expected_sess),
+            "paging hint missing session=: {}",
+            page1.content
+        );
+        assert!(
+            page1.content.contains("offset_bytes="),
+            "paging hint missing offset_bytes=: {}",
+            page1.content
+        );
+        // Extract offset_bytes from hint and read the remainder of seq 1.
+        let offset_str = page1
+            .content
+            .split("offset_bytes=")
+            .nth(1)
+            .and_then(|s| s.split([',', ')']).next())
+            .unwrap();
+        let offset: usize = offset_str.parse().unwrap();
+        let page2 = run(
+            &idx,
+            s1,
+            None,
+            LOG_READ,
+            serde_json::json!({"seq_from": 1, "session": s2.to_string(), "offset_bytes": offset}),
+            scratch.path(),
+        )
+        .await;
+        assert!(!page2.is_error, "{}", page2.content);
+        assert!(page2.content.contains("TAIL-END"), "{}", page2.content);
+        assert!(
+            !page2.content.contains("more messages available"),
+            "{}",
+            page2.content
+        );
     }
 }
