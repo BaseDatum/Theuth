@@ -127,6 +127,7 @@ pub mod graph;
 pub mod harness_plugins;
 pub mod limits;
 pub mod local;
+pub mod log_index;
 pub mod loop_;
 pub mod notebook_context;
 pub mod notebooks;

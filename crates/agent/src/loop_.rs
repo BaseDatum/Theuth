@@ -11532,6 +11532,7 @@ pub(crate) use side::RoleEfforts;
 
 /// 137 §9: `zoom`, `recall`, `date` — specs and handlers of an endless turn.
 pub(crate) mod endless_tools;
+pub(crate) mod log_tools;
 
 /// 109 §4.2: the job / question / wait resume rules (stubs; W2, W3 fill them).
 pub(crate) mod resume_calls;
