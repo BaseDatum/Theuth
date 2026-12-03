@@ -15,8 +15,9 @@ enum LucidePrimitive: Sendable {
 
 enum LucideIcon: String, CaseIterable, Sendable, Hashable {
     case megaphone
-    case inbox
-    case squarePen
+    case bird
+    case messageCircle
+    case feather
     case zap
     case pin
     case settings
@@ -103,15 +104,24 @@ enum LucideIcon: String, CaseIterable, Sendable, Hashable {
             .path("M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"),
             .path("M8 6v8")
             ]
-        case .inbox:
+        case .bird:
             [
-            .polyline([CGPoint(x: 22.0, y: 12.0), CGPoint(x: 16.0, y: 12.0), CGPoint(x: 14.0, y: 15.0), CGPoint(x: 10.0, y: 15.0), CGPoint(x: 8.0, y: 12.0), CGPoint(x: 2.0, y: 12.0)]),
-            .path("M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z")
+            .path("M16 7h.01"),
+            .path("M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.28-2.3L2 20"),
+            .path("m20 7 2 .5-2 .5"),
+            .path("M10 18v3"),
+            .path("M14 17.75V21"),
+            .path("M7 18a6 6 0 0 0 3.84-10.61")
             ]
-        case .squarePen:
+        case .messageCircle:
             [
-            .path("M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"),
-            .path("M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z")
+            .path("M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719")
+            ]
+        case .feather:
+            [
+            .path("M14.086 18.412A2 2 0 0112.67 19H5v-7.672a2 2 0 01.586-1.414L11.75 3.75a6 6 0 118.49 8.49z"),
+            .path("M16 8 2 22"),
+            .path("M17.488 15H9")
             ]
         case .zap:
             [

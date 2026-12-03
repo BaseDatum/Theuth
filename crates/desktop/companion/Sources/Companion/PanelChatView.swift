@@ -553,7 +553,7 @@ struct PanelNewChatView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            LucideGlyph(icon: .squarePen, size: 15)
+            LucideGlyph(icon: .messageCircle, size: 15)
                 .foregroundColor(.secondary)
             Text("New chat")
                 .font(.system(size: 13, weight: .semibold))
