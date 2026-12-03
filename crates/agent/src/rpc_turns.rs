@@ -198,12 +198,13 @@ pub trait TurnsApi {
         query: String,
         limit: Option<u8>,
     ) -> RpcResult<Vec<ViewLine>>;
-    /// 137 8.6 `/endless on|off` over RPC; idle sessions only (error `busy`).
+    /// 137 8.6 `/endless on|off` and 232 `/log on|off` over RPC; idle sessions only (error `busy`).
     #[method(name = "set_session_memory", with_extensions)]
     async fn set_session_memory(
         &self,
         session: SessionId,
         mode: MemoryMode,
+        restore_previous: Option<bool>,
     ) -> RpcResult<SessionMemory>;
     /// 137 R1-D2b: the session's view budget in bytes (16_000..=256_000);
     /// idle or running — it takes effect at the next turn boundary.
@@ -701,9 +702,16 @@ impl TurnsApiServer for Server {
         ext: &Extensions,
         session: SessionId,
         mode: MemoryMode,
+        restore_previous: Option<bool>,
     ) -> RpcResult<SessionMemory> {
         self.authorize_fwd(ext, session).await?;
-        if let Some(r) = forward::route(ext, session, "set_session_memory", (session, mode)).await?
+        if let Some(r) = forward::route(
+            ext,
+            session,
+            "set_session_memory",
+            (session, mode, restore_previous),
+        )
+        .await?
         {
             return Ok(r);
         }
@@ -713,6 +721,7 @@ impl TurnsApiServer for Server {
                 session,
                 mode,
                 filter: agent::UnitFilter::All,
+                restore_previous: restore_previous.unwrap_or(false),
             },
         )
         .await

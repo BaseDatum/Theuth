@@ -3,10 +3,10 @@
 
 mod bench_models;
 mod external_backends;
+mod hook;
 mod k8s_cli;
 mod link_cli;
 mod logs;
-mod hook;
 mod mcp;
 mod plugin_cli;
 mod secret_cli;
@@ -246,6 +246,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: tx_cli::TxCmd,
     },
+    /// Derived local log index (`log.sqlite`, design doc 232): status, reindex.
+    Log {
+        #[command(subcommand)]
+        cmd: LogCmd,
+    },
 }
 
 /// `t dreaming …` (136 §3.3 item 7).
@@ -481,6 +486,15 @@ enum SessionCmd {
         /// Session id.
         session: String,
     },
+}
+
+/// `t log …` (232 §5.4 / §9).
+#[derive(clap::Subcommand, Debug)]
+enum LogCmd {
+    /// Show the log index state, backfill progress, row/session counts, size and last optimize time.
+    Status,
+    /// Rebuild `log.sqlite` atomically from `sessions.sqlite` (keeps markers and session state).
+    Reindex,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -739,6 +753,10 @@ async fn cmd_67(data_dir: &Path, config: &Figment, cmd: Cmd) -> anyhow::Result<(
                     .request("session_context_breakdown", rpc_params![session])
                     .await
             }
+        },
+        Cmd::Log { cmd } => match cmd {
+            LogCmd::Status => client.request("log_index_status", rpc_params![]).await,
+            LogCmd::Reindex => client.request("log_index_rebuild", rpc_params![]).await,
         },
         Cmd::Sandbox { cmd } => match cmd {
             SandboxCmd::Ls => {

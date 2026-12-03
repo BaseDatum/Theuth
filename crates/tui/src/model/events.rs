@@ -151,12 +151,14 @@ pub enum Command {
         /// One-shot style; `None` = configured default.
         style: Option<CompactStyle>,
     },
-    /// `set_session_memory` (137 §8.6 `/endless on|off`), or `session_memory` when `mode` is `None`.
+    /// `set_session_memory` (137 §8.6 `/endless on|off`, 232 `/log on|off`), or `session_memory` when `mode` is `None`.
     Memory {
         /// Target.
         session: SessionId,
         /// The mode to switch to; `None` = show the memory state.
         mode: Option<MemoryMode>,
+        /// 232 B5 (`/log off`): restore the session's previous mode (fallback `epochs`).
+        restore_previous: bool,
     },
     /// `endless_fold` (137G `/endless fold`).
     EndlessFold {

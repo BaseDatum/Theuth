@@ -67,9 +67,9 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         ));
     }
     let budget = fm.budget.as_deref().map_or(Ok(Budget::None), str::parse)?;
-    // 137 §10: `memory: epochs | endless`, `fractal` (the product name) read as
-    // `endless` (`render` keeps writing `endless` for older engines); `view_bytes`
-    // within the fold's range.
+    // 137 §10 / 232 §8: `memory: epochs | endless | log`, `fractal` (the product
+    // name) read as `endless` (`render` keeps writing `endless` for older engines);
+    // `view_bytes` within the fold's range.
     let memory = trimmed(fm.memory)
         .map(|m| {
             let wire = if m == "fractal" {
@@ -78,7 +78,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
                 m.as_str()
             };
             wire.parse::<agent::MemoryMode>()
-                .map_err(|_| format!("memory: expected epochs|fractal|endless, got {m:?}"))
+                .map_err(|_| format!("memory: expected epochs|fractal|endless|log, got {m:?}"))
         })
         .transpose()?;
     if let Some(b) = fm.view_bytes
@@ -512,8 +512,16 @@ mod tests {
             (Some(agent::MemoryMode::Epochs), Some(32_000))
         );
         assert_eq!(parse("ops", &render(&off)).unwrap(), off);
+        // 232 §8: `memory: log` parses and round-trips through `render`.
+        let log = parse("ops", "---\nmemory: log\n---\nOps.").unwrap();
+        assert_eq!(log.memory, Some(agent::MemoryMode::Log));
+        assert_eq!(render(&log), "---\nmemory: log\n---\n\nOps.\n");
+        assert_eq!(parse("ops", &render(&log)).unwrap(), log);
         let e = parse("ops", "---\nmemory: forever\n---\nOps.").unwrap_err();
-        assert!(e.starts_with("memory: "), "{e}");
+        assert!(
+            e.starts_with("memory: ") && e.contains("epochs|fractal|endless|log"),
+            "{e}"
+        );
         let e = parse("ops", "---\nview_bytes: 1000\n---\nOps.").unwrap_err();
         assert!(e.starts_with("view_bytes: "), "{e}");
     }

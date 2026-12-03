@@ -10,11 +10,12 @@ use agent::{
 use agent::{
     AddProvider, AdvisorDefaults, AdvisorStatus, AdvisorStatusOf, Agents, CancelLogin,
     CompactStyle, EndlessConfig, EscalateModel, GetCompactStyle, GetEscalateModel, GetPolishModel,
-    GetSubagentModel, GetTitleModel, GetVisionModel, ListLogins, ListModels, ListProviders, Login,
-    LoginInfo, Logout, ModelInfo, ProviderInfo, RefreshProviderModels, RefreshedModels,
-    RemoveProvider, SetAdvisor, SetAdvisorDefaults, SetCompactStyle, SetEffort, SetEscalateModel,
-    SetMaxSalvages, SetMaxToolRounds, SetModel, SetModelFavorite, SetPolishModel, SetStreamIdle,
-    SetSubagentModel, SetSubagentTimeout, SetTitleModel, SetVisionModel, SyncBacklog,
+    GetSubagentModel, GetTitleModel, GetVisionModel, ListLogins, ListModels, ListProviders,
+    LogConfig, LogIndexStatus, Login, LoginInfo, Logout, ModelInfo, ProviderInfo,
+    RefreshProviderModels, RefreshedModels, RemoveProvider, SetAdvisor, SetAdvisorDefaults,
+    SetCompactStyle, SetEffort, SetEscalateModel, SetMaxSalvages, SetMaxToolRounds, SetModel,
+    SetModelFavorite, SetPolishModel, SetStreamIdle, SetSubagentModel, SetSubagentTimeout,
+    SetTitleModel, SetVisionModel, SyncBacklog,
 };
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
@@ -429,6 +430,22 @@ pub trait AgentSettingsApi {
     /// at once (137F). A failed write changes nothing.
     #[method(name = "endless_settings_set")]
     async fn endless_settings_set(&self, config: EndlessConfig) -> RpcResult<EndlessConfig>;
+    /// 232 §8 `agent.log` as in force (Settings › Context).
+    #[method(name = "log_settings_get")]
+    async fn log_settings_get(&self) -> RpcResult<LogConfig>;
+    /// 232 §8: validate and persist the whole `agent.log` block to config.yaml
+    /// and apply it live. A failed write changes nothing.
+    #[method(name = "log_settings_set")]
+    async fn log_settings_set(&self, config: LogConfig) -> RpcResult<LogConfig>;
+    /// 232 §9: current state, progress, row/session counts, size and last optimize time of `log.sqlite`.
+    #[method(name = "log_index_status")]
+    async fn log_index_status(&self) -> RpcResult<LogIndexStatus>;
+    /// 232 §5.4 / §9: atomically rebuild `log.sqlite` from `sessions.sqlite`, keeping markers and session state.
+    #[method(name = "log_index_rebuild")]
+    async fn log_index_rebuild(&self) -> RpcResult<LogIndexStatus>;
+    /// 232 §5.5 / §9: delete `log.sqlite` (loses markers; state becomes `off` until next open/rebuild).
+    #[method(name = "log_index_delete")]
+    async fn log_index_delete(&self) -> RpcResult<LogIndexStatus>;
 }
 
 #[async_trait]
@@ -1096,6 +1113,26 @@ impl AgentSettingsApiServer for Server {
 
     async fn endless_settings_set(&self, config: EndlessConfig) -> RpcResult<EndlessConfig> {
         ask::<Agents, _>(agent::AGENT_ACTOR, agent::SetEndlessSettings { config }).await
+    }
+
+    async fn log_settings_get(&self) -> RpcResult<LogConfig> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::GetLogSettings).await
+    }
+
+    async fn log_settings_set(&self, config: LogConfig) -> RpcResult<LogConfig> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::SetLogSettings { config }).await
+    }
+
+    async fn log_index_status(&self) -> RpcResult<LogIndexStatus> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::GetLogIndexStatus).await
+    }
+
+    async fn log_index_rebuild(&self) -> RpcResult<LogIndexStatus> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::RebuildLogIndex).await
+    }
+
+    async fn log_index_delete(&self) -> RpcResult<LogIndexStatus> {
+        ask::<Agents, _>(agent::AGENT_ACTOR, agent::DeleteLogIndex).await
     }
 }
 

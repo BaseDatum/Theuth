@@ -1,7 +1,6 @@
 use super::*;
 
 impl Model {
-
     /// Handle a submitted input line: slash command or message.
     pub fn submit(&mut self, line: &str, tx: &UnboundedSender<Command>) {
         self.submit_with(line, false, tx);
@@ -20,13 +19,18 @@ impl Model {
         let line = line.trim();
         // An empty note is an answer (keep / none); every other step waits for text.
         if line.is_empty()
-            && !self.components.editor().is_some_and(|(_, editor)| editor.submit_empty)
+            && !self
+                .components
+                .editor()
+                .is_some_and(|(_, editor)| editor.submit_empty)
         {
             return;
         }
         // Anything you send is what you want to see land.
         self.anchor = None;
-        if self.component_submit(line) { return; }
+        if self.component_submit(line) {
+            return;
+        }
         // `/edit` in progress: a plain line replaces the turn being edited
         // (slash commands still run and leave the edit pending).
         if let Some((idx, turn)) = self.editing.filter(|_| !line.starts_with('/')) {
@@ -52,7 +56,9 @@ impl Model {
         let (cmd, arg) = line
             .split_once(' ')
             .map_or((line, ""), |(c, a)| (c, a.trim()));
-        if self.component_slash(cmd, arg) { return; }
+        if self.component_slash(cmd, arg) {
+            return;
+        }
         match cmd {
             "/quit" | "/exit" => {
                 // Leaving the process leaves the owned private tree (51 §4.3).
@@ -107,6 +113,8 @@ impl Model {
             "/compact" => self.compact_cmd(arg, tx),
             // `/endless`: the old name, accepted but not listed.
             "/fractal" | "/endless" => self.endless_cmd(arg, tx),
+            // 232 §8 / B5: `/log [on|off|status]`.
+            "/log" => self.log_cmd(arg, tx),
             "/clear" => match self.session {
                 Some(session) => send(
                     tx,

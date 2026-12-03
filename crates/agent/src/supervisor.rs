@@ -65,6 +65,7 @@ use crate::lifecycle::{
     Authorize, Authorized, CleanupStatus, CloseResult, CreateSession, LeaveSession, PrivateOwner,
     PrivateRoot, PrivateTrees, ResumePrivate, SessionOpen,
 };
+use crate::log_index::{LogConfig, LogIndex, LogIndexState, LogIndexStatus};
 use crate::loop_::{
     CancelPeerScope, CancelTurn, CatalogChanged, CompactNow, CompactionOverride,
     ContextBreakdownNow, ContextHistoryNow, ContextItemsNow, GetToolset, HarvestNow, IsRunning,
@@ -116,10 +117,11 @@ use crate::{
     SpendReportQuery, SubagentsConfig, UnloadSession,
 };
 use crate::{
-    EndlessConfigChanged, EndlessFold, EndlessPause, EndlessRecall, EndlessRetry, EndlessZoom,
-    GetEndlessSettings, RenderMemoryView, SessionMemoryQuery, SetAgentCompactorModel,
-    SetEndlessSettings, SetSessionAgentTail, SetSessionCompactorModel, SetSessionMemory,
-    SetSessionTail, SetSessionViewBytes,
+    DeleteLogIndex, EndlessConfigChanged, EndlessFold, EndlessPause, EndlessRecall, EndlessRetry,
+    EndlessZoom, GetEndlessSettings, GetLogIndexStatus, GetLogSettings, LogConfigChanged,
+    RebuildLogIndex, RenderMemoryView, SessionMemoryQuery, SetAgentCompactorModel,
+    SetEndlessSettings, SetLogSettings, SetSessionAgentTail, SetSessionCompactorModel,
+    SetSessionMemory, SetSessionTail, SetSessionViewBytes,
 };
 use crate::{GetFavoriteModels, SetModelFavorite};
 use crate::{GetSubagentEffort, SetDeskEffort, SetSubagentEffort, ValidateEffort};
@@ -407,6 +409,8 @@ pub struct Agents {
     /// 137: the endless memory service (one per engine); every native
     /// session attaches to it and the loop, tools and RPC call through it.
     pub(crate) endless: Endless,
+    /// 232: the derived local log index (`log.sqlite`), shared across native sessions.
+    pub(crate) log_index: LogIndex,
     /// 155 §4.2 / §5.2: open stall episodes of ACP children and registered
     /// `wait_peer`s.
     pub(crate) activity: crate::activity::Monitor,
@@ -1242,6 +1246,7 @@ impl Agents {
         .with_role_efforts(self.role_efforts.clone())
         .with_subagent_effort(self.subagent_effort.clone())
         .with_endless(self.endless.clone())
+        .with_log(self.log_index.clone())
         .with_parent_view(parent_view);
         let actor = Session::spawn_with_mailbox(session, runtime::subscriber_mailbox());
         let actor = LiveActor::Native(actor);
@@ -2052,12 +2057,10 @@ impl Agents {
     }
 
     fn local_terminal_engine(&self) -> Option<String> {
-        mesh::self_id()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                let eng = self.store.engine();
-                (!eng.is_empty()).then(|| eng.to_owned())
-            })
+        mesh::self_id().filter(|s| !s.is_empty()).or_else(|| {
+            let eng = self.store.engine();
+            (!eng.is_empty()).then(|| eng.to_owned())
+        })
     }
 
     fn record_attached_terminal(
@@ -10688,6 +10691,21 @@ impl Message<SetSessionMemory> for Agents {
             tx.send(Err(anyhow::anyhow!("busy")));
             return reply;
         }
+        // 232 B3: private `:memory:` stores never get an on-disk log index.
+        if !m.restore_previous
+            && m.mode == MemoryMode::Log
+            && self.private_member.contains_key(&m.session)
+        {
+            tx.send(Err(anyhow::anyhow!(
+                "log mode needs the on-disk index; private sessions cannot use it"
+            )));
+            return reply;
+        }
+        // 232 §8: log mode cannot be selected while `agent.log.index` is off.
+        if !m.restore_previous && m.mode == MemoryMode::Log && !self.cfg.log.index {
+            tx.send(Err(anyhow::anyhow!("log index is off")));
+            return reply;
+        }
         let actor = match self
             .actor(m.session)
             .await
@@ -10707,6 +10725,7 @@ impl Message<SetSessionMemory> for Agents {
                     .ask(SetMemoryNow {
                         mode: m.mode,
                         filter: m.filter,
+                        restore_previous: m.restore_previous,
                     })
                     .await
                     .map_err(|e| anyhow::anyhow!("{e}")),
@@ -10942,6 +10961,140 @@ impl Message<SetEndlessSettings> for Agents {
         self.rt.publish(EndlessConfigChanged(c.clone())).await;
         tracing::info!(default_chat = c.default_chat, default_desk = c.default_desk, default_meeting = c.default_meeting, view_bytes = c.view_bytes, model = ?c.model, effort = ?c.effort, "endless settings written");
         Ok(c)
+    }
+}
+
+impl Message<GetLogSettings> for Agents {
+    type Reply = Result<LogConfig, String>;
+
+    /// 232 §8: the live `agent.log` section.
+    async fn handle(
+        &mut self,
+        _: GetLogSettings,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        Ok(self.cfg.log.clone())
+    }
+}
+
+impl Message<SetLogSettings> for Agents {
+    type Reply = Result<LogConfig, String>;
+
+    /// 232 §8: validate and persist every `agent.log.*` key to `config.yaml`
+    /// and apply it live to [`LogIndex`].
+    async fn handle(
+        &mut self,
+        m: SetLogSettings,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let c = m.config;
+        c.validate()?;
+        let path = self.rt.data_dir.join("config.yaml");
+        let keys: [(&str, String); 10] = [
+            ("index", c.index.to_string()),
+            ("trigram", c.trigram.to_string()),
+            ("index_cap_chars", c.index_cap_chars.to_string()),
+            ("marker_turns", c.marker_turns.to_string()),
+            ("marker_bytes", c.marker_bytes.to_string()),
+            ("view_bytes", c.view_bytes.to_string()),
+            ("prefetch_bytes", c.prefetch_bytes.to_string()),
+            ("query_ms", c.query_ms.to_string()),
+            ("query_rows", c.query_rows.to_string()),
+            ("query_bytes", c.query_bytes.to_string()),
+        ];
+        for (key, value) in &keys {
+            runtime::write_nested_config_value(&path, "agent", "log", key, value)
+                .map_err(|e| format!("config.yaml: {e}"))?;
+        }
+        let was_enabled = self.cfg.log.index;
+        Arc::make_mut(&mut self.cfg).log = c.clone();
+        if !was_enabled && c.index && self.log_index.status().state == LogIndexState::Off {
+            match LogIndex::open(
+                self.rt.data_dir.join("log.sqlite"),
+                self.rt.data_dir.join("sessions.sqlite"),
+                c.clone(),
+            )
+            .await
+            {
+                Ok(idx) => {
+                    self.store.set_log_sink(idx.sink());
+                    self.log_index = idx;
+                }
+                Err(e) => {
+                    tracing::error!("log index open failed after enabling: {e:#}");
+                    self.log_index.set_config(c.clone());
+                }
+            }
+        } else {
+            self.log_index.set_config(c.clone());
+        }
+        self.rt.publish(LogConfigChanged(c.clone())).await;
+        tracing::info!(
+            index = c.index,
+            trigram = c.trigram,
+            view_bytes = c.view_bytes,
+            "log settings written"
+        );
+        Ok(c)
+    }
+}
+
+impl Message<GetLogIndexStatus> for Agents {
+    type Reply = Result<LogIndexStatus, String>;
+
+    /// 232 §9: current state, progress, row/session counts, size and last optimize time.
+    async fn handle(
+        &mut self,
+        _: GetLogIndexStatus,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        Ok(self.log_index.status())
+    }
+}
+
+impl Message<RebuildLogIndex> for Agents {
+    type Reply = kameo::reply::DelegatedReply<Result<LogIndexStatus, String>>;
+
+    /// 232 §5.4 / §9: rebuild `log.sqlite` atomically without blocking the supervisor mailbox.
+    async fn handle(
+        &mut self,
+        _: RebuildLogIndex,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let log = self.log_index.clone();
+        tokio::spawn(async move {
+            let res = match log.rebuild().await {
+                Ok(()) => Ok(log.status()),
+                Err(e) => Err(format!("{e:#}")),
+            };
+            tx.send(res);
+        });
+        reply
+    }
+}
+
+impl Message<DeleteLogIndex> for Agents {
+    type Reply = kameo::reply::DelegatedReply<Result<LogIndexStatus, String>>;
+
+    /// 232 §5.5 / §9: delete `log.sqlite` without blocking the supervisor mailbox.
+    async fn handle(
+        &mut self,
+        _: DeleteLogIndex,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let log = self.log_index.clone();
+        tokio::spawn(async move {
+            let res = match log.delete().await {
+                Ok(()) => Ok(log.status()),
+                Err(e) => Err(format!("{e:#}")),
+            };
+            tx.send(res);
+        });
+        reply
     }
 }
 
@@ -14505,6 +14658,27 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         // R1-D3: the compactor chain's middle link (`agent.endless.model` → title model → session).
         cfg.title_model.clone(),
     );
+    // 232: derived local log index over durable `sessions.sqlite` (never private stores).
+    let log_index = if cfg.log.index {
+        match LogIndex::open(
+            rt.data_dir.join("log.sqlite"),
+            rt.data_dir.join("sessions.sqlite"),
+            cfg.log.clone(),
+        )
+        .await
+        {
+            Ok(idx) => {
+                store.set_log_sink(idx.sink());
+                idx
+            }
+            Err(e) => {
+                tracing::error!("log index open failed; running disabled: {e:#}");
+                LogIndex::disabled()
+            }
+        }
+    } else {
+        LogIndex::disabled()
+    };
     // 160: the cost cube builds in the background; RPCs answer from memory
     // through `CostService::engine()`, never through this mailbox.
     let costs = CostService::new(
@@ -14554,6 +14728,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             client,
             auth,
             endless: endless.clone(),
+            log_index,
             sessions: HashMap::new(),
             attached_terminals: HashMap::new(),
             running: HashSet::new(),
@@ -15304,6 +15479,9 @@ impl Message<CreateSession> for Agents {
                 if m.options.memory == Some(MemoryMode::Endless) {
                     return Err("endless memory is not supported for external harnesses".into());
                 }
+                if m.options.memory == Some(MemoryMode::Log) {
+                    return Err("log memory is not supported for external harnesses".into());
+                }
                 // Ours only: a node's harness never chains on to another node.
                 let entries = acp::load(&self.rt.data_dir).map_err(|e| format!("{e:#}"))?;
                 if !entries.contains_key(harness) {
@@ -15388,6 +15566,9 @@ impl Message<CreateSession> for Agents {
                 MemoryMode::Epochs
             });
         if m.options.retention == Retention::Durable {
+            if memory == MemoryMode::Log && !self.cfg.log.index {
+                return Err("log index is off".into());
+            }
             let id = self
                 .create_durable(
                     m.options.cwd.as_deref().map(Path::new),
@@ -15425,6 +15606,12 @@ impl Message<CreateSession> for Agents {
                     .await
                     .map_err(|e| format!("fractal context: {e:#}"))?;
                 tracing::info!(session = %id, "endless: created in endless mode");
+            } else if memory == MemoryMode::Log {
+                self.store
+                    .set_session_memory(id, MemoryMode::Log)
+                    .await
+                    .map_err(|e| format!("log mode: {e:#}"))?;
+                tracing::info!(session = %id, "log: created in log mode");
             }
             if let Some((model, effort)) = m.options.advisor {
                 self.advisor_on(id, model, effort)
@@ -15437,6 +15624,10 @@ impl Message<CreateSession> for Agents {
                 retention: Retention::Durable,
                 lease_secret: None,
             });
+        }
+        // 232 B3: private `:memory:` stores never get an on-disk log index.
+        if memory == MemoryMode::Log {
+            return Err("log mode needs the on-disk index; private sessions cannot use it".into());
         }
         let view = m
             .options
@@ -15794,6 +15985,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         client,
         auth,
         endless,
+        log_index: LogIndex::disabled(),
         sessions: HashMap::new(),
         attached_terminals: HashMap::new(),
         desk_models: HashMap::new(),
@@ -21664,6 +21856,122 @@ pub(crate) mod tests {
         assert!(e.contains("view_bytes"), "{e}");
     }
 
+    /// 232 §8: `SetLogSettings` validates ranges, persists all 10 `agent.log.*`
+    /// keys to `config.yaml`, updates live state, and keeps default session
+    /// creation on `epochs` (never `log`).
+    #[tokio::test]
+    async fn log_settings_round_trip_and_validate() {
+        let (_scratch, a) = agents_with(false).await;
+        let dir = a.rt.data_dir.clone();
+        let agents = Agents::spawn(a);
+        let before = agents.ask(GetLogSettings).await.unwrap();
+        assert_eq!(before, LogConfig::default());
+
+        let mut want = before.clone();
+        want.trigram = false;
+        want.index_cap_chars = 32_768;
+        want.marker_turns = 12;
+        want.marker_bytes = 400;
+        want.view_bytes = 24_000;
+        want.prefetch_bytes = 1_000;
+        want.query_ms = 3_000;
+        want.query_rows = 100;
+        want.query_bytes = 32_000;
+
+        let got = agents
+            .ask(SetLogSettings {
+                config: want.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(got, want);
+        let live = agents.ask(GetLogSettings).await.unwrap();
+        assert_eq!(live, want);
+
+        let yaml = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        for needle in [
+            "log:",
+            "index: true",
+            "trigram: false",
+            "index_cap_chars: 32768",
+            "marker_turns: 12",
+            "marker_bytes: 400",
+            "view_bytes: 24000",
+            "prefetch_bytes: 1000",
+            "query_ms: 3000",
+            "query_rows: 100",
+            "query_bytes: 32000",
+        ] {
+            assert!(yaml.contains(needle), "{needle} in {yaml}");
+        }
+
+        // Default resolution never becomes `log`.
+        let open = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            agents
+                .ask(SessionMemoryQuery {
+                    session: open.session,
+                })
+                .await
+                .unwrap()
+                .mode,
+            MemoryMode::Epochs
+        );
+
+        // Invalid ranges are refused and leave live settings unchanged.
+        let mut bad = want.clone();
+        bad.view_bytes = 1_000;
+        let e = agents
+            .ask(SetLogSettings { config: bad })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("view_bytes"), "{e}");
+        assert_eq!(agents.ask(GetLogSettings).await.unwrap(), want);
+
+        // Private sessions and external harnesses refuse `MemoryMode::Log` (232 B3).
+        let priv_err = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions {
+                    retention: Retention::Private,
+                    memory: Some(MemoryMode::Log),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            priv_err.contains("log mode needs the on-disk index; private sessions cannot use it"),
+            "{priv_err}"
+        );
+
+        let ext_err = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions {
+                    harness: Some("claude".into()),
+                    memory: Some(MemoryMode::Log),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(ext_err.contains("external harness"), "{ext_err}");
+
+        // Status RPC returns valid status even when disabled in bare test agents.
+        let status = agents.ask(GetLogIndexStatus).await.unwrap();
+        assert_eq!(status.state, LogIndexState::Off);
+    }
+
     /// 194 row 11: `agent.endless.effort` is written beside `agent.endless.model`
     /// (quoted), refused when the model does not take it (D4b), dropped when a
     /// new model does not (D4c), cleared with the model (D4d), and in force at
@@ -22028,6 +22336,7 @@ pub(crate) mod tests {
                 session: endless,
                 mode: MemoryMode::Epochs,
                 filter: UnitFilter::All,
+                restore_previous: false,
             })
             .await
             .unwrap();
@@ -22038,6 +22347,7 @@ pub(crate) mod tests {
                 session: plain,
                 mode: MemoryMode::Endless,
                 filter: UnitFilter::Meeting,
+                restore_previous: false,
             })
             .await
             .unwrap();
