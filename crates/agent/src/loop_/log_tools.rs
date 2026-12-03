@@ -457,4 +457,221 @@ mod tests {
         // Idempotent when already removed.
         discard(&out);
     }
+
+    #[tokio::test]
+    async fn run_refuses_while_not_ready_and_executes_all_four_tools() {
+        use base64::Engine as _;
+        use genai::chat::{ChatMessage, ContentPart, MessageContent};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let s1 = SessionId::new();
+        let s2 = SessionId::new();
+
+        // Disabled index: describe/search/query return the exact building refusal message.
+        let off = LogIndex::disabled();
+        for (tool, args) in [
+            (LOG_DESCRIBE, serde_json::json!({})),
+            (LOG_SEARCH, serde_json::json!({"q": "hello"})),
+            (LOG_QUERY, serde_json::json!({"sql": "SELECT 1"})),
+        ] {
+            let out = run(&off, s1, None, tool, args, scratch.path()).await;
+            assert!(out.is_error, "{tool} should error when not ready");
+            assert_eq!(out.content, "index building (0 %); log_read works now");
+        }
+
+        // Real LogIndex backed by a temporary sessions.sqlite
+        let dir = tempfile::tempdir().unwrap();
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        let sconn = rusqlite::Connection::open(&sessions_path).unwrap();
+        sconn
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE sessions (
+                     id TEXT PRIMARY KEY,
+                     created_at TEXT NOT NULL,
+                     title TEXT NOT NULL DEFAULT '',
+                     kind TEXT NOT NULL DEFAULT 'chat'
+                 );
+                 CREATE TABLE messages (
+                     session_id TEXT NOT NULL,
+                     seq INTEGER NOT NULL,
+                     body TEXT NOT NULL,
+                     at TEXT NULL,
+                     excluded TEXT NULL,
+                     PRIMARY KEY (session_id, seq)
+                 );
+                 CREATE TABLE tool_calls (
+                     session_id TEXT NOT NULL,
+                     call_id TEXT NOT NULL,
+                     name TEXT NOT NULL,
+                     is_error INTEGER NOT NULL DEFAULT 0,
+                     PRIMARY KEY (session_id, call_id)
+                 );",
+            )
+            .unwrap();
+
+        let png = b"\x89PNG\r\n\x1a\n1234";
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(png);
+        let msg1 = ChatMessage::user(MessageContent::from_parts(vec![
+            ContentPart::Text("alpha_marker_token in session one".into()),
+            ContentPart::from_binary_base64("image/png", png_b64, Some("snap.png".into())),
+        ]));
+        let msg2 = ChatMessage::user("beta_only_secret in session two");
+
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:00:00Z', 'S1', 'chat')",
+                [s1.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO sessions(id, created_at, title, kind) VALUES (?1, '2026-12-03T08:05:00Z', 'S2', 'chat')",
+                [s2.to_string()],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 0, ?2, '2026-12-03T08:01:00Z')",
+                rusqlite::params![s1.to_string(), serde_json::to_string(&msg1).unwrap()],
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO messages(session_id, seq, body, at) VALUES (?1, 0, ?2, '2026-12-03T08:06:00Z')",
+                rusqlite::params![s2.to_string(), serde_json::to_string(&msg2).unwrap()],
+            )
+            .unwrap();
+
+        let idx = LogIndex::open(
+            log_path,
+            sessions_path,
+            crate::log_index::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while idx.session_ready(s1).is_err() || idx.session_ready(s2).is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "index did not become ready"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // 1. log_describe
+        let desc = run(
+            &idx,
+            s1,
+            None,
+            LOG_DESCRIBE,
+            serde_json::json!({}),
+            scratch.path(),
+        )
+        .await;
+        assert!(!desc.is_error, "{}", desc.content);
+        assert!(desc.content.contains("events("), "{}", desc.content);
+
+        // 2. log_search (trigram + isolated scope clamping)
+        let hit = run(
+            &idx,
+            s1,
+            Some(vec![s1]),
+            LOG_SEARCH,
+            serde_json::json!({"q": "alpha_marker_token", "scope": "all"}),
+            scratch.path(),
+        )
+        .await;
+        assert!(!hit.is_error, "{}", hit.content);
+        assert!(
+            hit.content.contains("[alpha_marker_token]"),
+            "{}",
+            hit.content
+        );
+
+        let hidden = run(
+            &idx,
+            s1,
+            Some(vec![s1]),
+            LOG_SEARCH,
+            serde_json::json!({"q": "beta_only_secret", "scope": "all"}),
+            scratch.path(),
+        )
+        .await;
+        assert!(!hidden.is_error, "{}", hidden.content);
+        assert!(
+            !hidden.content.contains("beta_only_secret"),
+            "{}",
+            hidden.content
+        );
+
+        // 3. log_read writes binary scratch file and discard removes it
+        let read_out = run(
+            &idx,
+            s1,
+            Some(vec![s1]),
+            LOG_READ,
+            serde_json::json!({"seq_from": 0}),
+            scratch.path(),
+        )
+        .await;
+        assert!(!read_out.is_error, "{}", read_out.content);
+        assert!(
+            read_out.content.contains("alpha_marker_token"),
+            "{}",
+            read_out.content
+        );
+        assert_eq!(read_out.files.len(), 1);
+        assert_eq!(std::fs::read(&read_out.files[0]).unwrap(), png);
+        discard(&read_out);
+        assert!(!read_out.files[0].exists());
+
+        // log_read refuses disallowed session
+        let denied_read = run(
+            &idx,
+            s1,
+            Some(vec![s1]),
+            LOG_READ,
+            serde_json::json!({"seq_from": 0, "session": s2.to_string()}),
+            scratch.path(),
+        )
+        .await;
+        assert!(denied_read.is_error);
+
+        // 4. log_query respects isolated views and authorizer
+        let q_out = run(
+            &idx,
+            s1,
+            Some(vec![s1]),
+            LOG_QUERY,
+            serde_json::json!({"sql": "SELECT session, text FROM events"}),
+            scratch.path(),
+        )
+        .await;
+        assert!(!q_out.is_error, "{}", q_out.content);
+        assert!(
+            q_out.content.contains("alpha_marker_token"),
+            "{}",
+            q_out.content
+        );
+        assert!(
+            !q_out.content.contains("beta_only_secret"),
+            "{}",
+            q_out.content
+        );
+
+        let bad_q = run(
+            &idx,
+            s1,
+            None,
+            LOG_QUERY,
+            serde_json::json!({"sql": "PRAGMA user_version"}),
+            scratch.path(),
+        )
+        .await;
+        assert!(bad_q.is_error);
+    }
 }
