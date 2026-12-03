@@ -1,8 +1,7 @@
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
+import { UnifiedLibrary } from '@/components/library/UnifiedLibrary'
 
-/** 97 D1: `/library` is a convenience alias; the Library's first tab is Artifacts (Sky, 2026-09-27). */
+/** `/library`: unified Library view (token omnibox + multi-select type chips + dense list; secrets stay on `/secrets`). */
 export const Route = createFileRoute('/library')({
-  beforeLoad: () => {
-    throw redirect({ to: '/artifacts', replace: true })
-  },
+  component: UnifiedLibrary,
 })
