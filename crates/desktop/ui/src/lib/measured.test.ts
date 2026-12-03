@@ -145,4 +145,7 @@ test('estimateText: fences by language, tables by rows, images flat', () => {
   expect(estimateText('hello', 736)).toBe(26 + 8)
   // 300 chars at ~102 per line → 3 lines.
   expect(estimateText('x'.repeat(300), 736)).toBe(3 * 26 + 8)
+  // Headings and list items flush their own lines instead of collapsing into a single paragraph.
+  const listMsg = ['## Summary', '- First item', '- Second item', '1. Third item', '+ Fourth item'].join('\n')
+  expect(estimateText(listMsg, 736)).toBe(5 * (26 + 8))
 })
