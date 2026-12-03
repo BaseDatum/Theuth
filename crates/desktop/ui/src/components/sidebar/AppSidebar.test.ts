@@ -15,9 +15,13 @@ import { canPopout, openPopout, popoutLabel, type PopoutTarget } from '@/lib/pop
 import { AppSidebar } from './AppSidebar'
 
 const navigate = vi.fn()
+const mockEnv = vi.hoisted(() => ({
+  pathname: '/c/root',
+  supports: ((_required?: unknown) => true) as (required?: unknown) => boolean,
+}))
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => navigate,
-  useRouterState: ({ select }: { select(s: { location: { href: string; pathname: string } }): unknown }) => select({ location: { href: '/c/root', pathname: '/c/root' } }),
+  useRouterState: ({ select }: { select(s: { location: { href: string; pathname: string } }): unknown }) => select({ location: { href: mockEnv.pathname, pathname: mockEnv.pathname } }),
   Link: ({ to, params = {}, ...props }: ComponentProps<'a'> & { to: string; params?: Record<string, string>; preload?: string }) => createElement('a', { ...props, href: to.replace(/\$(\w+)/g, (_, key: string) => encodeURIComponent(params[key]!)) }),
 }))
 vi.mock('@/lib/notify', () => ({ notify: { error: vi.fn() } }))
@@ -25,8 +29,11 @@ vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), u
 vi.mock('@/lib/popout', async (original) => ({ ...(await original<typeof Popout>()), canPopout: vi.fn(() => true), openPopout: vi.fn(async () => {}) }))
 vi.mock('@/components/notes/create', () => ({ createNote: vi.fn() }))
 vi.mock('@/components/tasks/TaskModal', () => ({ openNewTaskModal: vi.fn() }))
-vi.mock('@/rpc/discovery', async (original) => ({ ...(await original<typeof Discovery>()), supports: () => true }))
-vi.mock('@/rpc/capabilities', () => ({ Capability: ({ children }: { children: ReactNode }) => children, useQuerySupport: () => false }))
+vi.mock('@/rpc/discovery', async (original) => ({ ...(await original<typeof Discovery>()), supports: (_d: unknown, req?: unknown) => mockEnv.supports(req) }))
+vi.mock('@/rpc/capabilities', () => ({
+  Capability: ({ required, hide, children }: { required: unknown; hide?: boolean; children: ReactNode }) => (mockEnv.supports(required) ? children : hide ? null : null),
+  useQuerySupport: () => false,
+}))
 vi.mock('@/components/link/EngineSwitcher', () => ({ EngineSwitcher: () => null }))
 vi.mock('@/components/hud/AttentionBadge', () => ({ AttentionBadge: () => null }))
 vi.mock('@/components/chat/BroadcastDialog', () => ({ BroadcastDialog: () => null, openBroadcastDialog: vi.fn() }))
@@ -49,6 +56,8 @@ async function mount(props: { open?: boolean; seed?: (qc: QueryClient) => void }
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  mockEnv.pathname = '/c/root'
+  mockEnv.supports = () => true
 })
 afterEach(async () => {
   await unmount()
@@ -63,7 +72,7 @@ const row = (label: string) => {
 }
 const click = (el: HTMLElement) => act(async () => el.click())
 
-test('expanded sidebar and collapsed rail follow the exact 8-row order, give Task a plain SquareCheckBig icon, and omit Terminals/Note/Boards/Decks rows', async () => {
+test('expanded sidebar and collapsed rail follow the exact 9-row order (including Vault between Library and Costs), give Task a plain SquareCheckBig icon, and omit Terminals/Note/Boards/Decks rows', async () => {
   await mount()
   const contentRows = [
     ...document.querySelectorAll<HTMLElement>('[data-sidebar="content"] [data-sidebar="menu-item"]'),
@@ -81,6 +90,7 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
     'Agents',
     'Projects',
     'Library',
+    'Vault',
     'Costs',
   ])
   for (const absent of ['Talk', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'Note', 'Boards', 'Decks']) {
@@ -95,7 +105,11 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
   expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
   expect(document.querySelector('[aria-label="Secrets"]')).toBeNull()
   expect(document.querySelector('a[href="/meetings/new"]')).toBeNull()
-  expect(document.querySelector('a[href="/secrets"]')).toBeNull()
+  // Vault row uses Lock icon, links to /secrets, and carries its tour anchor.
+  const vaultRow = row('Vault').item
+  expect(vaultRow.getAttribute('data-tour')).toBe('nav-vault')
+  expect(vaultRow.querySelector('a')?.getAttribute('href')).toBe('/secrets')
+  expect(vaultRow.querySelector('.lucide-lock')).not.toBeNull()
   // Header broadcast button stays.
   expect(document.querySelector('button[aria-label="Broadcast…"]')).not.toBeNull()
   // Task row uses SquareCheckBig with no Plus badge and no relative wrapper.
@@ -119,6 +133,7 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
     'Agents',
     'Projects',
     'Library',
+    'Vault',
     'Costs',
   ])
   const railTaskBtn = document.querySelector<HTMLButtonElement>('nav[aria-label="Sidebar"] > button[aria-label="New task"]')!
@@ -126,15 +141,46 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
   expect(railTaskBtn.querySelector('.lucide-plus')).toBeNull()
   expect(railTaskBtn.querySelector('span.relative')).toBeNull()
   expect(document.querySelector('nav[aria-label="Sidebar"] > button[aria-label="Library"]')?.getAttribute('data-tour')).toBe('nav-library')
+  const railVaultLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')!
+  expect(railVaultLink).not.toBeNull()
+  expect(railVaultLink.getAttribute('href')).toBe('/secrets')
+  expect(railVaultLink.getAttribute('data-tour')).toBe('nav-vault')
+  expect(railVaultLink.querySelector('.lucide-lock')).not.toBeNull()
   expect(document.querySelector('[aria-label="Talk"]')).toBeNull()
   expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
   expect(document.querySelector('[aria-label="Secrets"]')).toBeNull()
-  expect(document.querySelector('a[href="/secrets"]')).toBeNull()
   expect(document.querySelector('[aria-label="Whiteboards"]')).toBeNull()
   expect(document.querySelector('[aria-label="Terminals"]')).toBeNull()
   expect(document.querySelector('[aria-label="New note"]')).toBeNull()
   expect(document.querySelector('[aria-label="Boards"]')).toBeNull()
   expect(document.querySelector('[aria-label="Decks"]')).toBeNull()
+})
+
+test('Vault highlights active on /secrets and /vault (not Library) and hides when secrets capability is unsupported', async () => {
+  for (const path of ['/secrets', '/vault']) {
+    mockEnv.pathname = path
+    await mount({ open: true })
+    expect(row('Vault').item.querySelector('a')?.getAttribute('data-active')).toBe('true')
+    expect(row('Library').item.querySelector('button')?.getAttribute('data-active')).toBe('false')
+    await unmount()
+
+    await mount({ open: false })
+    expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')?.getAttribute('data-active')).toBe('true')
+    expect(document.querySelector('nav[aria-label="Sidebar"] > button[aria-label="Library"]')?.getAttribute('data-active')).toBeNull()
+    await unmount()
+  }
+
+  mockEnv.pathname = '/c/root'
+  mockEnv.supports = (req) => {
+    const methods = (req as { methods?: readonly string[] } | undefined)?.methods
+    return !methods?.includes('list_secrets')
+  }
+  await mount({ open: true })
+  expect(document.querySelector('[data-tour="nav-vault"]')).toBeNull()
+  await unmount()
+
+  await mount({ open: false })
+  expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')).toBeNull()
 })
 
 test('every page row pops its own route alone; the click on the button never navigates the shell', async () => {
@@ -144,6 +190,7 @@ test('every page row pops its own route alone; the click on the button never nav
     ['Chat', '/new'],
     ['Agents', '/agents'],
     ['Projects', '/tasks'],
+    ['Vault', '/secrets'],
     ['Costs', '/costs'],
     ['Settings', '/settings/appearance'],
   ]
@@ -174,7 +221,7 @@ test('collapsed on a desktop: the icon rail, its toggle expanding it again; expa
   expect(document.querySelector('[data-sidebar="menu-item"]')).toBeNull()
   expect(document.querySelector('[data-rail-sections]')).not.toBeNull()
   const labels = [...document.querySelectorAll<HTMLElement>('[data-slot="sidebar"] [aria-label]')].map((el) => el.getAttribute('aria-label'))
-  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Workspace', 'New chat', 'New task', 'Agents', 'Projects', 'Library', 'Costs', 'Settings'])
+  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Workspace', 'New chat', 'New task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings'])
     expect(labels).toContain(name)
   for (const absent of ['Talk', 'Talk (running)', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'New note', 'Boards', 'Decks'])
     expect(labels).not.toContain(absent)
@@ -308,7 +355,7 @@ test('New task sits directly below Chat and opens the global task modal from exp
   expect(openNewTaskModal).toHaveBeenCalledTimes(2)
 })
 
-test('every draggable sidebar row (all 7 + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
+test('every draggable sidebar row (all 8 + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
   type Expected =
     | { kind: 'view'; path: string; title: string }
     | { kind: 'draft'; title: string }
@@ -324,7 +371,8 @@ test('every draggable sidebar row (all 7 + Settings) is a drag source with the r
     { expanded: () => row('Task').item.querySelector('button')!, railLabel: 'New task', expected: { kind: 'deferred', title: 'New task' } },
     { expanded: () => row('Agents').item.querySelector('a')!, railLabel: 'Agents', expected: { kind: 'view', path: '/agents', title: 'Agents' } },
     { expanded: () => row('Projects').item.querySelector('a')!, railLabel: 'Projects', expected: { kind: 'view', path: '/tasks', title: 'Projects' } },
-    { expanded: () => row('Library').item.querySelector('button')!, railLabel: 'Library', expected: { kind: 'view', path: '/artifacts', title: 'Library' } },
+    { expanded: () => row('Library').item.querySelector('button')!, railLabel: 'Library', expected: { kind: 'view', path: '/library', title: 'Library' } },
+    { expanded: () => row('Vault').item.querySelector('a')!, railLabel: 'Vault', expected: { kind: 'view', path: '/secrets', title: 'Vault' } },
     { expanded: () => row('Costs').item.querySelector('a')!, railLabel: 'Costs', expected: { kind: 'view', path: '/costs', title: 'Costs' } },
     { expanded: () => row('Settings').item.querySelector('button')!, railLabel: 'Settings', expected: { kind: 'view', path: '/settings/appearance', title: 'Settings' } },
   ]
