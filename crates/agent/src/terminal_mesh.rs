@@ -467,9 +467,10 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
         let cache_key = events_cache_key(after_index, limit, agent_scope);
 
         if is_settled
-            && let Some(cached) =
+            && let Some(mut cached) =
                 self.read_cached_json::<TerminalHistoryEventsResp>(id, &cache_key)
         {
+            scrub_events_resp(&mut cached);
             return Ok(cached);
         }
 
@@ -489,7 +490,8 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
         )
         .await
         {
-            Ok(resp) => {
+            Ok(mut resp) => {
+                scrub_events_resp(&mut resp);
                 if is_settled && !resp.partial_remote_offline {
                     self.write_cached_json(id, &cache_key, &resp);
                 }
@@ -497,9 +499,10 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
             }
             Err(PeerRpcError::Remote(msg)) => Err(RemoteFetchError::Remote(msg)),
             Err(PeerRpcError::Offline(why)) => {
-                if let Some(cached) =
+                if let Some(mut cached) =
                     self.read_cached_json::<TerminalHistoryEventsResp>(id, &cache_key)
                 {
+                    scrub_events_resp(&mut cached);
                     return Ok(cached);
                 }
                 if self.lookup.is_some() {
@@ -556,6 +559,14 @@ impl TerminalRemoteFetcher for MeshTerminalFetcher {
             PeerRpcError::Offline(m) => RemoteFetchError::Offline(m),
             PeerRpcError::Remote(m) => RemoteFetchError::Remote(m),
         })
+    }
+}
+
+/// Re-scrub every `TerminalEvent::Input` (`text` and `Key::Paste`) in a remote/cached events
+/// response against the current secrets vault.
+fn scrub_events_resp(resp: &mut TerminalHistoryEventsResp) {
+    for ev in &mut resp.events {
+        crate::store::terminals::scrub_terminal_event(ev);
     }
 }
 

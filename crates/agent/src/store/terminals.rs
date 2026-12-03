@@ -1059,6 +1059,42 @@ fn grep_stream_lines(
     })
 }
 
+/// Scrub secrets from a [`TerminalEvent::Input`] (`text` and any [`tools::pty::Key::Paste`]),
+/// clearing both if `suppressed_echo_off` is set.
+pub(crate) fn scrub_terminal_event(ev: &mut TerminalEvent) {
+    scrub_terminal_event_with(ev, &|s| tools::secrets::redact(s).into_owned());
+}
+
+fn scrub_terminal_event_with(ev: &mut TerminalEvent, redact: &impl Fn(&str) -> String) {
+    if let TerminalEvent::Input {
+        text,
+        keys,
+        suppressed_echo_off,
+        ..
+    } = ev
+    {
+        if *suppressed_echo_off {
+            *text = None;
+            keys.clear();
+        } else {
+            if let Some(t) = text {
+                let clean = redact(t);
+                if clean != *t {
+                    *t = clean;
+                }
+            }
+            for key in keys.iter_mut() {
+                if let tools::pty::Key::Paste(s) = key {
+                    let clean = redact(s);
+                    if clean != *s {
+                        *s = clean;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Write an event line to `<data_dir>/terminals/<id>/events.jsonl` with 0700 dir / 0600 file perms.
 fn append_event_sync(data_dir: &Path, id: &TerminalRecordId, ev: &TerminalEvent) -> anyhow::Result<()> {
     let dir = terminal_dir(data_dir, id);
@@ -1078,13 +1114,16 @@ fn append_event_sync(data_dir: &Path, id: &TerminalRecordId, ev: &TerminalEvent)
         opts.mode(0o600);
     }
     let mut file = opts.open(&path)?;
-    let mut line = serde_json::to_string(ev)?;
+    let mut scrubbed = ev.clone();
+    scrub_terminal_event(&mut scrubbed);
+    let mut line = serde_json::to_string(&scrubbed)?;
     line.push('\n');
     file.write_all(line.as_bytes())?;
     Ok(())
 }
 
-/// Read paginated events from `<data_dir>/terminals/<id>/events.jsonl`, re-scrubbing input text.
+/// Read paginated events from `<data_dir>/terminals/<id>/events.jsonl`, re-scrubbing input text
+/// and pasted key payloads.
 fn read_events_sync(
     data_dir: &Path,
     id: &TerminalRecordId,
@@ -1117,22 +1156,7 @@ fn read_events_sync(
             continue;
         };
         if total >= start_idx && events.len() < max_items {
-            if let TerminalEvent::Input {
-                text,
-                keys,
-                suppressed_echo_off,
-                ..
-            } = &mut ev
-            {
-                if *suppressed_echo_off {
-                    *text = None;
-                    keys.clear();
-                } else if let Some(t) = text
-                    && let Cow::Owned(clean) = tools::secrets::redact(t)
-                {
-                    *t = clean;
-                }
-            }
+            scrub_terminal_event(&mut ev);
             events.push(ev);
         }
         total += 1;

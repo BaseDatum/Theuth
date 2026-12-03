@@ -769,10 +769,32 @@ pub(crate) fn slice_text_page(
     grep: Option<&str>,
     truncated_middle_bytes: u64,
 ) -> TerminalReadPage {
+    slice_text_page_with(
+        source,
+        offset,
+        limit,
+        grep,
+        truncated_middle_bytes,
+        &|s| tools::secrets::redact(s).into_owned(),
+    )
+}
+
+fn slice_text_page_with(
+    source: &str,
+    offset: Option<u64>,
+    limit: Option<u32>,
+    grep: Option<&str>,
+    truncated_middle_bytes: u64,
+    redact: &impl Fn(&str) -> String,
+) -> TerminalReadPage {
     let limit = u64::from(limit.unwrap_or(16 * 1024).clamp(1, 64 * 1024));
+    // Redact the full in-memory source BEFORE grep filtering or page slicing so
+    // `grep` can never act as a secret-membership oracle and secrets straddling
+    // page boundaries (`lo`/`hi`) cannot leak unredacted halves.
+    let scrubbed = redact(source);
     let filtered = match grep.filter(|g| !g.is_empty()) {
-        Some(pattern) => filter_lines(source, pattern),
-        None => source.to_owned(),
+        Some(pattern) => filter_lines(&scrubbed, pattern),
+        None => scrubbed,
     };
     let bytes = filtered.as_bytes();
     let total = bytes.len() as u64;
@@ -789,9 +811,8 @@ pub(crate) fn slice_text_page(
     while hi > lo && !filtered.is_char_boundary(hi) {
         hi -= 1;
     }
-    let text = tools::secrets::redact(&filtered[lo..hi]).into_owned();
     TerminalReadPage {
-        text,
+        text: filtered[lo..hi].to_owned(),
         start: lo as u64,
         end: hi as u64,
         total_bytes: total,
@@ -1686,5 +1707,35 @@ mod tests {
         assert!(store.record(&TerminalRecordId::parse(ID_OWNER).unwrap()).is_none());
         assert!(store.record(&TerminalRecordId::parse(ID_AGENT).unwrap()).is_some());
         assert!(store.record(&TerminalRecordId::parse(ID_REMOTE).unwrap()).is_some());
+    }
+
+    #[test]
+    fn slice_text_page_redacts_before_grep_and_across_slice_boundaries() {
+        let secret = "sk-live-secret-12345678";
+        let source = format!("prefix {secret} suffix\nnormal line\n");
+        let redact = |s: &str| s.replace(secret, "[REDACTED]");
+
+        // 1. Grep must NOT match the raw secret (redaction runs BEFORE grep).
+        let grep_page =
+            slice_text_page_with(&source, Some(0), Some(1024), Some("sk-live-secret"), 0, &redact);
+        assert!(
+            grep_page.text.is_empty(),
+            "grep matched raw secret before redaction: {:?}",
+            grep_page.text
+        );
+
+        // Grep for visible context returns the already-redacted line.
+        let ctx_page =
+            slice_text_page_with(&source, Some(0), Some(1024), Some("prefix"), 0, &redact);
+        assert!(ctx_page.text.contains("[REDACTED]"));
+        assert!(!ctx_page.text.contains(secret));
+
+        // 2. Slicing right across the middle of where the secret sits cannot leak either half.
+        let half1 = slice_text_page_with(&source, Some(0), Some(12), None, 0, &redact);
+        let half2 = slice_text_page_with(&source, Some(12), Some(20), None, 0, &redact);
+        let joined = format!("{}{}", half1.text, half2.text);
+        assert!(!joined.contains("sk-live"));
+        assert!(!joined.contains("12345678"));
+        assert!(joined.contains("[REDACTED]"));
     }
 }

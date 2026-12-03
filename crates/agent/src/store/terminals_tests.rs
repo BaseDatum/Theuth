@@ -1053,3 +1053,51 @@ async fn replica_peer_batch_reindexes_local_fts5_and_preserves_privacy() {
             .is_empty()
     );
 }
+
+#[test]
+fn scrub_terminal_event_redacts_text_and_key_paste_and_echo_off() {
+    let redact = |s: &str| s.replace("sk-live-secret-9999", "[REDACTED]");
+
+    let mut ev = TerminalEvent::Input {
+        at_ms: 100,
+        actor: Actor::Owner,
+        text: Some("export TOKEN=sk-live-secret-9999".to_owned()),
+        keys: vec![
+            tools::pty::Key::Enter,
+            tools::pty::Key::Paste("paste:sk-live-secret-9999:end".to_owned()),
+        ],
+        suppressed_echo_off: false,
+        raw_offset: 10,
+    };
+    scrub_terminal_event_with(&mut ev, &redact);
+    match ev {
+        TerminalEvent::Input { text, keys, .. } => {
+            assert_eq!(text.as_deref(), Some("export TOKEN=[REDACTED]"));
+            assert_eq!(
+                keys,
+                vec![
+                    tools::pty::Key::Enter,
+                    tools::pty::Key::Paste("paste:[REDACTED]:end".to_owned()),
+                ]
+            );
+        }
+        other => panic!("unexpected event variant: {other:?}"),
+    }
+
+    let mut suppressed = TerminalEvent::Input {
+        at_ms: 101,
+        actor: Actor::Owner,
+        text: Some("hunter2".to_owned()),
+        keys: vec![tools::pty::Key::Paste("hunter2".to_owned())],
+        suppressed_echo_off: true,
+        raw_offset: 12,
+    };
+    scrub_terminal_event_with(&mut suppressed, &redact);
+    match suppressed {
+        TerminalEvent::Input { text, keys, .. } => {
+            assert!(text.is_none());
+            assert!(keys.is_empty());
+        }
+        other => panic!("unexpected event variant: {other:?}"),
+    }
+}
