@@ -1385,3 +1385,116 @@ async fn reconcile_replicated_fts_recovers_missing_stale_and_orphaned_rows_after
     // Idempotent second sweep.
     assert_eq!(store.terminal_reconcile_replicated_fts().await.unwrap(), 0);
 }
+
+#[test]
+fn zst_streaming_grep_supports_spans_pagination_and_bounded_oversized_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let zst_path = dir.path().join("stream_grep.raw.log.zst");
+
+    // Build a payload with:
+    // - prefix skipped by `span_start`
+    // - a pathological >256 KiB single line without '\n' containing a needle near the end
+    // - a second line with a secret (must be redacted BEFORE grep) and a normal match
+    // - a trailing suffix beyond `span_end`
+    let prefix = "SKIP_PREFIX_MATCH\n";
+    let huge_line = format!(
+        "{}HUGE_NEEDLE_FOUND{}\n",
+        "a".repeat(MAX_GREP_LINE_BYTES + 128),
+        "b".repeat(64)
+    );
+    let line2 = "secret=sk-zst-secret-9999 SECOND_NEEDLE_OK\n";
+    let suffix = "SKIP_SUFFIX_NEEDLE\n";
+
+    let full = format!("{prefix}{huge_line}{line2}{suffix}");
+    {
+        let f = std::fs::File::create(&zst_path).unwrap();
+        let mut enc = zstd::stream::Encoder::new(f, 3).unwrap();
+        std::io::Write::write_all(&mut enc, full.as_bytes()).unwrap();
+        enc.finish().unwrap();
+    }
+
+    let span_start = prefix.len() as u64;
+    let span_end = (prefix.len() + huge_line.len() + line2.len()) as u64;
+    let redact = |s: &str| s.replace("sk-zst-secret-9999", "[REDACTED]");
+    let spans = |_s: &str| Vec::<std::ops::Range<usize>>::new();
+
+    // 1. Grep must NOT match the skipped prefix, skipped suffix, or raw secret.
+    let skip_matcher = GrepMatcher::compile("SKIP_").unwrap();
+    let skip_page = read_zst_page_with(
+        &zst_path,
+        span_start,
+        Some(span_end),
+        None,
+        4096,
+        Some(&skip_matcher),
+        0,
+        &spans,
+        &redact,
+    )
+    .unwrap();
+    assert!(skip_page.text.is_empty());
+    assert!(skip_page.eof);
+
+    let secret_matcher = GrepMatcher::compile("sk-zst-secret").unwrap();
+    let secret_page = read_zst_page_with(
+        &zst_path,
+        span_start,
+        Some(span_end),
+        None,
+        4096,
+        Some(&secret_matcher),
+        0,
+        &spans,
+        &redact,
+    )
+    .unwrap();
+    assert!(
+        secret_page.text.is_empty(),
+        "zst grep must redact before matching"
+    );
+
+    // 2. Oversized >256 KiB line is scanned in bounded chunks while preserving logical line numbers:
+    //    HUGE_NEEDLE_FOUND is on logical line 1 (second chunk), SECOND_NEEDLE_OK is on line 2.
+    let needle_matcher = GrepMatcher::compile("NEEDLE").unwrap();
+    let page1 = read_zst_page_with(
+        &zst_path,
+        span_start,
+        Some(span_end),
+        Some(0),
+        230,
+        Some(&needle_matcher),
+        0,
+        &spans,
+        &redact,
+    )
+    .unwrap();
+    assert!(
+        page1.text.starts_with("1: "),
+        "oversized line continuation must keep line number 1, got: {:?}",
+        page1.text
+    );
+    assert!(page1.text.contains("HUGE_NEEDLE_FOUND"));
+    assert!(!page1.eof, "page1 should paginate before line 2");
+
+    let page2 = read_zst_page_with(
+        &zst_path,
+        span_start,
+        Some(span_end),
+        Some(page1.end),
+        4096,
+        Some(&needle_matcher),
+        0,
+        &spans,
+        &redact,
+    )
+    .unwrap();
+    assert!(
+        page2.text.starts_with("2: "),
+        "line after oversized line must be line number 2, got: {:?}",
+        page2.text
+    );
+    assert!(page2.text.contains("[REDACTED]"));
+    assert!(page2.text.contains("SECOND_NEEDLE_OK"));
+    assert!(!page2.text.contains("sk-zst-secret-9999"));
+    assert!(page2.eof);
+}

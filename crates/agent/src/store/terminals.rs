@@ -709,7 +709,7 @@ pub(crate) fn read_uncompressed_page_with(
     if let Some(matcher) = grep {
         file.seek(SeekFrom::Start(slice_start))?;
         let mut reader = BufReader::new(file.take(slice_len));
-        return grep_stream_lines(&mut reader, slice_len, offset, limit, matcher, redact);
+        return grep_stream_lines(&mut reader, Some(slice_len), offset, limit, matcher, redact);
     }
 
     let rel_start = offset
@@ -766,39 +766,23 @@ pub(crate) fn read_zst_page_with(
     let mut dec = zstd::stream::Decoder::new(file)?;
     let ctx = context as u64 + 3;
 
-    // Stream through the decompressed data, respecting `[span_start, span_end)`.
+    // Stream through the decompressed data, respecting `[span_start, span_end)` without
+    // buffering the entire file into RAM.
     if let Some(matcher) = grep {
-        let mut slice_bytes = Vec::new();
-        let mut pos: u64 = 0;
-        let mut buf = [0u8; 32 * 1024];
-        loop {
-            let n = dec.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            let chunk_start = pos;
-            let chunk_end = pos + n as u64;
-            pos = chunk_end;
-
-            let keep_lo = chunk_start.max(span_start);
-            let keep_hi = match span_end {
-                Some(se) => chunk_end.min(se),
-                None => chunk_end,
-            };
-            if keep_hi > keep_lo {
-                let s = (keep_lo - chunk_start) as usize;
-                let e = (keep_hi - chunk_start) as usize;
-                slice_bytes.extend_from_slice(&buf[s..e]);
-            }
-            if let Some(se) = span_end
-                && pos >= se
-            {
-                break;
-            }
+        if span_start > 0 {
+            std::io::copy(&mut dec.by_ref().take(span_start), &mut std::io::sink())?;
         }
-        let slice_len = slice_bytes.len() as u64;
-        let mut cursor = std::io::Cursor::new(slice_bytes);
-        return grep_stream_lines(&mut cursor, slice_len, offset, limit, matcher, redact);
+        return match span_end {
+            Some(se) => {
+                let max_len = se.saturating_sub(span_start);
+                let mut reader = BufReader::new(dec.take(max_len));
+                grep_stream_lines(&mut reader, None, offset, limit, matcher, redact)
+            }
+            None => {
+                let mut reader = BufReader::new(dec);
+                grep_stream_lines(&mut reader, None, offset, limit, matcher, redact)
+            }
+        };
     }
 
     match offset {
@@ -953,9 +937,10 @@ fn read_memory_page(
     let total = bytes.len() as u64;
     if let Some(matcher) = grep {
         let mut cursor = std::io::Cursor::new(bytes);
-        let mut page = grep_stream_lines(&mut cursor, total, offset, limit, matcher, &|s| {
-            tools::secrets::redact(s).into_owned()
-        })?;
+        let mut page =
+            grep_stream_lines(&mut cursor, Some(total), offset, limit, matcher, &|s| {
+                tools::secrets::redact(s).into_owned()
+            })?;
         page.partial_remote_offline = partial_remote_offline;
         page.notice = notice;
         return Ok(page);
@@ -990,32 +975,72 @@ fn read_memory_page(
     })
 }
 
+/// Per-line read cap for [`grep_stream_lines`] (256 KiB) so pathological newline-free
+/// output streams cannot grow line buffers unboundedly.
+const MAX_GREP_LINE_BYTES: usize = 256 * 1024;
+
+/// Read up to `max_bytes` from `reader` stopping at the first `b'\n'` (inclusive).
+/// Returns `(bytes_read, saw_newline)`.
+fn read_bounded_line(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<(usize, bool)> {
+    buf.clear();
+    let mut total = 0usize;
+    while total < max_bytes {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            return Ok((total, false));
+        }
+        let scan_len = avail.len().min(max_bytes - total);
+        if let Some(nl) = avail[..scan_len].iter().position(|&b| b == b'\n') {
+            let take = nl + 1;
+            buf.extend_from_slice(&avail[..take]);
+            reader.consume(take);
+            total += take;
+            return Ok((total, true));
+        }
+        buf.extend_from_slice(&avail[..scan_len]);
+        reader.consume(scan_len);
+        total += scan_len;
+    }
+    Ok((total, false))
+}
+
 /// Stream lines from `reader`, redacting each line BEFORE applying `matcher`, and collect up to
 /// `limit` bytes of `<line_no>: <line>\n` matches starting from byte offset `offset.unwrap_or(0)`.
 fn grep_stream_lines(
     reader: &mut impl BufRead,
-    total_bytes: u64,
+    known_total: Option<u64>,
     offset: Option<u64>,
     limit: u64,
     matcher: &GrepMatcher,
     redact: &impl Fn(&str) -> String,
 ) -> anyhow::Result<TerminalReadPage> {
-    let min_offset = offset.unwrap_or(0).min(total_bytes);
+    let min_offset = match known_total {
+        Some(t) => offset.unwrap_or(0).min(t),
+        None => offset.unwrap_or(0),
+    };
     let mut raw_line = Vec::new();
     let mut pos: u64 = 0;
     let mut line_no: u64 = 0;
+    let mut at_line_start = true;
     let mut out = String::new();
     let mut first_match_start: Option<u64> = None;
     let mut last_scanned_end: u64 = min_offset;
     let mut reached_limit = false;
 
     loop {
-        raw_line.clear();
-        let n = reader.read_until(b'\n', &mut raw_line)?;
+        let (n, saw_newline) = read_bounded_line(reader, &mut raw_line, MAX_GREP_LINE_BYTES)?;
         if n == 0 {
             break;
         }
-        line_no += 1;
+        if at_line_start {
+            line_no += 1;
+        }
+        at_line_start = saw_newline;
+
         let line_start = pos;
         let line_end = pos + n as u64;
         pos = line_end;
@@ -1043,7 +1068,10 @@ fn grep_stream_lines(
                 }
                 out.push_str(&formatted[..cut]);
                 last_scanned_end = line_end;
-                reached_limit = line_end < total_bytes;
+                reached_limit = match known_total {
+                    Some(t) => line_end < t,
+                    None => !reader.fill_buf()?.is_empty(),
+                };
                 break;
             }
             out.push_str(&formatted);
@@ -1051,7 +1079,12 @@ fn grep_stream_lines(
         last_scanned_end = line_end;
     }
 
-    let start = first_match_start.unwrap_or(min_offset);
+    let total_bytes = known_total.unwrap_or(if reached_limit {
+        last_scanned_end.max(pos)
+    } else {
+        pos
+    });
+    let start = first_match_start.unwrap_or_else(|| min_offset.min(total_bytes));
     let end = if reached_limit {
         last_scanned_end
     } else {
