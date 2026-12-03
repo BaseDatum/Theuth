@@ -4,6 +4,7 @@
 
 pub mod commands;
 pub mod media;
+pub mod model3d;
 pub mod port;
 pub mod recent;
 
