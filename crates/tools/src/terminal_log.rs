@@ -222,15 +222,29 @@ impl OverlapScrubber {
     }
 }
 
-/// Check Unix `termios` `ECHO` flag on a live PTY master fd (232 §2.4).
-/// Returns `Some(true)` when `ECHO` is disabled (password entry), `Some(false)`
-/// when `ECHO` is enabled, or `None` if `tcgetattr` fails.
+/// Check Unix `termios` `ECHO` flag on a live PTY master fd (234 §2.4).
+///
+/// - Returns `Some(true)` when canonical mode is active with `ECHO` disabled
+///   (`ICANON && !ECHO`: `sudo`, `ssh`, `stty -echo`, `read -s`, `getpass`).
+/// - Returns `Some(false)` when `ECHO` is enabled.
+/// - Returns `None` in non-canonical raw mode (`!ICANON && !ECHO`, e.g. bash
+///   readline / zsh ZLE / fish / TUI line editors) or when `tcgetattr` fails,
+///   so [`TerminalRecorder::record_input`] falls back to the password-prompt
+///   heuristic instead of suppressing every interactive shell command.
 #[cfg(all(unix, not(target_os = "ios")))]
 pub fn termios_echo_off(fd: std::os::unix::io::RawFd) -> Option<bool> {
     let mut termios: libc::termios = unsafe { std::mem::zeroed() };
     // SAFETY: `tcgetattr` reads kernel termios flags for a live fd.
     if unsafe { libc::tcgetattr(fd, &mut termios) } == 0 {
-        Some((termios.c_lflag & libc::ECHO) == 0)
+        let echo = (termios.c_lflag & libc::ECHO) != 0;
+        let icanon = (termios.c_lflag & libc::ICANON) != 0;
+        if echo {
+            Some(false)
+        } else if icanon {
+            Some(true)
+        } else {
+            None
+        }
     } else {
         None
     }
@@ -1397,14 +1411,26 @@ fn render_pty_final_plain(
     renderer.finish(|f, p| (f, p)).text
 }
 
-/// Fast path for non-PTY `ShellJob` logs (232 §2.5): skips `vt100` when output
-/// contains no `\x1b` or `\r`; falls back to `crate::render::render` otherwise.
+/// Fast path for non-PTY `ShellJob` logs (234 §2.5): skips `vt100` when output
+/// contains no `\r` (stripping any ANSI/OSC escapes directly so bare `\n` lines
+/// never stair-step); when `\r` is present, normalizes bare `\n` -> `\r\n` and
+/// renders through `crate::render::render`.
 fn render_shell_job_plain(raw_path: &Path, max_plain: u64) -> String {
     let Ok(bytes) = std::fs::read(raw_path) else {
         return String::new();
     };
     if !bytes.contains(&0x1b) && !bytes.contains(&b'\r') {
         return String::from_utf8_lossy(&bytes).into_owned();
+    }
+    if !bytes.contains(&b'\r') {
+        return strip_ansi_simple(&bytes);
+    }
+    let mut normalized = Vec::with_capacity(bytes.len() + 64);
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' && (i == 0 || bytes[i - 1] != b'\r') {
+            normalized.push(b'\r');
+        }
+        normalized.push(b);
     }
     let opts = crate::render::RenderOptions {
         cols: 120,
@@ -1413,7 +1439,11 @@ fn render_shell_job_plain(raw_path: &Path, max_plain: u64) -> String {
         head_cap: max_plain as usize,
         drop_alt_screen: true,
     };
-    crate::render::render(&bytes, &opts).text
+    let mut text = crate::render::render(&normalized, &opts).text;
+    if bytes.ends_with(b"\n") && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
 }
 
 fn write_atomic_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
