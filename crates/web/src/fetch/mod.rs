@@ -992,19 +992,21 @@ impl Fetcher {
             if let Some(f) = tools::images::sniff(&raw) {
                 return Err(unsupported(Some(f.to_mime_type())));
             }
-            // A document body (PDF, Office, …) is rendered with anydoc (20 §2.3);
-            // a truncated container is unparseable, so it is refused, not half-read.
+            // A document or email body (PDF, Office, ODF, RTF, EPUB, EML, MBOX, MSG) is
+            // rendered via `tools::doc::detect` + `convert_any` (20 §2.3); a truncated
+            // container is unparseable, so it is refused, not half-read.
             // The sniff runs before `is_binary` for octet-stream/zip (§6.1 w2).
-            if let Some(fmt) = tools::doc::format(&raw) {
+            if let Some(kind) = detect_doc(&raw, ct, &hop.url) {
                 if body_truncated {
                     return Err(FetchError::Failed(format!(
-                        "{fmt:?} larger than max_fetch_bytes ({}); not converted",
+                        "{kind} larger than max_fetch_bytes ({}); not converted",
                         self.max_bytes
                     )));
                 }
-                let md = tools::doc::to_markdown(raw, fmt)
+                let converted = tools::doc::convert_any(raw, kind)
                     .await
-                    .map_err(|e| FetchError::Failed(format!("{fmt:?}: {e}")))?;
+                    .map_err(|e| FetchError::Failed(format!("{kind}: {e}")))?;
+                let md = rewrite_image_placeholders_as_alt(&converted.markdown);
                 let title = text::first_heading(&md);
                 let w = window(&md, &md, format, opts);
                 return Ok(FetchResponse {
@@ -1178,4 +1180,224 @@ fn looks_like_html(body: &str) -> bool {
         .collect::<String>()
         .to_ascii_lowercase();
     head.contains("<html") || head.contains("<!doctype html") || head.contains("<body")
+}
+
+fn ct_doc_hint(ct: Option<&str>) -> Option<&'static str> {
+    match ct? {
+        "message/rfc822" => Some("file.eml"),
+        "application/mbox" => Some("file.mbox"),
+        "application/vnd.ms-outlook" => Some("file.msg"),
+        "application/pdf" => Some("file.pdf"),
+        "application/rtf" | "text/rtf" => Some("file.rtf"),
+        "application/epub+zip" => Some("file.epub"),
+        "application/msword" => Some("file.doc"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
+            Some("file.docx")
+        }
+        "application/vnd.ms-excel" => Some("file.xls"),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("file.xlsx"),
+        "application/vnd.ms-powerpoint" => Some("file.ppt"),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {
+            Some("file.pptx")
+        }
+        "application/vnd.oasis.opendocument.text" => Some("file.odt"),
+        "application/vnd.oasis.opendocument.spreadsheet" => Some("file.ods"),
+        "application/vnd.oasis.opendocument.presentation" => Some("file.odp"),
+        _ => None,
+    }
+}
+
+fn normalize_ct(ct: Option<&str>) -> Option<String> {
+    ct.map(|s| {
+        s.split(';')
+            .next()
+            .unwrap_or(s)
+            .trim()
+            .to_ascii_lowercase()
+    })
+    .filter(|s| !s.is_empty())
+}
+
+fn suppresses_url_doc_hint(ct: &str) -> bool {
+    matches!(
+        ct,
+        "text/html"
+            | "application/xhtml+xml"
+            | "text/xml"
+            | "application/xml"
+            | "application/json"
+            | "text/json"
+            | "text/css"
+            | "text/markdown"
+            | "text/x-markdown"
+            | "text/csv"
+            | "application/csv"
+    ) || ct.ends_with("+json")
+        || ct.ends_with("+xml")
+        || ct.ends_with("+html")
+        || ct.contains("javascript")
+        || ct.contains("ecmascript")
+}
+
+fn detect_doc(raw: &[u8], ct: Option<&str>, url: &Url) -> Option<tools::doc::Kind> {
+    let ct_norm = normalize_ct(ct);
+    let ct = ct_norm.as_deref();
+    if let Some(hint) = ct_doc_hint(ct) {
+        return tools::doc::detect(raw, Some(std::path::Path::new(hint)));
+    }
+    // Do not let a URL extension like `/blob/main/sample.eml` or `/x.pdf` hijack
+    // web/text/structured responses, while still allowing byte-sniffed PDFs/Office files through.
+    let url_path = std::path::Path::new(url.path());
+    let allow_url_hint = match ct {
+        None => {
+            let head = String::from_utf8_lossy(&raw[..raw.len().min(512)]);
+            !looks_like_html(&head)
+        }
+        Some("text/plain") => url_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("eml") || e.eq_ignore_ascii_case("mbox")),
+        Some(ct) => !suppresses_url_doc_hint(ct),
+    };
+    let url_hint = allow_url_hint.then_some(url_path);
+    tools::doc::detect(raw, url_hint)
+}
+
+/// Replace `![alt](theuth-image:N)` placeholders with plain `[image: alt]` text
+/// when extracted image bytes are discarded (web fetch returns text only).
+fn rewrite_image_placeholders_as_alt(md: &str) -> String {
+    const MID: &str = "](theuth-image:";
+    let mut out = String::with_capacity(md.len());
+    let mut rest = md;
+    while let Some(mid) = rest.find(MID) {
+        let after_mid = &rest[mid + MID.len()..];
+        let matched = after_mid.find(')').and_then(|close_paren| {
+            let digits = &after_mid[..close_paren];
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let bang = rest[..mid].rfind("![")?;
+            let alt = &rest[bang + 2..mid];
+            if alt.contains(['\n', '\r', '[', ']']) {
+                return None;
+            }
+            Some((bang, alt, close_paren))
+        });
+        if let Some((bang, alt, close_paren)) = matched {
+            out.push_str(&rest[..bang]);
+            if alt.is_empty() {
+                out.push_str("[image]");
+            } else {
+                out.push_str("[image: ");
+                out.push_str(alt);
+                out.push(']');
+            }
+            rest = &after_mid[close_paren + 1..];
+        } else {
+            out.push_str(&rest[..mid + MID.len()]);
+            rest = after_mid;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_doc_handles_eml_by_url_and_content_type_without_hijacking_html() {
+        let eml_bytes = b"From: alice@example.com\r\nSubject: Hello\r\n\r\nBody\r\n";
+        let eml_url = Url::parse("https://example.com/archive/msg.eml").unwrap();
+        assert_eq!(
+            detect_doc(eml_bytes, Some("text/plain"), &eml_url),
+            Some(tools::doc::Kind::Email(tools::doc::EmailKind::Eml))
+        );
+
+        let generic_url = Url::parse("https://example.com/download?id=42").unwrap();
+        assert_eq!(
+            detect_doc(eml_bytes, Some("message/rfc822"), &generic_url),
+            Some(tools::doc::Kind::Email(tools::doc::EmailKind::Eml))
+        );
+
+        let html_bytes = b"<!doctype html><html><body>viewer page</body></html>";
+        assert_eq!(detect_doc(html_bytes, Some("text/html"), &eml_url), None);
+        assert_eq!(
+            detect_doc(html_bytes, Some("text/html; charset=utf-8"), &eml_url),
+            None
+        );
+
+        // Structured/web content types must not let a URL extension trigger document conversion.
+        let pdf_url = Url::parse("https://example.com/x.pdf").unwrap();
+        assert_eq!(
+            detect_doc(
+                br#"{"title":"Not Found","status":404}"#,
+                Some("application/problem+json; charset=utf-8"),
+                &pdf_url,
+            ),
+            None
+        );
+        assert_eq!(
+            detect_doc(b"<error/>", Some("application/problem+xml"), &pdf_url),
+            None
+        );
+        assert_eq!(
+            detect_doc(b"console.log(1);", Some("text/javascript"), &pdf_url),
+            None
+        );
+        assert_eq!(
+            detect_doc(b"body { color: red; }", Some("text/css"), &pdf_url),
+            None
+        );
+        assert_eq!(
+            detect_doc(b"# Notes", Some("text/markdown"), &pdf_url),
+            None
+        );
+        assert_eq!(detect_doc(b"a,b\n1,2\n", Some("text/csv"), &pdf_url), None);
+
+        // Missing Content-Type with an HTML body must not hijack a document URL extension.
+        let docx_url = Url::parse("https://example.com/x.docx").unwrap();
+        assert_eq!(detect_doc(html_bytes, None, &docx_url), None);
+
+        // text/plain allows URL extension fallback only for .eml / .mbox, never .pdf.
+        assert_eq!(
+            detect_doc(b"plain text error body", Some("text/plain"), &pdf_url),
+            None
+        );
+        let mbox_url = Url::parse("https://example.com/list/archive.mbox").unwrap();
+        assert_eq!(
+            detect_doc(
+                b"From sender@example.com Thu Dec 3 10:00:00 2026\nSubject: Hi\n\nBody\n",
+                Some("text/plain; charset=utf-8"),
+                &mbox_url,
+            ),
+            Some(tools::doc::Kind::Email(tools::doc::EmailKind::Mbox))
+        );
+
+        // Byte-sniffed PDFs still convert even under octet-stream or mislabelled HTML.
+        let pdf_bytes = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n";
+        assert_eq!(
+            detect_doc(pdf_bytes, Some("application/octet-stream"), &generic_url),
+            Some(tools::doc::Kind::Doc(tools::doc::Format::Pdf))
+        );
+        assert_eq!(
+            detect_doc(pdf_bytes, Some("text/html; charset=utf-8"), &generic_url),
+            Some(tools::doc::Kind::Doc(tools::doc::Format::Pdf))
+        );
+    }
+
+    #[test]
+    fn rewrite_image_placeholders_replaces_theuth_image_links_with_alt_text() {
+        let input = "Intro\n\n![Q4 chart](theuth-image:0)\n\nSee ![photo.png](theuth-image:12) and ![real](https://example.com/a.png).\n![](theuth-image:3)\n";
+        let expected = "Intro\n\n[image: Q4 chart]\n\nSee [image: photo.png] and ![real](https://example.com/a.png).\n[image]\n";
+        assert_eq!(rewrite_image_placeholders_as_alt(input), expected);
+
+        // Non-numeric or malformed placeholders are left untouched.
+        let untouched = "keep ![bad](theuth-image:abc) and ![unclosed\n![ok](theuth-image:1)";
+        assert_eq!(
+            rewrite_image_placeholders_as_alt(untouched),
+            "keep ![bad](theuth-image:abc) and ![unclosed\n[image: ok]"
+        );
+    }
 }

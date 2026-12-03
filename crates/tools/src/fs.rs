@@ -118,9 +118,13 @@ pub fn outliner() -> Option<Arc<dyn Outliner>> {
 pub const READ_MAX: u64 = 256 * 1024 * 1024;
 
 /// D14: `path` whole, refused by its size above `max` and cut at `max` if it grows between
-/// the stat and the read. The registry prefixes `read_file: `.
+/// the stat and the read. Documents and email containers larger than
+/// [`crate::doc::MAX_BYTES`] are rejected from metadata (or a small header peek) without
+/// loading the whole file into memory. The registry prefixes `read_file: `.
 async fn read_bounded(path: &Path, shown: &str, max: u64) -> anyhow::Result<Vec<u8>> {
-    let file = tokio::fs::File::open(path)
+    use tokio::io::AsyncReadExt as _;
+
+    let mut file = tokio::fs::File::open(path)
         .await
         .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
     let size = file
@@ -133,6 +137,41 @@ async fn read_bounded(path: &Path, shown: &str, max: u64) -> anyhow::Result<Vec<
         "{shown} is {size} bytes; too large to read whole (limit {} MB). Use shell tools such as head, tail, file or ffprobe.",
         max >> 20
     );
+    let doc_max = crate::doc::MAX_BYTES as u64;
+    if size > doc_max {
+        if crate::doc::detect(&[], Some(path)).is_some() {
+            let err = crate::doc::DocError::TooLarge {
+                bytes: usize::try_from(size).unwrap_or(usize::MAX),
+                max: crate::doc::MAX_BYTES,
+            };
+            anyhow::bail!("{shown}: {err}");
+        }
+        // Peek a small prefix to catch extensionless documents/email (e.g. `%PDF-`, `.eml`,
+        // `.mbox`) without loading the full file into memory.
+        let mut prefix = Vec::with_capacity(8192);
+        (&mut file)
+            .take(8192)
+            .read_to_end(&mut prefix)
+            .await
+            .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+        if crate::doc::detect(&prefix, Some(path)).is_some() {
+            let err = crate::doc::DocError::TooLarge {
+                bytes: usize::try_from(size).unwrap_or(usize::MAX),
+                max: crate::doc::MAX_BYTES,
+            };
+            anyhow::bail!("{shown}: {err}");
+        }
+        let target = usize::try_from(size.min(max)).unwrap_or(0);
+        if target > prefix.len() {
+            prefix.reserve(target - prefix.len());
+        }
+        let remaining = max.saturating_sub(prefix.len() as u64);
+        file.take(remaining)
+            .read_to_end(&mut prefix)
+            .await
+            .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+        return Ok(prefix);
+    }
     read_capped(file, size, max)
         .await
         .map_err(|e| anyhow::anyhow!("{shown}: {e}"))
@@ -156,7 +195,7 @@ impl Tool for ReadFile {
     type Args = ReadFileArgs;
 
     fn description(&self) -> String {
-        "Read a text file, an image (returned as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes) comes back as a picture you can look at, with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
+        "Read a text file, an image (returned as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB, email .eml/.mbox/.msg) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes) comes back as a picture you can look at, with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB / email (.eml, .mbox, .msg), with embedded images saved to paths you can read with `read_file`. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
     }
 
     async fn call(&self, a: ReadFileArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -173,12 +212,14 @@ impl Tool for ReadFile {
             );
         }
         // 193 §2: a plain UTF-8 text read is a snapshot line refs can name.
-        let snap = if crate::doc::format(&bytes).is_none() {
+        let doc_kind = crate::doc::detect(&bytes, Some(&path));
+        let snap = if doc_kind.is_none() {
             crate::textref::record_bytes(cx.session, &path, &bytes)
         } else {
             None
         };
-        let (note, text) = text_of(bytes, &shown).await?;
+        let cache_dir = doc_image_cache_dir(Some(&cx.resources.root));
+        let (note, text) = text_of_detected(bytes, &shown, doc_kind, &cache_dir).await?;
         let mut notes = Vec::new();
         if a.outline {
             exclusive(&a)?;
@@ -240,18 +281,39 @@ async fn read_image(
     .await?
 }
 
-/// `bytes` as text: a detected document (PDF, Office, …) rendered as
-/// Markdown with a note saying so — a document that fails to convert is an
-/// error the model can act on, never 64 KiB of object streams; undetected
-/// bytes are lossy UTF-8.
+/// Cache root for images extracted by `read_file` / [`text_of`]: prefers the
+/// session resource root (the theuth data dir in production), otherwise falls
+/// back to [`crate::doc::image_cache_dir`].
+fn doc_image_cache_dir(session_root: Option<&Path>) -> PathBuf {
+    if let Some(root) = session_root.filter(|p| !p.as_os_str().is_empty()) {
+        return root.to_path_buf();
+    }
+    crate::doc::image_cache_dir()
+}
+
+/// `bytes` as text: a detected document or email (PDF, Office, ODF, RTF, EPUB,
+/// `.eml`, `.mbox`, `.msg`, encrypted Office) rendered as Markdown with a note
+/// saying so — a document that fails to convert is an error the model can act
+/// on, never 64 KiB of binary streams; undetected bytes are lossy UTF-8.
 pub async fn text_of(bytes: Vec<u8>, shown: &str) -> anyhow::Result<(Option<String>, String)> {
-    Ok(match crate::doc::format(&bytes) {
-        Some(fmt) => {
-            let md = crate::doc::to_markdown(bytes, fmt)
+    let cache_dir = doc_image_cache_dir(None);
+    let kind = crate::doc::detect(&bytes, Some(Path::new(shown)));
+    text_of_detected(bytes, shown, kind, &cache_dir).await
+}
+
+async fn text_of_detected(
+    bytes: Vec<u8>,
+    shown: &str,
+    kind: Option<crate::doc::Kind>,
+    cache_dir: &Path,
+) -> anyhow::Result<(Option<String>, String)> {
+    Ok(match kind {
+        Some(kind) => {
+            let md = crate::doc::to_markdown_with_images(bytes, kind, cache_dir)
                 .await
                 .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
             let note = format!(
-                "[{shown}: {fmt:?} rendered as Markdown; offset/limit count Markdown lines]"
+                "[{shown}: {kind} rendered as Markdown; offset/limit count Markdown lines]"
             );
             (Some(note), md)
         }

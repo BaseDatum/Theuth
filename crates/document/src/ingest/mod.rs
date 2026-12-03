@@ -123,7 +123,7 @@ pub struct NotebooksConfig {
 impl Default for NotebooksConfig {
     fn default() -> Self {
         Self {
-            max_source_bytes: 25 * 1024 * 1024,
+            max_source_bytes: tools::doc::MAX_BYTES as u64,
             max_source_chars: 2_000_000,
             ingest_concurrency: 2,
             youtube_route: YoutubeRouteCfg::Auto,
@@ -174,6 +174,7 @@ pub fn permanent(error: &str) -> bool {
         .iter()
         .any(|p| error.starts_with(p))
         || error.contains("need OCR")
+        || error.contains("password-protected")
         || error.contains("no audio track")
         || error.contains("no decodable audio")
 }
@@ -841,6 +842,9 @@ mod tests {
             "no transcript route: set notebooks.youtube_ytdlp"
         ));
         assert!(permanent("pages 3, 4 of 12 are scanned (need OCR)"));
+        assert!(permanent(
+            "document is password-protected (encrypted); theuth cannot read it"
+        ));
         assert!(!permanent("fetch timed out after 8 s"));
     }
 
@@ -849,7 +853,7 @@ mod tests {
         let c = NotebooksConfig::default();
         assert_eq!(
             (c.max_source_bytes, c.max_source_chars, c.ingest_concurrency),
-            (26_214_400, 2_000_000, 2)
+            (tools::doc::MAX_BYTES as u64, 2_000_000, 2)
         );
         assert_eq!(c.youtube_langs, ["en"]);
         let parsed: NotebooksConfig =

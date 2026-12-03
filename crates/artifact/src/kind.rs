@@ -37,6 +37,9 @@ pub fn of(name: &str) -> Kind {
             | "swift" | "rb" | "php" | "sql" | "css" | "scss" | "xml" | "ini" | "cfg" | "conf"
             | "env" | "diff" | "patch" | "lua" | "zig" | "openui",
         ) => Kind::Text,
+        // Email and Office/ODF/RTF/EPUB documents stay `Kind::File` so `artifact_read`
+        // and artifact search run them through `tools::doc` rather than raw UTF-8 text.
+        Some("eml" | "mbox" | "msg") => Kind::File,
         _ => Kind::File,
     }
 }
@@ -69,7 +72,13 @@ pub fn mime(kind: Kind, name: &str) -> String {
             .to_owned();
         }
         Kind::Scene => return "application/x-theuth-scene3d".to_owned(),
-        Kind::Image | Kind::File => "application/octet-stream",
+        Kind::File => match ext(name).as_deref() {
+            Some("eml") => return "message/rfc822".to_owned(),
+            Some("mbox") => return "application/mbox".to_owned(),
+            Some("msg") => return "application/vnd.ms-outlook".to_owned(),
+            _ => "application/octet-stream",
+        },
+        Kind::Image => "application/octet-stream",
     };
     mime_guess::from_path(name)
         .first_raw()
@@ -266,10 +275,22 @@ mod tests {
             mime(Kind::Model, "part.3mf"),
             "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
         );
-        assert_eq!(mime(Kind::Scene, "plot.scene3d"), "application/x-theuth-scene3d");
+        assert_eq!(
+            mime(Kind::Scene, "plot.scene3d"),
+            "application/x-theuth-scene3d"
+        );
         assert_eq!(mime(Kind::Archive, "a.zip"), "application/zip");
         assert_eq!(mime(Kind::Archive, "a.tar"), "application/x-tar");
         assert_eq!(mime(Kind::Archive, "a.tar.gz"), "application/gzip");
+        assert_eq!(of("thread.eml"), Kind::File);
+        assert_eq!(of("archive.mbox"), Kind::File);
+        assert_eq!(of("outlook.msg"), Kind::File);
+        assert_eq!(mime(Kind::File, "thread.eml"), "message/rfc822");
+        assert_eq!(mime(Kind::File, "archive.mbox"), "application/mbox");
+        assert_eq!(
+            mime(Kind::File, "outlook.msg"),
+            "application/vnd.ms-outlook"
+        );
     }
 
     #[test]

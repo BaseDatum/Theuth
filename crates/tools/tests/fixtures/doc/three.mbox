@@ -1,0 +1,28 @@
+From alice@example.com Mon Jan 12 08:00:00 2026
+From: Alice <alice@example.com>
+To: Team <team@example.com>
+Date: Mon, 12 Jan 2026 08:00:00 +0000
+Message-ID: <mbox-1@example.com>
+Subject: First Mailbox Message
+
+Hello team, this is message one.
+>From the archive desk, quoting works.
+
+From bob@example.com Tue Jan 13 09:15:00 2026
+From: Bob <bob@example.com>
+To: Team <team@example.com>
+Date: Tue, 13 Jan 2026 09:15:00 +0000
+Message-ID: <mbox-2@example.com>
+Subject: Second Mailbox Message
+Content-Type: text/html; charset="utf-8"
+
+<p>This is <em>message two</em> in HTML.</p>
+
+From carol@example.com Wed Jan 14 11:45:00 2026
+From: Carol <carol@example.com>
+To: Team <team@example.com>
+Date: Wed, 14 Jan 2026 11:45:00 +0000
+Message-ID: <mbox-3@example.com>
+Subject: Third Mailbox Message
+
+Final message in the three-message mailbox.

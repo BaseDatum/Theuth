@@ -45,6 +45,7 @@ pub mod communication;
 pub mod doc;
 pub mod edit;
 pub mod egress;
+mod email;
 pub mod fs;
 pub mod git;
 pub mod glob;

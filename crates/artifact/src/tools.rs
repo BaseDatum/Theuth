@@ -177,7 +177,7 @@ impl Tool for ReadTool {
             .into()
     }
 
-    async fn call(&self, a: ReadArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+    async fn call(&self, a: ReadArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         let call_id = a.artifact.trim();
         let mut found = None;
         for state in self.stores.all() {
@@ -214,8 +214,8 @@ impl Tool for ReadTool {
             doc.as_deref(),
         );
 
-        let bytes = match tokio::fs::read(&art.path).await {
-            Ok(b) => b,
+        let meta = match tokio::fs::metadata(&art.path).await {
+            Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(ToolOutput::err(format!(
                     "[artifact_read {shown}]: blob missing"
@@ -260,16 +260,80 @@ impl Tool for ReadTool {
                 Ok(ToolOutput::ok(s))
             }
             _ => {
-                let (note, text) = match tools::fs::text_of(bytes, &shown).await {
-                    Ok(t) => t,
-                    Err(e) => return Ok(ToolOutput::err(e.to_string())),
+                let hint = if art.path.extension().is_some() {
+                    art.path.as_path()
+                } else {
+                    Path::new(&art.name)
                 };
-                if note.is_none() && text.contains('\u{FFFD}') && art.kind == Kind::File {
-                    return Ok(ToolOutput::ok(format!(
-                        "[artifact_read {shown}: binary, {}; not readable as text]",
-                        platform::fmt::bytes(art.bytes)
-                    )));
+                if meta.len() > tools::doc::MAX_BYTES as u64 {
+                    let is_doc_ext = art.kind == Kind::Pdf
+                        || hint
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(str::to_ascii_lowercase)
+                            .is_some_and(|e| tools::doc::extensions().contains(&e.as_str()));
+                    if is_doc_ext {
+                        let err = tools::doc::DocError::TooLarge {
+                            bytes: usize::try_from(meta.len()).unwrap_or(usize::MAX),
+                            max: tools::doc::MAX_BYTES,
+                        };
+                        return Ok(ToolOutput::err(format!("{shown}: {err}")));
+                    }
+                    if art.kind == Kind::File {
+                        let header = read_header_async(&art.path, 512).await?;
+                        if tools::doc::detect(&header, Some(hint)).is_some() {
+                            let err = tools::doc::DocError::TooLarge {
+                                bytes: usize::try_from(meta.len()).unwrap_or(usize::MAX),
+                                max: tools::doc::MAX_BYTES,
+                            };
+                            return Ok(ToolOutput::err(format!("{shown}: {err}")));
+                        }
+                        if header.contains(&0) {
+                            return Ok(ToolOutput::ok(format!(
+                                "[artifact_read {shown}: binary, {}; not readable as text]",
+                                platform::fmt::bytes(art.bytes)
+                            )));
+                        }
+                    }
                 }
+                let bytes = match tokio::fs::read(&art.path).await {
+                    Ok(b) => b,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(ToolOutput::err(format!(
+                            "[artifact_read {shown}]: blob missing"
+                        )));
+                    }
+                    Err(e) => anyhow::bail!("{}: {e}", art.path.display()),
+                };
+                let (note, text) = if let Some(kind) = tools::doc::detect(&bytes, Some(hint)) {
+                    if bytes.len() > tools::doc::MAX_BYTES {
+                        let err = tools::doc::DocError::TooLarge {
+                            bytes: bytes.len(),
+                            max: tools::doc::MAX_BYTES,
+                        };
+                        return Ok(ToolOutput::err(format!("{shown}: {err}")));
+                    }
+                    let md =
+                        match tools::doc::to_markdown_with_images(bytes, kind, &cx.resources.root)
+                            .await
+                        {
+                            Ok(md) => md,
+                            Err(e) => return Ok(ToolOutput::err(format!("{shown}: {e}"))),
+                        };
+                    let note = format!(
+                        "[{shown}: {kind} rendered as Markdown; offset/limit count Markdown lines]"
+                    );
+                    (Some(note), md)
+                } else {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    if (bytes.contains(&0) || text.contains('\u{FFFD}')) && art.kind == Kind::File {
+                        return Ok(ToolOutput::ok(format!(
+                            "[artifact_read {shown}: binary, {}; not readable as text]",
+                            platform::fmt::bytes(art.bytes)
+                        )));
+                    }
+                    (None, text)
+                };
                 let args = ReadFileArgs {
                     path: art.path.clone(),
                     offset: a.offset,
@@ -290,6 +354,19 @@ impl Tool for ReadTool {
             }
         }
     }
+}
+
+async fn read_header_async(path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt as _;
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let mut buf = Vec::with_capacity(limit);
+    file.take(limit as u64)
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    Ok(buf)
 }
 
 /// `"<title>" (<name> v<N> of <M>, <kind>, <bytes>, shown <date> in session "<title>")`,
@@ -438,8 +515,7 @@ impl Tool for DocExportTool {
         // 171 §4.4 (171F4 N4): each cell's last output and run line, as `doc_read` and the app's export.
         let annotate = matches!(format, ExportFormat::Pdf | ExportFormat::Bundle);
         let doc_str = doc.to_string();
-        let markdown =
-            document::reader_markdown(docs.actor(), doc.clone(), None, annotate).await?;
+        let markdown = document::reader_markdown(docs.actor(), doc.clone(), None, annotate).await?;
         let clean_markdown = if format == ExportFormat::Bundle {
             Some(document::reader_markdown(docs.actor(), doc, None, false).await?)
         } else {
@@ -833,7 +909,7 @@ impl DocReadAttachmentTool {
             )));
         }
 
-        // 2. Documents (PDF, Office, ODF, RTF, EPUB) via the same converter `read_file` uses.
+        // 2. Documents and email (PDF, Office, ODF, RTF, EPUB, EML, MBOX, MSG) via `tools::doc`.
         let page_args = ReadFileArgs {
             path: real.clone(),
             offset: a.offset,
@@ -843,16 +919,26 @@ impl DocReadAttachmentTool {
             numbers: true,
             outline: false,
         };
-        if tools::doc::format(&bytes).is_some() {
-            let (note, text) = match tools::fs::text_of(bytes, &a.path).await {
-                Ok(t) => t,
-                Err(e) => return Ok(ToolOutput::err(format!("doc_read_attachment: {e}"))),
-            };
+        if let Some(kind) = tools::doc::detect(&bytes, Some(&real)) {
+            let md =
+                match tools::doc::to_markdown_with_images(bytes, kind, &cx.resources.root).await {
+                    Ok(md) => md,
+                    Err(e) => {
+                        return Ok(ToolOutput::err(format!(
+                            "doc_read_attachment: {}: {e}",
+                            a.path
+                        )));
+                    }
+                };
+            let note = format!(
+                "[{}: {kind} rendered as Markdown; offset/limit count Markdown lines]",
+                a.path
+            );
             return Ok(ToolOutput::ok(tools::fs::paginate(
                 "doc_read_attachment",
                 &a.path,
-                note.as_deref(),
-                &text,
+                Some(&note),
+                &md,
                 &page_args,
                 Vec::new(),
             )?));
@@ -1012,7 +1098,10 @@ mod tests {
         assert!(!out.is_error, "{}", out.content);
         let v = out.structured.unwrap();
         let rel = v["path"].as_str().unwrap();
-        assert!(rel.starts_with("attachments/") && rel.ends_with(".png"), "{v}");
+        assert!(
+            rel.starts_with("attachments/") && rel.ends_with(".png"),
+            "{v}"
+        );
         assert_eq!(v["kind"], "image");
         assert_eq!(v["bytes"], TINY_PNG.len());
         assert_eq!(v["markdown"], format!("![Q3 Revenue]({rel})"));
@@ -1036,7 +1125,10 @@ mod tests {
         assert!(!out.is_error, "{}", out.content);
         let v = out.structured.unwrap();
         let pdf_rel = v["path"].as_str().unwrap();
-        assert!(pdf_rel.starts_with("attachments/") && pdf_rel.ends_with(".pdf"), "{v}");
+        assert!(
+            pdf_rel.starts_with("attachments/") && pdf_rel.ends_with(".pdf"),
+            "{v}"
+        );
         assert_eq!(v["kind"], "file");
         assert_eq!(v["bytes"], pdf_bytes.len());
         assert_eq!(v["markdown"], format!("[report.pdf]({pdf_rel})"));
@@ -1059,7 +1151,10 @@ mod tests {
         assert!(!out.is_error, "{}", out.content);
         let v = out.structured.unwrap();
         let bare_rel = v["path"].as_str().unwrap();
-        assert!(bare_rel.starts_with("attachments/") && !bare_rel.contains('.'), "{v}");
+        assert!(
+            bare_rel.starts_with("attachments/") && !bare_rel.contains('.'),
+            "{v}"
+        );
         assert_eq!(v["kind"], "file");
         assert_eq!(v["markdown"], format!("[Makefile]({bare_rel})"));
         assert!(data_dir.join(bare_rel).is_file());
@@ -1097,8 +1192,14 @@ mod tests {
             .unwrap();
         assert!(!out.is_error, "{}", out.content);
         let priv_rel = out.structured.unwrap()["path"].as_str().unwrap().to_owned();
-        assert!(priv_dir.join(&priv_rel).is_file(), "missing under private root");
-        assert!(!data_dir.join(&priv_rel).exists(), "leaked into durable data_dir");
+        assert!(
+            priv_dir.join(&priv_rel).is_file(),
+            "missing under private root"
+        );
+        assert!(
+            !data_dir.join(&priv_rel).exists(),
+            "leaked into durable data_dir"
+        );
 
         // 6. Confined write_root refuses reading outside write_root
         let confined_cx = durable_cx(&data_dir);
@@ -1228,7 +1329,9 @@ mod tests {
         let created = actor
             .ask(document::CreateNote {
                 title: "Media Note".into(),
-                markdown: format!("# Media Note\n\n{img_md}\n\n{bare_md}\n\n{rtf_md}\n\n{bin_md}\n"),
+                markdown: format!(
+                    "# Media Note\n\n{img_md}\n\n{bare_md}\n\n{rtf_md}\n\n{bin_md}\n"
+                ),
                 by: document::Principal::Agent {
                     session: cx.session.0,
                 },
@@ -1255,7 +1358,11 @@ mod tests {
             .await
             .unwrap();
         assert!(!r.is_error, "{}", r.content);
-        assert_eq!(r.files.len(), 1, "image must be returned in ToolOutput::files");
+        assert_eq!(
+            r.files.len(),
+            1,
+            "image must be returned in ToolOutput::files"
+        );
         assert!(r.files[0].is_file());
         assert!(r.content.contains("image/png"), "{}", r.content);
 
@@ -1295,7 +1402,11 @@ mod tests {
             .await
             .unwrap();
         assert!(!r.is_error, "{}", r.content);
-        assert!(r.content.contains("Quarterly report summary"), "{}", r.content);
+        assert!(
+            r.content.contains("Quarterly report summary"),
+            "{}",
+            r.content
+        );
 
         // 2c. Reading an opaque binary returns metadata (kind="binary").
         let r = reader
@@ -1363,5 +1474,264 @@ mod tests {
             .unwrap();
         assert!(r.is_error, "expected unreferenced refusal: {}", r.content);
         assert!(r.content.contains("not referenced"), "{}", r.content);
+    }
+
+    #[tokio::test]
+    async fn doc_read_attachment_converts_email_and_returns_doc_error_for_corrupt_docx() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let actor = start_doc_actor(&data_dir).await;
+        let attach = DocAttachTool {
+            data_dir: data_dir.clone(),
+        };
+        let reader = DocReadAttachmentTool {
+            data_dir: data_dir.clone(),
+        };
+        let cx = durable_cx(&data_dir);
+
+        let eml_src = src_dir.join("memo.eml");
+        std::fs::write(
+            &eml_src,
+            "From: Alice <alice@example.com>\r\n\
+             To: Bob <bob@example.com>\r\n\
+             Subject: Q4 Budget\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             \r\n\
+             Approve the Q4 infrastructure line item.\r\n",
+        )
+        .unwrap();
+        let eml_v = attach
+            .call(
+                DocAttachArgs {
+                    path: eml_src,
+                    name: None,
+                    doc: None,
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        let eml_rel = eml_v["path"].as_str().unwrap().to_owned();
+        let eml_md = eml_v["markdown"].as_str().unwrap().to_owned();
+
+        let bad_docx_src = src_dir.join("broken.docx");
+        std::fs::write(&bad_docx_src, b"not a zip archive").unwrap();
+        let bad_v = attach
+            .call(
+                DocAttachArgs {
+                    path: bad_docx_src,
+                    name: None,
+                    doc: None,
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        let bad_rel = bad_v["path"].as_str().unwrap().to_owned();
+        let bad_md = bad_v["markdown"].as_str().unwrap().to_owned();
+
+        let created = actor
+            .ask(document::CreateNote {
+                title: "Doc Attach Test".into(),
+                markdown: format!("# Doc Attach Test\n\n{eml_md}\n\n{bad_md}\n"),
+                by: document::Principal::Agent {
+                    session: cx.session.0,
+                },
+                home: document::Homing::Here,
+            })
+            .await
+            .unwrap();
+        let doc_id = created.id.to_string();
+
+        // 1. .eml converts to Markdown with Subject and body.
+        let r = reader
+            .call_with_actor(
+                DocReadAttachmentArgs {
+                    doc: doc_id.clone(),
+                    path: eml_rel,
+                    offset: None,
+                    limit: None,
+                    tail: None,
+                    ranges: None,
+                },
+                cx.clone(),
+                actor.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!r.is_error, "{}", r.content);
+        assert!(r.content.contains("Q4 Budget"), "{}", r.content);
+        assert!(
+            r.content
+                .contains("Approve the Q4 infrastructure line item."),
+            "{}",
+            r.content
+        );
+
+        // 2. Corrupt .docx returns a DocError error instead of binary metadata or raw bytes.
+        let r = reader
+            .call_with_actor(
+                DocReadAttachmentArgs {
+                    doc: doc_id,
+                    path: bad_rel,
+                    offset: None,
+                    limit: None,
+                    tail: None,
+                    ranges: None,
+                },
+                cx,
+                actor,
+            )
+            .await
+            .unwrap();
+        assert!(
+            r.is_error,
+            "corrupt .docx must return DocError, not binary metadata: {}",
+            r.content
+        );
+        assert!(
+            !r.content.contains("not readable as image or text"),
+            "{}",
+            r.content
+        );
+    }
+
+    #[tokio::test]
+    async fn artifact_read_converts_email_and_returns_doc_error_for_corrupt_docx() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let rt = runtime::Runtime::new(figment::Figment::new(), data_dir.clone());
+        let state = Arc::new(crate::State::open(&data_dir, rt, vec![]).await.unwrap());
+        let stores = Arc::new(Stores::new(state.clone()));
+        let read_tool = ReadTool { stores };
+        let cx = durable_cx(&data_dir);
+
+        // 1. Show an .eml artifact and read it via artifact_read.
+        let eml_src = src_dir.join("dispatch.eml");
+        std::fs::write(
+            &eml_src,
+            "From: Alice <alice@example.com>\r\n\
+             To: Bob <bob@example.com>\r\n\
+             Subject: Release Notes\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             \r\n\
+             Everything is green for v2.\r\n",
+        )
+        .unwrap();
+        let shown_eml = state
+            .show(
+                cx.session,
+                "call-eml".into(),
+                ShowArgs {
+                    path: Some(eml_src),
+                    ..ShowArgs::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(shown_eml.artifact.kind, Kind::File);
+        assert_eq!(shown_eml.artifact.mime, "message/rfc822");
+
+        let out = read_tool
+            .call(
+                ReadArgs {
+                    artifact: "call-eml".into(),
+                    ..ReadArgs::default()
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.contains("Release Notes"), "{}", out.content);
+        assert!(
+            out.content.contains("Everything is green for v2."),
+            "{}",
+            out.content
+        );
+
+        // 2. Show a corrupt .docx and verify artifact_read returns DocError, not binary metadata.
+        let bad_docx = src_dir.join("corrupt.docx");
+        std::fs::write(&bad_docx, b"\x00\xff\xfe not a valid docx").unwrap();
+        state
+            .show(
+                cx.session,
+                "call-bad-docx".into(),
+                ShowArgs {
+                    path: Some(bad_docx),
+                    ..ShowArgs::default()
+                },
+            )
+            .await
+            .unwrap();
+        let out = read_tool
+            .call(
+                ReadArgs {
+                    artifact: "call-bad-docx".into(),
+                    ..ReadArgs::default()
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            out.is_error,
+            "corrupt .docx must return DocError error, not binary metadata: {}",
+            out.content
+        );
+        assert!(
+            !out.content.contains("not readable as text"),
+            "{}",
+            out.content
+        );
+
+        // 3. Oversized document blob (> tools::doc::MAX_BYTES) is refused via metadata before reading.
+        let big_docx = src_dir.join("huge.docx");
+        std::fs::write(&big_docx, b"placeholder").unwrap();
+        let shown_big = state
+            .show(
+                cx.session,
+                "call-big-docx".into(),
+                ShowArgs {
+                    path: Some(big_docx),
+                    ..ShowArgs::default()
+                },
+            )
+            .await
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&shown_big.artifact.path)
+            .unwrap()
+            .set_len(tools::doc::MAX_BYTES as u64 + 1)
+            .unwrap();
+        let out = read_tool
+            .call(
+                ReadArgs {
+                    artifact: "call-big-docx".into(),
+                    ..ReadArgs::default()
+                },
+                cx,
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error, "oversized .docx must error: {}", out.content);
+        assert!(
+            out.content.contains("exceeds the 32 MB") && out.content.contains("conversion cap"),
+            "{}",
+            out.content
+        );
     }
 }
