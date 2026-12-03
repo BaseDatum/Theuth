@@ -25,6 +25,64 @@ use tools::{
 
 use crate::rpc_forward as forward;
 
+/// 232-MIRROR(L4): expose `terminal_mesh` via `shells` until integrator adds
+/// `pub mod terminal_mesh;` to `crates/agent/src/lib.rs`.
+#[path = "terminal_mesh.rs"]
+pub mod terminal_mesh;
+
+/// Outcome of an internal `ALPN_RPC` peer call distinguishing transport/offline
+/// failures from application-level errors returned by a reachable peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PeerRpcError {
+    /// Transport unavailable, peer not connected, or timed out (`OWNER_UNREACHABLE`).
+    Offline(String),
+    /// Peer answered with an application/RPC error (e.g. `"terminal not found"`).
+    Remote(String),
+}
+
+impl PeerRpcError {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Offline(m) | Self::Remote(m) => m,
+        }
+    }
+}
+
+/// Forward one JSON-RPC call over `ALPN_RPC` (`theuth/rpc/1`) using the exact
+/// same transport path as [`AgentTerminalMesh`], classifying offline vs remote
+/// errors so callers (e.g. [`terminal_mesh::MeshTerminalFetcher`]) can trigger
+/// offline graceful degradation without masking peer-enforced errors.
+pub(crate) async fn call_peer_rpc<T: serde::de::DeserializeOwned>(
+    transport: Option<Arc<dyn Transport>>,
+    peer: &PeerId,
+    method: &str,
+    params: impl serde::Serialize + Send + Sync,
+    wait: std::time::Duration,
+) -> Result<T, PeerRpcError> {
+    match forward::to_peer_via_translated(
+        &Extensions::new(),
+        transport,
+        peer,
+        method,
+        params,
+        wait,
+    )
+    .await
+    {
+        Ok(Some(v)) => Ok(v),
+        Ok(None) => Err(PeerRpcError::Offline(
+            forward::unreachable(peer.0.clone(), "not connected")
+                .await
+                .message()
+                .to_owned(),
+        )),
+        Err(e) if e.code() == forward::OWNER_UNREACHABLE => {
+            Err(PeerRpcError::Offline(e.message().to_owned()))
+        }
+        Err(e) => Err(PeerRpcError::Remote(e.message().to_owned())),
+    }
+}
+
 /// Registered tool name.
 pub const NAME: &str = "node_shell";
 
@@ -145,23 +203,9 @@ impl AgentTerminalMesh {
         wait: std::time::Duration,
     ) -> Result<T, String> {
         let transport = self.transport().await;
-        match forward::to_peer_via_translated(
-            &Extensions::new(),
-            transport,
-            peer,
-            method,
-            params,
-            wait,
-        )
-        .await
-        {
-            Ok(Some(v)) => Ok(v),
-            Ok(None) => Err(forward::unreachable(peer.0.clone(), "not connected")
-                .await
-                .message()
-                .to_owned()),
-            Err(e) => Err(e.message().to_owned()),
-        }
+        call_peer_rpc(transport, peer, method, params, wait)
+            .await
+            .map_err(|e| e.message().to_owned())
     }
 }
 

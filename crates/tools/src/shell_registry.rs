@@ -10,6 +10,147 @@
 
 use std::path::{Path, PathBuf};
 
+/// 232-MIRROR(L4): expose sibling `osc_hooks` module here until integrator adds
+/// `pub mod osc_hooks;` to `crates/tools/src/lib.rs`.
+/// At integration, replace these two lines with `use crate::osc_hooks;`.
+#[path = "osc_hooks.rs"]
+pub mod osc_hooks;
+/// 232-MIRROR(L4): expose sibling `osc_segment` module here until integrator adds
+/// `pub mod osc_segment;` to `crates/tools/src/lib.rs`.
+#[path = "osc_segment.rs"]
+pub mod osc_segment;
+
+// 232-MIRROR(L4): config subset matching §1 `TerminalsConfig` / `TerminalHistoryConfig`
+// until L1 + L2 expose `crate::terminal_history::TerminalsConfig`.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct TerminalsShellIntegrationConfig {
+    history: TerminalHistoryShellIntegrationConfig,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(default)]
+struct TerminalHistoryShellIntegrationConfig {
+    shell_integration: bool,
+}
+
+impl Default for TerminalHistoryShellIntegrationConfig {
+    fn default() -> Self {
+        Self {
+            shell_integration: true,
+        }
+    }
+}
+
+/// Resolved spawn invocation for a theuth-managed shell (program, argv, extra env).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellSpawn {
+    /// Shell executable path.
+    pub program: PathBuf,
+    /// Argv passed to the shell executable.
+    pub args: Vec<String>,
+    /// Extra environment variables injected at spawn time.
+    pub extra_env: Vec<(String, String)>,
+    /// True when spawn-time OSC 133/7 shell integration wrapper was applied.
+    pub shell_integration_active: bool,
+}
+
+/// Read the single kill switch `terminals.history.shell_integration` from
+/// `rt` (default `true`, design doc 232 Owner Decision #4).
+pub fn shell_integration_enabled(rt: &runtime::Runtime) -> bool {
+    if rt.config.contains("terminals") {
+        rt.section::<TerminalsShellIntegrationConfig>("terminals")
+            .map(|c| c.history.shell_integration)
+            .unwrap_or(true)
+    } else {
+        true
+    }
+}
+
+/// Apply spawn-time OSC 133/7 shell integration wrapping to `(program, base_args)`
+/// when `shell_integration == true`, without ever modifying user dotfiles.
+///
+/// When `shell_integration == false`, performs no disk I/O and returns the
+/// caller's `(program, base_args)` untouched.
+pub fn prepare_shell_spawn(
+    program: PathBuf,
+    base_args: Vec<String>,
+    data_dir: &Path,
+    shell_integration: bool,
+) -> ShellSpawn {
+    if !shell_integration {
+        return ShellSpawn {
+            program,
+            args: base_args,
+            extra_env: Vec::new(),
+            shell_integration_active: false,
+        };
+    }
+
+    let rc_dir = match osc_hooks::ensure_rc_files(data_dir) {
+        Ok(dir) => dir,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                data_dir = %data_dir.display(),
+                "failed to prepare OSC shell integration wrappers; spawning shell unwrapped"
+            );
+            return ShellSpawn {
+                program,
+                args: base_args,
+                extra_env: Vec::new(),
+                shell_integration_active: false,
+            };
+        }
+    };
+
+    match osc_hooks::wrap_shell(&program, &base_args, &rc_dir) {
+        Some(inv) => ShellSpawn {
+            program,
+            args: inv.args,
+            extra_env: inv.extra_env,
+            shell_integration_active: true,
+        },
+        None => ShellSpawn {
+            program,
+            args: base_args,
+            extra_env: Vec::new(),
+            shell_integration_active: false,
+        },
+    }
+}
+
+/// Resolve an owner-opened interactive login shell (`OpenOwnerTerminal` /
+/// `engine_shell`) with spawn-time OSC 133/7 hooks enabled by default whenever
+/// `terminals.history.shell_integration == true`.
+pub fn prepare_owner_shell(
+    rt: &runtime::Runtime,
+    program: Option<PathBuf>,
+    argv: Option<Vec<String>>,
+) -> ShellSpawn {
+    let program = program.unwrap_or_else(|| {
+        login_shell(std::env::var_os("SHELL").map(PathBuf::from), Path::exists)
+    });
+    let base_args = argv.unwrap_or_else(|| login_shell_argv(&program));
+    let enabled = shell_integration_enabled(rt);
+    prepare_shell_spawn(program, base_args, &rt.data_dir, enabled)
+}
+
+/// Prepare an agent `start()` PTY shell invocation with spawn-time OSC 133/7
+/// hooks enabled by default whenever `terminals.history.shell_integration == true`.
+///
+/// Strict cell exclusion (171 §12.1): when `is_cell == true`, returns the
+/// kernel's own `(program, argv)` completely untouched.
+pub fn prepare_agent_shell(
+    rt: &runtime::Runtime,
+    program: PathBuf,
+    argv: Vec<String>,
+    is_cell: bool,
+) -> ShellSpawn {
+    let enabled = !is_cell && shell_integration_enabled(rt);
+    prepare_shell_spawn(program, argv, &rt.data_dir, enabled)
+}
+
 /// Default shell id for a node's interactive terminal.
 pub const DEFAULT_SHELL_ID: &str = "main";
 
@@ -631,5 +772,94 @@ mod tests {
             .unwrap()
         );
         assert_eq!(jobs.ask(OwnerTerminalCwd(id)).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn osc_shell_integration_defaults_on_and_kill_switch_disables_both_owner_and_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let default_rt =
+            runtime::Runtime::new(figment::Figment::new(), dir.path().join("default"));
+        assert!(shell_integration_enabled(&default_rt));
+
+        // Owner login shell (zsh): hooks injected by default.
+        let owner_zsh = prepare_owner_shell(
+            &default_rt,
+            Some(PathBuf::from("/bin/zsh")),
+            Some(vec!["-l".into()]),
+        );
+        assert!(owner_zsh.shell_integration_active);
+        assert_eq!(owner_zsh.args, vec!["-l"]);
+        assert!(
+            owner_zsh
+                .extra_env
+                .iter()
+                .any(|(k, v)| k == "ZDOTDIR" && v.ends_with("terminals/rc/zsh"))
+        );
+
+        // Agent PTY (`start()`, non-cell): hooks injected by default too.
+        let agent_bash = prepare_agent_shell(
+            &default_rt,
+            PathBuf::from("/bin/bash"),
+            vec!["-lc".into(), "cargo test".into()],
+            false,
+        );
+        assert!(agent_bash.shell_integration_active);
+        assert_eq!(agent_bash.args, vec!["-lc", "cargo test"]);
+        assert!(
+            agent_bash
+                .extra_env
+                .iter()
+                .any(|(k, _)| k == "PROMPT_COMMAND")
+        );
+
+        // Cell kernel (`is_cell = true`): strictly excluded (171 §12.1).
+        let cell_zsh = prepare_agent_shell(
+            &default_rt,
+            PathBuf::from("/bin/zsh"),
+            vec!["-i".into()],
+            true,
+        );
+        assert!(!cell_zsh.shell_integration_active);
+        assert_eq!(cell_zsh.args, vec!["-i"]);
+        assert!(cell_zsh.extra_env.is_empty());
+
+        // Kill switch `terminals.history.shell_integration: false` disables injection cleanly
+        // for BOTH owner terminals and agent PTYs, without creating rc files.
+        let disabled_dir = dir.path().join("disabled");
+        let disabled_cfg = figment::Figment::from(figment::providers::Serialized::defaults(
+            serde_json::json!({
+                "terminals": {
+                    "history": {
+                        "shell_integration": false
+                    }
+                }
+            }),
+        ));
+        let disabled_rt = runtime::Runtime::new(disabled_cfg, disabled_dir.clone());
+        assert!(!shell_integration_enabled(&disabled_rt));
+
+        let owner_off = prepare_owner_shell(
+            &disabled_rt,
+            Some(PathBuf::from("/bin/zsh")),
+            Some(vec!["-l".into()]),
+        );
+        assert!(!owner_off.shell_integration_active);
+        assert_eq!(owner_off.args, vec!["-l"]);
+        assert!(owner_off.extra_env.is_empty());
+
+        let agent_off = prepare_agent_shell(
+            &disabled_rt,
+            PathBuf::from("/bin/bash"),
+            vec!["-l".into()],
+            false,
+        );
+        assert!(!agent_off.shell_integration_active);
+        assert_eq!(agent_off.args, vec!["-l"]);
+        assert!(agent_off.extra_env.is_empty());
+
+        assert!(
+            !osc_hooks::rc_dir(&disabled_dir).exists(),
+            "kill switch must not write rc files"
+        );
     }
 }
