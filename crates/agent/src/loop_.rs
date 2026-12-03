@@ -12230,7 +12230,7 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
     match action {
         Action::Done(part) => Ok(part),
         Action::ConvertDoc(bytes, kind) => {
-            let cache_dir = doc_image_cache_dir(f);
+            let cache_dir = tools::doc::image_cache_dir();
             match tools::doc::to_markdown_with_images(bytes, kind, &cache_dir).await {
                 Ok(md) => Ok(ContentPart::Text(format_converted_doc(f, &md))),
                 Err(e) => Ok(ContentPart::Text(conversion_error_line(f, &e))),
@@ -12322,16 +12322,6 @@ fn conversion_error_line(path: &Path, err: &dyn std::fmt::Display) -> String {
         path.display(),
         crate::context::CONVERSION_ERROR_SEP,
     )
-}
-
-fn doc_image_cache_dir(path: &Path) -> PathBuf {
-    if let Some(parent) = path.parent()
-        && parent.file_name().is_some_and(|n| n == "attachments")
-        && let Some(root) = parent.parent()
-    {
-        return root.to_path_buf();
-    }
-    std::env::temp_dir().join("theuth")
 }
 
 fn has_doc_extension(path: &Path) -> bool {
