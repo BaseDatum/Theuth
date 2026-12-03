@@ -502,10 +502,28 @@ pub async fn to_markdown_with_images(
     kind: Kind,
     cache_dir: &Path,
 ) -> Result<String, DocError> {
-    let digest = Sha256::digest(&bytes);
-    let sha16 = hex::encode(&digest[..8]);
+    if bytes.len() > MAX_BYTES {
+        return Err(DocError::TooLarge {
+            bytes: bytes.len(),
+            max: MAX_BYTES,
+        });
+    }
 
-    let converted = convert_any(bytes, kind).await?;
+    let mut work = tokio::task::spawn_blocking(move || {
+        let converted = convert_sync_with_depth(&bytes, kind, 0)?;
+        let sha16 = if converted.images.is_empty() {
+            String::new()
+        } else {
+            let digest = Sha256::digest(&bytes);
+            hex::encode(&digest[..8])
+        };
+        Ok::<_, DocError>((converted, sha16))
+    });
+    let (converted, sha16) = match tokio::time::timeout(DEADLINE, &mut work).await {
+        Ok(Ok(res)) => res?,
+        Ok(Err(join)) => return Err(DocError::Failed(format!("converter panicked: {join}"))),
+        Err(_) => return Err(DocError::TimedOut),
+    };
     if converted.images.is_empty() {
         return Ok(converted.markdown);
     }
@@ -785,5 +803,25 @@ mod tests {
         );
         assert!(!d3.exists(), "expired dir should be removed");
         assert!(keep.exists(), "active keep dir must not be removed");
+    }
+
+    #[tokio::test]
+    async fn to_markdown_with_images_rejects_oversized_before_hashing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let huge = vec![b'a'; MAX_BYTES + 1];
+        let err = to_markdown_with_images(huge, Kind::Email(EmailKind::Eml), tmp.path())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                DocError::TooLarge { bytes, max } if bytes == MAX_BYTES + 1 && max == MAX_BYTES
+            ),
+            "{err:?}"
+        );
+        assert!(
+            !tmp.path().join("doc-images").exists(),
+            "cache dir must not be created for rejected oversized input"
+        );
     }
 }
