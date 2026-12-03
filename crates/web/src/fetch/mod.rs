@@ -997,16 +997,15 @@ impl Fetcher {
             // container is unparseable, so it is refused, not half-read.
             // The sniff runs before `is_binary` for octet-stream/zip (§6.1 w2).
             if let Some(kind) = detect_doc(&raw, ct, &hop.url) {
-                let label = doc_kind_label(kind);
                 if body_truncated {
                     return Err(FetchError::Failed(format!(
-                        "{label} larger than max_fetch_bytes ({}); not converted",
+                        "{kind} larger than max_fetch_bytes ({}); not converted",
                         self.max_bytes
                     )));
                 }
                 let converted = tools::doc::convert_any(raw, kind)
                     .await
-                    .map_err(|e| FetchError::Failed(format!("{label}: {e}")))?;
+                    .map_err(|e| FetchError::Failed(format!("{kind}: {e}")))?;
                 let md = rewrite_image_placeholders_as_alt(&converted.markdown);
                 let title = text::first_heading(&md);
                 let w = window(&md, &md, format, opts);
@@ -1262,13 +1261,6 @@ fn detect_doc(raw: &[u8], ct: Option<&str>, url: &Url) -> Option<tools::doc::Kin
     };
     let url_hint = allow_url_hint.then_some(url_path);
     tools::doc::detect(raw, url_hint)
-}
-
-fn doc_kind_label(kind: tools::doc::Kind) -> String {
-    match kind {
-        tools::doc::Kind::Doc(fmt) => format!("{fmt:?}"),
-        tools::doc::Kind::Email(em) => format!("{em:?}"),
-    }
 }
 
 /// Replace `![alt](theuth-image:N)` placeholders with plain `[image: alt]` text

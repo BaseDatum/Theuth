@@ -323,9 +323,8 @@ impl Tool for ReadTool {
                         Ok(md) => md,
                         Err(e) => return Ok(ToolOutput::err(format!("{shown}: {e}"))),
                     };
-                    let label = doc_kind_label(kind);
                     let note = format!(
-                        "[{shown}: {label} rendered as Markdown; offset/limit count Markdown lines]"
+                        "[{shown}: {kind} rendered as Markdown; offset/limit count Markdown lines]"
                     );
                     (Some(note), md)
                 } else {
@@ -371,13 +370,6 @@ async fn read_header_async(path: &Path, limit: usize) -> anyhow::Result<Vec<u8>>
         .await
         .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     Ok(buf)
-}
-
-fn doc_kind_label(kind: tools::doc::Kind) -> String {
-    match kind {
-        tools::doc::Kind::Doc(fmt) => format!("{fmt:?}"),
-        tools::doc::Kind::Email(em) => format!("{em:?}"),
-    }
 }
 
 /// `"<title>" (<name> v<N> of <M>, <kind>, <bytes>, shown <date> in session "<title>")`,
@@ -943,9 +935,8 @@ impl DocReadAttachmentTool {
                     )));
                 }
             };
-            let label = doc_kind_label(kind);
             let note = format!(
-                "[{}: {label} rendered as Markdown; offset/limit count Markdown lines]",
+                "[{}: {kind} rendered as Markdown; offset/limit count Markdown lines]",
                 a.path
             );
             return Ok(ToolOutput::ok(tools::fs::paginate(
