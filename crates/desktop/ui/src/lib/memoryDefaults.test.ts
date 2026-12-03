@@ -151,7 +151,7 @@ test('setMemoryDefaults calls memory_defaults_set on modern engines with single-
 })
 
 test('setMemoryDefaults falls back to endless_settings_set on legacy engines and rejects log mode', async () => {
-  const setEndless = vi.fn(async (next: EndlessConfig) => next)
+  const setEndless = vi.fn(async (next: Parameters<Api['endless_settings_set']>[0]) => receiveComponent('method.agent.output.EndlessConfig', next))
   const getEndless = vi.fn(async () => baseEndless)
   state.discovery = discoveryWith(['endless_settings_get', 'endless_settings_set'])
   state.api = { endless_settings_get: getEndless, endless_settings_set: setEndless }

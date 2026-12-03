@@ -1,7 +1,7 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import { useQuery } from '@tanstack/react-query'
-import { queryKeys, useApi } from '@/lib/rpc'
+import { useApi } from '@/lib/rpc'
 import type { Api } from '@/rpc/bindings/client'
 import type { EndlessConfig, MemoryDefaults, MemoryMode } from '@/rpc/bindings/method.agent.output'
 import { useConnection } from '@/store/connection'
@@ -30,6 +30,7 @@ export const DEFAULT_MEMORY_DEFAULTS: MemoryDefaults = {
 
 export const memoryDefaultsQueryKeys = {
   defaults: ['memory-defaults'] as const,
+  legacy: ['memory-defaults', 'legacy'] as const,
 }
 
 /** Map legacy `agent.endless.default_*` booleans into 3-way `MemoryDefaults`. */
@@ -72,7 +73,7 @@ export function useMemoryDefaults(enabled = true): MemoryDefaultsResult {
 
   const fallback = useQuery({
     enabled: enabled && legacy && canEndless,
-    queryKey: queryKeys.endlessSettings,
+    queryKey: memoryDefaultsQueryKeys.legacy,
     queryFn: () => api.endless_settings_get(),
   })
 
