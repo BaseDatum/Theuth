@@ -1,15 +1,19 @@
+import { FileText, Terminal } from 'lucide-react'
 import { describe, expect, test } from 'vitest'
 import {
   applyLibraryFilter,
+  clearSubTokens,
   clearTypeTokens,
   countByType,
+  deriveLibraryRegistry,
   extractCompletedTokenOnSpace,
   formatRelativeUpdated,
   formatToken,
   getOmniboxSuggestions,
   INITIAL_FILTER_STATE,
   LIBRARY_TYPES,
-  type LibraryItem,
+  type LibrarySourceDescriptor,
+  normalizeLibrarySub,
   normalizeLibraryType,
   parseQueryInput,
   parseSingleToken,
@@ -20,33 +24,60 @@ import {
   setProjectToken,
   setUpdatedToken,
   stripTrailingFragment,
+  toggleSubToken,
   toggleTypeToken,
   upsertToken,
 } from './libraryFilter'
+import { type LibraryRow, librarySources } from './librarySources'
 
 const NOW = new Date(2026, 11, 3, 15, 0, 0).getTime() // 2026-12-03 15:00 local
 const HOUR = 3_600_000
 const DAY = 86_400_000
+const noop = () => {}
 
-const SAMPLE_ITEMS: LibraryItem[] = [
-  { key: 'note:n1', id: 'n1', type: 'note', title: 'Unified Library Plan', project: 'theuth', updatedMs: NOW - 15 * 60_000 },
-  { key: 'board:b1', id: 'b1', type: 'board', title: 'Release Checklist Board', project: 'q4-launch', updatedMs: NOW - 3 * DAY },
-  { key: 'whiteboard:w1', id: 'w1', type: 'whiteboard', title: 'Navigation Wireframes', project: 'theuth', updatedMs: NOW - 2 * HOUR },
-  { key: 'deck:d1', id: 'd1', type: 'deck', title: 'Workspace Pulse', project: null, updatedMs: NOW - 30 * 60_000 },
-  { key: 'artifact:a1', id: 'a1', type: 'artifact', title: 'Latency Benchmark Report', project: 'infra', updatedMs: NOW - 5 * HOUR },
-  { key: 'knowledge:k1', id: 'k1', type: 'knowledge', title: 'Library Architecture Decision', project: 'theuth', updatedMs: NOW - 6 * DAY },
-  { key: 'skill:s1', id: 's1', type: 'skill', title: 'release-cut', project: null, updatedMs: 0 },
-  { key: 'terminal:t1', id: 't1', type: 'terminal', title: 'mac-studio — zsh', project: null, updatedMs: NOW - 10 * 60_000 },
-  { key: 'notebook:nb1', id: 'nb1', type: 'notebook', title: 'Onboarding Research', project: 'q4-launch', updatedMs: NOW - 12 * DAY },
-  { key: 'ask:ask1', id: 'ask1', type: 'ask', title: 'Compare cold start latency', project: null, updatedMs: NOW - 40 * DAY },
-  { key: 'meeting:m1', id: 'm1', type: 'meeting', title: 'Design Critique', project: 'theuth', updatedMs: NOW - 4 * HOUR },
-  { key: 'brief:br1', id: 'br1', type: 'brief', title: 'Acme Security Review', project: null, updatedMs: NOW - 2 * DAY },
+const SAMPLE_ITEMS: LibraryRow[] = [
+  { key: 'note:n1', id: 'n1', type: 'note', title: 'Unified Library Plan', project: 'theuth', updatedAt: NOW - 15 * 60_000, open: noop },
+  { key: 'board:b1', id: 'b1', type: 'board', title: 'Release Checklist Board', project: 'q4-launch', updatedAt: NOW - 3 * DAY, open: noop },
+  { key: 'whiteboard:w1', id: 'w1', type: 'whiteboard', title: 'Navigation Wireframes', project: 'theuth', updatedAt: NOW - 2 * HOUR, open: noop },
+  { key: 'deck:d1', id: 'd1', type: 'deck', title: 'Workspace Pulse', updatedAt: NOW - 30 * 60_000, open: noop },
+  { key: 'artifact:a1', id: 'a1', type: 'artifact', title: 'Latency Benchmark Report', project: 'infra', updatedAt: NOW - 5 * HOUR, open: noop },
+  { key: 'knowledge:k1', id: 'k1', type: 'knowledge', title: 'Library Architecture Decision', project: 'theuth', updatedAt: NOW - 6 * DAY, open: noop },
+  { key: 'skill:s1', id: 's1', type: 'skill', title: 'release-cut', updatedAt: 0, open: noop },
+  { key: 'terminal:t1', id: 't1', type: 'terminal', sub: 'live', title: 'mac-studio — zsh', updatedAt: NOW - 10 * 60_000, open: noop },
+  { key: 'notebook:nb1', id: 'nb1', type: 'notebook', title: 'Onboarding Research', project: 'q4-launch', updatedAt: NOW - 12 * DAY, open: noop },
+  { key: 'ask:ask1', id: 'ask1', type: 'ask', title: 'Compare cold start latency', updatedAt: NOW - 40 * DAY, open: noop },
+  { key: 'meeting:m1', id: 'm1', type: 'meeting', title: 'Design Critique', project: 'theuth', updatedAt: NOW - 4 * HOUR, open: noop },
+  { key: 'brief:br1', id: 'br1', type: 'brief', title: 'Acme Security Review', updatedAt: NOW - 2 * DAY, open: noop },
 ]
 
 describe('secrets exclusion', () => {
-  test('LIBRARY_TYPES never includes secret or secrets', () => {
-    expect((LIBRARY_TYPES as readonly string[]).includes('secret')).toBe(false)
-    expect((LIBRARY_TYPES as readonly string[]).includes('secrets')).toBe(false)
+  test('no registered source in librarySources has type secret or secrets', () => {
+    for (const src of librarySources) {
+      const t = src.type.trim().toLowerCase()
+      expect(t).not.toBe('secret')
+      expect(t).not.toBe('secrets')
+      for (const alias of src.aliases ?? []) {
+        const a = alias.trim().toLowerCase()
+        expect(a).not.toBe('secret')
+        expect(a).not.toBe('secrets')
+      }
+    }
+  })
+
+  test('LIBRARY_TYPES never includes secret or secrets and deriveLibraryRegistry strips them', () => {
+    expect(LIBRARY_TYPES.includes('secret')).toBe(false)
+    expect(LIBRARY_TYPES.includes('secrets')).toBe(false)
+
+    const fakeSecretSources: LibrarySourceDescriptor[] = [
+      ...librarySources,
+      { type: 'secret', label: 'Secrets', icon: FileText, aliases: ['secrets'] },
+      { type: 'secrets', label: 'Secrets', icon: FileText },
+    ]
+    const reg = deriveLibraryRegistry(fakeSecretSources)
+    expect(reg.types.includes('secret')).toBe(false)
+    expect(reg.types.includes('secrets')).toBe(false)
+    expect(normalizeLibraryType('secret', reg)).toBeNull()
+    expect(normalizeLibraryType('secrets', reg)).toBeNull()
   })
 
   test('normalizeLibraryType and parseSingleToken reject secret and secrets', () => {
@@ -70,6 +101,112 @@ describe('secrets exclusion', () => {
   })
 })
 
+describe('registry derivation and multi-source type merging', () => {
+  test('two sources sharing type "terminal" merge into one chip with combined counts and unioned subTypes', () => {
+    const fakeTerminalHistorySource: LibrarySourceDescriptor = {
+      type: 'terminal',
+      label: 'Terminals',
+      icon: Terminal,
+      subTypes: [{ value: 'history', label: 'History' }],
+    }
+
+    const merged = deriveLibraryRegistry([...librarySources, fakeTerminalHistorySource])
+
+    // Only one 'terminal' chip is emitted — no duplicate entry.
+    expect(merged.types.filter((t) => t === 'terminal')).toHaveLength(1)
+    expect(merged.types).toEqual(LIBRARY_TYPES)
+
+    // Merged subTypes contain live, node, and history without duplicates.
+    expect(merged.metaByType.terminal?.subTypes.map((s) => s.value)).toEqual(['live', 'node', 'history'])
+    expect(normalizeLibrarySub('live', merged)).toBe('live')
+    expect(normalizeLibrarySub('history', merged)).toBe('history')
+    expect(parseSingleToken('sub:history', merged)).toEqual({ kind: 'sub', value: 'history' })
+
+    const liveRow: LibraryRow = {
+      key: 'terminal:session:local:1',
+      id: 'local:1',
+      type: 'terminal',
+      sub: 'live',
+      title: 'local — zsh',
+      updatedAt: NOW - 5 * 60_000,
+      open: noop,
+    }
+    const historyRow: LibraryRow = {
+      key: 'terminal:history:h1',
+      id: 'h1',
+      type: 'terminal',
+      sub: 'history',
+      title: 'build server — bash',
+      updatedAt: NOW - 2 * HOUR,
+      open: noop,
+    }
+    const noteRow = SAMPLE_ITEMS[0]!
+
+    // Combined count under the single 'terminal' chip.
+    const allRes = applyLibraryFilter([liveRow, historyRow, noteRow], INITIAL_FILTER_STATE, NOW, merged)
+    expect(allRes.counts.all).toBe(3)
+    expect(allRes.counts.byType.terminal).toBe(2)
+    expect(allRes.counts.byType.note).toBe(1)
+
+    // Filtering by type:terminal + sub:history returns only the history row while keeping terminal count = 2.
+    const histRes = applyLibraryFilter(
+      [liveRow, historyRow, noteRow],
+      {
+        tokens: [
+          { kind: 'type', value: 'terminal' },
+          { kind: 'sub', value: 'history' },
+        ],
+        text: '',
+        sort: 'updated',
+      },
+      NOW,
+      merged,
+    )
+    expect(histRes.items.map((r) => r.id)).toEqual(['h1'])
+    expect(histRes.counts.byType.terminal).toBe(2)
+    expect(histRes.counts.bySub.live).toBe(1)
+    expect(histRes.counts.bySub.history).toBe(1)
+
+    // Omnibox `sub:` suggestions automatically include `sub:history`.
+    const subSugs = getOmniboxSuggestions({
+      input: 'sub:',
+      tokens: [{ kind: 'type', value: 'terminal' }],
+      registry: merged,
+    })
+    expect(subSugs.map((s) => s.label)).toEqual(['sub:live', 'sub:node', 'sub:history'])
+  })
+
+  test('adding a new source automatically derives its chip, count, type: suggestion, and sub: filter', () => {
+    const snippetSource: LibrarySourceDescriptor = {
+      type: 'snippet',
+      label: 'Snippets',
+      singular: 'Snippet',
+      icon: FileText,
+      subTypes: [{ value: 'shell', label: 'Shell' }],
+    }
+    const reg = deriveLibraryRegistry([...librarySources, snippetSource])
+
+    expect(reg.types).toContain('snippet')
+    expect(normalizeLibraryType('snippet', reg)).toBe('snippet')
+    expect(normalizeLibraryType('snippets', reg)).toBe('snippet')
+    expect(parseSingleToken('sub:shell', reg)).toEqual({ kind: 'sub', value: 'shell' })
+
+    const sugs = getOmniboxSuggestions({ input: 'type:sn', tokens: [], registry: reg })
+    expect(sugs.map((s) => s.label)).toEqual(['type:snippet'])
+
+    const snippetRow: LibraryRow = {
+      id: 'sn1',
+      type: 'snippet',
+      sub: 'shell',
+      title: 'Restart worker',
+      updatedAt: NOW,
+      open: noop,
+    }
+    const res = applyLibraryFilter([snippetRow], INITIAL_FILTER_STATE, NOW, reg)
+    expect(res.counts.byType.snippet).toBe(1)
+  })
+})
+
 describe('token parsing and normalization', () => {
   test('normalizes canonical types and common aliases', () => {
     expect(normalizeLibraryType('note')).toBe('note')
@@ -83,8 +220,10 @@ describe('token parsing and normalization', () => {
     expect(normalizeLibraryType('unknown')).toBeNull()
   })
 
-  test('parseSingleToken parses type, project (including quoted), and updated tokens', () => {
+  test('parseSingleToken parses type, sub, project (including quoted), and updated tokens', () => {
     expect(parseSingleToken('type:meeting')).toEqual({ kind: 'type', value: 'meeting' })
+    expect(parseSingleToken('sub:live')).toEqual({ kind: 'sub', value: 'live' })
+    expect(parseSingleToken('sub:bogus')).toBeNull()
     expect(parseSingleToken('project:theuth')).toEqual({ kind: 'project', value: 'theuth' })
     expect(parseSingleToken('project:"my app"')).toEqual({ kind: 'project', value: 'my app' })
     expect(parseSingleToken('updated:7d')).toEqual({ kind: 'updated', value: '7d' })
@@ -98,6 +237,10 @@ describe('token parsing and normalization', () => {
   test('extractCompletedTokenOnSpace extracts trailing token on space and preserves leading text', () => {
     expect(extractCompletedTokenOnSpace('type:note ')).toEqual({
       token: { kind: 'type', value: 'note' },
+      remaining: '',
+    })
+    expect(extractCompletedTokenOnSpace('sub:live ')).toEqual({
+      token: { kind: 'sub', value: 'live' },
       remaining: '',
     })
     expect(extractCompletedTokenOnSpace('latency type:artifact ')).toEqual({
@@ -119,10 +262,12 @@ describe('token parsing and normalization', () => {
 })
 
 describe('token state synchronization', () => {
-  test('type tokens are multi-select and deduplicated; project and updated are single-valued', () => {
+  test('type and sub tokens are multi-select and deduplicated; project and updated are single-valued', () => {
     let tokens = upsertToken([], { kind: 'type', value: 'note' })
     tokens = upsertToken(tokens, { kind: 'type', value: 'meeting' })
     tokens = upsertToken(tokens, { kind: 'type', value: 'note' }) // dedup
+    tokens = upsertToken(tokens, { kind: 'sub', value: 'live' })
+    tokens = upsertToken(tokens, { kind: 'sub', value: 'live' }) // dedup
     tokens = upsertToken(tokens, { kind: 'project', value: 'theuth' })
     tokens = upsertToken(tokens, { kind: 'project', value: 'infra' }) // replaces
     tokens = upsertToken(tokens, { kind: 'updated', value: '7d' })
@@ -131,12 +276,14 @@ describe('token state synchronization', () => {
     expect(tokens).toEqual([
       { kind: 'type', value: 'note' },
       { kind: 'type', value: 'meeting' },
+      { kind: 'sub', value: 'live' },
       { kind: 'project', value: 'infra' },
       { kind: 'updated', value: '24h' },
     ])
 
     const values = readFilterValues(tokens)
     expect([...values.types]).toEqual(['note', 'meeting'])
+    expect([...values.subs]).toEqual(['live'])
     expect(values.project).toBe('infra')
     expect(values.updated).toBe('24h')
   })
@@ -148,6 +295,11 @@ describe('token state synchronization', () => {
 
     tokens = toggleTypeToken(tokens, 'note')
     expect(readFilterValues(tokens).types).toEqual(new Set(['deck']))
+
+    tokens = toggleSubToken(tokens, 'live')
+    expect(readFilterValues(tokens).subs).toEqual(new Set(['live']))
+    tokens = clearSubTokens(tokens)
+    expect(readFilterValues(tokens).subs).toEqual(new Set())
 
     tokens = setProjectToken(tokens, 'theuth')
     tokens = setUpdatedToken(tokens, '7d')
@@ -173,7 +325,7 @@ describe('filtering, counts, and sorting', () => {
     expect(res.items).toHaveLength(SAMPLE_ITEMS.length)
     expect(res.items[0]!.key).toBe('terminal:t1')
     expect(res.items[1]!.key).toBe('note:n1')
-    // Skill with updatedMs = 0 sorts last
+    // Skill with updatedAt = 0 sorts last
     expect(res.items[res.items.length - 1]!.key).toBe('skill:s1')
     expect(res.counts.all).toBe(SAMPLE_ITEMS.length)
     expect(res.counts.byType.note).toBe(1)
@@ -267,6 +419,11 @@ describe('omnibox suggestions & helpers', () => {
       'updated:',
     ])
     expect(getOmniboxSuggestions({ input: 'pr', tokens: [] }).map((s) => s.label)).toEqual(['project:'])
+    expect(getOmniboxSuggestions({ input: 'su', tokens: [] }).map((s) => s.label)).toEqual(['sub:'])
+    // When a type with subTypes (e.g. terminal) is selected, empty input also offers `sub:`
+    expect(
+      getOmniboxSuggestions({ input: '', tokens: [{ kind: 'type', value: 'terminal' }] }).map((s) => s.label),
+    ).toEqual(['type:', 'sub:', 'project:', 'updated:'])
   })
 
   test('suggests matching types, projects, and updated presets (including custom durations)', () => {

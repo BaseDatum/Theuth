@@ -2,16 +2,12 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   AppWindow,
-  BookOpen,
   Copy,
   ExternalLink,
   FileText,
-  FolderOpen,
   Layers,
-  LayoutPanelTop,
   Loader2,
   Lock,
-  MessageSquareQuote,
   Mic,
   MoreHorizontal,
   Notebook,
@@ -26,7 +22,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { decksKey, useCreateDeck } from '@/components/decks/useDeckLive'
+import { useCreateDeck } from '@/components/decks/useDeckLive'
 import { useCanRecord } from '@/components/meeting/MeetingList'
 import { SidebarLead } from '@/components/nav/SectionBand'
 import { useCreateNotebook } from '@/components/notebooks/useNotebooks'
@@ -35,7 +31,6 @@ import { createNote } from '@/components/notes/create'
 import {
   createUserTerminal,
   formatTerminalError,
-  openTerminalPane,
   terminalNodes,
 } from '@/components/sidebar/CreateTerminal'
 import { ProjectIcon } from '@/components/sidebar/ProjectStyle'
@@ -51,12 +46,11 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useSidebar } from '@/components/ui/sidebar'
-import { useCreateWhiteboard, whiteboardsKey } from '@/components/whiteboard/useWhiteboards'
-import { type AttachRef, toRef } from '@/lib/attach'
+import { useCreateWhiteboard } from '@/components/whiteboard/useWhiteboards'
+import type { AttachRef } from '@/lib/attach'
 import { isMacDesktop } from '@/lib/hotkeys'
 import { notify as toast } from '@/lib/notify'
 import { useOnboarding } from '@/lib/onboarding/state'
-import { canPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cornerPad } from '@/lib/sidebar-corner'
 import { fullAt } from '@/lib/time'
@@ -64,55 +58,33 @@ import { cn } from '@/lib/utils'
 import type { DocSummary } from '@/rpc/bindings/method.agent.output'
 import {
   applyLibraryFilter,
+  clearSubTokens,
   clearTypeTokens,
+  DEFAULT_LIBRARY_REGISTRY,
   type FilterToken,
   formatRelativeUpdated,
+  getSubTypesForTypes,
   INITIAL_FILTER_STATE,
   type LibraryFilterState,
-  type LibraryItem,
-  type LibraryItemType,
   type LibrarySort,
   readFilterValues,
   setProjectToken,
   setUpdatedToken,
+  toggleSubToken,
   toggleTypeToken,
   TYPE_META,
   UPDATED_PRESETS,
 } from './libraryFilter'
 import { LibraryOmnibox } from './LibraryOmnibox'
-import { type LibraryRawPayload, useLibraryItems } from './useLibraryItems'
+import { type LibraryRow, rowKey } from './librarySources'
+import { useLibraryItems } from './useLibraryItems'
 
-export const TYPE_ICON: Readonly<Record<LibraryItemType, LucideIcon>> = {
-  artifact: FolderOpen,
-  knowledge: BookOpen,
-  skill: Sparkles,
-  note: StickyNote,
-  board: LayoutPanelTop,
-  whiteboard: Presentation,
-  deck: Layers,
-  terminal: Terminal,
-  notebook: Notebook,
-  ask: MessageSquareQuote,
-  meeting: Mic,
-  brief: FileText,
-}
+/** Derived icon lookup per registered `LibrarySource` type. */
+export const TYPE_ICON: Readonly<Record<string, LucideIcon>> = Object.fromEntries(
+  Object.entries(TYPE_META).map(([type, meta]) => [type, meta.icon]),
+)
 
-/** Subtle mineral tint classes per item type using existing theme palette tokens. */
-const TYPE_TINT: Readonly<Record<LibraryItemType, string>> = {
-  artifact: 'bg-[var(--project-ochre)]/14 text-[var(--project-ochre)]',
-  knowledge: 'bg-[var(--project-faience)]/14 text-[var(--project-faience)]',
-  skill: 'bg-[var(--project-plum)]/14 text-[var(--project-plum)]',
-  note: 'bg-[var(--project-sand)]/16 text-[var(--project-sand)]',
-  board: 'bg-[var(--project-umber)]/14 text-[var(--project-umber)]',
-  whiteboard: 'bg-[var(--project-lapis)]/14 text-[var(--project-lapis)]',
-  deck: 'bg-[var(--project-malachite)]/14 text-[var(--project-malachite)]',
-  terminal: 'bg-[var(--project-slate)]/16 text-[var(--project-slate)]',
-  notebook: 'bg-[var(--project-nile)]/14 text-[var(--project-nile)]',
-  ask: 'bg-[var(--project-nile)]/14 text-[var(--project-nile)]',
-  meeting: 'bg-[var(--project-carnelian)]/14 text-[var(--project-carnelian)]',
-  brief: 'bg-[var(--project-carnelian)]/14 text-[var(--project-carnelian)]',
-}
-
+const FALLBACK_TINT = 'bg-[var(--project-slate)]/16 text-[var(--project-slate)]'
 const ALL_VALUE = '__all__'
 
 /**
@@ -133,7 +105,7 @@ export function UnifiedLibrary() {
   const [filter, setFilter] = useState<LibraryFilterState>(INITIAL_FILTER_STATE)
   const [now, setNow] = useState(() => Date.now())
   const [attaching, setAttaching] = useState<AttachRef | null>(null)
-  const [launchingNode, setLaunchingNode] = useState<string | null>(null)
+  const [launchingLocalTerminal, setLaunchingLocalTerminal] = useState(false)
 
   useEffect(() => {
     useOnboarding.getState().markVisited('library')
@@ -147,12 +119,12 @@ export function UnifiedLibrary() {
     return () => window.clearInterval(id)
   }, [])
 
-  const { types: activeTypes, project: activeProject, updated: activeUpdated } = useMemo(
-    () => readFilterValues(filter.tokens),
-    [filter.tokens],
-  )
-
-  const loadMeshTerminals = activeTypes.has('terminal')
+  const {
+    types: activeTypes,
+    subs: activeSubs,
+    project: activeProject,
+    updated: activeUpdated,
+  } = useMemo(() => readFilterValues(filter.tokens), [filter.tokens])
 
   const {
     items: allItems,
@@ -161,12 +133,17 @@ export function UnifiedLibrary() {
     canSecrets,
     capabilities,
     isLoading,
-    meshTerminalsLoading,
-  } = useLibraryItems({ loadMeshTerminals })
+    loadingNotices,
+  } = useLibraryItems({ activeTypes, activeSubs })
 
   const { items: rows, counts } = useMemo(
-    () => applyLibraryFilter(allItems, filter, now),
+    () => applyLibraryFilter(allItems, filter, now, DEFAULT_LIBRARY_REGISTRY),
     [allItems, filter, now],
+  )
+
+  const activeSubTypes = useMemo(
+    () => (activeTypes.size > 0 ? getSubTypesForTypes(activeTypes, DEFAULT_LIBRARY_REGISTRY) : []),
+    [activeTypes],
   )
 
   const canRecord = useCanRecord()
@@ -184,175 +161,26 @@ export function UnifiedLibrary() {
     onError: (e) => toast.error(e instanceof Error ? e.message : String(e)),
   })
   const createDeck = useCreateDeck()
-  const createNotebook = useCreateNotebook((id) =>
-    void navigate({ to: '/notebooks/$id', params: { id }, search: { new: true } }),
+  const createNotebook = useCreateNotebook(
+    (id) => void navigate({ to: '/notebooks/$id', params: { id }, search: { new: true } }),
   )
 
   const launchLocalTerminal = () => {
     const localNode = terminalNodes(undefined)[0]!
-    if (launchingNode !== null) return
-    setLaunchingNode('self')
+    if (launchingLocalTerminal) return
+    setLaunchingLocalTerminal(true)
     void createUserTerminal(api, localNode, navigate)
       .catch((e: unknown) => toast.error(formatTerminalError(e, localNode)))
-      .finally(() => setLaunchingNode(null))
+      .finally(() => setLaunchingLocalTerminal(false))
   }
 
-  // Deletion mutation for types that have cheap direct RPC deletion
   const deleteItemMut = useMutation({
-    mutationFn: async (item: LibraryItem) => {
-      const raw = item.raw as LibraryRawPayload | undefined
-      if (!raw) return
-      switch (raw.kind) {
-        case 'note':
-        case 'board':
-          await api.doc_delete(raw.doc.id)
-          void qc.invalidateQueries({ queryKey: queryKeys.notes })
-          break
-        case 'whiteboard':
-          await api.doc_delete(raw.doc.id)
-          void qc.invalidateQueries({ queryKey: whiteboardsKey })
-          break
-        case 'deck':
-          await api.doc_delete(raw.deck.id)
-          void qc.invalidateQueries({ queryKey: decksKey })
-          break
-        case 'meeting':
-          await api.meeting_delete(raw.meeting.id)
-          void qc.invalidateQueries({ queryKey: queryKeys.meetings })
-          break
-        case 'brief':
-          await api.brief_delete(raw.brief.id)
-          void qc.invalidateQueries({ queryKey: queryKeys.briefs })
-          break
-      }
+    mutationFn: async (item: LibraryRow) => {
+      await item.onDelete?.()
     },
     onSuccess: (_res, item) => toast(`Deleted ${item.title}`),
     onError: (e) => toast.error(e instanceof Error ? e.message : String(e)),
   })
-
-  /** Open an item using the exact existing route / handler for its type. */
-  const openItem = (item: LibraryItem) => {
-    const raw = item.raw as LibraryRawPayload | undefined
-    switch (item.type) {
-      case 'artifact':
-        void navigate({ to: '/artifacts/$callId', params: { callId: item.id } })
-        return
-      case 'knowledge':
-        void navigate({ to: '/knowledge/$', params: { _splat: item.id } })
-        return
-      case 'skill':
-        void navigate({ to: '/skills/$name', params: { name: item.id } })
-        return
-      case 'note':
-      case 'board':
-        void navigate({ to: '/notes/$id', params: { id: item.id } })
-        return
-      case 'whiteboard':
-        void navigate({ to: '/whiteboards/$id', params: { id: item.id } })
-        return
-      case 'deck':
-        void navigate({ to: '/decks/$id', params: { id: item.id } })
-        return
-      case 'notebook':
-        void navigate({ to: '/notebooks/$id', params: { id: item.id } })
-        return
-      case 'ask':
-        void navigate({ to: '/ask/$session', params: { session: item.id } })
-        return
-      case 'meeting':
-        void navigate({ to: '/meetings/$id', params: { id: item.id } })
-        return
-      case 'brief':
-        void navigate({ to: '/meetings/briefs', search: { id: item.id } })
-        return
-      case 'terminal':
-        if (raw?.kind === 'terminal-session') {
-          openTerminalPane(raw.terminal, navigate)
-        } else if (raw?.kind === 'terminal-node') {
-          if (!raw.node.reachable || launchingNode !== null) return
-          const key = raw.node.self ? 'self' : raw.node.id
-          setLaunchingNode(key)
-          void createUserTerminal(api, raw.node, navigate)
-            .catch((e: unknown) => toast.error(formatTerminalError(e, raw.node)))
-            .finally(() => setLaunchingNode(null))
-        }
-    }
-  }
-
-  const popoutItem = (item: LibraryItem) => {
-    const raw = item.raw as LibraryRawPayload | undefined
-    if (!raw) return
-    switch (raw.kind) {
-      case 'note':
-      case 'board':
-        void openPopout({ kind: 'note', doc: raw.doc.id })
-        break
-      case 'whiteboard':
-        void openPopout({ kind: 'page', path: `/whiteboards/${encodeURIComponent(raw.doc.id)}` })
-        break
-      case 'deck':
-        void openPopout({ kind: 'deck', deck: raw.deck.id, title: raw.deck.title || 'Untitled Deck' })
-        break
-      case 'artifact':
-        void openPopout({ kind: 'artifact', callId: raw.artifact.call_id })
-        break
-      case 'notebook':
-        void openPopout({ kind: 'page', path: `/notebooks/${encodeURIComponent(raw.notebook.doc.id)}` })
-        break
-      case 'meeting':
-        void openPopout({ kind: 'page', path: `/meetings/${encodeURIComponent(raw.meeting.id)}` })
-        break
-      case 'terminal-session':
-        void openPopout({
-          kind: 'node-terminal',
-          engine: raw.terminal.engine,
-          shell: raw.terminal.shell,
-          name: raw.terminal.name,
-        })
-        break
-    }
-  }
-
-  const canPopoutItem = (item: LibraryItem): boolean => {
-    if (!canPopout()) return false
-    const raw = item.raw as LibraryRawPayload | undefined
-    if (!raw) return false
-    return (
-      raw.kind === 'note' ||
-      raw.kind === 'board' ||
-      raw.kind === 'whiteboard' ||
-      raw.kind === 'deck' ||
-      raw.kind === 'artifact' ||
-      raw.kind === 'notebook' ||
-      raw.kind === 'meeting' ||
-      raw.kind === 'terminal-session'
-    )
-  }
-
-  const attachRefFor = (item: LibraryItem): AttachRef | null => {
-    const raw = item.raw as LibraryRawPayload | undefined
-    if (!raw) return null
-    if (raw.kind === 'note' || raw.kind === 'board') return toRef({ kind: 'note', doc: raw.doc })
-    if (raw.kind === 'knowledge') return toRef({ kind: 'knowledge', meta: raw.meta })
-    if (raw.kind === 'whiteboard') return toRef({ kind: 'whiteboard', doc: raw.doc })
-    if (raw.kind === 'artifact') return toRef({ kind: 'artifact', artifact: raw.artifact })
-    if (raw.kind === 'meeting') return toRef({ kind: 'meeting', meeting: raw.meeting })
-    if (raw.kind === 'terminal-session') return toRef({ kind: 'terminal', terminal: raw.terminal })
-    return null
-  }
-
-  const canDeleteItem = (item: LibraryItem): boolean => {
-    const raw = item.raw as LibraryRawPayload | undefined
-    if (!raw) return false
-    return (
-      raw.kind === 'note' ||
-      raw.kind === 'board' ||
-      raw.kind === 'whiteboard' ||
-      raw.kind === 'deck' ||
-      raw.kind === 'meeting' ||
-      raw.kind === 'brief'
-    )
-  }
 
   const setTokens = (tokens: FilterToken[]) => setFilter((prev) => ({ ...prev, tokens }))
   const setText = (text: string) => setFilter((prev) => ({ ...prev, text }))
@@ -392,6 +220,7 @@ export function UnifiedLibrary() {
           text={filter.text}
           availableTypes={availableTypes}
           projects={projects}
+          registry={DEFAULT_LIBRARY_REGISTRY}
           onTokensChange={setTokens}
           onTextChange={setText}
         />
@@ -457,7 +286,7 @@ export function UnifiedLibrary() {
                   </DropdownMenuItem>
                 )}
                 {capabilities.terminal && (
-                  <DropdownMenuItem disabled={launchingNode !== null} onSelect={launchLocalTerminal}>
+                  <DropdownMenuItem disabled={launchingLocalTerminal} onSelect={launchLocalTerminal}>
                     <Terminal /> New terminal
                   </DropdownMenuItem>
                 )}
@@ -489,7 +318,7 @@ export function UnifiedLibrary() {
           type="button"
           data-type-chip="all"
           aria-pressed={activeTypes.size === 0}
-          onClick={() => setTokens(clearTypeTokens(filter.tokens))}
+          onClick={() => setTokens(clearSubTokens(clearTypeTokens(filter.tokens)))}
           className={cn(
             'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
             activeTypes.size === 0
@@ -502,7 +331,9 @@ export function UnifiedLibrary() {
         </button>
 
         {availableTypes.map((type) => {
-          const Icon = TYPE_ICON[type]
+          const meta = TYPE_META[type]
+          const Icon = meta?.icon ?? FileText
+          const label = meta?.plural ?? type
           const on = activeTypes.has(type)
           return (
             <button
@@ -519,15 +350,41 @@ export function UnifiedLibrary() {
               )}
             >
               <Icon className="size-3.5 shrink-0" aria-hidden />
-              <span>{TYPE_META[type].plural}</span>
-              <span className="text-[11px] opacity-75 tabular-nums">{counts.byType[type]}</span>
+              <span>{label}</span>
+              <span className="text-[11px] opacity-75 tabular-nums">{counts.byType[type] ?? 0}</span>
             </button>
           )
         })}
       </div>
 
-      {/* Design A secondary filter strip: Project, Updated, Reset, count, Sort */}
+      {/* Design A secondary filter strip: Sub-type pills (when applicable), Project, Updated, Reset, count, Sort */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle bg-layer-1/60 px-3 py-1.5">
+        {activeSubTypes.length > 0 && (
+          <div role="group" aria-label="Filter by sub-type" data-library-sub-chips className="flex items-center gap-1">
+            {activeSubTypes.map((st) => {
+              const on = activeSubs.has(st.value)
+              return (
+                <button
+                  key={st.value}
+                  type="button"
+                  data-sub-chip={st.value}
+                  aria-pressed={on}
+                  onClick={() => setTokens(toggleSubToken(filter.tokens, st.value))}
+                  className={cn(
+                    'inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-[11.5px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                    on
+                      ? 'border-[var(--fg-accent)] bg-[var(--fg-accent)]/12 font-semibold text-[var(--fg-accent)]'
+                      : 'border-border-subtle bg-layer-1 text-fg-secondary hover:bg-layer-2 hover:text-foreground',
+                  )}
+                >
+                  <span>{st.label}</span>
+                  <span className="text-[10.5px] opacity-75 tabular-nums">{counts.bySub[st.value] ?? 0}</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+
         <Select
           value={activeProject ?? ALL_VALUE}
           onValueChange={(v) => setTokens(setProjectToken(filter.tokens, v === ALL_VALUE ? null : v))}
@@ -633,32 +490,32 @@ export function UnifiedLibrary() {
         ) : (
           <ul className="divide-y divide-border-subtle/70">
             {rows.map((item) => {
-              const Icon = TYPE_ICON[item.type]
-              const attachRef = attachRefFor(item)
-              const allowPopout = canPopoutItem(item)
-              const allowDelete = canDeleteItem(item)
-              const isDeck = item.type === 'deck'
-              const isNodeBusy =
-                item.type === 'terminal' &&
-                (item.raw as LibraryRawPayload | undefined)?.kind === 'terminal-node' &&
-                launchingNode === ((item.raw as Extract<LibraryRawPayload, { kind: 'terminal-node' }>).node.self ? 'self' : item.id)
+              const meta = TYPE_META[item.type]
+              const Icon = meta?.icon ?? FileText
+              const singular = meta?.singular ?? item.type
+              const tint = meta?.tint ?? FALLBACK_TINT
+              const key = rowKey(item)
+              const attachRef = item.attachRef ?? null
+              const allowPopout = Boolean(item.popout)
+              const allowDelete = Boolean(item.onDelete)
 
               return (
                 <li
-                  key={item.key}
-                  data-library-row={item.key}
+                  key={key}
+                  data-library-row={key}
                   data-library-type={item.type}
+                  data-library-sub={item.sub || undefined}
                   className="group relative grid grid-cols-[28px_minmax(0,1fr)_auto_32px] items-center gap-2.5 px-3 py-2 transition-colors hover:bg-layer-2/70 @md:grid-cols-[28px_minmax(0,1.5fr)_110px_76px_32px] @xl:grid-cols-[28px_minmax(0,1.5fr)_minmax(0,1fr)_120px_76px_32px]"
                 >
                   {/* Type icon badge */}
                   <span
-                    title={TYPE_META[item.type].singular}
+                    title={singular}
                     className={cn(
                       'inline-flex size-7 shrink-0 items-center justify-center rounded-md',
-                      TYPE_TINT[item.type],
+                      tint,
                     )}
                   >
-                    {isNodeBusy ? (
+                    {item.busy ? (
                       <Loader2 className="size-3.5 animate-spin" aria-hidden />
                     ) : (
                       <Icon className="size-3.5" aria-hidden />
@@ -668,18 +525,16 @@ export function UnifiedLibrary() {
                   {/* Clickable title + small type & status pills */}
                   <button
                     type="button"
-                    onClick={() => openItem(item)}
+                    onClick={() => item.open()}
                     className="flex min-w-0 items-center gap-2 text-left outline-none focus-visible:underline"
                   >
                     <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
                       {item.title}
                     </span>
                     <span className="shrink-0 rounded-full border border-border-subtle bg-layer-1 px-1.5 py-0.5 text-[10.5px] leading-none text-fg-secondary">
-                      {item.subLabel && item.subLabel !== item.type
-                        ? `${TYPE_META[item.type].singular} · ${item.subLabel}`
-                        : TYPE_META[item.type].singular}
+                      {item.sub && item.sub !== item.type ? `${singular} · ${item.sub}` : singular}
                     </span>
-                    {item.statusLabel && (
+                    {item.badge && (
                       <span
                         className={cn(
                           'hidden shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10.5px] leading-none font-medium @sm:inline-flex',
@@ -695,7 +550,7 @@ export function UnifiedLibrary() {
                         {item.statusTone === 'live' && (
                           <span className="size-1.5 rounded-full bg-current" aria-hidden />
                         )}
-                        {item.statusLabel}
+                        {item.badge}
                       </span>
                     )}
                   </button>
@@ -715,7 +570,7 @@ export function UnifiedLibrary() {
                       <button
                         type="button"
                         title={`Filter by project ${item.project}`}
-                        onClick={() => setTokens(setProjectToken(filter.tokens, item.project))}
+                        onClick={() => setTokens(setProjectToken(filter.tokens, item.project ?? null))}
                         className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-xs text-fg-secondary hover:bg-layer-2 hover:text-foreground"
                       >
                         <ProjectIcon project={item.project} className="size-3 shrink-0" />
@@ -729,9 +584,9 @@ export function UnifiedLibrary() {
                   {/* Relative updated time */}
                   <div
                     className="shrink-0 text-right text-xs text-fg-tertiary tabular-nums"
-                    title={item.updatedMs ? fullAt(item.updatedMs) : undefined}
+                    title={item.updatedAt ? fullAt(item.updatedAt) : undefined}
                   >
-                    {formatRelativeUpdated(item.updatedMs, now)}
+                    {formatRelativeUpdated(item.updatedAt, now)}
                   </div>
 
                   {/* Row overflow menu */}
@@ -748,11 +603,11 @@ export function UnifiedLibrary() {
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        <DropdownMenuItem onSelect={() => openItem(item)}>
+                        <DropdownMenuItem onSelect={() => item.open()}>
                           <ExternalLink /> Open
                         </DropdownMenuItem>
                         {allowPopout && (
-                          <DropdownMenuItem onSelect={() => popoutItem(item)}>
+                          <DropdownMenuItem onSelect={() => item.popout?.()}>
                             <AppWindow /> Open in new window
                           </DropdownMenuItem>
                         )}
@@ -761,11 +616,11 @@ export function UnifiedLibrary() {
                             <Paperclip /> Attach to chat…
                           </DropdownMenuItem>
                         )}
-                        {isDeck && (
+                        {item.copyIdToast && (
                           <DropdownMenuItem
                             onSelect={() => {
                               void navigator.clipboard?.writeText(item.id)
-                              toast('Copied Deck ID')
+                              toast(item.copyIdToast!)
                             }}
                           >
                             <Copy /> Copy ID
@@ -792,12 +647,12 @@ export function UnifiedLibrary() {
           </ul>
         )}
 
-        {meshTerminalsLoading && (
-          <div className="flex items-center justify-center gap-2 py-3 text-xs text-fg-tertiary">
+        {loadingNotices.map((notice) => (
+          <div key={notice} className="flex items-center justify-center gap-2 py-3 text-xs text-fg-tertiary">
             <Loader2 className="size-3.5 animate-spin" aria-hidden />
-            <span>Loading mesh terminal nodes…</span>
+            <span>{notice}</span>
           </div>
-        )}
+        ))}
       </div>
     </article>
   )

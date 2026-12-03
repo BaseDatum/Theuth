@@ -4,42 +4,48 @@ import { act, createElement as h, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { LIBRARY_TYPES, type LibraryItem } from './libraryFilter'
+import { LIBRARY_TYPES } from './libraryFilter'
+import type { LibraryRow } from './librarySources'
 import type { UseLibraryItemsOptions, UseLibraryItemsResult } from './useLibraryItems'
 
 const NOW = new Date(2026, 11, 3, 15, 0, 0).getTime()
 
-const MOCK_ITEMS: LibraryItem[] = [
+const mocks = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  terminalActiveCalls: [] as boolean[],
+  canSecrets: true,
+}))
+
+const MOCK_ITEMS: LibraryRow[] = [
   {
     key: 'note:n1',
     id: 'n1',
     type: 'note',
     title: 'Unified Library Plan',
     project: 'theuth',
-    updatedMs: NOW - 10 * 60_000,
-    raw: { kind: 'note', doc: { id: 'n1', title: 'Unified Library Plan', kind: 'note', updated_ms: NOW - 10 * 60_000, created_ms: NOW - 10 * 60_000, bytes: 120, project: 'theuth' } },
+    updatedAt: NOW - 10 * 60_000,
+    open: () => void mocks.navigate({ to: '/notes/$id', params: { id: 'n1' } }),
   },
   {
     key: 'artifact:call-1',
     id: 'call-1',
     type: 'artifact',
+    sub: 'pdf',
     title: 'Latency Benchmark PDF',
-    subLabel: 'pdf',
     meta: '9 pages · 412 KB',
     project: 'infra',
-    updatedMs: NOW - 60 * 60_000,
-    raw: { kind: 'artifact', artifact: { call_id: 'call-1', title: 'Latency Benchmark PDF', name: 'latency.pdf', kind: 'pdf', bytes: 421888, version: 2, created_at: Math.floor((NOW - 60 * 60_000) / 1000) } },
+    updatedAt: NOW - 60 * 60_000,
+    open: () => void mocks.navigate({ to: '/artifacts/$callId', params: { callId: 'call-1' } }),
   },
   {
     key: 'knowledge:decisions/library',
     id: 'decisions/library',
     type: 'knowledge',
+    sub: 'decision',
     title: 'Collapse Library Tabs',
-    subLabel: 'decision',
     meta: 'decisions/library · fresh',
-    project: null,
-    updatedMs: NOW - 2 * 60 * 60_000,
-    raw: { kind: 'knowledge', meta: { id: 'decisions/library', title: 'Collapse Library Tabs', type: 'decision' } },
+    updatedAt: NOW - 2 * 60 * 60_000,
+    open: () => void mocks.navigate({ to: '/knowledge/$', params: { _splat: 'decisions/library' } }),
   },
   {
     key: 'meeting:m1',
@@ -48,8 +54,8 @@ const MOCK_ITEMS: LibraryItem[] = [
     title: 'Design Critique',
     meta: 'Zoom · 34 min',
     project: 'theuth',
-    updatedMs: NOW - 3 * 60 * 60_000,
-    raw: { kind: 'meeting', meeting: { id: 'm1', title: 'Design Critique' } },
+    updatedAt: NOW - 3 * 60 * 60_000,
+    open: () => void mocks.navigate({ to: '/meetings/$id', params: { id: 'm1' } }),
   },
   {
     key: 'brief:b1',
@@ -57,9 +63,8 @@ const MOCK_ITEMS: LibraryItem[] = [
     type: 'brief',
     title: 'Acme Security Brief',
     meta: 'used 3x',
-    project: null,
-    updatedMs: NOW - 4 * 60 * 60_000,
-    raw: { kind: 'brief', brief: { id: 'b1', title: 'Acme Security Brief' } },
+    updatedAt: NOW - 4 * 60 * 60_000,
+    open: () => void mocks.navigate({ to: '/meetings/briefs', search: { id: 'b1' } }),
   },
   {
     key: 'note:n2',
@@ -67,16 +72,10 @@ const MOCK_ITEMS: LibraryItem[] = [
     type: 'note',
     title: 'Release Checklist',
     project: 'infra',
-    updatedMs: NOW - 24 * 60 * 60_000,
-    raw: { kind: 'note', doc: { id: 'n2', title: 'Release Checklist', kind: 'note', updated_ms: NOW - 24 * 60 * 60_000, created_ms: NOW - 24 * 60 * 60_000, bytes: 80, project: 'infra' } },
+    updatedAt: NOW - 24 * 60 * 60_000,
+    open: () => void mocks.navigate({ to: '/notes/$id', params: { id: 'n2' } }),
   },
 ]
-
-const mocks = vi.hoisted(() => ({
-  navigate: vi.fn(),
-  loadMeshCalls: [] as boolean[],
-  canSecrets: true,
-}))
 
 vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<object>()),
@@ -88,10 +87,36 @@ vi.mock('@tanstack/react-router', async (original) => ({
 }))
 
 vi.mock('@/components/library/useLibraryItems', () => ({
-  useLibraryItems: (opts: UseLibraryItemsOptions): UseLibraryItemsResult => {
-    mocks.loadMeshCalls.push(opts.loadMeshTerminals)
+  useLibraryItems: (opts: UseLibraryItemsOptions = {}): UseLibraryItemsResult => {
+    const terminalSelected = Boolean(opts.activeTypes?.has('terminal'))
+    mocks.terminalActiveCalls.push(terminalSelected)
     return {
-      items: MOCK_ITEMS,
+      items: terminalSelected
+        ? [
+            ...MOCK_ITEMS,
+            {
+              key: 'terminal:session:local:1',
+              id: 'local:1',
+              type: 'terminal',
+              sub: 'live',
+              title: 'local — zsh',
+              updatedAt: NOW - 60_000,
+              statusTone: 'live',
+              badge: 'active',
+              open: () => void mocks.navigate({ to: '/terminals' }),
+            },
+            {
+              key: 'terminal:node:self',
+              id: 'self',
+              type: 'terminal',
+              sub: 'node',
+              title: 'mac-studio',
+              updatedAt: 0,
+              badge: 'reachable',
+              open: () => {},
+            },
+          ]
+        : MOCK_ITEMS,
       availableTypes: [...LIBRARY_TYPES],
       projects: ['infra', 'theuth'],
       canSecrets: mocks.canSecrets,
@@ -107,7 +132,7 @@ vi.mock('@/components/library/useLibraryItems', () => ({
       },
       isLoading: false,
       isFetching: false,
-      meshTerminalsLoading: false,
+      loadingNotices: [],
     }
   },
 }))
@@ -190,7 +215,7 @@ function setInputValue(input: HTMLInputElement, value: string) {
 
 beforeEach(() => {
   mocks.navigate.mockReset()
-  mocks.loadMeshCalls = []
+  mocks.terminalActiveCalls = []
   mocks.canSecrets = true
 })
 
@@ -328,7 +353,7 @@ describe('UnifiedLibrary', () => {
     expect(host.querySelector('[data-type-chip="note"]')?.textContent).toContain('0')
   })
 
-  test('clicking rows navigates using existing per-type routes', async () => {
+  test('clicking rows invokes row.open() for each type', async () => {
     const host = await mountLibrary()
 
     const clickRow = async (key: string) => {
@@ -352,12 +377,29 @@ describe('UnifiedLibrary', () => {
     expect(mocks.navigate).toHaveBeenLastCalledWith({ to: '/meetings/briefs', search: { id: 'b1' } })
   })
 
-  test('loads mesh terminal nodes lazily only when the Terminals chip is active', async () => {
+  test('selects Terminals chip lazily, shows derived sub-type pills, and filters by sub:live', async () => {
     const host = await mountLibrary()
-    expect(mocks.loadMeshCalls[mocks.loadMeshCalls.length - 1]).toBe(false)
+    expect(mocks.terminalActiveCalls[mocks.terminalActiveCalls.length - 1]).toBe(false)
+    expect(host.querySelector('[data-library-sub-chips]')).toBeNull()
 
     const termChip = host.querySelector<HTMLButtonElement>('[data-type-chip="terminal"]')!
     await act(async () => termChip.click())
-    expect(mocks.loadMeshCalls[mocks.loadMeshCalls.length - 1]).toBe(true)
+    expect(mocks.terminalActiveCalls[mocks.terminalActiveCalls.length - 1]).toBe(true)
+
+    // Sub-type pills derived from terminalsSource.subTypes appear automatically
+    const liveSub = host.querySelector<HTMLButtonElement>('[data-sub-chip="live"]')!
+    expect(liveSub).not.toBeNull()
+    expect(host.querySelectorAll('[data-library-row]')).toHaveLength(2)
+
+    await act(async () => liveSub.click())
+    expect(host.querySelector('[data-library-token="sub:live"]')).not.toBeNull()
+    expect([...host.querySelectorAll('[data-library-row]')].map((r) => r.getAttribute('data-library-row'))).toEqual([
+      'terminal:session:local:1',
+    ])
+
+    // Clicking All clears both type and sub tokens
+    const allChip = host.querySelector<HTMLButtonElement>('[data-type-chip="all"]')!
+    await act(async () => allChip.click())
+    expect(host.querySelectorAll('[data-library-token]')).toHaveLength(0)
   })
 })

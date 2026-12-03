@@ -2,15 +2,18 @@ import { Check, Search, X } from 'lucide-react'
 import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import {
+  DEFAULT_LIBRARY_REGISTRY,
   extractCompletedTokenOnSpace,
   type FilterToken,
   getOmniboxSuggestions,
   type LibraryItemType,
+  type LibraryRegistry,
   type OmniboxSuggestion,
   parseSingleToken,
   removeTokenAt,
   replaceTrailingFragment,
   stripTrailingFragment,
+  toggleSubToken,
   toggleTypeToken,
   upsertToken,
 } from './libraryFilter'
@@ -20,20 +23,23 @@ export type LibraryOmniboxProps = {
   text: string
   availableTypes: readonly LibraryItemType[]
   projects: readonly string[]
+  registry?: LibraryRegistry
   onTokensChange(tokens: FilterToken[]): void
   onTextChange(text: string): void
   className?: string
 }
 
 /**
- * Design C command-style omnibox: single input accepting free text plus structured `type:`, `project:`,
- * and `updated:` tokens rendered as removable chips, with keyboard-navigable autocomplete suggestions.
+ * Design C command-style omnibox: single input accepting free text plus structured `type:`, `sub:`,
+ * `project:`, and `updated:` tokens rendered as removable chips, with keyboard-navigable autocomplete
+ * suggestions derived from `librarySources`.
  */
 export function LibraryOmnibox({
   tokens,
   text,
   availableTypes,
   projects,
+  registry = DEFAULT_LIBRARY_REGISTRY,
   onTokensChange,
   onTextChange,
   className,
@@ -52,13 +58,18 @@ export function LibraryOmnibox({
         tokens,
         availableTypes,
         projects,
+        registry,
       }),
-    [text, tokens, availableTypes, projects],
+    [text, tokens, availableTypes, projects, registry],
   )
 
-  // Open automatically when focused and typing a token key (`type:`, `project:`, `updated:`) or matching prefix.
-  const hasColonFragment = /(?:^|\s)(?:type|project|updated):[^\s]*$/i.test(text)
-  const dropdownOpen = focused && !dismissed && suggestions.length > 0 && (hasColonFragment || text.trim() === '' || suggestions.some((s) => s.kind === 'prefix'))
+  // Open automatically when focused and typing a token key (`type:`, `sub:`, `project:`, `updated:`) or matching prefix.
+  const hasColonFragment = /(?:^|\s)(?:type|sub|project|updated):[^\s]*$/i.test(text)
+  const dropdownOpen =
+    focused &&
+    !dismissed &&
+    suggestions.length > 0 &&
+    (hasColonFragment || text.trim() === '' || suggestions.some((s) => s.kind === 'prefix'))
 
   const clampedIndex = suggestions.length === 0 ? -1 : Math.min(activeIndex, suggestions.length - 1)
 
@@ -79,7 +90,9 @@ export function LibraryOmnibox({
     const nextTokens =
       sug.token.kind === 'type' && sug.active
         ? toggleTypeToken(tokens, sug.token.value)
-        : upsertToken(tokens, sug.token)
+        : sug.token.kind === 'sub' && sug.active
+          ? toggleSubToken(tokens, sug.token.value)
+          : upsertToken(tokens, sug.token)
     onTokensChange(nextTokens)
     onTextChange(stripTrailingFragment(text))
     setActiveIndex(0)
@@ -89,7 +102,7 @@ export function LibraryOmnibox({
 
   const handleInputChange = (raw: string) => {
     setDismissed(false)
-    const completed = extractCompletedTokenOnSpace(raw)
+    const completed = extractCompletedTokenOnSpace(raw, registry)
     if (completed) {
       onTokensChange(upsertToken(tokens, completed.token))
       onTextChange(completed.remaining)
@@ -143,7 +156,7 @@ export function LibraryOmnibox({
       if (trimmed) {
         const lastSpace = trimmed.lastIndexOf(' ')
         const tail = lastSpace >= 0 ? trimmed.slice(lastSpace + 1) : trimmed
-        const parsed = parseSingleToken(tail)
+        const parsed = parseSingleToken(tail, registry)
         if (parsed) {
           e.preventDefault()
           onTokensChange(upsertToken(tokens, parsed))
@@ -183,7 +196,9 @@ export function LibraryOmnibox({
         onClick={() => inputRef.current?.focus()}
         className={cn(
           'flex min-h-9 w-full cursor-text flex-wrap items-center gap-1 rounded-[10px] border bg-layer-1 px-2.5 py-1 transition-colors',
-          focused ? 'border-[var(--fg-accent)] ring-2 ring-[var(--fg-accent)]/15' : 'border-border-subtle hover:border-border-default',
+          focused
+            ? 'border-[var(--fg-accent)] ring-2 ring-[var(--fg-accent)]/15'
+            : 'border-border-subtle hover:border-border-default',
         )}
       >
         <Search className="mr-0.5 size-3.5 shrink-0 text-fg-tertiary" aria-hidden />
@@ -219,7 +234,9 @@ export function LibraryOmnibox({
           aria-label="Search library"
           aria-autocomplete="list"
           aria-activedescendant={dropdownOpen && clampedIndex >= 0 ? `${listboxId}-opt-${clampedIndex}` : undefined}
-          placeholder={tokens.length > 0 ? 'Filter title or add token…' : 'Search library or filter (type: project: updated:)…'}
+          placeholder={
+            tokens.length > 0 ? 'Filter title or add token…' : 'Search library or filter (type: project: updated:)…'
+          }
           spellCheck={false}
           className="h-6 min-w-[110px] flex-1 bg-transparent px-1 text-[13px] text-foreground placeholder:text-fg-tertiary outline-none"
           onFocus={() => {
