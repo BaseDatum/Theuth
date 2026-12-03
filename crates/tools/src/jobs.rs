@@ -4040,7 +4040,33 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn setup_error_settles_admission() {
         use crate::activity::test_sink::Seen;
-        let (fx, ledger, seen) = certified(Duration::from_secs(3), Duration::from_secs(60)).await;
+        let guard = crate::test_dir("jobs");
+        let dir = guard.path().to_path_buf();
+        let rt = Runtime::new(figment::Figment::new(), dir.clone());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let rec = Recorder::spawn_with_mailbox(
+            Recorder(Arc::clone(&events)),
+            runtime::subscriber_mailbox(),
+        );
+        rt.subscribe::<Recorder, JobEvent>(&rec).await;
+        let reminder_events = Arc::new(Mutex::new(Vec::new()));
+        let mut actor = Jobs::new(rt, Duration::from_secs(3), Duration::from_secs(60));
+        // Disable durable terminal history so `setup()` attempts to create the legacy
+        // `<dir>/jobs/<session>/j1.log` path and fails on the file planted at `<dir>/jobs`.
+        actor.history_config.enabled = false;
+        let ownership = Arc::clone(&actor.ownership);
+        let jobs = Jobs::spawn_with_mailbox(actor, runtime::subscriber_mailbox());
+        lock(&OWNERSHIP_MAP).insert(jobs.id(), ownership);
+        let fx = Fx {
+            jobs,
+            session: SessionId::new(),
+            dir,
+            events,
+            reminder_events,
+            _guard: guard,
+        };
+        let (ledger, sink, seen) = crate::activity::test_sink::spawn(None);
+        fx.jobs.ask(InstallActivity(sink)).await.unwrap();
         // The jobs dir is a file: `create_dir_all` fails before anything spawns.
         std::fs::write(fx.dir.join("jobs"), b"").unwrap();
         let StartReply::Done(out) = spawn_job(&fx, "echo never").await else {
@@ -4498,7 +4524,11 @@ pub(crate) mod tests {
         assert_eq!((first.state, first.exit.clone()), (JobState::Running, None));
         assert_eq!(first.kind, JobKind::Shell);
         assert_eq!(first.id.0, "j1");
-        assert!(first.log.as_ref().unwrap().ends_with("j1.log"));
+        assert!(
+            first.log.as_ref().unwrap().ends_with("raw.log"),
+            "{:?}",
+            first.log
+        );
         let last = &rows.last().unwrap().0;
         assert_eq!(last.state, JobState::Settled);
         assert_eq!(last.exit, Some(JobExit::Exited(3)));
@@ -4776,7 +4806,7 @@ pub(crate) mod tests {
         let got = scan_marks(
             &mut carry,
             100,
-            b"\x1b]133;A\x1b\\\x1b]133;D;-1\x1b\\\x1b]7;file://h/x\x1b\\\x1b]0;title\x07\x1b]133;B\x07\x1b[31m",
+            b"\x1b]133;A\x1b\\\x1b]133;D;-1\x1b\\\x1b]7;file://h/x\x1b\\\x1b]0;title\x07\x1b]133;B\x07\x1b]133;Z\x07\x1b[31m",
         );
         assert_eq!(
             got,
@@ -4784,6 +4814,7 @@ pub(crate) mod tests {
                 mark(MarkKind::Ready, None, None, 100),
                 mark(MarkKind::End, Some(-1), None, 109),
                 mark(MarkKind::Cwd, None, Some("/x"), 121),
+                mark(MarkKind::PromptEnd, None, None, 147),
             ]
         );
         assert!(carry.is_empty());
