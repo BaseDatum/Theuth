@@ -1,5 +1,5 @@
 import { Capability, Unavailable, useSupported, useQuerySupport } from '@/rpc/capabilities'
-import { privateRequirements, endlessRequirements } from './requirements'
+import { privateRequirements, endlessRequirements, logRequirements } from './requirements'
 import { useQuery } from '@tanstack/react-query'
 import { type UseNavigateResult, useNavigate } from '@tanstack/react-router'
 import { Check, ChevronDown, ChevronRight, Folder, HatGlasses, Loader2 } from 'lucide-react'
@@ -525,6 +525,7 @@ export function NewChat({
   onUncreated?(session: string): void
 }) {
   const canQuery2 = useSupported(endlessRequirements)
+  const canLog = useSupported(logRequirements)
   // The `/new` route's own window key (a draft pane keys on its draft id): one New chat window per page shown.
   const [mountKey] = useState(() => crypto.randomUUID())
   const privateSupported = useSupported(privateRequirements)
@@ -554,6 +555,7 @@ export function NewChat({
   }, [preset])
   const endlessSettings = useQuery({ enabled: canQuery2, queryKey: queryKeys.endlessSettings, queryFn: () => api.endless_settings_get() })
   const endlessOn = caps.can('sessionMemory') && (create?.memory ? create.memory === 'endless' : canQuery2 && (endlessSettings.data?.default_chat ?? false))
+  const logOn = caps.can('sessionMemory') && !priv && create?.memory === 'log'
   const draft: DraftCreate = {
     private: priv,
     project: project?.trim() || null,
@@ -571,11 +573,11 @@ export function NewChat({
         <EclipseMark className="mx-auto mb-5 size-16" duration={24} />
         <h1 className="mb-6 text-center text-[28px] leading-9 font-semibold">Where should we begin?</h1>
         {/* 215 C3: the draft's model picker lives at the left of the composer's top row (`ComposerModel`), which also answers `/model`. */}
-        {(priv && !privateSupported) || (endlessOn && !canQuery2) ? <Unavailable /> : <Composer session={null} pane={pane} draftCreate={draft} onCreated={onCreated} onUncreated={onUncreated} />}
+        {(priv && !privateSupported) || (endlessOn && !canQuery2) || (logOn && !canLog) ? <Unavailable /> : <Composer session={null} pane={pane} draftCreate={draft} onCreated={onCreated} onUncreated={onUncreated} />}
         <CreateOptions
           priv={priv}
           onPriv={(v) => {
-            setCreate({ retention: v ? 'private' : 'durable', view: v ? VIEW : null, ...(v ? { advisor: null } : {}) })
+            setCreate({ retention: v ? 'private' : 'durable', view: v ? VIEW : null, ...(v ? { advisor: null, ...(create?.memory === 'log' ? { memory: undefined } : {}) } : {}) })
             // A private chat's tree is owned by this window's view (51 §4.3): it starts here.
             if (v) useDraftTarget.getState().set({ engine: null, cwd: null })
           }}
@@ -583,6 +585,8 @@ export function NewChat({
           onProject={(project) => setCreate({ project })}
           endless={endlessOn}
           onEndless={(on) => setCreate({ memory: on ? 'endless' : 'epochs' })}
+          log={logOn}
+          onLog={(on) => setCreate({ memory: on ? 'log' : 'epochs' })}
           harness={harness}
           settings={endlessSettings.data}
           syncingNote={syncingNote}
@@ -690,6 +694,8 @@ export function CreateOptions({
   onProject,
   endless,
   onEndless,
+  log = false,
+  onLog,
   harness = null,
   settings,
   syncingNote,
@@ -701,6 +707,8 @@ export function CreateOptions({
   onProject(v: string | null): void
   endless: boolean
   onEndless(v: boolean): void
+  log?: boolean
+  onLog?(v: boolean): void
   harness?: string | null
   settings: EndlessConfig | undefined
   syncingNote?: string | null
@@ -763,6 +771,22 @@ export function CreateOptions({
             <li>zoom and recall bring any past message back word for word.</li>
           </ul>
           <p className="mt-2 text-xs text-fg-tertiary">Compactor: {compactor}</p>
+        </div>
+      )}
+      {allowEndless && log && !priv && (
+        <div className="mt-3 rounded-xl border border-border-subtle bg-muted/40 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-medium">Log mode</p>
+            {onLog && (
+              <Button size="xs" variant="ghost" onClick={() => onLog(false)}>
+                Switch to epochs
+              </Button>
+            )}
+          </div>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-fg-secondary">
+            <li>Older turns leave the window verbatim in the local index and are represented by deterministic markers; no summary model runs.</li>
+            <li>Full-text and trigram search bring any past message back word for word.</li>
+          </ul>
         </div>
       )}
       {allowPrivate && priv && (

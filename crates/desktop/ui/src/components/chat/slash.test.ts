@@ -233,6 +233,25 @@ test('/endless is a hidden alias of /fractal: it runs, the popup lists only /fra
   expect(slashMenu('/en', null).map((c) => c.name)).not.toContain('/endless')
 })
 
+test('235 §D: /log switches an open session (off passes restore_previous: true), updates draft, and rejects bad args', async () => {
+  const set_session_memory = vi.fn()
+    .mockResolvedValueOnce({ mode: 'log', view: [] })
+    .mockResolvedValueOnce({ mode: 'endless', view: [] })
+  expect(isCommand('/log on', SKILLS)).toBe(true)
+  expect(slashMenu('/', null).map((c) => c.name)).toContain('/log')
+  await run('/log on', ctxFor({ set_session_memory }, 'abc'))
+  expect(set_session_memory).toHaveBeenCalledWith('abc', 'log')
+  await run('/log off', ctxFor({ set_session_memory }, 'abc'))
+  expect(set_session_memory).toHaveBeenLastCalledWith('abc', 'epochs', true)
+  await expect(run('/log maybe', ctxFor({ set_session_memory }, 'abc'))).rejects.toThrow(/^\/log: expected on\|off/)
+  await run('/log on', { ...ctxFor({ set_session_memory }), session: null })
+  expect(useDrafts.getState().settings.create?.memory).toBe('log')
+  await run('/log off', { ...ctxFor({ set_session_memory }), session: null })
+  expect(useDrafts.getState().settings.create?.memory).toBe('epochs')
+  useDrafts.setState({ settings: {} })
+  expect(set_session_memory).toHaveBeenCalledTimes(2)
+})
+
 test('162 D8: /provider refresh <name> toasts the counts, bare refresh opens Providers, an engine error surfaces verbatim', async () => {
   const provider = { name: 'rwx', base_url: 'https://rwx/v1/', models: 14, builtin: false, configured: true, refreshable: true }
   const refresh_provider_models = vi.fn().mockResolvedValue({ provider, added: ['a', 'b'], removed: ['c'] })

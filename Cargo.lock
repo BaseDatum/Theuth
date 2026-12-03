@@ -365,6 +365,7 @@ dependencies = [
  "rpc-core",
  "rpc-core-macros",
  "runtime",
+ "rusqlite",
  "schemars 1.2.3",
  "search",
  "secrets",

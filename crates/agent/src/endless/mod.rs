@@ -616,6 +616,8 @@ pub enum MemoryMode {
     Epochs,
     /// 137: the summary tree and its view.
     Endless,
+    /// 235: the raw event log indexed by FTS5/trigram, with append-only trim markers.
+    Log,
 }
 
 impl MemoryMode {
@@ -624,6 +626,7 @@ impl MemoryMode {
         match self {
             Self::Epochs => "epochs",
             Self::Endless => "endless",
+            Self::Log => "log",
         }
     }
 }
@@ -640,6 +643,7 @@ impl std::str::FromStr for MemoryMode {
         match s {
             "epochs" => Ok(Self::Epochs),
             "endless" => Ok(Self::Endless),
+            "log" => Ok(Self::Log),
             _ => Err(format!("unknown context mode: {s:?}")),
         }
     }
@@ -1214,6 +1218,11 @@ impl Endless {
         pump::with_agent_tail(&self.inner, session, &self.config())
             .with_tail(tail.as_ref())
             .tail_marks(allowance)
+    }
+
+    /// 235: the session's `EndlessConfig` with any desk-agent tail override applied.
+    pub fn tail_config(&self, session: SessionId) -> EndlessConfig {
+        pump::with_agent_tail(&self.inner, session, &self.config())
     }
 
     /// 201 §4.2: the desk agent's tail keys for `session` (all `None` clears).

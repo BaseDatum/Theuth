@@ -79,12 +79,19 @@ impl Config {
     }
 
     /// The mode a meeting starts in: the start option, else the configured default.
+    /// Meetings do not use log mode (235): a requested `Log` degrades to `Epochs`.
     pub fn resolve(&self, requested: Option<MemoryMode>) -> MemoryMode {
-        requested.unwrap_or(if self.default_meeting {
-            MemoryMode::Endless
-        } else {
-            MemoryMode::Epochs
-        })
+        match requested {
+            Some(MemoryMode::Log) => MemoryMode::Epochs,
+            Some(m) => m,
+            None => {
+                if self.default_meeting {
+                    MemoryMode::Endless
+                } else {
+                    MemoryMode::Epochs
+                }
+            }
+        }
     }
 }
 

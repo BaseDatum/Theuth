@@ -842,6 +842,63 @@ impl Store {
             .collect()
     }
 
+    /// 235: timestamps (`messages.at`, RFC 3339 → UTC) for rows of `id` in `[from_seq, to_seq]`.
+    pub async fn message_times_range(
+        &self,
+        id: SessionId,
+        from_seq: i64,
+        to_seq: i64,
+    ) -> anyhow::Result<HashMap<i64, DateTime<Utc>>> {
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT seq, at FROM messages WHERE session_id = ?1 AND seq >= ?2 AND seq <= ?3 AND at IS NOT NULL",
+        )
+        .bind(id.to_string())
+        .bind(from_seq)
+        .bind(to_seq)
+        .fetch_all(&self.read)
+        .await?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for (seq, at) in rows {
+            if let Ok(dt) = DateTime::parse_from_rfc3339(&at) {
+                out.insert(seq, dt.with_timezone(&Utc));
+            }
+        }
+        Ok(out)
+    }
+
+    /// 235 §7: if `id` belongs to a desk with `isolated_memory: true`, return all
+    /// session ids sharing that isolated memory lineage (roots + recursive descendants,
+    /// always including `id`); otherwise `Ok(None)` (unrestricted). Fails closed (`Err`)
+    /// if `memory_identity` fails.
+    pub async fn isolated_memory_sessions(
+        &self,
+        id: SessionId,
+    ) -> anyhow::Result<Option<Vec<SessionId>>> {
+        let (identity, _desk) = self.memory_identity(id).await?;
+        let Some((name, isolated, owner)) = identity else {
+            return Ok(None);
+        };
+        if !isolated {
+            return Ok(None);
+        }
+        let exact = serde_json::to_string(&(name, true, owner))?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "WITH RECURSIVE group_sessions(id) AS ( \
+                SELECT id FROM sessions WHERE knowledge_identity = ? \
+                UNION \
+                SELECT s.id FROM sessions s JOIN group_sessions g ON s.parent = g.id \
+             ) SELECT id FROM group_sessions",
+        )
+        .bind(exact)
+        .fetch_all(&self.read)
+        .await?;
+        let mut out: Vec<SessionId> = ids.into_iter().filter_map(|s| s.parse().ok()).collect();
+        if !out.contains(&id) {
+            out.push(id);
+        }
+        Ok(Some(out))
+    }
+
     /// 201 R1-3b: the seqs of `messages` rows removed whole from the context
     /// (the pump replaces their units' lines).
     pub async fn endless_excluded_seqs(&self, id: SessionId) -> anyhow::Result<Vec<i64>> {

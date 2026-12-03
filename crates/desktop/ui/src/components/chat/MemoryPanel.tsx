@@ -15,14 +15,18 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { ago } from '@/lib/costs/format'
 import { fmtBytes } from '@/lib/files'
 import { ENDLESS_DEFAULTS, EARLIER_HISTORY, isFoldedNote, tailMark, tokenEstimate } from '@/lib/endless'
+import { type LogIndexStatus, logIndexStateLabel, stripLogHits, useLogIndexStatus } from '@/lib/logIndex'
+import { notebookKeys } from '@/lib/notebooks-rpc'
 import { routed } from '@/lib/owner'
 import { useDrafts } from '@/lib/drafts'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
+import { useSessionField } from '@/store/sessions'
 import type { Api } from '@/rpc/bindings/client'
 import type { Backlog as EndlessBacklog } from "@/rpc/bindings/method.agent.output"
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { GuardTrips } from "@/rpc/bindings/method.agent.output"
+import type { MemoryMode } from "@/rpc/bindings/method.agent.output"
 import type { SessionMemory } from "@/rpc/bindings/method.agent.output"
 import type { Stalled } from "@/rpc/bindings/method.agent.output"
 import type { ViewLine } from "@/rpc/bindings/method.agent.output"
@@ -38,8 +42,12 @@ export const lineKey = (l: ViewLine, prefix = ''): string => `${prefix}${l.id}+$
 /** Bytes of the view as rendered (`id+n|text\n` per line, 137 §7.2). */
 export const viewBytes = (view: readonly ViewLine[]): number => view.reduce((n, l) => n + new TextEncoder().encode(l.text).length + lineKey(l).length + 2, 0)
 
-/** The badge's tooltip (137 §11.3): `Fractal context · view 61 KB · 71 lines · up to date` / `… settling 3 lines` / `… backfill 12/80` / `… summaries failing` (137F) / `… settling paused` (137G). */
-export function badgeTip(m: SessionMemory): string {
+/** The badge's tooltip (137 §11.3, 235 §9): `Fractal context · view 61 KB · 71 lines · up to date` or `Log context · 4 markers · ready`. */
+export function badgeTip(m: SessionMemory, logStatus?: LogIndexStatus): string {
+  if (m.mode === 'log') {
+    const state = logStatus ? logIndexStateLabel(logStatus).toLowerCase() : 'ready'
+    return `Log context · ${m.view.length} marker${m.view.length === 1 ? '' : 's'} · ${state}`
+  }
   const waiting = m.backlog?.lines ?? m.unbuilt
   const state = m.stalled
     ? 'summaries failing'
@@ -134,9 +142,58 @@ export function useSessionMemory(session: string, enabled: boolean) {
  */
 export function MemoryBadge({ session, summary, row, open, onToggle }: { session: string; summary: SessionSummary | undefined; row?: boolean; open: boolean; onToggle(): void }) {
   const endless = summary?.memory === 'endless'
-  const memory = useSessionMemory(session, endless)
-  if (!endless) return null
+  const log = summary?.memory === 'log'
+  const memory = useSessionMemory(session, endless || log)
+  const logStatus = useLogIndexStatus(log)
+  if (!endless && !log) return null
   const m = memory.data
+  if (log) {
+    const st = logStatus.data
+    const problem = st?.state === 'error' || st?.state === 'off'
+    const indexing = st?.state === 'building' || st?.state === 'rebuilding'
+    const detail = st
+      ? problem
+        ? st.state === 'error'
+          ? 'index error'
+          : 'index off'
+        : indexing
+          ? `${st.state} ${st.percent}%`
+          : m
+            ? `${m.view.length} marker${m.view.length === 1 ? '' : 's'}`
+            : 'ready'
+      : m
+        ? `${m.view.length} marker${m.view.length === 1 ? '' : 's'}`
+        : undefined
+    if (row)
+      return (
+        <MenuRow
+          icon={<span className={cn('size-4 shrink-0 text-center font-mono text-[11px] leading-4', problem ? 'text-warning' : 'text-fg-secondary')}>≡</span>}
+          label="Log context"
+          detail={problem ? <span className="text-warning">{detail}</span> : detail}
+          onSelect={onToggle}
+        />
+      )
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label="Log context"
+            aria-expanded={open}
+            className={cn(
+              'shrink-0 rounded-full border border-border-subtle px-2 py-0.5 font-mono text-[11px] leading-4 text-fg-secondary hover:text-foreground',
+              problem && 'border-warning-border bg-warning-bg text-warning hover:text-warning',
+              indexing && 'motion-safe:animate-pulse',
+            )}
+            onClick={onToggle}
+          >
+            log
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{m ? badgeTip(m, st) : memory.error ? `Log context · ${memory.error.message}` : 'Log context'}</TooltipContent>
+      </Tooltip>
+    )
+  }
   const failing = !!m?.stalled
   const busy = !!m && !failing && !m.backlog?.paused && (m.settling || m.backfill !== null)
   if (row)
@@ -195,6 +252,36 @@ export const modelMutation = (api: Api, qc: QueryClient, session: string) => mem
 export const effortMutation = (api: Api, qc: QueryClient, session: string) => memoryMutation(qc, session, (effort: string | null) => api.set_session_compactor_effort(session, effort))
 /** 201 §4.2: this chat's own tail sizing (mode and its two marks); `null` = use the default again. */
 export const tailMutation = (api: Api, qc: QueryClient, session: string) => memoryMutation(qc, session, (tail: TailOverride | null) => api.set_session_tail(session, tail))
+/** 235 §9: switch the session's context mode (`epochs` | `endless` | `log`); idle sessions only. */
+export const modeMutation = (api: Api, qc: QueryClient, session: string) => ({
+  mutationFn: (mode: MemoryMode) => routed(session, () => api.set_session_memory(session, mode)),
+  onSuccess: (next: SessionMemory | undefined) => {
+    if (!next) return
+    qc.setQueryData(queryKeys.sessionMemory(session), next)
+    void qc.invalidateQueries({ queryKey: queryKeys.sessions })
+    void qc.invalidateQueries({ queryKey: [...notebookKeys.all, 'chats'] })
+  },
+  onError: (e: Error) => void toast.error(e.message),
+})
+
+/** Live mode picker (`epochs` | `endless` | `log`) for the Memory panel header. */
+export function ModeSelect({ session, mode }: { session: string; mode: MemoryMode }) {
+  const api = useApi()
+  const qc = useQueryClient()
+  const setMode = useMutation(modeMutation(api, qc, session))
+  return (
+    <Select value={mode} disabled={setMode.isPending} onValueChange={(v) => setMode.mutate(v as MemoryMode)}>
+      <SelectTrigger size="sm" className="h-6 gap-1 px-2 text-xs text-fg-secondary" aria-label="Context mode">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent align="start">
+        <SelectItem value="epochs" className="text-xs">Epochs</SelectItem>
+        <SelectItem value="endless" className="text-xs">Fractal context</SelectItem>
+        <SelectItem value="log" className="text-xs">Log</SelectItem>
+      </SelectContent>
+    </Select>
+  )
+}
 
 /** 137G: this chat's summary model on the regular picker (124 §5); "Use default" clears the chat's own pick. 194: the chips belong to the chat's own pick — shown only beside it, at its own stored effort (the Default chip clears it). */
 export function SummaryModel({ session, m }: { session: string; m: Pick<SessionMemory, 'model' | 'model_override' | 'model_source' | 'effort_override'> }) {
@@ -394,16 +481,26 @@ export function DraftMemoryBody({ className }: { className?: string }) {
   const defaults = useQuery({ queryKey: queryKeys.endlessSettings, queryFn: () => api.endless_settings_get(), enabled: supported })
   const pending = useDrafts((s) => s.settings)
   const set = useDrafts((s) => s.setSettings)
-  const mode = pending.create?.memory ?? (defaults.data?.default_chat ? 'endless' : 'epochs')
+  const mode: MemoryMode = pending.create?.memory ?? (defaults.data?.default_chat ? 'endless' : 'epochs')
   const bytes = pending.viewBytes ?? defaults.data?.view_bytes
   return (
     <div className={cn('flex flex-col items-start gap-4 px-4', className)}>
-      <Select value={mode} onValueChange={(memory) => useDrafts.getState().setCreate({ memory: memory as 'endless' | 'epochs' })}>
+      <Select value={mode} onValueChange={(memory) => useDrafts.getState().setCreate({ memory: memory as MemoryMode })}>
         <SelectTrigger aria-label="Context mode"><SelectValue /></SelectTrigger>
-        <SelectContent><SelectItem value="epochs">Epochs</SelectItem><SelectItem value="endless">Fractal context</SelectItem></SelectContent>
+        <SelectContent>
+          <SelectItem value="epochs">Epochs</SelectItem>
+          <SelectItem value="endless">Fractal context</SelectItem>
+          <SelectItem value="log">Log</SelectItem>
+        </SelectContent>
       </Select>
-      <SummaryModel session="" m={{ model: pending.compactorModel ?? defaults.data?.model ?? '', model_override: pending.compactorModel ?? null, model_source: pending.compactorModel ? 'chat' : 'settings', effort_override: pending.compactorEffort ?? null }} />
-      {bytes !== undefined && <ViewSize bytes={bytes} onChange={(viewBytes) => set({ viewBytes })} />}
+      {mode === 'log' ? (
+        <p className="text-xs text-fg-secondary">Raw event log with deterministic markers and full-text search; no summary model.</p>
+      ) : (
+        <>
+          <SummaryModel session="" m={{ model: pending.compactorModel ?? defaults.data?.model ?? '', model_override: pending.compactorModel ?? null, model_source: pending.compactorModel ? 'chat' : 'settings', effort_override: pending.compactorEffort ?? null }} />
+          {bytes !== undefined && <ViewSize bytes={bytes} onChange={(viewBytes) => set({ viewBytes })} />}
+        </>
+      )}
       {defaults.error && <p className="text-sm text-destructive">{defaults.error.message}</p>}
     </div>
   )
@@ -420,9 +517,7 @@ function Stats({ session, m }: { session: string; m: SessionMemory }) {
   const usd = m.stats.usd_estimate
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-secondary">
-      <Badge variant="outline" className="text-fg-secondary">
-        {m.mode}
-      </Badge>
+      <ModeSelect session={session} mode={m.mode} />
       <SummaryModel session={session} m={m} />
       <ViewSize bytes={m.view_bytes} busy={setViewBytes.isPending} onChange={(bytes) => setViewBytes.mutate(bytes)} />
       <TailSize m={m} busy={setTail.isPending} onChange={(tail) => setTail.mutate(tail)} />
@@ -440,6 +535,140 @@ function Stats({ session, m }: { session: string; m: SessionMemory }) {
       <span className="tabular-nums" title={`${m.stats.input_tokens.toLocaleString('en-US')} in (${m.stats.cache_read_tokens.toLocaleString('en-US')} cached) · ${m.stats.output_tokens.toLocaleString('en-US')} out`}>
         ≈ ${usd < 1 ? usd.toFixed(3) : usd.toFixed(2)}
       </span>
+    </div>
+  )
+}
+
+const LOG_TOOLS = new Set(['log_describe', 'log_search', 'log_read', 'log_query'])
+
+/** Parse `<log seq="a-b" at="..." turns="n">body</log>` into structured header + body, or plain cleaned text. */
+export function parseMarker(raw: string): { seq?: string; at?: string; turns?: string; body: string } {
+  const cleaned = stripLogHits(raw)
+  const m = /^<log\s+([^>]+)>([\s\S]*?)<\/log>$/.exec(cleaned)
+  if (!m) return { body: cleaned }
+  const attrs = m[1]!
+  const attr = (k: string) => new RegExp(`${k}="([^"]*)"`).exec(attrs)?.[1]
+  return { seq: attr('seq'), at: attr('at'), turns: attr('turns'), body: m[2]!.trim() }
+}
+
+/** Design 235 §9: log-mode header controls (mode picker + per-session tail sizing). */
+function LogStats({ session, m }: { session: string; m: SessionMemory }) {
+  const api = useApi()
+  const qc = useQueryClient()
+  const setTail = useMutation(tailMutation(api, qc, session))
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-secondary">
+      <ModeSelect session={session} mode={m.mode} />
+      <TailSize m={m} busy={setTail.isPending} onChange={(tail) => setTail.mutate(tail)} />
+    </div>
+  )
+}
+
+/** Design 235 §9: log-mode live strip — tail fill against marks, trims, coarsenings, index readiness, and ledger. */
+export function LogLive({ m, logStatus, ledgerBytes = ENDLESS_DEFAULTS.ledger_bytes }: { m: SessionMemory; logStatus?: LogIndexStatus; ledgerBytes?: number }) {
+  const trims = m.generation ?? 0
+  const coarsenings = m.view.filter((l) => l.level > 0).length
+  const indexing = logStatus?.state === 'building' || logStatus?.state === 'rebuilding'
+  return (
+    <div className="flex flex-col gap-1.5 text-xs text-fg-secondary">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <TailBar m={m} />
+        <span className="tabular-nums" title="Trims taken so far">
+          {trims} {trims === 1 ? 'trim' : 'trims'}
+        </span>
+        <span className="tabular-nums" title="Markers merged to stay within the marker view budget">
+          {coarsenings} {coarsenings === 1 ? 'coarsening' : 'coarsenings'}
+        </span>
+        {logStatus && (
+          <span
+            className={cn(
+              'tabular-nums',
+              (logStatus.state === 'error' || logStatus.state === 'off') && 'text-warning',
+            )}
+            title={logStatus.error ?? logStatus.path}
+          >
+            index {logIndexStateLabel(logStatus).toLowerCase()}
+            {logStatus.state === 'ready' && ` · ${logStatus.rows.toLocaleString('en-US')} rows · ${fmtBytes(logStatus.bytes)}`}
+          </span>
+        )}
+        {m.ledger && <Ledger l={m.ledger} limit={ledgerBytes} />}
+      </div>
+      {logStatus && indexing && (
+        <Bar label={`Index ${logStatus.state}`} detail={`${logStatus.percent}%`} pct={logStatus.percent} />
+      )}
+      {logStatus?.error && (
+        <p role="alert" className="text-xs text-danger">
+          {logStatus.error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** Design 235 §9: log-mode view — deterministic markers (without `<log_hits>`) and recent log tool calls. */
+export function LogView({ session, m }: { session: string; m: SessionMemory }) {
+  const entries = useSessionField(session, 'entries')
+  const markers = useMemo(
+    () =>
+      m.view
+        .map((line) => ({ line, parsed: parseMarker(line.text) }))
+        .filter((x) => x.parsed.body.length > 0),
+    [m.view],
+  )
+  const calls = useMemo(() => {
+    if (!entries?.length) return []
+    const out: { id: string; name: string; summary: string; isError: boolean }[] = []
+    for (let i = entries.length - 1; i >= 0 && out.length < 10; i--) {
+      const e = entries[i]!
+      if (e.kind !== 'tool' || !LOG_TOOLS.has(e.name)) continue
+      const argText = e.args && typeof e.args === 'object' ? JSON.stringify(e.args) : ''
+      out.push({
+        id: e.callId || e.id,
+        name: e.name,
+        summary: argText.length > 120 ? `${argText.slice(0, 120)}…` : argText,
+        isError: !!e.result?.isError,
+      })
+    }
+    return out
+  }, [entries])
+
+  return (
+    <div className="flex flex-col gap-3 px-2">
+      <section aria-label="Log markers" className="flex flex-col gap-1.5">
+        <div className="mt-1 px-1 text-[10px] font-medium tracking-wide text-fg-tertiary uppercase tabular-nums">
+          {markers.length} {markers.length === 1 ? 'marker' : 'markers'}
+        </div>
+        {markers.length === 0 ? (
+          <p className="px-1 py-3 text-sm text-fg-tertiary">No markers yet: older turns become deterministic markers when the tail trims.</p>
+        ) : (
+          markers.map(({ line, parsed }, idx) => (
+            <div key={`${lineKey(line)}-${idx}`} className="rounded-md border border-border-subtle bg-muted/30 px-2.5 py-2 text-xs">
+              {(parsed.seq || parsed.at || parsed.turns) && (
+                <div className="mb-1 flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-fg-tertiary tabular-nums">
+                  {parsed.seq && <span>seq {parsed.seq}</span>}
+                  {parsed.turns && <span>{parsed.turns} turns</span>}
+                  {parsed.at && <span>{parsed.at}</span>}
+                  {line.level > 0 && <Badge variant="outline" className="h-4 px-1 text-[10px] font-normal">coarsened</Badge>}
+                </div>
+              )}
+              <p className="leading-5 wrap-anywhere text-foreground">{parsed.body}</p>
+            </div>
+          ))
+        )}
+      </section>
+      {calls.length > 0 && (
+        <section aria-label="Recent log calls" className="flex flex-col gap-1">
+          <div className="px-1 text-[10px] font-medium tracking-wide text-fg-tertiary uppercase">
+            Last {calls.length} log {calls.length === 1 ? 'call' : 'calls'}
+          </div>
+          {calls.map((c) => (
+            <div key={c.id} className="flex items-baseline gap-2 rounded px-1.5 py-1 text-xs">
+              <span className={cn('shrink-0 font-mono text-[11px]', c.isError ? 'text-danger' : 'text-fg-secondary')}>{c.name}</span>
+              {c.summary && <span className="min-w-0 truncate font-mono text-[11px] text-fg-tertiary">{c.summary}</span>}
+            </div>
+          ))}
+        </section>
+      )}
     </div>
   )
 }
@@ -857,39 +1086,50 @@ export function MemoryBody({ session, head }: { session: string; head?: ReactNod
   }
 
   const m = memory.data
+  const logStatus = useLogIndexStatus(m?.mode === 'log')
   const node = (line: ViewLine, prefix: string) => (
     <LineNode key={lineKey(line, prefix)} line={line} prefix={prefix} depth={0} kids={kids} open={opened} cursorKey={cursorKey} query={hits?.query ?? ''} onToggle={toggle} />
   )
 
-  const stats = m && m.mode === 'endless'
+  const endless = m?.mode === 'endless'
+  const logMode = m?.mode === 'log'
   return (
     <div className="flex min-h-0 flex-1 flex-col" onKeyDown={onSheetKey}>
-      {(head || stats) && (
+      {(head || m) && (
         <div className="flex flex-col gap-1.5 p-4 pb-3">
           {head}
-          {m && stats && <Stats session={session} m={m} />}
-          {m && stats && <Live m={m} ledgerBytes={ledgerBytes} />}
+          {m && endless && <Stats session={session} m={m} />}
+          {m && endless && <Live m={m} ledgerBytes={ledgerBytes} />}
+          {m && logMode && <LogStats session={session} m={m} />}
+          {m && logMode && <LogLive m={m} logStatus={logStatus.data} ledgerBytes={ledgerBytes} />}
+          {m && !endless && !logMode && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-secondary">
+              <ModeSelect session={session} mode={m.mode} />
+            </div>
+          )}
         </div>
       )}
-      {!head && !stats && <div className="h-4 shrink-0" />}
-      <div className="px-4 pb-3">
-        <Input
-          ref={search}
-          type="text"
-          placeholder="Recall: a word, an error, a path…"
-          aria-label="Recall"
-          value={query}
-          disabled={!m || m.mode !== 'endless'}
-          onChange={(e) => {
-            setQuery(e.target.value)
-            if (!e.target.value.trim()) dispatch({ type: 'hits', hits: null })
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') recall(query)
-          }}
-        />
-      </div>
-      <div ref={treeEl} role="tree" aria-label="Context view" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-inset" onKeyDown={onTreeKey}>
+      {!head && !m && <div className="h-4 shrink-0" />}
+      {!logMode && (
+        <div className="px-4 pb-3">
+          <Input
+            ref={search}
+            type="text"
+            placeholder="Recall: a word, an error, a path…"
+            aria-label="Recall"
+            value={query}
+            disabled={!m || !endless}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              if (!e.target.value.trim()) dispatch({ type: 'hits', hits: null })
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') recall(query)
+            }}
+          />
+        </div>
+      )}
+      <div ref={treeEl} role={logMode ? undefined : 'tree'} aria-label="Context view" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-inset" onKeyDown={logMode ? undefined : onTreeKey}>
         {memory.isPending && (
           <div className="flex flex-col gap-2 px-2 pt-1">
             {[0, 1, 2, 3, 4, 5].map((i) => (
@@ -898,8 +1138,9 @@ export function MemoryBody({ session, head }: { session: string; head?: ReactNod
           </div>
         )}
         {memory.isError && <p className="px-2 py-4 text-sm text-fg-tertiary">Context details unavailable: {memory.error.message}</p>}
-        {m && m.mode !== 'endless' && <p className="px-2 py-4 text-sm text-fg-tertiary">This session keeps its context in epochs; `/fractal on` switches it when idle.</p>}
-        {hits && (
+        {m && m.mode === 'epochs' && <p className="px-2 py-4 text-sm text-fg-tertiary">This session keeps its context in epochs; switch modes above or run `/fractal on` or `/log on` when idle.</p>}
+        {m && logMode && <LogView session={session} m={m} />}
+        {endless && hits && (
           <section aria-label="Recall hits" className="mb-3">
             <div className="mt-1 mb-0.5 px-2 text-[10px] font-medium tracking-wide text-fg-tertiary uppercase">
               {searching ? 'searching…' : `${hits.lines.length} hit${hits.lines.length === 1 ? '' : 's'} for “${hits.query}”`}
@@ -908,8 +1149,8 @@ export function MemoryBody({ session, head }: { session: string; head?: ReactNod
             {hits.lines.map((l) => node(l, HIT))}
           </section>
         )}
-        {earlier && <ViewNote line={earlier} />}
-        {view?.map((line, i) =>
+        {endless && earlier && <ViewNote line={earlier} />}
+        {endless && view?.map((line, i) =>
           isFoldedNote(line.text) ? (
             <ViewNote key={lineKey(line)} line={line} className="my-1 rounded-md bg-muted/50" />
           ) : (
@@ -923,7 +1164,7 @@ export function MemoryBody({ session, head }: { session: string; head?: ReactNod
             </Fragment>
           ),
         )}
-        {m && m.mode === 'endless' && m.view.length === 0 && <p className="px-2 py-4 text-sm text-fg-tertiary">Nothing in the view yet: it fills as the chat goes.</p>}
+        {m && endless && m.view.length === 0 && <p className="px-2 py-4 text-sm text-fg-tertiary">Nothing in the view yet: it fills as the chat goes.</p>}
       </div>
       {m && <MemoryFooter session={session} m={m} />}
     </div>

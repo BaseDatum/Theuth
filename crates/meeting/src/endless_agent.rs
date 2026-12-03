@@ -38,6 +38,7 @@ impl Memory for AgentsMemory {
                 session,
                 mode: MemoryMode::Endless,
                 filter: agent::UnitFilter::Meeting,
+                restore_previous: false,
             })
             .await
             .map(|_| ())

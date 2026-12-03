@@ -105,6 +105,8 @@ pub struct Store {
     clock: Arc<replica::Clock>,
     /// Last logged `seq`, for shippers waiting on new rows (68 §6; `log_watch`).
     log_tx: Arc<tokio::sync::watch::Sender<i64>>,
+    /// 235: post-commit notice sink for the derived log index (never set on private stores).
+    log_sink: Arc<parking_lot::RwLock<Option<crate::log_index::LogSink>>>,
     /// Bumped by every `harness_enqueue`, for shippers waiting on outbox rows (139 R2).
     harness_tx: Arc<tokio::sync::watch::Sender<u64>>,
     /// Monotonic generation bumped whenever accounting tables (`model_calls`,
@@ -254,6 +256,7 @@ impl WriteTx<'_> {
         store
             .log_tx
             .send_if_modified(|s| std::mem::replace(s, head) != *s);
+        store.notify_log(crate::log_index::LogNotice::Wake);
         Ok(())
     }
 
@@ -404,6 +407,7 @@ impl ApplyTx<'_> {
             .await?;
         tx.commit().await?;
         self.store.bump_cost_gen();
+        self.store.notify_log(crate::log_index::LogNotice::Wake);
         Ok(())
     }
 }
@@ -962,6 +966,7 @@ impl Store {
             seq: Arc::new(AtomicI64::new(last_seq.unwrap_or(0))),
             reseed: Arc::default(),
             log_tx: Arc::new(tokio::sync::watch::Sender::new(last_seq.unwrap_or(0))),
+            log_sink: Arc::new(parking_lot::RwLock::new(None)),
             harness_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
             cost_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             write,
@@ -1039,6 +1044,7 @@ impl Store {
             seq: Arc::new(AtomicI64::new(0)),
             reseed: Arc::default(),
             log_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
+            log_sink: Arc::new(parking_lot::RwLock::new(None)),
             harness_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
             cost_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             #[cfg(not(target_os = "ios"))]
@@ -1048,6 +1054,20 @@ impl Store {
             #[cfg(any(test, feature = "test-support"))]
             read_delay: Arc::default(),
         })
+    }
+
+    /// Attach the index sink (never on a private store).
+    pub fn set_log_sink(&self, sink: crate::log_index::LogSink) {
+        if self.private {
+            return;
+        }
+        *self.log_sink.write() = Some(sink);
+    }
+
+    fn notify_log(&self, notice: crate::log_index::LogNotice) {
+        if let Some(sink) = self.log_sink.read().as_ref() {
+            sink.send(notice);
+        }
     }
 
     /// Monotonic generation of accounting mutations observed by this `Store`.
@@ -4033,6 +4053,7 @@ impl Store {
                 .await?;
         }
         tx.commit().await?;
+        self.notify_log(crate::log_index::LogNotice::SessionsDeleted(ids.clone()));
         Ok(ids)
     }
 

@@ -46330,6 +46330,78 @@
           }
         ]
       },
+      "method.agent.input.LogConfig": {
+        "description": "Settings under `agent.log` (235 §8). All optional in `config.yaml`, applied live.",
+        "properties": {
+          "index": {
+            "default": true,
+            "description": "Build and keep `log.sqlite` for every session. Off: log mode cannot be selected.",
+            "type": "boolean"
+          },
+          "index_cap_chars": {
+            "default": 65536,
+            "description": "Per-part cap (in characters) of indexed text (4,096..=1,048,576).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "marker_bytes": {
+            "default": 300,
+            "description": "Byte ceiling for a single rendered marker (120..=1,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "marker_turns": {
+            "default": 8,
+            "description": "Turns covered by one trim marker (1..=64).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "prefetch_bytes": {
+            "default": 2000,
+            "description": "Per-turn prefetch budget; 0 disables prefetch (0..=8,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query_bytes": {
+            "default": 16000,
+            "description": "Maximum bytes returned by a single log tool call (2,000..=64,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query_ms": {
+            "default": 2000,
+            "description": "`log_query` execution timeout in milliseconds (200..=10,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query_rows": {
+            "default": 200,
+            "description": "Maximum rows returned by `log_query` (10..=2,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trigram": {
+            "default": true,
+            "description": "Maintain `events_tri` trigram FTS5 table for substring search.",
+            "type": "boolean"
+          },
+          "view_bytes": {
+            "default": 16000,
+            "description": "Marker view budget before coarsening (4,000..=64,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "method.agent.input.McpRef": {
         "description": "One MCP call a source is fetched by.",
         "properties": {
@@ -46363,6 +46435,11 @@
           {
             "const": "endless",
             "description": "137: the summary tree and its view.",
+            "type": "string"
+          },
+          {
+            "const": "log",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -53286,6 +53363,187 @@
           }
         ]
       },
+      "method.agent.output.LogConfig": {
+        "description": "Settings under `agent.log` (235 §8). All optional in `config.yaml`, applied live.",
+        "properties": {
+          "index": {
+            "default": true,
+            "description": "Build and keep `log.sqlite` for every session. Off: log mode cannot be selected.",
+            "type": "boolean"
+          },
+          "index_cap_chars": {
+            "default": 65536,
+            "description": "Per-part cap (in characters) of indexed text (4,096..=1,048,576).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "marker_bytes": {
+            "default": 300,
+            "description": "Byte ceiling for a single rendered marker (120..=1,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "marker_turns": {
+            "default": 8,
+            "description": "Turns covered by one trim marker (1..=64).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "prefetch_bytes": {
+            "default": 2000,
+            "description": "Per-turn prefetch budget; 0 disables prefetch (0..=8,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query_bytes": {
+            "default": 16000,
+            "description": "Maximum bytes returned by a single log tool call (2,000..=64,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query_ms": {
+            "default": 2000,
+            "description": "`log_query` execution timeout in milliseconds (200..=10,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query_rows": {
+            "default": 200,
+            "description": "Maximum rows returned by `log_query` (10..=2,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trigram": {
+            "default": true,
+            "description": "Maintain `events_tri` trigram FTS5 table for substring search.",
+            "type": "boolean"
+          },
+          "view_bytes": {
+            "default": 16000,
+            "description": "Marker view budget before coarsening (4,000..=64,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index",
+          "trigram",
+          "index_cap_chars",
+          "marker_turns",
+          "marker_bytes",
+          "view_bytes",
+          "prefetch_bytes",
+          "query_ms",
+          "query_rows",
+          "query_bytes"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.LogIndexState": {
+        "description": "Lifecycle state of the local log index.",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "Index is disabled or deleted.",
+            "type": "string"
+          },
+          {
+            "const": "building",
+            "description": "Initial backfill or incremental catch-up is running.",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "Index is caught up and ready for queries.",
+            "type": "string"
+          },
+          {
+            "const": "rebuilding",
+            "description": "A full rebuild is in progress into a sidecar file.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "Last writer operation encountered an error (see [`LogIndexStatus::error`]).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.output.LogIndexStatus": {
+        "description": "Snapshot of `log.sqlite` health, size, and backfill progress.",
+        "properties": {
+          "bytes": {
+            "description": "On-disk size of `log.sqlite` including `-wal`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error": {
+            "description": "Last writer error, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_optimize": {
+            "description": "RFC 3339 timestamp of the last FTS optimize/rebuild.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Filesystem path of `log.sqlite`.",
+            "type": "string"
+          },
+          "percent": {
+            "description": "Backfill progress over `messages` rowids (0..=100).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "description": "Number of rows in `events`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Number of indexed sessions.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.LogIndexState"
+              }
+            ],
+            "description": "Current lifecycle state of the index."
+          }
+        },
+        "required": [
+          "state",
+          "percent",
+          "rows",
+          "sessions",
+          "bytes",
+          "last_optimize",
+          "error",
+          "path"
+        ],
+        "type": "object"
+      },
       "method.agent.output.LoginInfo": {
         "description": "One OAuth provider row.",
         "properties": {
@@ -53430,6 +53688,11 @@
           {
             "const": "endless",
             "description": "137: the summary tree and its view.",
+            "type": "string"
+          },
+          {
+            "const": "log",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -64957,6 +65220,173 @@
           }
         ]
       },
+      "method.agent.receiver.LogConfig": {
+        "description": "Settings under `agent.log` (235 §8). All optional in `config.yaml`, applied live.",
+        "properties": {
+          "index": {
+            "default": true,
+            "description": "Build and keep `log.sqlite` for every session. Off: log mode cannot be selected.",
+            "type": "boolean"
+          },
+          "index_cap_chars": {
+            "default": 65536,
+            "description": "Per-part cap (in characters) of indexed text (4,096..=1,048,576).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "marker_bytes": {
+            "default": 300,
+            "description": "Byte ceiling for a single rendered marker (120..=1,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "marker_turns": {
+            "default": 8,
+            "description": "Turns covered by one trim marker (1..=64).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "prefetch_bytes": {
+            "default": 2000,
+            "description": "Per-turn prefetch budget; 0 disables prefetch (0..=8,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query_bytes": {
+            "default": 16000,
+            "description": "Maximum bytes returned by a single log tool call (2,000..=64,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query_ms": {
+            "default": 2000,
+            "description": "`log_query` execution timeout in milliseconds (200..=10,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query_rows": {
+            "default": 200,
+            "description": "Maximum rows returned by `log_query` (10..=2,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trigram": {
+            "default": true,
+            "description": "Maintain `events_tri` trigram FTS5 table for substring search.",
+            "type": "boolean"
+          },
+          "view_bytes": {
+            "default": 16000,
+            "description": "Marker view budget before coarsening (4,000..=64,000).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "method.agent.receiver.LogIndexState": {
+        "description": "Lifecycle state of the local log index.",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "Index is disabled or deleted.",
+            "type": "string"
+          },
+          {
+            "const": "building",
+            "description": "Initial backfill or incremental catch-up is running.",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "Index is caught up and ready for queries.",
+            "type": "string"
+          },
+          {
+            "const": "rebuilding",
+            "description": "A full rebuild is in progress into a sidecar file.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "Last writer operation encountered an error (see [`LogIndexStatus::error`]).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.receiver.LogIndexStatus": {
+        "description": "Snapshot of `log.sqlite` health, size, and backfill progress.",
+        "properties": {
+          "bytes": {
+            "description": "On-disk size of `log.sqlite` including `-wal`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error": {
+            "description": "Last writer error, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_optimize": {
+            "description": "RFC 3339 timestamp of the last FTS optimize/rebuild.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Filesystem path of `log.sqlite`.",
+            "type": "string"
+          },
+          "percent": {
+            "description": "Backfill progress over `messages` rowids (0..=100).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "description": "Number of rows in `events`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Number of indexed sessions.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.LogIndexState"
+              }
+            ],
+            "description": "Current lifecycle state of the index."
+          }
+        },
+        "required": [
+          "state",
+          "percent",
+          "rows",
+          "sessions",
+          "bytes",
+          "path"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.LoginInfo": {
         "description": "One OAuth provider row.",
         "properties": {
@@ -65097,6 +65527,11 @@
           {
             "const": "endless",
             "description": "137: the summary tree and its view.",
+            "type": "string"
+          },
+          {
+            "const": "log",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -113585,6 +114020,11 @@
             "const": "endless",
             "description": "137: the summary tree and its view.",
             "type": "string"
+          },
+          {
+            "const": "log",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "type": "string"
           }
         ]
       },
@@ -115358,6 +115798,11 @@
           {
             "const": "endless",
             "description": "137: the summary tree and its view.",
+            "type": "string"
+          },
+          {
+            "const": "log",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -117911,6 +118356,11 @@
           {
             "const": "endless",
             "description": "137: the summary tree and its view.",
+            "type": "string"
+          },
+          {
+            "const": "log",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -125236,6 +125686,11 @@
             "const": "endless",
             "description": "137: the summary tree and its view.",
             "type": "string"
+          },
+          {
+            "const": "log",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "type": "string"
           }
         ]
       },
@@ -127339,6 +127794,11 @@
           {
             "const": "endless",
             "description": "137: the summary tree and its view.",
+            "type": "string"
+          },
+          {
+            "const": "log",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -129795,6 +130255,11 @@
           {
             "const": "endless",
             "description": "137: the summary tree and its view.",
+            "type": "string"
+          },
+          {
+            "const": "log",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -144904,6 +145369,11 @@
           {
             "const": "endless",
             "description": "137: the summary tree and its view.",
+            "type": "string"
+          },
+          {
+            "const": "log",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -170134,6 +170604,100 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "log_index_delete",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.LogIndexStatus"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.LogIndexStatus"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "log_index_rebuild",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.LogIndexStatus"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.LogIndexStatus"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "log_index_status",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.LogIndexStatus"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.LogIndexStatus"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "log_settings_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.LogConfig"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.LogConfig"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "log_settings_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "config",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.LogConfig"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.LogConfig"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.LogConfig"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "login",
       "paramStructure": "by-position",
       "params": [
@@ -179281,6 +179845,19 @@
             "$ref": "#/components/schemas/method.agent.input.MemoryMode"
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "restore_previous",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "restorePrevious"
+          ]
         }
       ],
       "result": {

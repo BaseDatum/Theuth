@@ -1,7 +1,7 @@
-# 232 — Terminal history as a first-class, searchable record
+# 234 — Terminal history as a first-class, searchable record
 
 Status: design + frozen lane contract (2026-12-03).
-Companion build contract: [`232-terminal-history-contract.md`](./232-terminal-history-contract.md).
+Companion build contract: [`234-terminal-history-contract.md`](./234-terminal-history-contract.md).
 
 ## 0. Problem & Goals
 
@@ -24,7 +24,7 @@ This design makes every non-cell terminal a **first-class, durable, scrubbed, se
 1. **Unified scope, strict cell exclusion.** Record every non-cell terminal in ONE history: agent PTYs (`start()`, `show_pty()`), owner terminals (`engine_shell` / `OpenOwnerTerminal`), and non-PTY `shell()` jobs. Cell kernels (`cell:` prefix, `CELL_COMMAND`, `CELL_LOG`, `StartPty.cell.is_some()`, `PtyHandle.cell == true`, per design 171 §12.1) are **strictly excluded** at every layer. `quiet: true` internal probes and `JobKind::Promoted` adopted tool calls are also excluded.
 2. **Privacy (`agent_visible` + `visible_sessions`).** The owner can always list, search, read, pin, and inspect every terminal's history. An agent (`search()` tool, `terminal_read` tool) may search or read an owner terminal **only if** `agent_visible == true`. An owner terminal becomes `agent_visible = true` once any session attaches to it (`AttachWatcher`), sends to it (`SendInput`), waits on it (`Wait`), opens a screen on it (`Screen`), or calls `show_pty` on it. Record both `agent_visible` and the ordered, deduplicated list of `visible_sessions` that made it visible. Agent PTYs and `shell()` jobs start with `agent_visible = true` and their owning session in `visible_sessions`.
 3. **Retention forever, bounded by size caps + zstd + pin.** No time-based TTL. Per-terminal raw cap (default `50 MiB`) truncates the middle while keeping head and tail. A configurable global cap (`terminals.history.max_total_bytes`, default `2 GiB`; `0` = unlimited) evicts the oldest unpinned settled/lost terminals first. A `pinned` flag exempts a terminal from global eviction. Raw transcripts compress with `zstd` on close (`raw.log` → `raw.log.zst`).
-4. **Shell integration (OSC 133 A/B/C/D + OSC 7).** Enabled by default for **every** non-cell terminal `theuth` spawns — including agent `start()` PTYs AND owner terminals opened inside `theuth` (desktop `/terminals`, node terminal, `show_pty` with no job). Injected **only at spawn time** through the environment or a wrapper (`bash --rcfile` / `PROMPT_COMMAND`, `zsh` `ZDOTDIR` wrapper that sources the user's real `~/.zshrc` first, `fish` `XDG_DATA_DIRS`, `pwsh -Command` prompt wrapper). **Never modifies the user's dotfiles** (`~/.zshrc`, `~/.bashrc`, etc.), so shells started outside `theuth` stay untouched. Controlled by one kill-switch config key: `terminals.history.shell_integration` (default `true`). Passive parsing of OSC 133/7 emitted by any shell or prompt is always active and segments output best-effort into per-command rows (`terminal_commands`). Output without marks falls back cleanly to the actor-attributed input-event timeline (`events.jsonl`).
+4. **Shell integration (OSC 133 A/B/C/D + OSC 7).** Enabled by default for **every** non-cell terminal `theuth` spawns — including agent `start()` interactive shells AND owner terminals opened inside `theuth` (`OpenOwnerTerminal` / `engine_shell` / `show_pty` login shell). Injected **only at spawn time** through the environment or a wrapper (`bash --rcfile` wrapper, `zsh` `ZDOTDIR` wrapper sourcing the real `~/.zshenv`/`~/.zshrc`, `fish --init-command`, `pwsh`). **Never modifies the user's dotfiles** (`~/.zshrc`, `~/.bashrc`, etc.), so shells started outside `theuth` stay untouched. Controlled by one kill-switch config key: `terminals.history.shell_integration` (default `true`). Passive parsing of OSC 133/7 emitted by any shell or prompt is always active and segments output best-effort into per-command rows (`terminal_commands`). Output without marks falls back cleanly to the actor-attributed input-event timeline (`events.jsonl`).
 5. **Mesh architecture.** Replicate `terminal_records` (metadata + bounded plain-text summary) and `terminal_commands` (command rows + bounded previews) via the existing `replica::attach` mechanism in `Store::replicate_records` (`crates/agent/src/store.rs:1235`). Full transcripts (`raw.log(.zst)`, `plain.txt`, `events.jsonl`) remain on the owning engine and are fetched on demand over `ALPN_RPC` (`theuth/rpc/1`).
 
 ---
@@ -54,7 +54,7 @@ This design makes every non-cell terminal a **first-class, durable, scrubbed, se
                                                ▼
                      ┌──────────────────────────────────────────────────────────┐
                      │          crates/agent (Store + StoreJournal)             │
-                     │  SQLite (0083_terminal_history.sql):                     │
+                     │  SQLite (0090_terminal_history.sql):                     │
                      │    • terminal_records   ──┐                              │
                      │    • terminal_commands  ──┼─▶ replica::attach (ALPN_RECORDS)
                      │    • terminal_history_fts   (engine-local FTS5, rebuilt  │
@@ -108,7 +108,7 @@ Directory layout under `<data_dir>`:
     rc/                          # Phase 3 binary-owned shell integration scripts
       bash.rc
       zsh/{.zshenv,.zprofile,.zshrc,.zlogin}
-      fish/conf.d/theuth_osc.fish
+      fish.fish
       pwsh.ps1
     .remote-cache/               # Phase 3 bounded LRU cache of fetched remote pages/files
       <ulid>/
@@ -122,7 +122,7 @@ Directory layout under `<data_dir>`:
       events.jsonl               # Append-only NDJSON of TerminalEvent rows
 ```
 
-- **Cell kernel isolation (171 §12.1)**: Cell kernels continue using `<root>/jobs/<session>/<id>.cell.log` and `CloseSessions` continues removing those session dirs. Non-cell `AgentPty`, `OwnerPty`, and `ShellJob` logs write directly to `<data_dir>/terminals/<ulid>/raw.log`. `CloseSessions` (`crates/tools/src/jobs.rs:2240-2325`) MUST NOT remove `<data_dir>/terminals/<ulid>/` — it only cleans up legacy `<root>/jobs/<session>/` directories (cell kernels and pre-232 jobs).
+- **Cell kernel isolation (171 §12.1)**: Cell kernels continue using `<root>/jobs/<session>/<id>.cell.log` and `CloseSessions` continues removing those session dirs. Non-cell `AgentPty`, `OwnerPty`, and `ShellJob` logs write directly to `<data_dir>/terminals/<ulid>/raw.log`. `CloseSessions` (`crates/tools/src/jobs.rs:2240-2325`) MUST NOT remove `<data_dir>/terminals/<ulid>/` — it only cleans up legacy `<root>/jobs/<session>/` directories (cell kernels and pre-234 jobs).
 - **`JobView.log`**: For non-cell jobs, `Job.log_path` points to `<data_dir>/terminals/<ulid>/raw.log` (or `raw.log.zst` after close), and `JobView` gains `terminal_id: Option<String>` so `job_log` and `JobsSheet` stay backwards-compatible while offering direct links to `/terminals/<ulid>`.
 - **Permissions**: `<data_dir>/terminals/<ulid>` is created `0700` on Unix; all files inside are `0600`.
 - **Crash recovery on startup**: On engine start, any `terminal_records` row with `engine = self.engine()` and `state = 'running'` is transitioned to `state = 'lost'` (`exit = 'lost'`, `ended_ms = now`). If `raw.log` exists without `raw.log.zst`, a low-priority startup task renders any missing/stale `plain.txt`, indexes FTS5, and compresses `raw.log` → `raw.log.zst`.
@@ -296,7 +296,7 @@ Mounted as `TerminalHistoryApi` inside `agent::rpc_module` (`crates/agent/src/li
 ### 3.5 Desktop UI, TUI, and iOS
 
 - **Desktop UI** (branches from `main` **after** `feat/unified-library` merges):
-  - **Unified Library `terminal` adapter (NO `/terminals` History tab)**: Do **not** add a History tab to `/terminals` (`routes/terminals.tsx` and `TerminalsList.tsx` stay untouched). Instead, add a pluggable `terminal` source adapter file in the Unified Library's adapter directory emitting rows matching `{ id, type: 'terminal', sub: 'live' | 'history', title, project?, updatedAt, open() }` — combining live terminals (`sub: 'live'`) and durable history from `terminal_history_list` (`sub: 'history'`) — and register it with a **one-line edit** in the Library's adapter registry.
+  - **Unified Library `terminalSource` adapter (NO `/terminals` History tab)**: Do **not** add a History tab to `/terminals` (`routes/terminals.tsx` and `TerminalsList.tsx` stay untouched; do not build `TerminalHistoryList.tsx`). Instead, add `crates/desktop/ui/src/components/library/terminalSource.ts` implementing the Library source-adapter interface `{ type, label, icon, subTypes?, useRows(): LibraryRow[], open(row) }` with `LibraryRow { id, type, sub?, title, project?, updatedAt, open() }` — emitting `live` and `history` sub-types (opening `/terminals/$id` for history records) — and register it with a **one-line edit** in `crates/desktop/ui/src/components/library/librarySources.ts` (`librarySources: LibrarySource[]`).
   - `/terminals/$id` (`routes/terminals_.$id.tsx`, `components/cloud/TerminalHistoryViewer.tsx`): header with command, cwd, engine badge, exit badge, duration, size, pin/delete buttons, `agent_visible` indicator + session chips ("Visible to N sessions"), and if `state === 'running'` a "Jump to live terminal" button. Tabs for **Transcript** (clean plain text with search/line-jump + optional ANSI/xterm static replay toggle reading `raw`), **Commands** (OSC 133 segmented cards with exit code/cwd/duration, or graceful fallback notice pointing to Timeline when unmarked), and **Timeline** (actor-attributed `events.jsonl` showing Owner vs Agent session badges, echo-off redaction pill, resize/cwd/exit events).
   - `JobsSheet.tsx` & `JobCard.tsx`: when `job.terminal_id` is present, show a subtle "History" link opening `/terminals/${job.terminal_id}`.
   - `SearchPanel.tsx` & `lib/search.ts`: add `'terminals'` category chip (`Terminal` icon from `lucide-react`), hit row showing title/command, engine, kind badge, highlighted snippet, and `destinationHref` → `/terminals/${dest.id}` (with `#cmd-${dest.commandSeq}` or `#L${dest.line}` if present).
@@ -321,10 +321,10 @@ Mounted as `TerminalHistoryApi` inside `agent::rpc_module` (`crates/agent/src/li
    - **Unlike `cells/src/shell.rs`**, these hooks **preserve** the user's `PS1`/`PROMPT`, rc files, aliases, and `HISTFILE` — they only append lightweight OSC 133 A/B/C/D + OSC 7 emitters, guarded by `if [ -z "$THEUTH_OSC_INSTALLED" ]` so nested subshells don't double-emit:
      - **zsh**: temporary `ZDOTDIR=<rc>/zsh` wrapper that saves/restores the user's original `ZDOTDIR`, sources the user's real `.zshenv`/`.zprofile`/`.zshrc`/`.zlogin` first, then registers `precmd_functions` (emits `D;$?`, `OSC 7`, `A`, wraps `PROMPT` end with `B`) and `preexec_functions` (emits `C`).
      - **bash**: `--rcfile <rc>/bash.rc` wrapper (and/or `PROMPT_COMMAND` env injection) that sources `/etc/profile`, `~/.bash_profile` or `~/.bashrc` first, appends to `PROMPT_COMMAND` (`D;$?`, `OSC 7`, `A`), wraps `PS1` tail with `B`, and sets `PS0` to emit `C` (Bash ≥ 4.4; falls back cleanly to `DEBUG` trap on older macOS `/bin/bash` 3.2).
-     - **fish**: prepends `<rc>/fish` to `XDG_DATA_DIRS` containing `fish/vendor_conf.d/theuth_osc.fish` hooking `fish_prompt`, `fish_preexec`, `fish_postexec`.
+     - **fish**: `--init-command "source '<rc>/fish.fish'"` hooking `fish_prompt`, `fish_preexec`, `fish_postexec` without modifying `~/.config/fish/config.fish`.
      - **pwsh**: `-NoExit -Command ". '<rc>/pwsh.ps1'"` wrapping `prompt` to emit `D`/`OSC 7`/`A`/`B` and `PSReadLine` accept hook for `C`.
    - **Activation rules (Owner Decision #4)**:
-     - **Every non-cell terminal `theuth` spawns** — agent `start()` PTYs, `show_pty()` with no job, desktop `/terminals`, and node owner login shells (`OpenOwnerTerminal` / `engine_shell`): ON by default whenever `terminals.history.shell_integration == true` (default `true`).
+     - **Every non-cell terminal `theuth` spawns** — agent `start()` interactive shells AND owner terminals opened inside `theuth` (`OpenOwnerTerminal` / `engine_shell` / `show_pty` login shell): ON by default whenever `terminals.history.shell_integration == true` (default `true`).
      - Setting `terminals.history.shell_integration: false` acts as a global kill switch that disables spawn-time injection for all terminals.
      - **Passive capture**: Even when the kill switch is `false`, `scan_marks` still parses any OSC 133/7 sequences emitted by the user's own shell/prompt (Starship, Oh My Zsh, Ghostty/iTerm2 shell integration, etc.).
 

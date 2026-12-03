@@ -116,7 +116,6 @@ test('ensureCreateOptions is pure: pick and notebook always, memory only when en
     effort: null,
     parent_session: null,
     parent_engine: null,
-    harness: null,
   })
   expect(ensureCreateOptions('nb', { model: 'm', effort: 'low' }, true)).toMatchObject({ notebook: 'nb', model: 'm', effort: 'low', memory: 'endless' })
 })

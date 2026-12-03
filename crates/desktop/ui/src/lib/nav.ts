@@ -78,6 +78,7 @@ export const sectionOf = (pathname: string): Section => {
   if (pathname === '/attention' || pathname.startsWith('/attention/')) return 'attention'
   // The start form is the Meeting button's page, not a Library tab.
   if (pathname === '/meetings/new') return 'meeting'
+  if (pathname === '/library' || pathname.startsWith('/library/')) return 'library'
   if (tabOf('library', pathname)) return 'library'
   if (pathname === '/costs' || pathname.startsWith('/costs/')) return 'costs'
   // 188: Settings is a page now, its footer button lit like any row.
@@ -88,6 +89,7 @@ export const sectionOf = (pathname: string): Section => {
 /** A page window's title: the tab or page at exactly `pathname`; `undefined` on a detail page, which titles itself or keeps the last. */
 export const pageTitle = (pathname: string): string | undefined => {
   if (pathname === '/search') return 'Search'
+  if (pathname === '/library') return 'Library'
   const group = groupOf(pathname)
   if (group) return GROUPS[group].find((t) => t.to === pathname)?.label
   const section = sectionOf(pathname)

@@ -2641,7 +2641,7 @@ async fn start_task(store: &Store, mut manifest: Manifest, setup: &Setup) -> Beg
                 budget: setup.view_bytes,
             }),
         ),
-        agent::MemoryMode::Epochs => (setup.toolset.clone(), None),
+        agent::MemoryMode::Epochs | agent::MemoryMode::Log => (setup.toolset.clone(), None),
     };
     if let Err(e) = agents
         .ask(agent::RenameSession {

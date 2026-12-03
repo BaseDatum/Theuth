@@ -4712,18 +4712,54 @@
         m.submit("/fractal on", &tx);
         assert!(matches!(
             rx.try_recv(),
-            Ok(Command::Memory { session, mode: Some(agent::MemoryMode::Endless) }) if session == s
+            Ok(Command::Memory { session, mode: Some(agent::MemoryMode::Endless), restore_previous: false }) if session == s
         ));
         m.submit("/endless off", &tx);
         assert!(matches!(
             rx.try_recv(),
-            Ok(Command::Memory { session, mode: Some(agent::MemoryMode::Epochs) }) if session == s
+            Ok(Command::Memory { session, mode: Some(agent::MemoryMode::Epochs), restore_previous: false }) if session == s
         ));
         m.submit("/endless maybe", &tx);
         assert!(rx.try_recv().is_err());
         assert!(matches!(
             m.entries.last(),
             Some(Entry::Error(t)) if t.starts_with("usage: /fractal ")
+        ));
+    }
+
+    #[test]
+    fn log_slash_parses_on_off_status_and_usage() {
+        let (tx, mut rx) = unbounded_channel();
+        let mut m = Model::default();
+        let s = SessionId::new();
+        m.session = Some(s);
+        let listed: Vec<_> = m.command_specs("/").into_iter().map(|spec| spec.0).collect();
+        assert!(listed.contains(&"/log"), "{listed:?}");
+        m.submit("/log on", &tx);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::Memory { session, mode: Some(agent::MemoryMode::Log), restore_previous: false }) if session == s
+        ));
+        m.submit("/log off", &tx);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::Memory { session, mode: Some(agent::MemoryMode::Epochs), restore_previous: true }) if session == s
+        ));
+        m.submit("/log", &tx);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::Memory { session, mode: None, restore_previous: false }) if session == s
+        ));
+        m.submit("/log status", &tx);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::Memory { session, mode: None, restore_previous: false }) if session == s
+        ));
+        m.submit("/log maybe", &tx);
+        assert!(rx.try_recv().is_err());
+        assert!(matches!(
+            m.entries.last(),
+            Some(Entry::Error(t)) if t == "usage: /log [on|off|status]"
         ));
     }
 
