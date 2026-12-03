@@ -1301,9 +1301,7 @@ impl DocumentActor {
                             _ => LocateStatus::Same,
                         };
                     }
-                    Some(Locator::Turn(_) | Locator::Command(_) | Locator::Line(_)) => {
-                        c.status = LocateStatus::Missing;
-                    }
+                    Some(Locator::Turn(_)) => c.status = LocateStatus::Missing,
                 }
             }
             TheuthKind::Knowledge => {

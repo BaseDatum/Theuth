@@ -241,6 +241,7 @@ impl MockReplicatedLookup {
         self.records.lock().insert(id.as_str().to_owned(), info);
     }
 
+    #[allow(dead_code)]
     fn put_cmd(&self, id: &TerminalRecordId, seq: u32, preview: &str) {
         self.commands
             .lock()
@@ -450,7 +451,7 @@ async fn mesh_read_through_cache_lru_and_privacy_isolation() {
         "engine-a",
         local_tp,
     )
-    .with_lookup(Arc::clone(&lookup));
+    .with_lookup(Arc::clone(&lookup) as Arc<dyn TerminalRemoteLookup>);
 
     // Owner fetches private terminal while online => populates owner-scoped cache.
     let owner_live = fetcher
@@ -557,7 +558,7 @@ async fn mesh_read_through_cache_lru_and_privacy_isolation() {
         "engine-a",
         LoopTransport::attach("engine-a-lru", &switch),
     )
-    .with_lookup(Arc::clone(&lookup))
+    .with_lookup(Arc::clone(&lookup) as Arc<dyn TerminalRemoteLookup>)
     .with_cache_budget(900);
 
     let mut ids = Vec::new();

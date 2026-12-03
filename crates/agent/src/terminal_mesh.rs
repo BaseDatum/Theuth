@@ -628,8 +628,8 @@ fn page_cache_key(req: &TerminalHistoryReadReq) -> String {
     h.update(b"page|");
     h.update(if req.agent_scope { b"agent|" } else { b"owner|" });
     h.update(match req.page.stream {
-        ReadStream::Plain => b"plain|",
-        ReadStream::Raw => b"raw|",
+        ReadStream::Plain => b"plain|".as_slice(),
+        ReadStream::Raw => b"raw|".as_slice(),
     });
     h.update(
         req.page

@@ -1680,11 +1680,12 @@
         assert_eq!(m.session, Some(hit));
         assert!(matches!(rx.try_recv(), Ok(Command::Load { session, .. }) if session == hit));
         // Chips survive the reset a session switch performs.
-        m.components.get_mut::<SearchAttach>().unwrap().state.selected = [true, false, false, false, false, false, false, false];
+        m.components.get_mut::<SearchAttach>().unwrap().state.selected =
+            [true, false, false, false, false, false, false, false, false];
         m.resume(SessionId::new(), &tx);
         assert_eq!(
             m.components.get::<SearchAttach>().unwrap().state.selected,
-            [true, false, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false, false]
         );
     }
 

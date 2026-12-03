@@ -605,7 +605,7 @@ async fn reindex_fts_in(
     Ok(())
 }
 
-enum GrepMatcher {
+pub(crate) enum GrepMatcher {
     Regex(regex::Regex),
     Substring(String),
 }

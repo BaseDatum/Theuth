@@ -156,8 +156,6 @@ fn dead(a: &TheuthAnchor, c: &Citation, near: &HashMap<String, Vec<String>>) -> 
         },
         Some(Locator::Time(_)) => format!("{href}: no segment at that time (past the end)"),
         Some(Locator::Turn(_)) => format!("{href}: no such turn"),
-        Some(Locator::Command(_)) => format!("{href}: no such command"),
-        Some(Locator::Line(_)) => format!("{href}: no such line"),
         None => format!("{href}: not found"),
     })
 }

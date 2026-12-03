@@ -879,6 +879,7 @@ pub fn start_gc_task(rt: Runtime, backend: Arc<dyn TerminalStoreBackend>) {
 // In-memory fake backend for unit and search integration tests
 // ============================================================================
 
+/// In-memory fake terminal store and fixtures for unit/integration tests.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use super::*;
@@ -1348,7 +1349,7 @@ mod tests {
         let dir = crate::test_dir("rpc-terminals-guest");
         let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         let server = Server::new(rt);
-        let (guest_peer, _guard) = rpc_core::RpcPeer::guest("member-pubkey".into(), None);
+        let (guest_peer, _guard) = rpc_core::RpcPeer::open_guest([1u8; 32], [2u8; 32]);
         let mut guest_ext = Extensions::new();
         guest_ext.insert(guest_peer);
         let id = TerminalRecordId::parse(ID_OWNER).unwrap();
