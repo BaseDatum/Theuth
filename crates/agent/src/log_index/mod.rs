@@ -884,4 +884,88 @@ mod tests {
         assert_eq!(idx.status().state, LogIndexState::Ready);
         assert!(log_path.exists());
     }
+
+    #[tokio::test]
+    async fn store_hook_wakes_and_deletes_and_private_store_ignores_sink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+
+        let store = crate::store::Store::open(&sessions_path, None)
+            .await
+            .expect("open durable store");
+        let idx = LogIndex::open(log_path, sessions_path, LogConfig::default())
+            .await
+            .expect("open log index");
+        store.set_log_sink(idx.sink());
+
+        // Private :memory: store must ignore set_log_sink (contract B3).
+        let private_store = crate::store::Store::open_memory()
+            .await
+            .expect("open private store");
+        private_store.set_log_sink(idx.sink());
+        let priv_sid = runtime::SessionId::new();
+        private_store
+            .create_session(priv_sid, "test-model", None, None, None)
+            .await
+            .expect("create private session");
+        private_store
+            .append(
+                priv_sid,
+                &genai::chat::ChatMessage::user("top_secret_private_token"),
+            )
+            .await
+            .expect("append private message");
+
+        // Durable store write wakes the follower via WriteTx::log_and_commit.
+        let sid = runtime::SessionId::new();
+        store
+            .create_session(sid, "test-model", None, None, None)
+            .await
+            .expect("create session");
+        store
+            .append(
+                sid,
+                &genai::chat::ChatMessage::user("durable_store_wake_token"),
+            )
+            .await
+            .expect("append message");
+
+        wait_for_rows(&idx, 1).await;
+        {
+            let r = idx.reader().expect("reader");
+            let hits: i64 = r
+                .query_row(
+                    "SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'durable_store_wake_token'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("fts hit");
+            assert_eq!(hits, 1);
+
+            let priv_hits: i64 = r
+                .query_row(
+                    "SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'top_secret_private_token'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("private fts hit");
+            assert_eq!(priv_hits, 0);
+        }
+
+        // Deleting the session via Store sends SessionsDeleted and purges events + FTS.
+        store.delete_session(sid).await.expect("delete session");
+        wait_for_exact_rows(&idx, 0).await;
+        {
+            let r = idx.reader().expect("reader after delete");
+            let hits: i64 = r
+                .query_row(
+                    "SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'durable_store_wake_token'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("fts after delete");
+            assert_eq!(hits, 0);
+        }
+    }
 }

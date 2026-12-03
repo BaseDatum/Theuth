@@ -971,7 +971,7 @@ impl WriterWorker {
                     )?;
                     for ev in extracted {
                         if ev.kind == "call"
-                            && let (Some(ref cid), Some(ref tool)) = (&ev.call_id, &ev.tool)
+                            && let (Some(cid), Some(tool)) = (&ev.call_id, &ev.tool)
                         {
                             if new_call_cache.len() >= CALL_CACHE_CAP {
                                 new_call_cache.clear();
