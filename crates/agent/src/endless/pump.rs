@@ -4531,7 +4531,9 @@ pub(crate) async fn memory(inner: &Inner, session: SessionId) -> anyhow::Result<
         };
         let unbuilt = f.unbuilt(&live.tree);
         let full_cfg = state.cfg.read().clone();
-        let endless_active = mode == MemoryMode::Endless;
+        // Only a log-mode session hides the compactor fields; epochs and endless
+        // sessions report them exactly as before 235.
+        let endless_active = mode != MemoryMode::Log;
         let m = SessionMemory {
             mode,
             view,
