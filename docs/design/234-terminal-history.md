@@ -1,7 +1,7 @@
-# 232 — Terminal history as a first-class, searchable record
+# 234 — Terminal history as a first-class, searchable record
 
 Status: design + frozen lane contract (2026-12-03).
-Companion build contract: [`232-terminal-history-contract.md`](./232-terminal-history-contract.md).
+Companion build contract: [`234-terminal-history-contract.md`](./234-terminal-history-contract.md).
 
 ## 0. Problem & Goals
 
@@ -54,7 +54,7 @@ This design makes every non-cell terminal a **first-class, durable, scrubbed, se
                                                ▼
                      ┌──────────────────────────────────────────────────────────┐
                      │          crates/agent (Store + StoreJournal)             │
-                     │  SQLite (0083_terminal_history.sql):                     │
+                     │  SQLite (0090_terminal_history.sql):                     │
                      │    • terminal_records   ──┐                              │
                      │    • terminal_commands  ──┼─▶ replica::attach (ALPN_RECORDS)
                      │    • terminal_history_fts   (engine-local FTS5, rebuilt  │
@@ -122,7 +122,7 @@ Directory layout under `<data_dir>`:
       events.jsonl               # Append-only NDJSON of TerminalEvent rows
 ```
 
-- **Cell kernel isolation (171 §12.1)**: Cell kernels continue using `<root>/jobs/<session>/<id>.cell.log` and `CloseSessions` continues removing those session dirs. Non-cell `AgentPty`, `OwnerPty`, and `ShellJob` logs write directly to `<data_dir>/terminals/<ulid>/raw.log`. `CloseSessions` (`crates/tools/src/jobs.rs:2240-2325`) MUST NOT remove `<data_dir>/terminals/<ulid>/` — it only cleans up legacy `<root>/jobs/<session>/` directories (cell kernels and pre-232 jobs).
+- **Cell kernel isolation (171 §12.1)**: Cell kernels continue using `<root>/jobs/<session>/<id>.cell.log` and `CloseSessions` continues removing those session dirs. Non-cell `AgentPty`, `OwnerPty`, and `ShellJob` logs write directly to `<data_dir>/terminals/<ulid>/raw.log`. `CloseSessions` (`crates/tools/src/jobs.rs:2240-2325`) MUST NOT remove `<data_dir>/terminals/<ulid>/` — it only cleans up legacy `<root>/jobs/<session>/` directories (cell kernels and pre-234 jobs).
 - **`JobView.log`**: For non-cell jobs, `Job.log_path` points to `<data_dir>/terminals/<ulid>/raw.log` (or `raw.log.zst` after close), and `JobView` gains `terminal_id: Option<String>` so `job_log` and `JobsSheet` stay backwards-compatible while offering direct links to `/terminals/<ulid>`.
 - **Permissions**: `<data_dir>/terminals/<ulid>` is created `0700` on Unix; all files inside are `0600`.
 - **Crash recovery on startup**: On engine start, any `terminal_records` row with `engine = self.engine()` and `state = 'running'` is transitioned to `state = 'lost'` (`exit = 'lost'`, `ended_ms = now`). If `raw.log` exists without `raw.log.zst`, a low-priority startup task renders any missing/stale `plain.txt`, indexes FTS5, and compresses `raw.log` → `raw.log.zst`.
