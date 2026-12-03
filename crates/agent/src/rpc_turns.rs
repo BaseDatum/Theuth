@@ -409,6 +409,7 @@ impl TurnsApiServer for Server {
             agent::AGENT_ACTOR,
             Broadcast(BroadcastRequest {
                 dry_run: true,
+                files: Vec::new(),
                 ..req.clone()
             }),
         )
@@ -431,11 +432,13 @@ impl TurnsApiServer for Server {
         if req.dry_run {
             return Ok(preview);
         }
+        let files = forward::resolve_files(ext, &self.rt.data_dir, req.files).await?;
         let allowed: HashSet<SessionId> = permitted.iter().copied().collect();
         let mut sent = ask::<Agents, _>(
             agent::AGENT_ACTOR,
             Broadcast(BroadcastRequest {
                 targets: BroadcastTargets::Sessions { ids: permitted },
+                files,
                 ..req
             }),
         )

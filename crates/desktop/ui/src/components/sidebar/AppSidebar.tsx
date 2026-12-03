@@ -4,9 +4,10 @@ import { useConnection } from '@/store/connection'
 import { GROUPS, projectsLandingTab } from '@/lib/nav'
 import { requirements as attentionRequirements } from '@/components/attention/requirements'
 import { requirements as costsRequirements } from '@/components/costs/requirements'
+import { secretsRequirements } from '@/components/library/requirements'
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Bot, ChartColumn, FolderKanban, Inbox, Megaphone, PanelLeft, Settings, SquareCheckBig, SquarePen } from 'lucide-react'
+import { Bot, ChartColumn, FolderKanban, Inbox, Lock, Megaphone, PanelLeft, Settings, SquareCheckBig, SquarePen } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
 import { Button } from '@/components/ui/button'
@@ -33,6 +34,7 @@ import { Checklist } from '@/components/onboarding/Checklist'
 import { SidebarSlot } from '@/components/plugins/SidebarSlot'
 import { StatusStrip } from '@/components/plugins/StatusStrip'
 import { isMacDesktop } from '@/lib/hotkeys'
+import { isIos, isIpad } from '@/lib/platform'
 import { sectionOf } from '@/lib/nav'
 import { type DropPlacement, safeRandomId } from '@/lib/panes'
 import { canPopout, openPopout } from '@/lib/popout'
@@ -82,7 +84,7 @@ function RailTip({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * Left sidebar & collapsed icon rail: Inbox, Workspace, Chat, Task, Agents, Projects, Library, Costs, then Desks,
+ * Left sidebar & collapsed icon rail: Inbox, Spaces, Chat, Task, Agents, Projects, Library, Vault, Costs, then Desks,
  * plugin items, the chat list, and Settings; Search sits in the header beside the toggle (49 §5.1). 97: the Agents
  * pages and Library pages are grouped under their rows; the page under them carries the tab band (`SectionBand`), so
  * the rail stays short.
@@ -101,6 +103,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const [kept, setKept] = useState(!rail)
   if (!rail && !kept) setKept(true)
   const mac = isMacDesktop()
+  const ipad = isIos() && isIpad()
   // Phones: the sidebar is a sheet over the chat, so every tap that navigates (a chat, New chat,
   // Knowledge, Settings) also dismisses it. Selecting rows for deletion does not navigate.
   const href = useRouterState({ select: (s) => s.location.href })
@@ -134,6 +137,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const dragInbox = useViewDrag('/attention', 'Inbox')
   const dragAgents = useViewDrag(agentsTab?.to ?? '/agents', 'Agents')
   const dragProjects = useViewDrag(projectsTab?.to ?? '/projects', 'Projects')
+  const dragVault = useViewDrag('/secrets', 'Vault')
   const dragCosts = useViewDrag('/costs', 'Costs')
   const dragSettings = useViewDrag('/settings/appearance', 'Settings')
   // The Chat row's ▸ ("New chat on", only with peers) sits at the right edge; the popout button moves left of it.
@@ -171,7 +175,14 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           {/* The macOS traffic lights sit over the rail's top: this strip is theirs (and drags the window); the 3.5rem
            * rail is narrower than they reach, so the header right of it adds the rest (`cornerPad`). */}
           {mac && <div data-tauri-drag-region className="h-[52px] w-full shrink-0" />}
-          <div className={cn('flex shrink-0 flex-col items-center gap-1 pb-1', !mac && 'pt-2')}>
+          {/* On iPadOS, `rail-surface` is `absolute inset-y-0` (so it ignores `sidebar-inner`'s `--safe-top`) and the
+           * top-left window controls (Stage Manager / iPadOS 26 traffic lights) sit over the rail's top; clear both. */}
+          <div
+            className={cn(
+              'flex shrink-0 flex-col items-center gap-1 pb-1',
+              !mac && (ipad ? 'pt-[max(52px,calc(var(--safe-top,0px)+44px))]' : 'pt-2'),
+            )}
+          >
             <RailTip label="Expand sidebar">
               <button type="button" className={RAIL_ITEM} aria-label="Expand sidebar" onClick={toggleSidebar}>
                 <PanelLeft />
@@ -198,7 +209,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 </Link>
               </RailTip>
             </Capability>
-            <WorkspaceRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Workspace">{t}</RailTip>} />
+            <WorkspaceRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Spaces">{t}</RailTip>} />
             <RailTip label={`New chat${newChat ? ` (${label(newChat)})` : ''}`}>
               <Link
                 to="/new"
@@ -241,6 +252,13 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               </RailTip>
             )}
             <LibraryRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Library">{t}</RailTip>} />
+            <Capability required={secretsRequirements} hide>
+              <RailTip label="Vault">
+                <Link to="/secrets" preload="intent" aria-label="Vault" className={RAIL_ITEM} data-active={section === 'vault' || undefined} data-tour="nav-vault" {...dragVault}>
+                  <Lock />
+                </Link>
+              </RailTip>
+            </Capability>
             <Capability required={costsRequirements} hide>
               <RailTip label="Costs">
                 <Link to="/costs" preload="intent" aria-label="Costs" className={RAIL_ITEM} data-active={section === 'costs' || undefined} data-tour="nav-costs" {...dragCosts}>
@@ -370,6 +388,14 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             <SidebarPopoutButton target={{ kind: 'page', path: projectsTab.to }} className="top-2 right-2" />
           </SidebarMenuItem>)}
           <LibraryRow className="h-9 rounded-[10px] px-2.5" />
+          <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-vault">
+            <SidebarMenuButton asChild isActive={section === 'vault'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
+              <Link to="/secrets" preload="intent" {...dragVault}>
+                <Lock /> Vault
+              </Link>
+            </SidebarMenuButton>
+            <SidebarPopoutButton target={{ kind: 'page', path: '/secrets' }} className="top-2 right-2" />
+          </SidebarMenuItem></Capability>
           {/* Sky, 2026-11-02: the costs dashboard (160) gets its own row; the HUD SPEND button stays too. */}
           <Capability required={costsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-costs">
             <SidebarMenuButton asChild isActive={section === 'costs'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>

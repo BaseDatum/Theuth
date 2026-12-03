@@ -15,9 +15,13 @@ import { canPopout, openPopout, popoutLabel, type PopoutTarget } from '@/lib/pop
 import { AppSidebar } from './AppSidebar'
 
 const navigate = vi.fn()
+const mockEnv = vi.hoisted(() => ({
+  pathname: '/c/root',
+  supports: ((_required?: unknown) => true) as (required?: unknown) => boolean,
+}))
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => navigate,
-  useRouterState: ({ select }: { select(s: { location: { href: string; pathname: string } }): unknown }) => select({ location: { href: '/c/root', pathname: '/c/root' } }),
+  useRouterState: ({ select }: { select(s: { location: { href: string; pathname: string } }): unknown }) => select({ location: { href: mockEnv.pathname, pathname: mockEnv.pathname } }),
   Link: ({ to, params = {}, ...props }: ComponentProps<'a'> & { to: string; params?: Record<string, string>; preload?: string }) => createElement('a', { ...props, href: to.replace(/\$(\w+)/g, (_, key: string) => encodeURIComponent(params[key]!)) }),
 }))
 vi.mock('@/lib/notify', () => ({ notify: { error: vi.fn() } }))
@@ -25,8 +29,11 @@ vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), u
 vi.mock('@/lib/popout', async (original) => ({ ...(await original<typeof Popout>()), canPopout: vi.fn(() => true), openPopout: vi.fn(async () => {}) }))
 vi.mock('@/components/notes/create', () => ({ createNote: vi.fn() }))
 vi.mock('@/components/tasks/TaskModal', () => ({ openNewTaskModal: vi.fn() }))
-vi.mock('@/rpc/discovery', async (original) => ({ ...(await original<typeof Discovery>()), supports: () => true }))
-vi.mock('@/rpc/capabilities', () => ({ Capability: ({ children }: { children: ReactNode }) => children, useQuerySupport: () => false }))
+vi.mock('@/rpc/discovery', async (original) => ({ ...(await original<typeof Discovery>()), supports: (_d: unknown, req?: unknown) => mockEnv.supports(req) }))
+vi.mock('@/rpc/capabilities', () => ({
+  Capability: ({ required, hide, children }: { required: unknown; hide?: boolean; children: ReactNode }) => (mockEnv.supports(required) ? children : hide ? null : null),
+  useQuerySupport: () => false,
+}))
 vi.mock('@/components/link/EngineSwitcher', () => ({ EngineSwitcher: () => null }))
 vi.mock('@/components/hud/AttentionBadge', () => ({ AttentionBadge: () => null }))
 vi.mock('@/components/chat/BroadcastDialog', () => ({ BroadcastDialog: () => null, openBroadcastDialog: vi.fn() }))
@@ -49,6 +56,8 @@ async function mount(props: { open?: boolean; seed?: (qc: QueryClient) => void }
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  mockEnv.pathname = '/c/root'
+  mockEnv.supports = () => true
 })
 afterEach(async () => {
   await unmount()
@@ -63,24 +72,25 @@ const row = (label: string) => {
 }
 const click = (el: HTMLElement) => act(async () => el.click())
 
-test('expanded sidebar and collapsed rail follow the exact 8-row order, give Task a plain SquareCheckBig icon, and omit Terminals/Note/Boards/Decks rows', async () => {
+test('expanded sidebar and collapsed rail follow the exact 9-row order (including Vault between Library and Costs), give Task a plain SquareCheckBig icon, and omit Terminals/Note/Boards/Decks rows', async () => {
   await mount()
   const contentRows = [
     ...document.querySelectorAll<HTMLElement>('[data-sidebar="content"] [data-sidebar="menu-item"]'),
   ].map((el) => {
     const text = el.textContent?.trim() ?? ''
-    // Workspace includes the active workspace name hint; Chat includes its shortcut chord suffix.
-    if (text.startsWith('Workspace')) return 'Workspace'
+    // Spaces includes the active workspace name hint; Chat includes its shortcut chord suffix.
+    if (text.startsWith('Spaces')) return 'Spaces'
     return text.startsWith('Chat') ? 'Chat' : text
   })
   expect(contentRows).toEqual([
     'Inbox',
-    'Workspace',
+    'Spaces',
     'Chat',
     'Task',
     'Agents',
     'Projects',
     'Library',
+    'Vault',
     'Costs',
   ])
   for (const absent of ['Talk', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'Note', 'Boards', 'Decks']) {
@@ -95,7 +105,11 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
   expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
   expect(document.querySelector('[aria-label="Secrets"]')).toBeNull()
   expect(document.querySelector('a[href="/meetings/new"]')).toBeNull()
-  expect(document.querySelector('a[href="/secrets"]')).toBeNull()
+  // Vault row uses Lock icon, links to /secrets, and carries its tour anchor.
+  const vaultRow = row('Vault').item
+  expect(vaultRow.getAttribute('data-tour')).toBe('nav-vault')
+  expect(vaultRow.querySelector('a')?.getAttribute('href')).toBe('/secrets')
+  expect(vaultRow.querySelector('.lucide-lock')).not.toBeNull()
   // Header broadcast button stays.
   expect(document.querySelector('button[aria-label="Broadcast…"]')).not.toBeNull()
   // Task row uses SquareCheckBig with no Plus badge and no relative wrapper.
@@ -113,12 +127,13 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
   ].map((el) => el.getAttribute('aria-label'))
   expect(navLabels).toEqual([
     'Inbox',
-    'Workspace',
+    'Spaces',
     'New chat',
     'New task',
     'Agents',
     'Projects',
     'Library',
+    'Vault',
     'Costs',
   ])
   const railTaskBtn = document.querySelector<HTMLButtonElement>('nav[aria-label="Sidebar"] > button[aria-label="New task"]')!
@@ -126,15 +141,46 @@ test('expanded sidebar and collapsed rail follow the exact 8-row order, give Tas
   expect(railTaskBtn.querySelector('.lucide-plus')).toBeNull()
   expect(railTaskBtn.querySelector('span.relative')).toBeNull()
   expect(document.querySelector('nav[aria-label="Sidebar"] > button[aria-label="Library"]')?.getAttribute('data-tour')).toBe('nav-library')
+  const railVaultLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')!
+  expect(railVaultLink).not.toBeNull()
+  expect(railVaultLink.getAttribute('href')).toBe('/secrets')
+  expect(railVaultLink.getAttribute('data-tour')).toBe('nav-vault')
+  expect(railVaultLink.querySelector('.lucide-lock')).not.toBeNull()
   expect(document.querySelector('[aria-label="Talk"]')).toBeNull()
   expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
   expect(document.querySelector('[aria-label="Secrets"]')).toBeNull()
-  expect(document.querySelector('a[href="/secrets"]')).toBeNull()
   expect(document.querySelector('[aria-label="Whiteboards"]')).toBeNull()
   expect(document.querySelector('[aria-label="Terminals"]')).toBeNull()
   expect(document.querySelector('[aria-label="New note"]')).toBeNull()
   expect(document.querySelector('[aria-label="Boards"]')).toBeNull()
   expect(document.querySelector('[aria-label="Decks"]')).toBeNull()
+})
+
+test('Vault highlights active on /secrets and /vault (not Library) and hides when secrets capability is unsupported', async () => {
+  for (const path of ['/secrets', '/vault']) {
+    mockEnv.pathname = path
+    await mount({ open: true })
+    expect(row('Vault').item.querySelector('a')?.getAttribute('data-active')).toBe('true')
+    expect(row('Library').item.querySelector('button')?.getAttribute('data-active')).toBe('false')
+    await unmount()
+
+    await mount({ open: false })
+    expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')?.getAttribute('data-active')).toBe('true')
+    expect(document.querySelector('nav[aria-label="Sidebar"] > button[aria-label="Library"]')?.getAttribute('data-active')).toBeNull()
+    await unmount()
+  }
+
+  mockEnv.pathname = '/c/root'
+  mockEnv.supports = (req) => {
+    const methods = (req as { methods?: readonly string[] } | undefined)?.methods
+    return !methods?.includes('list_secrets')
+  }
+  await mount({ open: true })
+  expect(document.querySelector('[data-tour="nav-vault"]')).toBeNull()
+  await unmount()
+
+  await mount({ open: false })
+  expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')).toBeNull()
 })
 
 test('every page row pops its own route alone; the click on the button never navigates the shell', async () => {
@@ -144,6 +190,7 @@ test('every page row pops its own route alone; the click on the button never nav
     ['Chat', '/new'],
     ['Agents', '/agents'],
     ['Projects', '/tasks'],
+    ['Vault', '/secrets'],
     ['Costs', '/costs'],
     ['Settings', '/settings/appearance'],
   ]
@@ -161,7 +208,7 @@ test('no THEUTH home row: Inbox is the first row and nothing links to the retire
   await mount()
   const rows = [...document.querySelectorAll<HTMLElement>('[data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
   expect(rows[0]).toMatch(/^Inbox/)
-  expect(rows[1]).toMatch(/^Workspace/)
+  expect(rows[1]).toMatch(/^Spaces/)
   expect(rows[2]).toMatch(/^Chat/)
   expect(document.body.textContent).not.toContain('THEUTH')
   expect(document.querySelector('[aria-label="theuth home"]')).toBeNull()
@@ -174,7 +221,7 @@ test('collapsed on a desktop: the icon rail, its toggle expanding it again; expa
   expect(document.querySelector('[data-sidebar="menu-item"]')).toBeNull()
   expect(document.querySelector('[data-rail-sections]')).not.toBeNull()
   const labels = [...document.querySelectorAll<HTMLElement>('[data-slot="sidebar"] [aria-label]')].map((el) => el.getAttribute('aria-label'))
-  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Workspace', 'New chat', 'New task', 'Agents', 'Projects', 'Library', 'Costs', 'Settings'])
+  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Spaces', 'New chat', 'New task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings'])
     expect(labels).toContain(name)
   for (const absent of ['Talk', 'Talk (running)', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'New note', 'Boards', 'Decks'])
     expect(labels).not.toContain(absent)
@@ -236,21 +283,21 @@ test('the rail\'s Chat opens a new chat', async () => {
   expect(openNewChat).toHaveBeenCalledExactlyOnceWith(navigate)
 })
 
-test('Inbox is the first row, Workspace sits directly below Inbox with LayoutDashboard icon, and Chat follows Workspace', async () => {
+test('Inbox is the first row, Spaces sits directly below Inbox with LayoutDashboard icon, and Chat follows Spaces', async () => {
   await mount()
   const rows = [...document.querySelectorAll<HTMLElement>('[data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
   const inbox = rows.findIndex((t) => t.startsWith('Inbox'))
   expect(inbox).toBe(0)
-  expect(rows[inbox + 1]).toMatch(/^Workspace/)
+  expect(rows[inbox + 1]).toMatch(/^Spaces/)
   expect(rows[inbox + 2]).toMatch(/^Chat/)
   expect(row('Inbox').item.querySelector('a')!.getAttribute('href')).toBe('/attention')
   expect(row('Inbox').item.querySelector('a > svg')!.getAttribute('class')).toMatch(/\blucide-inbox\b/)
-  const wsItem = row('Workspace').item
+  const wsItem = row('Spaces').item
   expect(wsItem.querySelector('.lucide-layout-dashboard')).not.toBeNull()
   expect(wsItem.querySelector('[data-active-workspace-name]')?.textContent).toBe('Main')
-  // Clicking the Workspace row opens the active workspace view.
+  // Clicking the Spaces row opens the active workspace view.
   navigate.mockClear()
-  await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')!)
+  await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!)
   expect(navigate).toHaveBeenCalledTimes(1)
   // Single row — workspaces are never listed as sub-rows in the sidebar.
   expect(wsItem.querySelectorAll('li').length).toBe(0)
@@ -261,7 +308,7 @@ test('Inbox is the first row, Workspace sits directly below Inbox with LayoutDas
     await click(wsItem.querySelector<HTMLButtonElement>('button[aria-label="Switch workspace"]')!)
     expect(switcherSpy).toHaveBeenCalledTimes(1)
     await act(async () => {
-      wsItem.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')!.dispatchEvent(
+      wsItem.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!.dispatchEvent(
         new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
       )
     })
@@ -308,7 +355,7 @@ test('New task sits directly below Chat and opens the global task modal from exp
   expect(openNewTaskModal).toHaveBeenCalledTimes(2)
 })
 
-test('every draggable sidebar row (all 7 + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
+test('every draggable sidebar row (all 8 + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
   type Expected =
     | { kind: 'view'; path: string; title: string }
     | { kind: 'draft'; title: string }
@@ -324,7 +371,8 @@ test('every draggable sidebar row (all 7 + Settings) is a drag source with the r
     { expanded: () => row('Task').item.querySelector('button')!, railLabel: 'New task', expected: { kind: 'deferred', title: 'New task' } },
     { expanded: () => row('Agents').item.querySelector('a')!, railLabel: 'Agents', expected: { kind: 'view', path: '/agents', title: 'Agents' } },
     { expanded: () => row('Projects').item.querySelector('a')!, railLabel: 'Projects', expected: { kind: 'view', path: '/tasks', title: 'Projects' } },
-    { expanded: () => row('Library').item.querySelector('button')!, railLabel: 'Library', expected: { kind: 'view', path: '/artifacts', title: 'Library' } },
+    { expanded: () => row('Library').item.querySelector('button')!, railLabel: 'Library', expected: { kind: 'view', path: '/library', title: 'Library' } },
+    { expanded: () => row('Vault').item.querySelector('a')!, railLabel: 'Vault', expected: { kind: 'view', path: '/secrets', title: 'Vault' } },
     { expanded: () => row('Costs').item.querySelector('a')!, railLabel: 'Costs', expected: { kind: 'view', path: '/costs', title: 'Costs' } },
     { expanded: () => row('Settings').item.querySelector('button')!, railLabel: 'Settings', expected: { kind: 'view', path: '/settings/appearance', title: 'Settings' } },
   ]
@@ -377,4 +425,100 @@ test('every draggable sidebar row (all 7 + Settings) is a drag source with the r
     expect(railEl).not.toBeNull()
     await verifyDrag(railEl, c.expected)
   }
+})
+
+test('collapsed rail toggle clears iPadOS window controls on iPad only; macOS, web, iPhone and expanded sidebar are unchanged', async () => {
+  const IPAD_PT = 'pt-[max(52px,calc(var(--safe-top,0px)+44px))]'
+  const withPlatform = async (
+    opts: { userAgent: string; maxTouchPoints: number; tauri: boolean; open?: boolean },
+    check: () => void,
+  ) => {
+    const win = window as unknown as Record<string, unknown>
+    const hadTauri = '__TAURI_INTERNALS__' in win
+    const prevTauri = win.__TAURI_INTERNALS__
+    if (opts.tauri) win.__TAURI_INTERNALS__ = { metadata: { currentWindow: { label: 'main' } } }
+    else delete win.__TAURI_INTERNALS__
+    vi.stubGlobal('navigator', { userAgent: opts.userAgent, maxTouchPoints: opts.maxTouchPoints })
+    try {
+      await mount({ open: opts.open ?? false })
+      check()
+    } finally {
+      await unmount()
+      vi.unstubAllGlobals()
+      if (hadTauri) win.__TAURI_INTERNALS__ = prevTauri
+      else delete win.__TAURI_INTERNALS__
+    }
+  }
+  const topControlsClasses = () => {
+    const expandBtn = document.querySelector<HTMLButtonElement>('[data-sidebar="rail-surface"] button[aria-label="Expand sidebar"]')!
+    return expandBtn.parentElement!.className.split(/\s+/)
+  }
+
+  // iPad Tauri shell (desktop-class Macintosh UA + multi-touch)
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain(IPAD_PT)
+      expect(cls).not.toContain('pt-2')
+    },
+  )
+
+  // iPad Tauri shell (iPad UA)
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain(IPAD_PT)
+      expect(cls).not.toContain('pt-2')
+    },
+  )
+
+  // Expanded sidebar on iPad is unchanged
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true, open: true },
+    () => {
+      const header = document.querySelector<HTMLElement>('[data-slot="sidebar-header"]')!
+      const cls = header.className.split(/\s+/)
+      expect(cls).not.toContain(IPAD_PT)
+      expect(cls).not.toContain('pl-20')
+    },
+  )
+
+  // macOS desktop Tauri shell keeps its 52px traffic-light drag strip
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 0, tauri: true },
+    () => {
+      const drag = document.querySelector<HTMLElement>('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')
+      expect(drag).not.toBeNull()
+      expect(drag!.className.split(/\s+/)).toContain('h-[52px]')
+      const cls = topControlsClasses()
+      expect(cls).not.toContain(IPAD_PT)
+      expect(cls).not.toContain('pt-2')
+    },
+  )
+
+  // Web (even Safari on iPad without Tauri shell) stays unchanged with pt-2
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: false },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain('pt-2')
+      expect(cls).not.toContain(IPAD_PT)
+    },
+  )
+
+  // iPhone Tauri shell stays unchanged with pt-2
+  await withPlatform(
+    { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15', maxTouchPoints: 5, tauri: true },
+    () => {
+      expect(document.querySelector('[data-sidebar="rail-surface"] > [data-tauri-drag-region]')).toBeNull()
+      const cls = topControlsClasses()
+      expect(cls).toContain('pt-2')
+      expect(cls).not.toContain(IPAD_PT)
+    },
+  )
 })

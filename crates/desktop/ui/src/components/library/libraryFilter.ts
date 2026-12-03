@@ -180,6 +180,41 @@ export const INITIAL_FILTER_STATE: LibraryFilterState = {
 const HOUR_MS = 3_600_000
 const DAY_MS = 86_400_000
 
+/** Hoisted case-insensitive collator — avoids constructing a new `Intl.Collator` per `.sort()` comparison. */
+const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base' })
+const UPDATED_DURATION_RE = /^(\d+)([hdw])$/
+const WHITESPACE_RE = /\s/
+const TRAILING_WHITESPACE_RE = /\s$/
+const TRAILING_TOKEN_RE = /(?:^|\s)((?:type|sub|project|updated):(?:"[^"]+"|'[^']+'|\S+))$/i
+
+type RowSearchCache = {
+  title: string
+  titleLower: string
+  project: string | undefined
+  projectLower: string | null
+  sub: string | undefined
+  subLower: string | null
+}
+
+const rowSearchCache = new WeakMap<LibraryRow, RowSearchCache>()
+
+function getRowSearchFields(item: LibraryRow): RowSearchCache {
+  const cached = rowSearchCache.get(item)
+  if (cached && cached.title === item.title && cached.project === item.project && cached.sub === item.sub) {
+    return cached
+  }
+  const entry: RowSearchCache = {
+    title: item.title,
+    titleLower: item.title.toLowerCase(),
+    project: item.project,
+    projectLower: item.project ? item.project.toLowerCase() : null,
+    sub: item.sub,
+    subLower: item.sub ? item.sub.toLowerCase() : null,
+  }
+  rowSearchCache.set(item, entry)
+  return entry
+}
+
 /** Normalize a raw string to a canonical `LibraryItemType`, or `null` if unknown (including `secret`/`secrets`). */
 export function normalizeLibraryType(
   raw: string,
@@ -213,7 +248,7 @@ export function parseUpdatedCutoff(raw: string, nowMs: number): number | null {
     const d = new Date(nowMs)
     return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
   }
-  const m = /^(\d+)([hdw])$/.exec(s)
+  const m = UPDATED_DURATION_RE.exec(s)
   if (!m) return null
   const amount = Number(m[1])
   if (!Number.isFinite(amount) || amount <= 0) return null
@@ -228,7 +263,7 @@ export function parseUpdatedCutoff(raw: string, nowMs: number): number | null {
 export function normalizeUpdatedValue(raw: string): string | null {
   const s = raw.trim().toLowerCase()
   if (s === 'today') return 'today'
-  const m = /^(\d+)([hdw])$/.exec(s)
+  const m = UPDATED_DURATION_RE.exec(s)
   if (!m) return null
   const amount = Number(m[1])
   if (!Number.isFinite(amount) || amount <= 0) return null
@@ -245,7 +280,7 @@ function unquote(v: string): string {
 
 /** Format a token back into its canonical text form. */
 export function formatToken(token: FilterToken): string {
-  const val = /\s/.test(token.value) ? `"${token.value}"` : token.value
+  const val = WHITESPACE_RE.test(token.value) ? `"${token.value}"` : token.value
   return `${token.kind}:${val}`
 }
 
@@ -312,12 +347,12 @@ export function extractCompletedTokenOnSpace(
   input: string,
   registry: LibraryRegistry = DEFAULT_LIBRARY_REGISTRY,
 ): { token: FilterToken; remaining: string } | null {
-  if (!/\s$/.test(input)) return null
+  if (!TRAILING_WHITESPACE_RE.test(input)) return null
   const trimmedEnd = input.trimEnd()
   if (!trimmedEnd) return null
 
   // Match last whitespace-delimited token (supporting quoted value like project:"my app").
-  const m = /(?:^|\s)((?:type|sub|project|updated):(?:"[^"]+"|'[^']+'|\S+))$/i.exec(trimmedEnd)
+  const m = TRAILING_TOKEN_RE.exec(trimmedEnd)
   if (!m?.[1]) return null
   const token = parseSingleToken(m[1], registry)
   if (!token) return null
@@ -422,16 +457,22 @@ export function filterBaseItems(
   const needle = state.text.trim().toLowerCase()
   const projLower = project ? project.toLowerCase() : null
 
-  return items.filter((item) => {
-    if (needle && !item.title.toLowerCase().includes(needle)) return false
-    if (projLower !== null) {
-      if (!item.project || item.project.toLowerCase() !== projLower) return false
+  if (!needle && projLower === null && cutoff === null) {
+    return [...items]
+  }
+
+  const out: LibraryRow[] = []
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!
+    if (cutoff !== null && (!item.updatedAt || item.updatedAt < cutoff)) continue
+    if (needle || projLower !== null) {
+      const fields = getRowSearchFields(item)
+      if (needle && !fields.titleLower.includes(needle)) continue
+      if (projLower !== null && fields.projectLower !== projLower) continue
     }
-    if (cutoff !== null) {
-      if (!item.updatedAt || item.updatedAt < cutoff) return false
-    }
-    return true
-  })
+    out.push(item)
+  }
+  return out
 }
 
 /** Count items per `LibraryItemType` plus `all` total from the type-unfiltered base list. */
@@ -442,9 +483,11 @@ export function countByType(
   all: number
   byType: Record<LibraryItemType, number>
 } {
-  const byType: Record<LibraryItemType, number> = Object.fromEntries(registry.types.map((t) => [t, 0]))
-  for (const item of baseItems) {
-    byType[item.type] = (byType[item.type] ?? 0) + 1
+  const byType: Record<LibraryItemType, number> = {}
+  for (const t of registry.types) byType[t] = 0
+  for (let i = 0; i < baseItems.length; i++) {
+    const t = baseItems[i]!.type
+    byType[t] = (byType[t] ?? 0) + 1
   }
   return { all: baseItems.length, byType }
 }
@@ -452,12 +495,34 @@ export function countByType(
 /** Count items per normalized `row.sub` value from the given list. */
 export function countBySub(items: readonly LibraryRow[]): Record<string, number> {
   const bySub: Record<string, number> = {}
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!
     if (!item.sub) continue
-    const key = item.sub.toLowerCase()
+    const key = getRowSearchFields(item).subLower!
     bySub[key] = (bySub[key] ?? 0) + 1
   }
   return bySub
+}
+
+function sortLibraryItemsInPlace(
+  out: LibraryRow[],
+  sort: LibrarySort,
+  registry: LibraryRegistry,
+): LibraryRow[] {
+  if (sort === 'name') {
+    out.sort((a, b) => TITLE_COLLATOR.compare(a.title, b.title) || b.updatedAt - a.updatedAt)
+  } else if (sort === 'type') {
+    const typeIndex = registry.typeIndex
+    out.sort(
+      (a, b) =>
+        (typeIndex[a.type] ?? Number.MAX_SAFE_INTEGER) - (typeIndex[b.type] ?? Number.MAX_SAFE_INTEGER) ||
+        b.updatedAt - a.updatedAt ||
+        TITLE_COLLATOR.compare(a.title, b.title),
+    )
+  } else {
+    out.sort((a, b) => b.updatedAt - a.updatedAt || TITLE_COLLATOR.compare(a.title, b.title))
+  }
+  return out
 }
 
 /** Sort items according to `sort`: `'updated'` (newest first), `'name'` (A-Z), `'type'` (canonical type order, then newest). */
@@ -466,21 +531,7 @@ export function sortLibraryItems(
   sort: LibrarySort,
   registry: LibraryRegistry = DEFAULT_LIBRARY_REGISTRY,
 ): LibraryRow[] {
-  const out = [...items]
-  if (sort === 'name') {
-    out.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }) || b.updatedAt - a.updatedAt)
-  } else if (sort === 'type') {
-    out.sort(
-      (a, b) =>
-        (registry.typeIndex[a.type] ?? Number.MAX_SAFE_INTEGER) -
-          (registry.typeIndex[b.type] ?? Number.MAX_SAFE_INTEGER) ||
-        b.updatedAt - a.updatedAt ||
-        a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }),
-    )
-  } else {
-    out.sort((a, b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }))
-  }
-  return out
+  return sortLibraryItemsInPlace([...items], sort, registry)
 }
 
 /** End-to-end pipeline: returns filtered & sorted items plus live chip and sub-type counts. */
@@ -493,14 +544,49 @@ export function applyLibraryFilter(
   items: LibraryRow[]
   counts: { all: number; byType: Record<LibraryItemType, number>; bySub: Record<string, number> }
 } {
-  const base = filterBaseItems(items, state, nowMs)
-  const { all, byType } = countByType(base, registry)
-  const { types, subs } = readFilterValues(state.tokens)
-  const typeMatched = types.size === 0 ? base : base.filter((it) => types.has(it.type))
-  const bySub = countBySub(typeMatched)
-  const matched =
-    subs.size === 0 ? typeMatched : typeMatched.filter((it) => (it.sub ? subs.has(it.sub.toLowerCase()) : false))
-  return { items: sortLibraryItems(matched, state.sort, registry), counts: { all, byType, bySub } }
+  const { types, subs, project, updated } = readFilterValues(state.tokens)
+  const cutoff = updated ? parseUpdatedCutoff(updated, nowMs) : null
+  const needle = state.text.trim().toLowerCase()
+  const projLower = project ? project.toLowerCase() : null
+  const hasTypeFilter = types.size > 0
+  const hasSubFilter = subs.size > 0
+
+  const byType: Record<LibraryItemType, number> = {}
+  for (const t of registry.types) byType[t] = 0
+  const bySub: Record<string, number> = {}
+  const matched: LibraryRow[] = []
+  let all = 0
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!
+    if (cutoff !== null && (!item.updatedAt || item.updatedAt < cutoff)) continue
+    let fields: RowSearchCache | undefined
+    if (needle || projLower !== null) {
+      fields = getRowSearchFields(item)
+      if (needle && !fields.titleLower.includes(needle)) continue
+      if (projLower !== null && fields.projectLower !== projLower) continue
+    }
+
+    all++
+    byType[item.type] = (byType[item.type] ?? 0) + 1
+
+    if (hasTypeFilter && !types.has(item.type)) continue
+
+    if (item.sub) {
+      const subLower = (fields ?? getRowSearchFields(item)).subLower!
+      bySub[subLower] = (bySub[subLower] ?? 0) + 1
+      if (hasSubFilter && !subs.has(subLower)) continue
+    } else if (hasSubFilter) {
+      continue
+    }
+
+    matched.push(item)
+  }
+
+  return {
+    items: sortLibraryItemsInPlace(matched, state.sort, registry),
+    counts: { all, byType, bySub },
+  }
 }
 
 /** Collect merged sub-types for the given type list in registry order (deduplicated by `value`). */

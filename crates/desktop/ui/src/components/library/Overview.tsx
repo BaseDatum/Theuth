@@ -30,7 +30,6 @@ export const LIBRARY_PURPOSE: Readonly<Partial<Record<Tab, string>>> = {
   '/terminals': 'Login shells across this machine and mesh peers',
   '/notebooks': 'Sources and chats around one topic',
   '/meetings': 'Recordings, transcripts and briefs',
-  '/secrets': 'Keys and tokens agents may use',
 }
 
 /**
@@ -44,7 +43,6 @@ function useCounts(fetch: boolean): Partial<Record<Tab, number>> {
   // The same keys and functions as the pages' own queries, so a page refetch never runs anything else.
   const artifacts = useQuery({ queryKey: queryKeys.artifacts, queryFn: () => api.list_artifacts(null, null), enabled: false }).data
   const knowledge = useQuery({ queryKey: queryKeys.knowledgeList, queryFn: () => api.knowledge_list(null, null, null, 100000), enabled: false }).data
-  const secrets = useQuery({ queryKey: queryKeys.secrets, queryFn: () => api.list_secrets(), enabled: false }).data
   const decks = useDecksList(50, fetch && canDecks).data
   const skills = useQuery({ enabled: fetch && canSkills, queryKey: queryKeys.skills, queryFn: () => api.list_skills() }).data
   const notes = useNotes(fetch).data
@@ -54,7 +52,6 @@ function useCounts(fetch: boolean): Partial<Record<Tab, number>> {
   return {
     '/artifacts': artifacts?.length,
     '/knowledge': knowledge?.length,
-    '/secrets': secrets?.secrets.length,
     '/whiteboards': whiteboards?.length,
     '/decks': decks?.length,
     '/terminals': terminals.length,
