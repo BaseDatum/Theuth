@@ -725,11 +725,12 @@ function SnapshotImage({ node: _node, src, alt, ...rest }: ComponentProps<'img'>
   return <img src={resolved ?? undefined} alt={alt} className="my-4 max-w-full rounded-lg" {...rest} />
 }
 
-const snapshotMarkdownComponents: Components = {
-  ...markdownComponents,
+// Object.assign, not a spread: @react-three/fiber widens JSX.IntrinsicElements (e.g. a three `line`),
+// and a spread of `Components` then fails to re-check against `Components` (design 236).
+const snapshotMarkdownComponents: Components = Object.assign<Components, Components, Components>({}, markdownComponents, {
   a: SnapshotLink,
   img: SnapshotImage,
-}
+})
 
 /** Read-only markdown renderer for version-history snapshot previews (matches chat/artifact markdown). */
 function SnapshotMarkdownPreview({ text }: { text: string }) {
