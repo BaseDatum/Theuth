@@ -2373,8 +2373,9 @@ impl Message<Launch<StartPty>> for Jobs {
         // 37 §3.4: `spawn` below runs the real command; every stored/published
         // copy is scrubbed.
         let shown = crate::secrets::redact(&m.args.command).into_owned();
+        let mut recorder_failed = false;
         let recorder = if !cell && self.history_config.enabled {
-            let rec = crate::terminal_log::TerminalRecorder::create(
+            match crate::terminal_log::TerminalRecorder::create(
                 crate::terminal_log::RecorderInit {
                     data_dir: self.rt.data_dir.clone(),
                     kind: crate::terminal_history::TerminalKind::AgentPty,
@@ -2391,9 +2392,17 @@ impl Message<Launch<StartPty>> for Jobs {
                     config: self.history_config.clone(),
                     journal: Arc::clone(&self.journal),
                 },
-            )
-            .map_err(|e| format!("create terminal recorder: {e:#}"))?;
-            Some(rec)
+            ) {
+                Ok(rec) => Some(rec),
+                Err(e) => {
+                    tracing::warn!(
+                        job = %id,
+                        "terminal history recorder init failed; continuing unrecorded: {e:#}"
+                    );
+                    recorder_failed = true;
+                    None
+                }
+            }
         } else {
             None
         };
@@ -2401,10 +2410,12 @@ impl Message<Launch<StartPty>> for Jobs {
             rec.raw_path().to_path_buf()
         } else if cell {
             dir.join(format!("{id}{}", jobs::CELL_LOG))
+        } else if recorder_failed {
+            PathBuf::new()
         } else {
             dir.join(format!("{id}.log"))
         };
-        let legacy_log = recorder.is_none().then_some(log_path.as_path());
+        let legacy_log = (recorder.is_none() && !recorder_failed).then_some(log_path.as_path());
         // 234 §4.1: inject spawn-time OSC 133/7 hooks on non-cell agent PTYs when
         // `terminals.history.shell_integration` is true (never touches user dotfiles).
         let (base_program, base_argv) = match &m.program {
@@ -2830,9 +2841,10 @@ impl Message<OpenOwnerTerminal> for Jobs {
         let command = crate::secrets::redact(&command).into_owned();
         let started = Instant::now();
         let started_ms = chrono::Utc::now().timestamp_millis();
-        // 232 §2.2: record owner terminals under `<data_dir>/terminals/<ulid>/` with `agent_visible: false`.
+        // 234 §2.2: record owner terminals under `<data_dir>/terminals/<ulid>/` with `agent_visible: false`.
+        // Recording initialization failure must never abort opening an owner terminal.
         let recorder = if self.history_config.enabled {
-            let rec = crate::terminal_log::TerminalRecorder::create(
+            match crate::terminal_log::TerminalRecorder::create(
                 crate::terminal_log::RecorderInit {
                     data_dir: self.rt.data_dir.clone(),
                     kind: crate::terminal_history::TerminalKind::OwnerPty,
@@ -2849,9 +2861,16 @@ impl Message<OpenOwnerTerminal> for Jobs {
                     config: self.history_config.clone(),
                     journal: Arc::clone(&self.journal),
                 },
-            )
-            .map_err(|e| format!("create terminal recorder: {e:#}"))?;
-            Some(rec)
+            ) {
+                Ok(rec) => Some(rec),
+                Err(e) => {
+                    tracing::warn!(
+                        terminal = %id,
+                        "terminal history recorder init failed; continuing unrecorded: {e:#}"
+                    );
+                    None
+                }
+            }
         } else {
             None
         };
@@ -4827,7 +4846,7 @@ async fn run(mut j: Run) {
         command: j.command.clone(),
         name: j.name.clone(),
         pgid: Some(i64::from(j.pty.tree.id())),
-        log: Some(j.log_path.clone()),
+        log: (!j.log_path.as_os_str().is_empty()).then(|| j.log_path.clone()),
         started_ms: j.started_ms,
         state: JobState::Running,
         exit: None,
@@ -8454,5 +8473,82 @@ mod tests {
                 assert!(!output.contains(KEY), "{output}");
             }
         }
+    }
+
+    /// 234 BLOCKER 1: a `TerminalRecorder::create` failure (e.g. disk full or unwritable
+    /// `<data_dir>/terminals`) must never abort spawning `shell()`, agent PTYs, or owner terminals.
+    #[tokio::test]
+    async fn recorder_init_failure_degrades_to_unrecorded_spawn_on_all_three_paths() {
+        let fx = fixture(Duration::from_secs(5), Duration::from_secs(30)).await;
+        // Block `<data_dir>/terminals` with a regular file so `create_dir_all` fails.
+        std::fs::write(fx.dir.join("terminals"), b"not-a-directory").unwrap();
+
+        // 1. `shell()` job (`jobs::Start`) still spawns and succeeds.
+        let shell_reply = fx
+            .jobs
+            .ask(crate::jobs::Start {
+                session: fx.session,
+                command: "echo shell_degraded_ok".into(),
+                call_id: String::new(),
+                quiet: false,
+                shell: crate::shell::ShellTool::build_shell(false).await.unwrap(),
+                put_back: Arc::new(|_| {}),
+                root: fx.dir.clone(),
+                activity: None,
+                timeout: None,
+            })
+            .await
+            .unwrap();
+        match shell_reply {
+            crate::jobs::StartReply::Done(out) => {
+                assert!(!out.is_error, "shell job failed: {}", out.content);
+                assert!(
+                    out.content.contains("shell_degraded_ok"),
+                    "unexpected shell output: {}",
+                    out.content
+                );
+            }
+            crate::jobs::StartReply::Running { .. } => {
+                all_settled(&fx, Duration::from_secs(5)).await;
+            }
+        }
+
+        // 2. Agent PTY (`StartPty`) still spawns and succeeds.
+        let (start, ..) = tools(&fx);
+        let pty_out = Tool::call(&start, start_args("echo pty_degraded_ok"), cx(&fx))
+            .await
+            .unwrap();
+        assert!(!pty_out.is_error, "agent PTY failed: {}", pty_out.content);
+        assert!(
+            pty_out.content.contains("pty_degraded_ok"),
+            "unexpected agent PTY output: {}",
+            pty_out.content
+        );
+
+        // 3. Owner terminal (`OpenOwnerTerminal`) still spawns and runs.
+        let owner_id = fx
+            .jobs
+            .ask(OpenOwnerTerminal {
+                id: Some("degraded-owner".into()),
+                program: Some(PathBuf::from("/bin/sh")),
+                argv: Some(Vec::new()),
+                cwd: Some(fx.dir.clone()),
+                cols: 80,
+                rows: 24,
+                name: None,
+            })
+            .await
+            .expect("owner terminal should spawn even if recorder init fails");
+        assert_eq!(owner_id, "degraded-owner");
+        let closed = fx
+            .jobs
+            .ask(CloseOwnerTerminal {
+                id: owner_id,
+                origin: CancelOrigin::Ui,
+                by_session: None,
+            })
+            .await
+            .unwrap();
+        assert!(closed);
     }
 }

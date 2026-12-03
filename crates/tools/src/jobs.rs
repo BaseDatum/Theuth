@@ -1770,9 +1770,11 @@ impl Message<Launch<Start>> for Jobs {
         let cwd = m.shell.working_dir().to_path_buf();
         let engine = self.local_engine();
 
-        // 232 §2.2: record non-quiet `shell()` jobs under `<data_dir>/terminals/<ulid>/`.
+        // 234 §2.2: record non-quiet `shell()` jobs under `<data_dir>/terminals/<ulid>/`.
+        // Recording initialization failure must never abort spawning (degrade cleanly to unrecorded).
+        let mut recorder_failed = false;
         let recorder = if !quiet && self.history_config.enabled {
-            let rec = crate::terminal_log::TerminalRecorder::create(
+            match crate::terminal_log::TerminalRecorder::create(
                 crate::terminal_log::RecorderInit {
                     data_dir: self.rt.data_dir.clone(),
                     kind: crate::terminal_history::TerminalKind::ShellJob,
@@ -1789,27 +1791,39 @@ impl Message<Launch<Start>> for Jobs {
                     config: self.history_config.clone(),
                     journal: Arc::clone(&self.journal),
                 },
-            )
-            .map_err(|e| format!("create terminal recorder: {e:#}"))?;
-            // 232 §2.6: one initial Input event for ShellJob at raw_offset 0.
-            rec.record_input(
-                crate::terminal_history::Actor::Session {
-                    id: m.session,
-                    engine,
-                },
-                Some(&shown),
-                &[],
-                Some(false),
-            );
-            Some(rec)
+            ) {
+                Ok(rec) => {
+                    // 234 §2.6: one initial Input event for ShellJob at raw_offset 0.
+                    rec.record_input(
+                        crate::terminal_history::Actor::Session {
+                            id: m.session,
+                            engine,
+                        },
+                        Some(&shown),
+                        &[],
+                        Some(false),
+                    );
+                    Some(rec)
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        job = %id,
+                        "terminal history recorder init failed; continuing unrecorded: {e:#}"
+                    );
+                    recorder_failed = true;
+                    None
+                }
+            }
         } else {
             None
         };
         let log_path = match &recorder {
             Some(rec) => rec.raw_path().to_path_buf(),
+            None if recorder_failed => PathBuf::new(),
             None => dir.join(format!("{id}.log")),
         };
-        let legacy_log_file = (!quiet && recorder.is_none()).then_some(log_path.as_path());
+        let legacy_log_file =
+            (!quiet && recorder.is_none() && !recorder_failed).then_some(log_path.as_path());
         let (pgid_tx, pgid_rx) = tokio::sync::mpsc::unbounded_channel();
         // On `Err` the admitted guard drops here: settled `Finished`, no blocker.
         let (file, params, out_r, err_r) =
@@ -3041,7 +3055,7 @@ async fn run(mut j: Run) {
         command: j.shown.clone(),
         name: None,
         pgid: None,
-        log: Some(j.log_path.clone()),
+        log: (!j.log_path.as_os_str().is_empty()).then(|| j.log_path.clone()),
         started_ms: j.started_ms,
         state: JobState::Running,
         exit: None,
