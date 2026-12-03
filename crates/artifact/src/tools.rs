@@ -361,7 +361,7 @@ impl Tool for ReadTool {
 
 async fn read_header_async(path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
     use tokio::io::AsyncReadExt as _;
-    let mut file = tokio::fs::File::open(path)
+    let file = tokio::fs::File::open(path)
         .await
         .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let mut buf = Vec::with_capacity(limit);
