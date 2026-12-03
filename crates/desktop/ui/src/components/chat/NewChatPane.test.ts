@@ -379,3 +379,10 @@ test('HarnessBar renders the selected harness when entries exist and hides when 
   expect(ompHtml).toContain('aria-label="Harness: omp"')
   expect(ompHtml).not.toContain('theta-glyph')
 })
+
+test('232 §D: CreateOptions shows Log mode notice only when log is opted in, non-private, and native', () => {
+  expect(render({ log: true })).toContain('Log mode')
+  expect(render({ log: true, priv: true })).not.toContain('Log mode')
+  expect(render({ log: true, harness: 'omp' })).not.toContain('Log mode')
+  expect(render({})).not.toContain('Log mode')
+})

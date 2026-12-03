@@ -13,6 +13,7 @@ import type * as Connection from '@/store/connection'
 import { tailPairError } from '@/lib/endless'
 import type { EndlessConfig } from "@/rpc/bindings/method.agent.output"
 import type { ModelInfo } from "@/rpc/bindings/method.agent.output"
+import { LOG_DEFAULTS, type LogConfig, type LogIndexStatus } from '@/lib/logIndex'
 import { tokenEstimate } from '@/lib/endless'
 import { bounded } from './shared'
 import { Memory } from './Memory'
@@ -45,9 +46,24 @@ vi.mock('@/components/ui/select', async (original) => {
   return { ...m, Select: (p: Parameters<typeof m.Select>[0]) => (p.name && (controls[`select:${p.name}`] = p as Fire), createElement(m.Select, p)) }
 })
 const saved = vi.fn(async (next: EndlessConfig) => next)
+const logSaved = vi.fn(async (next: LogConfig) => next)
+const logRebuild = vi.fn(async () => ({ ...logIndex, state: 'rebuilding' as const, percent: 0 }))
+const logDelete = vi.fn(async () => ({ ...logIndex, state: 'off' as const, percent: 0, rows: 0, sessions: 0, bytes: 0 }))
 
 const config: EndlessConfig = receiveComponent("method.agent.output.EndlessConfig", { default_chat: true, default_desk: true, default_meeting: false, view_bytes: 128_000, meeting_view_bytes: 32_000, node_bytes: 512, slack: 0.25, settle_secs: 60, jobs: 8, tries: 5, retry_secs: 10, cap_chars: 30_000, backfill_max_units: 2_000, model: null })
 let served: EndlessConfig = config
+let logServed: LogConfig = { ...LOG_DEFAULTS }
+const logIndex: LogIndexStatus = {
+  state: 'ready',
+  percent: 100,
+  rows: 42_500,
+  sessions: 128,
+  bytes: 52_428_800,
+  last_optimize: '2026-12-03T06:00:00Z',
+  error: null,
+  path: '/Users/sky/.theuth/log.sqlite',
+}
+let logStatusServed: LogIndexStatus = logIndex
 let listed: ModelInfo[] = []
 
 // The connection info the page reads (a server render only sees zustand's initial state, so the test overrides `info` here).
@@ -61,7 +77,17 @@ vi.mock('@/store/connection', async (original) => {
 })
 vi.mock('@/lib/rpc', async (original) => ({
   ...(await original<typeof Rpc>()),
-  useApi: () => ({ endless_settings_get: async () => served, endless_settings_set: saved, list_models: async () => listed, title_model: async () => ({ id: 'anthropic/claude-haiku-4-5', name: 'Claude Haiku 4.5' }) }),
+  useApi: () => ({
+    endless_settings_get: async () => served,
+    endless_settings_set: saved,
+    log_settings_get: async () => logServed,
+    log_settings_set: logSaved,
+    log_index_status: async () => logStatusServed,
+    log_index_rebuild: logRebuild,
+    log_index_delete: logDelete,
+    list_models: async () => listed,
+    title_model: async () => ({ id: 'anthropic/claude-haiku-4-5', name: 'Claude Haiku 4.5' }),
+  }),
 }))
 
 async function render(): Promise<string> {
@@ -275,4 +301,43 @@ test('201: Automatic names what it resolves to for the summary model; the ledger
   expect(suggestions(html)).toMatch(/ disabled=""/)
   expect(suggestions(on)).toMatch(/role="switch"/)
   expect(suggestions(on)).not.toMatch(/ disabled=""/)
+})
+
+test('232 §8–§9: Settings › Context › Log renders status, Rebuild/Delete buttons, and all ten LogConfig keys that patch log_settings_set', async () => {
+  const html = await render()
+  expect(html).toContain('>Log</h3>')
+  expect(html).toContain('Ready · 42,500 rows · 128 sessions')
+  expect(html).toContain('Rebuild index (≈1 min)')
+  expect(html).toContain('Delete index file')
+  expect(html).toContain('/Users/sky/.theuth/log.sqlite')
+  expect(agent.tabs.find((t) => t.id === 'memory')?.required?.methods).toEqual(
+    expect.arrayContaining(['log_settings_get', 'log_settings_set', 'log_index_status', 'log_index_rebuild', 'log_index_delete']),
+  )
+
+  const writeLog = async (fire: () => void): Promise<LogConfig> => {
+    logSaved.mockClear()
+    fire()
+    await vi.waitFor(() => expect(logSaved).toHaveBeenCalledTimes(1))
+    return logSaved.mock.calls[0]![0]
+  }
+  const c = (label: string) => controls[label] ?? expect.fail(`no control "${label}"`)
+  const cases: [keyof LogConfig, () => void, unknown][] = [
+    ['index', () => c('Build log index').onCheckedChange?.(false), false],
+    ['trigram', () => c('Trigram substring index').onCheckedChange?.(false), false],
+    ['index_cap_chars', () => c('Indexed text cap (chars)').action?.mutate(32_768), 32_768],
+    ['marker_turns', () => c('Turns per marker').action?.mutate(12), 12],
+    ['marker_bytes', () => c('Marker size limit (bytes)').action?.mutate(400), 400],
+    ['view_bytes', () => c('Marker view budget (bytes)').action?.mutate(24_000), 24_000],
+    ['prefetch_bytes', () => c('Log prefetch size (bytes)').action?.mutate(1_000), 1_000],
+    ['query_ms', () => c('Query time limit (ms)').action?.mutate(5_000), 5_000],
+    ['query_rows', () => c('Query row cap').action?.mutate(500), 500],
+    ['query_bytes', () => c('Query result cap (bytes)').action?.mutate(32_000), 32_000],
+  ]
+  for (const [key, fire, value] of cases) expect((await writeLog(fire))[key], key).toBe(value)
+
+  logStatusServed = { ...logIndex, state: 'building', percent: 42 }
+  const building = await render()
+  logStatusServed = logIndex
+  expect(building).toContain('Building (42 %)')
+  expect(building).toMatch(/role="progressbar"[^>]*aria-valuenow="42"/)
 })

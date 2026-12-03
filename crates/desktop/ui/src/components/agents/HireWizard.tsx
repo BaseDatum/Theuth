@@ -18,6 +18,7 @@ import { managerNames } from './hiring'
 import { useAgentActions, useEndlessSettings } from './queries'
 import {
   type Draft,
+  MEMORY_MODE_LABEL,
   STEPS,
   STEP_TITLE,
   type Step,
@@ -340,6 +341,7 @@ function Review({ d }: { d: Draft }) {
     ['Capabilities', d.capabilities?.trim() || <span className="text-fg-tertiary">none</span>],
     ['Model', d.model ?? <span className="text-fg-tertiary">node default</span>],
     ['Effort', d.effort ?? <span className="text-fg-tertiary">default</span>],
+    ['Context mode', d.memory ? MEMORY_MODE_LABEL[d.memory] : <span className="text-fg-tertiary">default</span>],
     ['Isolated memory', d.isolated_memory ? 'On' : 'Off'],
     ['Tools ceiling', d.tools ?? <span className="text-fg-tertiary">inherited</span>],
     ['MCP', d.mcp === null ? <span className="text-fg-tertiary">every server</span> : d.mcp.length === 0 ? <span className="text-fg-tertiary">none</span> : d.mcp.join(', ')],

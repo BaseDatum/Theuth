@@ -244,7 +244,7 @@ export const GAUGE_R = 17
  */
 export function contextFill(b: ContextBreakdown, s: SessionSummary, models: readonly ModelInfo[] | undefined): Ctx | null {
   const window = s.context_size ?? models?.find((m) => m.id === s.model)?.context ?? 0
-  if (window <= 0 || s.memory === 'endless') return null
+  if (window <= 0 || s.memory === 'endless' || s.memory === 'log') return null
   const used = b.last_provider_context ?? b.total_estimate
   return { fill: Math.min(1, Math.max(0, used / window)), used, window, live: b.live }
 }

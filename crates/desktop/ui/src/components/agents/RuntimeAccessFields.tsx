@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
-import type { CompactorProfile, TailMode } from '@/rpc/bindings/method.roster.input'
+import type { CompactorProfile, MemoryMode, TailMode } from '@/rpc/bindings/method.roster.input'
 import { useEndlessSettings, useHarnesses, useMcpServers, useModels } from './queries'
 import { type Draft, EFFORTS, TOOLS, tailError } from './wizard'
 
@@ -52,6 +52,19 @@ export function RuntimeFields({ d, set, memoryError }: { d: Draft; set: Setter; 
           onChange={(v) => set('model', v)}
           effort={{ levels: efforts, current: d.effort, onSelect: (level) => set('effort', level) }}
         />
+      </Field>
+      <Field label="Context mode" id="rt-memory" hint="How its desk keeps long conversations: Epochs, Fractal context, or raw event Log. Default = Settings › Context.">
+        <Select value={d.memory ?? NONE} onValueChange={(v) => set('memory', v === NONE ? undefined : (v as MemoryMode))}>
+          <SelectTrigger id="rt-memory" size="sm" className="w-full" aria-label="Context mode">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NONE}>Use default</SelectItem>
+            <SelectItem value="epochs">Epochs</SelectItem>
+            <SelectItem value="endless">Fractal context</SelectItem>
+            <SelectItem value="log">Log</SelectItem>
+          </SelectContent>
+        </Select>
       </Field>
       <Field label="Context summary model" id="rt-memory-model" hint="Writes the fractal context summaries of its desk, and its thinking effort; a chat's own pick wins. Default = Settings › Context.">
         <ModelCombobox
