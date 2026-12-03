@@ -109,7 +109,7 @@ pub struct Converted {
 #[derive(Debug, thiserror::Error)]
 pub enum DocError {
     /// Input exceeded [`MAX_BYTES`].
-    #[error("{:.1} MB exceeds the {} MB conversion cap", *bytes as f64 / (1024.0 * 1024.0), *max >> 20)]
+    #[error("{}", format_too_large(*bytes, *max))]
     TooLarge {
         /// Actual input length in bytes.
         bytes: usize,
@@ -136,7 +136,25 @@ pub enum DocError {
     Failed(String),
 }
 
+fn format_too_large(bytes: usize, max: usize) -> String {
+    let cap_mb = max >> 20;
+    if cap_mb == 0 {
+        return format!("{bytes} bytes exceeds the {max} bytes conversion cap");
+    }
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    let rounded_tenths = (mb * 10.0).round();
+    let cap_tenths = (cap_mb as f64) * 10.0;
+    if rounded_tenths <= cap_tenths {
+        format!("{bytes} bytes exceeds the {cap_mb} MB ({max} bytes) conversion cap")
+    } else {
+        format!("{mb:.1} MB exceeds the {cap_mb} MB conversion cap")
+    }
+}
+
 fn format_needs_ocr(pages: &[u32]) -> String {
+    if pages.is_empty() {
+        return "document is scanned (need OCR); ask for the file as an attachment — a vision model reads the pages itself".to_owned();
+    }
     let list = pages
         .iter()
         .map(u32::to_string)
@@ -1047,5 +1065,37 @@ mod tests {
             detect(&doc_bytes, Some(Path::new("legacy.doc"))),
             Some(Kind::Doc(Format::Doc))
         );
+    }
+
+    #[test]
+    fn too_large_and_needs_ocr_display_edge_cases() {
+        let just_over = DocError::TooLarge {
+            bytes: MAX_BYTES + 1,
+            max: MAX_BYTES,
+        }
+        .to_string();
+        assert!(
+            !just_over.starts_with("32.0 MB"),
+            "must not say 32.0 MB exceeds 32 MB: {just_over}"
+        );
+        assert!(
+            just_over.contains(&(MAX_BYTES + 1).to_string()),
+            "should include exact byte count: {just_over}"
+        );
+        assert!(just_over.contains("32 MB"), "{just_over}");
+
+        let well_over = DocError::TooLarge {
+            bytes: MAX_BYTES + 2 * 1024 * 1024,
+            max: MAX_BYTES,
+        }
+        .to_string();
+        assert_eq!(well_over, "34.0 MB exceeds the 32 MB conversion cap");
+
+        let empty_ocr = DocError::NeedsOcr { pages: Vec::new() }.to_string();
+        assert!(
+            !empty_ocr.contains("pages  are"),
+            "empty pages must not produce blank page list: {empty_ocr}"
+        );
+        assert!(empty_ocr.contains("document is scanned"), "{empty_ocr}");
     }
 }

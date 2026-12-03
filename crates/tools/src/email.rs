@@ -444,7 +444,12 @@ fn convert_mbox_sync(bytes: &[u8], depth: usize, ctx: &mut EmailCtx) -> Result<(
     }
 
     if skipped_by_cap > 0 {
-        let note = format!("\n\n---\n\n*{skipped_by_cap} more messages not shown*\n");
+        let noun = if skipped_by_cap == 1 {
+            "message"
+        } else {
+            "messages"
+        };
+        let note = format!("\n\n---\n\n*{skipped_by_cap} more {noun} not shown*\n");
         // Always append the count note even if the output cap was hit.
         ctx.out.push_str(&note);
     }
@@ -457,6 +462,7 @@ struct MessageHeaders {
     from: Option<String>,
     to: Option<String>,
     cc: Option<String>,
+    bcc: Option<String>,
     date: Option<String>,
     message_id: Option<String>,
 }
@@ -494,6 +500,14 @@ fn render_header_block(headers: &MessageHeaders, ctx: &mut EmailCtx) {
         .filter(|s| !s.is_empty())
     {
         rows.push(("Cc", v));
+    }
+    if let Some(v) = headers
+        .bcc
+        .as_deref()
+        .map(clean_cell)
+        .filter(|s| !s.is_empty())
+    {
+        rows.push(("Bcc", v));
     }
     if let Some(v) = headers
         .date
@@ -564,6 +578,7 @@ fn render_rfc5322_message(msg: &Message<'_>, depth: usize, ctx: &mut EmailCtx) {
         from: msg.from().and_then(format_address),
         to: msg.to().and_then(format_address),
         cc: msg.cc().and_then(format_address),
+        bcc: msg.bcc().and_then(format_address),
         date: msg.date().map(|d| d.to_rfc3339()).or_else(|| {
             msg.header_raw(HeaderName::Date)
                 .map(str::trim)
@@ -1047,17 +1062,21 @@ fn render_msg_storage(
     let mut from = format_sender(sender_name.as_deref(), sender_email.as_deref());
     let mut to = read_mapi_string(cfb, &children, "0E04", ctx);
     let mut cc = read_mapi_string(cfb, &children, "0E03", ctx);
+    let mut bcc = read_mapi_string(cfb, &children, "0E02", ctx);
     let mut message_id = read_mapi_string(cfb, &children, "1035", ctx);
     let mut date: Option<String> = None;
 
-    // Fallback To/Cc from `__recip_version1.0_#XXXXXXXX` sub-storages if display strings absent.
-    if to.is_none() || cc.is_none() {
-        let (recip_to, recip_cc) = extract_msg_recipients(cfb, &children, ctx);
+    // Fallback To/Cc/Bcc from `__recip_version1.0_#XXXXXXXX` sub-storages if display strings absent.
+    if to.is_none() || cc.is_none() || bcc.is_none() {
+        let (recip_to, recip_cc, recip_bcc) = extract_msg_recipients(cfb, &children, ctx);
         if to.is_none() && !recip_to.is_empty() {
             to = Some(recip_to.join(", "));
         }
         if cc.is_none() && !recip_cc.is_empty() {
             cc = Some(recip_cc.join(", "));
+        }
+        if bcc.is_none() && !recip_bcc.is_empty() {
+            bcc = Some(recip_bcc.join(", "));
         }
     }
 
@@ -1090,6 +1109,9 @@ fn render_msg_storage(
         if cc.is_none() {
             cc = parsed.cc().and_then(format_address);
         }
+        if bcc.is_none() {
+            bcc = parsed.bcc().and_then(format_address);
+        }
         if subject.is_none() {
             subject = parsed
                 .subject()
@@ -1111,6 +1133,7 @@ fn render_msg_storage(
         from,
         to,
         cc,
+        bcc,
         date,
         message_id: message_id
             .map(|id| id.trim().to_owned())
@@ -1237,7 +1260,7 @@ fn extract_msg_recipients(
     cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>,
     children: &[CfbChild],
     ctx: &mut EmailCtx,
-) -> (Vec<String>, Vec<String>) {
+) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut recips: Vec<CfbChild> = children
         .iter()
         .filter(|c| c.is_storage && c.upper.starts_with("__RECIP_VERSION1.0_#"))
@@ -1247,6 +1270,7 @@ fn extract_msg_recipients(
 
     let mut to = Vec::new();
     let mut cc = Vec::new();
+    let mut bcc = Vec::new();
     for recip in recips {
         let Ok(rc) = list_cfb_children(cfb, &recip.path) else {
             continue;
@@ -1257,13 +1281,14 @@ fn extract_msg_recipients(
         let Some(formatted) = format_sender(display.as_deref(), email.as_deref()) else {
             continue;
         };
-        let rtype = extract_recip_type(cfb, &rc, ctx).unwrap_or(1);
+        let rtype = extract_recip_type(cfb, &rc, ctx).unwrap_or(1) & 0x0FFF;
         match rtype {
             2 => cc.push(formatted),
+            3 => bcc.push(formatted),
             _ => to.push(formatted),
         }
     }
-    (to, cc)
+    (to, cc, bcc)
 }
 
 fn extract_recip_type(
@@ -1542,5 +1567,92 @@ mod tests {
             b"From: alice@example.com\r\nSubject: Short\r\n\r\n".to_vec();
         short_trunc.extend_from_slice(&[0xF0, 0x9F]); // incomplete 4-byte char at EOF
         assert_eq!(sniff_email_text(&short_trunc), None);
+    }
+
+    #[test]
+    fn mbox_singular_one_more_message_and_msg_recipient_bcc_separate() {
+        // 1. 501-message mbox produces singular "*1 more message not shown*".
+        let mut mbox = String::new();
+        for i in 1..=501 {
+            let _ = write!(
+                mbox,
+                "From u{i}@example.com Mon Jan 12 08:00:00 2026\nFrom: u{i}@example.com\nSubject: S{i}\n\nB{i}\n\n"
+            );
+        }
+        let conv = convert_email_sync(mbox.as_bytes(), EmailKind::Mbox, 0).unwrap();
+        assert!(
+            conv.markdown.contains("*1 more message not shown*"),
+            "{}",
+            &conv.markdown[conv.markdown.len().saturating_sub(200)..]
+        );
+
+        // 2. `.msg` recipients: 1=>To, 2=>Cc, 3=>Bcc labelled separately.
+        let mut ole = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        ole.create_stream("__substg1.0_0037001F")
+            .unwrap()
+            .write_all(&utf16le("Recip Split"))
+            .unwrap();
+        ole.create_stream("__substg1.0_1000001F")
+            .unwrap()
+            .write_all(&utf16le("Hello"))
+            .unwrap();
+
+        let recips: [(u32, &str, &str, u32); 3] = [
+            (0, "Alice To", "alice@example.com", 1),
+            (1, "Bob Cc", "bob@example.com", 2),
+            (2, "Carol Bcc", "carol@example.com", 3),
+        ];
+        for (idx, name, email, rtype) in recips {
+            let dir = format!("__recip_version1.0_#{idx:08X}");
+            ole.create_storage(&dir).unwrap();
+            ole.create_stream(format!("/{dir}/__substg1.0_3001001F"))
+                .unwrap()
+                .write_all(&utf16le(name))
+                .unwrap();
+            ole.create_stream(format!("/{dir}/__substg1.0_39FE001F"))
+                .unwrap()
+                .write_all(&utf16le(email))
+                .unwrap();
+            let mut props = vec![0u8; 8];
+            props.extend_from_slice(&0x0003u16.to_le_bytes()); // PtypInteger32
+            props.extend_from_slice(&0x0C15u16.to_le_bytes()); // PR_RECIPIENT_TYPE
+            props.extend_from_slice(&0u32.to_le_bytes());
+            props.extend_from_slice(&rtype.to_le_bytes());
+            props.extend_from_slice(&0u32.to_le_bytes());
+            ole.create_stream(format!("/{dir}/__properties_version1.0"))
+                .unwrap()
+                .write_all(&props)
+                .unwrap();
+        }
+        let msg_bytes = ole.into_inner().into_inner();
+        let msg_conv = convert_email_sync(&msg_bytes, EmailKind::Msg, 0).unwrap();
+        assert!(
+            msg_conv
+                .markdown
+                .contains("| To | Alice To <alice@example.com> |"),
+            "{}",
+            msg_conv.markdown
+        );
+        assert!(
+            msg_conv
+                .markdown
+                .contains("| Cc | Bob Cc <bob@example.com> |"),
+            "{}",
+            msg_conv.markdown
+        );
+        assert!(
+            msg_conv
+                .markdown
+                .contains("| Bcc | Carol Bcc <carol@example.com> |"),
+            "{}",
+            msg_conv.markdown
+        );
+        assert!(
+            !msg_conv
+                .markdown
+                .contains("| To | Alice To <alice@example.com>, Carol"),
+            "Bcc must not be folded into To: {}",
+            msg_conv.markdown
+        );
     }
 }
