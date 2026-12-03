@@ -47,12 +47,13 @@ pub trait CompositionApi {
     /// call: the client's startup snapshot.
     #[method(name = "info")]
     async fn info(&self) -> RpcResult<Info>;
-    /// Unified human search (design doc 49 §4.2) over sessions, artifacts,
-    /// current knowledge and knowledge history: one group per selected category
-    /// in fixed order, each `ready`/`indexing`/`unavailable`/`error` on its own.
-    /// `categories` omitted → all four, `[]` → none; `limit` per category,
-    /// default 10, max 50. Blank query → no groups, no cache work.
-    /// Clients re-ask only `indexing` groups (`categories: [that]`) every 500 ms.
+    /// Unified human search (design doc 49 §4.2, 232 §3.1) over sessions, artifacts,
+    /// current knowledge, knowledge history, notes, meetings, sources, notebooks and
+    /// recorded terminals: one group per selected category in fixed order, each
+    /// `ready`/`indexing`/`unavailable`/`error` on its own. `categories` omitted → all
+    /// nine, `[]` → none; `limit` per category, default 10, max 50. Blank query → no
+    /// groups, no cache work. Clients re-ask only `indexing` groups (`categories: [that]`)
+    /// every 500 ms.
     #[method(name = "search")]
     async fn search(
         &self,
@@ -221,11 +222,17 @@ impl CompositionApiServer for Server {
         limit: Option<u32>,
     ) -> RpcResult<SearchResponse> {
         tracing::debug!(%query, ?categories, ?limit, "rpc search");
-        search::run(&self.rt, query, categories, limit)
-            .await
-            .map_err(|e| {
-                ErrorObjectOwned::owned(jsonrpsee::types::error::INVALID_PARAMS_CODE, e, None::<()>)
-            })
+        search::run_scoped(
+            &self.rt,
+            query,
+            categories,
+            limit,
+            search::SearchScope::Owner,
+        )
+        .await
+        .map_err(|e| {
+            ErrorObjectOwned::owned(jsonrpsee::types::error::INVALID_PARAMS_CODE, e, None::<()>)
+        })
     }
 
     async fn search_refresh(&self, categories: Option<Vec<SearchCategory>>) -> RpcResult<()> {

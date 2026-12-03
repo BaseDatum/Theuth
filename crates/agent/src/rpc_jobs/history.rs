@@ -6,6 +6,7 @@ use runtime::SessionId;
 use serde::{Deserialize, Serialize};
 use tools::{JobExit, JobId, JobKind, JobRow, JobView};
 
+use crate::rpc_terminals::{TerminalStoreBackend, backend_for};
 use crate::store::Store;
 
 /// Exclusive position in job history, ordered by start time then id, both descending.
@@ -75,6 +76,7 @@ pub(super) async fn history(
     });
     views.truncate(limit.unwrap_or(50).clamp(1, 200) as usize);
     // Only this page's historical rows need filesystem reads / stored screens.
+    let terminal_backend = backend_for(store.clone());
     for (job, historical) in &mut views {
         if *historical {
             job.tail = if job.pty {
@@ -90,8 +92,42 @@ pub(super) async fn history(
             };
             job.log_bytes = std::fs::metadata(&job.log).ok().map(|m| m.len());
         }
+        // 232-MIRROR(L3): once L2 adds `pub terminal_id: Option<String>` to `tools::JobView`
+        // (forbidden for L3) and L1 wires `Store::terminal_id_for_job`, assign:
+        // if job.terminal_id.is_none() {
+        //     job.terminal_id = lookup_terminal_id(terminal_backend.as_ref(), session, job).await;
+        // }
+        let _ = lookup_terminal_id(terminal_backend.as_ref(), session, job).await;
     }
     Ok(views.into_iter().map(|(job, _)| job).collect())
+}
+
+/// Resolve the durable terminal ULID for a non-cell `JobView` (design doc 232 §2.1 & §3.5).
+/// Strictly returns `None` for any cell kernel marker (171 §12.1).
+pub(crate) async fn lookup_terminal_id(
+    backend: &dyn TerminalStoreBackend,
+    session: SessionId,
+    job: &JobView,
+) -> Option<String> {
+    if job
+        .name
+        .as_deref()
+        .is_some_and(|n| n.starts_with(tools::jobs::CELL_PREFIX))
+        || job.command.ends_with(tools::jobs::CELL_COMMAND)
+        || job
+            .log
+            .file_name()
+            .and_then(|f| f.to_str())
+            .is_some_and(|f| f.ends_with(".cell.log"))
+    {
+        return None;
+    }
+    backend
+        .terminal_id_for_job(session, &job.id.0)
+        .await
+        .ok()
+        .flatten()
+        .map(|id| id.0)
 }
 
 fn view(row: JobRow, tail: String) -> JobView {
@@ -474,5 +510,42 @@ mod tests {
             assert!(!page.text.contains("private"));
             assert!(!page.text.contains("token"));
         }
+    }
+
+    #[tokio::test]
+    async fn lookup_terminal_id_resolves_non_cell_jobs_and_excludes_cells() {
+        use crate::rpc_terminals::TerminalKind;
+        use crate::rpc_terminals::test_support::{FakeTerminalStore, sample_record};
+
+        let store = FakeTerminalStore::new("eng-local");
+        let session = SessionId::new();
+        let ulid = "01JXYZ00000000000000000077";
+        store.insert(
+            sample_record(
+                ulid,
+                TerminalKind::ShellJob,
+                "eng-local",
+                Some(session),
+                Some("j7"),
+                true,
+                1000,
+            ),
+            "done",
+            "done",
+            vec![],
+            vec![],
+        );
+
+        let dir = crate::test_dir("job-term-id");
+        let normal = view(row(session, "j7", 1000, &dir.path().join("j7.log")), String::new());
+        assert_eq!(
+            lookup_terminal_id(&store, session, &normal).await.as_deref(),
+            Some(ulid)
+        );
+
+        let mut cell_row = row(session, "j7", 1000, &dir.path().join("j7.cell.log"));
+        cell_row.name = Some("cell:py".into());
+        let cell_view = view(cell_row, String::new());
+        assert_eq!(lookup_terminal_id(&store, session, &cell_view).await, None);
     }
 }
