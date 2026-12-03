@@ -4,11 +4,11 @@
 // cached per engine by TanStack Query under `queryKeys.search`.
 
 import { type StoreApi, createStore } from 'zustand'
-import type { SearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
-import type { SearchGroup } from "@/rpc/bindings/method.rpc_2dcompose.output"
+// 234-TEMP(wire): swap `ExtendedSearchCategory`/`ExtendedSearchGroup` for `SearchCategory`/`SearchGroup` from `@/rpc/bindings/*` once bindings regenerate.
+import type { ExtendedSearchCategory as SearchCategory, ExtendedSearchGroup as SearchGroup } from '@/lib/terminal-history-types'
 import { scoped } from '@/store/engine-scope'
 
-/** Display and wire order of the six categories; also the canonical order of a selection. */
+/** Display and wire order of the categories; also the canonical order of a selection. */
 export const CATEGORIES: readonly SearchCategory[] = [
   'sessions',
   'artifacts',
@@ -18,6 +18,7 @@ export const CATEGORIES: readonly SearchCategory[] = [
   'meetings',
   'sources',
   'notebooks',
+  'terminals',
 ]
 
 export const CATEGORY_LABEL: Record<SearchCategory, string> = {
@@ -29,6 +30,7 @@ export const CATEGORY_LABEL: Record<SearchCategory, string> = {
   meetings: 'Meetings',
   sources: 'Sources',
   notebooks: 'Notebooks',
+  terminals: 'Terminals',
 }
 
 /** Per-group page sizes Show more steps through (49 §2.3); the last is the backend cap. */
@@ -47,6 +49,7 @@ export const DEFAULT_LIMITS: Limits = {
   meetings: 10,
   sources: 10,
   notebooks: 10,
+  terminals: 10,
 }
 
 /** Dedupe into fixed order, dropping unknown values — the request identity the backend also computes. */
@@ -89,6 +92,7 @@ export type SearchDestination =
   | { category: 'meetings'; id: string }
   | { category: 'sources'; id: string; block: string }
   | { category: 'notebooks'; id: string; block: string }
+  | { category: 'terminals'; id: string; commandSeq?: number | null; line?: number | null }
 
 /** The search a destination was opened from; the query stays out of the URL. */
 export type SearchOrigin = { query: string; destination: SearchDestination }
@@ -341,5 +345,12 @@ export function isSearchDestination(origin: SearchOrigin | null, destination: Se
       return o.category === destination.category && o.id === destination.id && o.block === destination.block
     case 'meetings':
       return o.category === 'meetings' && o.id === destination.id
+    case 'terminals':
+      return (
+        o.category === 'terminals' &&
+        o.id === destination.id &&
+        (o.commandSeq ?? null) === (destination.commandSeq ?? null) &&
+        (o.line ?? null) === (destination.line ?? null)
+      )
   }
 }

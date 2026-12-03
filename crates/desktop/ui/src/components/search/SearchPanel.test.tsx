@@ -16,7 +16,7 @@ import { DEBOUNCE_MS } from '@/lib/search-queue'
 import { availableViews, validateViewPath, viewTitle } from '@/lib/view-title'
 import type { SearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
 import type { SearchGroup, SearchResponse } from '@/rpc/bindings/method.rpc_2dcompose.output'
-import { SearchPanel, type SearchPanelProps } from './SearchPanel'
+import { SearchPanel, type SearchPanelProps, destinationHref } from './SearchPanel'
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -463,5 +463,73 @@ describe('SearchPanel debounced chips, retained state, and pane integration', ()
       root.unmount()
     })
     host.remove()
+  })
+
+  test('renders Terminals chip, displays terminal search hits, and navigates to /terminals/$id#cmd-<seq>', async () => {
+    expect(destinationHref({ category: 'terminals', id: '01JTERM1', commandSeq: 3 })).toBe('/terminals/01JTERM1#cmd-3')
+    expect(destinationHref({ category: 'terminals', id: '01JTERM1', line: 42 })).toBe('/terminals/01JTERM1#L42')
+    expect(destinationHref({ category: 'terminals', id: '01JTERM1' })).toBe('/terminals/01JTERM1')
+
+    mocks.search.mockResolvedValue({
+      groups: [
+        {
+          category: 'terminals',
+          page: {
+            state: 'ready',
+            coverage: 'complete',
+            has_more: false,
+            notices: [],
+            hits: [
+              {
+                id: '01JTERM1',
+                href: 'theuth://terminals/01JTERM1#cmd-3',
+                kind: 'agent_pty',
+                engine: 'build-box',
+                session_id: 'sess-1',
+                name: 'cargo check',
+                command: 'cargo check --workspace',
+                cwd: '/repo',
+                state: 'settled',
+                exit: 'exited 0',
+                started_ms: Date.now() - 60_000,
+                ended_ms: Date.now() - 55_000,
+                pinned: false,
+                agent_visible: true,
+                command_seq: 3,
+                is_local_transcript: true,
+                snippet: 'Finished dev profile',
+                ranges: [{ start: 0, end: 8 }],
+              },
+            ],
+          },
+        },
+      ],
+    })
+
+    useSearchState.getState().setCategories(['terminals'])
+    useSearchState.getState().setDebouncedCategories(['terminals'])
+    openSearch({ query: 'Finished' })
+
+    const { host } = await mountPanel({ mode: 'dialog' })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10)
+    })
+
+    const terminalsChip = host.querySelector<HTMLButtonElement>('button[aria-label="Terminals"]')
+    expect(terminalsChip).not.toBeNull()
+    expect(host.textContent).toContain('cargo check')
+    expect(host.textContent).toContain('build-box')
+    expect(host.textContent).toContain('cmd #3')
+
+    const item = host.querySelector<HTMLElement>('[cmdk-item]')!
+    await act(async () => {
+      item.click()
+    })
+
+    expect(mocks.navigate).toHaveBeenCalledWith({
+      to: '/terminals/$id',
+      params: { id: '01JTERM1' },
+      hash: 'cmd-3',
+    })
   })
 })

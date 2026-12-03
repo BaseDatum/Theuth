@@ -62,6 +62,7 @@ import { Route as TalkSessionRouteImport } from './routes/talk.$session'
 import { Route as TasksIndexRouteImport } from './routes/tasks.index'
 import { Route as TasksIdRouteImport } from './routes/tasks.$id'
 import { Route as TasksGraphRouteImport } from './routes/tasks.graph'
+import { Route as TerminalsIdRouteImport } from './routes/terminals_.$id'
 import { Route as VmNameRouteImport } from './routes/vm.$name'
 import { Route as WebIdRouteImport } from './routes/web.$id'
 import { Route as WhiteboardsIdRouteImport } from './routes/whiteboards_.$id'
@@ -340,6 +341,11 @@ const TasksGraphRoute = TasksGraphRouteImport.update({
   path: '/tasks/graph',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TerminalsIdRoute = TerminalsIdRouteImport.update({
+  id: '/terminals_/$id',
+  path: '/terminals/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const VmNameRoute = VmNameRouteImport.update({
   id: '/vm/$name',
   path: '/vm/$name',
@@ -447,6 +453,7 @@ export interface FileRoutesByFullPath {
   '/talk/$session': typeof TalkSessionRoute
   '/tasks/$id': typeof TasksIdRoute
   '/tasks/graph': typeof TasksGraphRoute
+  '/terminals/$id': typeof TerminalsIdRoute
   '/vm/$name': typeof VmNameRoute
   '/web/$id': typeof WebIdRoute
   '/whiteboards/$id': typeof WhiteboardsIdRoute
@@ -513,6 +520,7 @@ export interface FileRoutesByTo {
   '/talk/$session': typeof TalkSessionRoute
   '/tasks/$id': typeof TasksIdRoute
   '/tasks/graph': typeof TasksGraphRoute
+  '/terminals/$id': typeof TerminalsIdRoute
   '/vm/$name': typeof VmNameRoute
   '/web/$id': typeof WebIdRoute
   '/whiteboards/$id': typeof WhiteboardsIdRoute
@@ -581,6 +589,7 @@ export interface FileRoutesById {
   '/talk/$session': typeof TalkSessionRoute
   '/tasks/$id': typeof TasksIdRoute
   '/tasks/graph': typeof TasksGraphRoute
+  '/terminals_/$id': typeof TerminalsIdRoute
   '/vm/$name': typeof VmNameRoute
   '/web/$id': typeof WebIdRoute
   '/whiteboards_/$id': typeof WhiteboardsIdRoute
@@ -650,6 +659,7 @@ export interface FileRouteTypes {
     | '/talk/$session'
     | '/tasks/$id'
     | '/tasks/graph'
+    | '/terminals/$id'
     | '/vm/$name'
     | '/web/$id'
     | '/whiteboards/$id'
@@ -716,6 +726,7 @@ export interface FileRouteTypes {
     | '/talk/$session'
     | '/tasks/$id'
     | '/tasks/graph'
+    | '/terminals/$id'
     | '/vm/$name'
     | '/web/$id'
     | '/whiteboards/$id'
@@ -783,6 +794,7 @@ export interface FileRouteTypes {
     | '/talk/$session'
     | '/tasks/$id'
     | '/tasks/graph'
+    | '/terminals_/$id'
     | '/vm/$name'
     | '/web/$id'
     | '/whiteboards_/$id'
@@ -846,6 +858,7 @@ export interface RootRouteChildren {
   TalkSessionRoute: typeof TalkSessionRoute
   TasksIdRoute: typeof TasksIdRoute
   TasksGraphRoute: typeof TasksGraphRoute
+  TerminalsIdRoute: typeof TerminalsIdRoute
   VmNameRoute: typeof VmNameRoute
   WebIdRoute: typeof WebIdRoute
   WhiteboardsIdRoute: typeof WhiteboardsIdRoute
@@ -1240,6 +1253,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TasksGraphRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/terminals_/$id': {
+      id: '/terminals_/$id'
+      path: '/terminals/$id'
+      fullPath: '/terminals/$id'
+      preLoaderRoute: typeof TerminalsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/vm/$name': {
       id: '/vm/$name'
       path: '/vm/$name'
@@ -1420,6 +1440,7 @@ const rootRouteChildren: RootRouteChildren = {
   TalkSessionRoute: TalkSessionRoute,
   TasksIdRoute: TasksIdRoute,
   TasksGraphRoute: TasksGraphRoute,
+  TerminalsIdRoute: TerminalsIdRoute,
   VmNameRoute: VmNameRoute,
   WebIdRoute: WebIdRoute,
   WhiteboardsIdRoute: WhiteboardsIdRoute,

@@ -1,13 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ThemedToken } from 'shiki'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Copy } from 'lucide-react'
+import { useNavigate } from '@tanstack/react-router'
+import { ChevronRight, Copy, History } from 'lucide-react'
 import { notify as toast } from '@/lib/notify'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { AnsiText, ansiToPlainText } from '@/components/cells/vendor/nteract/outputs/ansi-output'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { loadHighlighter } from '@/lib/shiki'
+// 234-TEMP(wire): drop `JobViewWithTerminal` once `JobView.terminal_id` lands in generated bindings.
+import type { JobViewWithTerminal } from '@/lib/terminal-history-types'
 import { disclosureKey, useDisclosure, useToolRuns } from '@/lib/tool-runs'
 import { cn } from '@/lib/utils'
 import { rows } from '@/lib/jobTail'
@@ -134,8 +137,19 @@ function Output({ job }: { job: JobView }) {
 
 /** The sheet card and the expanded transcript tool share this exact body. Open terminal opens a `job-terminal` tile
  * beside the chat where the layout tiles, else a dialog. */
-export function JobCard({ job, bodyOnly = false, onJump }: { job: JobView; bodyOnly?: boolean; onJump?(): void }) {
+export function JobCard({
+  job,
+  bodyOnly = false,
+  onJump,
+  onOpenHistory,
+}: {
+  job: JobViewWithTerminal
+  bodyOnly?: boolean
+  onJump?(): void
+  onOpenHistory?(): void
+}) {
   const api = useApi()
+  const navigate = useNavigate()
   const host = useTileHost()
   const [open, setOpen] = useDisclosure(disclosureKey('job', job.session, job.id, 'output'))
   const [terminal, setTerminal] = useDisclosure(disclosureKey('job', job.session, job.id, 'terminal'))
@@ -197,6 +211,21 @@ export function JobCard({ job, bodyOnly = false, onJump }: { job: JobView; bodyO
       <div className="col-span-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-fg-tertiary">
         <span>started <b className="font-normal text-fg-secondary">{clock(job.started_ms)}</b></span>{!running && <span>ended {clock(job.ended_ms)}</span>}<span>{job.kind ?? (job.pty ? 'pty' : 'shell')}</span>
         {job.call_id && <button disabled={!origin} className="text-project-lapis enabled:hover:underline disabled:text-fg-tertiary" onClick={jump}>from {origin?.entry.name ?? job.kind ?? 'tool'}{origin?.turn !== undefined && ` · turn ${origin.turn}`}</button>}
+        {job.terminal_id && (
+          <a
+            href={`/terminals/${encodeURIComponent(job.terminal_id)}`}
+            data-terminal-history-link={job.terminal_id}
+            className="inline-flex items-center gap-1 text-project-lapis hover:underline"
+            onClick={(e) => {
+              e.preventDefault()
+              onOpenHistory?.()
+              void navigate({ to: '/terminals/$id', params: { id: job.terminal_id! } })
+            }}
+          >
+            <History className="size-3" aria-hidden />
+            History
+          </a>
+        )}
         {job.log_bytes != null && <span>log {jobBytes(job.log_bytes)}</span>}
       </div>
       {!expanded && <div className="col-span-2 truncate font-mono text-xs text-fg-tertiary">{ansiToPlainText(job.tail).trimEnd().split('\n').at(-1) || '(no output)'}</div>}
@@ -229,6 +258,7 @@ export function TranscriptJob({ tool, session }: { tool: Extract<Entry, { kind: 
   const exit = job.exit?.exit
   const state = exit === undefined ? 'running' : typeof exit === 'string' ? exit : `exited ${exit.exited}`
   const started = tool.startedAt ?? tool.at
-  const view: JobView = { ...known, session, id: job.id, command: job.command, state: exit === undefined ? known?.state ?? state : state, secs: job.exit?.secs ?? known?.secs ?? 0, log: known?.log ?? '', tail: job.screen?.rows.join('\n') ?? rows(job.lines).join('\n'), name: known?.name ?? null, pty: known?.pty ?? !!job.screen, call_id: tool.callId, started_ms: known?.started_ms ?? started, ended_ms: known?.ended_ms, kind: known?.kind ?? tool.name }
+  const knownWithTerm = known as JobViewWithTerminal | null | undefined
+  const view: JobViewWithTerminal = { ...knownWithTerm, session, id: job.id, command: job.command, state: exit === undefined ? known?.state ?? state : state, secs: job.exit?.secs ?? known?.secs ?? 0, log: known?.log ?? '', tail: job.screen?.rows.join('\n') ?? rows(job.lines).join('\n'), name: known?.name ?? null, pty: known?.pty ?? !!job.screen, call_id: tool.callId, started_ms: known?.started_ms ?? started, ended_ms: known?.ended_ms, kind: known?.kind ?? tool.name, terminal_id: knownWithTerm?.terminal_id ?? null }
   return <JobCard job={view} bodyOnly />
 }

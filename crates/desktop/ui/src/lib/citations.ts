@@ -1,17 +1,19 @@
 // 144 §6.1: the `theuth://` citation grammar, pure. `Citations.tsx` renders; `BoardReader`/`Editor` route clicks.
-import type { CiteKind } from "@/rpc/bindings/method.agent.output"
+// 234-TEMP(wire): swap `ExtendedCiteKind` for `CiteKind` from `@/rpc/bindings/method.agent.output` once bindings regenerate.
+import type { ExtendedCiteKind } from '@/lib/terminal-history-types'
 
-export type Cite = { href: string; kind: CiteKind; id: string; locator: string | null; sha8: string | null }
+export type Cite = { href: string; kind: ExtendedCiteKind; id: string; locator: string | null; sha8: string | null }
 
 const TIME = /^@(?:\d+:)?\d{1,2}:\d{2}$/
 const BLOCK = /^#[\w-]+$/
 const TURN = /^#\d+$/
+const TERMINAL_LOC = /^#(?:cmd-[1-9]\d*|L[1-9]\d*)$/
 
 /** `theuth://<kind>/<id><locator>?s=<sha8>`; `null` for any other scheme, kind, or malformed locator/query. */
 export function parseTheuthHref(href: string): Cite | null {
-  const m = /^theuth:\/\/(notes|sources|knowledge|meetings|sessions)\/([^?]*)(?:\?(.*))?$/.exec(href)
+  const m = /^theuth:\/\/(notes|sources|knowledge|meetings|sessions|terminals)\/([^?]*)(?:\?(.*))?$/.exec(href)
   if (!m) return null
-  const kind = m[1] as CiteKind
+  const kind = m[1] as ExtendedCiteKind
   const query = /^(?:s=([0-9a-f]{8}))?$/.exec(m[3] ?? '')
   if (!query) return null
   const sha8 = query[1] ?? null
@@ -27,6 +29,7 @@ export function parseTheuthHref(href: string): Cite | null {
       kind === 'sessions' ? TURN.test(locator)
       : kind === 'meetings' ? TIME.test(locator)
       : kind === 'notes' ? BLOCK.test(locator)
+      : kind === 'terminals' ? TERMINAL_LOC.test(locator)
       : BLOCK.test(locator) || TIME.test(locator)
     if (!ok) return null
   }
@@ -68,13 +71,20 @@ export function routeOf(cite: Cite, nb?: string): CiteRoute {
       return { to: '/c/$session', params: { session: cite.id }, search: {} }
     case 'knowledge':
       return { to: '/knowledge/$', params: { _splat: cite.id }, search: {} }
+    case 'terminals':
+      return { to: '/terminals/$id', params: { id: cite.id }, search: {}, hash }
   }
 }
 
-/** The locator as the References row shows it: `#b12`, `@41:12`, `turn 7`, or `''`. */
+/** The locator as the References row shows it: `#b12`, `@41:12`, `turn 7`, `cmd 3`, `line 42`, or `''`. */
 export function locatorLabel(cite: Cite): string {
   if (cite.locator === null) return ''
-  return cite.kind === 'sessions' ? `turn ${cite.locator.slice(1)}` : cite.locator
+  if (cite.kind === 'sessions') return `turn ${cite.locator.slice(1)}`
+  if (cite.kind === 'terminals') {
+    if (cite.locator.startsWith('#cmd-')) return `cmd ${cite.locator.slice(5)}`
+    if (cite.locator.startsWith('#L')) return `line ${cite.locator.slice(2)}`
+  }
+  return cite.locator
 }
 
 /** A note saved from a chat answer carries `*Answer from [chat](theuth://sessions/…)*` (§8); a promoted insight carries

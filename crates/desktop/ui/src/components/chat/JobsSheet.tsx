@@ -6,7 +6,8 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { JobCursor } from '@/rpc/bindings/method.agent.input'
-import type { JobView } from '@/rpc/bindings/method.agent.output'
+// 234-TEMP(wire): drop `JobViewWithTerminal` once `JobView.terminal_id` lands in generated bindings.
+import type { JobViewWithTerminal } from '@/lib/terminal-history-types'
 import { JobCard, jobFailed } from './JobCard'
 
 const FILTERS = ['All', 'Running', 'Failed', 'Finished'] as const
@@ -18,8 +19,8 @@ export type Jobs = {
   supported: boolean
   /** What the list reads of the history query. */
   query: { error: Error | null; isLoading: boolean; hasNextPage: boolean; isFetchingNextPage: boolean; fetchNextPage(): Promise<unknown> }
-  jobs: JobView[]
-  visible: JobView[]
+  jobs: JobViewWithTerminal[]
+  visible: JobViewWithTerminal[]
   filter: Filter
   setFilter(f: Filter): void
   summary: string
@@ -61,7 +62,7 @@ export function JobList({ jobs, onJump, className }: { jobs: Jobs; onJump?(): vo
     {query.error && <p role="alert" className="text-sm text-danger">{query.error.message}</p>}
     {query.isLoading && <p className="text-sm text-fg-tertiary">Loading jobs…</p>}
     {!query.isLoading && supported && visible.length === 0 && <p className="text-sm text-fg-tertiary">{jobs.jobs.length ? 'No jobs match this filter.' : 'No jobs in this session.'}</p>}
-    {visible.map((job) => <JobCard key={job.id} job={job} onJump={onJump} />)}
+    {visible.map((job) => <JobCard key={job.id} job={job} onJump={onJump} onOpenHistory={onJump} />)}
     {query.hasNextPage && <Button className="w-full" size="sm" variant="outline" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Loading…' : 'Load older jobs'}</Button>}
   </div>
 }

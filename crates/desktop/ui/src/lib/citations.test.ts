@@ -12,6 +12,21 @@ test('grammar: each kind with its locator and the optional sha8', () => {
   expect(parseTheuthHref('theuth://sources/yt1@2:03')).toMatchObject({ kind: 'sources', locator: '@2:03' })
   expect(parseTheuthHref('theuth://sessions/s1#7')).toMatchObject({ kind: 'sessions', id: 's1', locator: '#7' })
   expect(parseTheuthHref('theuth://knowledge/ops/dr')).toMatchObject({ kind: 'knowledge', id: 'ops/dr', locator: null })
+  expect(parseTheuthHref('theuth://terminals/01JABCDEFGHJKMNPQRSTVWXYZ0')).toMatchObject({
+    kind: 'terminals',
+    id: '01JABCDEFGHJKMNPQRSTVWXYZ0',
+    locator: null,
+  })
+  expect(parseTheuthHref('theuth://terminals/01JABCDEFGHJKMNPQRSTVWXYZ0#cmd-3')).toMatchObject({
+    kind: 'terminals',
+    id: '01JABCDEFGHJKMNPQRSTVWXYZ0',
+    locator: '#cmd-3',
+  })
+  expect(parseTheuthHref('theuth://terminals/01JABCDEFGHJKMNPQRSTVWXYZ0#L42')).toMatchObject({
+    kind: 'terminals',
+    id: '01JABCDEFGHJKMNPQRSTVWXYZ0',
+    locator: '#L42',
+  })
 })
 
 test('grammar: rejects other schemes, kinds and malformed locators or queries', () => {
@@ -26,6 +41,11 @@ test('grammar: rejects other schemes, kinds and malformed locators or queries', 
     'theuth://sources/s1#b1?s=XYZ',
     'theuth://sources/s1#b1?s=0a1b2c3',
     'theuth://sources/s1?x=1',
+    'theuth://terminals/',
+    'theuth://terminals/01JTERM#b12',
+    'theuth://terminals/01JTERM#cmd-0',
+    'theuth://terminals/01JTERM#L0',
+    'theuth://terminals/01JTERM@1:00',
   ])
     expect(parseTheuthHref(bad), bad).toBeNull()
 })
@@ -42,6 +62,24 @@ test('routeOf per kind; times become t<ms> hashes, a session turn is dropped', (
   expect(routeOf(cite('theuth://meetings/m1@41:12'))).toEqual({ to: '/meetings/$id', params: { id: 'm1' }, hash: 't2472000' })
   expect(routeOf(cite('theuth://sessions/s1#7'))).toEqual({ to: '/c/$session', params: { session: 's1' }, search: {} })
   expect(routeOf(cite('theuth://knowledge/ops/dr'))).toEqual({ to: '/knowledge/$', params: { _splat: 'ops/dr' }, search: {} })
+  expect(routeOf(cite('theuth://terminals/01JTERM'))).toEqual({
+    to: '/terminals/$id',
+    params: { id: '01JTERM' },
+    search: {},
+    hash: undefined,
+  })
+  expect(routeOf(cite('theuth://terminals/01JTERM#cmd-3'))).toEqual({
+    to: '/terminals/$id',
+    params: { id: '01JTERM' },
+    search: {},
+    hash: 'cmd-3',
+  })
+  expect(routeOf(cite('theuth://terminals/01JTERM#L42'))).toEqual({
+    to: '/terminals/$id',
+    params: { id: '01JTERM' },
+    search: {},
+    hash: 'L42',
+  })
   expect(locatorMs('@1:05:00')).toBe(3_900_000)
   // 144 §4: inside a notebook chat, notes and sources carry the way back; other kinds do not take `?nb`.
   expect(routeOf(cite('theuth://notes/n1#b7'), 'nb1')).toEqual({ to: '/notes/$id', params: { id: 'n1' }, search: { nb: 'nb1' }, hash: 'b7' })
@@ -53,6 +91,9 @@ test('locatorLabel and provenance detection', () => {
   expect(locatorLabel(cite('theuth://sources/s1#b12'))).toBe('#b12')
   expect(locatorLabel(cite('theuth://meetings/m1@41:12'))).toBe('@41:12')
   expect(locatorLabel(cite('theuth://sessions/s1#7'))).toBe('turn 7')
+  expect(locatorLabel(cite('theuth://terminals/01JTERM#cmd-3'))).toBe('cmd 3')
+  expect(locatorLabel(cite('theuth://terminals/01JTERM#L42'))).toBe('line 42')
+  expect(locatorLabel(cite('theuth://terminals/01JTERM'))).toBe('')
   expect(locatorLabel(cite('theuth://knowledge/k'))).toBe('')
   expect(provenanceOf('Body\n\n*Answer from [RDS drill](theuth://sessions/s1#3)*')).toBe('chat')
   expect(provenanceOf('Body\n\n*Answer from* *[chat](theuth://sessions/s1#1)** · m · d*')).toBe('chat')
