@@ -56,7 +56,6 @@ vi.mock('@/components/library/useLibraryItems', () => ({
     items: SYNTHETIC_3000,
     availableTypes: [...LIBRARY_TYPES],
     projects: PROJECTS,
-    canSecrets: true,
     capabilities: { note: true, whiteboard: true, deck: true, notebook: true, skill: true, meeting: true, terminal: true, brief: true },
     isLoading: false,
     isFetching: false,

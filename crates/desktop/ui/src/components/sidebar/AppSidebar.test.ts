@@ -10,8 +10,10 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { openNewChat } from '@/components/chat/NewChatPane'
 import { openNewTaskModal } from '@/components/tasks/TaskModal'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { isDraft, usePanes } from '@/lib/panes'
+import { isDraft, tileLeaf, usePanes } from '@/lib/panes'
+import { tiling, untile } from '@/lib/panes.testing'
 import { canPopout, openPopout, popoutLabel, type PopoutTarget } from '@/lib/popout'
+import { tileId } from '@/lib/tiles'
 import { AppSidebar } from './AppSidebar'
 
 const navigate = vi.fn()
@@ -55,20 +57,31 @@ async function mount(props: { open?: boolean; seed?: (qc: QueryClient) => void }
   unmount = async () => { await act(async () => root.unmount()) }
 }
 beforeEach(() => {
+  untile()
   vi.clearAllMocks()
+  vi.mocked(canPopout).mockReturnValue(true)
   mockEnv.pathname = '/c/root'
   mockEnv.supports = () => true
 })
 afterEach(async () => {
   await unmount()
+  untile()
+  usePanes.setState((s) => ({
+    workspaces: s.workspaces.map((w) => ({ ...w, layout: null })),
+  }))
+  localStorage.clear()
   client?.clear()
   document.body.innerHTML = ''
 })
 
-/** The row (menu item) whose text starts with `label`, and its popout button (null when it has none). */
+/** The row (menu item) whose text starts with `label`, and its action buttons (null when it has none). */
 const row = (label: string) => {
   const item = [...document.querySelectorAll<HTMLElement>('[data-sidebar="menu-item"]')].find((el) => el.textContent?.trim().startsWith(label))!
-  return { item, button: item.querySelector<HTMLButtonElement>('button[aria-label="Open in new window"]') }
+  return {
+    item,
+    button: item.querySelector<HTMLButtonElement>(`button[aria-label="Open ${label} in new window"]`),
+    paneButton: item.querySelector<HTMLButtonElement>(`button[aria-label="Open ${label} in new pane"]`),
+  }
 }
 const click = (el: HTMLElement) => act(async () => el.click())
 
@@ -183,25 +196,102 @@ test('Vault highlights active on /secrets and /vault (not Library) and hides whe
   expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')).toBeNull()
 })
 
-test('every page row pops its own route alone; the click on the button never navigates the shell', async () => {
+test('every sidebar row except Spaces renders both pane and window actions; Library targets /library and keeps popover on row click', async () => {
   await mount()
+  const actionRows = ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']
+  for (const name of actionRows) {
+    const r = row(name)
+    expect(r.paneButton, `${name} pane button`).not.toBeNull()
+    expect(r.button, `${name} window button`).not.toBeNull()
+    expect(r.paneButton!.querySelector('.lucide-columns-2')).not.toBeNull()
+    expect(r.button!.querySelector('.lucide-app-window')).not.toBeNull()
+    expect(r.paneButton!.title).toBe('Open in new pane')
+    expect(r.button!.title).toBe('Open in new window')
+    expect(r.paneButton!.tabIndex).toBe(0)
+    expect(r.button!.tabIndex).toBe(0)
+    // No duplicate popout or pane buttons on any row.
+    expect(r.item.querySelectorAll('[data-sidebar-row-action="pane"]')).toHaveLength(1)
+    expect(r.item.querySelectorAll('[data-sidebar-row-action="window"]')).toHaveLength(1)
+    expect(r.item.querySelector('[data-sidebar="popout-action"]')).toBeNull()
+  }
+
+  // Spaces is explicitly excluded from open-in-pane / open-in-window actions.
+  const spaces = row('Spaces')
+  expect(spaces.paneButton).toBeNull()
+  expect(spaces.button).toBeNull()
+  expect(spaces.item.querySelector('[data-sidebar-row-action]')).toBeNull()
+
   const pages: [string, string][] = [
     ['Inbox', '/attention'],
     ['Chat', '/new'],
     ['Agents', '/agents'],
     ['Projects', '/tasks'],
+    ['Library', '/library'],
     ['Vault', '/secrets'],
     ['Costs', '/costs'],
     ['Settings', '/settings/appearance'],
   ]
-  for (const [label, path] of pages) {
-    const { button } = row(label)
+  for (const [name, path] of pages) {
+    const { button } = row(name)
     await click(button!)
-    expect(openPopout).toHaveBeenLastCalledWith(label === 'Chat' ? { kind: 'page', path, key: expect.any(String) } : { kind: 'page', path })
+    expect(openPopout).toHaveBeenLastCalledWith(name === 'Chat' ? { kind: 'page', path, key: expect.any(String) } : { kind: 'page', path })
   }
-  expect(openPopout).toHaveBeenCalledTimes(pages.length)
+  // Task opens a standalone new-task tile window.
+  await click(row('Task').button!)
+  expect(openPopout).toHaveBeenLastCalledWith({
+    kind: 'tile',
+    tile: 'new-task',
+    session: 'draft:new-task',
+    props: { project: null },
+  })
+  expect(openPopout).toHaveBeenCalledTimes(pages.length + 1)
   expect(navigate).not.toHaveBeenCalled()
   expect(openNewChat).not.toHaveBeenCalled()
+  // Clicking Library's window action did not open the Library popover; clicking the Library row still does.
+  expect(document.body.querySelector('[data-library-popover]')).toBeNull()
+  await click(row('Library').item.querySelector<HTMLButtonElement>('button[aria-label="Library"]')!)
+  expect(document.body.querySelector('[data-library-popover]')).not.toBeNull()
+})
+
+test('every sidebar row except Spaces opens its target in a new pane beside the active pane', async () => {
+  const ws = tiling(['a'])
+  usePanes.getState().select('a')
+  await mount()
+
+  const viewRows: [string, string][] = [
+    ['Inbox', '/attention'],
+    ['Agents', '/agents'],
+    ['Projects', '/tasks'],
+    ['Library', '/library'],
+    ['Vault', '/secrets'],
+    ['Costs', '/costs'],
+    ['Settings', '/settings/appearance'],
+  ]
+  for (const [name, path] of viewRows) {
+    usePanes.getState().select('a')
+    await click(row(name).paneButton!)
+    const leaf = tileLeaf(tileId('view', '', path))
+    expect(usePanes.getState().leaves, `${name} leaf`).toContain(leaf)
+    expect(ws.view(leaf)!.panelId).not.toBe(ws.view('a')!.panelId)
+  }
+  // Library pane action never opened the Library popover.
+  expect(document.body.querySelector('[data-library-popover]')).toBeNull()
+
+  // Chat pane action opens a fresh draft pane beside 'a'.
+  usePanes.getState().select('a')
+  const beforeChat = new Set(usePanes.getState().leaves)
+  await click(row('Chat').paneButton!)
+  const addedChat = usePanes.getState().leaves.filter((l) => !beforeChat.has(l))
+  expect(addedChat).toHaveLength(1)
+  expect(isDraft(addedChat[0])).toBe(true)
+
+  // Task pane action opens a new-task tile pane beside 'a'.
+  usePanes.getState().select('a')
+  const beforeTask = new Set(usePanes.getState().leaves)
+  await click(row('Task').paneButton!)
+  const addedTask = usePanes.getState().leaves.filter((l) => !beforeTask.has(l))
+  expect(addedTask).toHaveLength(1)
+  expect(addedTask[0]).toMatch(/^tile:new-task::/)
 })
 
 test('no THEUTH home row: Inbox is the first row and nothing links to the retired overview', async () => {
@@ -225,7 +315,8 @@ test('collapsed on a desktop: the icon rail, its toggle expanding it again; expa
     expect(labels).toContain(name)
   for (const absent of ['Talk', 'Talk (running)', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'New note', 'Boards', 'Decks'])
     expect(labels).not.toContain(absent)
-  // No popout buttons, no "New chat on" in the rail.
+  // No row action buttons beside icons in the collapsed rail when idle.
+  expect(document.querySelector('[data-sidebar-row-action]')).toBeNull()
   expect(document.querySelector('button[aria-label="Open in new window"]')).toBeNull()
   expect(document.querySelector('[data-slot="sidebar"]')!.getAttribute('data-collapsible')).toBe('icon')
   await click(document.querySelector<HTMLButtonElement>('button[aria-label="Expand sidebar"]')!)
@@ -333,11 +424,68 @@ test('every New chat press opens a fresh window (its own label); a second Costs 
   expect(await labels('Costs')).toEqual(['popout-page-costs', 'popout-page-costs'])
 })
 
-test('iOS (no second windows): no row has the button', async () => {
+test('when popouts are unsupported (e.g. iOS/iPad): new-window buttons are hidden while new-pane buttons stay', async () => {
   vi.mocked(canPopout).mockReturnValue(false)
   await mount()
-  expect(document.querySelector('button[aria-label="Open in new window"]')).toBeNull()
+  expect(document.querySelector('[data-sidebar-row-action="window"]')).toBeNull()
+  expect(document.querySelector('button[aria-label$="in new window"]')).toBeNull()
+  for (const name of ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']) {
+    expect(row(name).button).toBeNull()
+    expect(row(name).paneButton).not.toBeNull()
+  }
+  expect(row('Spaces').paneButton).toBeNull()
   vi.mocked(canPopout).mockReturnValue(true)
+})
+
+test('collapsed rail hosts open-in-pane and open-in-window actions inside the hover RailTip popover (and respects canPopout)', async () => {
+  const ws = tiling(['a'])
+  usePanes.getState().select('a')
+  await mount({ open: false })
+
+  const ptr = (type: string) =>
+    Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true }), { pointerId: 1, pointerType: 'mouse' })
+
+  // Hovering Vault rail icon opens its RailTip popover with both actions.
+  const vaultIcon = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')!
+  await act(async () => {
+    vaultIcon.dispatchEvent(ptr('pointerover'))
+    vaultIcon.dispatchEvent(ptr('pointerenter'))
+  })
+  const tip = document.body.querySelector('[data-rail-tip="Vault"]')!
+  expect(tip).not.toBeNull()
+  const paneBtn = tip.querySelector<HTMLButtonElement>('button[aria-label="Open Vault in new pane"]')!
+  const winBtn = tip.querySelector<HTMLButtonElement>('button[aria-label="Open Vault in new window"]')!
+  expect(paneBtn).not.toBeNull()
+  expect(winBtn).not.toBeNull()
+
+  await click(winBtn)
+  expect(openPopout).toHaveBeenCalledWith({ kind: 'page', path: '/secrets' })
+  expect(document.body.querySelector('[data-rail-tip="Vault"]')).toBeNull()
+
+  // Re-hover and click pane button -> splits /secrets beside 'a'.
+  await act(async () => {
+    vaultIcon.dispatchEvent(ptr('pointerover'))
+    vaultIcon.dispatchEvent(ptr('pointerenter'))
+  })
+  const paneBtn2 = document.body.querySelector<HTMLButtonElement>('[data-rail-tip="Vault"] button[aria-label="Open Vault in new pane"]')!
+  await click(paneBtn2)
+  const vaultLeaf = tileLeaf(tileId('view', '', '/secrets'))
+  expect(usePanes.getState().leaves).toContain(vaultLeaf)
+  expect(ws.view(vaultLeaf)!.panelId).not.toBe(ws.view('a')!.panelId)
+
+  // When canPopout() is false, the RailTip popover hides the new-window button.
+  await unmount()
+  vi.mocked(canPopout).mockReturnValue(false)
+  await mount({ open: false })
+  const costsIcon = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Costs"]')!
+  await act(async () => {
+    costsIcon.dispatchEvent(ptr('pointerover'))
+    costsIcon.dispatchEvent(ptr('pointerenter'))
+  })
+  const costsTip = document.body.querySelector('[data-rail-tip="Costs"]')!
+  expect(costsTip).not.toBeNull()
+  expect(costsTip.querySelector('button[aria-label="Open Costs in new pane"]')).not.toBeNull()
+  expect(costsTip.querySelector('button[aria-label="Open Costs in new window"]')).toBeNull()
 })
 
 test('New task sits directly below Chat and opens the global task modal from expanded sidebar and collapsed rail', async () => {

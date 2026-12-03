@@ -3,7 +3,6 @@ import { useNavigate } from '@tanstack/react-router'
 import { useMemo, useRef } from 'react'
 import { requirements as artifactsRequirements } from '@/components/artifacts/requirements'
 import { useProjects } from '@/components/chat/ProjectPicker'
-import { secretsRequirements } from '@/components/library/requirements'
 import { projectChoices } from '@/lib/meeting-project'
 import { canPopout } from '@/lib/popout'
 import { useProjectStyles } from '@/lib/project-style'
@@ -97,8 +96,6 @@ export interface UseLibraryItemsResult {
   projects: string[]
   /** Styled project lookup hoisted once for the whole list (avoids per-row `useQuery` observers). */
   projectStyles?: Readonly<Record<string, ProjectStyle>>
-  /** Whether `/secrets` is available (used only for the quiet header link — secrets never appear in `items`). */
-  canSecrets: boolean
   /** Map of canonical source `type` -> whether at least one source for that type is available. */
   capabilities: Readonly<Record<string, boolean>>
   isLoading: boolean
@@ -126,7 +123,6 @@ export function useLibraryItems({
 
   const canSessions = useQuerySupport(['list_sessions'])
   const canArtifacts = supports(discovery, artifactsRequirements)
-  const canSecrets = supports(discovery, secretsRequirements)
   const popoutSupported = canPopout()
 
   const sessionsQ = useQuery({
@@ -265,12 +261,11 @@ export function useLibraryItems({
       availableTypes: aggregated.availableTypes,
       projects,
       projectStyles: styledProjects,
-      canSecrets,
       capabilities: aggregated.capabilities,
       isLoading: aggregated.items.length === 0 && aggregated.anyLoading,
       isFetching: aggregated.anyFetching,
       loadingNotices: aggregated.loadingNotices,
     }),
-    [aggregated, projects, styledProjects, canSecrets],
+    [aggregated, projects, styledProjects],
   )
 }

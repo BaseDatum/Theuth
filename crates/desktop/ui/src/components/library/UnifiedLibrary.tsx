@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { useNavigate } from '@tanstack/react-router'
 import {
   observeElementRect as defaultObserveElementRect,
   useVirtualizer,
@@ -12,7 +12,6 @@ import {
   FileText,
   Layers,
   Loader2,
-  Lock,
   Mic,
   MoreHorizontal,
   Notebook,
@@ -345,7 +344,7 @@ const LibraryRowItem = memo(function LibraryRowItem({
  * multi-select type chips, Project/Updated/Sort filters, and virtualized scannable item list.
  *
  * Secrets (local vault and external connections) are excluded from the list, chips, counts,
- * tokens, and search; only a quiet lock-icon "Secrets vault →" link opens `/secrets`.
+ * tokens, and search; the vault lives in its own sidebar item (`/secrets`).
  */
 export function UnifiedLibrary() {
   const api = useApi()
@@ -388,7 +387,6 @@ export function UnifiedLibrary() {
     availableTypes,
     projects,
     projectStyles = EMPTY_PROJECT_STYLES,
-    canSecrets,
     capabilities,
     isLoading,
     loadingNotices,
@@ -495,7 +493,7 @@ export function UnifiedLibrary() {
     <article className="@container flex min-h-0 min-w-0 flex-1 flex-col" data-unified-library>
       {attaching && <ChatPicker open onOpenChange={(o) => !o && setAttaching(null)} item={attaching} />}
 
-      {/* Top header bar: SidebarLead + Title + Design C Omnibox + quiet Secrets vault link + New menu */}
+      {/* Top header bar: SidebarLead + Title + Design C Omnibox + New menu */}
       <header
         data-tauri-drag-region={(!insideTile && mac) || undefined}
         className={cn(
@@ -518,19 +516,6 @@ export function UnifiedLibrary() {
         />
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {canSecrets && (
-            <Link
-              to="/secrets"
-              data-secrets-vault-link
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-fg-secondary hover:bg-layer-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
-            >
-              <Lock className="size-3.5 shrink-0" aria-hidden />
-              <span className="hidden @md:inline">Secrets vault</span>
-              <span className="@md:hidden">Secrets</span>
-              <span aria-hidden>→</span>
-            </Link>
-          )}
-
           {hasAnyCreate && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

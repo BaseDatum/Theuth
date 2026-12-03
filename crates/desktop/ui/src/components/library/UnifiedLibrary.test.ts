@@ -13,7 +13,6 @@ const NOW = new Date(2026, 11, 3, 15, 0, 0).getTime()
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   terminalActiveCalls: [] as boolean[],
-  canSecrets: true,
 }))
 
 const MOCK_ITEMS: LibraryRow[] = [
@@ -119,7 +118,6 @@ vi.mock('@/components/library/useLibraryItems', () => ({
         : MOCK_ITEMS,
       availableTypes: [...LIBRARY_TYPES],
       projects: ['infra', 'theuth'],
-      canSecrets: mocks.canSecrets,
       capabilities: {
         note: true,
         whiteboard: true,
@@ -216,7 +214,6 @@ function setInputValue(input: HTMLInputElement, value: string) {
 beforeEach(() => {
   mocks.navigate.mockReset()
   mocks.terminalActiveCalls = []
-  mocks.canSecrets = true
 })
 
 afterEach(async () => {
@@ -224,7 +221,7 @@ afterEach(async () => {
 })
 
 describe('UnifiedLibrary', () => {
-  test('renders unified list newest-first with live counts and quiet Secrets vault link (no secrets in list or chips)', async () => {
+  test('renders unified list newest-first with live counts and omits secrets and the retired header vault link', async () => {
     const host = await mountLibrary()
 
     const rows = [...host.querySelectorAll('[data-library-row]')].map((el) => el.getAttribute('data-library-row'))
@@ -242,13 +239,11 @@ describe('UnifiedLibrary', () => {
     expect(host.querySelector('[data-type-chip="note"]')?.textContent).toContain('2')
     expect(host.querySelector('[data-type-chip="artifact"]')?.textContent).toContain('1')
 
-    // Secrets excluded from chips, list, and counts — only the quiet link to /secrets exists
+    // Secrets remain excluded from chips, list, and counts; Vault now lives in its own sidebar item, not the header
     expect(host.querySelector('[data-type-chip="secret"]')).toBeNull()
     expect(host.querySelector('[data-type-chip="secrets"]')).toBeNull()
-    const vaultLink = host.querySelector<HTMLAnchorElement>('[data-secrets-vault-link]')
-    expect(vaultLink).not.toBeNull()
-    expect(vaultLink?.getAttribute('href')).toBe('/secrets')
-    expect(vaultLink?.textContent).toContain('Secrets vault')
+    expect(host.querySelector('[data-secrets-vault-link]')).toBeNull()
+    expect(host.querySelector('header a[href="/secrets"]')).toBeNull()
   })
 
   test('type chips and omnibox tokens share the exact same state', async () => {
