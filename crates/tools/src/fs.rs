@@ -118,9 +118,13 @@ pub fn outliner() -> Option<Arc<dyn Outliner>> {
 pub const READ_MAX: u64 = 256 * 1024 * 1024;
 
 /// D14: `path` whole, refused by its size above `max` and cut at `max` if it grows between
-/// the stat and the read. The registry prefixes `read_file: `.
+/// the stat and the read. Documents and email containers larger than
+/// [`crate::doc::MAX_BYTES`] are rejected from metadata (or a small header peek) without
+/// loading the whole file into memory. The registry prefixes `read_file: `.
 async fn read_bounded(path: &Path, shown: &str, max: u64) -> anyhow::Result<Vec<u8>> {
-    let file = tokio::fs::File::open(path)
+    use tokio::io::AsyncReadExt as _;
+
+    let mut file = tokio::fs::File::open(path)
         .await
         .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
     let size = file
@@ -133,6 +137,41 @@ async fn read_bounded(path: &Path, shown: &str, max: u64) -> anyhow::Result<Vec<
         "{shown} is {size} bytes; too large to read whole (limit {} MB). Use shell tools such as head, tail, file or ffprobe.",
         max >> 20
     );
+    let doc_max = crate::doc::MAX_BYTES as u64;
+    if size > doc_max {
+        if crate::doc::detect(&[], Some(path)).is_some() {
+            let err = crate::doc::DocError::TooLarge {
+                bytes: usize::try_from(size).unwrap_or(usize::MAX),
+                max: crate::doc::MAX_BYTES,
+            };
+            anyhow::bail!("{shown}: {err}");
+        }
+        // Peek a small prefix to catch extensionless documents/email (e.g. `%PDF-`, `.eml`,
+        // `.mbox`) without loading the full file into memory.
+        let mut prefix = Vec::with_capacity(8192);
+        (&mut file)
+            .take(8192)
+            .read_to_end(&mut prefix)
+            .await
+            .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+        if crate::doc::detect(&prefix, Some(path)).is_some() {
+            let err = crate::doc::DocError::TooLarge {
+                bytes: usize::try_from(size).unwrap_or(usize::MAX),
+                max: crate::doc::MAX_BYTES,
+            };
+            anyhow::bail!("{shown}: {err}");
+        }
+        let target = usize::try_from(size.min(max)).unwrap_or(0);
+        if target > prefix.len() {
+            prefix.reserve(target - prefix.len());
+        }
+        let remaining = max.saturating_sub(prefix.len() as u64);
+        file.take(remaining)
+            .read_to_end(&mut prefix)
+            .await
+            .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+        return Ok(prefix);
+    }
     read_capped(file, size, max)
         .await
         .map_err(|e| anyhow::anyhow!("{shown}: {e}"))
@@ -173,13 +212,14 @@ impl Tool for ReadFile {
             );
         }
         // 193 §2: a plain UTF-8 text read is a snapshot line refs can name.
-        let snap = if crate::doc::detect(&bytes, Some(&path)).is_none() {
+        let doc_kind = crate::doc::detect(&bytes, Some(&path));
+        let snap = if doc_kind.is_none() {
             crate::textref::record_bytes(cx.session, &path, &bytes)
         } else {
             None
         };
         let cache_dir = doc_image_cache_dir(Some(&cx.resources.root));
-        let (note, text) = text_of_in(bytes, &shown, Some(&path), &cache_dir).await?;
+        let (note, text) = text_of_detected(bytes, &shown, doc_kind, &cache_dir).await?;
         let mut notes = Vec::new();
         if a.outline {
             exclusive(&a)?;
@@ -257,16 +297,17 @@ fn doc_image_cache_dir(session_root: Option<&Path>) -> PathBuf {
 /// on, never 64 KiB of binary streams; undetected bytes are lossy UTF-8.
 pub async fn text_of(bytes: Vec<u8>, shown: &str) -> anyhow::Result<(Option<String>, String)> {
     let cache_dir = doc_image_cache_dir(None);
-    text_of_in(bytes, shown, Some(Path::new(shown)), &cache_dir).await
+    let kind = crate::doc::detect(&bytes, Some(Path::new(shown)));
+    text_of_detected(bytes, shown, kind, &cache_dir).await
 }
 
-async fn text_of_in(
+async fn text_of_detected(
     bytes: Vec<u8>,
     shown: &str,
-    path: Option<&Path>,
+    kind: Option<crate::doc::Kind>,
     cache_dir: &Path,
 ) -> anyhow::Result<(Option<String>, String)> {
-    Ok(match crate::doc::detect(&bytes, path) {
+    Ok(match kind {
         Some(kind) => {
             let md = crate::doc::to_markdown_with_images(bytes, kind, cache_dir)
                 .await

@@ -905,3 +905,74 @@ async fn msg_attachment_cap_and_embedded_msg_depth_cap() {
         deep.markdown
     );
 }
+
+#[tokio::test]
+async fn read_file_rejects_oversized_docs_before_loading() {
+    use tools::{
+        SessionResources, Tool, ToolCx,
+        fs::{ReadFile, ReadFileArgs},
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cx = ToolCx {
+        session: runtime::SessionId::new(),
+        call_id: "test-oversized".into(),
+        quiet: false,
+        resources: SessionResources::durable_arc(tmp.path()),
+        cancel: tools::CancellationToken::new(),
+        promote_after: None,
+    };
+
+    // 1. Oversized `.pdf` (sparse file > MAX_BYTES): rejected via stat without loading.
+    let big_pdf = tmp.path().join("huge.pdf");
+    {
+        let f = std::fs::File::create(&big_pdf).unwrap();
+        f.set_len((MAX_BYTES as u64) + 1024).unwrap();
+    }
+    let err = ReadFile
+        .call(
+            ReadFileArgs {
+                path: big_pdf,
+                offset: None,
+                limit: None,
+                tail: None,
+                ranges: None,
+                numbers: false,
+                outline: false,
+            },
+            cx.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("exceeds the 32 MB"),
+        "expected TooLarge error, got: {err}"
+    );
+
+    // 2. Oversized extensionless file starting with `%PDF-1.7`: rejected via 8 KiB peek.
+    let big_extless = tmp.path().join("mystery_doc");
+    {
+        let mut f = std::fs::File::create(&big_extless).unwrap();
+        f.write_all(b"%PDF-1.7\n").unwrap();
+        f.set_len((MAX_BYTES as u64) + 2048).unwrap();
+    }
+    let err = ReadFile
+        .call(
+            ReadFileArgs {
+                path: big_extless,
+                offset: None,
+                limit: None,
+                tail: None,
+                ranges: None,
+                numbers: false,
+                outline: false,
+            },
+            cx,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("exceeds the 32 MB"),
+        "expected TooLarge error for extensionless PDF, got: {err}"
+    );
+}
