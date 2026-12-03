@@ -46,8 +46,7 @@ function modelArtifact(overrides: Partial<Omit<Artifact, 'kind'>> = {}): Artifac
     call_id: 'call-m1',
     name: 'flange.glb',
     title: 'Flange',
-    // 236-MIRROR(P1): wire kind "model" before bindings regenerate
-    kind: 'model' as unknown as Artifact['kind'],
+    kind: 'model',
     mime: 'model/gltf-binary',
     bytes: 36696,
     version: 1,

@@ -55,7 +55,7 @@ import { useApi } from "@/lib/rpc";
 import { cn } from "@/lib/utils";
 import { useEngines } from "@/link/engines";
 import type { Api } from '@/rpc/bindings/client'
-import type { Artifact } from "@/rpc/bindings/method.artifact.output"
+import type { Artifact, Kind } from "@/rpc/bindings/method.artifact.output"
 import { useConnection } from "@/store/connection";
 import { type Entry, type SessionsApi, useSessions } from "@/store/sessions";
 import { partialShow } from "@/store/reduce";
@@ -64,7 +64,7 @@ import { AddToWhiteboard } from "@/components/whiteboard/AddToWhiteboard";
 import { cardFromArtifact } from "@/components/whiteboard/place-elsewhere";
 import { attachTo, toRef } from "@/lib/attach";
 import { Img, useFileUrl } from "./Attachments";
-import { type ExtendedKind, isModelKind, modelPreviewSidecar } from "@/components/model3d/rpc";
+import { isModelKind, modelPreviewSidecar } from "@/components/model3d/rpc";
 import { RemoveButton } from "./MessageAssistant";
 import { HtmlPage, capFromArgs } from "./HtmlPage";
 import { showArtifact } from "@/components/tiles/open";
@@ -72,8 +72,7 @@ import { showArtifact } from "@/components/tiles/open";
 type Tool = Extract<Entry, { kind: "tool" }>;
 
 /** Kinds whose bytes are UTF-8 text: previewed as lines, copied as text. */
-// 236-MIRROR(P1): includes "model" and "scene" until wire bindings regenerate
-export const TEXT_KINDS: Record<ExtendedKind, boolean> = {
+export const TEXT_KINDS: Record<Kind, boolean> = {
   markdown: true,
   text: true,
   csv: true,
@@ -90,7 +89,7 @@ export const TEXT_KINDS: Record<ExtendedKind, boolean> = {
 };
 
 /** One lucide glyph per kind; the card slot, the explorer's thumbs and its kind chips share it. */
-export const GLYPH: Record<ExtendedKind, typeof File> = {
+export const GLYPH: Record<Kind, typeof File> = {
   markdown: FileText,
   text: FileText,
   csv: Table,
@@ -444,7 +443,7 @@ function Preview({ a, text }: { a: Artifact; text: string | null }) {
       </pre>
     );
   }
-  const Glyph = GLYPH[a.kind as ExtendedKind] ?? File;
+  const Glyph = GLYPH[a.kind] ?? File;
   return (
     <div
       className={cn(box, "flex items-center justify-center text-fg-tertiary")}

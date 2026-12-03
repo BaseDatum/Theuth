@@ -1,5 +1,5 @@
 /**
- * Temporary wire client shim for `artifact_bytes` and P1 kind mirrors (design 236 contract §6, §10).
+ * Wire client helpers for `artifact_bytes` and 3D artifact kind routing (design 236 contract §6, §10).
  * Pure TypeScript with zero Three.js dependency so `ArtifactCard.tsx` and `Viewer.tsx` can import
  * kind routing and preview sidecar helpers without pulling the lazy 3D chunk.
  */
@@ -7,18 +7,9 @@
 import { decode } from '@/lib/base64'
 import { extOf } from '@/lib/files'
 import type { Api } from '@/rpc/bindings/client'
-import type { Artifact, Kind } from '@/rpc/bindings/method.artifact.output'
+import type { Artifact, ArtifactBytes } from '@/rpc/bindings/method.artifact.output'
 import { type RpcClient, isTransportError } from '@/rpc/client'
 import { UnsupportedCapability } from '@/rpc/discovery'
-
-// 236-MIRROR(P1): until wire bindings regenerate with Kind::Model and Kind::Scene
-export type ExtendedKind = Kind | 'model' | 'scene'
-
-// 236-TEMP(wire): hand-written result type until `just ts-desktop-from-fixtures` regenerates client bindings
-export interface ArtifactBytesResult {
-  bytes: string
-  mime: string
-}
 
 export type ModelFormat = 'glb' | 'gltf' | 'stl' | '3mf'
 
@@ -91,31 +82,28 @@ export interface DecodedArtifactBytes {
 }
 
 /**
- * 236-TEMP(wire): invoke the `artifact_bytes` RPC (contract §10) over `RpcClient` and decode
- * the base64 response into an `ArrayBuffer`. Falls back to `api.get_attachment` only when
- * talking to an older engine that does not yet advertise `artifact_bytes`.
+ * Invoke the typed `artifact_bytes` RPC (contract §10) and decode the base64 response
+ * into an `ArrayBuffer`. Falls back to `api.get_attachment` only when talking to an
+ * older engine that does not yet advertise `artifact_bytes`.
  */
 export async function fetchArtifactBytes(
   client: Pick<RpcClient, 'call' | 'onState'> | null,
-  api: Pick<Api, 'get_attachment'>,
+  api: Pick<Api, 'artifact_bytes' | 'get_attachment'>,
   path: string,
   session?: string,
 ): Promise<DecodedArtifactBytes> {
-  const invoke = async (): Promise<ArtifactBytesResult> => {
-    if (client) {
-      try {
-        const params = session ? [path, session] : [path]
-        return await client.call<ArtifactBytesResult>('artifact_bytes', params)
-      } catch (e) {
-        if (!(e instanceof UnsupportedCapability)) throw e
-      }
+  const invoke = async (): Promise<ArtifactBytes> => {
+    try {
+      return session ? await api.artifact_bytes(path, session) : await api.artifact_bytes(path)
+    } catch (e) {
+      if (!(e instanceof UnsupportedCapability)) throw e
     }
     const b64 = session ? await api.get_attachment(path, session) : await api.get_attachment(path)
     const fmt = modelFormatFromPath(path)
     return { bytes: b64, mime: fmt ? MODEL_EXT_TO_MIME[fmt] : 'application/octet-stream' }
   }
 
-  let res: ArtifactBytesResult
+  let res: ArtifactBytes
   try {
     res = await invoke()
   } catch (e) {
