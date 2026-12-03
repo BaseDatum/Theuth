@@ -8,6 +8,7 @@ import { useEffect } from 'react'
 import { useDecksList } from '@/components/decks/useDeckLive'
 import { useNotebooks } from '@/components/notebooks/useNotebooks'
 import { useNotes } from '@/components/notes/useNotes'
+import { useWhiteboards } from '@/components/whiteboard/useWhiteboards'
 import { useChecklistShown, useGuidesHere } from '@/components/onboarding/visibility'
 import { GROUPS, type Tab, tabOf } from '@/lib/nav'
 import { useOnboarding } from '@/lib/onboarding/state'
@@ -16,6 +17,7 @@ import { cn } from '@/lib/utils'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
+import { useUserTerminals } from '@/store/terminals'
 
 /** One line per tab: what it is for. */
 export const LIBRARY_PURPOSE: Readonly<Partial<Record<Tab, string>>> = {
@@ -23,7 +25,9 @@ export const LIBRARY_PURPOSE: Readonly<Partial<Record<Tab, string>>> = {
   '/knowledge': 'What agents learned, as linked notes',
   '/skills': 'Playbooks agents follow for a task',
   '/notes': 'Your notes and boards, shared with agents',
+  '/whiteboards': 'Visual canvases with cards, frames and marks',
   '/decks': 'Live dashboards with review-gated streams',
+  '/terminals': 'Login shells across this machine and mesh peers',
   '/notebooks': 'Sources and chats around one topic',
   '/meetings': 'Recordings, transcripts and briefs',
   '/secrets': 'Keys and tokens agents may use',
@@ -44,12 +48,16 @@ function useCounts(fetch: boolean): Partial<Record<Tab, number>> {
   const decks = useDecksList(50, fetch && canDecks).data
   const skills = useQuery({ enabled: fetch && canSkills, queryKey: queryKeys.skills, queryFn: () => api.list_skills() }).data
   const notes = useNotes(fetch).data
+  const whiteboards = useWhiteboards(500, fetch).data
+  const terminals = useUserTerminals((s) => s.terminals)
   const notebooks = useNotebooks(false, fetch).data
   return {
     '/artifacts': artifacts?.length,
     '/knowledge': knowledge?.length,
     '/secrets': secrets?.secrets.length,
+    '/whiteboards': whiteboards?.length,
     '/decks': decks?.length,
+    '/terminals': terminals.length,
     '/skills': skills?.length,
     '/notes': notes?.length,
     '/notebooks': notebooks?.length,

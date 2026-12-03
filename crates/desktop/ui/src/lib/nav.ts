@@ -10,6 +10,7 @@ import { requirements as whiteboardRequirements } from '@/components/whiteboard/
 import { requirements as deckRequirements } from '@/components/decks/requirements'
 import { requirements as notebooksRequirements } from '@/components/notebooks/requirements'
 import { requirements as meetingRequirements } from '@/components/meeting/requirements'
+import { nodeTerminalRequirements } from '@/components/cloud/requirements'
 import { skillsRequirements, secretsRequirements } from '@/components/library/requirements'
 import { requirements as projectsRequirements } from '@/components/projects/requirements'
 // 97: the sidebar's grouped buttons (Agents, Projects, Library) and the route-backed tab rows under their pages.
@@ -17,12 +18,12 @@ import { requirements as projectsRequirements } from '@/components/projects/requ
 // Settings › Tools › MCP (143 R1 had both under Agents); Agents keeps the work, Library the content.
 // 223: the task board left Agents for Projects; `/tasks` URLs stay, now under the Projects row and band.
 
-import { BookOpen, Bot, CalendarClock, FlaskConical, FolderKanban, FolderOpen, Layers, ListChecks, Lock, type LucideIcon, Mic, Notebook, Presentation, Sparkles, StickyNote } from 'lucide-react'
+import { BookOpen, Bot, CalendarClock, FlaskConical, FolderKanban, FolderOpen, Layers, ListChecks, Lock, type LucideIcon, Mic, Notebook, Presentation, Sparkles, StickyNote, Terminal } from 'lucide-react'
 
 export type Group = 'agents' | 'projects' | 'library'
 
 /** A tab's route, as a literal so `navigate({ to })` type-checks. */
-export type Tab = '/agents' | '/projects' | '/tasks' | '/routines' | '/artifacts' | '/knowledge' | '/notes' | '/whiteboards' | '/decks' | '/notebooks' | '/meetings' | '/skills' | '/secrets' | '/autoresearch'
+export type Tab = '/agents' | '/projects' | '/tasks' | '/routines' | '/artifacts' | '/knowledge' | '/notes' | '/whiteboards' | '/decks' | '/terminals' | '/notebooks' | '/meetings' | '/skills' | '/secrets' | '/autoresearch'
 
 export const GROUPS: Record<Group, readonly { to: Tab; label: string; icon: LucideIcon; required: Requirements }[]> = {
   agents: [
@@ -45,6 +46,7 @@ export const GROUPS: Record<Group, readonly { to: Tab; label: string; icon: Luci
     { required: whiteboardRequirements, to: '/whiteboards', label: 'Boards', icon: Presentation },
     // 229: collaborative live Decks with review-gated Monty streams & interactive sections.
     { required: deckRequirements, to: '/decks', label: 'Decks', icon: Layers },
+    { required: nodeTerminalRequirements, to: '/terminals', label: 'Terminals', icon: Terminal },
     { required: notebooksRequirements, to: '/notebooks', label: 'Notebooks', icon: Notebook },
     { required: meetingRequirements, to: '/meetings', label: 'Meetings', icon: Mic },
     { required: secretsRequirements, to: '/secrets', label: 'Secrets', icon: Lock },
@@ -76,10 +78,6 @@ export const sectionOf = (pathname: string): Section => {
   if (pathname === '/attention' || pathname.startsWith('/attention/')) return 'attention'
   // The start form is the Meeting button's page, not a Library tab.
   if (pathname === '/meetings/new') return 'meeting'
-  // 218: the Whiteboards row lights itself (`sidebar/Whiteboards.tsx`); Library stays dark under it.
-  if (pathname === '/whiteboards' || pathname.startsWith('/whiteboards/')) return 'whiteboards'
-  // 229: the Decks row/rail lights itself (`sidebar/Decks.tsx`); Library stays dark under it.
-  if (pathname === '/decks' || pathname.startsWith('/decks/')) return 'decks'
   if (tabOf('library', pathname)) return 'library'
   if (pathname === '/costs' || pathname.startsWith('/costs/')) return 'costs'
   // 188: Settings is a page now, its footer button lit like any row.

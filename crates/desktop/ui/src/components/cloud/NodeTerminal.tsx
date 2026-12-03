@@ -11,14 +11,11 @@ import { closePopout, isPopout, popoutLabel, registerNodeTerminalPopout, takeNod
 import { useApi } from '@/lib/rpc'
 import { headerToggle } from '@/lib/sidebar-corner'
 import { isTauri } from '@/lib/tauri'
-import type { Requirements } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
+import { nodeTerminalRequirements } from './requirements'
 import { TerminalComposer } from './TerminalComposer'
 
-export const nodeTerminalRequirements = {
-  methods: ['engine_shell', 'shell_close', 'shell_input', 'shell_resize', 'subscribe_shell', 'unsubscribe_shell'],
-  topics: [],
-} as const satisfies Requirements
+export { nodeTerminalRequirements }
 
 /**
  * `/terminal/$engine/$shell`: a standalone login shell on a mesh/cloud node in its own OS window
