@@ -7,6 +7,7 @@ import { queryKeys } from "@/lib/rpc";
 import { SendDialog } from "@/components/library/secrets/SendDialog";
 import {
   AppWindow,
+  Box,
   File,
   FileArchive,
   FileX,
@@ -54,7 +55,7 @@ import { useApi } from "@/lib/rpc";
 import { cn } from "@/lib/utils";
 import { useEngines } from "@/link/engines";
 import type { Api } from '@/rpc/bindings/client'
-import type { Artifact, Kind } from "@/rpc/bindings/method.artifact.output"
+import type { Artifact } from "@/rpc/bindings/method.artifact.output"
 import { useConnection } from "@/store/connection";
 import { type Entry, type SessionsApi, useSessions } from "@/store/sessions";
 import { partialShow } from "@/store/reduce";
@@ -62,7 +63,8 @@ import { ChatPicker } from "@/components/notes/ChatPicker";
 import { AddToWhiteboard } from "@/components/whiteboard/AddToWhiteboard";
 import { cardFromArtifact } from "@/components/whiteboard/place-elsewhere";
 import { attachTo, toRef } from "@/lib/attach";
-import { Img } from "./Attachments";
+import { Img, useFileUrl } from "./Attachments";
+import { type ExtendedKind, isModelKind, modelPreviewSidecar } from "@/components/model3d/rpc";
 import { RemoveButton } from "./MessageAssistant";
 import { HtmlPage, capFromArgs } from "./HtmlPage";
 import { showArtifact } from "@/components/tiles/open";
@@ -70,7 +72,8 @@ import { showArtifact } from "@/components/tiles/open";
 type Tool = Extract<Entry, { kind: "tool" }>;
 
 /** Kinds whose bytes are UTF-8 text: previewed as lines, copied as text. */
-export const TEXT_KINDS: Record<Kind, boolean> = {
+// 236-MIRROR(P1): includes "model" and "scene" until wire bindings regenerate
+export const TEXT_KINDS: Record<ExtendedKind, boolean> = {
   markdown: true,
   text: true,
   csv: true,
@@ -82,10 +85,12 @@ export const TEXT_KINDS: Record<Kind, boolean> = {
   app: true,
   archive: false,
   mermaid: true,
+  model: false,
+  scene: false,
 };
 
 /** One lucide glyph per kind; the card slot, the explorer's thumbs and its kind chips share it. */
-export const GLYPH: Record<Kind, typeof File> = {
+export const GLYPH: Record<ExtendedKind, typeof File> = {
   markdown: FileText,
   text: FileText,
   csv: Table,
@@ -97,6 +102,8 @@ export const GLYPH: Record<Kind, typeof File> = {
   app: LayoutGrid,
   archive: FileArchive,
   mermaid: Workflow,
+  model: Box,
+  scene: Box,
 };
 
 const fail = (e: unknown) =>
@@ -389,10 +396,36 @@ export function Progress({
   );
 }
 
+/** Preview thumbnail for a 3D model card: renders `preview.png` sidecar, falling back to the Box glyph if absent. */
+function ModelThumb({ path, session, box }: { path: string; session?: string; box: string }) {
+  const src = useFileUrl(path, session);
+  const [broken, setBroken] = useState(false);
+  if (src === null) return <div className={cn(box, "animate-pulse")} />;
+  if (src === "" || broken) {
+    return (
+      <div className={cn(box, "flex items-center justify-center text-fg-tertiary")}>
+        <Box className="size-6" />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      onError={() => setBroken(true)}
+      className={cn(box, "object-contain")}
+    />
+  );
+}
+
 /** The 56×72 slot: preview PNG, the image itself, the first 6 lines, or a kind glyph. */
 function Preview({ a, text }: { a: Artifact; text: string | null }) {
   const box = "h-[72px] w-14 shrink-0 overflow-hidden rounded-lg bg-layer-2";
   const owner = privateOwner(a.session);
+  if (isModelKind(a.kind)) {
+    const thumb = a.preview ?? modelPreviewSidecar(a.path);
+    if (thumb) return <ModelThumb path={thumb} session={owner} box={box} />;
+  }
   if (a.preview)
     return (
       <Img path={a.preview} session={owner} className={cn(box, "object-cover object-top")} />
@@ -411,7 +444,7 @@ function Preview({ a, text }: { a: Artifact; text: string | null }) {
       </pre>
     );
   }
-  const Glyph = GLYPH[a.kind];
+  const Glyph = GLYPH[a.kind as ExtendedKind] ?? File;
   return (
     <div
       className={cn(box, "flex items-center justify-center text-fg-tertiary")}

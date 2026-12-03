@@ -10,6 +10,8 @@ import { AppView } from '@/components/apps/AppView'
 import { ArchiveView } from '@/components/artifacts/ArchiveView'
 import { sessionLabel, useArtifactList } from '@/components/artifacts/List'
 import { MermaidView } from '@/components/artifacts/MermaidView'
+import { Model3DView } from '@/components/model3d/Model3DView'
+import { classifyArtifactRoute } from '@/components/model3d/rpc'
 import { ArtifactMenu, PopoutButton, RevealButton, TEXT_KINDS, metaLine, saveAs, useText } from '@/components/chat/ArtifactCard'
 import { Img, useDocumentUrl, useFileUrl } from '@/components/chat/Attachments'
 import { HtmlPage } from '@/components/chat/HtmlPage'
@@ -418,6 +420,54 @@ function HtmlBody({ a, text }: { a: Artifact; text: string | null }) {
   )
 }
 
+/** 236 §6.2: interactive 3D model stage with an optional `Model | Source` toggle when a `.source.forma` sidecar exists. */
+function ModelBody({ a, fill, owner }: { a: Artifact; fill: boolean; owner?: string }) {
+  const [tab, setTab] = useState<'model' | 'source'>('model')
+  const sourceText = useText(tab === 'source' && a.source ? a.source : null, owner)
+
+  return (
+    <div className={cn('flex flex-col', fill && 'h-full min-h-0')}>
+      {a.source && (
+        <ToggleGroup
+          type="single"
+          size="sm"
+          variant="outline"
+          value={tab}
+          onValueChange={(v) => v && setTab(v as 'model' | 'source')}
+          className="m-2 self-end"
+          aria-label="View"
+        >
+          <ToggleGroupItem value="model" className="h-7 text-xs">
+            Model
+          </ToggleGroupItem>
+          <ToggleGroupItem value="source" className="h-7 text-xs">
+            Source
+          </ToggleGroupItem>
+        </ToggleGroup>
+      )}
+      {tab === 'model' ? (
+        <div className={cn(fill ? 'min-h-0 flex-1' : 'p-4')}>
+          <Model3DView
+            artifact={a.path}
+            preview={a.preview}
+            session={owner}
+            name={a.name}
+            bare={fill}
+            height={fill ? undefined : 460}
+            className={fill ? 'h-full' : undefined}
+          />
+        </div>
+      ) : sourceText === null ? (
+        <div className="m-6 h-64 animate-pulse rounded-xl bg-layer-2" />
+      ) : sourceText === '' ? (
+        <div className="p-6 text-sm text-danger">could not load source for {a.name}</div>
+      ) : (
+        <Fenced text={sourceText} lang="text" fill={fill} />
+      )}
+    </div>
+  )
+}
+
 function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean }) {
   const api = useApi()
   const active = useEngines((s) => s.active)
@@ -451,6 +501,7 @@ function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean
   if (a.kind === 'pdf') return <Pdf a={a} />
   if (a.kind === 'html') return <HtmlBody a={a} text={text} />
   if (a.kind === 'archive') return <ArchiveView a={a} />
+  if (classifyArtifactRoute(a.kind) === 'model') return <ModelBody a={a} fill={fill} owner={owner} />
   // 144 §10: an audio overview (`overview.mp3`, `audio/mpeg`) is a `file` with an audio mime — a player, not a download button.
   if (a.kind === 'file' && a.mime.startsWith('audio/')) return <AudioBody a={a} />
   if (a.kind === 'file') {
