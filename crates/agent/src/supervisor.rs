@@ -1936,7 +1936,7 @@ impl Agents {
             self.network_input_dropped(ticket).await;
             return Err(transfer::draining_error(reason));
         }
-        let routed = match check_files(&files) {
+        let routed = match check_files(&files).await {
             Ok(()) => self.session(Some(sid), None, None, (None, None)).await,
             Err(e) => Err(anyhow::anyhow!(e)),
         };
@@ -4754,7 +4754,7 @@ impl Message<EditTurn> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: EditTurn, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        check_files(&m.files)?;
+        check_files(&m.files).await?;
         self.search.invalidate();
         let actor = self.actor(m.session).await?.native()?.clone();
         // As `Regenerate`: rewind, then the edited text is a fresh human request.
@@ -14338,10 +14338,10 @@ const MAX_GENERIC: u64 = tools::doc::MAX_BYTES as u64;
 /// Rejects missing/non-regular files or attachments over the cap for their kind:
 /// 5 MB for provider raster images and SVG, `tools::doc::MAX_BYTES` (32 MB) for
 /// documents (PDF, Office, ODF, RTF, EPUB, email) and generic files.
-fn check_files(files: &[PathBuf]) -> Result<(), String> {
+async fn check_files(files: &[PathBuf]) -> Result<(), String> {
     for f in files {
         let name = f.file_name().unwrap_or(f.as_os_str()).to_string_lossy();
-        let meta = match std::fs::metadata(f) {
+        let meta = match tokio::fs::metadata(f).await {
             Ok(m) if m.is_file() => m,
             Ok(_) => return Err(format!("attachment {name}: not a regular file")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -17566,8 +17566,8 @@ pub(crate) mod tests {
         assert_eq!(first_line(&"x".repeat(80)), "x".repeat(80));
     }
 
-    #[test]
-    fn check_files_rejects_what_a_provider_would() {
+    #[tokio::test]
+    async fn check_files_rejects_what_a_provider_would() {
         let scratch = crate::test_dir("attach");
         let dir = scratch.path().to_path_buf();
         let png = dir.join("shot.png");
@@ -17596,33 +17596,33 @@ pub(crate) mod tests {
             .set_len(MAX_ATTACHMENT + 1)
             .unwrap();
 
-        assert_eq!(check_files(&[]), Ok(()));
-        assert_eq!(check_files(std::slice::from_ref(&png)), Ok(()));
+        assert_eq!(check_files(&[]).await, Ok(()));
+        assert_eq!(check_files(std::slice::from_ref(&png)).await, Ok(()));
         // A PDF rides as a native document part, with its own (larger) cap.
-        assert_eq!(check_files(std::slice::from_ref(&pdf)), Ok(()));
+        assert_eq!(check_files(std::slice::from_ref(&pdf)).await, Ok(()));
         // Text, archive, and extensionless files are admitted under the generic cap.
-        assert_eq!(check_files(&[png, txt, zip, makefile]), Ok(()));
+        assert_eq!(check_files(&[png, txt, zip, makefile]).await, Ok(()));
         assert_eq!(
-            check_files(&[big_pdf]).unwrap_err(),
+            check_files(&[big_pdf]).await.unwrap_err(),
             "attachment big.pdf: 32.0 MB exceeds 32 MB"
         );
         assert_eq!(
-            check_files(&[big_generic]).unwrap_err(),
+            check_files(&[big_generic]).await.unwrap_err(),
             "attachment huge.zip: 32.0 MB exceeds 32 MB"
         );
         assert_eq!(
-            check_files(&[dir.join("gone.png")]).unwrap_err(),
+            check_files(&[dir.join("gone.png")]).await.unwrap_err(),
             "attachment gone.png: not found"
         );
         assert_eq!(
-            check_files(std::slice::from_ref(&dir)).unwrap_err(),
+            check_files(std::slice::from_ref(&dir)).await.unwrap_err(),
             format!(
                 "attachment {}: not a regular file",
                 dir.file_name().unwrap().to_string_lossy()
             )
         );
         assert_eq!(
-            check_files(&[big]).unwrap_err(),
+            check_files(&[big]).await.unwrap_err(),
             "attachment big.jpg: 5.0 MB exceeds 5 MB"
         );
     }
