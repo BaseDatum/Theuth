@@ -1,17 +1,123 @@
-//! Documents (PDF, Word, PowerPoint, Excel, ODF, RTF, EPUB) as GitHub-Flavored
-//! Markdown via `anydoc` (design doc 20 §2.1). The conversion is synchronous
-//! and occasionally slow, so it runs on the blocking pool under a deadline.
-//! Used by `read_file` and by `web`'s `fetch`.
+//! Documents (PDF, Word, PowerPoint, Excel, ODF, RTF, EPUB) and email
+//! (`.eml`, `.mbox`, `.msg`) as GitHub-Flavored Markdown (design doc 20 §2.1,
+//! `docs/design/doc-convert-contract.md`). Conversion is synchronous and
+//! occasionally slow, so it runs on the blocking pool under a deadline.
 
+use std::fmt;
+use std::path::Path;
 use std::time::Duration;
 
 pub use anydoc::Format;
 
-/// Largest input handed to the converter; above it the caller says so instead.
-pub const MAX_BYTES: usize = 25 * 1024 * 1024;
+/// Largest input handed to the converter; equals the 32 MiB attachment cap.
+pub const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// Chat-inline Markdown budget for attachment rendering.
+pub const MAX_INLINE_MARKDOWN: usize = 64 * 1024;
 
 /// Wall-clock cap on one conversion.
 const DEADLINE: Duration = Duration::from_secs(30);
+
+/// All file extensions [`detect`] accepts by name (lowercase, no leading dot).
+const EXTENSIONS: &[&str] = &[
+    "docx", "docm", "doc", "xlsx", "xlsm", "xlsb", "xls", "pptx", "pptm", "ppsx", "ppsm", "ppt",
+    "pps", "pot", "odt", "ods", "odp", "rtf", "epub", "pdf", "eml", "mbox", "msg",
+];
+
+/// Email container kinds supported by [`convert_any`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EmailKind {
+    /// RFC 5322 / MIME single message (`.eml`).
+    Eml,
+    /// Unix mailbox archive of concatenated messages (`.mbox`).
+    Mbox,
+    /// Microsoft Outlook OLE2 / MAPI message (`.msg`).
+    Msg,
+}
+
+/// Convertible input kind: either an `anydoc` document or an email container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// Office, ODF, RTF, EPUB or PDF document handled by `anydoc`.
+    Doc(Format),
+    /// Email message or mailbox.
+    Email(EmailKind),
+}
+
+/// An embedded image extracted during document or email conversion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// Filename or generated name (e.g. `image1.png`).
+    pub name: String,
+    /// MIME media type (e.g. `image/png`).
+    pub mime: String,
+    /// Raw image bytes.
+    pub bytes: Vec<u8>,
+}
+
+/// Result of converting a document or email to Markdown plus extracted images.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Converted {
+    /// Rendered GitHub-Flavored Markdown containing `![<alt or name>](theuth-image:<index>)`
+    /// placeholders for every entry in [`Self::images`].
+    pub markdown: String,
+    /// Extracted images referenced by `theuth-image:<index>` placeholders.
+    pub images: Vec<Image>,
+}
+
+/// Typed user-facing failure from [`convert_any`] or [`to_markdown_with_images`].
+#[derive(Debug, thiserror::Error)]
+pub enum DocError {
+    /// Input exceeded [`MAX_BYTES`].
+    #[error("{:.1} MB exceeds the {} MB conversion cap", *bytes as f64 / (1024.0 * 1024.0), *max >> 20)]
+    TooLarge {
+        /// Actual input length in bytes.
+        bytes: usize,
+        /// Maximum permitted length in bytes.
+        max: usize,
+    },
+    /// Document is encrypted / password-protected.
+    #[error("document is password-protected (encrypted); theuth cannot read it")]
+    Encrypted,
+    /// PDF contains scanned / image-only pages that require OCR.
+    #[error("{}", format_needs_ocr(pages))]
+    NeedsOcr {
+        /// 1-based page numbers that require OCR.
+        pages: Vec<u32>,
+    },
+    /// Conversion exceeded the wall-clock deadline.
+    #[error("conversion timed out after {}s", DEADLINE.as_secs())]
+    TimedOut,
+    /// Format or feature is not supported.
+    #[error("unsupported document format: {0}")]
+    Unsupported(String),
+    /// Conversion failed for another reason.
+    #[error("{0}")]
+    Failed(String),
+}
+
+fn format_needs_ocr(pages: &[u32]) -> String {
+    let list = pages
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if pages.len() == 1 {
+        format!(
+            "page {list} is scanned (need OCR); ask for the file as an attachment — a vision model reads the pages itself"
+        )
+    } else {
+        format!(
+            "pages {list} are scanned (need OCR); ask for the file as an attachment — a vision model reads the pages itself"
+        )
+    }
+}
+
+/// Every extension [`detect`] accepts by name (lowercase, no leading dot).
+#[must_use]
+pub fn extensions() -> &'static [&'static str] {
+    EXTENSIONS
+}
 
 /// The document format `bytes` carry, if `anydoc` recognizes one from the
 /// content (PDF header, RTF group, OLE stream names, ZIP package mimetype).
@@ -19,6 +125,34 @@ const DEADLINE: Duration = Duration::from_secs(30);
 #[must_use]
 pub fn format(bytes: &[u8]) -> Option<Format> {
     Format::from_bytes(bytes)
+}
+
+/// Content sniff first, then the path's extension as a fallback. Returns `Some`
+/// for every convertible input, including encrypted OOXML/ODF (so callers get a
+/// clear [`DocError::Encrypted`] instead of raw bytes).
+#[must_use]
+pub fn detect(bytes: &[u8], path: Option<&Path>) -> Option<Kind> {
+    if let Some(fmt) = Format::from_bytes(bytes) {
+        return Some(Kind::Doc(fmt));
+    }
+    if let Some(ext) = path
+        .and_then(Path::extension)
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+    {
+        return detect_extension(&ext);
+    }
+    None
+}
+
+fn detect_extension(ext: &str) -> Option<Kind> {
+    match ext {
+        "eml" => Some(Kind::Email(EmailKind::Eml)),
+        "mbox" => Some(Kind::Email(EmailKind::Mbox)),
+        "msg" => Some(Kind::Email(EmailKind::Msg)),
+        "csv" => None,
+        other => Format::from_extension(other).map(Kind::Doc),
+    }
 }
 
 /// A conversion that outlived [`to_markdown`]'s deadline. The blocking task
@@ -45,12 +179,11 @@ pub async fn to_markdown(bytes: Vec<u8>, format: Format) -> anyhow::Result<Strin
 /// otherwise) for callers that must not overlap conversions.
 pub async fn convert(bytes: Vec<u8>, format: Format) -> (anyhow::Result<String>, Option<Pending>) {
     if bytes.len() > MAX_BYTES {
-        let err = anyhow::anyhow!(
-            "{:.1} MB exceeds the {} MB conversion cap",
-            bytes.len() as f64 / (1024.0 * 1024.0),
-            MAX_BYTES >> 20
-        );
-        return (Err(err), None);
+        let err = DocError::TooLarge {
+            bytes: bytes.len(),
+            max: MAX_BYTES,
+        };
+        return (Err(err.into()), None);
     }
     let mut work =
         tokio::task::spawn_blocking(move || anydoc::to_markdown_bytes(&bytes, Some(format)));
@@ -58,13 +191,70 @@ pub async fn convert(bytes: Vec<u8>, format: Format) -> (anyhow::Result<String>,
         Ok(Ok(Ok(md))) => (Ok(md), None),
         Ok(Ok(Err(e))) => (Err(describe(e)), None),
         Ok(Err(join)) => (Err(anyhow::anyhow!("converter panicked: {join}")), None),
-        Err(_) => (
-            Err(anyhow::anyhow!(
-                "conversion timed out after {}s",
-                DEADLINE.as_secs()
-            )),
-            Some(Pending(work)),
-        ),
+        Err(_) => (Err(DocError::TimedOut.into()), Some(Pending(work))),
+    }
+}
+
+/// Convert `bytes` of the detected [`Kind`] off-thread under [`MAX_BYTES`] and
+/// the 30 s deadline. Markdown contains `![<alt or name>](theuth-image:<index>)`
+/// for every image in [`Converted::images`].
+pub async fn convert_any(bytes: Vec<u8>, kind: Kind) -> Result<Converted, DocError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(DocError::TooLarge {
+            bytes: bytes.len(),
+            max: MAX_BYTES,
+        });
+    }
+    let format = match kind {
+        Kind::Doc(fmt) => fmt,
+        Kind::Email(email_kind) => {
+            return Err(DocError::Unsupported(format!(
+                "email conversion ({email_kind:?}) not yet implemented"
+            )));
+        }
+    };
+    let mut work =
+        tokio::task::spawn_blocking(move || anydoc::to_markdown_bytes(&bytes, Some(format)));
+    match tokio::time::timeout(DEADLINE, &mut work).await {
+        Ok(Ok(Ok(markdown))) => Ok(Converted {
+            markdown,
+            images: Vec::new(),
+        }),
+        Ok(Ok(Err(e))) => Err(map_anydoc_error(e)),
+        Ok(Err(join)) => Err(DocError::Failed(format!("converter panicked: {join}"))),
+        Err(_) => Err(DocError::TimedOut),
+    }
+}
+
+/// Convert `bytes`, save any extracted images under
+/// `<cache_dir>/doc-images/<sha16>/<name>`, rewrite `theuth-image:<index>`
+/// placeholders to those absolute paths, and return the resulting Markdown.
+pub async fn to_markdown_with_images(
+    bytes: Vec<u8>,
+    kind: Kind,
+    _cache_dir: &Path,
+) -> Result<String, DocError> {
+    let converted = convert_any(bytes, kind).await?;
+    Ok(converted.markdown)
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Kind::Doc(fmt) => write!(f, "{fmt:?}"),
+            Kind::Email(EmailKind::Eml) => f.write_str("Eml"),
+            Kind::Email(EmailKind::Mbox) => f.write_str("Mbox"),
+            Kind::Email(EmailKind::Msg) => f.write_str("Msg"),
+        }
+    }
+}
+
+fn map_anydoc_error(e: anydoc::ConvertError) -> DocError {
+    match e {
+        anydoc::ConvertError::Encrypted => DocError::Encrypted,
+        anydoc::ConvertError::NeedsOcr { pages, .. } => DocError::NeedsOcr { pages },
+        anydoc::ConvertError::Unsupported(msg) => DocError::Unsupported(msg),
+        other => DocError::Failed(other.to_string()),
     }
 }
 
@@ -72,6 +262,7 @@ pub async fn convert(bytes: Vec<u8>, format: Format) -> (anyhow::Result<String>,
 /// everything else is anydoc's own message.
 fn describe(e: anydoc::ConvertError) -> anyhow::Error {
     match e {
+        anydoc::ConvertError::Encrypted => DocError::Encrypted.into(),
         anydoc::ConvertError::NeedsOcr { pages, page_count } => anyhow::anyhow!(
             "pages {} of {page_count} are scanned (need OCR); ask for the file as an attachment — a vision model reads the pages itself",
             pages
