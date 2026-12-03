@@ -4972,7 +4972,7 @@ impl EpochsSettings {
                 self.tail_tokens
             ));
         }
-        if !(0..=200_000).contains(&self.image_tokens) {
+        if self.image_tokens > 200_000 {
             return Err(format!(
                 "image_tokens {} out of range 0..=200000",
                 self.image_tokens

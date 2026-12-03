@@ -6597,8 +6597,7 @@ mod tests {
 
         // `agent.memory_default.desk: log` resolves to Log when index is on,
         // while an explicit `memory:` in the agent file still wins.
-        let mut r_log =
-            roster_on(rt_yaml("agent:\n  memory_default:\n    desk: log\n"), &data).await;
+        let r_log = roster_on(rt_yaml("agent:\n  memory_default:\n    desk: log\n"), &data).await;
         assert_eq!(r_log.desk_mode(&plain), agent::MemoryMode::Log);
         assert_eq!(r_log.desk_mode(&pinned), agent::MemoryMode::Epochs);
 
@@ -6610,16 +6609,68 @@ mod tests {
         .await;
         assert_eq!(r_index_off.desk_mode(&plain), agent::MemoryMode::Epochs);
 
-        // Live `MemoryDefaultsChanged` and `LogConfigChanged` update `desk_mode`.
-        r_log.memory_defaults = agent::MemoryDefaults {
-            chat: agent::MemoryMode::Epochs,
-            desk: agent::MemoryMode::Log,
-            meeting: agent::MemoryMode::Epochs,
-        };
-        r_log.log_index = false;
-        assert_eq!(r_log.desk_mode(&plain), agent::MemoryMode::Epochs);
-        r_log.log_index = true;
-        assert_eq!(r_log.desk_mode(&plain), agent::MemoryMode::Log);
+        // Live `MemoryDefaultsChanged`, `EndlessConfigChanged`, and `LogConfigChanged`
+        // update `desk_mode` via the actor handlers without clobbering `Log`.
+        struct CheckDeskMode(AgentFile);
+        impl Message<CheckDeskMode> for Roster {
+            type Reply = Result<agent::MemoryMode, String>;
+            async fn handle(
+                &mut self,
+                m: CheckDeskMode,
+                _: &mut Context<Self, Self::Reply>,
+            ) -> Self::Reply {
+                Ok(self.desk_mode(&m.0))
+            }
+        }
+
+        let actor = Roster::spawn(r_log);
+        assert_eq!(
+            actor.ask(CheckDeskMode(plain.clone())).await.unwrap(),
+            agent::MemoryMode::Log
+        );
+
+        let mut endless_cfg = agent::EndlessConfig::default();
+        endless_cfg.default_desk = false;
+        actor
+            .ask(agent::EndlessConfigChanged(endless_cfg))
+            .await
+            .unwrap();
+        assert_eq!(
+            actor.ask(CheckDeskMode(plain.clone())).await.unwrap(),
+            agent::MemoryMode::Log,
+            "EndlessConfigChanged does not clobber Log desk default"
+        );
+
+        let mut log_cfg = agent::LogConfig::default();
+        log_cfg.index = false;
+        actor
+            .ask(agent::LogConfigChanged(log_cfg.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            actor.ask(CheckDeskMode(plain.clone())).await.unwrap(),
+            agent::MemoryMode::Epochs
+        );
+
+        log_cfg.index = true;
+        actor.ask(agent::LogConfigChanged(log_cfg)).await.unwrap();
+        assert_eq!(
+            actor.ask(CheckDeskMode(plain.clone())).await.unwrap(),
+            agent::MemoryMode::Log
+        );
+
+        actor
+            .ask(agent::MemoryDefaultsChanged(agent::MemoryDefaults {
+                chat: agent::MemoryMode::Epochs,
+                desk: agent::MemoryMode::Epochs,
+                meeting: agent::MemoryMode::Epochs,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            actor.ask(CheckDeskMode(plain.clone())).await.unwrap(),
+            agent::MemoryMode::Epochs
+        );
 
         let _ = std::fs::remove_dir_all(&data);
     }

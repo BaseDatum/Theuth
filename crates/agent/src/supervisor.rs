@@ -8556,9 +8556,10 @@ impl Agents {
         }
         same.extend(other);
         // Remote rows have no activity here: their owner's engine would know.
-        let mut activity = self
-            .view()
-            .activity_of_rows(rows.iter().filter(|r| r.here || r.owner.is_empty()), &counts);
+        let mut activity = self.view().activity_of_rows(
+            rows.iter().filter(|r| r.here || r.owner.is_empty()),
+            &counts,
+        );
         let now = Instant::now();
         let mut out: Vec<PeerInfo> = same
             .into_iter()
@@ -8780,11 +8781,8 @@ fn remote_parent_row(p: &RemoteParent) -> PeerInfo {
 /// `Running`/`Approval`); `Offline` is never derived here (no node-down
 /// notion reaches the supervisor).
 fn peer_activity(a: SessionActivity, stalled_secs: Option<u64>) -> PeerActivity {
-    let state = if !a.live
-        && !matches!(
-            a.state,
-            AgentState::Running | AgentState::Approval { .. }
-        ) {
+    let state = if !a.live && !matches!(a.state, AgentState::Running | AgentState::Approval { .. })
+    {
         PeerLiveState::Stored
     } else {
         match a.state {
@@ -11239,8 +11237,11 @@ impl Message<SetEpochsSettings> for Agents {
         m: SetEpochsSettings,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let s = m.settings;
+        let mut s = m.settings;
         s.validate()?;
+        if s.compact_at == 0.0 {
+            s.compact_at = 0.0;
+        }
         let path = self.rt.data_dir.join("config.yaml");
         runtime::write_config_value(&path, "agent", "compact_at", &s.compact_at.to_string())
             .map_err(|e| format!("config.yaml: {e}"))?;
@@ -19572,7 +19573,10 @@ pub(crate) mod tests {
         assert_eq!(root_row.tags, ["rust", "merge"]);
         let act = root_row.activity.as_ref().expect("activity");
         assert_eq!(act.state, PeerLiveState::Idle);
-        assert_eq!((act.jobs, act.ptys, act.children, act.working_children), (0, 0, 0, 0));
+        assert_eq!(
+            (act.jobs, act.ptys, act.children, act.working_children),
+            (0, 0, 0, 0)
+        );
 
         // R4: cross-tree child carries parent, root, title, and its real name (not short id).
         let child_row = rows
@@ -19582,8 +19586,14 @@ pub(crate) mod tests {
         assert_eq!(child_row.relationship, PeerRelationship::Root);
         assert_eq!(child_row.name, "builder");
         assert_eq!(child_row.title.as_deref(), Some("Build subagent brief"));
-        assert_eq!(child_row.parent.as_deref(), Some(format!("session:{other}").as_str()));
-        assert_eq!(child_row.root.as_deref(), Some(format!("session:{other}").as_str()));
+        assert_eq!(
+            child_row.parent.as_deref(),
+            Some(format!("session:{other}").as_str())
+        );
+        assert_eq!(
+            child_row.root.as_deref(),
+            Some(format!("session:{other}").as_str())
+        );
     }
 
     /// 62 §0.8: a fan-out resolves every address first; each answer is the
@@ -22036,7 +22046,10 @@ pub(crate) mod tests {
             let mut persisted = None;
             for _ in 0..200 {
                 let msgs = a.store.messages(sid).await.unwrap();
-                if let Some((_, msg)) = msgs.into_iter().find(|(_, m)| m.role == genai::chat::ChatRole::User) {
+                if let Some((_, msg)) = msgs
+                    .into_iter()
+                    .find(|(_, m)| m.role == genai::chat::ChatRole::User)
+                {
                     persisted = Some(msg);
                     break;
                 }
@@ -22410,6 +22423,15 @@ pub(crate) mod tests {
         ] {
             assert!(yaml.contains(needle), "{needle} in {yaml}");
         }
+        // Persisted YAML reloads to the exact same resolved defaults.
+        let reloaded: AgentConfig = {
+            use figment::providers::{Format as _, Yaml};
+            figment::Figment::new()
+                .merge(Yaml::file(dir.join("config.yaml")))
+                .extract_inner("agent")
+                .unwrap()
+        };
+        assert_eq!(reloaded.memory_default.resolve(&reloaded.endless), want);
 
         // Saving an unrelated endless setting (view_bytes) must NOT clobber the Log defaults.
         let mut updated_endless = endless.clone();
@@ -22423,7 +22445,7 @@ pub(crate) mod tests {
         assert_eq!(agents.ask(GetMemoryDefaults).await.unwrap(), want);
 
         // An older client changing `default_chat` false -> true updates `memory_default.chat`
-        // to Endless while leaving `meeting: Log` untouched.
+        // to Endless (live + YAML) while leaving `meeting: Log` untouched.
         let mut old_client = updated_endless.clone();
         old_client.default_chat = true;
         agents
@@ -22432,14 +22454,15 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(
-            agents.ask(GetMemoryDefaults).await.unwrap(),
-            MemoryDefaults {
-                chat: MemoryMode::Endless,
-                desk: MemoryMode::Epochs,
-                meeting: MemoryMode::Log,
-            }
-        );
+        let after_old_on = MemoryDefaults {
+            chat: MemoryMode::Endless,
+            desk: MemoryMode::Epochs,
+            meeting: MemoryMode::Log,
+        };
+        assert_eq!(agents.ask(GetMemoryDefaults).await.unwrap(), after_old_on);
+        let yaml_on = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        assert!(yaml_on.contains("chat: endless"), "{yaml_on}");
+        assert!(yaml_on.contains("meeting: log"), "{yaml_on}");
 
         // Toggling `default_chat` back true -> false moves `memory_default.chat` to Epochs.
         old_client.default_chat = false;
@@ -22455,6 +22478,9 @@ pub(crate) mod tests {
                 meeting: MemoryMode::Log,
             }
         );
+        let yaml_off = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        assert!(yaml_off.contains("chat: epochs"), "{yaml_off}");
+        assert!(yaml_off.contains("meeting: log"), "{yaml_off}");
 
         // Saving a Log default is allowed even when `agent.log.index` is false.
         let mut log_cfg = agents.ask(GetLogSettings).await.unwrap();
@@ -22713,31 +22739,54 @@ pub(crate) mod tests {
         ] {
             assert!(yaml.contains(needle), "{needle} in {yaml}");
         }
+        let reloaded: AgentConfig = {
+            use figment::providers::{Format as _, Yaml};
+            figment::Figment::new()
+                .merge(Yaml::file(dir.join("config.yaml")))
+                .extract_inner("agent")
+                .unwrap()
+        };
+        assert_eq!(EpochsSettings::from_config(&reloaded), want);
 
-        // compact_at == 0 (auto-compaction off) and image_tokens == 0 are valid.
+        // compact_at == 0 (including -0.0 normalized to +0.0) and image_tokens == 0 are valid.
         let off = EpochsSettings {
             compact_at: 0.0,
             tail_tokens: 2_000,
             image_tokens: 0,
             target_tokens: 20_000,
         };
-        assert_eq!(
-            agents
-                .ask(SetEpochsSettings { settings: off })
-                .await
-                .unwrap(),
-            off
-        );
+        let got_off = agents
+            .ask(SetEpochsSettings {
+                settings: EpochsSettings {
+                    compact_at: -0.0,
+                    ..off
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(got_off, off);
+        assert!(got_off.compact_at.is_sign_positive());
         assert_eq!(*shared_slot.read(), off);
 
         // Out-of-range values are rejected with key, value and range, leaving live settings unchanged.
-        for (bad, key) in [
+        for (bad, key, val, range) in [
+            (
+                EpochsSettings {
+                    compact_at: -0.1,
+                    ..want
+                },
+                "compact_at",
+                "-0.1",
+                "0.3..=0.98",
+            ),
             (
                 EpochsSettings {
                     compact_at: 0.2,
                     ..want
                 },
                 "compact_at",
+                "0.2",
+                "0.3..=0.98",
             ),
             (
                 EpochsSettings {
@@ -22745,6 +22794,8 @@ pub(crate) mod tests {
                     ..want
                 },
                 "compact_at",
+                "0.99",
+                "0.3..=0.98",
             ),
             (
                 EpochsSettings {
@@ -22752,6 +22803,17 @@ pub(crate) mod tests {
                     ..want
                 },
                 "compact_at",
+                "NaN",
+                "0.3..=0.98",
+            ),
+            (
+                EpochsSettings {
+                    compact_at: f32::INFINITY,
+                    ..want
+                },
+                "compact_at",
+                "inf",
+                "0.3..=0.98",
             ),
             (
                 EpochsSettings {
@@ -22759,6 +22821,8 @@ pub(crate) mod tests {
                     ..want
                 },
                 "tail_tokens",
+                "1999",
+                "2000..=200000",
             ),
             (
                 EpochsSettings {
@@ -22766,6 +22830,8 @@ pub(crate) mod tests {
                     ..want
                 },
                 "tail_tokens",
+                "200001",
+                "2000..=200000",
             ),
             (
                 EpochsSettings {
@@ -22773,6 +22839,8 @@ pub(crate) mod tests {
                     ..want
                 },
                 "image_tokens",
+                "200001",
+                "0..=200000",
             ),
             (
                 EpochsSettings {
@@ -22780,6 +22848,8 @@ pub(crate) mod tests {
                     ..want
                 },
                 "target_tokens",
+                "19999",
+                "20000..=1000000",
             ),
             (
                 EpochsSettings {
@@ -22787,6 +22857,8 @@ pub(crate) mod tests {
                     ..want
                 },
                 "target_tokens",
+                "1000001",
+                "20000..=1000000",
             ),
         ] {
             let err = agents
@@ -22794,7 +22866,10 @@ pub(crate) mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains(key), "expected {key} in {err}");
+            assert!(
+                err.contains(key) && err.contains(val) && err.contains(range),
+                "expected ({key}, {val}, {range}) in {err}"
+            );
         }
         assert_eq!(agents.ask(GetEpochsSettings).await.unwrap(), off);
     }
@@ -24147,9 +24222,14 @@ pub(crate) mod tests {
 
         // ACP child under target_root, spawned after target_root and currently running.
         let acp_child = SessionId::new();
-        a.session(Some(acp_child), Some((target_root, "worker")), None, (None, None))
-            .await
-            .unwrap();
+        a.session(
+            Some(acp_child),
+            Some((target_root, "worker")),
+            None,
+            (None, None),
+        )
+        .await
+        .unwrap();
         a.store
             .set_acp(acp_child, "claude", None, &[])
             .await
@@ -24171,9 +24251,14 @@ pub(crate) mod tests {
 
         // Idle live child under idle_parent.
         let idle_child = SessionId::new();
-        a.session(Some(idle_child), Some((idle_parent, "helper")), None, (None, None))
-            .await
-            .unwrap();
+        a.session(
+            Some(idle_child),
+            Some((idle_parent, "helper")),
+            None,
+            (None, None),
+        )
+        .await
+        .unwrap();
 
         let rows = a.directory(caller).await.unwrap();
         // Verify R3 on the live directory rows before filtering:
@@ -24186,7 +24271,10 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(root_act.state, PeerLiveState::Idle);
         assert!(root_act.working_children >= 1, "{root_act:?}");
-        assert!(root_act.active(), "idle orchestrator with working child is active");
+        assert!(
+            root_act.active(),
+            "idle orchestrator with working child is active"
+        );
 
         let idle_parent_act = rows
             .iter()
@@ -24197,7 +24285,10 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(idle_parent_act.children, 1);
         assert_eq!(idle_parent_act.working_children, 0);
-        assert!(!idle_parent_act.active(), "idle parent with only idle child is inactive");
+        assert!(
+            !idle_parent_act.active(),
+            "idle parent with only idle child is inactive"
+        );
 
         let obs_act = rows
             .iter()
@@ -24251,9 +24342,19 @@ pub(crate) mod tests {
         .finish()
         .await
         .unwrap();
-        let active_addrs: Vec<&str> = active_page.peers.iter().map(|p| p.address.as_str()).collect();
-        assert!(active_addrs.contains(&want_root.as_str()), "{active_addrs:?}");
-        assert!(active_addrs.contains(&want_child.as_str()), "{active_addrs:?}");
+        let active_addrs: Vec<&str> = active_page
+            .peers
+            .iter()
+            .map(|p| p.address.as_str())
+            .collect();
+        assert!(
+            active_addrs.contains(&want_root.as_str()),
+            "{active_addrs:?}"
+        );
+        assert!(
+            active_addrs.contains(&want_child.as_str()),
+            "{active_addrs:?}"
+        );
         assert!(
             !active_addrs.contains(&format!("session:{idle_parent}").as_str()),
             "{active_addrs:?}"
