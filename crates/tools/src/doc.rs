@@ -167,21 +167,58 @@ pub fn format(bytes: &[u8]) -> Option<Format> {
     Format::from_bytes(bytes)
 }
 
-/// True when `bytes` is an OLE2 container holding OOXML encryption streams
-/// (`EncryptionInfo` or `EncryptedPackage`).
-#[must_use]
-pub(crate) fn is_encrypted_ole_ooxml(bytes: &[u8]) -> bool {
+/// Classification of an OLE2 container from a single CFB root-storage pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OleKind {
+    /// OOXML Agile/Standard encryption container (both `EncryptionInfo` and `EncryptedPackage` streams).
+    EncryptedOoxml,
+    /// Outlook MAPI `.msg` container (`__properties_version1.0` or `__substg1.0_*`).
+    OutlookMsg,
+    /// Any other OLE2 container (e.g. legacy `.doc`/`.xls`/`.ppt`) or non-OLE bytes.
+    Other,
+}
+
+fn inspect_ole(bytes: &[u8]) -> OleKind {
     if !bytes.starts_with(&OLE_MAGIC) {
-        return false;
+        return OleKind::Other;
     }
     let Ok(ole) = cfb::CompoundFile::open(Cursor::new(bytes)) else {
-        return false;
+        return OleKind::Other;
     };
-    ole.read_root_storage().any(|entry| {
+    let mut has_encryption_info = false;
+    let mut has_encrypted_package = false;
+    let mut has_mapi = false;
+    for entry in ole.read_root_storage() {
         let name = entry.name();
-        name.eq_ignore_ascii_case("EncryptionInfo")
-            || name.eq_ignore_ascii_case("EncryptedPackage")
-    })
+        if entry.is_stream() {
+            if name.eq_ignore_ascii_case("EncryptionInfo") {
+                has_encryption_info = true;
+            } else if name.eq_ignore_ascii_case("EncryptedPackage") {
+                has_encrypted_package = true;
+            }
+        }
+        if name.eq_ignore_ascii_case("__properties_version1.0")
+            || name
+                .get(..12)
+                .is_some_and(|p| p.eq_ignore_ascii_case("__substg1.0_"))
+        {
+            has_mapi = true;
+        }
+    }
+    if has_encryption_info && has_encrypted_package {
+        OleKind::EncryptedOoxml
+    } else if has_mapi {
+        OleKind::OutlookMsg
+    } else {
+        OleKind::Other
+    }
+}
+
+/// True when `bytes` is an OLE2 container holding BOTH OOXML encryption streams
+/// (`EncryptionInfo` and `EncryptedPackage`).
+#[must_use]
+pub(crate) fn is_encrypted_ole_ooxml(bytes: &[u8]) -> bool {
+    inspect_ole(bytes) == OleKind::EncryptedOoxml
 }
 
 /// Content sniff first, then the path's extension as a fallback. Returns `Some`
@@ -194,18 +231,20 @@ pub fn detect(bytes: &[u8], path: Option<&Path>) -> Option<Kind> {
         return Some(Kind::Doc(fmt));
     }
 
-    // 2. OLE2 containers not claimed by `anydoc`: encrypted OOXML and Outlook `.msg`.
-    if is_encrypted_ole_ooxml(bytes) {
-        let fmt = path
-            .and_then(Path::extension)
-            .and_then(|e| e.to_str())
-            .and_then(Format::from_extension)
-            .filter(|&f| f != Format::Csv)
-            .unwrap_or(Format::Docx);
-        return Some(Kind::Doc(fmt));
-    }
-    if crate::email::is_msg_ole(bytes) {
-        return Some(Kind::Email(EmailKind::Msg));
+    // 2. OLE2 containers not claimed by `anydoc`: inspect the CFB once for both
+    //    encrypted OOXML and Outlook `.msg`.
+    match inspect_ole(bytes) {
+        OleKind::EncryptedOoxml => {
+            let fmt = path
+                .and_then(Path::extension)
+                .and_then(|e| e.to_str())
+                .and_then(Format::from_extension)
+                .filter(|&f| f != Format::Csv)
+                .unwrap_or(Format::Docx);
+            return Some(Kind::Doc(fmt));
+        }
+        OleKind::OutlookMsg => return Some(Kind::Email(EmailKind::Msg)),
+        OleKind::Other => {}
     }
 
     // 3. Explicit path extension fallback.
@@ -945,5 +984,68 @@ mod tests {
             "stray temp files: {dir_entries:?}"
         );
         assert_eq!(dir_entries.len(), images.len());
+    }
+
+    #[test]
+    fn ole_detection_requires_both_encryption_streams_and_does_not_misclassify_msg_or_doc() {
+        use std::io::Write as _;
+
+        // 1. Real encrypted OOXML: BOTH `EncryptionInfo` and `EncryptedPackage` as streams.
+        let mut enc = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        enc.create_stream("EncryptionInfo")
+            .unwrap()
+            .write_all(b"info")
+            .unwrap();
+        enc.create_stream("EncryptedPackage")
+            .unwrap()
+            .write_all(b"pkg")
+            .unwrap();
+        let enc_bytes = enc.into_inner().into_inner();
+        assert!(is_encrypted_ole_ooxml(&enc_bytes));
+        assert_eq!(detect(&enc_bytes, None), Some(Kind::Doc(Format::Docx)));
+
+        // 2. Partial (only EncryptionInfo) must NOT be treated as encrypted OOXML.
+        let mut partial = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        partial
+            .create_stream("EncryptionInfo")
+            .unwrap()
+            .write_all(b"info")
+            .unwrap();
+        let partial_bytes = partial.into_inner().into_inner();
+        assert!(!is_encrypted_ole_ooxml(&partial_bytes));
+
+        // 3. Storage instead of stream must NOT be treated as encrypted OOXML.
+        let mut storage_only = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        storage_only.create_storage("EncryptionInfo").unwrap();
+        storage_only
+            .create_stream("EncryptedPackage")
+            .unwrap()
+            .write_all(b"pkg")
+            .unwrap();
+        let storage_bytes = storage_only.into_inner().into_inner();
+        assert!(!is_encrypted_ole_ooxml(&storage_bytes));
+
+        // 4. Legit Outlook `.msg` is NOT called encrypted and detects as EmailKind::Msg.
+        let mut msg = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        msg.create_stream("__substg1.0_0037001F")
+            .unwrap()
+            .write_all(b"H\0i\0")
+            .unwrap();
+        let msg_bytes = msg.into_inner().into_inner();
+        assert!(!is_encrypted_ole_ooxml(&msg_bytes));
+        assert_eq!(detect(&msg_bytes, None), Some(Kind::Email(EmailKind::Msg)));
+
+        // 5. Legit OLE `.doc` (`WordDocument` stream) is NOT called encrypted.
+        let mut doc = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        doc.create_stream("WordDocument")
+            .unwrap()
+            .write_all(&[0xEC, 0xA5, 0xC1, 0x00])
+            .unwrap();
+        let doc_bytes = doc.into_inner().into_inner();
+        assert!(!is_encrypted_ole_ooxml(&doc_bytes));
+        assert_eq!(
+            detect(&doc_bytes, Some(Path::new("legacy.doc"))),
+            Some(Kind::Doc(Format::Doc))
+        );
     }
 }

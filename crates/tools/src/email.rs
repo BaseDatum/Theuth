@@ -35,29 +35,8 @@ const MAX_CFB_TOTAL_BYTES: usize = crate::doc::MAX_BYTES;
 /// Maximum bytes read from a single MAPI stream inside a `.msg` container.
 const MAX_MAPI_STREAM_BYTES: u64 = crate::doc::MAX_BYTES as u64;
 
-/// OLE2 Compound File Binary magic header.
-const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-
 /// Windows FILETIME ticks (100 ns) between 1601-01-01 and 1970-01-01.
 const FILETIME_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
-
-/// Returns `true` when `bytes` is an OLE2 container carrying Outlook MAPI
-/// message properties (`__properties_version1.0` or `__substg1.0_*`).
-pub(crate) fn is_msg_ole(bytes: &[u8]) -> bool {
-    if !bytes.starts_with(&OLE_MAGIC) {
-        return false;
-    }
-    let Ok(ole) = cfb::CompoundFile::open(Cursor::new(bytes)) else {
-        return false;
-    };
-    ole.read_root_storage().any(|entry| {
-        let name = entry.name();
-        name.eq_ignore_ascii_case("__properties_version1.0")
-            || name
-                .get(..12)
-                .is_some_and(|p| p.eq_ignore_ascii_case("__substg1.0_"))
-    })
-}
 
 /// Content sniff for `.mbox` or `.eml` when no path extension is available.
 /// Intentionally strict so plain text, markdown, and source files never match.
