@@ -10,6 +10,7 @@ import { openInBrowser, restoreWeb, useWebViews, webLeaf } from '@/lib/web-views
 import type { Entry } from '@/store/sessions'
 import { ToolSpinner } from './Indicators'
 import { OpenLabel, openLabel } from './ViewOpenedCard'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 export type WebCall = { id: string | null; url: string; title: string }
@@ -63,7 +64,7 @@ export function WebViewCard({ tool, session }: { tool: Tool; session: string }) 
   // Only a phone without native views makes Open in browser the card's labelled action.
   const external = isMobile && !full
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm" data-web-card={id ?? undefined}>
+    <div className={`my-2 min-w-0 rounded-xl border border-border-subtle ${toolCardFill} px-4 py-3 text-sm`} data-web-card={id ?? undefined}>
       <div className="flex min-w-0 items-center gap-3">
         <Globe className="size-5 shrink-0 text-fg-secondary" />
         <div className="flex min-w-0 flex-1 flex-col">

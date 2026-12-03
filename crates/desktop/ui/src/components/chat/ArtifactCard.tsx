@@ -68,6 +68,7 @@ import { isModelKind, modelPreviewSidecar } from "@/components/model3d/rpc";
 import { RemoveButton } from "./MessageAssistant";
 import { HtmlPage, capFromArgs } from "./HtmlPage";
 import { showArtifact } from "@/components/tiles/open";
+import { toolCardFill } from "./tool-card";
 
 type Tool = Extract<Entry, { kind: "tool" }>;
 
@@ -538,7 +539,8 @@ function Frame({
     <div
       role={onClick ? "button" : undefined}
       className={cn(
-        "my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm",
+        "my-2 min-w-0 rounded-xl border border-border-subtle px-4 py-3 text-sm",
+        toolCardFill,
         onClick && "cursor-pointer hover:border-border-strong",
       )}
       onClick={click}

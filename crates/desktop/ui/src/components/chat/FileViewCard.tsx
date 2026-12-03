@@ -9,6 +9,7 @@ import type { Entry } from '@/store/sessions'
 import { ToolSpinner } from './Indicators'
 import { OpenLabel, openLabel, useHostTileOpen } from './ViewOpenedCard'
 import { PopoutButton } from './PopoutButton'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 /** `id`: the descriptor id from the receipt, `null` while pending or failed. `path` is absolute once received. */
@@ -62,7 +63,7 @@ export function FileViewCard({ tool, session }: { tool: Tool; session: string })
   }
   const range = call.line === undefined ? '' : call.end_line !== undefined && call.end_line !== call.line ? `:${call.line}-${call.end_line}` : `:${call.line}`
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm" data-file-card={id ?? undefined}>
+    <div className={cn('my-2 min-w-0 rounded-xl border border-border-subtle px-4 py-3 text-sm', toolCardFill)} data-file-card={id ?? undefined}>
       <div className="flex min-w-0 items-center gap-3">
         <FileCode className="size-5 shrink-0 text-fg-secondary" />
         <div className="flex min-w-0 flex-1 flex-col">

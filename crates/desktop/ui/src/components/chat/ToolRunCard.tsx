@@ -14,6 +14,7 @@ import { Source } from './MessageTool'
 import { PeerGroup } from './PeerGroup'
 import { toolKey, useDisclosed } from './disclosure'
 import { labelKind } from './peer-identity'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -320,7 +321,7 @@ function RunHint({ hint, tick }: { hint: string; tick: boolean }) {
 function runShellClass(open: boolean, failed: boolean, foldIn: boolean) {
   return cn(
     open
-      ? ['my-2 min-w-0 rounded-xl border bg-layer-1 px-4 py-3 text-sm', failed ? 'border-danger-border' : 'border-border-subtle']
+      ? ['my-2 min-w-0 rounded-xl border px-4 py-3 text-sm', toolCardFill, failed ? 'border-danger-border' : 'border-border-subtle']
       : 'min-w-0 py-1 text-sm',
     foldIn && 'tool-run-fold-in',
   )
@@ -406,7 +407,7 @@ function ToolRun({ run, prompts, session }: { run: Run; prompts: Prompt[] | null
           >
             {run.map((e) =>
               isPythonCall(e) ? (
-                <div key={e.id} className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 pb-3 text-sm">
+                <div key={e.id} className={cn('my-2 min-w-0 rounded-xl border border-border-subtle px-4 pb-3 text-sm', toolCardFill)}>
                   <CellCode call={e} />
                 </div>
               ) : (

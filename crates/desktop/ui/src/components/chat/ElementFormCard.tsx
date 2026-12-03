@@ -41,6 +41,7 @@ import { useConnection } from '@/store/connection'
 import { type FormOutcome, useElementForms } from '@/store/element-forms'
 import type { Entry } from '@/store/sessions'
 import { ToolSpinner } from './Indicators'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -180,7 +181,7 @@ function FormFrame({
   )
 }
 
-const SHELL = 'my-2 min-w-0 overflow-hidden rounded-xl border border-border-subtle bg-layer-1 text-sm'
+const SHELL = `my-2 min-w-0 overflow-hidden rounded-xl border border-border-subtle ${toolCardFill} text-sm`
 
 /**
  * A pending form: chrome, frame, Submit and Cancel. `onAnswered` runs when this window's answer was taken. Cancel stays

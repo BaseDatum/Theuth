@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { openExternal } from '@/lib/platform'
 import type { Entry } from '@/store/sessions'
 import { type TermsAsk, edgePendingLabel, machineLabel, parseTermsError, sourceLabel, stateLabel, timeLeft, usePublicShares } from '@/store/public-shares'
+import { toolCardFill } from '@/components/chat/tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -104,7 +105,7 @@ export function SharePublishCard({ tool, session }: { tool: Tool; session: strin
 
 function Frame({ title, live, children }: { title: string; live?: boolean; children?: ReactNode }) {
   return (
-    <div className={`my-2 rounded-xl border px-4 py-3 text-sm ${live ? 'border-danger bg-danger-bg' : 'border-border-subtle'}`}>
+    <div className={`my-2 rounded-xl border px-4 py-3 text-sm ${live ? 'border-danger bg-danger-bg' : `border-border-subtle ${toolCardFill}`}`}>
       <div className={`flex items-center gap-2 font-medium ${live ? 'text-danger' : ''}`}>
         <Globe className="size-4 shrink-0" />
         {title}

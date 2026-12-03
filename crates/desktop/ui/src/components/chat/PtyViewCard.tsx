@@ -12,6 +12,7 @@ import type { Entry } from '@/store/sessions'
 import { ToolSpinner } from './Indicators'
 import { OpenLabel, openLabel, useHostTileOpen } from './ViewOpenedCard'
 import { LiveJob } from './JobsSheet'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 /** `pty`: an interactive terminal (`start()` or spawned); else a `shell()` background job, shown as its log. */
@@ -97,7 +98,7 @@ export function PtyViewCard({ tool }: { tool: Tool }) {
   }
   const Icon = call.pty ? SquareTerminal : ScrollText
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm" data-pty-card={job ? `${job.session}/${job.job}` : undefined}>
+    <div className={cn('my-2 min-w-0 rounded-xl border border-border-subtle px-4 py-3 text-sm', toolCardFill)} data-pty-card={job ? `${job.session}/${job.job}` : undefined}>
       <div className="flex min-w-0 items-center gap-3">
         <Icon className="size-5 shrink-0 text-fg-secondary" />
         <div className="flex min-w-0 flex-1 flex-col">

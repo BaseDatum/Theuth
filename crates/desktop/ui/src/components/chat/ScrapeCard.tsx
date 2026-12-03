@@ -7,6 +7,7 @@ import { type Source, domainOf, sourcesFromResult, uniqueDomains, urlsFromResult
 import { describe, resultLine } from '@/lib/describe'
 import { cn } from '@/lib/utils'
 import { type Entry, useSessions } from '@/store/sessions'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -111,7 +112,7 @@ export const ScrapeCard = memo(function ScrapeCard({ tool, session }: { tool: To
   const text = label(tool.name, done.length, limit, running, inflight.length, read)
   const expandable = done.length > 0 || !!result
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm">
+    <div className={cn('my-2 min-w-0 rounded-xl border border-border-subtle px-4 py-3 text-sm', toolCardFill)}>
       <button
         type="button"
         className="flex w-full min-w-0 flex-col gap-1.5 text-left"

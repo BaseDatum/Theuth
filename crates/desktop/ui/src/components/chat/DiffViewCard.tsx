@@ -11,6 +11,7 @@ import { DiffStats } from './DiffView'
 import { ToolSpinner } from './Indicators'
 import { OpenLabel, openLabel, useHostTileOpen } from './ViewOpenedCard'
 import { PopoutButton } from './PopoutButton'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 /** `id` and `spec` come from the receipt (`null` while pending or failed); `stats` from its counts line, `none` for
@@ -68,7 +69,7 @@ export function DiffViewCard({ tool, session }: { tool: Tool; session: string })
     setInline((v) => !v)
   }
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm" data-diff-card={id ?? undefined}>
+    <div className={cn('my-2 min-w-0 rounded-xl border border-border-subtle px-4 py-3 text-sm', toolCardFill)} data-diff-card={id ?? undefined}>
       <div className="flex min-w-0 items-center gap-3">
         <FileDiff className="size-5 shrink-0 text-fg-secondary" />
         <div className="flex min-w-0 flex-1 flex-col">

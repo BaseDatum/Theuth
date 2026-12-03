@@ -20,6 +20,7 @@ import type { PeerRecord } from "@/rpc/bindings/method.agent.output"
 import { useSessionField } from '@/store/sessions'
 import { useScopedDisclosure } from './disclosure'
 import { type Sender, type Track, firstLine, initials, isAddress, isOutside, resolveSender, senderColor, useDirectory } from './peer-identity'
+import { toolCardFill } from './tool-card'
 
 const TOUCH = 'pointer-coarse:min-h-11'
 
@@ -324,7 +325,8 @@ function PeerCard({
       id={id}
       className={cn(
         // `data-jumped`: the brief highlight "jump to message" sets (`jump.ts` `settleOn`).
-        'my-2 overflow-hidden rounded-xl border bg-layer-1 text-sm transition-shadow data-jumped:ring-2 data-jumped:ring-info-border data-jumped:ring-offset-2 data-jumped:ring-offset-background',
+        'my-2 overflow-hidden rounded-xl border text-sm transition-shadow data-jumped:ring-2 data-jumped:ring-info-border data-jumped:ring-offset-2 data-jumped:ring-offset-background',
+        toolCardFill,
         outside ? 'border-warning-border' : tone === 'info' ? 'border-info-border' : 'border-border-subtle',
       )}
     >
@@ -351,7 +353,7 @@ function PeerCard({
         className={cn(
           'relative px-4 pt-2',
           !open && 'max-h-36 overflow-hidden',
-          !open && hidden && "after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-9 after:bg-linear-to-b after:from-transparent after:to-layer-1 after:content-['']",
+          !open && hidden && "after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-9 after:bg-linear-to-b after:from-transparent after:to-background after:content-['']",
         )}
       >
         {raw ? (

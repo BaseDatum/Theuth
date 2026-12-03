@@ -28,6 +28,7 @@ import { TranscriptJob } from './JobCard'
 import { DesktopHandoffCard } from './DesktopHandoffCard'
 import { SecretShowCard } from './SecretShowCard'
 import { SharePublishCard } from '@/components/public-share/SharePublishCard'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -74,7 +75,7 @@ function ReminderCard({ tool, session }: { tool: Tool; session: string }) {
   const failed = tool.result?.isError
   const state = failed ? undefined : delivered ? 'delivered' : firesAt === undefined ? undefined : firesAt > now ? countdown(firesAt - now) : 'fired'
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm">
+    <div className={cn('my-2 min-w-0 rounded-xl border border-border-subtle px-4 py-3 text-sm', toolCardFill)}>
       <div className="flex items-center gap-2 font-medium">
         <Timer className="size-3.5 shrink-0 text-fg-secondary" />
         <span className="wrap-anywhere">Reminder{id ? ` ${id}` : ''}</span>
@@ -185,7 +186,7 @@ function PlainTool({ tool, session, readOnly }: { tool: Tool; session: string; r
       </button>
   )
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm">
+    <div className={cn('my-2 min-w-0 rounded-xl border border-border-subtle px-4 py-3 text-sm', toolCardFill)}>
       {tool.name === 'page_preview' ? (
         // Below `sm` the tag or control wraps under the header, so the argument and result lines keep the card's width.
         <div className="flex min-w-0 flex-col items-start gap-2 sm:flex-row max-sm:[&>:last-child]:my-0 max-sm:[&>:last-child]:ml-0">

@@ -9,6 +9,7 @@ import { canPopout, openPopout } from '@/lib/popout'
 import type { Entry } from '@/store/sessions'
 import { ToolSpinner } from './Indicators'
 import { OpenLabel, openLabel, useHostTileOpen } from './ViewOpenedCard'
+import { toolCardFill } from './tool-card'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 export type NoteCall = { title: string; doc: string | null; block?: string }
@@ -45,7 +46,7 @@ export function NoteViewCard({ tool }: { tool: Tool }) {
     void navigate({ to: '/notes/$id', params: { id: note.doc }, hash: note.block })
   }
   return (
-    <div className="my-2 min-w-0 rounded-xl border border-border-subtle bg-layer-1 px-4 py-3 text-sm" data-note-card={doc ?? undefined}>
+    <div className={`my-2 min-w-0 rounded-xl border border-border-subtle ${toolCardFill} px-4 py-3 text-sm`} data-note-card={doc ?? undefined}>
       <div className="flex min-w-0 items-center gap-3">
         <FileText className="size-5 shrink-0 text-fg-secondary" />
         <span className="min-w-0 flex-1 truncate font-medium">{call.title || 'Note'}</span>
