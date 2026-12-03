@@ -5,9 +5,10 @@
 // page window (`page` popout), whose tabs are how it moves between the section's pages.
 
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { ArrowLeft, type LucideIcon, PanelLeft, Vault } from 'lucide-react'
+import { ArrowLeft, type LucideIcon, Vault } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useViewDrag } from '@/components/chat/Panes'
+import { SidebarToggleIcon } from '@/components/icons/SidebarToggleIcon'
 import { SearchTrigger } from '@/components/sidebar/SearchTrigger'
 import { Button } from '@/components/ui/button'
 import { useSidebar } from '@/components/ui/sidebar'
@@ -208,8 +209,8 @@ export function SidebarLead() {
   return (
     <div className="flex shrink-0 items-center">
       <SearchTrigger />
-      <Button variant="ghost" size="icon-sm" aria-label="Show sidebar" onClick={sidebar.toggleSidebar}>
-        <PanelLeft />
+      <Button variant="ghost" size="icon-sm" className="group/sidebar-toggle" aria-label="Show sidebar" title="Expand sidebar" onClick={sidebar.toggleSidebar}>
+        <SidebarToggleIcon collapsed />
       </Button>
     </div>
   )

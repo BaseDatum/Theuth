@@ -136,8 +136,18 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
   expect(vaultRow.querySelector('a')?.getAttribute('href')).toBe('/secrets')
   expect(vaultRow.querySelector('.lucide-vault')).not.toBeNull()
   expect(vaultRow.querySelector('.lucide-lock')).toBeNull()
-  // Header broadcast button stays.
-  expect(document.querySelector('button[aria-label="Broadcast…"]')).not.toBeNull()
+  // Header broadcast button uses Rss icon; collapse toggle uses direction-aware wall+chevrons; footer Settings uses Settings2.
+  const broadcastBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Broadcast…"]')!
+  expect(broadcastBtn).not.toBeNull()
+  expect(broadcastBtn.querySelector('.lucide-rss')).not.toBeNull()
+  expect(broadcastBtn.querySelector('.lucide-megaphone')).toBeNull()
+  const collapseBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Collapse sidebar"]')!
+  expect(collapseBtn.querySelector('[data-icon="sidebar-toggle"][data-collapsed="false"]')).not.toBeNull()
+  expect(collapseBtn.querySelector('path[d="M14 7l-5 5 5 5"]')).not.toBeNull()
+  expect(collapseBtn.querySelector('.lucide-panel-left')).toBeNull()
+  const settingsRow = row('Settings').item
+  expect(settingsRow.querySelector('.lucide-settings-2')).not.toBeNull()
+  expect(settingsRow.querySelector('.lucide-settings')).toBeNull()
   // Task row uses Hourglass with no Plus badge and no relative wrapper.
   const taskBtn = row('Task').item.querySelector<HTMLButtonElement>('button[aria-label="New task"]')!
   expect(taskBtn.querySelector('.lucide-hourglass')).not.toBeNull()
@@ -210,6 +220,16 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
   const railCostsLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Costs"]')!
   expect(railCostsLink.querySelector('.lucide-scale')).not.toBeNull()
   expect(railCostsLink.querySelector('.lucide-chart-column')).toBeNull()
+  const railBroadcastBtn = document.querySelector<HTMLButtonElement>('[data-sidebar="rail-surface"] button[aria-label="Broadcast…"]')!
+  expect(railBroadcastBtn.querySelector('.lucide-rss')).not.toBeNull()
+  expect(railBroadcastBtn.querySelector('.lucide-megaphone')).toBeNull()
+  const railExpandBtn = document.querySelector<HTMLButtonElement>('[data-sidebar="rail-surface"] button[aria-label="Expand sidebar"]')!
+  expect(railExpandBtn.querySelector('[data-icon="sidebar-toggle"][data-collapsed="true"]')).not.toBeNull()
+  expect(railExpandBtn.querySelector('path[d="M9 7l5 5-5 5"]')).not.toBeNull()
+  expect(railExpandBtn.querySelector('.lucide-panel-left')).toBeNull()
+  const railSettingsBtn = document.querySelector<HTMLButtonElement>('[data-sidebar="rail-surface"] button[aria-label="Settings"]')!
+  expect(railSettingsBtn.querySelector('.lucide-settings-2')).not.toBeNull()
+  expect(railSettingsBtn.querySelector('.lucide-settings')).toBeNull()
   expect(document.querySelector('[aria-label="Talk"]')).toBeNull()
   expect(document.querySelector('[aria-label="Meeting"]')).toBeNull()
   expect(document.querySelector('[aria-label="Secrets"]')).toBeNull()

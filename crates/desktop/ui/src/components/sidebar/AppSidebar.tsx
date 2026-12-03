@@ -7,8 +7,9 @@ import { requirements as costsRequirements } from '@/components/costs/requiremen
 import { secretsRequirements } from '@/components/library/requirements'
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Bird, Feather, Hourglass, Megaphone, MessageCircle, PanelLeft, Pyramid, Scale, Settings, Vault } from 'lucide-react'
+import { Bird, Feather, Hourglass, MessageCircle, Pyramid, Rss, Scale, Settings2, Vault } from 'lucide-react'
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { SidebarToggleIcon } from '@/components/icons/SidebarToggleIcon'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
@@ -305,8 +306,8 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             )}
           >
             <RailTip label="Expand sidebar">
-              <button type="button" className={RAIL_ITEM} aria-label="Expand sidebar" onClick={toggleSidebar}>
-                <PanelLeft />
+              <button type="button" className={cn(RAIL_ITEM, 'group/sidebar-toggle')} aria-label="Expand sidebar" onClick={toggleSidebar}>
+                <SidebarToggleIcon collapsed />
               </button>
             </RailTip>
             <EngineSwitcher compact className="pointer-coarse:size-11" />
@@ -314,7 +315,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             <Capability required={broadcastRequirements} hide>
               <RailTip label="Broadcast…">
                 <button type="button" className={RAIL_ITEM} aria-label="Broadcast…" onClick={() => openBroadcastDialog({})}>
-                  <Megaphone />
+                  <Rss />
                 </button>
               </RailTip>
             </Capability>
@@ -458,7 +459,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 {...dragSettings}
                 onClick={() => void settings(navigate, 'appearance')}
               >
-                <Settings />
+                <Settings2 />
                 {pending !== null && <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-fg-tertiary" aria-label="update ready" />}
               </button>
             </RailTip>
@@ -487,16 +488,17 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             title="Broadcast…"
             onClick={() => openBroadcastDialog({})}
           >
-            <Megaphone className="size-5" />
+            <Rss className="size-5" />
           </Button></Capability>
           <Button
             variant="ghost"
             size="icon"
-            className="rounded-lg text-fg-secondary"
+            className="group/sidebar-toggle rounded-lg text-fg-secondary"
             aria-label={isMobile ? 'Close sidebar' : 'Collapse sidebar'}
+            title={isMobile ? 'Close sidebar' : 'Collapse sidebar'}
             onClick={toggleSidebar}
           >
-            <PanelLeft className="size-5" />
+            <SidebarToggleIcon collapsed={false} className="size-5" />
           </Button>
         </div>
       </SidebarHeader>
@@ -635,7 +637,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               {...dragSettings}
               onClick={() => void (isMobile ? navigate({ to: '/settings' }) : settings(navigate, 'appearance'))}
             >
-              <Settings /> Settings
+              <Settings2 /> Settings
               <span className="ml-auto text-xs text-fg-tertiary">v{__APP_VERSION__}</span>
               {pending !== null && <span className="size-1.5 rounded-full bg-fg-tertiary" aria-label="update ready" />}
             </SidebarMenuButton>

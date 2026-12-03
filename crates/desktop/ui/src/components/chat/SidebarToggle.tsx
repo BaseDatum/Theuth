@@ -1,4 +1,4 @@
-import { PanelLeft } from 'lucide-react'
+import { SidebarToggleIcon } from '@/components/icons/SidebarToggleIcon'
 import { Button } from '@/components/ui/button'
 import { useSidebarActions } from '@/components/ui/sidebar'
 
@@ -9,11 +9,12 @@ export function SidebarToggle() {
     <Button
       variant="ghost"
       size="icon"
-      className="rounded-lg text-fg-secondary"
+      className="group/sidebar-toggle rounded-lg text-fg-secondary"
       aria-label="Open sidebar"
+      title="Expand sidebar"
       onClick={toggleSidebar}
     >
-      <PanelLeft className="size-5" />
+      <SidebarToggleIcon collapsed className="size-5" />
     </Button>
   )
 }

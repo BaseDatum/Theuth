@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Settings2, Wrench } from 'lucide-react'
+import { Loader2, Settings2 } from 'lucide-react'
+import { FunctionIcon } from '@/components/icons/FunctionIcon'
 import { COMPOSER_ICON, COMPOSER_ICON_BOX, COMPOSER_ICON_STROKE } from './composer-icons'
 import { useState } from 'react'
 import { errorText, useAction } from '@/components/settings/shared'
@@ -53,7 +54,7 @@ export function McpMenu({ session, className }: { session: string; className?: s
           className={cn(COMPOSER_ICON_BOX, 'text-fg-secondary', className)}
           aria-label={toolCategories || builtins ? 'Tools and MCP servers' : 'MCP servers'}
         >
-          <Wrench className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} />
+          <FunctionIcon className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} />
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className={cn('p-1', toolCategories || builtins ? 'w-72' : 'w-64')}>

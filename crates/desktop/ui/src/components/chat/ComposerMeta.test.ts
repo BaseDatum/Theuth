@@ -404,7 +404,7 @@ test('the composer row\'s icon buttons (+, tools, context, shield) share one box
   const meta = read('./ComposerMeta.tsx')
   expect(composer).toContain('<Plus className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} />')
   expect(composer).toContain("className={cn(COMPOSER_ICON_BOX, 'text-fg-secondary', stage !== 'idle' && 'hidden')}")
-  expect(mcp).toContain('<Wrench className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} />')
+  expect(mcp).toContain('<FunctionIcon className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} />')
   expect(mcp).toContain("className={cn(COMPOSER_ICON_BOX, 'text-fg-secondary', className)}")
   expect(meta).toContain('<Icon className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE}')
   expect(meta).toContain('<ContextRing pct={pct} className={COMPOSER_ICON} />')
