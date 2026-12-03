@@ -316,10 +316,9 @@ static ENGINES: LazyLock<Mutex<HashMap<ActorId, Engine>>> =
 
 /// Engine-side renderer hook for `model3d` fences (design 236 L9, contract §9).
 ///
-/// Registered at startup by `theuth-3d` (which depends on `artifact`, so `artifact` cannot
-/// depend on `theuth-3d` directly without a crate cycle). Receives `(source_json, width_css_px,
-/// appearance, scale)` and returns raw PNG bytes.
-// 236-MIRROR(P3): wired to `theuth_3d::render::render_scene_png` by engine startup (`ThreeDPlugin`).
+/// Registered at startup by `theuth-3d` (`ThreeDPlugin`, which depends on `artifact`, so `artifact`
+/// cannot depend on `theuth-3d` directly without a crate cycle). Receives `(source_json,
+/// width_css_px, appearance, scale)` and returns raw PNG bytes.
 pub type Model3dRenderer =
     Arc<dyn Fn(&str, u32, Appearance, u32) -> Result<Vec<u8>, String> + Send + Sync>;
 

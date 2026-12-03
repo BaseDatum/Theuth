@@ -16,7 +16,8 @@ use tools::{RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
 
 use crate::backend::{CpuRenderOpts, CpuView, Dialect, EvalOpts, Format, KernelError};
 use crate::eval::ThreeD;
-use crate::limits::{HARD_MAX_PREVIEW_SIZE, MIN_PREVIEW_SIZE};
+use crate::limits::{HARD_MAX_PREVIEW_SIZE, MIN_PREVIEW_SIZE, Renderer};
+use crate::render::RenderOpts;
 use crate::scene::{Camera, Unit};
 
 /// Maximum image edge length returned in `ToolOutput::files` for VLM inspection (contract §4).
@@ -342,11 +343,13 @@ impl Tool for ModelRenderTool {
             Err(e) => return Ok(ToolOutput::err(e)),
         };
 
+        let use_wgpu = (requested_view.eq_ignore_ascii_case("hero") || a.camera.is_some())
+            && self.0.limits().renderer != Renderer::Cpu;
         let mut notes = Vec::new();
-        if requested_view.eq_ignore_ascii_case("hero") || a.camera.is_some() {
-            notes.push("CPU ortho renderer used (GPU hero renderer lands in P3)".to_owned());
+        if !use_wgpu && (requested_view.eq_ignore_ascii_case("hero") || a.camera.is_some()) {
+            notes.push("CPU ortho renderer used (agent.three_d.renderer = cpu)".to_owned());
         }
-        if a.labels.unwrap_or(false) {
+        if !use_wgpu && a.labels.unwrap_or(false) {
             notes.push("no GPU adapter: labels omitted".to_owned());
         }
 
@@ -398,19 +401,51 @@ impl Tool for ModelRenderTool {
             .unwrap_or(self.0.limits().preview_size)
             .clamp(MIN_PREVIEW_SIZE, HARD_MAX_PREVIEW_SIZE);
 
-        let png_bytes = match self
-            .0
-            .render_model_cpu(
-                model,
-                CpuRenderOpts {
-                    size,
-                    view: cpu_view,
-                },
-            )
+        let png_bytes = if use_wgpu {
+            let appearance = self.0.limits().appearance;
+            let png_cap = self.0.limits().png_max_bytes;
+            let render_opts = RenderOpts {
+                size,
+                view: cpu_view,
+                camera: a.camera.clone(),
+                appearance,
+                labels: a.labels.unwrap_or(false),
+            };
+            let png = match tokio::task::spawn_blocking(move || {
+                crate::render::wgpu::render_model_png(&model, render_opts)
+            })
             .await
-        {
-            Ok(b) => b,
-            Err(e) => return Ok(ToolOutput::err(format_kernel_error(&e))),
+            {
+                Ok(Ok(p)) => p,
+                Ok(Err(e)) => return Ok(ToolOutput::err(format_kernel_error(&e))),
+                Err(join_err) => {
+                    return Ok(ToolOutput::err(format!("model render panicked: {join_err}")));
+                }
+            };
+            if png.bytes.len() as u64 > png_cap {
+                return Ok(ToolOutput::err(format!(
+                    "rendered PNG is {}, exceeding agent.three_d.png_max_bytes ({})",
+                    platform::fmt::bytes(png.bytes.len() as u64),
+                    platform::fmt::bytes(png_cap)
+                )));
+            }
+            notes.extend(png.notes);
+            png.bytes
+        } else {
+            match self
+                .0
+                .render_model_cpu(
+                    model,
+                    CpuRenderOpts {
+                        size,
+                        view: cpu_view,
+                    },
+                )
+                .await
+            {
+                Ok(b) => b,
+                Err(e) => return Ok(ToolOutput::err(format_kernel_error(&e))),
+            }
         };
 
         let actor = match resolve_artifact_actor(&self.0) {

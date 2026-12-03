@@ -9,6 +9,7 @@ description = "Native 3D layer facade: scene interchange, bounded forma kernel, 
 [dependencies]
 forma-core = { workspace = true }
 forma-lang = { workspace = true }
+theuth-3d-spec = { workspace = true }
 artifact = { workspace = true }
 platform = { workspace = true }
 runtime = { workspace = true }
@@ -35,7 +36,7 @@ tempfile = "3"
 tokio-util = { workspace = true }
 
 [features]
-ts = ["dep:ts-rs"]
+ts = ["dep:ts-rs", "theuth-3d-spec/ts"]
 
 [lints]
 workspace = true

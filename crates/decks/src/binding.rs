@@ -903,11 +903,8 @@ pub fn interpolate_model3d_template(template: &str, slice: &Value) -> String {
 /// Evaluate a Deck `model_3d` section against the latest frame (design 236 §8.3, contract §8).
 ///
 /// Interpolates `{{path}}` holes against the frame, parses as `Scene3d`, validates caps and
-/// legality (`surface::parse_and_validate_scene3d`, mirror of `theuth_3d::spec::validate`), and
-/// returns a `SectionBindReport` with layer counts on success or the first `SpecError` at its
-/// JSON pointer on failure.
-// 236-MIRROR(P3): validates via `surface::parse_and_validate_scene3d` (exact mirror of
-// `theuth_3d::spec::validate` because `surface` and `decks` do not depend on `theuth-3d`).
+/// legality via [`theuth_3d_spec::spec::parse`], and returns a `SectionBindReport` with layer
+/// counts on success or the first `SpecError` at its JSON pointer on failure.
 fn evaluate_model3d(
     sec: &DeckSection,
     bind: Option<String>,
@@ -918,7 +915,7 @@ fn evaluate_model3d(
     let has_any_binding = bind.is_some() || !template_paths.is_empty();
 
     if !has_any_binding {
-        return match surface::parse_and_validate_scene3d(&sec.content) {
+        return match theuth_3d_spec::spec::parse(sec.content.as_bytes()) {
             Ok(scene) => SectionBindReport {
                 section_id: sec.id.clone(),
                 title: sec.title.clone(),
@@ -934,10 +931,10 @@ fn evaluate_model3d(
                 binds: Vec::new(),
             },
             Err(err) => {
-                let detail = if err.path.is_empty() {
-                    err.message
+                let detail = if err.at.is_empty() {
+                    err.msg
                 } else {
-                    format!("{}: {}", err.path, err.message)
+                    format!("{}: {}", err.at, err.msg)
                 };
                 SectionBindReport {
                     section_id: sec.id.clone(),
@@ -1006,7 +1003,7 @@ fn evaluate_model3d(
     // If `data_key` is set and there are no template holes, treat the slice itself as a Scene3d spec.
     if bind.is_some() && template_paths.is_empty() {
         let raw = serde_json::to_string(slice).unwrap_or_default();
-        return match surface::parse_and_validate_scene3d(&raw) {
+        return match theuth_3d_spec::spec::parse(raw.as_bytes()) {
             Ok(scene) => SectionBindReport {
                 section_id: sec.id.clone(),
                 title: sec.title.clone(),
@@ -1022,10 +1019,10 @@ fn evaluate_model3d(
                 binds: Vec::new(),
             },
             Err(err) => {
-                let detail = if err.path.is_empty() {
-                    err.message
+                let detail = if err.at.is_empty() {
+                    err.msg
                 } else {
-                    format!("{}: {}", err.path, err.message)
+                    format!("{}: {}", err.at, err.msg)
                 };
                 SectionBindReport {
                     section_id: sec.id.clone(),
@@ -1073,7 +1070,7 @@ fn evaluate_model3d(
     }
 
     let interpolated = interpolate_model3d_template(&sec.content, slice);
-    match surface::parse_and_validate_scene3d(&interpolated) {
+    match theuth_3d_spec::spec::parse(interpolated.as_bytes()) {
         Ok(scene) => SectionBindReport {
             section_id: sec.id.clone(),
             title: sec.title.clone(),
@@ -1089,10 +1086,10 @@ fn evaluate_model3d(
             binds,
         },
         Err(err) => {
-            let detail = if err.path.is_empty() {
-                err.message
+            let detail = if err.at.is_empty() {
+                err.msg
             } else {
-                format!("{}: {}", err.path, err.message)
+                format!("{}: {}", err.at, err.msg)
             };
             SectionBindReport {
                 section_id: sec.id.clone(),

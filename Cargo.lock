@@ -4139,10 +4139,15 @@ version = "2.22.2"
 dependencies = [
  "agent",
  "anyhow",
+ "artifact",
+ "image",
  "kameo",
  "platform",
  "runtime",
  "serde_json",
+ "tempfile",
+ "theuth-3d",
+ "tokio",
  "tools",
  "uuid",
 ]
@@ -5622,6 +5627,7 @@ dependencies = [
  "sqlx",
  "surface",
  "tempfile",
+ "theuth-3d-spec",
  "tokio",
  "tokio-util",
  "tools",
@@ -22956,6 +22962,7 @@ dependencies = [
  "serde",
  "serde_json",
  "strsim",
+ "theuth-3d-spec",
  "tracing",
  "ts-rs",
  "unicode-width 0.2.3",
@@ -24340,6 +24347,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "theuth-3d-spec",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -24347,6 +24355,16 @@ dependencies = [
  "tracing",
  "ts-rs",
  "wgpu",
+]
+
+[[package]]
+name = "theuth-3d-spec"
+version = "2.36.0"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "ts-rs",
 ]
 
 [[package]]
