@@ -456,7 +456,7 @@ test('199-Z2: an awaited answer shows its words, never its file placeholders or 
   expect(withoutFileNotes('plain answer')).toBe('plain answer')
 })
 
-test('232 §6.6: bare <log_hits> prefetch notes classify as harness notes; attributed lookalikes stay user text', () => {
+test('235 §6.6: bare <log_hits> prefetch notes classify as harness notes; attributed lookalikes stay user text', () => {
   expect(isClassified('log_hits')).toBe(true)
   expect(classify('<log_hits>\nseq 4: matched snippet\n</log_hits>')).toEqual([
     { kind: 'note', note: 'log_hits', text: 'seq 4: matched snippet' },

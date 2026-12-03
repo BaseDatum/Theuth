@@ -616,7 +616,7 @@ pub enum MemoryMode {
     Epochs,
     /// 137: the summary tree and its view.
     Endless,
-    /// 232: the raw event log indexed by FTS5/trigram, with append-only trim markers.
+    /// 235: the raw event log indexed by FTS5/trigram, with append-only trim markers.
     Log,
 }
 
@@ -1220,7 +1220,7 @@ impl Endless {
             .tail_marks(allowance)
     }
 
-    /// 232: the session's `EndlessConfig` with any desk-agent tail override applied.
+    /// 235: the session's `EndlessConfig` with any desk-agent tail override applied.
     pub fn tail_config(&self, session: SessionId) -> EndlessConfig {
         pump::with_agent_tail(&self.inner, session, &self.config())
     }

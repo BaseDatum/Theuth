@@ -1,4 +1,4 @@
-//! Trim markers: build, render, coarsen (232 §4.2). Pure. Lane B.
+//! Trim markers: build, render, coarsen (235 §4.2). Pure. Lane B.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -17,7 +17,7 @@ const TOP_ERROR_TOOLS: usize = 5;
 const USER_SNIPPET_CHARS: usize = 80;
 const COARSEN_MAX_USERS: usize = 4;
 
-/// Deterministic summary marker for a trimmed turn range (232 §4.2).
+/// Deterministic summary marker for a trimmed turn range (235 §4.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
     /// First `messages.seq` covered by this marker.
@@ -530,7 +530,7 @@ mod tests {
                 ContentPart::ToolCall(ToolCall {
                     call_id: "c2".into(),
                     fn_name: "shell".into(),
-                    fn_arguments: json!({"command": "cargo test && cat docs/design/232-log-mode.md"}),
+                    fn_arguments: json!({"command": "cargo test && cat docs/design/235-log-mode.md"}),
                     thought_signatures: None,
                 }),
             ])),
@@ -588,7 +588,7 @@ mod tests {
             m.files,
             vec![
                 "crates/agent/src/endless/pump.rs".to_owned(),
-                "docs/design/232-log-mode.md".to_owned(),
+                "docs/design/235-log-mode.md".to_owned(),
                 "crates/agent".to_owned(),
             ]
         );
@@ -607,7 +607,7 @@ mod tests {
             rendered,
             "<log seq=\"10-18\" at=\"2026-12-03 08:41–09:02\" turns=\"2\">\
              tools: shell×2, read_file×1 · \
-             files: crates/agent/src/endless/pump.rs, docs/design/232-log-mode.md, crates/agent · \
+             files: crates/agent/src/endless/pump.rs, docs/design/235-log-mode.md, crates/agent · \
              errors: 1 (shell) · \
              user: \"keep the markers\", \"second turn request\"</log>"
         );

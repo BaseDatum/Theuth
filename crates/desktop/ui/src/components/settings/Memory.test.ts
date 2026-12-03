@@ -322,7 +322,7 @@ test('201: Automatic names what it resolves to for the summary model; the ledger
   expect(suggestions(on)).not.toMatch(/ disabled=""/)
 })
 
-test('232 §8–§9: Settings › Context › Log renders status, Rebuild/Delete buttons, and all ten LogConfig keys that patch log_settings_set', async () => {
+test('235 §8–§9: Settings › Context › Log renders status, Rebuild/Delete buttons, and all ten LogConfig keys that patch log_settings_set', async () => {
   conn.discovery = discoveryWith(['endless_settings_get', 'log_settings_get', 'log_index_status'])
   try {
     const html = await render()
@@ -363,7 +363,7 @@ test('232 §8–§9: Settings › Context › Log renders status, Rebuild/Delete
   }
 })
 
-test('232 #16: Context tab stays available on older engines without log_* RPCs and hides the Log section', async () => {
+test('235 #16: Context tab stays available on older engines without log_* RPCs and hides the Log section', async () => {
   const memoryTab = agent.tabs.find((t) => t.id === 'memory')
   const methods = memoryTab?.required?.methods ?? []
   for (const logMethod of ['log_settings_get', 'log_settings_set', 'log_index_status', 'log_index_rebuild', 'log_index_delete']) {

@@ -1,4 +1,4 @@
-//! Writer thread: follower, backfill, reconciliation, rebuild, optimise (232 §5.4). Lane A.
+//! Writer thread: follower, backfill, reconciliation, rebuild, optimise (235 §5.4). Lane A.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -20,7 +20,7 @@ use super::schema::{
 };
 use super::{LogIndexState, LogIndexStatus, LogNotice};
 
-/// Maximum `messages` rows pulled from `sessions.sqlite` per follower batch (brief / 232 §5.4).
+/// Maximum `messages` rows pulled from `sessions.sqlite` per follower batch (brief / 235 §5.4).
 const BATCH_SIZE: i64 = 2_000;
 /// Periodic follower poll interval when idle (brief).
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -28,7 +28,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const BUSY_RETRY_INTERVAL: Duration = Duration::from_millis(150);
 /// Periodic per-session reconciliation cadence when idle.
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
-/// Optimize FTS5 shadow tables after this many newly indexed event rows (brief / 232 §5.4).
+/// Optimize FTS5 shadow tables after this many newly indexed event rows (brief / 235 §5.4).
 const OPTIMIZE_EVERY_ROWS: u64 = 50_000;
 /// Cap on in-memory `(session_id, call_id) -> tool_name` cache entries.
 const CALL_CACHE_CAP: usize = 50_000;

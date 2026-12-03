@@ -46331,7 +46331,7 @@
         ]
       },
       "method.agent.input.LogConfig": {
-        "description": "Settings under `agent.log` (232 §8). All optional in `config.yaml`, applied live.",
+        "description": "Settings under `agent.log` (235 §8). All optional in `config.yaml`, applied live.",
         "properties": {
           "index": {
             "default": true,
@@ -46439,7 +46439,7 @@
           },
           {
             "const": "log",
-            "description": "232: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -53364,7 +53364,7 @@
         ]
       },
       "method.agent.output.LogConfig": {
-        "description": "Settings under `agent.log` (232 §8). All optional in `config.yaml`, applied live.",
+        "description": "Settings under `agent.log` (235 §8). All optional in `config.yaml`, applied live.",
         "properties": {
           "index": {
             "default": true,
@@ -53692,7 +53692,7 @@
           },
           {
             "const": "log",
-            "description": "232: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -65221,7 +65221,7 @@
         ]
       },
       "method.agent.receiver.LogConfig": {
-        "description": "Settings under `agent.log` (232 §8). All optional in `config.yaml`, applied live.",
+        "description": "Settings under `agent.log` (235 §8). All optional in `config.yaml`, applied live.",
         "properties": {
           "index": {
             "default": true,
@@ -65531,7 +65531,7 @@
           },
           {
             "const": "log",
-            "description": "232: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -114023,7 +114023,7 @@
           },
           {
             "const": "log",
-            "description": "232: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -115802,7 +115802,7 @@
           },
           {
             "const": "log",
-            "description": "232: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -118360,7 +118360,7 @@
           },
           {
             "const": "log",
-            "description": "232: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -125689,7 +125689,7 @@
           },
           {
             "const": "log",
-            "description": "232: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -127798,7 +127798,7 @@
           },
           {
             "const": "log",
-            "description": "232: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -130259,7 +130259,7 @@
           },
           {
             "const": "log",
-            "description": "232: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]
@@ -145373,7 +145373,7 @@
           },
           {
             "const": "log",
-            "description": "232: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
+            "description": "235: the raw event log indexed by FTS5/trigram, with append-only trim markers.",
             "type": "string"
           }
         ]

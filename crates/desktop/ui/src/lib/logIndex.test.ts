@@ -25,7 +25,7 @@ const STATUS: LogIndexStatus = {
   path: '/tmp/log.sqlite',
 }
 
-test('232 §D: logIndex RPC helpers forward to the five log_* RPC methods', async () => {
+test('235 §D: logIndex RPC helpers forward to the five log_* RPC methods', async () => {
   const api = {
     log_settings_get: vi.fn(async () => ({ ...LOG_DEFAULTS })),
     log_settings_set: vi.fn(async (cfg: LogConfig) => cfg),
@@ -43,7 +43,7 @@ test('232 §D: logIndex RPC helpers forward to the five log_* RPC methods', asyn
   expect((await logIndexDelete(api)).state).toBe('off')
 })
 
-test('232 §8: LOG_DEFAULTS values sit inside LOG_RANGES', () => {
+test('235 §8: LOG_DEFAULTS values sit inside LOG_RANGES', () => {
   for (const [k, [min, max]] of Object.entries(LOG_RANGES) as [keyof typeof LOG_RANGES, readonly [number, number]][]) {
     expect(LOG_DEFAULTS[k], k).toBeGreaterThanOrEqual(min)
     expect(LOG_DEFAULTS[k], k).toBeLessThanOrEqual(max)

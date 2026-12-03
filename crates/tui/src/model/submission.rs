@@ -113,7 +113,7 @@ impl Model {
             "/compact" => self.compact_cmd(arg, tx),
             // `/endless`: the old name, accepted but not listed.
             "/fractal" | "/endless" => self.endless_cmd(arg, tx),
-            // 232 §8 / B5: `/log [on|off|status]`.
+            // 235 §8 / B5: `/log [on|off|status]`.
             "/log" => self.log_cmd(arg, tx),
             "/clear" => match self.session {
                 Some(session) => send(

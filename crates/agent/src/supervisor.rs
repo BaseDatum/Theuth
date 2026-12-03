@@ -409,7 +409,7 @@ pub struct Agents {
     /// 137: the endless memory service (one per engine); every native
     /// session attaches to it and the loop, tools and RPC call through it.
     pub(crate) endless: Endless,
-    /// 232: the derived local log index (`log.sqlite`), shared across native sessions.
+    /// 235: the derived local log index (`log.sqlite`), shared across native sessions.
     pub(crate) log_index: LogIndex,
     /// 155 §4.2 / §5.2: open stall episodes of ACP children and registered
     /// `wait_peer`s.
@@ -10503,7 +10503,7 @@ impl Message<SessionContextBreakdown> for Agents {
 impl Message<SessionMemoryQuery> for Agents {
     type Reply = kameo::reply::DelegatedReply<Result<SessionMemory, String>>;
 
-    /// 137 §11.2 / 232 §9: a store read for any session this engine knows —
+    /// 137 §11.2 / 235 §9: a store read for any session this engine knows —
     /// `mode: epochs` and an empty view when epochs; in log mode, renders
     /// persisted markers into `view` (`level > 0` for coarsened markers) and
     /// fills `generation` (= trims) and `tail_bytes` from the live session
@@ -10725,7 +10725,7 @@ impl Message<SetSessionMemory> for Agents {
             tx.send(Err(anyhow::anyhow!("busy")));
             return reply;
         }
-        // 232 B3: private `:memory:` stores never get an on-disk log index.
+        // 235 B3: private `:memory:` stores never get an on-disk log index.
         if !m.restore_previous
             && m.mode == MemoryMode::Log
             && self.private_member.contains_key(&m.session)
@@ -10735,7 +10735,7 @@ impl Message<SetSessionMemory> for Agents {
             )));
             return reply;
         }
-        // 232 §8: log mode cannot be selected while `agent.log.index` is off.
+        // 235 §8: log mode cannot be selected while `agent.log.index` is off.
         if !m.restore_previous && m.mode == MemoryMode::Log && !self.cfg.log.index {
             tx.send(Err(anyhow::anyhow!("log index is off")));
             return reply;
@@ -11001,7 +11001,7 @@ impl Message<SetEndlessSettings> for Agents {
 impl Message<GetLogSettings> for Agents {
     type Reply = Result<LogConfig, String>;
 
-    /// 232 §8: the live `agent.log` section.
+    /// 235 §8: the live `agent.log` section.
     async fn handle(
         &mut self,
         _: GetLogSettings,
@@ -11014,7 +11014,7 @@ impl Message<GetLogSettings> for Agents {
 impl Message<SetLogSettings> for Agents {
     type Reply = Result<LogConfig, String>;
 
-    /// 232 §8: validate and persist every `agent.log.*` key to `config.yaml`
+    /// 235 §8: validate and persist every `agent.log.*` key to `config.yaml`
     /// and apply it live to [`LogIndex`].
     async fn handle(
         &mut self,
@@ -11056,7 +11056,7 @@ impl Message<SetLogSettings> for Agents {
 impl Message<GetLogIndexStatus> for Agents {
     type Reply = Result<LogIndexStatus, String>;
 
-    /// 232 §9: current state, progress, row/session counts, size and last optimize time.
+    /// 235 §9: current state, progress, row/session counts, size and last optimize time.
     async fn handle(
         &mut self,
         _: GetLogIndexStatus,
@@ -11069,7 +11069,7 @@ impl Message<GetLogIndexStatus> for Agents {
 impl Message<RebuildLogIndex> for Agents {
     type Reply = kameo::reply::DelegatedReply<Result<LogIndexStatus, String>>;
 
-    /// 232 §5.4 / §9: rebuild `log.sqlite` atomically without blocking the supervisor mailbox.
+    /// 235 §5.4 / §9: rebuild `log.sqlite` atomically without blocking the supervisor mailbox.
     async fn handle(
         &mut self,
         _: RebuildLogIndex,
@@ -11092,7 +11092,7 @@ impl Message<RebuildLogIndex> for Agents {
 impl Message<DeleteLogIndex> for Agents {
     type Reply = kameo::reply::DelegatedReply<Result<LogIndexStatus, String>>;
 
-    /// 232 §5.5 / §9: delete `log.sqlite` without blocking the supervisor mailbox.
+    /// 235 §5.5 / §9: delete `log.sqlite` without blocking the supervisor mailbox.
     async fn handle(
         &mut self,
         _: DeleteLogIndex,
@@ -14672,7 +14672,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         // R1-D3: the compactor chain's middle link (`agent.endless.model` → title model → session).
         cfg.title_model.clone(),
     );
-    // 232: derived local log index over durable `sessions.sqlite` (never private stores).
+    // 235: derived local log index over durable `sessions.sqlite` (never private stores).
     // Always open one `LogIndex` at startup (even when `cfg.log.index` is false — it
     // stays `Off` without creating `log.sqlite`) and attach its single sink once so
     // live toggles via `SetLogSettings` never spawn a second writer or orphan the sink.
@@ -15638,7 +15638,7 @@ impl Message<CreateSession> for Agents {
                 lease_secret: None,
             });
         }
-        // 232 B3: private `:memory:` stores never get an on-disk log index.
+        // 235 B3: private `:memory:` stores never get an on-disk log index.
         if memory == MemoryMode::Log {
             return Err("log mode needs the on-disk index; private sessions cannot use it".into());
         }
@@ -21869,7 +21869,7 @@ pub(crate) mod tests {
         assert!(e.contains("view_bytes"), "{e}");
     }
 
-    /// 232 §8: `SetLogSettings` validates ranges, persists all 10 `agent.log.*`
+    /// 235 §8: `SetLogSettings` validates ranges, persists all 10 `agent.log.*`
     /// keys to `config.yaml`, updates live state, and keeps default session
     /// creation on `epochs` (never `log`).
     #[tokio::test]
@@ -21948,7 +21948,7 @@ pub(crate) mod tests {
         assert!(e.contains("view_bytes"), "{e}");
         assert_eq!(agents.ask(GetLogSettings).await.unwrap(), want);
 
-        // Private sessions and external harnesses refuse `MemoryMode::Log` (232 B3).
+        // Private sessions and external harnesses refuse `MemoryMode::Log` (235 B3).
         let priv_err = agents
             .ask(CreateSession {
                 options: crate::CreateSessionOptions {
@@ -21985,7 +21985,7 @@ pub(crate) mod tests {
         assert_eq!(status.state, crate::log_index::LogIndexState::Off);
     }
 
-    /// 232 review #6: opening `LogIndex` once with `index = false` stays `Off`
+    /// 235 review #6: opening `LogIndex` once with `index = false` stays `Off`
     /// without creating `log.sqlite`; toggling `false -> true -> false -> true`
     /// via `SetLogSettings` reuses the same `LogIndex` and single `Store` sink
     /// without spawning a duplicate writer or orphaning wake notifications.
@@ -22107,7 +22107,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// 232 review #7: `SessionMemoryQuery` in log mode renders persisted markers
+    /// 235 review #7: `SessionMemoryQuery` in log mode renders persisted markers
     /// into `view` (`level > 0` for coarsened markers) and reports `generation`,
     /// `tail_bytes`, and `view_bytes`.
     #[tokio::test]

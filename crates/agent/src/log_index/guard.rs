@@ -1,4 +1,4 @@
-//! `log_query`: read-only SQL with authorizer and time limit (232 §6.4). Lane B.
+//! `log_query`: read-only SQL with authorizer and time limit (235 §6.4). Lane B.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ const EXPR_DEPTH_LIMIT: i32 = 64;
 const COMPOUND_SELECT_LIMIT: i32 = 16;
 const MIN_LENGTH_LIMIT: i32 = 1_048_576;
 
-/// Allowlisted SQL functions for `log_query` (232 §6.4): core scalar,
+/// Allowlisted SQL functions for `log_query` (235 §6.4): core scalar,
 /// aggregate/window, date/time, `json_*`, and FTS5 (`snippet`, `highlight`,
 /// `bm25`). Everything else — notably `load_extension`, `readfile`,
 /// `writefile`, `edit`, `sqlite_*` — is denied.
@@ -349,7 +349,7 @@ fn format_cell(v: ValueRef<'_>, max_bytes: usize) -> (String, bool) {
 
 /// Read-only SQL. Installs the authorizer (SELECT/READ on the temp views + base tables, allowlisted functions;
 /// denies ATTACH, PRAGMA, writes, load_extension), a progress handler aborting after cfg.query_ms, creates the
-/// temp views `events` and `sessions` of design 232 §6.4 (filtered to `allowed` when Some), caps rows/bytes.
+/// temp views `events` and `sessions` of design 235 §6.4 (filtered to `allowed` when Some), caps rows/bytes.
 pub fn query(
     conn: &mut Connection,
     sql: &str,

@@ -246,7 +246,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: tx_cli::TxCmd,
     },
-    /// Derived local log index (`log.sqlite`, design doc 232): status, reindex.
+    /// Derived local log index (`log.sqlite`, design doc 235): status, reindex.
     Log {
         #[command(subcommand)]
         cmd: LogCmd,
@@ -488,7 +488,7 @@ enum SessionCmd {
     },
 }
 
-/// `t log …` (232 §5.4 / §9).
+/// `t log …` (235 §5.4 / §9).
 #[derive(clap::Subcommand, Debug)]
 enum LogCmd {
     /// Show the log index state, backfill progress, row/session counts, size and last optimize time.

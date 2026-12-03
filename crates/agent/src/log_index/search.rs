@@ -1,4 +1,4 @@
-//! `log_search`, `log_describe`, prefetch (232 §6). Lane B.
+//! `log_search`, `log_describe`, prefetch (235 §6). Lane B.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;

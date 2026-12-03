@@ -1,4 +1,4 @@
-//! 232 §12: focused tests for `MemoryMode::Log` in the turn loop —
+//! 235 §12: focused tests for `MemoryMode::Log` in the turn loop —
 //! cache invariant across trims and coarsening, marker + ledger-below-markers
 //! layout, direct tool gating & dispatch, `<log_hits>` prefetch, mode switching
 //! + B3 private refusal, and isolated-memory session clamping.
@@ -377,7 +377,7 @@ fn log_mode_cache_invariant_across_trims_and_coarsening() {
     crate::with_test_registry(scenario_cache_invariant());
 }
 
-/// Design 232 §12 cache invariant:
+/// Design 235 §12 cache invariant:
 /// - Between trims, every request is a byte-for-byte extension of the previous one.
 /// - At a trim, the shared prefix ends at the previous view end (right after the
 ///   previous marker blocks, before the rewritten ledger snapshot and new markers).
@@ -548,7 +548,7 @@ async fn scenario_cache_invariant() {
         "expected >= 1 coarsening, got {coarsen_events}"
     );
 
-    // 232 review #7: live actor reports trims, coarsenings, tail_bytes, and
+    // 235 review #7: live actor reports trims, coarsenings, tail_bytes, and
     // per-marker coarsening levels (`level > 0` for coarsened markers).
     let live = actor
         .ask(LogMemoryNow)
@@ -900,7 +900,7 @@ async fn make_log_turn(
     Turn::new(session.shared, None, CancellationToken::new(), state)
 }
 
-/// 232 review #9: a transient `log.markers(id)` error on initialization must
+/// 235 review #9: a transient `log.markers(id)` error on initialization must
 /// propagate out of `log_tail` rather than defaulting to `[]` / `first_seq = 0`,
 /// leaving `log_state` uninitialized and `history` intact for the next turn.
 #[test]
@@ -938,7 +938,7 @@ fn log_mode_marker_read_error_does_not_reset_or_duplicate() {
     });
 }
 
-/// 232 review #10: `log_trim_in_turn` with `cut.opener` keeps marker seq ranges
+/// 235 review #10: `log_trim_in_turn` with `cut.opener` keeps marker seq ranges
 /// strictly monotonic and non-overlapping across subsequent in-turn and
 /// turn-boundary trims, preserves the opener across restarts, and handles the
 /// `e == cut.keep_from` boundary cleanly.
@@ -1221,7 +1221,7 @@ fn log_mode_in_turn_trim_with_retained_opener_keeps_monotonic_markers_and_surviv
     });
 }
 
-/// 232 review #18: immediate switch-on trim in `Turn::set_memory(Log)` must call
+/// 235 review #18: immediate switch-on trim in `Turn::set_memory(Log)` must call
 /// `generation_reset()` so stale per-generation state is cleared.
 #[test]
 fn log_mode_switch_on_trim_resets_generation_state() {

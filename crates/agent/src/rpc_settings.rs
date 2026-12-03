@@ -430,20 +430,20 @@ pub trait AgentSettingsApi {
     /// at once (137F). A failed write changes nothing.
     #[method(name = "endless_settings_set")]
     async fn endless_settings_set(&self, config: EndlessConfig) -> RpcResult<EndlessConfig>;
-    /// 232 §8 `agent.log` as in force (Settings › Context).
+    /// 235 §8 `agent.log` as in force (Settings › Context).
     #[method(name = "log_settings_get")]
     async fn log_settings_get(&self) -> RpcResult<LogConfig>;
-    /// 232 §8: validate and persist the whole `agent.log` block to config.yaml
+    /// 235 §8: validate and persist the whole `agent.log` block to config.yaml
     /// and apply it live. A failed write changes nothing.
     #[method(name = "log_settings_set")]
     async fn log_settings_set(&self, config: LogConfig) -> RpcResult<LogConfig>;
-    /// 232 §9: current state, progress, row/session counts, size and last optimize time of `log.sqlite`.
+    /// 235 §9: current state, progress, row/session counts, size and last optimize time of `log.sqlite`.
     #[method(name = "log_index_status")]
     async fn log_index_status(&self) -> RpcResult<LogIndexStatus>;
-    /// 232 §5.4 / §9: atomically rebuild `log.sqlite` from `sessions.sqlite`, keeping markers and session state.
+    /// 235 §5.4 / §9: atomically rebuild `log.sqlite` from `sessions.sqlite`, keeping markers and session state.
     #[method(name = "log_index_rebuild")]
     async fn log_index_rebuild(&self) -> RpcResult<LogIndexStatus>;
-    /// 232 §5.5 / §9: delete `log.sqlite` (loses markers; state becomes `off` until next open/rebuild).
+    /// 235 §5.5 / §9: delete `log.sqlite` (loses markers; state becomes `off` until next open/rebuild).
     #[method(name = "log_index_delete")]
     async fn log_index_delete(&self) -> RpcResult<LogIndexStatus>;
 }

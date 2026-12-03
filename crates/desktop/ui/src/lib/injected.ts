@@ -144,7 +144,7 @@ HIDDEN.task_graph = true
 CARD.child_stalled = 'child="'
 CARD.peer_state = 'child="'
 
-/** 201 R3-2 / 232 §6.6: the bare harness notes an endless or log-mode chat appends after a turn's input
+/** 201 R3-2 / 235 §6.6: the bare harness notes an endless or log-mode chat appends after a turn's input
  * (`endless_ext::ledger_note` / `input_note`), with the label their collapsed info line shows. With attributes the tag
  * stays the user's text. */
 export const HARNESS_NOTES = { ledger: 'Ledger updated', recall: 'Recalled from earlier', log_hits: 'Recalled from log', tools: 'Tools changed' } as const

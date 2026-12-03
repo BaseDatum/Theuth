@@ -1,4 +1,4 @@
-# 232 — Log mode: the raw event log as the memory
+# 235 — Log mode: the raw event log as the memory
 
 Status: design v1 · 2026-12-03 · not built · written against `cb5b051cf` (v2.36.0). A third memory mode beside `epochs` (07/11) and `endless` (201). Changes nothing about either of them or about any default. Reuses 201's frame, verbatim tail, trim, ledger and cache rules; replaces the summary tree with a searchable index over the raw log.
 
@@ -91,7 +91,7 @@ Exactly 201 §4: same keys (`tail_mode`, `tail_low_bytes`, `tail_high_bytes`, `t
 At a trim, the cut turns become one marker line per `marker_turns` (default 8) turns, built deterministically from `events` with no model call:
 
 ```
-<log seq="1200-1340" at="2026-12-03 08:41–09:02" turns="14">tools: shell×9, edit×4, read_file×6 · files: crates/agent/src/endless/pump.rs, docs/design/232-log-mode.md · errors: 2 (cargo test) · user: "keep the markers"</log>
+<log seq="1200-1340" at="2026-12-03 08:41–09:02" turns="14">tools: shell×9, edit×4, read_file×6 · files: crates/agent/src/endless/pump.rs, docs/design/235-log-mode.md · errors: 2 (cargo test) · user: "keep the markers"</log>
 ```
 
 - Fields: seq range, time range, turn count, tool histogram (top 5), files touched (from tool-call arguments: `path`, `paths`, `cwd`-relative shell targets where parseable; top 5), error count with the failing tool, and the first ≤ 80 chars of each user message in the range (truncated, not paraphrased — 201 D8).

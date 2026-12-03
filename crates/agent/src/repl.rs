@@ -1431,13 +1431,13 @@ pub struct Repl {
     /// Concept ids cells read in full since the loop last took them (`knowledge_get`, the
     /// relevant rows of `peek_memory`; 10 §7, 212 §4.3).
     pub(crate) knowledge_read: Vec<String>,
-    /// 232: the log index behind `log_*` in `cx.local` (set by the loop, like `status_cx`).
+    /// 235: the log index behind `log_*` in `cx.local` (set by the loop, like `status_cx`).
     pub(crate) log: Option<crate::log_index::LogIndex>,
-    /// 232 §7: isolated-memory session set when the desk has `isolated_memory`; `None` = all.
+    /// 235 §7: isolated-memory session set when the desk has `isolated_memory`; `None` = all.
     pub(crate) log_allowed: Option<Vec<SessionId>>,
-    /// 232: log tool calls made from cells this turn (for `log: turn`).
+    /// 235: log tool calls made from cells this turn (for `log: turn`).
     pub(crate) log_calls: u32,
-    /// 232: elapsed milliseconds of log tool calls made from cells this turn.
+    /// 235: elapsed milliseconds of log tool calls made from cells this turn.
     pub(crate) log_ms: u64,
 }
 

@@ -3753,7 +3753,7 @@ pub(crate) async fn ledger_notes(inner: &Inner, session: SessionId) -> Option<St
     Some(notes)
 }
 
-/// 201 §9 (P6a) / 232 §8: the status numbers (counts from the store, bytes from
+/// 201 §9 (P6a) / 235 §8: the status numbers (counts from the store, bytes from
 /// the frozen snapshot or current render in log mode); `None` when the ledger is off.
 async fn ledger_status(
     inner: &Inner,
@@ -4472,11 +4472,11 @@ pub(crate) async fn set_mode(
             })
         }
         MemoryMode::Log => {
-            // 232 B3: private (:memory:) stores never use the on-disk log index.
+            // 235 B3: private (:memory:) stores never use the on-disk log index.
             if store.is_private() {
                 anyhow::bail!("log mode needs the on-disk index; private sessions cannot use it");
             }
-            // 232 §10: stop any endless pump without deleting the summary tree.
+            // 235 §10: stop any endless pump without deleting the summary tree.
             if let Some(h) = inner.sessions.lock().get_mut(&session) {
                 h.cancel.cancel();
                 h.cancel = CancellationToken::new();

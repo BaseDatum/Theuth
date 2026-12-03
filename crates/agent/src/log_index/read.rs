@@ -1,4 +1,4 @@
-//! `log_read`: verbatim rows from sessions.sqlite (232 §6.3). Lane B.
+//! `log_read`: verbatim rows from sessions.sqlite (235 §6.3). Lane B.
 
 use std::fmt::Write as _;
 use std::path::Path;

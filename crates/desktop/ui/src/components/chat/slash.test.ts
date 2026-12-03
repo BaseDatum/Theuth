@@ -233,7 +233,7 @@ test('/endless is a hidden alias of /fractal: it runs, the popup lists only /fra
   expect(slashMenu('/en', null).map((c) => c.name)).not.toContain('/endless')
 })
 
-test('232 §D: /log switches an open session (off passes restore_previous: true), updates draft, and rejects bad args', async () => {
+test('235 §D: /log switches an open session (off passes restore_previous: true), updates draft, and rejects bad args', async () => {
   const set_session_memory = vi.fn()
     .mockResolvedValueOnce({ mode: 'log', view: [] })
     .mockResolvedValueOnce({ mode: 'endless', view: [] })

@@ -1,6 +1,6 @@
-# 232 — Log mode: lane contract
+# 235 — Log mode: lane contract
 
-Status: binding for the build lanes of design 232 (`docs/design/232-log-mode.md`). Committed with the module skeleton on `feat/232-log-mode`. Where this file and the design differ, **this file wins** (it records build decisions made after the design).
+Status: binding for the build lanes of design 235 (`docs/design/235-log-mode.md`). Committed with the module skeleton on `feat/235-log-mode`. Where this file and the design differ, **this file wins** (it records build decisions made after the design).
 
 ## Build decisions beyond the design
 
@@ -122,7 +122,7 @@ CREATE VIRTUAL TABLE events_tri USING fts5(text, content='events', content_rowid
 CREATE TABLE markers(sid INTEGER NOT NULL, n INTEGER NOT NULL, from_seq INTEGER NOT NULL, to_seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(sid, n));  -- body = serde_json of markers::Marker
 CREATE TABLE session_state(sid INTEGER PRIMARY KEY, previous_mode TEXT);
 ```
-`role`: 0 user, 1 assistant, 2 tool, 3 system. `kind`: `text | call | result | thinking | binary`. `at`: unix ms from `messages.at`. Extraction per design 232 §5.3 (`ThoughtSignature` not indexed; `ReasoningContent` → `thinking`; binary → `[image: name, N bytes]`). The extractor parses `body` with `serde_json` (not SQL json functions).
+`role`: 0 user, 1 assistant, 2 tool, 3 system. `kind`: `text | call | result | thinking | binary`. `at`: unix ms from `messages.at`. Extraction per design 235 §5.3 (`ThoughtSignature` not indexed; `ReasoningContent` → `thinking`; binary → `[image: name, N bytes]`). The extractor parses `body` with `serde_json` (not SQL json functions).
 
 ### A — `crate::store` (store.rs)
 ```rust
@@ -153,7 +153,7 @@ pub fn prefetch(conn: &rusqlite::Connection, session: runtime::SessionId, text: 
 // guard.rs
 /// Read-only SQL. Installs the authorizer (SELECT/READ on the temp views + base tables, allowlisted functions;
 /// denies ATTACH, PRAGMA, writes, load_extension), a progress handler aborting after cfg.query_ms, creates the
-/// temp views `events` and `sessions` of design 232 §6.4 (filtered to `allowed` when Some), caps rows/bytes.
+/// temp views `events` and `sessions` of design 235 §6.4 (filtered to `allowed` when Some), caps rows/bytes.
 pub fn query(conn: &mut rusqlite::Connection, sql: &str, allowed: Option<&[runtime::SessionId]>, cfg: &super::LogConfig) -> anyhow::Result<String>;
 
 // markers.rs  (pure; no I/O)
@@ -193,7 +193,7 @@ Args (schemars): `log_describe {}`; `log_search {q, scope?: "session"|"all"|<uui
 ### C1 — mode (`crate::endless::MemoryMode`, loop_.rs)
 - `MemoryMode::Log` with `as_str` `"log"`, `FromStr` accepting `"log"`.
 - `Agent::with_log(self, log: LogIndex) -> Self` beside `with_endless` (loop_.rs); field `log: Option<LogIndex>` on the shared struct (and repl.rs where `endless` is mirrored).
-- Frame per design 232 §3: system gets the `core.log` section (prompt_sections.rs), view = one `ViewBlock { text, mark: true }` per trim's marker batch (append-only), then the ledger snapshot as the last `ViewBlock { mark: false }`; tail and trim reuse `endless/tail.rs` and the 201 marks/cold rules; at a trim build markers from the cut turns (`markers::build`), `append_markers`, and coarsen (`replace_markers`) when the rendered view passes `view_bytes`.
+- Frame per design 235 §3: system gets the `core.log` section (prompt_sections.rs), view = one `ViewBlock { text, mark: true }` per trim's marker batch (append-only), then the ledger snapshot as the last `ViewBlock { mark: false }`; tail and trim reuse `endless/tail.rs` and the 201 marks/cold rules; at a trim build markers from the cut turns (`markers::build`), `append_markers`, and coarsen (`replace_markers`) when the rendered view passes `view_bytes`.
 - Direct tools in log mode: the four `log_*` (from session creation) + `ledger`; no `zoom/recall/date`. Dispatch in `run_tools` via `log_tools::run`.
 - Prefetch: `<log_hits>` note in the input block via `search::prefetch`, budget `prefetch_bytes`.
 - `set_memory`: `→ Log` (store previous mode via `set_previous_mode`; if over high mark, trim now and write markers), `Log → previous` (to `epochs`: markers rendered as the epoch head text; to `endless`: 201's switch-on path). Private sessions refuse (B3). External harness sessions refuse like endless.

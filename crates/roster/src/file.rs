@@ -67,7 +67,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         ));
     }
     let budget = fm.budget.as_deref().map_or(Ok(Budget::None), str::parse)?;
-    // 137 §10 / 232 §8: `memory: epochs | endless | log`, `fractal` (the product
+    // 137 §10 / 235 §8: `memory: epochs | endless | log`, `fractal` (the product
     // name) read as `endless` (`render` keeps writing `endless` for older engines);
     // `view_bytes` within the fold's range.
     let memory = trimmed(fm.memory)
@@ -512,7 +512,7 @@ mod tests {
             (Some(agent::MemoryMode::Epochs), Some(32_000))
         );
         assert_eq!(parse("ops", &render(&off)).unwrap(), off);
-        // 232 §8: `memory: log` parses and round-trips through `render`.
+        // 235 §8: `memory: log` parses and round-trips through `render`.
         let log = parse("ops", "---\nmemory: log\n---\nOps.").unwrap();
         assert_eq!(log.memory, Some(agent::MemoryMode::Log));
         assert_eq!(render(&log), "---\nmemory: log\n---\n\nOps.\n");

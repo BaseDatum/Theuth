@@ -105,7 +105,7 @@ pub struct Store {
     clock: Arc<replica::Clock>,
     /// Last logged `seq`, for shippers waiting on new rows (68 §6; `log_watch`).
     log_tx: Arc<tokio::sync::watch::Sender<i64>>,
-    /// 232: post-commit notice sink for the derived log index (never set on private stores).
+    /// 235: post-commit notice sink for the derived log index (never set on private stores).
     log_sink: Arc<parking_lot::RwLock<Option<crate::log_index::LogSink>>>,
     /// Bumped by every `harness_enqueue`, for shippers waiting on outbox rows (139 R2).
     harness_tx: Arc<tokio::sync::watch::Sender<u64>>,

@@ -198,7 +198,7 @@ pub trait TurnsApi {
         query: String,
         limit: Option<u8>,
     ) -> RpcResult<Vec<ViewLine>>;
-    /// 137 8.6 `/endless on|off` and 232 `/log on|off` over RPC; idle sessions only (error `busy`).
+    /// 137 8.6 `/endless on|off` and 235 `/log on|off` over RPC; idle sessions only (error `busy`).
     #[method(name = "set_session_memory", with_extensions)]
     async fn set_session_memory(
         &self,

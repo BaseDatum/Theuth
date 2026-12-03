@@ -6,7 +6,7 @@ import type { LogConfig, LogIndexState, LogIndexStatus } from '@/rpc/bindings/me
 
 export type { LogConfig, LogIndexState, LogIndexStatus }
 
-/** Design 232 §8: engine defaults for `agent.log`. */
+/** Design 235 §8: engine defaults for `agent.log`. */
 export const LOG_DEFAULTS: LogConfig = {
   index: true,
   trigram: true,
@@ -20,7 +20,7 @@ export const LOG_DEFAULTS: LogConfig = {
   query_bytes: 16_000,
 }
 
-/** Design 232 §8: validated min/max ranges for numeric `agent.log` keys. */
+/** Design 235 §8: validated min/max ranges for numeric `agent.log` keys. */
 export const LOG_RANGES = {
   index_cap_chars: [4_096, 1_048_576],
   marker_turns: [1, 64],

@@ -42,7 +42,7 @@ export const lineKey = (l: ViewLine, prefix = ''): string => `${prefix}${l.id}+$
 /** Bytes of the view as rendered (`id+n|text\n` per line, 137 §7.2). */
 export const viewBytes = (view: readonly ViewLine[]): number => view.reduce((n, l) => n + new TextEncoder().encode(l.text).length + lineKey(l).length + 2, 0)
 
-/** The badge's tooltip (137 §11.3, 232 §9): `Fractal context · view 61 KB · 71 lines · up to date` or `Log context · 4 markers · ready`. */
+/** The badge's tooltip (137 §11.3, 235 §9): `Fractal context · view 61 KB · 71 lines · up to date` or `Log context · 4 markers · ready`. */
 export function badgeTip(m: SessionMemory, logStatus?: LogIndexStatus): string {
   if (m.mode === 'log') {
     const state = logStatus ? logIndexStateLabel(logStatus).toLowerCase() : 'ready'
@@ -252,7 +252,7 @@ export const modelMutation = (api: Api, qc: QueryClient, session: string) => mem
 export const effortMutation = (api: Api, qc: QueryClient, session: string) => memoryMutation(qc, session, (effort: string | null) => api.set_session_compactor_effort(session, effort))
 /** 201 §4.2: this chat's own tail sizing (mode and its two marks); `null` = use the default again. */
 export const tailMutation = (api: Api, qc: QueryClient, session: string) => memoryMutation(qc, session, (tail: TailOverride | null) => api.set_session_tail(session, tail))
-/** 232 §9: switch the session's context mode (`epochs` | `endless` | `log`); idle sessions only. */
+/** 235 §9: switch the session's context mode (`epochs` | `endless` | `log`); idle sessions only. */
 export const modeMutation = (api: Api, qc: QueryClient, session: string) => ({
   mutationFn: (mode: MemoryMode) => routed(session, () => api.set_session_memory(session, mode)),
   onSuccess: (next: SessionMemory | undefined) => {
@@ -551,7 +551,7 @@ export function parseMarker(raw: string): { seq?: string; at?: string; turns?: s
   return { seq: attr('seq'), at: attr('at'), turns: attr('turns'), body: m[2]!.trim() }
 }
 
-/** Design 232 §9: log-mode header controls (mode picker + per-session tail sizing). */
+/** Design 235 §9: log-mode header controls (mode picker + per-session tail sizing). */
 function LogStats({ session, m }: { session: string; m: SessionMemory }) {
   const api = useApi()
   const qc = useQueryClient()
@@ -564,7 +564,7 @@ function LogStats({ session, m }: { session: string; m: SessionMemory }) {
   )
 }
 
-/** Design 232 §9: log-mode live strip — tail fill against marks, trims, coarsenings, index readiness, and ledger. */
+/** Design 235 §9: log-mode live strip — tail fill against marks, trims, coarsenings, index readiness, and ledger. */
 export function LogLive({ m, logStatus, ledgerBytes = ENDLESS_DEFAULTS.ledger_bytes }: { m: SessionMemory; logStatus?: LogIndexStatus; ledgerBytes?: number }) {
   const trims = m.generation ?? 0
   const coarsenings = m.view.filter((l) => l.level > 0).length
@@ -605,7 +605,7 @@ export function LogLive({ m, logStatus, ledgerBytes = ENDLESS_DEFAULTS.ledger_by
   )
 }
 
-/** Design 232 §9: log-mode view — deterministic markers (without `<log_hits>`) and recent log tool calls. */
+/** Design 235 §9: log-mode view — deterministic markers (without `<log_hits>`) and recent log tool calls. */
 export function LogView({ session, m }: { session: string; m: SessionMemory }) {
   const entries = useSessionField(session, 'entries')
   const markers = useMemo(

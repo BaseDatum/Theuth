@@ -842,7 +842,7 @@ impl Store {
             .collect()
     }
 
-    /// 232: timestamps (`messages.at`, RFC 3339 → UTC) for rows of `id` in `[from_seq, to_seq]`.
+    /// 235: timestamps (`messages.at`, RFC 3339 → UTC) for rows of `id` in `[from_seq, to_seq]`.
     pub async fn message_times_range(
         &self,
         id: SessionId,
@@ -866,7 +866,7 @@ impl Store {
         Ok(out)
     }
 
-    /// 232 §7: if `id` belongs to a desk with `isolated_memory: true`, return all
+    /// 235 §7: if `id` belongs to a desk with `isolated_memory: true`, return all
     /// session ids sharing that isolated memory lineage (roots + recursive descendants,
     /// always including `id`); otherwise `Ok(None)` (unrestricted). Fails closed (`Err`)
     /// if `memory_identity` fails.

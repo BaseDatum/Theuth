@@ -1,4 +1,4 @@
-//! `log.sqlite` schema and migrations (232 contract). Lane A.
+//! `log.sqlite` schema and migrations (235 contract). Lane A.
 
 use std::ffi::OsString;
 use std::fs;

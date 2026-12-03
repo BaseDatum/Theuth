@@ -497,7 +497,7 @@ export const SessionItem = memo(function SessionItem({
   running: boolean
   /** 137 §11.3: `SessionSummary.memory === 'endless'`; the ∞ glyph after the title. */
   endless: boolean
-  /** 232 §9: `SessionSummary.memory === 'log'`; compact `log` marker after the title. */
+  /** 235 §9: `SessionSummary.memory === 'log'`; compact `log` marker after the title. */
   log?: boolean
   /** External ACP harness name (`SessionSummary.agent`), or `null`/`undefined` for native theuth sessions. */
   agent?: string | null

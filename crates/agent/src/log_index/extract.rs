@@ -1,4 +1,4 @@
-//! `messages.body` → `events` rows (232 §5.3). Lane A.
+//! `messages.body` → `events` rows (235 §5.3). Lane A.
 
 use std::path::Path;
 
@@ -310,7 +310,7 @@ fn binary_sizes(source: Option<&Value>) -> (usize, usize) {
 }
 
 /// Format `ToolCall` as `fn_name` + newline + `fn_arguments` pretty-printed one level,
-/// with long string values cut at 4,000 chars head ⅔ / tail ⅓ (232 §5.3).
+/// with long string values cut at 4,000 chars head ⅔ / tail ⅓ (235 §5.3).
 fn format_tool_call(fn_name: &str, args: &Value, seq: i64) -> String {
     let mut out = String::from(fn_name);
     match args {
@@ -349,7 +349,7 @@ fn format_tool_call(fn_name: &str, args: &Value, seq: i64) -> String {
 }
 
 /// Cut `s` to at most `cap_chars` characters, preserving head ⅔ and tail ⅓ with the
-/// standard `[… N chars cut — log_read seq S for all]` marker (232 §5.3).
+/// standard `[… N chars cut — log_read seq S for all]` marker (235 §5.3).
 pub fn cut_head_tail(s: &str, cap_chars: usize, seq: i64) -> String {
     if cap_chars == 0 {
         let total = s.chars().count();

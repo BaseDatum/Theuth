@@ -494,7 +494,7 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
       toast(m.mode === 'endless' ? 'Fractal context on' : 'Fractal context off: back to epochs')
       return
     }
-    // 232 §8/§10: `/log on|off` — `off` passes `restore_previous: true` so the engine returns to the previous mode (fallback epochs).
+    // 235 §8/§10: `/log on|off` — `off` passes `restore_previous: true` so the engine returns to the previous mode (fallback epochs).
     case '/log': {
       if (sub !== 'on' && sub !== 'off') throw new Error(`/log: expected on|off, got ${JSON.stringify(sub)}`)
       requireNative(session, 'sessionMemory')

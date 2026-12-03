@@ -522,7 +522,7 @@ pub struct SetMemoryNow {
     pub mode: MemoryMode,
     /// R1-D6: which parts become units (`Meeting` for a meeting session); fixed at switch-on.
     pub filter: UnitFilter,
-    /// 232 B5: `/log off` — restore the session's previous mode (fallback `epochs`).
+    /// 235 B5: `/log off` — restore the session's previous mode (fallback `epochs`).
     pub restore_previous: bool,
 }
 
@@ -541,7 +541,7 @@ pub struct ContextItemsNow;
 /// supervisor then answers from the store.
 pub struct ContextBreakdownNow;
 
-/// `ask` → `LogLiveSnapshot` (232 §9): live log-mode counters, tail bytes and
+/// `ask` → `LogLiveSnapshot` (235 §9): live log-mode counters, tail bytes and
 /// per-marker coarsening levels for `SessionMemoryQuery`. Answers even while a
 /// turn runs because `Turn` mirrors updates into `Shared::log_live`.
 pub struct LogMemoryNow;
@@ -738,7 +738,7 @@ pub struct SessionState {
     /// a state rebuilt from the store): the next endless turn trims it to the
     /// generation's `first_seq`.
     pub tail_gen: Option<u32>,
-    /// 232: live log-mode state (persisted markers, append-only trim batches,
+    /// 235: live log-mode state (persisted markers, append-only trim batches,
     /// ledger snapshot, generation); `None` before the first log-mode turn or
     /// after a frame install / mode switch.
     pub log_state: Option<LogState>,
@@ -850,7 +850,7 @@ impl SessionState {
     }
 }
 
-/// 232: per-session in-memory log-mode state carried across turns.
+/// 235: per-session in-memory log-mode state carried across turns.
 #[derive(Clone, Debug)]
 pub struct LogState {
     /// Current generation number (1 before any trim; bumped on each trim / coarsen).
@@ -874,7 +874,7 @@ pub struct LogState {
     pub coarsenings: u32,
 }
 
-/// 232 §9: live snapshot of a session's log-mode counters and coarsening levels
+/// 235 §9: live snapshot of a session's log-mode counters and coarsening levels
 /// mirrored from [`LogState`] for [`LogMemoryNow`] / `SessionMemoryQuery`.
 #[derive(Clone, Debug, Default)]
 pub struct LogLiveSnapshot {
@@ -1111,10 +1111,10 @@ struct Shared {
     /// 137: the endless memory service; `None` in tests built without one
     /// (the session then runs the epochs frame whatever `sessions.memory` says).
     endless: Option<Endless>,
-    /// 232: the log index service (`log.sqlite`); `None` in tests built without one
+    /// 235: the log index service (`log.sqlite`); `None` in tests built without one
     /// or when log indexing is disabled.
     log: Option<crate::log_index::LogIndex>,
-    /// 232 §9: live log-mode counters/levels mirrored from `LogState` for `SessionMemoryQuery`.
+    /// 235 §9: live log-mode counters/levels mirrored from `LogState` for `SessionMemoryQuery`.
     log_live: Arc<parking_lot::RwLock<LogLiveSnapshot>>,
     /// 137 R1-D1: a theuth-native child whose parent is endless — its first
     /// message opened with the parent's view, its prompt says so.
@@ -1333,7 +1333,7 @@ impl Session {
         self
     }
 
-    /// 232: the log index this session's turns consult (the supervisor).
+    /// 235: the log index this session's turns consult (the supervisor).
     pub(crate) fn with_log(mut self, log: crate::log_index::LogIndex) -> Self {
         self.shared.log = Some(log);
         self
@@ -3549,13 +3549,13 @@ struct Turn {
     refusal_trimmed: bool,
     /// 201 §11 (P5): `zoom` / `recall` / `date` are in this turn's tool list.
     endless_listed: bool,
-    /// 232 §6: `log_describe` / `log_search` / `log_read` / `log_query` (+ `ledger`)
+    /// 235 §6: `log_describe` / `log_search` / `log_read` / `log_query` (+ `ledger`)
     /// are in this turn's direct tool list.
     log_listed: bool,
-    /// 232 §12: count and elapsed milliseconds of log tool calls this turn (for `log: turn`).
+    /// 235 §12: count and elapsed milliseconds of log tool calls this turn (for `log: turn`).
     log_calls: u32,
     log_ms: u64,
-    /// 232 §12: token totals reported this turn (for `log: turn`).
+    /// 235 §12: token totals reported this turn (for `log: turn`).
     log_cache_read: u32,
     log_cache_write: u32,
     log_prompt: u32,
@@ -3642,7 +3642,7 @@ struct Turn {
     cells_on: bool,
 }
 
-/// What an endless or log-mode turn carries from `Turn::endless_start` (137 §7.3, §8.1, 232 §3).
+/// What an endless or log-mode turn carries from `Turn::endless_start` (137 §7.3, §8.1, 235 §3).
 struct EndlessView {
     /// Which memory mode produced this view (`Endless` or `Log`).
     mode: MemoryMode,
@@ -3670,7 +3670,7 @@ struct EndlessView {
     trimmed: bool,
 }
 
-/// What [`Turn::endless_view`] hands [`Turn::endless_start`] (201 §4, 232 §3).
+/// What [`Turn::endless_view`] hands [`Turn::endless_start`] (201 §4, 235 §3).
 struct TurnView {
     mode: MemoryMode,
     render: ViewRender,
@@ -3694,7 +3694,7 @@ fn view_note(folded: u32) -> String {
     format!("context: {folded} older unsummarized lines were folded to fit (recall searches them)")
 }
 
-/// 232 §4.2: render a batch of markers into one newline-joined block.
+/// 235 §4.2: render a batch of markers into one newline-joined block.
 fn render_marker_batch(
     ms: &[crate::log_index::markers::Marker],
     cfg: &crate::log_index::LogConfig,
@@ -3705,7 +3705,7 @@ fn render_marker_batch(
         .join("\n")
 }
 
-/// 232 §9: mirror [`crate::log_index::markers::coarsen`] on the parallel
+/// 235 §9: mirror [`crate::log_index::markers::coarsen`] on the parallel
 /// coarsening-level vector (`0` = uncoarsened, `> 0` = coarsened).
 fn coarsen_levels(levels: &[u8], factor: usize) -> Vec<u8> {
     if levels.len() < 2 || factor <= 1 {
@@ -3726,7 +3726,7 @@ fn coarsen_levels(levels: &[u8], factor: usize) -> Vec<u8> {
     out
 }
 
-/// 232 §4.2: repeatedly coarsen the oldest half (factor 4) until the rendered
+/// 235 §4.2: repeatedly coarsen the oldest half (factor 4) until the rendered
 /// markers fit `target_bytes` or no further merge is possible. Returns `Some`
 /// with the coarsened markers and their levels only when at least one merge occurred.
 fn coarsen_markers_to_fit(
@@ -3757,7 +3757,7 @@ fn coarsen_markers_to_fit(
     (cur.len() < ms.len()).then_some((cur, cur_levels))
 }
 
-/// 232 §9: populate a `MemoryMode::Log` [`crate::endless::SessionMemory`] with
+/// 235 §9: populate a `MemoryMode::Log` [`crate::endless::SessionMemory`] with
 /// rendered marker [`crate::endless::ViewLine`]s (coarsened markers carry
 /// `level > 0`), `generation` (= trims), `tail_bytes` (from live state or
 /// persisted tail), and `view_bytes` (from `LogConfig`).
@@ -5191,7 +5191,7 @@ impl Turn {
         }
     }
 
-    /// 201 §10/§11 (P6b) / 232 §6.6: after the turn's input, beside the `<ledger>`
+    /// 201 §10/§11 (P6b) / 235 §6.6: after the turn's input, beside the `<ledger>`
     /// note: a `<tools>` note naming the tools added since the request's
     /// tool part was frozen (callable through the runtime now) and, 206,
     /// those switched off for this chat since (told once), and the
@@ -5953,7 +5953,7 @@ impl Turn {
         })
     }
 
-    /// The view this turn opens with and the tail it carries (201 §4, 232 §3):
+    /// The view this turn opens with and the tail it carries (201 §4, 235 §3):
     /// the generation in force, trimmed first when due; the test hook's view in
     /// tests (no trim); `None` when the session does not run the endless or log
     /// frame (epochs, a meeting-filtered tree, a backfill, an error).
@@ -5973,7 +5973,7 @@ impl Turn {
             });
         }
         let id = self.shared.id;
-        // 232 §3: Log mode frame (raw event log + append-only markers + ledger below).
+        // 235 §3: Log mode frame (raw event log + append-only markers + ledger below).
         if let Some(log) = self.log_enabled()
             && self.shared.store.session_memory(id).await.ok() == Some(MemoryMode::Log)
         {
@@ -6003,7 +6003,7 @@ impl Turn {
         }
     }
 
-    /// 232: `EndlessConfig` in force (live from the service when attached, else boot config).
+    /// 235: `EndlessConfig` in force (live from the service when attached, else boot config).
     fn endless_cfg(&self) -> crate::endless::EndlessConfig {
         self.shared
             .endless
@@ -6012,7 +6012,7 @@ impl Turn {
             .unwrap_or_else(|| self.shared.cfg.endless.clone())
     }
 
-    /// 232: returns the `LogIndex` when this session is eligible for log mode
+    /// 235: returns the `LogIndex` when this session is eligible for log mode
     /// (on-disk, non-private, chat, not meeting-filtered).
     fn log_enabled(&self) -> Option<crate::log_index::LogIndex> {
         if self.shared.store.is_private()
@@ -6025,7 +6025,7 @@ impl Turn {
         self.shared.log.clone()
     }
 
-    /// 232 §8: tail marks `(low, high)` in bytes for a log-mode session, reusing
+    /// 235 §8: tail marks `(low, high)` in bytes for a log-mode session, reusing
     /// 201's `agent.endless.tail_*`, agent tail overrides and per-session override.
     async fn log_tail_marks(&self, allowance: usize) -> (u32, u32) {
         let meta_tail = self
@@ -6045,7 +6045,7 @@ impl Turn {
             .tail_marks(allowance as u64)
     }
 
-    /// 232 §7: allowed session set for `log_*` tools when this session's desk has
+    /// 235 §7: allowed session set for `log_*` tools when this session's desk has
     /// `isolated_memory: true`; fails closed to `Some(vec![session])` on lookup error.
     async fn log_allowed(&self) -> Option<Vec<SessionId>> {
         match self
@@ -6062,7 +6062,7 @@ impl Turn {
         }
     }
 
-    /// 232 §8 / 201 §9: update and render the ledger snapshot at a log-mode trim
+    /// 235 §8 / 201 §9: update and render the ledger snapshot at a log-mode trim
     /// (or initial generation), with `ledger_suggestions` forced off.
     async fn log_ledger_snapshot(
         &self,
@@ -6118,7 +6118,7 @@ impl Turn {
                 text,
             })
             .collect();
-        // 232 §8: ledger_suggestions is always off in log mode (no summary model).
+        // 235 §8: ledger_suggestions is always off in log mode (no summary model).
         ledger.trim(&scans, generation, false);
         ledger.mirror_todos(&todos, generation);
         if let Err(e) = self
@@ -6132,7 +6132,7 @@ impl Turn {
         Some(ledger.render(cfg.ledger_bytes as usize))
     }
 
-    /// 232 / 201 §9: apply one `ledger` tool op directly for a log-mode session.
+    /// 235 / 201 §9: apply one `ledger` tool op directly for a log-mode session.
     async fn log_ledger_op(&self, op: &crate::endless::ledger::Op) -> Result<String, String> {
         let cfg = self.endless_cfg().clamped();
         if !cfg.ledger {
@@ -6157,7 +6157,7 @@ impl Turn {
         Ok(note)
     }
 
-    /// 232 / 201 §9: take queued `<ledger>` change notes for a log-mode session.
+    /// 235 / 201 §9: take queued `<ledger>` change notes for a log-mode session.
     async fn take_log_ledger_notes(&self) -> Option<String> {
         let id = self.shared.id;
         let body = self.shared.store.endless_ledger(id).await.ok()??;
@@ -6174,7 +6174,7 @@ impl Turn {
         Some(notes)
     }
 
-    /// 232 B4: build deterministic markers from cut `(seq, ChatMessage)` spans in memory.
+    /// 235 B4: build deterministic markers from cut `(seq, ChatMessage)` spans in memory.
     async fn build_markers_for_cut(
         &self,
         cut_spans: &[&[(i64, ChatMessage)]],
@@ -6244,7 +6244,7 @@ impl Turn {
         crate::log_index::markers::build(&turns, cfg)
     }
 
-    /// 232 §9: mirror current `LogState` and verbatim tail bytes into
+    /// 235 §9: mirror current `LogState` and verbatim tail bytes into
     /// `Shared::log_live` so `SessionMemoryQuery` stays fresh during turns.
     fn sync_log_live(&self) {
         if let Some(ls) = self.state.log_state.as_ref() {
@@ -6252,7 +6252,7 @@ impl Turn {
         }
     }
 
-    /// 232 §3/§4: load or initialize log-mode state, align `history` to the tail,
+    /// 235 §3/§4: load or initialize log-mode state, align `history` to the tail,
     /// trim at this turn boundary when due, append markers (and coarsen past `view_bytes`),
     /// and return the view with markers (`mark: true`) above the ledger snapshot (`mark: false`).
     async fn log_tail(
@@ -6554,7 +6554,7 @@ impl Turn {
         })
     }
 
-    /// 137G G5 / 232: the turn's request was refused as too long (`prompt` >
+    /// 137G G5 / 235: the turn's request was refused as too long (`prompt` >
     /// `window`, the provider's count or the G1 preflight's): in endless mode
     /// re-render the view at `window / prompt × 0.85` of its budget; in log
     /// mode coarsen markers once. `false` when there is no view to shrink or
@@ -6673,7 +6673,7 @@ impl Turn {
         }
     }
 
-    /// 201 §4.3 "In turn" (P5) / 232 §4.1: this turn may trim its tail at a
+    /// 201 §4.3 "In turn" (P5) / 235 §4.1: this turn may trim its tail at a
     /// round boundary — a chat on the endless or log frame of the real
     /// service, not already cut by 07 §8.5 this turn (the head is in place then).
     fn in_turn_trim_on(&self) -> bool {
@@ -6707,7 +6707,7 @@ impl Turn {
             + crate::endless::tail::bytes(&self.state.history)
     }
 
-    /// 201 §4.3 "In turn" (P5) / 232 §4.1: cut the tail's oldest whole rounds
+    /// 201 §4.3 "In turn" (P5) / 235 §4.1: cut the tail's oldest whole rounds
     /// down to the low mark ([`crate::endless::tail::trim_rounds`]: a call stays
     /// with its results, the current round stays), then start and freeze the next
     /// generation (or append markers in log mode) exactly as a turn-boundary trim
@@ -6797,7 +6797,7 @@ impl Turn {
         true
     }
 
-    /// 232 §4.1: in-turn trim for log mode — cuts oldest whole rounds via
+    /// 235 §4.1: in-turn trim for log mode — cuts oldest whole rounds via
     /// `tail::trim_rounds`, builds and persists markers from the cut spans,
     /// coarsens if past `view_bytes`, and updates the view in place.
     async fn log_trim_in_turn(&mut self, why: &'static str, fit: Option<u64>) -> bool {
@@ -6821,7 +6821,7 @@ impl Turn {
             return false;
         }
         let log_cfg = log.config();
-        // 232 §4.1: determine the contiguous cut boundary so markers never
+        // 235 §4.1: determine the contiguous cut boundary so markers never
         // overlap and a retained opener is never lost across restarts.
         // - If `opener = Some((s, e))` and `e == cut.keep_from`, only `[..s]`
         //   was cut and the whole current turn `[s..]` remains intact in the tail.
@@ -6983,7 +6983,7 @@ impl Turn {
                 .is_some_and(|e| e.served(self.shared.id))
     }
 
-    /// 232 §12: per-turn summary line for log-mode turns (`log: turn`).
+    /// 235 §12: per-turn summary line for log-mode turns (`log: turn`).
     fn log_turn_summary(&self) {
         let Some(v) = self.view.as_ref().filter(|v| v.mode == MemoryMode::Log) else {
             return;
@@ -7184,7 +7184,7 @@ impl Turn {
             .unwrap_or_default();
         let local_ok =
             |name: &str| !locals.iter().any(|n| n == name) || admitted.iter().any(|n| n == name);
-        // 232 §6: log-mode sessions promote the four `log_*` tools (+ `ledger`) to
+        // 235 §6: log-mode sessions promote the four `log_*` tools (+ `ledger`) to
         // direct tools from session creation, never `zoom`/`recall`/`date`.
         let stored_mode = self
             .shared
@@ -7216,7 +7216,7 @@ impl Turn {
         } else if contact {
             frame::contact_baseline(identity.as_deref(), self.view.is_none())
         } else {
-            // 137 §7.3 / 232 §3: an endless or log turn's system prompt carries no date
+            // 137 §7.3 / 235 §3: an endless or log turn's system prompt carries no date
             // (the input's `<time …/>` stamp does) and ends with VIEW_DOC / LOG_DOC,
             // so it is byte-identical across turns and days.
             let endless = self.view.is_some();
@@ -7285,7 +7285,7 @@ impl Turn {
                 self.runtime_names.insert(s.name.clone());
             }
         }
-        // 137 §9 / 232 §4.3: LOG_DOC (log mode) or VIEW_DOC (endless) closes the
+        // 137 §9 / 235 §4.3: LOG_DOC (log mode) or VIEW_DOC (endless) closes the
         // system prompt (constant bytes).
         if self.log_listed {
             let log_doc = prompt_state.resolve("core.log", frame::LOG_DOC);
@@ -7331,7 +7331,7 @@ impl Turn {
             specs.push(advisor::consult::spec());
             specs.sort_by(|a, b| a.name.cmp(&b.name));
         }
-        // 232 §6: in log mode, direct tools = the four `log_*` + `ledger` (never
+        // 235 §6: in log mode, direct tools = the four `log_*` + `ledger` (never
         // `zoom`/`recall`/`date`), defined from session creation.
         if self.log_listed {
             let ledger = self.endless_cfg().ledger;
@@ -10032,7 +10032,7 @@ impl Turn {
                     }
                 }
             }
-            // R3-1 / 232: a zoomed artefact's or log_read binary's scratch copy is now in the part.
+            // R3-1 / 235: a zoomed artefact's or log_read binary's scratch copy is now in the part.
             endless_tools::discard(&call.fn_name, &out.files).await;
             if log_tools::is_local(&call.fn_name) {
                 log_tools::discard(out);
@@ -10376,7 +10376,7 @@ impl Turn {
         .await
     }
 
-    /// `/endless on|off` and `/log on|off` between turns (137 §8.6, 232 §10).
+    /// `/endless on|off` and `/log on|off` between turns (137 §8.6, 235 §10).
     /// `Epochs` installs the endless view or log markers as the next epoch's head;
     /// `Log` stores the previous mode (B5), refuses private sessions (B3), and trims
     /// immediately if the transcript exceeds the high mark; `restore_previous` returns
@@ -10407,7 +10407,7 @@ impl Turn {
                 Ordering::Relaxed,
             );
         }
-        // 232 B3: private (:memory:) stores cannot use the on-disk log index.
+        // 235 B3: private (:memory:) stores cannot use the on-disk log index.
         if mode == MemoryMode::Log
             && (self.shared.store.is_private() || self.shared.resources.is_private())
         {
@@ -10476,7 +10476,7 @@ impl Turn {
             self.state.log_state = None;
             self.state.last_view = None;
             *self.shared.log_live.write() = LogLiveSnapshot::default();
-            // 232 §10: if the transcript already exceeds the high mark, trim now and write markers.
+            // 235 §10: if the transcript already exceeds the high mark, trim now and write markers.
             match self.log_tail(&log, allowance, false, false).await {
                 Ok(v) if v.trimmed => {
                     self.generation_reset().await;

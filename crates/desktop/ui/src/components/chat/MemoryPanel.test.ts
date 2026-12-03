@@ -429,7 +429,7 @@ test('201: an older engine without ledger, zooms or tools_pending renders none o
   expect(html).not.toContain('tool-list change')
 })
 
-test('232 §9: log mode badge, tooltip, markers (without log_hits), tail fill, trims/coarsenings, index readiness, and mode switch', async () => {
+test('235 §9: log mode badge, tooltip, markers (without log_hits), tail fill, trims/coarsenings, index readiness, and mode switch', async () => {
   const marker1 = { ...line(0, 8, '<log seq="1-16" at="2026-12-03 08:41–09:02" turns="8">tools: read_file×4 · user: "check build"</log>\n<log_hits>secret prefetch snippet</log_hits>'), level: 0 }
   const marker2 = { ...line(8, 32, '<log seq="17-64" turns="32">tools: edit×6 · errors: 1 (cargo test)</log>'), level: 1 }
   const logMemory: SessionMemory = { ...memory, mode: 'log', view: [marker1, marker2], generation: 3, tail_mode: 'fixed', tail_low: 24_000, tail_high: 64_000, tail_bytes: 36_000 }

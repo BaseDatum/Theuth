@@ -1513,13 +1513,13 @@ pub struct EndlessRecall {
     pub limit: Option<u8>,
 }
 
-/// `ask` → `Result<SessionMemory, String>` (137 §8.6 `/endless on|off`, 232 `/log on|off`):
+/// `ask` → `Result<SessionMemory, String>` (137 §8.6 `/endless on|off`, 235 `/log on|off`):
 /// idle sessions only (`Err("busy")`). `endless` starts the backfill; `epochs`
 /// writes the view as the next epoch's head and stops the pump; `log` switches
 /// to raw-log mode with deterministic markers. `filter` (R1-D6) is fixed at
 /// switch-on: `All` for chats and desks, `Meeting` for a meeting session
 /// (transcript batches and topic/brief calls only). When `restore_previous` is
-/// true (`/log off`, 232 B5), the session returns to its previous mode
+/// true (`/log off`, 235 B5), the session returns to its previous mode
 /// (stored in `log.sqlite`, fallback `epochs`).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SetSessionMemory {
@@ -1530,7 +1530,7 @@ pub struct SetSessionMemory {
     /// Which parts become units.
     #[serde(default)]
     pub filter: UnitFilter,
-    /// 232 B5 (`/log off`): restore the session's previous mode instead of `mode`.
+    /// 235 B5 (`/log off`): restore the session's previous mode instead of `mode`.
     #[serde(default)]
     pub restore_previous: bool,
 }
@@ -1602,11 +1602,11 @@ pub struct SetEndlessSettings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EndlessConfigChanged(pub EndlessConfig);
 
-/// `ask` → `Result<LogConfig, String>` (232 §8): the live `agent.log` section.
+/// `ask` → `Result<LogConfig, String>` (235 §8): the live `agent.log` section.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct GetLogSettings;
 
-/// `ask` → `Result<LogConfig, String>` (232 §8): validate, persist every
+/// `ask` → `Result<LogConfig, String>` (235 §8): validate, persist every
 /// `agent.log.*` key to `config.yaml` and apply it live. Returns what was stored.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SetLogSettings {
@@ -1618,16 +1618,16 @@ pub struct SetLogSettings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LogConfigChanged(pub LogConfig);
 
-/// `ask` → `Result<LogIndexStatus, String>` (232 §9): current `log.sqlite` index status.
+/// `ask` → `Result<LogIndexStatus, String>` (235 §9): current `log.sqlite` index status.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct GetLogIndexStatus;
 
-/// `ask` → `Result<LogIndexStatus, String>` (232 §5.4 / §9): rebuild `log.sqlite`
+/// `ask` → `Result<LogIndexStatus, String>` (235 §5.4 / §9): rebuild `log.sqlite`
 /// atomically from `sessions.sqlite`, keeping markers and session state.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct RebuildLogIndex;
 
-/// `ask` → `Result<LogIndexStatus, String>` (232 §5.5 / §9): delete `log.sqlite`
+/// `ask` → `Result<LogIndexStatus, String>` (235 §5.5 / §9): delete `log.sqlite`
 /// (state becomes `Off` until next open/rebuild).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct DeleteLogIndex;
@@ -4719,7 +4719,7 @@ pub struct AgentConfig {
     pub openrouter: OpenRouterConfig,
     /// Endless memory mode defaults and compactor settings (137 §11.1).
     pub endless: EndlessConfig,
-    /// Log memory mode and derived index settings (232 §8).
+    /// Log memory mode and derived index settings (235 §8).
     pub log: LogConfig,
     /// 155 §3.5: the ACP child stall thresholds (D3).
     pub activity: ActivityConfig,

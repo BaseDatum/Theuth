@@ -1,4 +1,4 @@
-//! `agent.log` settings (232 §8). Lane A.
+//! `agent.log` settings (235 §8). Lane A.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ pub const QUERY_ROWS_RANGE: (u32, u32) = (10, 2_000);
 /// Allowed inclusive range for [`LogConfig::query_bytes`].
 pub const QUERY_BYTES_RANGE: (u32, u32) = (2_000, 64_000);
 
-/// Settings under `agent.log` (232 §8). All optional in `config.yaml`, applied live.
+/// Settings under `agent.log` (235 §8). All optional in `config.yaml`, applied live.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(default)]

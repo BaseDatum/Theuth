@@ -438,7 +438,7 @@ export const LOG_FIELDS: readonly (readonly [LogNumericKey, string, string, stri
   ['query_bytes', 'Query result cap', 'Query result cap (bytes)', 'Maximum size of any one log tool result, in bytes. 2000–64000, default 16000.', ...LOG_RANGES.query_bytes],
 ]
 
-/** Design 232 §8–§9: Settings › Context › Log — the ten `agent.log` keys, index status, and Rebuild / Delete controls. */
+/** Design 235 §8–§9: Settings › Context › Log — the ten `agent.log` keys, index status, and Rebuild / Delete controls. */
 function LogSection() {
   const api = useApi()
   const qc = useQueryClient()

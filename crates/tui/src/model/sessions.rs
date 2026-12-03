@@ -421,7 +421,7 @@ impl Model {
         send(tx, command);
     }
 
-    /// `/log [on|off|status]` (232 §8 / B5): turn log memory mode on, restore the
+    /// `/log [on|off|status]` (235 §8 / B5): turn log memory mode on, restore the
     /// session's previous mode (`off`), or show the current memory state.
     pub(super) fn log_cmd(&mut self, arg: &str, tx: &UnboundedSender<Command>) {
         let Some(session) = self.session else {
