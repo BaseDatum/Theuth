@@ -1,0 +1,2232 @@
+//! Durable terminal history recorder (design 232 §2).
+//!
+//! Writes scrubbed `raw.log` (compressed to `raw.log.zst` on close), rendered
+//! & post-scrubbed `plain.txt`, and actor-attributed `events.jsonl` under
+//! `<data_dir>/terminals/<ulid>/`, reporting metadata checkpoints and
+//! finalization through [`crate::Journal`].
+
+use std::borrow::Cow;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use runtime::SessionId;
+use tokio::sync::Semaphore;
+
+use crate::pty::{Key, Mark, MarkKind};
+#[cfg(not(target_os = "ios"))]
+use crate::render::{IncrementalRenderer, RenderOptions};
+// 232-MIRROR(L2): remove `TerminalJournalMirror` import once L1 merges §2 into `crate::Journal`.
+use crate::terminal_history::{
+    Actor, OscMarkKind, TerminalEvent, TerminalFinalize, TerminalHistoryConfig, TerminalKind,
+    TerminalJournalMirror, TerminalRecord, TerminalRecordId, TerminalState, events_jsonl_path,
+    plain_txt_path, raw_log_path, raw_zst_path, terminal_dir,
+};
+
+/// Maximum concurrent background `vt100` plain-text renders across the process (232 §2.5).
+const MAX_CONCURRENT_RENDERS: usize = 2;
+
+/// Idle flush timeout for the streaming overlap-scrubber carry buffer (232 §2.4).
+pub(crate) const CARRY_IDLE_FLUSH: Duration = Duration::from_millis(250);
+
+/// Idle render trigger interval for active PTYs (232 §2.5).
+pub(crate) const RENDER_IDLE_DELAY: Duration = Duration::from_secs(5);
+
+/// Maximum overlap carry buffer cap in bytes (232 §2.4).
+const MAX_CARRY_BYTES: usize = 4096;
+
+/// Scrollback kept inside the background `IncrementalRenderer`.
+#[cfg(not(target_os = "ios"))]
+const RENDER_SCROLLBACK: usize = 10_000;
+
+static RENDER_SEMAPHORE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_RENDERS)));
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Create a directory (and parents) with `0o700` permissions on the leaf on Unix.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Open a file with `0o600` mode on Unix.
+fn open_private(path: &Path, create_new: bool, append: bool) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true);
+    if create_new {
+        opts.create_new(true);
+    } else if append {
+        opts.create(true).append(true);
+    } else {
+        opts.create(true).truncate(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+/// Streaming overlap-window scrubber for durable `raw.log` writes (232 §2.4).
+///
+/// Holds up to `min(max_literal_len + 3, 4096)` trailing bytes so a vault secret
+/// split across two PTY read chunks is still detected and replaced before hitting
+/// disk. Flushes on idle timeout ([`CARRY_IDLE_FLUSH`]) or EOF/close.
+#[derive(Default)]
+pub(crate) struct OverlapScrubber {
+    carry: Vec<u8>,
+    last_push: Option<Instant>,
+}
+
+impl OverlapScrubber {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.carry.is_empty()
+    }
+
+    pub(crate) fn idle_for(&self) -> Option<Duration> {
+        self.last_push.map(|t| t.elapsed())
+    }
+
+    /// Push `chunk` using the globally installed [`crate::secrets`] vault.
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        self.push_with(
+            chunk,
+            crate::secrets::max_literal_len(),
+            &crate::secrets::redact_spans,
+            &crate::secrets::redact,
+        )
+    }
+
+    /// Flush all buffered bytes using the globally installed [`crate::secrets`] vault.
+    pub(crate) fn flush(&mut self) -> Vec<u8> {
+        self.flush_with(&crate::secrets::redact)
+    }
+
+    /// Injectable version of [`Self::push`] for deterministic unit tests.
+    pub(crate) fn push_with(
+        &mut self,
+        chunk: &[u8],
+        max_literal_len: usize,
+        redact_spans: &dyn Fn(&str) -> Vec<Range<usize>>,
+        redact: &dyn Fn(&str) -> Cow<'_, str>,
+    ) -> Vec<u8> {
+        if chunk.is_empty() {
+            return Vec::new();
+        }
+        self.last_push = Some(Instant::now());
+        let carry_cap = if max_literal_len == 0 {
+            0
+        } else {
+            (max_literal_len.saturating_add(3)).min(MAX_CARRY_BYTES)
+        };
+        if carry_cap == 0 {
+            if self.carry.is_empty() {
+                let text = String::from_utf8_lossy(chunk);
+                return match redact(&text) {
+                    Cow::Owned(clean) => clean.into_bytes(),
+                    Cow::Borrowed(_) => chunk.to_vec(),
+                };
+            }
+            self.carry.extend_from_slice(chunk);
+            return self.flush_with(redact);
+        }
+
+        self.carry.extend_from_slice(chunk);
+        if self.carry.len() <= carry_cap {
+            return Vec::new();
+        }
+        let mut cut = self.carry.len() - carry_cap;
+        // Align `cut` to a UTF-8 char boundary so we never split a multi-byte char.
+        while cut > 0 && (self.carry[cut] & 0xC0) == 0x80 {
+            cut -= 1;
+        }
+        if cut == 0 {
+            return Vec::new();
+        }
+
+        let text = String::from_utf8_lossy(&self.carry);
+        match text {
+            Cow::Borrowed(s) => {
+                // Adjust `cut` if a match straddles the cut boundary. Because
+                // `carry_cap >= max_literal_len + 3`, any secret starting before
+                // `cut` is already completely contained within `s`.
+                for span in redact_spans(s) {
+                    if span.start < cut && span.end > cut {
+                        if span.start > 0 {
+                            cut = span.start;
+                        } else {
+                            cut = span.end.min(self.carry.len());
+                        }
+                        break;
+                    }
+                }
+                if cut == 0 {
+                    return Vec::new();
+                }
+                let out = match redact(&s[..cut]) {
+                    Cow::Owned(clean) => clean.into_bytes(),
+                    Cow::Borrowed(orig) => orig.as_bytes().to_vec(),
+                };
+                self.carry.drain(..cut);
+                out
+            }
+            Cow::Owned(lossy) => {
+                let lossy_cut = String::from_utf8_lossy(&self.carry[..cut]).len();
+                let crosses = redact_spans(&lossy)
+                    .into_iter()
+                    .any(|span| span.start < lossy_cut && span.end > lossy_cut);
+                if crosses && self.carry.len() <= carry_cap.saturating_mul(2) {
+                    return Vec::new();
+                }
+                let prefix_lossy = String::from_utf8_lossy(&self.carry[..cut]);
+                let out = match redact(&prefix_lossy) {
+                    Cow::Owned(clean) => clean.into_bytes(),
+                    Cow::Borrowed(_) => self.carry[..cut].to_vec(),
+                };
+                self.carry.drain(..cut);
+                out
+            }
+        }
+    }
+
+    /// Injectable version of [`Self::flush`].
+    pub(crate) fn flush_with(&mut self, redact: &dyn Fn(&str) -> Cow<'_, str>) -> Vec<u8> {
+        if self.carry.is_empty() {
+            self.last_push = None;
+            return Vec::new();
+        }
+        let buf = std::mem::take(&mut self.carry);
+        self.last_push = None;
+        let text = String::from_utf8_lossy(&buf);
+        match redact(&text) {
+            Cow::Owned(clean) => clean.into_bytes(),
+            Cow::Borrowed(_) => buf,
+        }
+    }
+}
+
+/// Check Unix `termios` `ECHO` flag on a live PTY master fd (232 §2.4).
+/// Returns `Some(true)` when `ECHO` is disabled (password entry), `Some(false)`
+/// when `ECHO` is enabled, or `None` if `tcgetattr` fails.
+#[cfg(all(unix, not(target_os = "ios")))]
+pub fn termios_echo_off(fd: std::os::unix::io::RawFd) -> Option<bool> {
+    let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: `tcgetattr` reads kernel termios flags for a live fd.
+    if unsafe { libc::tcgetattr(fd, &mut termios) } == 0 {
+        Some((termios.c_lflag & libc::ECHO) == 0)
+    } else {
+        None
+    }
+}
+
+/// Fallback heuristic used only when `tcgetattr` is unavailable (non-Unix /
+/// failed ioctl) to suppress password-prompt keystrokes (232 §2.4).
+pub fn looks_like_password_prompt(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with("passphrase") {
+        return true;
+    }
+    if lower.ends_with(':') {
+        for kw in ["password", "passphrase", "pin", "otp", "token"] {
+            if contains_word(&lower, kw) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let idx = start + pos;
+        let end = idx + needle.len();
+        let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+/// Scrub text inside [`Key::Paste`] variants before writing `events.jsonl`.
+fn scrub_keys(keys: &[Key]) -> Vec<Key> {
+    keys.iter()
+        .map(|k| match k {
+            Key::Paste(s) => Key::Paste(crate::secrets::redact(s).into_owned()),
+            other => other.clone(),
+        })
+        .collect()
+}
+
+/// Middle-truncation sentinel for `raw.log` (232 §2.7).
+pub fn raw_truncation_sentinel(dropped_bytes: u64) -> String {
+    format!(
+        "\n\x1b[0m... [theuth: truncated {dropped_bytes} bytes from middle of terminal history] ...\n"
+    )
+}
+
+/// Middle-truncation sentinel for `plain.txt` and `plain_summary` (232 §2.7).
+pub fn plain_truncation_sentinel(dropped_bytes: u64) -> String {
+    format!("\n... [theuth: truncated {dropped_bytes} bytes from middle of terminal history] ...\n")
+}
+
+/// Truncate a UTF-8 string using the 20% head / 80% tail middle-truncation rule.
+pub fn truncate_middle_plain(text: &str, cap_bytes: u64) -> String {
+    let cap = cap_bytes as usize;
+    if cap == 0 || text.len() <= cap {
+        return text.to_owned();
+    }
+    let head_cap = cap / 5;
+    let est_dropped = text.len().saturating_sub(cap) as u64;
+    let probe_sentinel = plain_truncation_sentinel(est_dropped);
+    if probe_sentinel.len() >= cap {
+        let cut = text.floor_char_boundary(cap);
+        return text[..cut].to_owned();
+    }
+    let head_end = text.floor_char_boundary(head_cap);
+    let tail_budget = cap.saturating_sub(head_end + probe_sentinel.len());
+    let tail_start = text.ceil_char_boundary(text.len().saturating_sub(tail_budget));
+    let dropped = tail_start.saturating_sub(head_end) as u64;
+    if dropped == 0 {
+        return text.to_owned();
+    }
+    let sentinel = plain_truncation_sentinel(dropped);
+    let mut out = String::with_capacity(head_end + sentinel.len() + (text.len() - tail_start));
+    out.push_str(&text[..head_end]);
+    out.push_str(&sentinel);
+    out.push_str(&text[tail_start..]);
+    out
+}
+
+/// Compact `raw.log` in place using the 20% head / 80% tail rule (232 §2.7).
+/// Returns `(new_file_len, raw_head_bytes, cumulative_dropped_bytes)`.
+fn compact_raw_log(
+    path: &Path,
+    cap: u64,
+    total_raw_bytes: u64,
+    existing_head_bytes: u64,
+) -> std::io::Result<(u64, u64, u64)> {
+    let meta_len = std::fs::metadata(path)?.len();
+    if cap == 0 || meta_len <= cap {
+        return Ok((
+            meta_len,
+            existing_head_bytes,
+            total_raw_bytes.saturating_sub(meta_len),
+        ));
+    }
+
+    let head_target = if existing_head_bytes > 0 {
+        existing_head_bytes.min(cap / 5).min(meta_len)
+    } else {
+        (cap / 5).min(meta_len)
+    };
+    let est_dropped = total_raw_bytes.saturating_sub(cap).max(meta_len - cap);
+    let probe_sentinel = raw_truncation_sentinel(est_dropped);
+    let tail_target = cap
+        .saturating_sub(head_target)
+        .saturating_sub(probe_sentinel.len() as u64);
+
+    let mut src = File::open(path)?;
+    let mut head_buf = vec![0u8; head_target as usize];
+    src.read_exact(&mut head_buf)?;
+    // Walk back from an incomplete trailing UTF-8 sequence when reasonable.
+    let head_len = trim_utf8_tail(&head_buf);
+    head_buf.truncate(head_len);
+
+    let tail_seek = meta_len.saturating_sub(tail_target).max(head_len as u64);
+    src.seek(SeekFrom::Start(tail_seek))?;
+    let mut tail_buf = Vec::with_capacity((meta_len - tail_seek) as usize);
+    src.read_to_end(&mut tail_buf)?;
+    let tail_skip = skip_utf8_lead(&tail_buf);
+    let tail_slice = &tail_buf[tail_skip..];
+
+    let kept_logical = head_buf.len() as u64 + tail_slice.len() as u64;
+    let dropped = total_raw_bytes.saturating_sub(kept_logical);
+    let sentinel = raw_truncation_sentinel(dropped);
+
+    let tmp_path = path.with_extension("log.tmp");
+    let mut tmp = open_private(&tmp_path, false, false)?;
+    tmp.write_all(&head_buf)?;
+    tmp.write_all(sentinel.as_bytes())?;
+    tmp.write_all(tail_slice)?;
+    tmp.sync_all()?;
+    drop(tmp);
+    drop(src);
+    std::fs::rename(&tmp_path, path)?;
+
+    let new_len = head_buf.len() as u64 + sentinel.len() as u64 + tail_slice.len() as u64;
+    Ok((new_len, head_buf.len() as u64, dropped))
+}
+
+fn trim_utf8_tail(buf: &[u8]) -> usize {
+    let len = buf.len();
+    let mut i = len;
+    while i > len.saturating_sub(4) && i > 0 && (buf[i - 1] & 0xC0) == 0x80 {
+        i -= 1;
+    }
+    if i > 0 && (buf[i - 1] & 0x80) != 0 {
+        let start = i - 1;
+        if std::str::from_utf8(&buf[start..len]).is_err() {
+            return start;
+        }
+    }
+    len
+}
+
+fn skip_utf8_lead(buf: &[u8]) -> usize {
+    let mut i = 0;
+    while i < buf.len().min(3) && (buf[i] & 0xC0) == 0x80 {
+        i += 1;
+    }
+    i
+}
+
+/// Initialization parameters for [`TerminalRecorder::create`].
+pub struct RecorderInit {
+    /// Engine data directory (`<data_dir>/terminals/<ulid>/`).
+    pub data_dir: PathBuf,
+    /// `AgentPty`, `OwnerPty`, or `ShellJob`.
+    pub kind: TerminalKind,
+    /// Local engine id (`""` on a lone engine).
+    pub engine: String,
+    /// Owning session (`None` for `OwnerPty`).
+    pub session_id: Option<SessionId>,
+    /// Live job/shell id (`"j3"`, `"main"`, etc.).
+    pub job_id: Option<String>,
+    /// Originating tool call id, when started by a tool.
+    pub call_id: Option<String>,
+    /// Optional label (`start.name` or owner terminal name).
+    pub name: Option<String>,
+    /// Scrubbed command line or login shell program.
+    pub command: String,
+    /// Initial working directory.
+    pub cwd: String,
+    /// Spawn time in unix ms.
+    pub started_ms: i64,
+    /// Initial PTY rows (`None` for `ShellJob`).
+    pub rows: Option<u16>,
+    /// Initial PTY cols (`None` for `ShellJob`).
+    pub cols: Option<u16>,
+    /// History configuration (`terminals.history`).
+    pub config: TerminalHistoryConfig,
+    /// Durability journal seam.
+    pub journal: Arc<dyn crate::Journal>,
+}
+
+/// Outcome returned by [`TerminalRecorder::finalize`].
+#[derive(Clone, Debug)]
+pub struct FinalizeOutcome {
+    /// Final raw log path (`raw.log.zst` when compressed, else `raw.log`).
+    pub final_log_path: PathBuf,
+    /// Whether `raw.log` was compressed to `raw.log.zst`.
+    pub raw_compressed: bool,
+    /// Total on-disk bytes under `<data_dir>/terminals/<id>/`.
+    pub disk_bytes: u64,
+}
+
+struct WriteState {
+    raw_file: Option<File>,
+    events_file: Option<File>,
+    scrubber: OverlapScrubber,
+    total_raw_bytes: u64,
+    raw_file_bytes: u64,
+    raw_truncated_bytes: u64,
+    raw_head_bytes: u64,
+    compaction_gen: u64,
+    last_cwd: Option<String>,
+    has_shell_integration: bool,
+    agent_visible: bool,
+    visible_sessions: Vec<SessionId>,
+    /// Rolling stripped tail (last 512 bytes) used for the password-prompt fallback heuristic.
+    prompt_tail: String,
+    /// Latest requested PTY dimensions (rows, cols).
+    dims: (u16, u16),
+}
+
+#[cfg(not(target_os = "ios"))]
+struct RenderState {
+    renderer: Option<IncrementalRenderer>,
+    rendered_file_offset: u64,
+    rendered_logical_bytes: u64,
+    rendered_compaction_gen: u64,
+    rendered_dims: (u16, u16),
+}
+
+/// Active recorder for one non-cell terminal (agent PTY, owner terminal, or `shell()` job).
+pub struct TerminalRecorder {
+    id: TerminalRecordId,
+    data_dir: PathBuf,
+    dir: PathBuf,
+    raw_path: PathBuf,
+    zst_path: PathBuf,
+    plain_path: PathBuf,
+    events_path: PathBuf,
+    kind: TerminalKind,
+    engine: String,
+    session_id: Option<SessionId>,
+    job_id: Option<String>,
+    call_id: Option<String>,
+    name: Option<String>,
+    command: String,
+    cwd: String,
+    started_ms: i64,
+    initial_rows: Option<u16>,
+    initial_cols: Option<u16>,
+    config: TerminalHistoryConfig,
+    journal: Arc<dyn crate::Journal>,
+    state: Mutex<WriteState>,
+    #[cfg(not(target_os = "ios"))]
+    render_state: tokio::sync::Mutex<RenderState>,
+    finalized: AtomicBool,
+}
+
+impl TerminalRecorder {
+    /// Mint a new [`TerminalRecordId`], create `<data_dir>/terminals/<ulid>/` (`0700`),
+    /// and open `raw.log` and `events.jsonl` (`0600`).
+    pub fn create(init: RecorderInit) -> anyhow::Result<Arc<Self>> {
+        let id = TerminalRecordId::generate();
+        let dir = terminal_dir(&init.data_dir, &id);
+        create_private_dir(&dir)?;
+        let raw_path = raw_log_path(&init.data_dir, &id);
+        let zst_path = raw_zst_path(&init.data_dir, &id);
+        let plain_path = plain_txt_path(&init.data_dir, &id);
+        let events_path = events_jsonl_path(&init.data_dir, &id);
+
+        let raw_file = open_private(&raw_path, true, false)?;
+        let events_file = open_private(&events_path, false, true)?;
+
+        let (agent_visible, visible_sessions) = match init.kind {
+            TerminalKind::OwnerPty => (false, Vec::new()),
+            TerminalKind::AgentPty | TerminalKind::ShellJob => {
+                (true, init.session_id.into_iter().collect())
+            }
+        };
+        let dims = (init.rows.unwrap_or(40), init.cols.unwrap_or(120));
+        #[cfg(not(target_os = "ios"))]
+        let renderer = (init.kind != TerminalKind::ShellJob).then(|| {
+            IncrementalRenderer::new(RenderOptions {
+                cols: dims.1,
+                rows: dims.0,
+                scrollback: RENDER_SCROLLBACK,
+                head_cap: init.config.max_plain_bytes_per_terminal as usize,
+                drop_alt_screen: true,
+            })
+        });
+
+        Ok(Arc::new(Self {
+            id,
+            data_dir: init.data_dir,
+            dir,
+            raw_path,
+            zst_path,
+            plain_path,
+            events_path,
+            kind: init.kind,
+            engine: init.engine,
+            session_id: init.session_id,
+            job_id: init.job_id,
+            call_id: init.call_id,
+            name: init.name,
+            command: init.command,
+            cwd: init.cwd,
+            started_ms: init.started_ms,
+            initial_rows: init.rows,
+            initial_cols: init.cols,
+            config: init.config,
+            journal: init.journal,
+            state: Mutex::new(WriteState {
+                raw_file: Some(raw_file),
+                events_file: Some(events_file),
+                scrubber: OverlapScrubber::new(),
+                total_raw_bytes: 0,
+                raw_file_bytes: 0,
+                raw_truncated_bytes: 0,
+                raw_head_bytes: 0,
+                compaction_gen: 0,
+                last_cwd: None,
+                has_shell_integration: false,
+                agent_visible,
+                visible_sessions,
+                prompt_tail: String::new(),
+                dims,
+            }),
+            #[cfg(not(target_os = "ios"))]
+            render_state: tokio::sync::Mutex::new(RenderState {
+                renderer,
+                rendered_file_offset: 0,
+                rendered_logical_bytes: 0,
+                rendered_compaction_gen: 0,
+                rendered_dims: dims,
+            }),
+            finalized: AtomicBool::new(false),
+        }))
+    }
+
+    /// This terminal's canonical ULID.
+    pub fn id(&self) -> &TerminalRecordId {
+        &self.id
+    }
+
+    /// Directory `<data_dir>/terminals/<ulid>/`.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Path to `raw.log`.
+    pub fn raw_path(&self) -> &Path {
+        &self.raw_path
+    }
+
+    /// Path to `raw.log.zst`.
+    pub fn zst_path(&self) -> &Path {
+        &self.zst_path
+    }
+
+    /// Path to `plain.txt`.
+    pub fn plain_path(&self) -> &Path {
+        &self.plain_path
+    }
+
+    /// Path to `events.jsonl`.
+    pub fn events_path(&self) -> &Path {
+        &self.events_path
+    }
+
+    /// Data directory root.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// Checkpoint interval from config.
+    pub fn checkpoint_interval(&self) -> Duration {
+        Duration::from_secs(self.config.checkpoint_secs.max(1))
+    }
+
+    /// Whether the recorder currently holds any open file descriptor (`raw.log` or `events.jsonl`).
+    #[cfg(test)]
+    pub(crate) fn has_open_files(&self) -> bool {
+        let st = lock(&self.state);
+        st.raw_file.is_some() || st.events_file.is_some()
+    }
+
+    /// Build the initial `Running` [`TerminalRecord`] snapshot and upsert it to the journal.
+    pub async fn upsert_initial(&self) {
+        let rec = self.initial_record();
+        self.journal.terminal_upsert(rec).await;
+    }
+
+    /// Build a [`TerminalRecord`] reflecting the current state.
+    pub fn initial_record(&self) -> TerminalRecord {
+        let st = lock(&self.state);
+        TerminalRecord {
+            id: self.id.clone(),
+            kind: self.kind,
+            engine: self.engine.clone(),
+            session_id: self.session_id,
+            job_id: self.job_id.clone(),
+            call_id: self.call_id.clone(),
+            name: self.name.clone(),
+            command: self.command.clone(),
+            cwd: self.cwd.clone(),
+            last_cwd: st.last_cwd.clone(),
+            state: TerminalState::Running,
+            exit: None,
+            exit_code: None,
+            started_ms: self.started_ms,
+            ended_ms: None,
+            rows: self.initial_rows,
+            cols: self.initial_cols,
+            agent_visible: st.agent_visible,
+            visible_sessions: st.visible_sessions.clone(),
+            pinned: false,
+            has_shell_integration: st.has_shell_integration,
+            total_raw_bytes: st.total_raw_bytes,
+            total_plain_bytes: 0,
+            raw_truncated_bytes: st.raw_truncated_bytes,
+            raw_head_bytes: st.raw_head_bytes,
+            raw_compressed: false,
+            disk_bytes: 0,
+            plain_summary: String::new(),
+            updated_ms: self.started_ms,
+        }
+    }
+
+    /// Mark an owner terminal agent-visible for `session`, returning `true` if
+    /// visibility or the deduplicated session list changed.
+    pub fn mark_visible_local(&self, session: SessionId) -> bool {
+        let mut st = lock(&self.state);
+        let mut changed = false;
+        if !st.agent_visible {
+            st.agent_visible = true;
+            changed = true;
+        }
+        if !st.visible_sessions.contains(&session) {
+            st.visible_sessions.push(session);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Current `(agent_visible, visible_sessions)` snapshot (useful for tests/diagnostics).
+    pub fn visibility(&self) -> (bool, Vec<SessionId>) {
+        let st = lock(&self.state);
+        (st.agent_visible, st.visible_sessions.clone())
+    }
+
+    /// Mark visible and notify [`crate::Journal::terminal_mark_visible`].
+    pub async fn mark_visible(&self, session: SessionId) {
+        if self.mark_visible_local(session) {
+            self.journal
+                .terminal_mark_visible(self.id.clone(), session)
+                .await;
+        }
+    }
+
+    /// Push raw terminal output bytes through the streaming overlap scrubber to `raw.log`.
+    pub fn push_raw(&self, chunk: &[u8]) {
+        if chunk.is_empty() || self.finalized.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut st = lock(&self.state);
+        update_prompt_tail(&mut st.prompt_tail, chunk);
+        let emit = st.scrubber.push(chunk);
+        if !emit.is_empty() {
+            self.write_raw_locked(&mut st, &emit);
+        }
+    }
+
+    /// Flush the overlap scrubber carry buffer if it has been idle for at least `idle`.
+    pub fn flush_carry_if_idle(&self, idle: Duration) {
+        if self.finalized.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut st = lock(&self.state);
+        if st.scrubber.has_pending() && st.scrubber.idle_for().is_some_and(|d| d >= idle) {
+            let emit = st.scrubber.flush();
+            if !emit.is_empty() {
+                self.write_raw_locked(&mut st, &emit);
+            }
+        }
+    }
+
+    /// Unconditionally flush any bytes sitting in the overlap scrubber carry buffer.
+    pub fn flush_carry(&self) {
+        if self.finalized.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut st = lock(&self.state);
+        let emit = st.scrubber.flush();
+        if !emit.is_empty() {
+            self.write_raw_locked(&mut st, &emit);
+        }
+    }
+
+    fn write_raw_locked(&self, st: &mut WriteState, bytes: &[u8]) {
+        if let Some(file) = st.raw_file.as_mut() {
+            if let Err(e) = file.write_all(bytes) {
+                tracing::warn!(terminal = %self.id, "raw.log write failed: {e}");
+                return;
+            }
+            st.total_raw_bytes = st.total_raw_bytes.saturating_add(bytes.len() as u64);
+            st.raw_file_bytes = st.raw_file_bytes.saturating_add(bytes.len() as u64);
+
+            let cap = self.config.max_bytes_per_terminal;
+            if cap > 0 {
+                let high_water = cap.saturating_add(cap / 10);
+                if st.raw_file_bytes > high_water {
+                    let _ = file.flush();
+                    st.raw_file = None;
+                    match compact_raw_log(&self.raw_path, cap, st.total_raw_bytes, st.raw_head_bytes)
+                    {
+                        Ok((new_len, head_bytes, dropped)) => {
+                            st.raw_file_bytes = new_len;
+                            st.raw_head_bytes = head_bytes;
+                            st.raw_truncated_bytes = dropped;
+                            st.compaction_gen = st.compaction_gen.wrapping_add(1);
+                        }
+                        Err(e) => {
+                            tracing::warn!(terminal = %self.id, "raw.log compaction failed: {e}");
+                        }
+                    }
+                    st.raw_file = open_private(&self.raw_path, false, true).ok();
+                }
+            }
+        }
+    }
+
+    fn append_event_locked(&self, st: &mut WriteState, ev: &TerminalEvent) {
+        let Some(file) = st.events_file.as_mut() else {
+            return;
+        };
+        if let Ok(mut line) = serde_json::to_string(ev) {
+            line.push('\n');
+            if let Err(e) = file.write_all(line.as_bytes()) {
+                tracing::warn!(terminal = %self.id, "events.jsonl write failed: {e}");
+            }
+        }
+    }
+
+    /// Record an input event with actor attribution and echo-off suppression (232 §2.4, §2.6).
+    ///
+    /// - `echo_off == Some(true)`: termios `ECHO` is off → suppress `text` and `keys`.
+    /// - `echo_off == Some(false)`: termios `ECHO` is on → record scrubbed `text` and `keys`.
+    /// - `echo_off == None`: `tcgetattr` unavailable → fall back to password-prompt heuristic.
+    pub fn record_input(
+        &self,
+        actor: Actor,
+        text: Option<&str>,
+        keys: &[Key],
+        echo_off: Option<bool>,
+    ) {
+        if self.finalized.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut st = lock(&self.state);
+        let suppressed_echo_off = match echo_off {
+            Some(off) => off,
+            None => last_non_empty_line(&st.prompt_tail).is_some_and(looks_like_password_prompt),
+        };
+        let raw_offset = st.total_raw_bytes;
+        let at_ms = chrono::Utc::now().timestamp_millis();
+        let ev = if suppressed_echo_off {
+            TerminalEvent::Input {
+                at_ms,
+                actor,
+                text: None,
+                keys: Vec::new(),
+                suppressed_echo_off: true,
+                raw_offset,
+            }
+        } else {
+            let clean_text = text
+                .filter(|t| !t.is_empty())
+                .map(|t| crate::secrets::redact(t).into_owned());
+            let clean_keys = scrub_keys(keys);
+            TerminalEvent::Input {
+                at_ms,
+                actor,
+                text: clean_text,
+                keys: clean_keys,
+                suppressed_echo_off: false,
+                raw_offset,
+            }
+        };
+        self.append_event_locked(&mut st, &ev);
+        // 232-INTEGRATE(L4): feed input into `osc_segment::CommandSegmenter::on_input`.
+    }
+
+    /// Record a terminal resize event.
+    pub fn record_resize(&self, rows: u16, cols: u16) {
+        if self.finalized.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut st = lock(&self.state);
+        st.dims = (rows, cols);
+        let ev = TerminalEvent::Resize {
+            at_ms: chrono::Utc::now().timestamp_millis(),
+            rows,
+            cols,
+            raw_offset: st.total_raw_bytes,
+        };
+        self.append_event_locked(&mut st, &ev);
+    }
+
+    /// Record an OSC 133 (`A`/`B`/`C`/`D`) or OSC 7 (`Cwd`) mark scanned from PTY output.
+    pub fn record_mark(&self, mark: &Mark) {
+        if self.finalized.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut st = lock(&self.state);
+        let at_ms = chrono::Utc::now().timestamp_millis();
+        let ev = match mark.kind {
+            MarkKind::Ready => TerminalEvent::Mark {
+                at_ms,
+                kind: OscMarkKind::Ready,
+                exit_code: None,
+                raw_offset: mark.offset,
+            },
+            MarkKind::PromptEnd => TerminalEvent::Mark {
+                at_ms,
+                kind: OscMarkKind::PromptEnd,
+                exit_code: None,
+                raw_offset: mark.offset,
+            },
+            MarkKind::Start => {
+                st.has_shell_integration = true;
+                TerminalEvent::Mark {
+                    at_ms,
+                    kind: OscMarkKind::Start,
+                    exit_code: None,
+                    raw_offset: mark.offset,
+                }
+            }
+            MarkKind::End => TerminalEvent::Mark {
+                at_ms,
+                kind: OscMarkKind::End,
+                exit_code: mark.exit,
+                raw_offset: mark.offset,
+            },
+            MarkKind::Cwd => {
+                let Some(cwd) = mark.cwd.as_ref() else {
+                    return;
+                };
+                st.last_cwd = Some(cwd.clone());
+                TerminalEvent::Cwd {
+                    at_ms,
+                    cwd: cwd.clone(),
+                    raw_offset: mark.offset,
+                }
+            }
+        };
+        self.append_event_locked(&mut st, &ev);
+        // 232-INTEGRATE(L4): feed mark into `osc_segment::CommandSegmenter::on_mark`
+        // and emit completed `TerminalCommand` via `Journal::terminal_command`.
+    }
+
+    /// Run an async incremental `plain.txt` render checkpoint if new raw bytes
+    /// have arrived since the last render (232 §2.5).
+    #[cfg(not(target_os = "ios"))]
+    pub async fn checkpoint_if_dirty(&self) {
+        if self.finalized.load(Ordering::SeqCst) || self.kind == TerminalKind::ShellJob {
+            return;
+        }
+        self.flush_carry_if_idle(CARRY_IDLE_FLUSH);
+        let (total_raw, file_bytes, truncated_bytes, head_bytes, compaction_gen, dims, last_cwd) = {
+            let mut st = lock(&self.state);
+            if let Some(f) = st.raw_file.as_mut() {
+                let _ = f.flush();
+            }
+            (
+                st.total_raw_bytes,
+                st.raw_file_bytes,
+                st.raw_truncated_bytes,
+                st.raw_head_bytes,
+                st.compaction_gen,
+                st.dims,
+                st.last_cwd.clone(),
+            )
+        };
+        let Ok(mut rstate) = self.render_state.try_lock() else {
+            return;
+        };
+        if total_raw <= rstate.rendered_logical_bytes
+            && compaction_gen == rstate.rendered_compaction_gen
+        {
+            return;
+        }
+        let Ok(_permit) = Arc::clone(&RENDER_SEMAPHORE).acquire_owned().await else {
+            return;
+        };
+        let raw_path = self.raw_path.clone();
+        let plain_path = self.plain_path.clone();
+        let max_plain = self.config.max_plain_bytes_per_terminal;
+        let summary_bytes = self.config.summary_bytes;
+        let mut renderer = rstate.renderer.take().unwrap_or_else(|| {
+            IncrementalRenderer::new(RenderOptions {
+                cols: dims.1,
+                rows: dims.0,
+                scrollback: RENDER_SCROLLBACK,
+                head_cap: max_plain as usize,
+                drop_alt_screen: true,
+            })
+        });
+        let prev_offset = rstate.rendered_file_offset;
+        let reset = compaction_gen != rstate.rendered_compaction_gen;
+        let prev_dims = rstate.rendered_dims;
+
+        let res = tokio::task::spawn_blocking(move || {
+            let _permit = _permit;
+            if reset {
+                renderer = IncrementalRenderer::new(RenderOptions {
+                    cols: dims.1,
+                    rows: dims.0,
+                    scrollback: RENDER_SCROLLBACK,
+                    head_cap: max_plain as usize,
+                    drop_alt_screen: true,
+                });
+            } else if dims != prev_dims {
+                renderer.resize(dims.0, dims.1);
+            }
+            let read_from = if reset { 0 } else { prev_offset };
+            let (delta, new_offset) = read_delta(&raw_path, read_from, file_bytes)?;
+            if !delta.is_empty() {
+                renderer.process(&delta);
+            }
+            let rendered = renderer.snapshot(|f, p| (f, p));
+            let scrubbed = crate::secrets::redact(&rendered.text);
+            let total_plain_bytes = scrubbed.len() as u64;
+            let capped_plain = truncate_middle_plain(&scrubbed, max_plain);
+            write_atomic_private(&plain_path, capped_plain.as_bytes())?;
+            let summary = truncate_middle_plain(&capped_plain, summary_bytes);
+            Ok::<_, std::io::Error>((renderer, new_offset, total_plain_bytes, summary))
+        })
+        .await;
+
+        match res {
+            Ok(Ok((renderer, new_offset, total_plain_bytes, summary))) => {
+                rstate.renderer = Some(renderer);
+                rstate.rendered_file_offset = new_offset;
+                rstate.rendered_logical_bytes = total_raw;
+                rstate.rendered_compaction_gen = compaction_gen;
+                rstate.rendered_dims = dims;
+                drop(rstate);
+                self.journal
+                    .terminal_checkpoint(
+                        self.id.clone(),
+                        summary,
+                        total_raw,
+                        total_plain_bytes,
+                        truncated_bytes,
+                        head_bytes,
+                        last_cwd,
+                        self.plain_path.clone(),
+                    )
+                    .await;
+            }
+            Ok(Err(e)) => {
+                tracing::debug!(terminal = %self.id, "checkpoint render skipped: {e}");
+            }
+            Err(e) => {
+                tracing::warn!(terminal = %self.id, "checkpoint render task panicked: {e}");
+            }
+        }
+    }
+
+    /// Finalize the terminal on exit/close/loss: flush carry, append `Exit`,
+    /// apply final middle truncation, render & post-scrub `plain.txt`,
+    /// compress `raw.log` → `raw.log.zst`, and call [`Journal::terminal_finalize`].
+    pub async fn finalize(
+        &self,
+        state: TerminalState,
+        exit: Option<String>,
+        exit_code: Option<i32>,
+    ) -> FinalizeOutcome {
+        if self.finalized.swap(true, Ordering::SeqCst) {
+            let compressed = self.zst_path.exists();
+            return FinalizeOutcome {
+                final_log_path: if compressed {
+                    self.zst_path.clone()
+                } else {
+                    self.raw_path.clone()
+                },
+                raw_compressed: compressed,
+                disk_bytes: dir_disk_bytes(&self.dir),
+            };
+        }
+        let ended_ms = chrono::Utc::now().timestamp_millis();
+
+        // Flush carry buffer, write Exit event, and close open file descriptors.
+        let (
+            total_raw_bytes,
+            mut raw_file_bytes,
+            mut raw_truncated_bytes,
+            mut raw_head_bytes,
+            last_cwd,
+            has_shell_integration,
+            dims,
+            compaction_gen,
+        ) = {
+            let mut st = lock(&self.state);
+            let tail = st.scrubber.flush();
+            if !tail.is_empty() {
+                self.write_raw_locked(&mut st, &tail);
+            }
+            if let Some(exit_str) = &exit {
+                let ev = TerminalEvent::Exit {
+                    at_ms: ended_ms,
+                    exit: exit_str.clone(),
+                    raw_offset: st.total_raw_bytes,
+                };
+                self.append_event_locked(&mut st, &ev);
+            }
+            if let Some(mut f) = st.raw_file.take() {
+                let _ = f.flush();
+            }
+            if let Some(mut f) = st.events_file.take() {
+                let _ = f.flush();
+            }
+            (
+                st.total_raw_bytes,
+                st.raw_file_bytes,
+                st.raw_truncated_bytes,
+                st.raw_head_bytes,
+                st.last_cwd.clone(),
+                st.has_shell_integration,
+                st.dims,
+                st.compaction_gen,
+            )
+        };
+
+        // 232-INTEGRATE(L4): call `osc_segment::CommandSegmenter::on_exit` and persist any open command.
+
+        let cap = self.config.max_bytes_per_terminal;
+        let max_plain = self.config.max_plain_bytes_per_terminal;
+        let summary_bytes = self.config.summary_bytes;
+        let zstd_level = self.config.zstd_level.clamp(1, 19);
+        let kind = self.kind;
+        let raw_path = self.raw_path.clone();
+        let zst_path = self.zst_path.clone();
+        let plain_path = self.plain_path.clone();
+        let dir = self.dir.clone();
+
+        #[cfg(not(target_os = "ios"))]
+        let (renderer_opt, prev_offset, prev_gen, prev_dims) = {
+            let mut rstate = self.render_state.lock().await;
+            (
+                rstate.renderer.take(),
+                rstate.rendered_file_offset,
+                rstate.rendered_compaction_gen,
+                rstate.rendered_dims,
+            )
+        };
+
+        let _permit = Arc::clone(&RENDER_SEMAPHORE).acquire_owned().await.ok();
+
+        let work = tokio::task::spawn_blocking(move || {
+            let _permit = _permit;
+            // Final middle truncation if raw.log is above cap.
+            let mut truncated_now = false;
+            if cap > 0
+                && raw_file_bytes > cap
+                && let Ok((new_len, head_bytes, dropped)) =
+                    compact_raw_log(&raw_path, cap, total_raw_bytes, raw_head_bytes)
+            {
+                raw_file_bytes = new_len;
+                raw_head_bytes = head_bytes;
+                raw_truncated_bytes = dropped;
+                truncated_now = true;
+            }
+
+            // Final plain.txt render + post-render scrub.
+            let plain_raw = if kind == TerminalKind::ShellJob {
+                render_shell_job_plain(&raw_path, max_plain)
+            } else {
+                #[cfg(not(target_os = "ios"))]
+                {
+                    render_pty_final_plain(
+                        &raw_path,
+                        renderer_opt,
+                        prev_offset,
+                        truncated_now || compaction_gen != prev_gen,
+                        prev_dims,
+                        dims,
+                        raw_file_bytes,
+                        max_plain,
+                    )
+                }
+                #[cfg(target_os = "ios")]
+                {
+                    let _ = (truncated_now, dims, compaction_gen);
+                    render_shell_job_plain(&raw_path, max_plain)
+                }
+            };
+            let scrubbed_plain = crate::secrets::redact(&plain_raw);
+            let total_plain_bytes = scrubbed_plain.len() as u64;
+            let capped_plain = truncate_middle_plain(&scrubbed_plain, max_plain);
+            if let Err(e) = write_atomic_private(&plain_path, capped_plain.as_bytes()) {
+                tracing::warn!("plain.txt write failed: {e}");
+            }
+            let plain_summary = truncate_middle_plain(&capped_plain, summary_bytes);
+
+            // Compress raw.log -> raw.log.zst atomically, then unlink raw.log.
+            let raw_compressed = match compress_raw_to_zst(&raw_path, &zst_path, zstd_level) {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!("raw.log zstd compression failed: {e}");
+                    false
+                }
+            };
+            let disk_bytes = dir_disk_bytes(&dir);
+
+            (
+                raw_truncated_bytes,
+                raw_head_bytes,
+                total_plain_bytes,
+                plain_summary,
+                raw_compressed,
+                disk_bytes,
+            )
+        })
+        .await;
+
+        let (
+            raw_truncated_bytes,
+            raw_head_bytes,
+            total_plain_bytes,
+            plain_summary,
+            raw_compressed,
+            disk_bytes,
+        ) = match work {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(terminal = %self.id, "finalize task panicked: {e}");
+                (
+                    raw_truncated_bytes,
+                    raw_head_bytes,
+                    0,
+                    String::new(),
+                    false,
+                    dir_disk_bytes(&self.dir),
+                )
+            }
+        };
+
+        let fin = TerminalFinalize {
+            id: self.id.clone(),
+            state,
+            exit,
+            exit_code,
+            ended_ms,
+            last_cwd,
+            has_shell_integration,
+            total_raw_bytes,
+            total_plain_bytes,
+            raw_truncated_bytes,
+            raw_head_bytes,
+            raw_compressed,
+            disk_bytes,
+            plain_summary,
+            plain_path: self.plain_path.clone(),
+        };
+        self.journal.terminal_finalize(fin).await;
+
+        FinalizeOutcome {
+            final_log_path: if raw_compressed {
+                self.zst_path.clone()
+            } else {
+                self.raw_path.clone()
+            },
+            raw_compressed,
+            disk_bytes,
+        }
+    }
+}
+
+fn read_delta(path: &Path, from: u64, limit: u64) -> std::io::Result<(Vec<u8>, u64)> {
+    let mut f = File::open(path)?;
+    let len = f.metadata()?.len().min(limit);
+    if from >= len {
+        return Ok((Vec::new(), len));
+    }
+    f.seek(SeekFrom::Start(from))?;
+    let to_read = (len - from) as usize;
+    let mut buf = Vec::with_capacity(to_read);
+    f.take(len - from).read_to_end(&mut buf)?;
+    let next = from + buf.len() as u64;
+    Ok((buf, next))
+}
+
+#[cfg(not(target_os = "ios"))]
+#[allow(clippy::too_many_arguments)]
+fn render_pty_final_plain(
+    raw_path: &Path,
+    renderer_opt: Option<IncrementalRenderer>,
+    prev_offset: u64,
+    reset: bool,
+    prev_dims: (u16, u16),
+    dims: (u16, u16),
+    file_bytes: u64,
+    max_plain: u64,
+) -> String {
+    let opts = RenderOptions {
+        cols: dims.1,
+        rows: dims.0,
+        scrollback: RENDER_SCROLLBACK,
+        head_cap: max_plain as usize,
+        drop_alt_screen: true,
+    };
+    let mut renderer = if reset {
+        IncrementalRenderer::new(opts)
+    } else {
+        let mut r = renderer_opt.unwrap_or_else(|| IncrementalRenderer::new(opts));
+        if dims != prev_dims {
+            r.resize(dims.0, dims.1);
+        }
+        r
+    };
+    let read_from = if reset { 0 } else { prev_offset };
+    if let Ok((delta, _)) = read_delta(raw_path, read_from, file_bytes.max(u64::MAX / 2))
+        && !delta.is_empty()
+    {
+        renderer.process(&delta);
+    }
+    renderer.finish(|f, p| (f, p)).text
+}
+
+/// Fast path for non-PTY `ShellJob` logs (232 §2.5): skips `vt100` when output
+/// contains no `\x1b` or `\r`; falls back to `crate::render::render` otherwise.
+fn render_shell_job_plain(raw_path: &Path, max_plain: u64) -> String {
+    let Ok(bytes) = std::fs::read(raw_path) else {
+        return String::new();
+    };
+    if !bytes.contains(&0x1b) && !bytes.contains(&b'\r') {
+        return String::from_utf8_lossy(&bytes).into_owned();
+    }
+    let opts = crate::render::RenderOptions {
+        cols: 120,
+        rows: 40,
+        scrollback: 10_000,
+        head_cap: max_plain as usize,
+        drop_alt_screen: true,
+    };
+    crate::render::render(&bytes, &opts).text
+}
+
+fn write_atomic_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("txt.tmp");
+    let mut f = open_private(&tmp, false, false)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
+}
+
+/// Stream-compress `raw.log` → `raw.log.zst.tmp`, sync, atomic rename to
+/// `raw.log.zst`, then unlink `raw.log` (232 §2.7).
+pub fn compress_raw_to_zst(raw_path: &Path, zst_path: &Path, level: i32) -> std::io::Result<()> {
+    let mut src = File::open(raw_path)?;
+    let tmp_path = zst_path.with_extension("zst.tmp");
+    let out = open_private(&tmp_path, false, false)?;
+    let mut enc = zstd::stream::Encoder::new(out, level.clamp(1, 19))?;
+    std::io::copy(&mut src, &mut enc)?;
+    let out = enc.finish()?;
+    out.sync_all()?;
+    drop(out);
+    drop(src);
+    std::fs::rename(&tmp_path, zst_path)?;
+    std::fs::remove_file(raw_path)?;
+    Ok(())
+}
+
+/// Decompress `raw.log.zst` to bytes (helper for tests and diagnostics).
+pub fn decompress_zst(zst_path: &Path) -> std::io::Result<Vec<u8>> {
+    let f = File::open(zst_path)?;
+    let mut dec = zstd::stream::Decoder::new(f)?;
+    let mut out = Vec::new();
+    dec.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// Sum file sizes directly under `dir`.
+pub fn dir_disk_bytes(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+/// Keep a small stripped tail of recent output for the password-prompt fallback.
+fn update_prompt_tail(tail: &mut String, chunk: &[u8]) {
+    const CAP: usize = 512;
+    let stripped = strip_ansi_simple(chunk);
+    tail.push_str(&stripped);
+    if tail.len() > CAP {
+        let cut = tail.ceil_char_boundary(tail.len() - CAP);
+        tail.drain(..cut);
+    }
+}
+
+fn strip_ansi_simple(bytes: &[u8]) -> String {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            i += 1;
+            match bytes.get(i) {
+                Some(b'[') => {
+                    i += 1;
+                    while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                Some(b']') => {
+                    i += 1;
+                    while i < bytes.len()
+                        && bytes[i] != 0x07
+                        && !(bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'\\'))
+                    {
+                        i += 1;
+                    }
+                    i += if bytes.get(i) == Some(&0x1b) { 2 } else { 1 };
+                }
+                Some(_) => i += 1,
+                None => {}
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn last_non_empty_line(s: &str) -> Option<&str> {
+    s.rsplit(['\n', '\r']).find(|l| !l.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::{Secrets, test_override};
+    use crate::terminal_history::test_spy;
+
+    struct FakeVault {
+        secret: String,
+    }
+
+    impl Secrets for FakeVault {
+        fn expand(&self, _: &mut serde_json::Value) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+            if text.contains(&self.secret) {
+                Cow::Owned(text.replace(&self.secret, "{{secret:TEST}}"))
+            } else {
+                Cow::Borrowed(text)
+            }
+        }
+        fn redact_value(&self, _: &mut serde_json::Value) {}
+        fn redact_spans(&self, text: &str) -> Vec<Range<usize>> {
+            let mut spans = Vec::new();
+            let mut pos = 0;
+            while let Some(at) = text[pos..].find(&self.secret) {
+                let start = pos + at;
+                let end = start + self.secret.len();
+                spans.push(start..end);
+                pos = end;
+            }
+            spans
+        }
+        fn max_literal_len(&self) -> usize {
+            self.secret.len()
+        }
+    }
+
+    fn make_init(dir: &Path, kind: TerminalKind, cfg: TerminalHistoryConfig) -> RecorderInit {
+        let session = (kind != TerminalKind::OwnerPty).then(SessionId::new);
+        RecorderInit {
+            data_dir: dir.to_path_buf(),
+            kind,
+            engine: String::new(),
+            session_id: session,
+            job_id: Some("j1".into()),
+            call_id: None,
+            name: None,
+            command: "bash".into(),
+            cwd: "/tmp".into(),
+            started_ms: chrono::Utc::now().timestamp_millis(),
+            rows: (kind != TerminalKind::ShellJob).then_some(24),
+            cols: (kind != TerminalKind::ShellJob).then_some(80),
+            config: cfg,
+            journal: Arc::new(crate::NoopJournal),
+        }
+    }
+
+    #[test]
+    fn overlap_scrubber_catches_split_chunk_secret() {
+        let secret = "sk-live-9876543210";
+        let vault = FakeVault {
+            secret: secret.into(),
+        };
+        let mut sc = OverlapScrubber::new();
+        let mut out = Vec::new();
+        out.extend(sc.push_with(
+            b"prefix sk-live-",
+            vault.max_literal_len(),
+            &|s| vault.redact_spans(s),
+            &|s| vault.redact(s),
+        ));
+        out.extend(sc.push_with(
+            b"9876543210 suffix and plenty of padding bytes past carry window",
+            vault.max_literal_len(),
+            &|s| vault.redact_spans(s),
+            &|s| vault.redact(s),
+        ));
+        out.extend(sc.flush_with(&|s| vault.redact(s)));
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains(secret), "{text:?}");
+        assert!(text.contains("{{secret:TEST}}"), "{text:?}");
+        assert!(text.starts_with("prefix {{secret:TEST}} suffix"), "{text:?}");
+    }
+
+    #[tokio::test]
+    async fn post_render_scrub_catches_ansi_split_secret_and_compresses_zst() {
+        let secret = "sk-live-9876543210";
+        let _guard = test_override(Arc::new(FakeVault {
+            secret: secret.into(),
+        }));
+        let spy = test_spy::install();
+        let dir = crate::test_dir("tlog-ansi-secret");
+        let rec = TerminalRecorder::create(make_init(
+            dir.path(),
+            TerminalKind::AgentPty,
+            TerminalHistoryConfig::default(),
+        ))
+        .unwrap();
+        rec.upsert_initial().await;
+        // Secret split by an SGR color code evades raw-byte scrubbing, caught post-render.
+        rec.push_raw(b"token: sk-live-\x1b[32m9876543210\x1b[0m\r\n");
+        let outcome = rec
+            .finalize(TerminalState::Settled, Some("exited 0".into()), Some(0))
+            .await;
+
+        assert!(outcome.raw_compressed);
+        assert!(rec.zst_path().is_file());
+        assert!(!rec.raw_path().exists());
+        let plain = std::fs::read_to_string(rec.plain_path()).unwrap();
+        assert!(!plain.contains(secret), "{plain:?}");
+        assert!(plain.contains("token: {{secret:TEST}}"), "{plain:?}");
+
+        // zstd round-trip succeeds.
+        let decompressed = decompress_zst(rec.zst_path()).unwrap();
+        assert!(
+            String::from_utf8_lossy(&decompressed).contains("\x1b[32m"),
+            "raw.log.zst preserves ANSI stream"
+        );
+
+        // Journal finalize carried scrubbed plain_summary and raw_compressed = true.
+        let calls = lock(&spy.calls).clone();
+        let fin = calls.iter().find_map(|c| match c {
+            test_spy::Call::Finalize(f) if f.id == *rec.id() => Some(f.clone()),
+            _ => None,
+        });
+        let fin = fin.expect("finalize journal call");
+        assert!(fin.raw_compressed);
+        assert!(!fin.plain_summary.contains(secret));
+        assert!(fin.plain_summary.contains("{{secret:TEST}}"));
+        assert!(fin.disk_bytes > 0);
+    }
+
+    #[tokio::test]
+    async fn middle_truncation_keeps_20_head_and_80_tail_with_sentinel() {
+        let dir = crate::test_dir("tlog-trunc");
+        let cfg = TerminalHistoryConfig {
+            max_bytes_per_terminal: 1000,
+            max_plain_bytes_per_terminal: 1000,
+            ..Default::default()
+        };
+        let rec = TerminalRecorder::create(make_init(dir.path(), TerminalKind::ShellJob, cfg))
+            .unwrap();
+        let mut payload = String::from("HEAD_BANNER_START\n");
+        for i in 0..200 {
+            payload.push_str(&format!("middle-line-{i:04}-padding-content\n"));
+        }
+        payload.push_str("TAIL_MARKER_END\n");
+        rec.push_raw(payload.as_bytes());
+        let outcome = rec
+            .finalize(TerminalState::Settled, Some("exited 0".into()), Some(0))
+            .await;
+        assert!(outcome.raw_compressed);
+
+        let raw = String::from_utf8(decompress_zst(rec.zst_path()).unwrap()).unwrap();
+        assert!(raw.starts_with("HEAD_BANNER_START\n"), "{raw:?}");
+        assert!(raw.ends_with("TAIL_MARKER_END\n"), "{raw:?}");
+        assert!(
+            raw.contains("... [theuth: truncated ")
+                && raw.contains(" bytes from middle of terminal history] ..."),
+            "{raw:?}"
+        );
+        assert!(raw.len() <= 1100, "len={}", raw.len());
+
+        let plain = std::fs::read_to_string(rec.plain_path()).unwrap();
+        assert!(plain.starts_with("HEAD_BANNER_START\n"), "{plain:?}");
+        assert!(plain.ends_with("TAIL_MARKER_END\n"), "{plain:?}");
+        assert!(!plain.contains('\x1b'));
+    }
+
+    #[tokio::test]
+    async fn alt_screen_dropped_from_plain_preserved_in_raw_zst() {
+        let dir = crate::test_dir("tlog-alt");
+        let rec = TerminalRecorder::create(make_init(
+            dir.path(),
+            TerminalKind::AgentPty,
+            TerminalHistoryConfig::default(),
+        ))
+        .unwrap();
+        rec.push_raw(b"normal before\r\n");
+        rec.push_raw(b"\x1b[?1049h\x1b[2J\x1b[HVIM_SECRET_BUFFER\r\n");
+        let outcome = rec
+            .finalize(TerminalState::Settled, Some("exited 0".into()), Some(0))
+            .await;
+        assert!(outcome.raw_compressed);
+
+        let plain = std::fs::read_to_string(rec.plain_path()).unwrap();
+        assert!(plain.contains("normal before"), "{plain:?}");
+        assert!(!plain.contains("VIM_SECRET_BUFFER"), "{plain:?}");
+        assert!(
+            plain.contains("[alternate screen active: 80x24]"),
+            "{plain:?}"
+        );
+
+        let raw = String::from_utf8_lossy(&decompress_zst(rec.zst_path()).unwrap()).into_owned();
+        assert!(raw.contains("VIM_SECRET_BUFFER"), "{raw:?}");
+    }
+
+    #[tokio::test]
+    async fn echo_off_and_password_prompt_suppress_input_in_events_jsonl() {
+        let dir = crate::test_dir("tlog-echo");
+        let rec = TerminalRecorder::create(make_init(
+            dir.path(),
+            TerminalKind::OwnerPty,
+            TerminalHistoryConfig::default(),
+        ))
+        .unwrap();
+
+        // Explicit termios echo-off: password text and keys must never hit events.jsonl.
+        rec.record_input(
+            Actor::Owner,
+            Some("hunter2-secret-pw"),
+            &[Key::Enter],
+            Some(true),
+        );
+        // Fallback password-prompt heuristic when tcgetattr is unavailable (None).
+        rec.push_raw(b"[sudo] password for sky: ");
+        rec.record_input(
+            Actor::Owner,
+            Some("sudo-secret-pw"),
+            &[Key::Enter],
+            None,
+        );
+        // Normal echo-on input IS recorded.
+        rec.record_input(Actor::Owner, Some("ls -la"), &[Key::Enter], Some(false));
+
+        rec.finalize(TerminalState::Settled, Some("exited 0".into()), Some(0))
+            .await;
+
+        let raw_events = std::fs::read_to_string(rec.events_path()).unwrap();
+        assert!(!raw_events.contains("hunter2-secret-pw"), "{raw_events}");
+        assert!(!raw_events.contains("sudo-secret-pw"), "{raw_events}");
+        assert!(raw_events.contains("ls -la"), "{raw_events}");
+
+        let events: Vec<TerminalEvent> = raw_events
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(events.len(), 4); // 3 inputs + 1 exit
+        match &events[0] {
+            TerminalEvent::Input {
+                text,
+                keys,
+                suppressed_echo_off,
+                ..
+            } => {
+                assert!(*suppressed_echo_off);
+                assert!(text.is_none());
+                assert!(keys.is_empty());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match &events[1] {
+            TerminalEvent::Input {
+                text,
+                keys,
+                suppressed_echo_off,
+                ..
+            } => {
+                assert!(*suppressed_echo_off);
+                assert!(text.is_none());
+                assert!(keys.is_empty());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match &events[2] {
+            TerminalEvent::Input {
+                text,
+                keys,
+                suppressed_echo_off,
+                ..
+            } => {
+                assert!(!*suppressed_echo_off);
+                assert_eq!(text.as_deref(), Some("ls -la"));
+                assert_eq!(keys, &[Key::Enter]);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn password_prompt_heuristic_cases() {
+        assert!(looks_like_password_prompt("[sudo] password for sky:"));
+        assert!(looks_like_password_prompt("Password: "));
+        assert!(looks_like_password_prompt(
+            "Enter passphrase for key '/home/u/.ssh/id_ed25519':"
+        ));
+        assert!(looks_like_password_prompt("Enter PIN:"));
+        assert!(looks_like_password_prompt("OTP:"));
+        assert!(looks_like_password_prompt("GitHub token:"));
+        assert!(!looks_like_password_prompt("sky@host:~$ "));
+        assert!(!looks_like_password_prompt("echo password"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permissions_are_0700_dir_and_0600_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_dir("tlog-perms");
+        let rec = TerminalRecorder::create(make_init(
+            dir.path(),
+            TerminalKind::ShellJob,
+            TerminalHistoryConfig::default(),
+        ))
+        .unwrap();
+        let dmode = std::fs::metadata(rec.dir()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dmode, 0o700);
+        let rmode = std::fs::metadata(rec.raw_path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(rmode, 0o600);
+        let emode = std::fs::metadata(rec.events_path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(emode, 0o600);
+    }
+
+    #[test]
+    fn osc_133_b_prompt_end_mark_parsed() {
+        let mut carry = Vec::new();
+        let bytes = b"\x1b]133;A\x07$ \x1b]133;B\x07ls\x1b]133;C\x07ok\x1b]133;D;0\x07\x1b]7;file://host/tmp/dir\x07";
+        let marks = crate::jobs::scan_marks(&mut carry, 0, bytes);
+        assert_eq!(marks.len(), 5, "{marks:?}");
+        assert_eq!(marks[0].kind, MarkKind::Ready);
+        assert_eq!(marks[1].kind, MarkKind::PromptEnd);
+        assert_eq!(marks[2].kind, MarkKind::Start);
+        assert_eq!(marks[3].kind, MarkKind::End);
+        assert_eq!(marks[3].exit, Some(0));
+        assert_eq!(marks[4].kind, MarkKind::Cwd);
+        assert_eq!(marks[4].cwd.as_deref(), Some("/tmp/dir"));
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn list_terminal_dirs(data_dir: &Path) -> Vec<PathBuf> {
+        let root = data_dir.join("terminals");
+        let Ok(rd) = std::fs::read_dir(root) else {
+            return Vec::new();
+        };
+        rd.flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect()
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn cell_kernel_strict_exclusion_creates_zero_dirs_and_zero_journal_calls() {
+        use crate::pty::{StartArgs, StartPty};
+        use crate::jobs::tests::fixture;
+
+        let spy = test_spy::install();
+        let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        let out = fx
+            .jobs
+            .ask(StartPty {
+                session: fx.session,
+                call_id: String::new(),
+                args: StartArgs {
+                    command: "sh (user cell kernel)".into(),
+                    name: Some("cell:bash".into()),
+                    cwd: None,
+                    env: None,
+                    ready: None,
+                    idle_secs: None,
+                },
+                cwd: fx.dir.clone(),
+                ready_timeout: Duration::from_secs(5),
+                idle_after: None,
+                root: fx.dir.clone(),
+                activity: None,
+                pty_shell: None,
+                program: Some((PathBuf::from("/bin/sh"), vec!["-c".into(), "echo cell-hi".into()])),
+                cell: Some(tx),
+            })
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        // Wait for settlement.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fx.jobs.ask(crate::jobs::LocalJobIds(fx.session)).await.unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "cell kernel did not exit");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            list_terminal_dirs(&fx.dir).is_empty(),
+            "cell kernel must create 0 dirs under terminals/"
+        );
+        let calls = lock(&spy.calls).clone();
+        let any_for_session = calls.iter().any(|c| match c {
+            test_spy::Call::Upsert(r) => r.session_id == Some(fx.session),
+            _ => false,
+        });
+        assert!(!any_for_session, "cell kernel must make 0 terminal journal calls");
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn owner_agent_and_shell_job_all_record_and_quiet_excluded() {
+        use crate::jobs::tests::{fixture, settled};
+        use crate::pty::{
+            OpenOwnerTerminal, OwnerTerminalInput, OwnerTerminalResize, StartArgs, StartTool,
+        };
+        use crate::shell::{ShellArgs, ShellTool};
+        use crate::{Tool, ToolCx};
+
+        let spy = test_spy::install();
+        let fx = fixture(Duration::from_secs(5), Duration::from_secs(60)).await;
+        let cx_normal = ToolCx {
+            session: fx.session,
+            call_id: "call-1".into(),
+            quiet: false,
+            resources: crate::SessionResources::durable_arc(&fx.dir),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            promote_after: None,
+        };
+        let mut cx_quiet = cx_normal.clone();
+        cx_quiet.quiet = true;
+
+        // 1. Quiet shell() must create 0 terminal dirs.
+        let shell_tool = ShellTool::new(fx.jobs.clone(), false);
+        let qout = Tool::call(
+            &shell_tool,
+            ShellArgs {
+                command: "echo quiet-probe".into(),
+                cwd: None,
+                timeout_secs: None,
+                env: None,
+            },
+            cx_quiet,
+        )
+        .await
+        .unwrap();
+        assert!(!qout.is_error);
+        assert!(list_terminal_dirs(&fx.dir).is_empty());
+
+        // 2. Non-quiet shell() creates ShellJob terminal history.
+        let sout = Tool::call(
+            &shell_tool,
+            ShellArgs {
+                command: "echo shell-recorded".into(),
+                cwd: None,
+                timeout_secs: None,
+                env: None,
+            },
+            cx_normal.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(!sout.is_error);
+        let j1 = settled(&fx, Duration::from_secs(5)).await;
+        let tid_shell = TerminalRecordId::parse(j1.terminal_id.as_deref().unwrap()).unwrap();
+        assert!(raw_zst_path(&fx.dir, &tid_shell).is_file());
+        assert!(plain_txt_path(&fx.dir, &tid_shell).is_file());
+        assert!(events_jsonl_path(&fx.dir, &tid_shell).is_file());
+        let shell_plain = std::fs::read_to_string(plain_txt_path(&fx.dir, &tid_shell)).unwrap();
+        assert!(shell_plain.contains("shell-recorded"), "{shell_plain:?}");
+        let shell_events = std::fs::read_to_string(events_jsonl_path(&fx.dir, &tid_shell)).unwrap();
+        assert!(shell_events.contains("shell-recorded"), "{shell_events}");
+        assert!(shell_events.contains("\"kind\":\"session\""), "{shell_events}");
+
+        // 3. AgentPty (`start()`) records history + OSC 133/7 marks.
+        let start_tool = StartTool::new(
+            fx.jobs.clone(),
+            shell_tool.shells(),
+            Duration::from_secs(5),
+            Arc::new(std::sync::atomic::AtomicU64::new(60)),
+            None,
+        );
+        let pout = Tool::call(
+            &start_tool,
+            StartArgs {
+                command: r#"printf '\033]133;A\007\033]133;B\007\033]133;C\007agent-pty-ok\n\033]133;D;0\007\033]7;file://localhost/tmp\007'"#.into(),
+                name: Some("agent-test".into()),
+                cwd: None,
+                env: None,
+                ready: None,
+                idle_secs: None,
+            },
+            cx_normal,
+        )
+        .await
+        .unwrap();
+        assert!(!pout.is_error, "{}", pout.content);
+        let jobs_list = fx.jobs.ask(crate::ListJobs(fx.session)).await.unwrap();
+        let pty_view = jobs_list.iter().find(|j| j.name.as_deref() == Some("agent-test")).unwrap();
+        let tid_agent = TerminalRecordId::parse(pty_view.terminal_id.as_deref().unwrap()).unwrap();
+        assert!(raw_zst_path(&fx.dir, &tid_agent).is_file());
+        let agent_events = std::fs::read_to_string(events_jsonl_path(&fx.dir, &tid_agent)).unwrap();
+        assert!(agent_events.contains("\"kind\":\"prompt_end\""), "{agent_events}");
+        assert!(agent_events.contains("\"type\":\"cwd\""), "{agent_events}");
+
+        // 4. OwnerPty records history with Owner actor, Resize, and initial agent_visible == false.
+        fx.jobs
+            .ask(OpenOwnerTerminal {
+                id: Some("own-rec".into()),
+                program: Some(PathBuf::from("/bin/sh")),
+                argv: Some(Vec::new()),
+                cwd: Some(fx.dir.clone()),
+                cols: 80,
+                rows: 24,
+                name: Some("my-shell".into()),
+            })
+            .await
+            .unwrap();
+        fx.jobs
+            .ask(OwnerTerminalResize {
+                id: "own-rec".into(),
+                rows: 30,
+                cols: 100,
+            })
+            .await
+            .unwrap();
+        fx.jobs
+            .ask(OwnerTerminalInput {
+                id: "own-rec".into(),
+                text: Some("echo owner-hello; exit".into()),
+                keys: vec![Key::Enter],
+            })
+            .await
+            .unwrap();
+
+        let owner_rec = {
+            let calls = lock(&spy.calls).clone();
+            calls
+                .into_iter()
+                .find_map(|c| match c {
+                    test_spy::Call::Upsert(r) if r.job_id.as_deref() == Some("own-rec") => Some(r),
+                    _ => None,
+                })
+                .expect("owner upsert")
+        };
+        assert_eq!(owner_rec.kind, TerminalKind::OwnerPty);
+        assert!(!owner_rec.agent_visible);
+        assert!(owner_rec.visible_sessions.is_empty());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !raw_zst_path(&fx.dir, &owner_rec.id).is_file() {
+            assert!(Instant::now() < deadline, "owner terminal did not finalize");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let owner_plain = std::fs::read_to_string(plain_txt_path(&fx.dir, &owner_rec.id)).unwrap();
+        assert!(owner_plain.contains("owner-hello"), "{owner_plain:?}");
+        let owner_events =
+            std::fs::read_to_string(events_jsonl_path(&fx.dir, &owner_rec.id)).unwrap();
+        assert!(owner_events.contains("\"kind\":\"owner\""), "{owner_events}");
+        assert!(owner_events.contains("\"type\":\"resize\""), "{owner_events}");
+        assert!(owner_events.contains("\"type\":\"exit\""), "{owner_events}");
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn owner_pty_agent_visible_triggered_by_attach_send_wait_and_screen() {
+        use crate::jobs::tests::fixture;
+        use crate::pty::{
+            AttachWatcher, OpenOwnerTerminal, Screen, SendArgs, SendInput, Wait, WaitArgs,
+        };
+
+        let spy = test_spy::install();
+        let fx = fixture(Duration::from_secs(5), Duration::from_secs(60)).await;
+
+        let open = |id: &str| OpenOwnerTerminal {
+            id: Some(id.into()),
+            program: Some(PathBuf::from("/bin/sh")),
+            argv: Some(Vec::new()),
+            cwd: Some(fx.dir.clone()),
+            cols: 80,
+            rows: 24,
+            name: None,
+        };
+        for name in ["own-attach", "own-send", "own-wait", "own-screen"] {
+            fx.jobs.ask(open(name)).await.unwrap();
+        }
+        let tid_of = |job_id: &str| -> TerminalRecordId {
+            lock(&spy.calls)
+                .iter()
+                .find_map(|c| match c {
+                    test_spy::Call::Upsert(r) if r.job_id.as_deref() == Some(job_id) => {
+                        assert!(!r.agent_visible, "{job_id} must start private");
+                        Some(r.id.clone())
+                    }
+                    _ => None,
+                })
+                .expect("upsert")
+        };
+        let t_attach = tid_of("own-attach");
+        let t_send = tid_of("own-send");
+        let t_wait = tid_of("own-wait");
+        let t_screen = tid_of("own-screen");
+
+        let s_attach = SessionId::new();
+        let s_send = SessionId::new();
+        let s_wait = SessionId::new();
+        let s_screen = SessionId::new();
+
+        // 1. AttachWatcher (also covers show_pty)
+        fx.jobs
+            .ask(AttachWatcher {
+                id: "own-attach".into(),
+                engine: None,
+                session: s_attach,
+                session_engine: None,
+                arm_idle: true,
+            })
+            .await
+            .unwrap();
+
+        // 2. SendInput
+        fx.jobs
+            .ask(SendInput {
+                session: s_send,
+                session_engine: None,
+                args: SendArgs {
+                    id: "own-send".into(),
+                    engine: None,
+                    text: Some("echo hi".into()),
+                    enter: Some(true),
+                    keys: None,
+                    signal: None,
+                },
+                activity: None,
+            })
+            .await
+            .unwrap();
+
+        // 3. Wait (quick timeout is fine; touch triggers visibility immediately)
+        fx.jobs
+            .ask(Wait {
+                session: s_wait,
+                session_engine: None,
+                call_id: String::new(),
+                args: WaitArgs {
+                    id: "own-wait".into(),
+                    engine: None,
+                    pattern: Some("NEVER_MATCH_12345".into()),
+                    timeout: Some(1),
+                },
+                activity: None,
+            })
+            .await
+            .unwrap();
+
+        // 4. Screen
+        fx.jobs
+            .ask(Screen {
+                session: s_screen,
+                id: "own-screen".into(),
+                engine: None,
+            })
+            .await
+            .unwrap();
+
+        let calls = lock(&spy.calls).clone();
+        let has_mark = |tid: &TerminalRecordId, sess: SessionId| {
+            calls.iter().any(|c| {
+                matches!(c, test_spy::Call::MarkVisible(id, s) if id == tid && *s == sess)
+            })
+        };
+        assert!(has_mark(&t_attach, s_attach), "AttachWatcher must mark visible");
+        assert!(has_mark(&t_send, s_send), "SendInput must mark visible");
+        assert!(has_mark(&t_wait, s_wait), "Wait must mark visible");
+        assert!(has_mark(&t_screen, s_screen), "Screen must mark visible");
+
+        // Verify SendInput recorded Actor::Session in own-send's events.jsonl.
+        let send_events = std::fs::read_to_string(events_jsonl_path(&fx.dir, &t_send)).unwrap();
+        assert!(send_events.contains(&s_send.to_string()), "{send_events}");
+        assert!(send_events.contains("echo hi"), "{send_events}");
+    }
+
+    #[cfg(all(unix, not(target_os = "ios")))]
+    #[tokio::test]
+    async fn real_pty_termios_echo_off_suppresses_password_in_events_jsonl() {
+        use crate::jobs::tests::fixture;
+        use crate::pty::{OpenOwnerTerminal, OwnerTerminalInput};
+
+        let spy = test_spy::install();
+        let fx = fixture(Duration::from_secs(5), Duration::from_secs(60)).await;
+        fx.jobs
+            .ask(OpenOwnerTerminal {
+                id: Some("own-pw".into()),
+                program: Some(PathBuf::from("/bin/sh")),
+                argv: Some(vec![
+                    "-c".into(),
+                    r#"stty -echo; printf 'READY_NO_ECHO\n'; read pw; stty echo; printf 'LEN=%s\n' "${#pw}""#.into(),
+                ]),
+                cwd: Some(fx.dir.clone()),
+                cols: 80,
+                rows: 24,
+                name: None,
+            })
+            .await
+            .unwrap();
+        let tid = lock(&spy.calls)
+            .iter()
+            .find_map(|c| match c {
+                test_spy::Call::Upsert(r) if r.job_id.as_deref() == Some("own-pw") => {
+                    Some(r.id.clone())
+                }
+                _ => None,
+            })
+            .expect("owner upsert");
+
+        // Wait until the child has disabled ECHO and printed READY_NO_ECHO.
+        let raw_p = raw_log_path(&fx.dir, &tid);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&raw_p)
+            .is_ok_and(|s| s.contains("READY_NO_ECHO"))
+        {
+            assert!(Instant::now() < deadline, "pty never printed READY_NO_ECHO");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Small settle so `stty -echo` is guaranteed active in kernel termios.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        fx.jobs
+            .ask(OwnerTerminalInput {
+                id: "own-pw".into(),
+                text: Some("TopSecretRealPtyPass!".into()),
+                keys: vec![Key::Enter],
+            })
+            .await
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !raw_zst_path(&fx.dir, &tid).is_file() {
+            assert!(Instant::now() < deadline, "own-pw did not exit");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let events_raw = std::fs::read_to_string(events_jsonl_path(&fx.dir, &tid)).unwrap();
+        assert!(
+            !events_raw.contains("TopSecretRealPtyPass!"),
+            "password leaked to events.jsonl: {events_raw}"
+        );
+        let events: Vec<TerminalEvent> = events_raw
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                TerminalEvent::Input {
+                    suppressed_echo_off: true,
+                    text: None,
+                    keys,
+                    ..
+                } if keys.is_empty()
+            )),
+            "expected suppressed_echo_off Input event: {events:?}"
+        );
+        let plain = std::fs::read_to_string(plain_txt_path(&fx.dir, &tid)).unwrap();
+        assert!(plain.contains("LEN=21"), "{plain:?}");
+        assert!(!plain.contains("TopSecretRealPtyPass!"), "{plain:?}");
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn close_sessions_preserves_terminal_history_and_removes_cell_dir() {
+        use crate::jobs::tests::fixture;
+        use crate::pty::{StartArgs, StartPty};
+
+        let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
+        // Start a non-cell AgentPty (recorded under terminals/<ulid>/).
+        let _ = fx
+            .jobs
+            .ask(StartPty {
+                session: fx.session,
+                call_id: String::new(),
+                args: StartArgs {
+                    command: "sleep 30".into(),
+                    name: Some("keep-me".into()),
+                    cwd: None,
+                    env: None,
+                    ready: None,
+                    idle_secs: None,
+                },
+                cwd: fx.dir.clone(),
+                ready_timeout: Duration::from_secs(5),
+                idle_after: None,
+                root: fx.dir.clone(),
+                activity: None,
+                pty_shell: None,
+                program: None,
+                cell: None,
+            })
+            .await
+            .unwrap();
+        // Start a cell kernel (under jobs/<session>/j2.cell.log).
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let _ = fx
+            .jobs
+            .ask(StartPty {
+                session: fx.session,
+                call_id: String::new(),
+                args: StartArgs {
+                    command: "sh (user cell kernel)".into(),
+                    name: Some("cell:sh".into()),
+                    cwd: None,
+                    env: None,
+                    ready: None,
+                    idle_secs: None,
+                },
+                cwd: fx.dir.clone(),
+                ready_timeout: Duration::from_secs(5),
+                idle_after: None,
+                root: fx.dir.clone(),
+                activity: None,
+                pty_shell: None,
+                program: Some((PathBuf::from("/bin/sh"), vec!["-c".into(), "sleep 30".into()])),
+                cell: Some(tx),
+            })
+            .await
+            .unwrap();
+
+        let term_dirs = list_terminal_dirs(&fx.dir);
+        assert_eq!(term_dirs.len(), 1, "only non-cell PTY creates a terminal dir");
+        let cell_dir = fx.dir.join("jobs").join(fx.session.to_string());
+        assert!(cell_dir.is_dir());
+
+        let ack = fx
+            .jobs
+            .ask(crate::CloseSessions {
+                sessions: vec![fx.session],
+                cancel: tokio_util::sync::CancellationToken::new(),
+            })
+            .await
+            .unwrap();
+        assert!(ack.ok, "{ack:?}");
+        assert!(term_dirs[0].is_dir(), "terminal history dir must survive CloseSessions");
+        assert!(!cell_dir.exists(), "cell kernel dir must be removed by CloseSessions");
+    }
+}
