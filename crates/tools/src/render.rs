@@ -360,7 +360,12 @@ fn assemble_rendered(
         ansi.truncate(ansi.len() - 2);
         ansi.push_str("\x1b[m\r\n");
         if dropped_lines > 0 {
-            let note = format!("… {dropped_lines} more lines are in term.log");
+            let log_name = if opts.drop_alt_screen {
+                "raw.log(.zst)"
+            } else {
+                "term.log"
+            };
+            let note = format!("… {dropped_lines} more lines are in {log_name}");
             ansi.push_str(&note);
             ansi.push_str("\r\n");
             lines.push(note);
@@ -490,5 +495,42 @@ mod tests {
         let final_out = inc.finish(|f, p| (f, p));
         assert!(!final_out.ended_in_alt_screen);
         assert_eq!(final_out.text, "line 1\nline 2\nline 3");
+    }
+
+    #[test]
+    fn dropped_lines_note_names_raw_log_for_terminal_history_and_term_log_for_cells() {
+        let mut bytes = String::new();
+        for i in 1..=300 {
+            bytes.push_str(&format!("{i}\r\n"));
+        }
+        let hist_opts = RenderOptions {
+            cols: 80,
+            rows: 24,
+            scrollback: 50,
+            head_cap: 50,
+            drop_alt_screen: true,
+        };
+        let hist = render(bytes.as_bytes(), &hist_opts);
+        assert!(hist.dropped_lines > 0);
+        assert!(
+            hist.text
+                .contains(&format!("… {} more lines are in raw.log(.zst)", hist.dropped_lines)),
+            "{:?}",
+            hist.text
+        );
+        assert!(!hist.text.contains("term.log"), "{:?}", hist.text);
+
+        let cell_opts = RenderOptions {
+            drop_alt_screen: false,
+            ..hist_opts
+        };
+        let cell = render(bytes.as_bytes(), &cell_opts);
+        assert!(cell.dropped_lines > 0);
+        assert!(
+            cell.text
+                .contains(&format!("… {} more lines are in term.log", cell.dropped_lines)),
+            "{:?}",
+            cell.text
+        );
     }
 }
